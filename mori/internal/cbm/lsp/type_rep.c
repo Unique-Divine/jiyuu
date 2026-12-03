@@ -605,143 +605,24 @@ static bool str_eq_or_both_null(const char *a, const char *b) {
     return strcmp(a, b) == 0;
 }
 
-bool cbm_type_equal(const CBMType *a, const CBMType *b) {
-    if (a == b)
-        return true;
-    if (!a || !b)
-        return false;
-    if (a->kind != b->kind)
-        return false;
+/* Type tags mirrored by the shared Rust CBMType view. */
+_Static_assert(sizeof(CBMTypeKind) == sizeof(uint32_t) &&
+                   CBM_TYPE_UNKNOWN == 0 && CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 &&
+                   CBM_TYPE_SLICE == 3 && CBM_TYPE_MAP == 4 && CBM_TYPE_CHANNEL == 5 &&
+                   CBM_TYPE_BUILTIN == 9 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_TYPE_PARAM == 11 &&
+                   CBM_TYPE_REFERENCE == 12 && CBM_TYPE_RVALUE_REF == 13 &&
+                   CBM_TYPE_TEMPLATE == 14 && CBM_TYPE_ALIAS == 15 && CBM_TYPE_UNION == 16 &&
+                   CBM_TYPE_LITERAL == 17 && CBM_TYPE_PROTOCOL == 18 && CBM_TYPE_MODULE == 19 &&
+                   CBM_TYPE_CALLABLE == 20 && CBM_TYPE_INTERSECTION == 21 &&
+                   CBM_TYPE_TS_LITERAL == 22 && CBM_TYPE_INDEXED == 23 && CBM_TYPE_KEYOF == 24 &&
+                   CBM_TYPE_TYPEOF_QUERY == 25 && CBM_TYPE_CONDITIONAL == 26 && CBM_TYPE_INFER == 28,
+               "CBMType tags used by Rust must match the native values");
 
-    switch (a->kind) {
-    case CBM_TYPE_UNKNOWN:
-        return true;
-    case CBM_TYPE_NAMED:
-        return str_eq_or_both_null(a->data.named.qualified_name, b->data.named.qualified_name);
-    case CBM_TYPE_BUILTIN:
-        return str_eq_or_both_null(a->data.builtin.name, b->data.builtin.name);
-    case CBM_TYPE_TYPE_PARAM:
-        return str_eq_or_both_null(a->data.type_param.name, b->data.type_param.name);
-    case CBM_TYPE_POINTER:
-        return cbm_type_equal(a->data.pointer.elem, b->data.pointer.elem);
-    case CBM_TYPE_SLICE:
-        return cbm_type_equal(a->data.slice.elem, b->data.slice.elem);
-    case CBM_TYPE_REFERENCE:
-    case CBM_TYPE_RVALUE_REF:
-        return cbm_type_equal(a->data.reference.elem, b->data.reference.elem);
-    case CBM_TYPE_MAP:
-        return cbm_type_equal(a->data.map.key, b->data.map.key) &&
-               cbm_type_equal(a->data.map.value, b->data.map.value);
-    case CBM_TYPE_CHANNEL:
-        return a->data.channel.direction == b->data.channel.direction &&
-               cbm_type_equal(a->data.channel.elem, b->data.channel.elem);
-    case CBM_TYPE_TUPLE: {
-        if (a->data.tuple.count != b->data.tuple.count)
-            return false;
-        for (int i = 0; i < a->data.tuple.count; i++) {
-            if (!cbm_type_equal(a->data.tuple.elems[i], b->data.tuple.elems[i]))
-                return false;
-        }
-        return true;
-    }
-    case CBM_TYPE_TEMPLATE: {
-        if (!str_eq_or_both_null(a->data.template_type.template_name,
-                                 b->data.template_type.template_name))
-            return false;
-        if (a->data.template_type.arg_count != b->data.template_type.arg_count)
-            return false;
-        for (int i = 0; i < a->data.template_type.arg_count; i++) {
-            if (!cbm_type_equal(a->data.template_type.template_args[i],
-                                b->data.template_type.template_args[i]))
-                return false;
-        }
-        return true;
-    }
-    case CBM_TYPE_ALIAS:
-        return str_eq_or_both_null(a->data.alias.alias_qn, b->data.alias.alias_qn);
-    case CBM_TYPE_UNION: {
-        if (a->data.union_type.count != b->data.union_type.count)
-            return false;
-        // Order-independent: every a-member must appear in b's set.
-        for (int i = 0; i < a->data.union_type.count; i++) {
-            bool found = false;
-            for (int j = 0; j < b->data.union_type.count; j++) {
-                if (cbm_type_equal(a->data.union_type.members[i], b->data.union_type.members[j])) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found)
-                return false;
-        }
-        return true;
-    }
-    case CBM_TYPE_LITERAL:
-        return cbm_type_equal(a->data.literal.base, b->data.literal.base) &&
-               str_eq_or_both_null(a->data.literal.literal_text, b->data.literal.literal_text);
-    case CBM_TYPE_PROTOCOL:
-        return str_eq_or_both_null(a->data.protocol.qualified_name,
-                                   b->data.protocol.qualified_name);
-    case CBM_TYPE_MODULE:
-        return str_eq_or_both_null(a->data.module.module_qn, b->data.module.module_qn);
-    case CBM_TYPE_CALLABLE: {
-        if (a->data.callable.param_count != b->data.callable.param_count)
-            return false;
-        if (!cbm_type_equal(a->data.callable.return_type, b->data.callable.return_type))
-            return false;
-        if (a->data.callable.param_count > 0) {
-            for (int i = 0; i < a->data.callable.param_count; i++) {
-                if (!cbm_type_equal(a->data.callable.param_types[i],
-                                    b->data.callable.param_types[i]))
-                    return false;
-            }
-        }
-        return true;
-    }
-    case CBM_TYPE_INTERSECTION: {
-        // Same shape as UNION; compare order-independently.
-        if (a->data.union_type.count != b->data.union_type.count)
-            return false;
-        for (int i = 0; i < a->data.union_type.count; i++) {
-            bool found = false;
-            for (int j = 0; j < b->data.union_type.count; j++) {
-                if (cbm_type_equal(a->data.union_type.members[i], b->data.union_type.members[j])) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found)
-                return false;
-        }
-        return true;
-    }
-    case CBM_TYPE_TS_LITERAL:
-        return str_eq_or_both_null(a->data.literal_ts.tag, b->data.literal_ts.tag) &&
-               str_eq_or_both_null(a->data.literal_ts.value, b->data.literal_ts.value);
-    case CBM_TYPE_INDEXED:
-        return cbm_type_equal(a->data.indexed.object, b->data.indexed.object) &&
-               cbm_type_equal(a->data.indexed.index, b->data.indexed.index);
-    case CBM_TYPE_KEYOF:
-        return cbm_type_equal(a->data.keyof.operand, b->data.keyof.operand);
-    case CBM_TYPE_TYPEOF_QUERY:
-        return str_eq_or_both_null(a->data.typeof_query.expr, b->data.typeof_query.expr);
-    case CBM_TYPE_CONDITIONAL:
-        return cbm_type_equal(a->data.conditional.check, b->data.conditional.check) &&
-               cbm_type_equal(a->data.conditional.extends, b->data.conditional.extends) &&
-               cbm_type_equal(a->data.conditional.true_branch, b->data.conditional.true_branch) &&
-               cbm_type_equal(a->data.conditional.false_branch, b->data.conditional.false_branch);
-    case CBM_TYPE_INFER:
-        return str_eq_or_both_null(a->data.infer.name, b->data.infer.name);
-    case CBM_TYPE_OBJECT_LIT:
-    case CBM_TYPE_MAPPED:
-    case CBM_TYPE_FUNC:
-    case CBM_TYPE_INTERFACE:
-    case CBM_TYPE_STRUCT:
-        // Structural equality on these is expensive and rarely needed by callers
-        // beyond pointer identity (already checked above). Treat as not-equal.
-        return false;
-    }
-    return false;
+extern bool cbm_rust_type_equal(const CBMType *a, const CBMType *b);
+extern const CBMType *cbm_rust_type_resolve_alias(const CBMType *type);
+
+bool cbm_type_equal(const CBMType *a, const CBMType *b) {
+    return cbm_rust_type_equal(a, b);
 }
 
 bool cbm_type_protocol_satisfied_by(const CBMType *proto, const CBMType *candidate) {
@@ -776,14 +657,7 @@ bool cbm_type_protocol_satisfied_by(const CBMType *proto, const CBMType *candida
 }
 
 const CBMType *cbm_type_resolve_alias(const CBMType *t) {
-    for (int i = 0; i < 16 && t; i++) {
-        if (t->kind != CBM_TYPE_ALIAS)
-            return t;
-        if (!t->data.alias.underlying)
-            return t;
-        t = t->data.alias.underlying;
-    }
-    return t;
+    return cbm_rust_type_resolve_alias(t);
 }
 
 // Generic substitution: recursively replace TYPE_PARAM with concrete types.
