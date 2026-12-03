@@ -1739,10 +1739,17 @@ TEST(doclinks_cs_member_candidates) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Wide", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":4,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Bounded", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":5,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const struct {
         const char *raw;
         const char *reason;
