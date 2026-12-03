@@ -2660,6 +2660,9 @@ TEST(doclinks_cs_local_memo) {
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
+        if (strcmp(classes[i], "Other.Other") == 0) {
+            ASSERT_NOT_NULL(strstr(props, "\"line\":2,"));
+        }
         dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
