@@ -2083,9 +2083,19 @@ TEST(ktlsp_source_repair_regression) {
     const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
     ASSERT_STR_EQ(expected, actual);
     ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char object_after_prefix[] = "interface Base {}\nval lambda: Base {}\nobject Marker";
+    actual = cbm_kotlin_repair_source(&arena, object_after_prefix, prefix_len, &rust_len);
+    ASSERT_STR_EQ(expected, actual);
+    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char class_after_nul[] = "interface Base {}\nval lambda: Base {}\0\nclass Marker";
+    rust_len = -1;
+    ASSERT_NULL(cbm_kotlin_repair_source(&arena, class_after_nul, prefix_len, &rust_len));
+    ASSERT_EQ(-1, rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 1);
+    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 3);
     PASS();
 }
 
