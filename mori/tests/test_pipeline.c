@@ -10183,7 +10183,7 @@ TEST(pipeline_parallel_extract_aggregation_order) {
         {2, true, true, true, true, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12cC3DMukwxlmznEPWTY"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        extract_aggregate_trace_t native = {
+        extract_aggregate_trace_t trace = {
             .fail_worker = cases[i].fail_worker,
             .declarations_failed = cases[i].declarations,
             .over_budget = cases[i].budget,
@@ -10191,17 +10191,8 @@ TEST(pipeline_parallel_extract_aggregation_order) {
             .reported_nodes = -1,
             .reported_errors = -1,
         };
-        extract_aggregate_trace_t trace = native;
-        int native_rc = cbm_pipeline_test_extract_aggregate((cbm_extract_aggregate_t *)&native, 4,
-                                                            cases[i].have_diagnostics, &ops, true);
-        int rc = cbm_pipeline_test_extract_aggregate((cbm_extract_aggregate_t *)&trace, 4,
-                                                     cases[i].have_diagnostics, &ops, false);
-        ASSERT_EQ(rc, native_rc);
-        ASSERT_EQ(trace.count, native.count);
-        ASSERT_STR_EQ(trace.steps, native.steps);
-        ASSERT_EQ(trace.merged_nodes, native.merged_nodes);
-        ASSERT_EQ(trace.reported_nodes, native.reported_nodes);
-        ASSERT_EQ(trace.reported_errors, native.reported_errors);
+        int rc = mori_extract_aggregate((cbm_extract_aggregate_t *)&trace, 4,
+                                        cases[i].have_diagnostics, &ops);
         ASSERT_EQ(rc, cases[i].expected_status);
         ASSERT_EQ(trace.count, strlen(cases[i].expected_steps));
         ASSERT_STR_EQ(trace.steps, cases[i].expected_steps);
@@ -34174,8 +34165,6 @@ static bool extract_merge_fixture_generation(const char *db, const char *project
 
 typedef struct {
     full_extract_trace_t trace;
-    cbm_extract_aggregate_route_t arm_route;
-    cbm_extract_aggregate_route_t previous_route;
     bool arm_fault;
     bool stale_fault;
 } extract_merge_observation_t;
@@ -34184,20 +34173,14 @@ static void extract_merge_observe_route(void *userdata, char step, cbm_gbuf_t *g
     (void)graph;
     extract_merge_observation_t *observation = userdata;
     full_extract_trace_step(&observation->trace, step);
-    if (step != 'P') {
-        return;
-    }
     /* The incremental closure probe can also merge extraction buffers. */
-    observation->previous_route =
-        cbm_pipeline_test_select_extract_aggregate(observation->arm_route);
-    observation->arm_route = CBM_EXTRACT_AGGREGATE_DEFAULT;
-    if (observation->arm_fault) {
+    if (step == 'P' && observation->arm_fault) {
         observation->stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(true);
         observation->arm_fault = false;
     }
 }
 
-static int check_parallel_extract_merge_failure(cbm_extract_aggregate_route_t route) {
+TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
     ASSERT_TRUE(write_backpressure_fixture());
     char db[512], project[256];
     snprintf(db, sizeof(db), "%s/merge-fault.db", g_tmpdir);
@@ -34223,14 +34206,10 @@ static int check_parallel_extract_merge_failure(cbm_extract_aggregate_route_t ro
     ASSERT_NOT_NULL(p);
     saved = xlang_env_select(true);
     bool stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
-    cbm_extract_aggregate_route_t stale_route =
-        cbm_pipeline_test_select_extract_aggregate(CBM_EXTRACT_AGGREGATE_DEFAULT);
-    extract_merge_observation_t fault = {.arm_route = route, .arm_fault = true};
+    extract_merge_observation_t fault = {.arm_fault = true};
     cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &fault);
     int faulted = cbm_pipeline_run(p);
     bool unused_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
-    cbm_extract_aggregate_route_t unused_fault_route =
-        cbm_pipeline_test_select_extract_aggregate(CBM_EXTRACT_AGGREGATE_DEFAULT);
     cbm_pipeline_test_full_extract_once(false, NULL, NULL);
     xlang_env_restore(&saved);
     cbm_pipeline_free(p);
@@ -34245,11 +34224,9 @@ static int check_parallel_extract_merge_failure(cbm_extract_aggregate_route_t ro
     p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     saved = xlang_env_select(true);
-    extract_merge_observation_t retry = {.arm_route = route};
+    extract_merge_observation_t retry = {0};
     cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &retry);
     int retried = cbm_pipeline_run(p);
-    cbm_extract_aggregate_route_t unused_retry_route =
-        cbm_pipeline_test_select_extract_aggregate(CBM_EXTRACT_AGGREGATE_DEFAULT);
     cbm_pipeline_test_full_extract_once(false, NULL, NULL);
     xlang_env_restore(&saved);
     cbm_pipeline_free(p);
@@ -34261,28 +34238,16 @@ static int check_parallel_extract_merge_failure(cbm_extract_aggregate_route_t ro
     ASSERT_FALSE(fault.stale_fault);
     ASSERT_FALSE(fault.arm_fault);
     ASSERT_FALSE(unused_fault);
-    ASSERT_EQ(stale_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
-    ASSERT_EQ(fault.previous_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
-    ASSERT_EQ(fault.arm_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
-    ASSERT_EQ(unused_fault_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
     ASSERT_EQ(faulted, CBM_PIPELINE_ABORT_PRESERVE_DB);
     ASSERT_STR_EQ(fault.trace.steps, "BPR");
     ASSERT_TRUE(preserved);
     ASSERT_TRUE(old_generation);
     ASSERT_EQ(fault_stages, 0);
     ASSERT_EQ(retried, 0);
-    ASSERT_EQ(retry.previous_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
-    ASSERT_EQ(retry.arm_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
-    ASSERT_EQ(unused_retry_route, CBM_EXTRACT_AGGREGATE_DEFAULT);
     ASSERT_STR_EQ(retry.trace.steps, "BPCIR");
     ASSERT_TRUE(new_generation);
     ASSERT_EQ(retry_stages, 0);
     PASS();
-}
-
-TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
-    ASSERT_EQ(check_parallel_extract_merge_failure(CBM_EXTRACT_AGGREGATE_C), 0);
-    return check_parallel_extract_merge_failure(CBM_EXTRACT_AGGREGATE_RUST);
 }
 #endif
 
