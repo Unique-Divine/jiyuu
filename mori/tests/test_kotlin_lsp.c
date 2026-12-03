@@ -3251,16 +3251,18 @@ TEST(ktlsp_for_statement_regression) {
         const char *loop;
         const char *iterable;
         const char *protocol[3];
-        bool consumes;
+        int consume_count;
+        uint32_t consume_offsets[2];
         bool clears_alias;
     } cases[] = {
         {"for (x in xs) { consume(x)\n consume(x) }", "demo.Items",
-         {"demo.Items.iterator", "demo.Items.hasNext", "demo.Items.next"}, true, false},
-        {"for (x in xs) {}", "demo.Partial", {"demo.Partial.next"}, false, false},
-        {"for (x in xs) consume(x)", NULL, {NULL}, true, false},
+         {"demo.Items.iterator", "demo.Items.hasNext", "demo.Items.next"}, 2, {16, 28}, false},
+        {"for (x in xs) {}", "demo.Partial", {"demo.Partial.next"}, 0, {0}, false},
+        /* Each single-call body emits a raw row from both callbacks. */
+        {"for (x in xs) consume(x)", NULL, {NULL}, 2, {14, 14}, false},
         {"for ((x, y) in xs) { consume(y) }", "demo.Partial",
-         {"demo.Partial.next"}, true, false},
-        {"for (x in xs) { alias = ::consume }", "demo.Other", {NULL}, false, true},
+         {"demo.Partial.next"}, 2, {21, 21}, false},
+        {"for (x in xs) { alias = ::consume }", "demo.Other", {NULL}, 0, {0}, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3310,7 +3312,7 @@ TEST(ktlsp_for_statement_regression) {
         ASSERT_STR_EQ(cases[i].clears_alias ? NULL : "demo.original",
                       cbm_scope_lookup_callable(outer, "alias"));
         size_t protocol = 0;
-        bool consumes = false;
+        int consume_count = 0;
         for (int j = 0; j < calls.count; j++) {
             const CBMResolvedCall *actual = &calls.items[j];
             if (strcmp(actual->strategy, "lsp_kt_iterator") == 0) {
@@ -3326,18 +3328,57 @@ TEST(ktlsp_for_statement_regression) {
             }
             if (actual->kind == CBM_RESOLVED_INVOCATION &&
                 strcmp(actual->callee_qn, "demo.consume") == 0) {
-                consumes = true;
+                ASSERT_LT(consume_count, cases[i].consume_count);
+                uint32_t expected = start + cases[i].consume_offsets[consume_count];
+                ASSERT_STR_EQ("demo.walk", actual->caller_qn);
+                ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, actual->source_origin);
+                ASSERT_EQ(expected, actual->site_start_byte);
+                ASSERT_EQ(expected + sizeof("consume(x)") - 1, actual->site_end_byte);
+                consume_count++;
             }
         }
         if (protocol < sizeof(cases[i].protocol) / sizeof(cases[i].protocol[0])) {
             ASSERT_TRUE(cases[i].protocol[protocol] == NULL);
         }
-        ASSERT_EQ(cases[i].consumes, consumes);
+        ASSERT_EQ(cases[i].consume_count, consume_count);
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     printf("\n  Verified %zu Kotlin for statement cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(ktlsp_for_variable_shadows_callable_alias) {
+    const char *source = "fun outside() {}\n"
+                         "fun walk(callbacks: List<() -> Unit>) {\n"
+                         "    val x = ::outside\n"
+                         "    for (x in callbacks) { x() }\n"
+                         "    x()\n"
+                         "}\n";
+    CBMFileResult *result = extract_kotlin(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    const char *after_loop = strstr(source, "    x()\n");
+    ASSERT_NOT_NULL(after_loop);
+    after_loop += sizeof("    ") - 1;
+    int outside_invocations = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *call = &result->resolved_calls.items[i];
+        if (call->kind != CBM_RESOLVED_INVOCATION || !call->callee_qn ||
+            !strstr(call->callee_qn, ".outside")) {
+            continue;
+        }
+        ASSERT_NOT_NULL(call->caller_qn);
+        ASSERT_NOT_NULL(strstr(call->caller_qn, ".walk"));
+        ASSERT_STR_EQ("lsp_callable_alias", call->strategy);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        ASSERT_EQ((uint32_t)(after_loop - source), call->site_start_byte);
+        ASSERT_EQ((uint32_t)(after_loop - source + sizeof("x()") - 1), call->site_end_byte);
+        outside_invocations++;
+    }
+    cbm_free_result(result);
+    ASSERT_EQ(1, outside_invocations);
     PASS();
 }
 
@@ -5596,6 +5637,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
+    RUN_TEST(ktlsp_for_variable_shadows_callable_alias);
     RUN_TEST(ktlsp_when_smart_cast_regression);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);
