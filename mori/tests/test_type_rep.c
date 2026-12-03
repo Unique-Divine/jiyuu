@@ -104,8 +104,10 @@ TEST(typerep_optional_is_union_with_none) {
 TEST(typerep_alias_equality_uses_qualified_name) {
     const CBMType integer = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
     const CBMType string = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "str"};
-    const CBMType alias = {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", &integer}};
-    const CBMType same_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", &string}};
+    const char qualified_name[] = "pkg.Value";
+    const char equal_qualified_name[] = "pkg.Value";
+    const CBMType alias = {.kind = CBM_TYPE_ALIAS, .data.alias = {qualified_name, &integer}};
+    const CBMType same_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {equal_qualified_name, &string}};
     const CBMType different_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {"alt.Value", &integer}};
 
     ASSERT(cbm_type_equal(&alias, &same_name));
