@@ -451,6 +451,94 @@ unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
     }
 }
 
+type MemberCheck = unsafe extern "C" fn(*const PlanRun, *const c_char) -> bool;
+type MemberAction = unsafe extern "C" fn(*mut PlanRun);
+type MemberRowAdmission =
+    unsafe extern "C" fn(*mut PlanRun, *const c_char, *const MemberOps) -> bool;
+
+#[repr(C)]
+struct MemberPaths {
+    changed: *const *const c_char,
+    changed_count: c_int,
+    dependents: *const *const c_char,
+    dependent_count: c_int,
+    line_docs: *const *const c_char,
+    line_doc_count: c_int,
+}
+
+#[repr(C)]
+struct MemberOps {
+    discovered: MemberCheck,
+    contains: MemberCheck,
+    insert: unsafe extern "C" fn(*mut PlanRun, *const c_char),
+    variants: PlanCheck,
+    binds_lines: MemberCheck,
+    count_line: MemberAction,
+    name_rows: MemberAction,
+    path_rows: MemberAction,
+    walk_rows:
+        unsafe extern "C" fn(*mut PlanRun, MemberRowAdmission, *const MemberOps),
+}
+
+unsafe extern "C" fn admit_member_row(
+    run: *mut PlanRun,
+    path: *const c_char,
+    ops: *const MemberOps,
+) -> bool {
+    // SAFETY: The native hash walk lends one path and the operation table
+    // synchronously. Insertion touches the separate closure set.
+    unsafe {
+        let ops = &*ops;
+        if !(ops.discovered)(run, path) || (ops.contains)(run, path) {
+            return false;
+        }
+        (ops.insert)(run, path);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_expand_members(
+    run: *mut PlanRun,
+    paths: &MemberPaths,
+    ops: &MemberOps,
+) -> *const c_char {
+    // SAFETY: C owns the three arrays and their paths through the call.
+    // The callbacks preserve those arrays while querying or inserting members.
+    unsafe {
+        for index in 0..paths.changed_count {
+            let path = *paths.changed.add(index as usize);
+            if !(ops.contains)(run, path) {
+                (ops.insert)(run, path);
+            }
+        }
+        for index in 0..paths.dependent_count {
+            let path = *paths.dependents.add(index as usize);
+            if !(ops.discovered)(run, path) {
+                return c"dependent_not_discovered".as_ptr();
+            }
+            if !(ops.contains)(run, path) {
+                (ops.insert)(run, path);
+            }
+        }
+        let decline = (ops.variants)(run);
+        if !decline.is_null() {
+            return decline;
+        }
+        for index in 0..paths.line_doc_count {
+            let path = *paths.line_docs.add(index as usize);
+            if (ops.binds_lines)(run, path) && !(ops.contains)(run, path) {
+                (ops.insert)(run, path);
+                (ops.count_line)(run);
+            }
+        }
+        (ops.name_rows)(run);
+        (ops.path_rows)(run);
+        (ops.walk_rows)(run, admit_member_row, ops);
+    }
+    std::ptr::null()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

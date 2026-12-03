@@ -7287,6 +7287,174 @@ TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
     PASS();
 }
 
+typedef struct {
+    char steps[64];
+    const char *step_paths[64];
+    size_t step_count;
+    const char *keys[10];
+    const char *values[10];
+    size_t member_count;
+    const char *decline;
+    int row_dependents;
+} closure_members_trace_t;
+
+static void observe_closure_member_step(void *userdata, char step, const char *path) {
+    closure_members_trace_t *trace = userdata;
+    if (trace->step_count == sizeof(trace->steps) - 1) {
+        trace->steps[0] = '!';
+        return;
+    }
+    trace->steps[trace->step_count] = step;
+    trace->step_paths[trace->step_count++] = path;
+}
+
+static void observe_closure_member_entry(const char *key, void *value, void *userdata) {
+    closure_members_trace_t *trace = userdata;
+    if (trace->member_count < sizeof(trace->keys) / sizeof(trace->keys[0])) {
+        trace->keys[trace->member_count] = key;
+        trace->values[trace->member_count] = value;
+    }
+    trace->member_count++;
+}
+
+static void observe_closure_members(void *userdata, const char *decline,
+                                    const CBMHashTable *members, int row_dependents) {
+    closure_members_trace_t *trace = userdata;
+    trace->decline = decline;
+    trace->row_dependents = row_dependents;
+    cbm_ht_foreach(members, observe_closure_member_entry, trace);
+}
+
+static bool closure_member_has_identity(const closure_members_trace_t *trace, const char *path) {
+    for (size_t i = 0; i < trace->member_count; i++) {
+        if (trace->keys[i] == path && trace->values[i] == path) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool closure_member_row_steps(const closure_members_trace_t *trace, size_t start,
+                                     const char *path, const char *steps) {
+    for (size_t i = start; i < trace->step_count; i++) {
+        if (trace->steps[i] == 'D' && trace->step_paths[i] == path) {
+            for (size_t j = 0; steps[j]; j++) {
+                if (i + j >= trace->step_count || trace->step_paths[i + j] != path ||
+                    trace->steps[i + j] != steps[j]) {
+                    return false;
+                }
+            }
+            size_t end = i + strlen(steps);
+            return end == trace->step_count || trace->steps[end] == 'D';
+        }
+    }
+    return false;
+}
+
+TEST(pipeline_closure_member_admission_order) {
+    char changed[] = "changed.ts", same_change[] = "changed.ts";
+    char deleted[] = "gone.ts", seed[] = "seed.md", same_seed[] = "seed.md";
+    char graph[] = "graph.md", same_graph[] = "graph.md";
+    char variant[] = "variant.md", same_variant[] = "variant.md";
+    char line[] = "line.md", same_line[] = "line.md";
+    char row[] = "row.c", code[] = "code.c";
+    char absent_graph[] = "absent-graph.md", seeded_absent[] = "absent-graph.md";
+    char absent_line[] = "absent-line.md", absent_row[] = "absent-row.md";
+    cbm_file_info_t files[] = {
+        {.rel_path = seed, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = graph, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = variant, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = line, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = row, .language = CBM_LANG_C},
+        {.rel_path = code, .language = CBM_LANG_C},
+    };
+    char *changes[] = {changed, same_change, same_seed, deleted};
+    char *dependents[] = {graph, same_graph, same_seed};
+    char *line_docs[] = {absent_line, same_graph, same_variant, line, code, same_line};
+    cbm_doc_link_row_t rows[] = {
+        {.rel_path = same_line, .raw = "removedName", .reason = "missing"},
+        {.rel_path = same_graph, .raw = "lib/gone.ts::member", .reason = "ambiguous"},
+        {.rel_path = same_variant, .raw = "removedName", .reason = "missing"},
+        {.rel_path = row, .raw = "docs/gone.ts::member", .reason = "missing"},
+        {.rel_path = absent_row, .raw = "removedName", .reason = "missing"},
+        {.rel_path = code, .raw = "docs/gone.ts::member", .reason = "external"},
+    };
+    cbm_closure_members_test_input_t input = {
+        .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]),
+        .changed_paths = changes,
+        .changed_count = 3,
+        .deleted_count = 1,
+        .dependents = dependents,
+        .dependent_count = sizeof(dependents) / sizeof(dependents[0]),
+        .line_docs = line_docs,
+        .line_doc_count = sizeof(line_docs) / sizeof(line_docs[0]),
+        .rows = rows,
+        .row_count = sizeof(rows) / sizeof(rows[0]),
+        .preseed = seed,
+        .removed_name = "removedName",
+        .variant_path = same_variant,
+        .observe = observe_closure_member_step,
+    };
+    closure_members_trace_t mixed = {0};
+    input.userdata = &mixed;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_NULL(mixed.decline);
+    /* Row visitation follows the native hash table's order. Check each owner's
+     * callback sequence without imposing an order on different owners. */
+    static const char before_rows[] = "HIHH" "DHIDHDH" "V" "LLHLHLHILLH" "NMW";
+    size_t row_start = sizeof(before_rows) - 1;
+    ASSERT_TRUE(strncmp(mixed.steps, before_rows, row_start) == 0);
+    ASSERT_EQ(mixed.step_count - row_start, 10);
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_line, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_graph, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_variant, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, row, "DHI"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, absent_row, "D"));
+    ASSERT_EQ(mixed.member_count, 6);
+    ASSERT_TRUE(closure_member_has_identity(&mixed, changed));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, seed));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, graph));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, variant));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, line));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, row));
+    ASSERT_EQ(mixed.row_dependents, 1);
+
+    closure_members_trace_t line_only = {0};
+    input.row_count = 0;
+    input.userdata = &line_only;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_NULL(line_only.decline);
+    ASSERT_STR_EQ(line_only.steps, before_rows);
+    ASSERT_EQ(line_only.member_count, 5);
+    ASSERT_TRUE(closure_member_has_identity(&line_only, line));
+    ASSERT_EQ(line_only.row_dependents, 0);
+
+    closure_members_trace_t variant_fault = {0};
+    input.variant_decline = "variant_partner_query_failed";
+    input.userdata = &variant_fault;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_STR_EQ(variant_fault.decline, input.variant_decline);
+    ASSERT_STR_EQ(variant_fault.steps, "HIHHDHIDHDHV");
+    ASSERT_EQ(variant_fault.member_count, 3);
+
+    closure_members_trace_t missing = {0};
+    char *missing_dependents[] = {absent_graph, graph};
+    input.changed_count = 1;
+    input.dependents = missing_dependents;
+    input.dependent_count = sizeof(missing_dependents) / sizeof(missing_dependents[0]);
+    input.preseed = seeded_absent;
+    input.userdata = &missing;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_STR_EQ(missing.decline, "dependent_not_discovered");
+    ASSERT_STR_EQ(missing.steps, "HID");
+    ASSERT_TRUE(missing.step_paths[2] == absent_graph);
+    ASSERT_EQ(missing.member_count, 2);
+    ASSERT_TRUE(closure_member_has_identity(&missing, changed));
+    ASSERT_TRUE(closure_member_has_identity(&missing, seeded_absent));
+    PASS();
+}
+
 TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_body_XXXXXX");
@@ -38858,6 +39026,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_sql_table_rename_drops_stale_lineage);
     RUN_TEST(pipeline_dbt_jinja_lineage);
     RUN_TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold);
+    RUN_TEST(pipeline_closure_member_admission_order);
     RUN_TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full);
     RUN_TEST(pipeline_incremental_root_path_refreshed_across_directories);
     RUN_TEST(pipeline_closure_repair_removed_def_drops_dependent_edge);
