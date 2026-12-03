@@ -245,10 +245,9 @@ static bool pc_snapshot_equal(pc_fixture_t *f, const pc_snapshot_t *before) {
     return pc_files_equal(f->db, f->saved) && pc_generation(f->db, now) &&
         strcmp(now, before->generation) == 0;
 }
-static int pc_run_with_coverage_reference(pc_fixture_t *f, cbm_index_mode_t mode, unsigned faults,
-                                          void (*hook)(cbm_pipeline_t *, const char *, void *),
-                                          void *ctx, cbm_incremental_route_t *route,
-                                          bool coverage_reference) {
+static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, unsigned faults,
+                  void (*hook)(cbm_pipeline_t *, const char *, void *), void *ctx,
+                  cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
     if (getenv("CBM_INDEX_SINGLE_THREAD") == NULL && !pc_parallel_inputs(f, mode)) return -997;
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, f->db, mode);
@@ -257,18 +256,11 @@ static int pc_run_with_coverage_reference(pc_fixture_t *f, cbm_index_mode_t mode
     cbm_pipeline_set_persistence(p, false);
     if (hook) cbm_pipeline_set_before_publish_hook_for_tests(p, hook, ctx);
     cbm_pipeline_test_set_fault_mask(p, faults);
-    if (coverage_reference)
-        cbm_pipeline_test_closure_coverage_use_c_once();
     int rc = named ? cbm_pipeline_run(p) : -998;
     if (route) *route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(p);
     cbm_pipeline_incremental_test_reset_faults();
     return rc;
-}
-static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, unsigned faults,
-                  void (*hook)(cbm_pipeline_t *, const char *, void *), void *ctx,
-                  cbm_incremental_route_t *route) {
-    return pc_run_with_coverage_reference(f, mode, faults, hook, ctx, route, false);
 }
 static bool pc_seed(pc_fixture_t *f, const char *config) {
     return pc_source_write(f, "unit.c", pc_legacy_source) &&
@@ -403,7 +395,7 @@ static bool pc_seed_coverage(pc_fixture_t *fixture, int *ignored_stored, int *ig
     return ok;
 }
 
-static int pc_closure_coverage(bool reference) {
+TEST(pipeline_conventions_closure_commits_coverage_rows_and_metadata) {
     ASSERT_EQ(pc_init_status, 0);
     pc_env_t env;
     pc_fixture_t fixture = {0};
@@ -417,9 +409,7 @@ static int pc_closure_coverage(bool reference) {
                   pc_seed_coverage(&fixture, &ignored_stored, &ignored_total);
     bool changed = seeded && pc_source_write(&fixture, "unit.c", pc_bad_source);
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run_with_coverage_reference(&fixture, CBM_MODE_FULL, 0, NULL, NULL,
-                                                      &route, reference)
-                     : -999;
+    int rc = changed ? pc_run(&fixture, CBM_MODE_FULL, 0, NULL, NULL, &route) : -999;
     bool graph = rc == 0 && pc_generation(fixture.db, published) &&
                  strcmp(baseline, published) != 0 && pc_ordinary_graph(fixture.db, "preserved") &&
                  pc_no_roles(fixture.db);
@@ -471,11 +461,6 @@ static int pc_closure_coverage(bool reference) {
     ASSERT_TRUE(metadata);
     ASSERT_TRUE(cleanup);
     PASS();
-}
-
-TEST(pipeline_conventions_closure_commits_coverage_rows_and_metadata) {
-    ASSERT_EQ(pc_closure_coverage(true), 0);
-    return pc_closure_coverage(false);
 }
 
 typedef struct { pc_fixture_t *fixture; int called; bool staged, written; } pc_hook_t;

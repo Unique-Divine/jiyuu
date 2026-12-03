@@ -133,12 +133,6 @@ void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn ob
     atomic_store(&g_incr_test_patch_pending, true);
 }
 
-static atomic_bool g_incr_test_coverage_use_c;
-
-void cbm_pipeline_test_closure_coverage_use_c_once(void) {
-    atomic_store(&g_incr_test_coverage_use_c, true);
-}
-
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -183,7 +177,6 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
     atomic_store(&g_incr_test_rebuild_pending, false);
     atomic_store(&g_incr_test_patch_pending, false);
-    atomic_store(&g_incr_test_coverage_use_c, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -4645,52 +4638,9 @@ static bool closure_coverage_capacity(const cbm_closure_coverage_input_t *input,
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static void closure_coverage_build_c(const cbm_closure_coverage_input_t *input,
-                                     cbm_coverage_row_t *rows, bool rows_available,
-                                     cbm_closure_coverage_result_t *result) {
-    int n = 0;
-    if (rows) {
-        for (int i = 0; i < input->old_count; i++) {
-            cbm_coverage_row_t old = input->old_rows[i];
-            bool by_design = old.kind && strncmp(old.kind, "not_indexed", 11) == 0;
-            if (!by_design && old.rel_path && !cbm_ht_get(input->stale, old.rel_path)) {
-                rows[n++] = old;
-            }
-        }
-        for (int i = 0; i < input->error_count; i++) {
-            const cbm_file_error_t *error = &input->errors[i];
-            rows[n++] = (cbm_coverage_row_t){error->path, error->phase, error->reason};
-        }
-        for (int i = 0; i < input->unresolved_count; i++) {
-            rows[n++] = input->unresolved[i];
-        }
-        for (int i = 0; i < input->excluded_count; i++) {
-            rows[n++] =
-                (cbm_coverage_row_t){input->excluded[i], "not_indexed_dir", "excluded subtree"};
-        }
-        for (int i = 0; i < input->ignored_count; i++) {
-            const cbm_ignored_file_t *ignored = &input->ignored[i];
-            rows[n++] =
-                (cbm_coverage_row_t){ignored->rel_path, "not_indexed_file", ignored->reason};
-        }
-    }
-    *result = (cbm_closure_coverage_result_t){
-        .recording_status = !rows_available                               ? "unavailable"
-                            : input->ignored_total > input->ignored_count ? "truncated"
-                                                                          : "complete",
-        .count = n,
-        .unresolved_complete =
-            rows_available && input->current_complete && input->retained_complete,
-    };
-}
-
-void cbm_pipeline_test_closure_coverage(bool reference, const cbm_closure_coverage_input_t *input,
+void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
                                         cbm_coverage_row_t *rows, bool rows_available,
                                         cbm_closure_coverage_result_t *result) {
-    if (reference) {
-        closure_coverage_build_c(input, rows, rows_available, result);
-        return;
-    }
     size_t capacity = 0;
     bool valid = closure_coverage_capacity(input, &capacity);
     closure_coverage_build_rust(input, rows, capacity, valid && rows_available, result);
@@ -4717,14 +4667,7 @@ static int closure_execute_publish(closure_run_t *run) {
     }
     bool available = valid && (capacity == 0 || run->cov != NULL);
     cbm_closure_coverage_result_t payload;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (atomic_exchange(&g_incr_test_coverage_use_c, false)) {
-        closure_coverage_build_c(&coverage, run->cov, available, &payload);
-    } else
-#endif
-    {
-        closure_coverage_build_rust(&coverage, run->cov, capacity, available, &payload);
-    }
+    closure_coverage_build_rust(&coverage, run->cov, capacity, available, &payload);
 
     cbm_pipeline_generation_t generation = {
         .gbuf = NULL,
