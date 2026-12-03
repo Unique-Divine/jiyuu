@@ -6121,6 +6121,42 @@ TEST(jlsp_cross_batch_regression) {
     PASS();
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+extern uint32_t cbm_java_test_cross_parse_count(void);
+
+TEST(jlsp_cross_batch_uses_cached_tree) {
+    const char source[] = "class Main { void run(String s) { s.length(); } }";
+    const uint32_t len = sizeof(source) - 1;
+    TSTree *tree = cbm_java_parse_cross_tree(source, len);
+    ASSERT_NOT_NULL(tree);
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
+
+    CBMBatchJavaLSPFile file = {
+        .source = source, .source_len = (int)len, .module_qn = "fixture", .cached_tree = tree,
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray cached = {0}, fresh = {0};
+    uint32_t before = cbm_java_test_cross_parse_count();
+    cbm_batch_java_lsp_cross(&arena, &file, 1, &cached);
+    uint32_t after_cached = cbm_java_test_cross_parse_count();
+    file.cached_tree = NULL;
+    cbm_batch_java_lsp_cross(&arena, &file, 1, &fresh);
+    uint32_t after_fresh = cbm_java_test_cross_parse_count();
+
+    int cached_status = jlsp_check_cross_parse_calls(&cached, source, len, 1);
+    int fresh_status = jlsp_check_cross_parse_calls(&fresh, source, len, 1);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+
+    ASSERT_EQ(0, after_cached - before);
+    ASSERT_EQ(1, after_fresh - after_cached);
+    ASSERT_EQ(0, cached_status);
+    ASSERT_EQ(0, fresh_status);
+    PASS();
+}
+#endif
+
 TEST(jlsp_import_table_regression) {
     enum { NORMAL, NO_CONTEXT, NO_NAME, NO_TARGET, EMPTY_STRINGS };
     const char *simple = "class Main { void run(Alias p) { p.hit(); } }";
@@ -6742,6 +6778,9 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_fallback_regression);
     RUN_TEST(jlsp_cross_parser_regression);
     RUN_TEST(jlsp_cross_batch_regression);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(jlsp_cross_batch_uses_cached_tree);
+#endif
     RUN_TEST(jlsp_import_table_regression);
     RUN_TEST(jlsp_enclosing_classes_regression);
     RUN_TEST(jlsp_project_prefix_regression);

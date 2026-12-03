@@ -108,6 +108,17 @@ unsafe extern "C" {
     );
 }
 
+#[cfg(feature = "native-engine-test-seams")]
+thread_local! {
+    static CROSS_PARSE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "native-engine-test-seams")]
+#[unsafe(no_mangle)]
+extern "C" fn cbm_java_test_cross_parse_count() -> u32 {
+    CROSS_PARSE_COUNT.get()
+}
+
 /// # Safety
 ///
 /// The source lends `len` readable bytes. The caller owns any returned tree.
@@ -116,6 +127,9 @@ unsafe extern "C" fn cbm_java_parse_cross_tree(
     source: *const c_char,
     len: u32,
 ) -> *mut RawTree {
+    #[cfg(feature = "native-engine-test-seams")]
+    CROSS_PARSE_COUNT.set(CROSS_PARSE_COUNT.get().wrapping_add(1));
+
     // SAFETY: A new parser is private to this call. The source stays live
     // for the parse, and the Java grammar lives for the process.
     unsafe {
