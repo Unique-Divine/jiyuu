@@ -3149,85 +3149,9 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     return change > 0 ? "python_namespace_changed" : NULL;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool closure_is_swift_manifest(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return strcmp(slash ? slash + SKIP_ONE : path, "Package.swift") == 0;
-}
-
-static const cbm_file_hash_t *closure_next_swift_manifest(const cbm_file_hash_t *rows, int count,
-                                                          int *cursor) {
-    while (*cursor < count) {
-        const cbm_file_hash_t *row = &rows[(*cursor)++];
-        if (closure_is_swift_manifest(row->rel_path)) {
-            return row;
-        }
-    }
-    return NULL;
-}
-
-static bool closure_manifest_rows_valid(const cbm_file_hash_t *rows, int count) {
-    if (count < 0 || (count > 0 && !rows)) {
-        return false;
-    }
-    for (int i = 0; i < count; i++) {
-        if (!rows[i].rel_path || !rows[i].sha256) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool closure_metadata_current_c(bool metadata_current, const cbm_file_hash_t *stored,
-                                     int stored_count, const cbm_file_hash_t *fresh,
-                                     int fresh_count) {
-    if (!metadata_current || !closure_manifest_rows_valid(stored, stored_count) ||
-        !closure_manifest_rows_valid(fresh, fresh_count)) {
-        return false;
-    }
-    CBMHashTable *by_path = cbm_ht_create(CBM_SZ_64);
-    if (!by_path) {
-        return false;
-    }
-    int new_cursor = 0;
-    int new_count = 0;
-    const cbm_file_hash_t *row = closure_next_swift_manifest(fresh, fresh_count, &new_cursor);
-    while (row) {
-        cbm_ht_set(by_path, row->rel_path, (void *)row->sha256);
-        new_count++;
-        row = closure_next_swift_manifest(fresh, fresh_count, &new_cursor);
-    }
-    bool current = cbm_ht_count(by_path) == (uint32_t)new_count;
-    int old_cursor = 0;
-    int old_count = 0;
-    row = closure_next_swift_manifest(stored, stored_count, &old_cursor);
-    while (current && row) {
-        const char *sha = cbm_ht_get(by_path, row->rel_path);
-        current = sha && strcmp(sha, row->sha256) == 0;
-        old_count++;
-        row = closure_next_swift_manifest(stored, stored_count, &old_cursor);
-    }
-    cbm_ht_free(by_path);
-    return current && old_count == new_count;
-}
-#endif
-
 extern bool mori_closure_swift_metadata_current(bool metadata_current,
                                                 const cbm_file_hash_t *stored, int stored_count,
                                                 const cbm_file_hash_t *fresh, int fresh_count);
-
-static bool closure_metadata_current(bool metadata_current, const cbm_file_hash_t *stored,
-                                     int stored_count, const cbm_file_hash_t *fresh,
-                                     int fresh_count) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_SWIFT_METADATA_C")) {
-        return closure_metadata_current_c(metadata_current, stored, stored_count, fresh,
-                                          fresh_count);
-    }
-#endif
-    return mori_closure_swift_metadata_current(metadata_current, stored, stored_count, fresh,
-                                               fresh_count);
-}
 
 /* closure_graphql_decline over the completed closure. On a decline the
  * plan's file list is released. */
@@ -4605,9 +4529,9 @@ static cbm_index_plan_result_t staged_generation_plan(void *data) {
     staged_generation_proof_t *proof = data;
     /* SwiftPM target paths are global resolution inputs. Compare them before
      * allowing a source-only closure repair. */
-    proof->metadata_current =
-        closure_metadata_current(proof->metadata_current, proof->stored, proof->stored_count,
-                                 proof->baseline, proof->baseline_count);
+    proof->metadata_current = mori_closure_swift_metadata_current(
+        proof->metadata_current, proof->stored, proof->stored_count, proof->baseline,
+        proof->baseline_count);
     if (proof->metadata_current &&
         closure_try_plan(proof->pipeline, proof->store, proof->project, proof->files,
                          proof->file_count, proof->stored, proof->stored_count, proof->baseline,
