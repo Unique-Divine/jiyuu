@@ -2201,7 +2201,7 @@ void cbm_pipeline_incremental_test_reset_faults(void);
 /* Observe one closure rehydration using a private staged fault when requested. */
 typedef void (*cbm_pipeline_test_rehydrate_step_fn)(void *userdata, char step, int result);
 void cbm_pipeline_incremental_test_rehydrate_schedule_once(
-    bool reference, char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata);
+    char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata);
 
 /* Observe the assembled definitions from the next rehydration. A negative
  * worker index selects the control run with no injected failure. */
