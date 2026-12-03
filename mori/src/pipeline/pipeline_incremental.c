@@ -488,6 +488,51 @@ static void *manifest_hash_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    bool (*start)(void *, int);
+    void (*run_inline)(void *, int);
+    void (*join)(void *, int);
+} native_worker_ops_t;
+
+extern void mori_run_workers(void *run, const native_worker_ops_t *ops, int workers);
+
+typedef struct {
+    cbm_thread_t *threads;
+    manifest_hash_worker_t *workers;
+} manifest_hash_run_t;
+
+static bool manifest_hash_worker_start(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+    return cbm_thread_create(&run->threads[worker], 0, manifest_hash_worker,
+                             &run->workers[worker]) == 0;
+}
+
+static void manifest_hash_worker_inline(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+    (void)manifest_hash_worker(&run->workers[worker]);
+}
+
+static void manifest_hash_worker_join(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+    cbm_thread_join(&run->threads[worker]);
+}
+
+static void manifest_hash_run_workers(manifest_hash_worker_t args, cbm_thread_t *threads,
+                                      manifest_hash_worker_t *workers) {
+    for (int w = 0; w < args.worker_count; w++) {
+        workers[w] = args;
+        workers[w].worker_id = w;
+    }
+
+    static const native_worker_ops_t ops = {
+        .start = manifest_hash_worker_start,
+        .run_inline = manifest_hash_worker_inline,
+        .join = manifest_hash_worker_join,
+    };
+    manifest_hash_run_t run = {.threads = threads, .workers = workers};
+    mori_run_workers(&run, &ops, args.worker_count);
+}
+
 enum { MANIFEST_PARALLEL_MIN_FILES = 64 };
 
 typedef struct {
@@ -542,38 +587,16 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
         cbm_thread_t *threads = calloc((size_t)hash_workers, sizeof(cbm_thread_t));
         manifest_hash_worker_t *workers = calloc((size_t)hash_workers, sizeof(*workers));
         if (shas && mtimes && sizes && rcs && threads && workers) {
-            int spawned = 0;
-            for (int w = 0; w < hash_workers; w++) {
-                workers[w] = (manifest_hash_worker_t){.files = files,
-                                                      .file_count = file_count,
-                                                      .worker_id = w,
-                                                      .worker_count = hash_workers,
-                                                      .shas = shas,
-                                                      .mtimes = mtimes,
-                                                      .sizes = sizes,
-                                                      .rcs = rcs};
-                if (cbm_thread_create(&threads[w], 0, manifest_hash_worker, &workers[w]) != 0) {
-                    break;
-                }
-                spawned++;
-            }
-            /* Workers that failed to spawn leave their stride to this
-             * thread: run the remaining strides inline so every index is
-             * covered exactly once. */
-            for (int w = spawned; w < hash_workers; w++) {
-                workers[w] = (manifest_hash_worker_t){.files = files,
-                                                      .file_count = file_count,
-                                                      .worker_id = w,
-                                                      .worker_count = hash_workers,
-                                                      .shas = shas,
-                                                      .mtimes = mtimes,
-                                                      .sizes = sizes,
-                                                      .rcs = rcs};
-                (void)manifest_hash_worker(&workers[w]);
-            }
-            for (int w = 0; w < spawned; w++) {
-                cbm_thread_join(&threads[w]);
-            }
+            manifest_hash_worker_t args = {
+                .files = files,
+                .file_count = file_count,
+                .worker_count = hash_workers,
+                .shas = shas,
+                .mtimes = mtimes,
+                .sizes = sizes,
+                .rcs = rcs,
+            };
+            manifest_hash_run_workers(args, threads, workers);
             for (int i = 0; rc == 0 && i < file_count; i++) {
                 if (rcs[i] == 1) {
                     continue;
@@ -2339,16 +2362,8 @@ typedef struct {
 #endif
 } rehydrate_workers_t;
 
-typedef struct {
-    bool (*start)(rehydrate_workers_t *, int);
-    void (*run_inline)(rehydrate_workers_t *, int);
-    void (*join)(rehydrate_workers_t *, int);
-} rehydrate_worker_ops_t;
-
-extern void mori_closure_rehydrate_workers(rehydrate_workers_t *run,
-                                           const rehydrate_worker_ops_t *ops, int workers);
-
-static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
+static bool rehydrate_worker_start(void *data, int worker) {
+    rehydrate_workers_t *run = data;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (worker == run->fail_worker) {
         run->failed_worker = worker;
@@ -2358,11 +2373,13 @@ static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
     return cbm_thread_create(&run->threads[worker], 0, rehydrate_worker, &run->args[worker]) == 0;
 }
 
-static void rehydrate_worker_run_inline(rehydrate_workers_t *run, int worker) {
+static void rehydrate_worker_run_inline(void *data, int worker) {
+    rehydrate_workers_t *run = data;
     (void)rehydrate_worker(&run->args[worker]);
 }
 
-static void rehydrate_worker_join(rehydrate_workers_t *run, int worker) {
+static void rehydrate_worker_join(void *data, int worker) {
+    rehydrate_workers_t *run = data;
     cbm_thread_join(&run->threads[worker]);
 }
 
@@ -4132,12 +4149,12 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
             .failed_worker = -1,
 #endif
         };
-        static const rehydrate_worker_ops_t ops = {
+        static const native_worker_ops_t ops = {
             .start = rehydrate_worker_start,
             .run_inline = rehydrate_worker_run_inline,
             .join = rehydrate_worker_join,
         };
-        mori_closure_rehydrate_workers(&work, &ops, workers);
+        mori_run_workers(&work, &ops, workers);
         free(threads);
         free(wargs);
         bool decode_ok = true;
