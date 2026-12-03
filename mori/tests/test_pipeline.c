@@ -7510,7 +7510,6 @@ TEST(pipeline_closure_surface_partition_targets_order) {
          .trace = "AGP"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        partition_test_trace_t native = {0};
         partition_test_trace_t trace = {0};
         cbm_surface_partition_test_input_t input = {
             .paths = cases[i].paths,
@@ -7523,32 +7522,9 @@ TEST(pipeline_closure_surface_partition_targets_order) {
             .fail_target_alloc = cases[i].fail_alloc,
             .fail_name_check = cases[i].fail_name_check,
             .observe = observe_surface_partition_trace,
-            .userdata = &native,
+            .userdata = &trace,
         };
-        ASSERT_TRUE(
-            cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result, true));
-        input.userdata = &trace;
-        ASSERT_TRUE(
-            cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result, false));
-        if (native.decline) {
-            ASSERT_STR_EQ(trace.decline, native.decline);
-        } else {
-            ASSERT_NULL(trace.decline);
-        }
-        ASSERT_STR_EQ(trace.trace, native.trace);
-        ASSERT_EQ(trace.trace_count, native.trace_count);
-        ASSERT_TRUE(trace.first_stored == native.first_stored);
-        ASSERT_TRUE(trace.first_fresh == native.first_fresh);
-        ASSERT_EQ(trace.targets_allocated, native.targets_allocated);
-        ASSERT_EQ(trace.dep_count, native.dep_count);
-        ASSERT_EQ(trace.body_count, native.body_count);
-        ASSERT_TRUE(trace.body[0] == native.body[0]);
-        ASSERT_EQ(trace.surface_changed, native.surface_changed);
-        ASSERT_EQ(trace.deleted_scope_changed, native.deleted_scope_changed);
-        ASSERT_EQ(trace.removed_changed, native.removed_changed);
-        ASSERT_EQ(trace.removed_deleted, native.removed_deleted);
-        ASSERT_EQ(trace.removed_before_scope_decline, native.removed_before_scope_decline);
-        ASSERT_EQ(trace.removed_count, native.removed_count);
+        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
         if (cases[i].decline) {
             ASSERT_STR_EQ(trace.decline, cases[i].decline);
         } else {
@@ -7563,7 +7539,6 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         ASSERT_EQ(trace.body_count, cases[i].body ? 1 : 0);
         ASSERT_TRUE(trace.body[0] == cases[i].body);
         for (int target = 0; target < trace.dep_count; target++) {
-            ASSERT_TRUE(trace.dep[target] == native.dep[target]);
             ASSERT_TRUE(trace.dep[target] == cases[i].dep[target]);
         }
         ASSERT_EQ(trace.surface_changed, cases[i].changed_count);
@@ -8629,14 +8604,12 @@ static bool incremental_entry_fixture_sql(const char *path, const char *sql) {
 typedef struct {
     unsigned calls;
     const char *cause;
-    bool reference;
 } partition_decline_probe_t;
 
-static void observe_partition_decline(void *userdata, const char *decline, bool reference) {
+static void observe_partition_decline(void *userdata, const char *decline) {
     partition_decline_probe_t *probe = userdata;
     probe->calls++;
     probe->cause = decline;
-    probe->reference = reference;
 }
 
 static int partition_surface_index(const cbm_lsp_surface_row_t *rows, int count, const char *path) {
@@ -8648,7 +8621,7 @@ static int partition_surface_index(const cbm_lsp_surface_row_t *rows, int count,
     return -1;
 }
 
-static int check_missing_stored_surface_declines_to_full(bool reference) {
+TEST(pipeline_closure_missing_stored_surface_declines_to_full) {
     static const char project[] = "partition-missing";
     static const char changed[] = "export function closureProbeHelper(x: number): string {\n"
                                   "  return String(x + 11);\n"
@@ -8698,10 +8671,10 @@ static int check_missing_stored_surface_declines_to_full(bool reference) {
     ASSERT_TRUE(cbm_pipeline_set_project_name(p, project));
     cbm_pipeline_incremental_test_reset_faults();
     partition_decline_probe_t probe = {0};
-    cbm_pipeline_test_surface_partition_observe_once(reference, observe_partition_decline, &probe);
+    cbm_pipeline_test_surface_partition_observe_once(observe_partition_decline, &probe);
     int rebuilt = cbm_pipeline_run(p);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
-    cbm_pipeline_test_surface_partition_observe_once(false, NULL, NULL);
+    cbm_pipeline_test_surface_partition_observe_once(NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_free(p);
 
@@ -8731,7 +8704,6 @@ static int check_missing_stored_surface_declines_to_full(bool reference) {
     ASSERT_TRUE(only_lib_removed);
     ASSERT_EQ(rebuilt, 0);
     ASSERT_EQ(probe.calls, 1);
-    ASSERT_EQ(probe.reference, reference);
     ASSERT_STR_EQ(probe.cause, "missing_surface_row");
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_TRUE(surface_restored);
@@ -8739,11 +8711,6 @@ static int check_missing_stored_surface_declines_to_full(bool reference) {
     ASSERT_EQ(refs, 1);
     ASSERT_EQ(stages, 0);
     PASS();
-}
-
-TEST(pipeline_closure_missing_stored_surface_declines_to_full) {
-    ASSERT_EQ(check_missing_stored_surface_declines_to_full(true), 0);
-    return check_missing_stored_surface_declines_to_full(false);
 }
 
 TEST(pipeline_closure_snapshot_purge_callback_order) {
