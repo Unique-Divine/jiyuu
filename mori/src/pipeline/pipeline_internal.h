@@ -2343,7 +2343,7 @@ typedef struct {
 
 typedef void (*cbm_closure_variant_test_report_fn)(void *, const char *, const CBMHashTable *);
 bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
-                                        cbm_closure_variant_test_report_fn report);
+                                        cbm_closure_variant_test_report_fn report, bool reference);
 
 typedef void (*cbm_closure_member_test_observer_fn)(void *, char, const char *);
 typedef struct {

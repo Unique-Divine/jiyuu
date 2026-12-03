@@ -7420,14 +7420,25 @@ static void report_closure_variants(void *data, const char *decline,
 
 static int check_closure_variants(cbm_closure_variant_test_input_t *input, variant_trace_t *trace,
                                    int queries, const char *events, const char *decline) {
-    trace->frontiers_match = true;
-    trace->queries = 0;
-    trace->event_count = 0;
+    variant_trace_t native = *trace;
+    native.frontiers_match = trace->frontiers_match = true;
+    native.queries = trace->queries = 0;
+    native.event_count = trace->event_count = 0;
+    memset(native.events, 0, sizeof(native.events));
     memset(trace->events, 0, sizeof(trace->events));
+    input->userdata = &native;
+    ASSERT_TRUE(cbm_pipeline_test_closure_variants(input, report_closure_variants, true));
     input->userdata = trace;
-    ASSERT_TRUE(cbm_pipeline_test_closure_variants(input, report_closure_variants));
-    ASSERT_TRUE(trace->frontiers_match);
-    ASSERT_TRUE(trace->membership_matches);
+    ASSERT_TRUE(cbm_pipeline_test_closure_variants(input, report_closure_variants, false));
+    ASSERT_TRUE(native.frontiers_match && trace->frontiers_match);
+    ASSERT_TRUE(native.membership_matches && trace->membership_matches);
+    ASSERT_EQ(native.queries, trace->queries);
+    ASSERT_STR_EQ(native.events, trace->events);
+    if (native.decline) {
+        ASSERT_STR_EQ(trace->decline, native.decline);
+    } else {
+        ASSERT_NULL(trace->decline);
+    }
     ASSERT_EQ(trace->queries, queries);
     ASSERT_STR_EQ(trace->events, events);
     if (decline) {

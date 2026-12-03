@@ -2593,7 +2593,8 @@ static void closure_variant_release_frontier(closure_variants_t *run) {
  * relates them is a function of the definition's own path, name and linkage,
  * so re-parsing the changed file alone writes what a full index writes; the
  * group is formed where it is read (store_impact.c), never stored. */
-static const char *closure_add_variant_partners(closure_variants_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static const char *closure_add_variant_partners_c(closure_variants_t *run) {
     if (!closure_variant_prepare(run)) {
         return "alloc";
     }
@@ -2629,9 +2630,67 @@ static const char *closure_add_variant_partners(closure_variants_t *run) {
     return decline;
 }
 
+#endif
+
+/* A query borrows the current frontier and hands out its native batch until
+ * release. Reuse the frontier buffer only after the query returns. */
+static int closure_variant_query_next(closure_variants_t *run, const char *const **partners) {
+    bool ok = closure_variant_query(run);
+    run->pending_count = 0;
+    *partners = (const char *const *)run->partners;
+    return ok ? run->partner_count : -1;
+}
+
+static bool closure_variant_has_pending(const closure_variants_t *run) {
+    return run->pending_count > 0;
+}
+
+typedef struct {
+    bool (*prepare)(closure_variants_t *);
+    bool (*has_pending)(const closure_variants_t *);
+    int (*query_next)(closure_variants_t *, const char *const **);
+    const char *(*canonical)(const closure_variants_t *, const char *);
+    bool (*deleted)(const closure_variants_t *, const char *);
+    bool (*contains)(const closure_variants_t *, const char *);
+    void (*insert)(closure_variants_t *, const char *);
+    bool (*push)(closure_variants_t *, const char *);
+    void (*release_batch)(closure_variants_t *);
+    void (*release_frontier)(closure_variants_t *);
+} closure_variant_ops_t;
+
+extern const char *mori_closure_expand_variants(closure_variants_t *run, int max_rounds,
+                                                 const closure_variant_ops_t *ops);
+
+static const char *closure_add_variant_partners_rust(closure_variants_t *run) {
+    static const closure_variant_ops_t ops = {
+        .prepare = closure_variant_prepare,
+        .has_pending = closure_variant_has_pending,
+        .query_next = closure_variant_query_next,
+        .canonical = closure_variant_canonical,
+        .deleted = closure_variant_deleted,
+        .contains = closure_variant_contains,
+        .insert = closure_variant_insert,
+        .push = closure_variant_push,
+        .release_batch = closure_variant_release_batch,
+        .release_frontier = closure_variant_release_frontier,
+    };
+    return mori_closure_expand_variants(run, CLOSURE_VARIANT_ROUNDS_MAX, &ops);
+}
+
+static const char *closure_add_variant_partners(closure_variants_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    char reference[CBM_SZ_16];
+    if (cbm_safe_getenv("CBM_TEST_CLOSURE_VARIANTS_C", reference, sizeof(reference), NULL) &&
+        strcmp(reference, "1") == 0) {
+        return closure_add_variant_partners_c(run);
+    }
+#endif
+    return closure_add_variant_partners_rust(run);
+}
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
-                                        cbm_closure_variant_test_report_fn report) {
+                                        cbm_closure_variant_test_report_fn report, bool reference) {
     closure_variants_t run = {
         .closure_set = cbm_ht_create(0),
         .files_by_path = cbm_ht_create(0),
@@ -2650,7 +2709,8 @@ bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *
         if (input->preseed) {
             cbm_ht_set(run.closure_set, input->preseed, (void *)input->preseed);
         }
-        const char *decline = closure_add_variant_partners(&run);
+        const char *decline = reference ? closure_add_variant_partners_c(&run)
+                                        : closure_add_variant_partners_rust(&run);
         report(input->userdata, decline, run.closure_set);
     }
     cbm_ht_free(run.files_by_path);
