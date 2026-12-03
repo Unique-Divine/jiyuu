@@ -8400,18 +8400,15 @@ TEST(pipeline_closure_snapshot_purge_callback_order) {
         {'I', "DI"},  {'A', "DIA"},   {'S', "DIAS"}, {'P', "DIASP"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        char c_trace[6], rust_trace[6];
-        bool c_ok = cbm_pipeline_incremental_test_purge_trace(true, cases[i].fail, c_trace);
-        bool rust_ok = cbm_pipeline_incremental_test_purge_trace(false, cases[i].fail, rust_trace);
-        ASSERT_STR_EQ(c_trace, cases[i].trace);
-        ASSERT_STR_EQ(rust_trace, c_trace);
-        ASSERT_EQ(c_ok, !cases[i].fail || cases[i].fail == 'D');
-        ASSERT_EQ(rust_ok, c_ok);
+        char trace[6];
+        bool ok = cbm_pipeline_incremental_test_purge_trace(cases[i].fail, trace);
+        ASSERT_STR_EQ(trace, cases[i].trace);
+        ASSERT_EQ(ok, !cases[i].fail || cases[i].fail == 'D');
     }
     PASS();
 }
 
-static int check_closure_snapshot_purge_sql_failure(bool reference) {
+TEST(pipeline_closure_snapshot_purge_failure_preserves_db) {
     char repo[] = "/tmp/cbm_closure_purge_sql_fault_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512];
@@ -8440,7 +8437,7 @@ static int check_closure_snapshot_purge_sql_failure(bool reference) {
 
     /* Call the real incremental entry directly so full fallback cannot hide
      * what the closure did to the live generation. */
-    cbm_pipeline_incremental_test_purge_once(reference, true);
+    cbm_pipeline_incremental_test_fail_purge_sql_once();
     int faulted = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
     bool fault_hit = cbm_pipeline_incremental_test_purge_sql_failed();
@@ -8456,7 +8453,6 @@ static int check_closure_snapshot_purge_sql_failure(bool reference) {
 
     p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
-    cbm_pipeline_incremental_test_purge_once(reference, false);
     int retry = cbm_pipeline_run(p);
     cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_incremental_test_reset_faults();
@@ -8481,12 +8477,6 @@ static int check_closure_snapshot_purge_sql_failure(bool reference) {
     ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(retry_refs, 1);
     ASSERT_EQ(retry_stages, 0);
-    PASS();
-}
-
-TEST(pipeline_closure_snapshot_purge_failure_preserves_db) {
-    ASSERT_EQ(check_closure_snapshot_purge_sql_failure(true), 0);
-    ASSERT_EQ(check_closure_snapshot_purge_sql_failure(false), 0);
     PASS();
 }
 
