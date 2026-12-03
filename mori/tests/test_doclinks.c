@@ -1090,6 +1090,10 @@ TEST(doclinks_cs_scope_bounds) {
          CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nT\t0\t1\t8\tc\t-\tLocal\t\t\nX\t5\t6\nX\t2\t5\nX\t3\t4", true,
          CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary.Nested", true, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_MISSING},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary..Nested", false, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nR\t1\t1\t1\t10\tCycle", false, CBM_DOCLINK_UNRESOLVED,
          CBM_DOCLINK_REASON_GRAPH_GAP},
     };
@@ -1368,6 +1372,8 @@ static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
         int delta;
     } changes[] = {
         {marker, marker, CBM_DOCLINK_DELTA_LOCAL},
+        {"cs1\n!\trejected\n", "cs1\n!\trejected\n\n", CBM_DOCLINK_DELTA_GLOBAL},
+        {"cs1\n", "cs1\n\n", CBM_DOCLINK_DELTA_LOCAL},
         {marker, empty, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, marker, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, source->doc_scope, CBM_DOCLINK_DELTA_LOCAL},
