@@ -7351,33 +7351,6 @@ static bool closure_member_row_steps(const closure_members_trace_t *trace, size_
     return false;
 }
 
-static int check_closure_member_parity(cbm_closure_members_test_input_t *input,
-                                       closure_members_trace_t *rust) {
-    closure_members_trace_t native = {0};
-    input->userdata = &native;
-    ASSERT_TRUE(cbm_pipeline_test_closure_members(input, observe_closure_members, true));
-    input->userdata = rust;
-    ASSERT_TRUE(cbm_pipeline_test_closure_members(input, observe_closure_members, false));
-    if (native.decline) {
-        ASSERT_STR_EQ(rust->decline, native.decline);
-    } else {
-        ASSERT_NULL(rust->decline);
-    }
-    ASSERT_EQ(rust->row_dependents, native.row_dependents);
-    ASSERT_STR_EQ(rust->steps, native.steps);
-    ASSERT_EQ(rust->step_count, native.step_count);
-    for (size_t i = 0; i < native.step_count; i++) {
-        ASSERT_TRUE(rust->step_paths[i] == native.step_paths[i]);
-    }
-    ASSERT_EQ(rust->member_count, native.member_count);
-    ASSERT_LTE(native.member_count, sizeof(native.keys) / sizeof(native.keys[0]));
-    for (size_t i = 0; i < native.member_count; i++) {
-        ASSERT_TRUE(rust->keys[i] == native.keys[i]);
-        ASSERT_TRUE(rust->values[i] == native.values[i]);
-    }
-    PASS();
-}
-
 TEST(pipeline_closure_member_admission_order) {
     char changed[] = "changed.ts", same_change[] = "changed.ts";
     char deleted[] = "gone.ts", seed[] = "seed.md", same_seed[] = "seed.md";
@@ -7424,7 +7397,8 @@ TEST(pipeline_closure_member_admission_order) {
         .observe = observe_closure_member_step,
     };
     closure_members_trace_t mixed = {0};
-    ASSERT_EQ(check_closure_member_parity(&input, &mixed), 0);
+    input.userdata = &mixed;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
     ASSERT_NULL(mixed.decline);
     /* Row visitation follows the native hash table's order. Check each owner's
      * callback sequence without imposing an order on different owners. */
@@ -7448,7 +7422,8 @@ TEST(pipeline_closure_member_admission_order) {
 
     closure_members_trace_t line_only = {0};
     input.row_count = 0;
-    ASSERT_EQ(check_closure_member_parity(&input, &line_only), 0);
+    input.userdata = &line_only;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
     ASSERT_NULL(line_only.decline);
     ASSERT_STR_EQ(line_only.steps, before_rows);
     ASSERT_EQ(line_only.member_count, 5);
@@ -7457,7 +7432,8 @@ TEST(pipeline_closure_member_admission_order) {
 
     closure_members_trace_t variant_fault = {0};
     input.variant_decline = "variant_partner_query_failed";
-    ASSERT_EQ(check_closure_member_parity(&input, &variant_fault), 0);
+    input.userdata = &variant_fault;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
     ASSERT_STR_EQ(variant_fault.decline, input.variant_decline);
     ASSERT_STR_EQ(variant_fault.steps, "HIHHDHIDHDHV");
     ASSERT_EQ(variant_fault.member_count, 3);
@@ -7468,7 +7444,8 @@ TEST(pipeline_closure_member_admission_order) {
     input.dependents = missing_dependents;
     input.dependent_count = sizeof(missing_dependents) / sizeof(missing_dependents[0]);
     input.preseed = seeded_absent;
-    ASSERT_EQ(check_closure_member_parity(&input, &missing), 0);
+    input.userdata = &missing;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
     ASSERT_STR_EQ(missing.decline, "dependent_not_discovered");
     ASSERT_STR_EQ(missing.steps, "HID");
     ASSERT_TRUE(missing.step_paths[2] == absent_graph);

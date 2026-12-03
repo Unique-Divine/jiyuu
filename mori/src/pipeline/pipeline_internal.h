@@ -2349,7 +2349,7 @@ typedef void (*cbm_closure_members_test_report_fn)(void *, const char *decline,
                                                    const CBMHashTable *members,
                                                    int row_dependents);
 bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
-                                       cbm_closure_members_test_report_fn report, bool reference);
+                                       cbm_closure_members_test_report_fn report);
 
 typedef void (*cbm_surface_partition_test_observer_fn)(void *, char, const cbm_lsp_surface_row_t *,
                                                        const cbm_lsp_surface_row_t *);
