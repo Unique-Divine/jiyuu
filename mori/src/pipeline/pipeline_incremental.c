@@ -3367,8 +3367,15 @@ static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
 }
 
 typedef struct {
+    const char *path;
+    const cbm_lsp_surface_row_t *stored;
+    const cbm_lsp_surface_row_t *fresh;
+} closure_partition_rows_t;
+
+typedef struct {
     closure_plan_run_t *run;
     CBMHashTable *rows_by_path;
+    closure_partition_rows_t partition_rows;
     const char **dep_targets;
     const char **body_targets;
     int dep_target_count;
@@ -3469,14 +3476,8 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
 }
 
 typedef struct {
-    const char *path;
-    const cbm_lsp_surface_row_t *stored;
-    const cbm_lsp_surface_row_t *fresh;
-} closure_partition_rows_t;
-
-typedef struct {
     bool (*allocate)(closure_surface_plan_t *);
-    closure_partition_rows_t (*lookup)(closure_surface_plan_t *, int index, bool deleted);
+    const closure_partition_rows_t *(*lookup)(closure_surface_plan_t *, int index, bool deleted);
     const char *(*namespace_decline)(closure_surface_plan_t *, const closure_partition_rows_t *);
     bool (*equal_hash)(closure_surface_plan_t *, const closure_partition_rows_t *);
     bool (*adds_names)(closure_surface_plan_t *, const closure_partition_rows_t *);
@@ -3531,20 +3532,24 @@ static bool closure_partition_allocate(closure_surface_plan_t *state) {
     return true;
 }
 
-static closure_partition_rows_t closure_partition_lookup(closure_surface_plan_t *state, int index,
-                                                         bool deleted) {
+static const closure_partition_rows_t *closure_partition_lookup(closure_surface_plan_t *state,
+                                                                int index, bool deleted) {
     closure_plan_run_t *run = state->run;
     const char *path = run->changed_paths[(deleted ? run->n_changed : 0) + index];
-    closure_partition_rows_t rows = {.path = path, .stored = cbm_ht_get(state->rows_by_path, path)};
+    /* Keep the row-pointer tuple in native scratch so instrumented C
+     * callbacks read native-initialized memory. Valid until the next lookup. */
+    closure_partition_rows_t *rows = &state->partition_rows;
+    *rows =
+        (closure_partition_rows_t){.path = path, .stored = cbm_ht_get(state->rows_by_path, path)};
     if (!deleted) {
         for (int i = 0; i < run->probe_count; i++) {
             if (strcmp(run->probe_rows[i].rel_path, path) == 0) {
-                rows.fresh = &run->probe_rows[i];
+                rows->fresh = &run->probe_rows[i];
                 break;
             }
         }
     }
-    closure_partition_trace(state, deleted ? 'G' : 'C', &rows);
+    closure_partition_trace(state, deleted ? 'G' : 'C', rows);
     return rows;
 }
 
@@ -3616,35 +3621,35 @@ static const char *closure_partition_c(closure_surface_plan_t *state, int change
         return "alloc";
     }
     for (int i = 0; i < changed; i++) {
-        closure_partition_rows_t rows = ops->lookup(state, i, false);
-        if (!rows.stored || !rows.fresh) {
+        const closure_partition_rows_t *rows = ops->lookup(state, i, false);
+        if (!rows->stored || !rows->fresh) {
             return "missing_surface_row";
         }
         /* Python namespace changes outrank equality, including old corrupt metadata. */
-        const char *why = ops->namespace_decline(state, &rows);
+        const char *why = ops->namespace_decline(state, rows);
         if (why) {
             return why;
         }
-        if (ops->equal_hash(state, &rows)) {
-            ops->append_body(state, rows.path);
+        if (ops->equal_hash(state, rows)) {
+            ops->append_body(state, rows->path);
             continue;
         }
-        if (ops->adds_names(state, &rows)) {
+        if (ops->adds_names(state, rows)) {
             return "added_definition_names";
         }
-        if (!ops->scope_repairable(state, &rows)) {
+        if (!ops->scope_repairable(state, rows)) {
             return "doc_scope_changed";
         }
-        ops->append_changed(state, rows.path);
+        ops->append_changed(state, rows->path);
     }
     for (int i = 0; i < deleted; i++) {
-        closure_partition_rows_t rows = ops->lookup(state, i, true);
-        const char *why = ops->namespace_decline(state, &rows);
+        const closure_partition_rows_t *rows = ops->lookup(state, i, true);
+        const char *why = ops->namespace_decline(state, rows);
         if (why) {
             return why;
         }
-        ops->append_deleted(state, rows.path);
-        if (rows.stored && !ops->scope_repairable(state, &rows)) {
+        ops->append_deleted(state, rows->path);
+        if (rows->stored && !ops->scope_repairable(state, rows)) {
             ops->mark_deleted_scope_changed(state);
         }
     }
