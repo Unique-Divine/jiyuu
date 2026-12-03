@@ -27,7 +27,7 @@ unsafe extern "C" fn mori_incremental_classify_absent(
     run: *mut AbsentFiles,
     count: c_int,
     ops: &Ops,
-) {
+) -> bool {
     for index in 0..count {
         // SAFETY: Native code owns the inputs and output arrays through this
         // call. The callbacks use a valid stored-row index and borrow the run
@@ -47,8 +47,9 @@ unsafe extern "C" fn mori_incremental_classify_absent(
                 (ops.push_skipped)(run, index)
             };
             if !appended {
-                break;
+                return false;
             }
         }
     }
+    true
 }

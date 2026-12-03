@@ -61,6 +61,8 @@ static atomic_bool g_incr_test_fail_result_cache_alloc = false;
 static atomic_bool g_incr_test_fatal_plan = false;
 static atomic_bool g_incr_test_fail_purge_sql;
 static atomic_bool g_incr_test_purge_sql_failed;
+static atomic_int g_incr_test_fail_deleted_copy_after = -1;
+static atomic_bool g_incr_test_deleted_copy_failed;
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
 typedef struct {
@@ -163,6 +165,15 @@ bool cbm_pipeline_incremental_test_purge_sql_failed(void) {
     return atomic_load(&g_incr_test_purge_sql_failed);
 }
 
+void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after) {
+    atomic_store(&g_incr_test_deleted_copy_failed, false);
+    atomic_store(&g_incr_test_fail_deleted_copy_after, fail_after);
+}
+
+bool cbm_pipeline_incremental_test_deleted_copy_failed(void) {
+    return atomic_load(&g_incr_test_deleted_copy_failed);
+}
+
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
     return (cbm_incremental_route_t)atomic_load(&g_incr_test_last_route);
 }
@@ -172,6 +183,8 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fatal_plan, false);
     atomic_store(&g_incr_test_fail_purge_sql, false);
     atomic_store(&g_incr_test_purge_sql_failed, false);
+    atomic_store(&g_incr_test_fail_deleted_copy_after, -1);
+    atomic_store(&g_incr_test_deleted_copy_failed, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
@@ -1001,6 +1014,10 @@ static bool absent_files_prepare(absent_files_t *run) {
     }
 
     run->current = cbm_ht_create((size_t)run->file_count * PAIR_LEN);
+    if (!run->current) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_current_oom");
+        return false;
+    }
     for (int i = 0; i < run->file_count; i++) {
         cbm_ht_set(run->current, run->files[i].rel_path, &run->files[i]);
     }
@@ -1177,16 +1194,17 @@ typedef struct {
     bool (*push_deleted)(absent_files_t *, int);
 } absent_files_ops_t;
 
-extern void mori_incremental_classify_absent(absent_files_t *run, int count,
+extern bool mori_incremental_classify_absent(absent_files_t *run, int count,
                                              const absent_files_ops_t *ops);
 
-static int absent_files_classify(absent_files_t *run, char ***out_deleted,
-                                 cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
+static bool absent_files_classify(absent_files_t *run, char ***out_deleted, int *out_deleted_count,
+                                  cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
     *out_deleted = NULL;
+    *out_deleted_count = 0;
     *out_mode_skipped = NULL;
     *out_mode_skipped_count = 0;
     if (!absent_files_prepare(run)) {
-        return 0;
+        return false;
     }
     static const absent_files_ops_t ops = {
         .no_entry = ENOENT,
@@ -1198,17 +1216,19 @@ static int absent_files_classify(absent_files_t *run, char ***out_deleted,
         .push_skipped = absent_files_push_skipped,
         .push_deleted = absent_files_push_deleted,
     };
-    mori_incremental_classify_absent(run, run->stored_count, &ops);
+    bool complete = mori_incremental_classify_absent(run, run->stored_count, &ops);
     cbm_ht_free(run->current);
     *out_deleted = run->deleted;
+    *out_deleted_count = run->del_count;
     *out_mode_skipped = run->mode_skipped;
     *out_mode_skipped_count = run->ms_count;
-    return run->del_count;
+    return complete;
 }
 
-static int find_deleted_files(const char *repo_path, cbm_file_info_t *files, int file_count,
-                              const cbm_file_hash_t *stored, int stored_count, char ***out_deleted,
-                              cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
+static bool find_deleted_files(const char *repo_path, cbm_file_info_t *files, int file_count,
+                               const cbm_file_hash_t *stored, int stored_count, char ***out_deleted,
+                               int *out_deleted_count, cbm_file_hash_t **out_mode_skipped,
+                               int *out_mode_skipped_count) {
     absent_files_t run = {
         .repo_path = repo_path,
         .files = files,
@@ -1216,15 +1236,32 @@ static int find_deleted_files(const char *repo_path, cbm_file_info_t *files, int
         .stored = stored,
         .stored_count = stored_count,
     };
-    return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    cbm_test_absent_files_t test = {
+        .fault = CBM_TEST_ABSENT_COPY_DELETED_PATH,
+        .fail_after = atomic_exchange(&g_incr_test_fail_deleted_copy_after, -1),
+    };
+    if (test.fail_after >= 0) {
+        run.test = &test;
+    }
+#endif
+    bool complete = absent_files_classify(&run, out_deleted, out_deleted_count, out_mode_skipped,
+                                          out_mode_skipped_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run.test && run.test_allocations > test.fail_after) {
+        atomic_store(&g_incr_test_deleted_copy_failed, true);
+    }
+#endif
+    return complete;
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
-                                            int file_count, const cbm_file_hash_t *stored,
-                                            int stored_count, const cbm_test_absent_files_t *test,
-                                            char ***out_deleted, cbm_file_hash_t **out_mode_skipped,
-                                            int *out_mode_skipped_count) {
+bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                             int file_count, const cbm_file_hash_t *stored,
+                                             int stored_count, const cbm_test_absent_files_t *test,
+                                             char ***out_deleted, int *out_deleted_count,
+                                             cbm_file_hash_t **out_mode_skipped,
+                                             int *out_mode_skipped_count) {
     absent_files_t run = {
         .repo_path = repo_path,
         .files = files,
@@ -1233,7 +1270,8 @@ int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info
         .stored_count = stored_count,
         .test = test,
     };
-    return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
+    return absent_files_classify(&run, out_deleted, out_deleted_count, out_mode_skipped,
+                                 out_mode_skipped_count);
 }
 #endif
 
@@ -5114,7 +5152,7 @@ typedef struct {
     cbm_index_plan_fn plan;
     void (*note_route)(incremental_entry_t *, cbm_index_route_t);
     int (*note_outcome)(incremental_entry_t *, cbm_index_route_t);
-    void (*classify_absent)(incremental_entry_t *);
+    bool (*classify_absent)(incremental_entry_t *);
     bool (*read_coverage)(incremental_entry_t *);
     void (*discard_preparation)(incremental_entry_t *);
     void (*materialize)(incremental_entry_t *);
@@ -5183,14 +5221,18 @@ static int incremental_entry_note_outcome(incremental_entry_t *entry, cbm_index_
     return 0;
 }
 
-static void incremental_entry_classify_absent(incremental_entry_t *entry) {
+static bool incremental_entry_classify_absent(incremental_entry_t *entry) {
     const staged_generation_proof_t *proof = &entry->proof;
-    entry->deleted_count = find_deleted_files(
-        cbm_pipeline_repo_path(proof->pipeline), proof->files, proof->file_count, proof->stored,
-        proof->stored_count, &entry->deleted, &entry->mode_skipped, &entry->mode_skipped_count);
+    if (!find_deleted_files(cbm_pipeline_repo_path(proof->pipeline), proof->files,
+                            proof->file_count, proof->stored, proof->stored_count, &entry->deleted,
+                            &entry->deleted_count, &entry->mode_skipped,
+                            &entry->mode_skipped_count)) {
+        return false;
+    }
     cbm_log_info("incremental.classify", "changed", itoa_buf(entry->plan.count), "unchanged", "0",
                  "deleted", itoa_buf(entry->deleted_count), "mode_skipped",
                  itoa_buf(entry->mode_skipped_count));
+    return true;
 }
 
 static bool incremental_entry_read_coverage(incremental_entry_t *entry) {

@@ -2245,11 +2245,14 @@ typedef struct {
     void *userdata;
 } cbm_test_absent_files_t;
 
-int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
-                                            int file_count, const cbm_file_hash_t *stored,
-                                            int stored_count, const cbm_test_absent_files_t *test,
-                                            char ***out_deleted, cbm_file_hash_t **out_mode_skipped,
-                                            int *out_mode_skipped_count);
+bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                             int file_count, const cbm_file_hash_t *stored,
+                                             int stored_count, const cbm_test_absent_files_t *test,
+                                             char ***out_deleted, int *out_deleted_count,
+                                             cbm_file_hash_t **out_mode_skipped,
+                                             int *out_mode_skipped_count);
+void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after);
+bool cbm_pipeline_incremental_test_deleted_copy_failed(void);
 
 /* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
  * the native transaction; uppercase 'A' reports its actual result. */
