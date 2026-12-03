@@ -58,7 +58,6 @@ enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
 /* One-shot fault injection for the parallel incremental result cache. The
  * production build has no hook or branch at this allocation site. */
 static atomic_bool g_incr_test_fail_result_cache_alloc = false;
-static atomic_bool g_incr_test_force_legacy_partial = false;
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
 typedef struct {
@@ -87,17 +86,12 @@ void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, true);
 }
 
-void cbm_pipeline_incremental_test_force_legacy_partial_once(void) {
-    atomic_store(&g_incr_test_force_legacy_partial, true);
-}
-
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
     return (cbm_incremental_route_t)atomic_load(&g_incr_test_last_route);
 }
 
 void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, false);
-    atomic_store(&g_incr_test_force_legacy_partial, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     cbm_pipeline_persist_test_reset_faults();
@@ -105,10 +99,6 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
 
 static bool incr_test_take_result_cache_alloc_failure(void) {
     return atomic_exchange(&g_incr_test_fail_result_cache_alloc, false);
-}
-
-static bool incr_test_take_force_legacy_partial(void) {
-    return atomic_exchange(&g_incr_test_force_legacy_partial, false);
 }
 
 static void incr_test_set_last_route(cbm_incremental_route_t route) {
@@ -133,25 +123,6 @@ static const char *itoa_buf(int v) {
     idx = (idx + SKIP_ONE) & INCR_RING_MASK;
     snprintf(buf[idx], sizeof(buf[idx]), "%d", v);
     return buf[idx];
-}
-
-/* #1300: the purge of stale per-file nodes can run for a long time on a large
- * persisted graph (reported: hundreds of files against ~268k stored hashes),
- * and it logged nothing between incremental.edge_snapshot and
- * incremental.purge — a stall there and a clean exit left no trace of where
- * the run was. Progress is counts only: a ceiling stride keeps it to at most
- * INCR_PURGE_PROGRESS_STEPS lines plus the final one, never one per file. */
-enum { INCR_PURGE_PROGRESS_STEPS = 20 };
-
-static void incr_purge_progress(int done, int total, struct timespec start) {
-    int stride = (total + INCR_PURGE_PROGRESS_STEPS - SKIP_ONE) / INCR_PURGE_PROGRESS_STEPS;
-    if (stride < SKIP_ONE) {
-        stride = SKIP_ONE;
-    }
-    if (done % stride == 0 || done == total) {
-        cbm_log_info("incremental.purge.progress", "files_done", itoa_buf(done), "files_total",
-                     itoa_buf(total), "elapsed_ms", itoa_buf((int)elapsed_ms(start)));
-    }
 }
 
 static const char *incr_mode_name(int mode) {
@@ -878,64 +849,6 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
     return rc;
 }
 
-/* ── File classification ─────────────────────────────────────────── */
-
-/* Classify discovered files against stored hashes using mtime+size.
- * Returns a boolean array: changed[i] = true if files[i] needs re-parsing.
- * Caller must free the returned array. */
-static bool *classify_files(cbm_file_info_t *files, int file_count, cbm_file_hash_t *stored,
-                            int stored_count, int *out_changed, int *out_unchanged) {
-    bool *changed = calloc((size_t)file_count, sizeof(bool));
-    if (!changed) {
-        return NULL;
-    }
-
-    int n_changed = 0;
-    int n_unchanged = 0;
-
-    /* Build lookup: rel_path -> stored hash */
-    CBMHashTable *ht =
-        cbm_ht_create(stored_count > 0 ? (size_t)stored_count * PAIR_LEN : CBM_SZ_64);
-    for (int i = 0; i < stored_count; i++) {
-        cbm_ht_set(ht, stored[i].rel_path, &stored[i]);
-    }
-
-    for (int i = 0; i < file_count; i++) {
-        cbm_file_hash_t *h = cbm_ht_get(ht, files[i].rel_path);
-        if (!h) {
-            /* New file */
-            changed[i] = true;
-            n_changed++;
-            continue;
-        }
-
-        /* #1714: compare against the SAME source the hash writer used. The
-         * manifest hash is written from cbm_path_info_utf8 (see
-         * semantic_manifest_hash_file), so a stat()-based comparison is
-         * internally inconsistent: on Windows stat() truncates mtime to
-         * seconds while the recorded value carries FILETIME nanoseconds, which
-         * made every file look changed on each incremental pass. */
-        cbm_path_info_t info;
-        if (cbm_path_info_utf8(files[i].path, &info) != 0) {
-            changed[i] = true;
-            n_changed++;
-            continue;
-        }
-
-        if (info.mtime_ns != h->mtime_ns || info.size != h->size) {
-            changed[i] = true;
-            n_changed++;
-        } else {
-            n_unchanged++;
-        }
-    }
-
-    cbm_ht_free(ht);
-    *out_changed = n_changed;
-    *out_unchanged = n_unchanged;
-    return changed;
-}
-
 /* Classify stored files that are absent from current discovery. Returns the
  * count of truly-deleted files (output via out_deleted) and ALSO collects
  * mode-skipped files into out_mode_skipped (caller frees both).
@@ -1113,67 +1026,6 @@ static void free_mode_skipped(cbm_file_hash_t *ms, int count) {
     free(ms);
 }
 
-/* ── Inbound cross-file edge preservation (incremental correctness) ──
- *
- * The purge step (cbm_gbuf_delete_by_file) removes a changed file's nodes,
- * and the cascade then drops every edge referencing them — INCLUDING inbound
- * edges whose source lives in an UNCHANGED file (e.g. StudyService.grade ->
- * SM2.review, or a Folder -> File containment edge). Because incremental only
- * re-parses the changed files, the resolution passes never regenerate those
- * inbound edges, so the graph silently loses cross-file CALLS / CALL_REFERENCE / USAGE /
- * CONTAINS_FILE / INHERITS / ... edges on every edit and diverges from a
- * clean full reindex (which resolves every file).
- *
- * Fix: snapshot the inbound cross-file edges into changed files BEFORE the
- * purge, keyed by endpoint qualified_name (stable across re-parse), then
- * re-link them AFTER re-resolution + post-passes. Notes:
- *   - Only edges whose target is in a changed file and whose source is NOT
- *     are snapshotted; edges out of a changed file are regenerated when that
- *     file is re-resolved.
- *   - Edge types recomputed wholesale by post-passes (SIMILAR_TO,
- *     SEMANTICALLY_RELATED) are skipped — re-linking a stale snapshot could
- *     add edges a full reindex would not produce.
- *   - cbm_gbuf_insert_edge dedups, so re-linking an edge the resolver already
- *     recreated is a harmless no-op.
- *   - A target whose qualified_name no longer exists (symbol deleted or
- *     renamed by the edit) is dropped — matching full-reindex semantics. */
-
-typedef struct {
-    char *source_qn;
-    char *target_qn;
-    char *type;
-    char *props;
-} cbm_saved_edge_t;
-
-typedef struct {
-    cbm_gbuf_t *gbuf;
-    CBMHashTable *changed_paths; /* rel_path -> non-NULL sentinel (membership set) */
-    cbm_saved_edge_t *items;
-    int count;
-    int cap;
-} cbm_edge_capture_t;
-
-/* Edge types that must NOT be re-linked from the pre-purge snapshot, because a
- * full reindex (re)computes them via a pass whose result can differ from the
- * snapshot — restoring a stale copy could leave wrong properties or even an
- * edge a full reindex would not produce:
- *   - SIMILAR_TO / SEMANTICALLY_RELATED: rebuilt wholesale by the incremental
- *     post-passes (similarity / semantic_edges) over a drifting corpus.
- *   - FILE_CHANGES_WITH (git-history coupling) and DATA_FLOWS (route data flow):
- *     produced only by full-pipeline post-passes (githistory / route_nodes)
- *     that do NOT run during incremental; they remain a known incremental
- *     limitation rather than something to restore stale.
- * Every other edge type IS safe to re-link, by one of two routes that both
- * match a full reindex: edges re-emitted by the per-file resolution passes that
- * run incrementally (CALLS, CALL_REFERENCE, USAGE, DEFINES, DEFINES_METHOD, INHERITS,
- * IMPLEMENTS) are deduped on re-link, while structural containment edges
- * (CONTAINS_FILE, CONTAINS_FOLDER) — which the full-only structure pass does
- * NOT regenerate incrementally — are preserved precisely by this snapshot. */
-static bool incr_edge_type_is_recomputed(const char *type) {
-    return type && (strcmp(type, "SIMILAR_TO") == 0 || strcmp(type, "SEMANTICALLY_RELATED") == 0 ||
-                    strcmp(type, "FILE_CHANGES_WITH") == 0 || strcmp(type, "DATA_FLOWS") == 0);
-}
-
 static int incr_strcmp(const void *x, const void *y) {
     return strcmp(*(const char *const *)x, *(const char *const *)y);
 }
@@ -1213,104 +1065,6 @@ static bool incr_image_components_equal(const cbm_gbuf_t *gb, const char *const 
     }
     return true;
 }
-
-/* The files whose File node the shell pass marked as running a container
- * build (pass_shell.c), from the full-load buffer, into arena `a`; returns
- * how many. */
-static int incr_build_decl_files(const cbm_gbuf_t *gb, CBMArena *a, const char ***out) {
-    const cbm_gbuf_node_t **nodes = NULL;
-    int n = 0;
-    *out = NULL;
-    if (cbm_gbuf_find_by_label(gb, "File", &nodes, &n) != 0 || n == 0) {
-        return 0;
-    }
-    const char **items = cbm_arena_alloc(a, (size_t)n * sizeof(*items));
-    int k = 0;
-    for (int i = 0; items && i < n; i++) {
-        const char *p = nodes[i]->properties_json;
-        if (nodes[i]->file_path && p && strstr(p, "\"declares_build\":true")) {
-            items[k++] = cbm_arena_strdup(a, nodes[i]->file_path);
-        }
-    }
-    *out = items;
-    return k;
-}
-
-/* cbm_gbuf_foreach_edge visitor: snapshot inbound cross-file edges into
- * changed files so they survive the purge and can be re-linked afterward. */
-static void incr_capture_inbound_edge(const cbm_gbuf_edge_t *edge, void *userdata) {
-    cbm_edge_capture_t *cap = (cbm_edge_capture_t *)userdata;
-    if (incr_edge_type_is_recomputed(edge->type)) {
-        return;
-    }
-    const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(cap->gbuf, edge->source_id);
-    const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_id(cap->gbuf, edge->target_id);
-    if (!src || !tgt || !src->qualified_name || !tgt->qualified_name || !src->file_path ||
-        !tgt->file_path) {
-        return;
-    }
-    /* Keep only edges that the purge would orphan permanently: target is in a
-     * changed file (its node is deleted + re-created), source is NOT (its file
-     * is never re-parsed, so the resolver won't regenerate the edge). */
-    if (!cbm_ht_get(cap->changed_paths, tgt->file_path) ||
-        cbm_ht_get(cap->changed_paths, src->file_path)) {
-        return;
-    }
-    if (cap->count >= cap->cap) {
-        int ncap = (cap->cap > 0) ? cap->cap * PAIR_LEN : CBM_SZ_64;
-        cbm_saved_edge_t *tmp = realloc(cap->items, (size_t)ncap * sizeof(*tmp));
-        if (!tmp) {
-            cbm_log_warn("incremental.edge_snapshot_oom", "captured", itoa_buf(cap->count));
-            return; /* best-effort: stop capturing, keep what we have */
-        }
-        cap->items = tmp;
-        cap->cap = ncap;
-    }
-    cbm_saved_edge_t *s = &cap->items[cap->count];
-    s->source_qn = strdup(src->qualified_name);
-    s->target_qn = strdup(tgt->qualified_name);
-    s->type = strdup(edge->type);
-    s->props = strdup(edge->properties_json ? edge->properties_json : "{}");
-    if (!s->source_qn || !s->target_qn || !s->type || !s->props) {
-        free(s->source_qn);
-        free(s->target_qn);
-        free(s->type);
-        free(s->props);
-        return;
-    }
-    cap->count++;
-}
-
-/* Re-link snapshotted inbound edges to the freshly re-created target nodes.
- * Returns the number of edges re-linked. */
-static int incr_restore_inbound_edges(cbm_gbuf_t *gbuf, cbm_edge_capture_t *cap) {
-    int restored = 0;
-    for (int i = 0; i < cap->count; i++) {
-        cbm_saved_edge_t *s = &cap->items[i];
-        const cbm_gbuf_node_t *src = cbm_gbuf_find_by_qn(gbuf, s->source_qn);
-        const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_qn(gbuf, s->target_qn);
-        if (src && tgt) {
-            cbm_gbuf_insert_edge(gbuf, src->id, tgt->id, s->type, s->props);
-            restored++;
-        }
-    }
-    return restored;
-}
-
-static void incr_free_edge_capture(cbm_edge_capture_t *cap) {
-    for (int i = 0; i < cap->count; i++) {
-        free(cap->items[i].source_qn);
-        free(cap->items[i].target_qn);
-        free(cap->items[i].type);
-        free(cap->items[i].props);
-    }
-    free(cap->items);
-    cap->items = NULL;
-    cap->count = 0;
-    cap->cap = 0;
-}
-
-/* ── Persist file hashes ─────────────────────────────────────────── */
 
 /* ── Registry seed visitor ────────────────────────────────────────── */
 
@@ -1818,54 +1572,6 @@ static void doc_row_member_dependents(const cbm_doc_link_row_t *rows, int n, cha
     cbm_ht_free(bases);
 }
 
-/* Doc-link carry-forward state of the legacy partial route: the previous
- * rows, the stored scopes of the files it does not re-extract, and the set
- * of re-extracted or deleted paths whose old rows it replaces. */
-typedef struct {
-    cbm_doc_link_row_t *old_rows;
-    int old_count;
-    cbm_doclink_scope_t *scopes;
-    int scope_count;
-    CBMHashTable *replaced; /* heap keys (value = key) */
-    bool ok;
-} legacy_doc_t;
-
-static void legacy_doc_load(legacy_doc_t *d, cbm_store_t *store, const char *project,
-                            const cbm_file_info_t *changed, int ci, char *const *deleted,
-                            int deleted_count) {
-    memset(d, 0, sizeof(*d));
-    d->replaced = cbm_ht_create(CBM_SZ_64);
-    d->ok = d->replaced != NULL;
-    for (int i = 0; d->ok && i < ci; i++) {
-        d->ok = name_set_add_n(d->replaced, changed[i].rel_path, strlen(changed[i].rel_path));
-    }
-    for (int i = 0; d->ok && i < deleted_count; i++) {
-        d->ok = name_set_add_n(d->replaced, deleted[i], strlen(deleted[i]));
-    }
-    if (d->ok && cbm_store_doc_links_get(store, project, &d->old_rows, &d->old_count, NULL) !=
-                     CBM_STORE_OK) {
-        d->ok = false;
-    }
-    cbm_lsp_surface_row_t *surf = NULL;
-    int surf_count = 0;
-    if (d->ok && cbm_store_get_lsp_surfaces(store, project, &surf, &surf_count) == CBM_STORE_OK &&
-        cbm_doclinks_scopes_from_surfaces(surf, surf_count, d->replaced, &d->scopes,
-                                          &d->scope_count) != 0) {
-        d->ok = false;
-    }
-    cbm_store_free_lsp_surfaces(surf, surf_count);
-    if (!d->ok) {
-        cbm_log_error("doc_links.error", "phase", "legacy_carry_forward", "reason", "read");
-    }
-}
-
-static void legacy_doc_free(legacy_doc_t *d) {
-    cbm_store_free_doc_links(d->old_rows, d->old_count);
-    cbm_doclinks_free_scopes(d->scopes, d->scope_count);
-    surface_name_set_free(d->replaced);
-    memset(d, 0, sizeof(*d));
-}
-
 typedef struct {
     cbm_pipeline_ctx_t *ctx;
     cbm_file_info_t *files;
@@ -2262,8 +1968,7 @@ static const incremental_file_ops_t incremental_file_ops = {
     .finish = incr_file_run_finish,
 };
 
-/* Closure repair and the test-only partial route lend native state to Rust
- * for the lifetime of the pass sequence. */
+/* Closure repair lends native state to Rust for the lifetime of the pass sequence. */
 static int execute_incremental_files(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *files, int count,
                                      closure_resolve_t *closure) {
     incremental_file_run_t run = {.ctx = ctx, .files = files, .count = count, .closure = closure};
@@ -2273,58 +1978,13 @@ static int execute_incremental_files(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *f
                                         closure != NULL);
 }
 
-/* Closure repair scores importance in SQLite after applying its patch.
- * The legacy path holds the whole graph and scores it after all other passes. */
+/* Closure repair scores importance in SQLite after applying its patch. */
 static int execute_incremental_postpasses(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *files,
                                           int count, const char *project, bool score_importance) {
     incremental_file_run_t run = {.ctx = ctx, .files = files, .count = count, .project = project};
     return cbm_rust_incremental_postpasses(&run, &incremental_file_ops,
                                            ctx->mode <= CBM_MODE_MODERATE, score_importance,
                                            CBM_NOT_FOUND);
-}
-
-/* Publish the test-only legacy partial result through the same atomic
- * generation boundary as full indexing. */
-typedef struct {
-    const cbm_doc_link_row_t *rows;
-    int count;
-    bool failed;
-} legacy_doc_rows_t;
-
-static int dump_and_persist(cbm_gbuf_t *gbuf, const char *db_path, const char *project,
-                            atomic_int *cancelled, const cbm_file_hash_t *manifest,
-                            int manifest_count, const cbm_coverage_row_t *cov, int cov_count,
-                            const cbm_coverage_meta_t *meta_template,
-                            const cbm_lsp_surface_row_t *surface_rows, int surface_row_count,
-                            legacy_doc_rows_t doc, const cbm_doc_candidate_t *doc_candidates,
-                            int doc_candidate_count) {
-    struct timespec t;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    cbm_pipeline_generation_t generation = {
-        .gbuf = gbuf,
-        .final_db_path = db_path,
-        .project = project,
-        .cancelled = cancelled,
-        .manifest = manifest,
-        .manifest_count = manifest_count,
-        .coverage = cov,
-        .coverage_count = cov_count,
-        .coverage_meta = meta_template ? *meta_template : (cbm_coverage_meta_t){0},
-        .surface_rows = surface_rows,
-        .surface_row_count = surface_row_count,
-        .doc_link_rows = doc.rows,
-        .doc_link_row_count = doc.count,
-        .doc_links_failed = doc.failed,
-        .doc_candidates = doc_candidates,
-        .doc_candidate_count = doc_candidate_count,
-    };
-    int rc = cbm_pipeline_publish_generation(&generation);
-    cbm_log_info("incremental.dump", "rc", itoa_buf(rc), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
-    if (rc != 0) {
-        return rc;
-    }
-    return 0;
 }
 
 /* Parallel base-def rehydration: rows are independent, so the JSON decode
@@ -3814,10 +3474,6 @@ static bool incremental_retained_capture_complete(cbm_store_t *store, const char
     return complete;
 }
 
-static bool incremental_coverage_rows_available(int count, const cbm_coverage_row_t *rows) {
-    return count == 0 || rows != NULL;
-}
-
 static bool incremental_capture_complete(bool rows_available, bool run_complete,
                                          bool retained_complete) {
     return rows_available && run_complete && retained_complete;
@@ -4621,13 +4277,6 @@ static bool incr_generation_exact(cbm_pipeline_t *p, cbm_store_t *store, const c
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,
                                                const cbm_file_hash_t *baseline_manifest,
                                                int baseline_count) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    /* A forced legacy-partial run must reach the staged route that takes
-     * the one-shot flag; answering here would consume the run without it. */
-    if (atomic_load(&g_incr_test_force_legacy_partial)) {
-        return false;
-    }
-#endif
     const char *project = cbm_pipeline_project_name(p);
     cbm_file_hash_t *stored = NULL;
     int stored_count = 0;
@@ -4707,26 +4356,15 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     struct timespec t0;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
     closure_plan_t closure_plan = {0};
-    bool closure_active = false;
 
     const char *project = cbm_pipeline_project_name(p);
 
-    bool force_legacy_partial = false;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    force_legacy_partial = incr_test_take_force_legacy_partial();
     incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NONE);
 #endif
 
-    /* Exact semantic-manifest routing is read-only. Do not reopen a sealed
-     * generation in WAL mode merely to prove that it is already current.
-     * Only the legacy partial TEST route needs a writable connection, so the
-     * writable branch exists only in test-API builds. */
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    cbm_store_t *store =
-        force_legacy_partial ? cbm_store_open_path(db_path) : cbm_store_open_path_query(db_path);
-#else
+    /* Keep the sealed generation read-only during proof and planning. */
     cbm_store_t *store = cbm_store_open_path_query(db_path);
-#endif
     if (!store) {
         cbm_log_error("incremental.err", "msg", "open_db_failed", "path", db_path);
         return CBM_NOT_FOUND;
@@ -4743,68 +4381,55 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 
     /* The exact proof and closure planner share a borrowed, read-only
      * generation. Only the selected closure reaches the repair executor. */
-    if (!force_legacy_partial) {
-        staged_generation_proof_t proof = {
-            .pipeline = p,
-            .store = store,
-            .project = project,
-            .files = files,
-            .file_count = file_count,
-            .stored = stored,
-            .stored_count = stored_count,
-            .baseline = baseline_manifest,
-            .baseline_count = baseline_count,
-            .closure = &closure_plan,
-        };
-        cbm_index_route_t route = cbm_rust_index_staged_route(
-            &proof, force_full_on_mismatch, staged_generation_current, staged_generation_plan);
-        cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "staged",
-                     "outcome", staged_route_name(route));
+    staged_generation_proof_t proof = {
+        .pipeline = p,
+        .store = store,
+        .project = project,
+        .files = files,
+        .file_count = file_count,
+        .stored = stored,
+        .stored_count = stored_count,
+        .baseline = baseline_manifest,
+        .baseline_count = baseline_count,
+        .closure = &closure_plan,
+    };
+    cbm_index_route_t route = cbm_rust_index_staged_route(
+        &proof, force_full_on_mismatch, staged_generation_current, staged_generation_plan);
+    cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "staged",
+                 "outcome", staged_route_name(route));
 
-        if (route == CBM_INDEX_ROUTE_CLOSURE) {
-            closure_active = true;
+    if (route == CBM_INDEX_ROUTE_CLOSURE) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-            incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
-            cbm_log_info("incremental.route", "route", "closure_repair", "files",
-                         itoa_buf(closure_plan.count));
-        } else {
-            cbm_store_free_file_hashes(stored, stored_count);
-            cbm_store_close(store);
-            if (route == CBM_INDEX_ROUTE_NOOP) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-                incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NOOP);
-#endif
-                cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal");
-                return 0;
-            }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-            incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_FORCED_FULL);
-#endif
-            if (route == CBM_INDEX_ROUTE_FATAL) {
-                return closure_plan.fatal_rc ? closure_plan.fatal_rc
-                                             : CBM_PIPELINE_ABORT_PRESERVE_DB;
-            }
-            const char *reason = route == CBM_INDEX_ROUTE_FULL_MODE ? "mode_downgrade_changed"
-                                 : proof.metadata_current && !proof.doc_links_current
-                                     ? "doc_links_not_current"
-                                     : "semantic_manifest_changed";
-            cbm_log_info("incremental.force_full", "reason", reason);
-            return CBM_PIPELINE_FORCE_FULL_REINDEX;
-        }
-    }
-
-    /* Classify files. The closure route already knows its re-parse set (the
-     * plan); the legacy test route keeps its historical mtime+size classify. */
-    int n_changed = 0;
-    int n_unchanged = 0;
-    bool *is_changed = NULL;
-    if (closure_active) {
-        n_changed = closure_plan.count;
+        cbm_log_info("incremental.route", "route", "closure_repair", "files",
+                     itoa_buf(closure_plan.count));
     } else {
-        is_changed =
-            classify_files(files, file_count, stored, stored_count, &n_changed, &n_unchanged);
+        cbm_store_free_file_hashes(stored, stored_count);
+        cbm_store_close(store);
+        if (route == CBM_INDEX_ROUTE_NOOP) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+            incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NOOP);
+#endif
+            cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal");
+            return 0;
+        }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+#endif
+        if (route == CBM_INDEX_ROUTE_FATAL) {
+            return closure_plan.fatal_rc ? closure_plan.fatal_rc
+                                         : CBM_PIPELINE_ABORT_PRESERVE_DB;
+        }
+        const char *reason = route == CBM_INDEX_ROUTE_FULL_MODE ? "mode_downgrade_changed"
+                             : proof.metadata_current && !proof.doc_links_current
+                                 ? "doc_links_not_current"
+                                 : "semantic_manifest_changed";
+        cbm_log_info("incremental.force_full", "reason", reason);
+        return CBM_PIPELINE_FORCE_FULL_REINDEX;
     }
+
+    int n_changed = closure_plan.count;
 
     /* Classify stored files absent from current discovery: truly-deleted
      * (purge) vs mode-skipped (preserve nodes AND hash rows). */
@@ -4816,47 +4441,20 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
                            &deleted, &mode_skipped, &mode_skipped_count);
 
     cbm_log_info("incremental.classify", "changed", itoa_buf(n_changed), "unchanged",
-                 itoa_buf(n_unchanged), "deleted", itoa_buf(deleted_count), "mode_skipped",
+                 "0", "deleted", itoa_buf(deleted_count), "mode_skipped",
                  itoa_buf(mode_skipped_count));
-
-    /* Fast path: nothing changed → skip. The on-disk DB is left untouched,
-     * which means existing hash rows (including for any mode-skipped files
-     * that were already preserved by an earlier run) remain intact. */
-    if (!closure_active && n_changed == 0 && deleted_count == 0) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NOOP);
-#endif
-        cbm_log_info("incremental.noop", "reason", "no_changes");
-        free(is_changed);
-        free(deleted);
-        free_mode_skipped(mode_skipped, mode_skipped_count);
-        cbm_store_free_file_hashes(stored, stored_count);
-        cbm_store_close(store);
-        return 0;
-    }
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (!closure_active) {
-        incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    }
-#endif
 
     cbm_store_free_file_hashes(stored, stored_count);
 
-    /* A subset repair cannot recover unresolved evidence omitted by an older
-     * attempt. Normal routing rebuilds such baselines; the legacy test route
-     * also preserves their incomplete signal when it retains unchanged files. */
     bool retained_unresolved_complete = incremental_retained_capture_complete(store, project);
 
-    /* Coverage rows (#963): the dump below rebuilds the DB file, wiping the
-     * separate index_coverage table — capture the previous rows now (store
-     * still open) so entries for files NOT re-extracted this run survive. */
+    /* Capture existing coverage while the generation is open so entries for
+     * files outside the repair survive the new publication. */
     cbm_coverage_row_t *old_cov = NULL;
     int old_cov_count = 0;
     if (cbm_store_coverage_get(store, project, &old_cov, &old_cov_count) != CBM_STORE_OK) {
         cbm_log_error("incremental.err", "msg", "coverage_read_failed", "project", project);
         cbm_store_free_coverage(old_cov, old_cov_count);
-        free(is_changed);
         for (int i = 0; i < deleted_count; i++) {
             free(deleted[i]);
         }
@@ -4871,388 +4469,16 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     cbm_file_info_t *changed_files =
         (n_changed > 0) ? malloc((size_t)n_changed * sizeof(cbm_file_info_t)) : NULL;
     int ci = 0;
-    if (closure_active) {
-        for (int i = 0; i < closure_plan.count; i++) {
-            changed_files[ci++] = closure_plan.files[i];
-        }
-    } else {
-        for (int i = 0; i < file_count; i++) {
-            if (is_changed[i]) {
-                changed_files[ci++] = files[i];
-            }
-        }
+    for (int i = 0; i < closure_plan.count; i++) {
+        changed_files[ci++] = closure_plan.files[i];
     }
-    free(is_changed);
 
     cbm_log_info("incremental.reparse", "files", itoa_buf(ci));
 
-    if (closure_active) {
-        /* The delta executor owns the route data and only writes to the clone
-         * before the shared publisher installs it. */
-        return run_closure_delta(p, db_path, project, baseline_manifest, baseline_count,
-                                 &closure_plan, changed_files, ci, deleted, deleted_count,
-                                 mode_skipped, mode_skipped_count, old_cov, old_cov_count,
-                                 retained_unresolved_complete, store, files, file_count, t0);
-    }
-
-    struct timespec t;
-
-    /* Step 1: Load existing graph into RAM */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    cbm_gbuf_t *existing = cbm_gbuf_new(project, cbm_pipeline_repo_path(p));
-    int load_rc = cbm_gbuf_load_from_db(existing, db_path, project);
-    cbm_log_info("incremental.load_db", "rc", itoa_buf(load_rc), "nodes",
-                 itoa_buf(cbm_gbuf_node_count(existing)), "edges",
-                 itoa_buf(cbm_gbuf_edge_count(existing)), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
-
-    if (load_rc != 0) {
-        cbm_log_error("incremental.err", "msg", "load_db_failed");
-        cbm_gbuf_free(existing);
-        free(changed_files);
-        for (int i = 0; i < deleted_count; i++) {
-            free(deleted[i]);
-        }
-        free(deleted);
-        free_mode_skipped(mode_skipped, mode_skipped_count);
-        cbm_store_free_coverage(old_cov, old_cov_count);
-        cbm_store_close(store);
-        closure_plan_free(&closure_plan);
-        return CBM_NOT_FOUND;
-    }
-
-    /* ADRs live in the "<db>.adr.db" sidecar, which the delta clone/patch/rename
-     * never touches, so there is nothing to capture or re-apply here. */
-    legacy_doc_t legacy_doc;
-    legacy_doc_load(&legacy_doc, store, project, changed_files, ci, deleted, deleted_count);
-    cbm_store_close(store);
-
-    /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
-     * the skaffold / compose file declaring them, not to either end: the K8s
-     * pass recomputes them all from every build file, so none is kept (nor
-     * captured below). Neither is an env join edge (envjoin.rs): the
-     * join recomputes them all over the whole loaded graph. */
-    CBMArena decl_arena; /* the files that declared image builds before */
-    cbm_arena_init_lazy(&decl_arena, CBM_SZ_4K);
-    const char **decl_files = NULL;
-    int decl_count = incr_build_decl_files(existing, &decl_arena, &decl_files);
-    (void)cbm_gbuf_delete_edges_from_label(existing, CBM_BUILD_EDGE_TYPE, CBM_BUILD_EDGE_SOURCE);
-    (void)cbm_gbuf_delete_edges_from_label(existing, CBM_ENVJOIN_EDGE_TYPE,
-                                           CBM_ENVJOIN_EDGE_SOURCE);
-
-    /* Snapshot inbound cross-file edges into changed files BEFORE purging, so
-     * the cascade delete doesn't permanently drop edges whose source lives in
-     * an unchanged (never-re-parsed) file. Re-linked after re-resolution. */
-    cbm_edge_capture_t edge_cap = {0};
-    edge_cap.gbuf = existing;
-    {
-        CBMHashTable *changed_paths = cbm_ht_create(ci > 0 ? (size_t)ci * PAIR_LEN : CBM_SZ_64);
-        for (int i = 0; i < ci; i++) {
-            cbm_ht_set(changed_paths, changed_files[i].rel_path, &changed_files[i]);
-        }
-        edge_cap.changed_paths = changed_paths;
-        cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-        cbm_gbuf_foreach_edge(existing, incr_capture_inbound_edge, &edge_cap);
-        edge_cap.changed_paths = NULL;
-        cbm_ht_free(changed_paths); /* keys borrowed from changed_files; not freed here */
-    }
-    cbm_log_info("incremental.edge_snapshot", "captured", itoa_buf(edge_cap.count), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
-
-    /* Step 2: Purge stale nodes */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    int purge_total = ci + deleted_count;
-    cbm_log_info("incremental.purge.start", "changed", itoa_buf(ci), "deleted",
-                 itoa_buf(deleted_count));
-    for (int i = 0; i < ci; i++) {
-        cbm_gbuf_delete_by_file(existing, changed_files[i].rel_path);
-        incr_purge_progress(i + SKIP_ONE, purge_total, t);
-    }
-    for (int i = 0; i < deleted_count; i++) {
-        cbm_gbuf_delete_by_file(existing, deleted[i]);
-        free(deleted[i]);
-        incr_purge_progress(ci + i + SKIP_ONE, purge_total, t);
-    }
-    free(deleted);
-    cbm_log_info("incremental.purge", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-
-    /* Step 3-5: Registry + extract + resolve */
-    cbm_registry_t *registry = cbm_registry_new();
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    registry_seed_from_gbuf(registry, existing, project, files, file_count);
-    cbm_log_info("incremental.registry_seed", "symbols", itoa_buf(cbm_registry_size(registry)),
-                 "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-
-    /* Discovery exclusions (gitignore + skip dirs) captured by the run that
-     * routed here. Borrowed from the pipeline so the auxiliary repo walks
-     * (pkgmap via merge_pkg_entries, path aliases) skip excluded subtrees on
-     * incremental runs too — same borrow as the full path (#792/#804). */
-    char **excluded_dirs = NULL;
-    int excluded_count = 0;
-    cbm_pipeline_get_excluded(p, &excluded_dirs, &excluded_count);
-
-    cbm_path_alias_collection_t *path_aliases =
-        cbm_load_path_aliases_excluded(cbm_pipeline_repo_path(p), excluded_dirs, excluded_count);
-
-    cbm_pipeline_ctx_t ctx = {
-        .project_name = project,
-        .repo_path = cbm_pipeline_repo_path(p),
-        .gbuf = existing,
-        .registry = registry,
-        .cancelled = cbm_pipeline_cancelled_ptr(p),
-        .test_declarations = cbm_pipeline_test_declarations(p),
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        .test_fault_mask = cbm_pipeline_test_fault_mask(p),
-#endif
-        .pipeline = p, /* so passes can record per-file skips (Track B) */
-        .mode = cbm_pipeline_get_mode(p),
-        .path_aliases = path_aliases,
-        .excluded_dirs = excluded_dirs,
-        .excluded_count = excluded_count,
-        .doc_link_base = legacy_doc.scopes,
-        .doc_link_base_count = legacy_doc.scope_count,
-    };
-
-    for (int i = 0; i < ci; i++) {
-        char *file_qn = cbm_pipeline_fqn_compute(project, changed_files[i].rel_path, "__file__");
-        if (file_qn) {
-            /* #994: the name must be the BASENAME with extension props,
-             * mirroring the full build's File node (pipeline.c) — upserts
-             * match by QN, so any other name here renames the node in place
-             * and the incremental graph diverges from a full build. */
-            const char *rel = changed_files[i].rel_path;
-            const char *slash = strrchr(rel, '/');
-            const char *basename = slash ? slash + SKIP_ONE : rel;
-            char props[CBM_SZ_256];
-            const char *ext = strrchr(basename, '.');
-            snprintf(props, sizeof(props), "{\"extension\":\"%s\"}", ext ? ext : "");
-            cbm_gbuf_upsert_node(existing, "File", basename, file_qn, rel, 0, 0, props);
-            free(file_qn);
-        }
-    }
-
-    ctx.build_decl_files = decl_files;
-    ctx.build_decl_count = decl_count;
-    int phase_rc = execute_incremental_files(&ctx, changed_files, ci, NULL);
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_pass_k8s(&ctx, changed_files, ci);
-    }
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_check_cancel(&ctx);
-    }
-    if (phase_rc == 0) {
-        /* A Process node exists only as a SPAWNS target (pass_spawns.c,
-         * pass_shell.c), an Image only through its DEPENDS_ON / USAGE edges
-         * (pass_docker.c); neither carries a file: when the last file naming
-         * one is gone, nothing else removes it -- a full index never makes
-         * it. Nor a file-less Route (a call site's, pass_calls.c,
-         * pass_shell.c) without its last caller and handler. This buffer
-         * holds the whole graph. */
-        (void)cbm_gbuf_delete_unreferenced(existing, "Process", SH_PROCESS_EDGES);
-        (void)cbm_gbuf_delete_unreferenced(existing, "Image", DK_IMAGE_EDGES);
-        (void)cbm_gbuf_delete_edgeless(existing, "Route");
-        phase_rc = execute_incremental_postpasses(&ctx, changed_files, ci, project, true);
-    }
-
-    /* Free ObjectScript tables built by pass_calls during execute_incremental_files. */
-    if (ctx.return_type_table) {
-        for (int i = 0; i < ctx.return_type_table->count; i++) {
-            free((void *)ctx.return_type_table->entries[i].return_type);
-        }
-        free((void *)ctx.return_type_table);
-        ctx.return_type_table = NULL;
-    }
-    if (ctx.macro_table) {
-        free((void *)ctx.macro_table);
-        ctx.macro_table = NULL;
-    }
-
-    /* Parallel extraction builds the process-global package map. Match the
-     * full pipeline's ownership boundary on both success and failure. */
-    cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
-    cbm_pipeline_set_pkgmap(NULL);
-    cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
-    cbm_pipeline_set_nsmap(NULL);
-
-    if (phase_rc != 0) {
-        cbm_log_error("incremental.err", "phase", "extract_resolve", "rc", itoa_buf(phase_rc));
-        free(changed_files);
-        cbm_registry_free(registry);
-        cbm_path_alias_collection_free(path_aliases);
-        incr_free_edge_capture(&edge_cap);
-        cbm_store_free_coverage(old_cov, old_cov_count);
-        free_mode_skipped(mode_skipped, mode_skipped_count);
-        cbm_gbuf_free(existing);
-        cbm_arena_destroy(&decl_arena);
-        legacy_doc_free(&legacy_doc);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    /* Doc-link rows: previous rows of the files not re-extracted, then this
-     * run's. A failed carry-forward read is a failed doc-link layer. */
-    cbm_doc_link_row_t *doc_rows = NULL;
-    int doc_row_count = 0;
-    bool doc_failed = false;
-    {
-        cbm_doc_link_row_t *fresh = NULL;
-        int fresh_count = 0;
-        bool ran = false;
-        cbm_pipeline_take_doc_link_rows(p, &fresh, &fresh_count, &doc_failed, &ran);
-        doc_failed = doc_failed || !ran || !legacy_doc.ok;
-        if (cbm_doclinks_merge_rows(legacy_doc.old_rows, legacy_doc.old_count, legacy_doc.replaced,
-                                    fresh, fresh_count, &doc_rows, &doc_row_count) != 0) {
-            doc_failed = true;
-        }
-        cbm_doclinks_free_rows(fresh, fresh_count);
-    }
-    legacy_doc_free(&legacy_doc);
-
-    /* Coverage rows (#963): merge = previous FAILURE rows for files NOT
-     * re-extracted this run + this run's fresh entries (changed files replace
-     * their old rows — a file that parses cleanly now simply contributes
-     * nothing, so its stale flag dies here). By-design not_indexed_* rows are
-     * NOT carried over: discovery runs completely on every route, so this
-     * run's excluded dirs + ignored files are the fresh, authoritative set.
-     * Rows for deleted files are pruned against file_hashes inside the
-     * replace. Borrowed strings: old_cov and the pipeline own them past the
-     * dump_and_persist call below. */
-    cbm_file_error_t *run_errs = NULL;
-    int run_err_count = 0;
-    cbm_pipeline_get_file_errors(p, &run_errs, &run_err_count);
-    char **run_excluded = NULL;
-    int run_excluded_count = 0;
-    cbm_pipeline_get_excluded(p, &run_excluded, &run_excluded_count);
-    cbm_ignored_file_t *run_ignored = NULL;
-    int run_ignored_count = 0;
-    int run_ignored_total = 0;
-    cbm_pipeline_get_ignored(p, &run_ignored, &run_ignored_count, &run_ignored_total);
-    cbm_coverage_row_t *cov = NULL;
-    int cov_n = 0;
-    cbm_coverage_row_t *run_unresolved = NULL;
-    int run_unresolved_count = 0;
-    bool unresolved_complete = false;
-    cbm_pipeline_get_unresolved_calls(p, &run_unresolved, &run_unresolved_count,
-                                      &unresolved_complete);
-    int cov_cap = old_cov_count + run_err_count + run_excluded_count + run_ignored_count +
-                  run_unresolved_count;
-    if (cov_cap > 0) {
-        cov = (cbm_coverage_row_t *)malloc((size_t)cov_cap * sizeof(*cov));
-    }
-    bool coverage_rows_available = incremental_coverage_rows_available(cov_cap, cov);
-    if (cov) {
-        CBMHashTable *changed_set = cbm_ht_create(ci > 0 ? (size_t)ci * PAIR_LEN : CBM_SZ_64);
-        for (int i = 0; i < ci; i++) {
-            cbm_ht_set(changed_set, changed_files[i].rel_path, &changed_files[i]);
-        }
-        for (int i = 0; i < old_cov_count; i++) {
-            bool by_design = old_cov[i].kind && strncmp(old_cov[i].kind, "not_indexed", 11) == 0;
-            if (!by_design && old_cov[i].rel_path &&
-                !cbm_ht_get(changed_set, old_cov[i].rel_path)) {
-                cov[cov_n++] = old_cov[i];
-            }
-        }
-        cbm_ht_free(changed_set);
-        for (int i = 0; i < run_err_count; i++) {
-            cov[cov_n].rel_path = run_errs[i].path;
-            cov[cov_n].kind = run_errs[i].phase;
-            cov[cov_n].detail = run_errs[i].reason;
-            cov_n++;
-        }
-        for (int i = 0; i < run_unresolved_count; i++) {
-            cov[cov_n++] = run_unresolved[i];
-        }
-        for (int i = 0; i < run_excluded_count; i++) {
-            cov[cov_n].rel_path = run_excluded[i];
-            cov[cov_n].kind = "not_indexed_dir";
-            cov[cov_n].detail = "excluded subtree";
-            cov_n++;
-        }
-        for (int i = 0; i < run_ignored_count; i++) {
-            cov[cov_n].rel_path = run_ignored[i].rel_path;
-            cov[cov_n].kind = "not_indexed_file";
-            cov[cov_n].detail = run_ignored[i].reason;
-            cov_n++;
-        }
-    }
-
-    free(changed_files);
-    cbm_registry_free(registry);
-    cbm_path_alias_collection_free(path_aliases);
-
-    /* Re-link inbound cross-file edges that the purge orphaned. Runs after
-     * re-resolution AND post-passes so the freshly re-created target nodes
-     * exist and nothing downstream clobbers the restored edges; insert_edge
-     * dedups, so any edge the resolver already recreated is a no-op. */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    int relinked = incr_restore_inbound_edges(existing, &edge_cap);
-    cbm_log_info("incremental.edge_relink", "relinked", itoa_buf(relinked), "captured",
-                 itoa_buf(edge_cap.count), "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-    incr_free_edge_capture(&edge_cap);
-
-    cbm_file_hash_t *manifest = NULL;
-    int manifest_count = 0;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    cbm_pipeline_persist_test_run_before_final_manifest();
-#endif
-    int manifest_rc =
-        cbm_pipeline_build_fresh_semantic_manifest(p, project, &manifest, &manifest_count);
-    if (manifest_rc != 0 || !cbm_pipeline_semantic_manifests_equal(
-                                baseline_manifest, baseline_count, manifest, manifest_count)) {
-        cbm_log_warn("incremental.abort", "reason", "semantic_inputs_changed");
-        cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
-        free(cov);
-        cbm_store_free_coverage(old_cov, old_cov_count);
-        free_mode_skipped(mode_skipped, mode_skipped_count);
-        cbm_gbuf_free(existing);
-        cbm_arena_destroy(&decl_arena);
-        cbm_doclinks_free_rows(doc_rows, doc_row_count);
-        return manifest_rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                                          : CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    /* Step 7: atomically publish the complete staged generation. */
-    /* Record committed counts before dump_and_persist (whose dump frees the
-     * gbuf node index, zeroing the count) so the #334 plausibility gate also
-     * covers incremental reindexes, not just full ones. */
-    cbm_pipeline_set_committed_counts(p, cbm_gbuf_node_count(existing),
-                                      cbm_gbuf_edge_count(existing));
-    int index_mode = cbm_pipeline_get_mode(p);
-    cbm_coverage_meta_t coverage_meta = {
-        .index_mode = incr_mode_name(index_mode),
-        .recording_status =
-            !coverage_rows_available
-                ? "unavailable"
-                : (run_ignored_total > run_ignored_count ? "truncated" : "complete"),
-        .ignored_files_stored = run_ignored_count,
-        .ignored_files_total = run_ignored_total,
-        .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
-        .hash_records_complete = true,
-        .unresolved_calls_complete = incremental_capture_complete(
-            coverage_rows_available, unresolved_complete, retained_unresolved_complete),
-        .indexed_checkout_sha = cbm_pipeline_indexed_checkout_sha(p),
-    };
-    /* Publish surfaces: the surviving previous rows plus this run's fresh
-     * ones (closure route). The legacy test route publishes none — its
-     * re-parsed files have no codec output, and publishing a stale row
-     * would satisfy a future closure plan with yesterday's surface; an
-     * empty table just routes the next incremental to a full rebuild. */
-    legacy_doc_rows_t doc_out = {.rows = doc_rows, .count = doc_row_count, .failed = doc_failed};
-    /* Doc candidates: the post-passes ran the semantic pass over the whole
-     * rehydrated project, so this run's rows are complete. */
-    int doc_cand_n = 0;
-    const cbm_doc_candidate_t *doc_cands = cbm_pipeline_doc_candidates(p, &doc_cand_n);
-    /* ADRs are not captured/re-applied here (sidecar store), so no adr argument. */
-    int persist_rc = dump_and_persist(existing, db_path, project, cbm_pipeline_cancelled_ptr(p),
-                                      manifest, manifest_count, cov, cov_n, &coverage_meta, NULL, 0,
-                                      doc_out, doc_cands, doc_cand_n);
-    cbm_doclinks_free_rows(doc_rows, doc_row_count);
-    cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
-    free(cov);
-    cbm_store_free_coverage(old_cov, old_cov_count);
-    free_mode_skipped(mode_skipped, mode_skipped_count);
-    cbm_gbuf_free(existing);
-    cbm_arena_destroy(&decl_arena);
-
-    cbm_log_info("incremental.done", "elapsed_ms", itoa_buf((int)elapsed_ms(t0)));
-    return persist_rc;
+    /* The delta executor owns the route data and only writes to the clone
+     * before the shared publisher installs it. */
+    return run_closure_delta(p, db_path, project, baseline_manifest, baseline_count,
+                             &closure_plan, changed_files, ci, deleted, deleted_count,
+                             mode_skipped, mode_skipped_count, old_cov, old_cov_count,
+                             retained_unresolved_complete, store, files, file_count, t0);
 }
