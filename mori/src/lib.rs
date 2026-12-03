@@ -1320,6 +1320,9 @@ mod full_build_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/incremental_absence.rs"]
+mod incremental_absence;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;

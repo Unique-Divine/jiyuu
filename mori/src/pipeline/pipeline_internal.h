@@ -2239,12 +2239,14 @@ typedef enum {
 
 typedef struct {
     cbm_test_absent_fault_t fault;
+    bool reference;
     int fail_after;
     int (*probe_error)(void *, const char *);
     void (*observe_probe)(void *, const char *, int);
     void *userdata;
 } cbm_test_absent_files_t;
 
+void cbm_pipeline_test_absent_use_c_once(void);
 int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
                                             int file_count, const cbm_file_hash_t *stored,
                                             int stored_count, const cbm_test_absent_files_t *test,

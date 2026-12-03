@@ -9329,6 +9329,55 @@ static void absent_fixture_free(char **deleted, int deleted_count, cbm_file_hash
     cbm_store_free_file_hashes(kept, kept_count);
 }
 
+static bool absent_fixture_text_equal(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+static bool absent_fixture_hash_equal(const cbm_file_hash_t *a, const cbm_file_hash_t *b) {
+    return absent_fixture_text_equal(a->project, b->project) &&
+           absent_fixture_text_equal(a->rel_path, b->rel_path) &&
+           absent_fixture_text_equal(a->sha256, b->sha256) && a->mtime_ns == b->mtime_ns &&
+           a->size == b->size;
+}
+
+static int absent_fixture_compare(const char *repo, cbm_file_info_t *files, int file_count,
+                                  const cbm_file_hash_t *stored, int count,
+                                  const cbm_test_absent_files_t *test, char ***out_deleted,
+                                  cbm_file_hash_t **out_kept, int *out_kept_count,
+                                  bool *identical) {
+    absent_probe_trace_t native_trace = {0};
+    cbm_test_absent_files_t native = *test;
+    native.reference = true;
+    native.userdata = &native_trace;
+    char **native_deleted = NULL;
+    cbm_file_hash_t *native_kept = NULL;
+    int native_kept_count = 0;
+    int native_deleted_count =
+        cbm_pipeline_test_classify_absent_files(repo, files, file_count, stored, count, &native,
+                                                &native_deleted, &native_kept, &native_kept_count);
+
+    int deleted_count = cbm_pipeline_test_classify_absent_files(
+        repo, files, file_count, stored, count, test, out_deleted, out_kept, out_kept_count);
+    const absent_probe_trace_t *trace = test->userdata;
+    bool same = native_trace.count == trace->count && trace->count <= ABSENT_FIXTURE_ROWS &&
+                native_deleted_count == deleted_count && native_kept_count == *out_kept_count &&
+                (native_deleted == NULL) == (*out_deleted == NULL) &&
+                (native_kept == NULL) == (*out_kept == NULL);
+    for (int i = 0; same && i < trace->count; i++) {
+        same =
+            native_trace.paths[i] == trace->paths[i] && native_trace.errors[i] == trace->errors[i];
+    }
+    for (int i = 0; same && i < deleted_count; i++) {
+        same = absent_fixture_text_equal(native_deleted[i], (*out_deleted)[i]);
+    }
+    for (int i = 0; same && i < *out_kept_count; i++) {
+        same = absent_fixture_hash_equal(&native_kept[i], &(*out_kept)[i]);
+    }
+    absent_fixture_free(native_deleted, native_deleted_count, native_kept, native_kept_count);
+    *identical = same;
+    return deleted_count;
+}
+
 TEST(pipeline_incremental_absent_probe_order) {
     char repo[] = "/tmp/cbm_absent_paths_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -9391,9 +9440,11 @@ TEST(pipeline_incremental_absent_probe_order) {
     char **deleted = NULL;
     cbm_file_hash_t *kept = NULL;
     int kept_count = 0;
-    int deleted_count = cbm_pipeline_test_classify_absent_files(
-        repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &deleted, &kept,
-        &kept_count);
+    bool identical = false;
+    int deleted_count =
+        absent_fixture_compare(repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]),
+                               &test, &deleted, &kept, &kept_count, &identical);
+    ASSERT_TRUE(identical);
     th_rmtree(repo);
 
     ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
@@ -9466,8 +9517,10 @@ TEST(pipeline_incremental_absent_allocation_prefixes) {
         char **deleted = NULL;
         cbm_file_hash_t *kept = NULL;
         int kept_count = -1;
-        int deleted_count = cbm_pipeline_test_classify_absent_files(
-            mode == 0 ? NULL : repo, NULL, 0, stored, count, &test, &deleted, &kept, &kept_count);
+        bool identical = false;
+        int deleted_count = absent_fixture_compare(mode == 0 ? NULL : repo, NULL, 0, stored, count,
+                                                   &test, &deleted, &kept, &kept_count, &identical);
+        ASSERT_TRUE(identical);
         ASSERT_EQ(trace.count, cases[mode].visits);
         ASSERT_EQ(deleted_count, cases[mode].deleted);
         ASSERT_EQ(kept_count, cases[mode].kept);
@@ -9519,7 +9572,7 @@ static bool same_retained_nodes(const cbm_node_t *before, int count, const cbm_n
     return true;
 }
 
-TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
+static int check_incremental_entry_preserves_undiscovered_existing_files(bool reference) {
     char repo[] = "/tmp/cbm_inc_entry_delete_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512];
@@ -9570,8 +9623,13 @@ TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
     };
     /* hack/omitted.sh remains on disk and in the validated manifest, but is absent
      * from the discovery list supplied to the incremental entry. */
+    cbm_pipeline_incremental_test_reset_faults();
+    if (reference) {
+        cbm_pipeline_test_absent_use_c_once();
+    }
     int rc = incremental_entry_fixture_run(p, db, &discovered, 1, false);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
     cbm_store_t *store = cbm_store_open_path_query(db);
     cbm_file_hash_t kept = {0}, deleted = {0};
     int kept_rc = store ? cbm_store_get_file_hash(store, project, "hack/omitted.sh", &kept) : -999;
@@ -9610,6 +9668,11 @@ TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
     ASSERT_EQ(stages, 0);
     PASS();
 }
+TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
+    ASSERT_EQ(check_incremental_entry_preserves_undiscovered_existing_files(true), 0);
+    return check_incremental_entry_preserves_undiscovered_existing_files(false);
+}
+
 TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
     char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
