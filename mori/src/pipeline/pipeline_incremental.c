@@ -59,6 +59,7 @@ enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
  * production build has no hook or branch at this allocation site. */
 static atomic_bool g_incr_test_fail_result_cache_alloc = false;
 static atomic_bool g_incr_test_force_legacy_partial = false;
+static atomic_bool g_incr_test_fatal_plan = false;
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
 typedef struct {
@@ -87,6 +88,10 @@ void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, true);
 }
 
+void cbm_pipeline_incremental_test_fatal_plan_once(void) {
+    atomic_store(&g_incr_test_fatal_plan, true);
+}
+
 void cbm_pipeline_incremental_test_force_legacy_partial_once(void) {
     atomic_store(&g_incr_test_force_legacy_partial, true);
 }
@@ -98,6 +103,7 @@ cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
 void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, false);
     atomic_store(&g_incr_test_force_legacy_partial, false);
+    atomic_store(&g_incr_test_fatal_plan, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     cbm_pipeline_persist_test_reset_faults();
@@ -135,6 +141,7 @@ static const char *itoa_buf(int v) {
     return buf[idx];
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* #1300: the purge of stale per-file nodes can run for a long time on a large
  * persisted graph (reported: hundreds of files against ~268k stored hashes),
  * and it logged nothing between incremental.edge_snapshot and
@@ -153,6 +160,7 @@ static void incr_purge_progress(int done, int total, struct timespec start) {
                      itoa_buf(total), "elapsed_ms", itoa_buf((int)elapsed_ms(start)));
     }
 }
+#endif
 
 static const char *incr_mode_name(int mode) {
     switch (mode) {
@@ -880,6 +888,7 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
 
 /* ── File classification ─────────────────────────────────────────── */
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Classify discovered files against stored hashes using mtime+size.
  * Returns a boolean array: changed[i] = true if files[i] needs re-parsing.
  * Caller must free the returned array. */
@@ -935,6 +944,7 @@ static bool *classify_files(cbm_file_info_t *files, int file_count, cbm_file_has
     *out_unchanged = n_unchanged;
     return changed;
 }
+#endif
 
 /* Classify stored files that are absent from current discovery. Returns the
  * count of truly-deleted files (output via out_deleted) and ALSO collects
@@ -1113,6 +1123,7 @@ static void free_mode_skipped(cbm_file_hash_t *ms, int count) {
     free(ms);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* ── Inbound cross-file edge preservation (incremental correctness) ──
  *
  * The purge step (cbm_gbuf_delete_by_file) removes a changed file's nodes,
@@ -1173,6 +1184,7 @@ static bool incr_edge_type_is_recomputed(const char *type) {
     return type && (strcmp(type, "SIMILAR_TO") == 0 || strcmp(type, "SEMANTICALLY_RELATED") == 0 ||
                     strcmp(type, "FILE_CHANGES_WITH") == 0 || strcmp(type, "DATA_FLOWS") == 0);
 }
+#endif
 
 static int incr_strcmp(const void *x, const void *y) {
     return strcmp(*(const char *const *)x, *(const char *const *)y);
@@ -1214,6 +1226,7 @@ static bool incr_image_components_equal(const cbm_gbuf_t *gb, const char *const 
     return true;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The files whose File node the shell pass marked as running a container
  * build (pass_shell.c), from the full-load buffer, into arena `a`; returns
  * how many. */
@@ -1309,6 +1322,7 @@ static void incr_free_edge_capture(cbm_edge_capture_t *cap) {
     cap->count = 0;
     cap->cap = 0;
 }
+#endif
 
 /* ── Persist file hashes ─────────────────────────────────────────── */
 
@@ -1818,6 +1832,7 @@ static void doc_row_member_dependents(const cbm_doc_link_row_t *rows, int n, cha
     cbm_ht_free(bases);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Doc-link carry-forward state of the legacy partial route: the previous
  * rows, the stored scopes of the files it does not re-extract, and the set
  * of re-extracted or deleted paths whose old rows it replaces. */
@@ -1865,6 +1880,7 @@ static void legacy_doc_free(legacy_doc_t *d) {
     surface_name_set_free(d->replaced);
     memset(d, 0, sizeof(*d));
 }
+#endif
 
 typedef struct {
     cbm_pipeline_ctx_t *ctx;
@@ -2283,6 +2299,7 @@ static int execute_incremental_postpasses(cbm_pipeline_ctx_t *ctx, cbm_file_info
                                            CBM_NOT_FOUND);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Publish the test-only legacy partial result through the same atomic
  * generation boundary as full indexing. */
 typedef struct {
@@ -2326,6 +2343,7 @@ static int dump_and_persist(cbm_gbuf_t *gbuf, const char *db_path, const char *p
     }
     return 0;
 }
+#endif
 
 /* Parallel base-def rehydration: rows are independent, so the JSON decode
  * fans out across workers on a stride; assembly back into one array stays
@@ -3814,9 +3832,11 @@ static bool incremental_retained_capture_complete(cbm_store_t *store, const char
     return complete;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static bool incremental_coverage_rows_available(int count, const cbm_coverage_row_t *rows) {
     return count == 0 || rows != NULL;
 }
+#endif
 
 static bool incremental_capture_complete(bool rows_available, bool run_complete,
                                          bool retained_complete) {
@@ -4672,6 +4692,12 @@ static bool staged_generation_current(void *data) {
 
 static cbm_index_plan_result_t staged_generation_plan(void *data) {
     staged_generation_proof_t *proof = data;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_fatal_plan, false)) {
+        proof->closure->fatal_rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return CBM_INDEX_PLAN_FATAL;
+    }
+#endif
     /* SwiftPM target paths are global resolution inputs. Compare them before
      * allowing a source-only closure repair. */
     proof->metadata_current = mori_closure_swift_metadata_current(
@@ -4701,21 +4727,15 @@ static const char *staged_route_name(cbm_index_route_t route) {
     return "unknown";
 }
 
-int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
-                                 int file_count, const cbm_file_hash_t *baseline_manifest,
-                                 int baseline_count, bool force_full_on_mismatch) {
-    struct timespec t0;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static int incremental_run_c(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
+                             int file_count, const cbm_file_hash_t *baseline_manifest,
+                             int baseline_count, bool force_full_on_mismatch,
+                             bool force_legacy_partial, struct timespec t0) {
     closure_plan_t closure_plan = {0};
     bool closure_active = false;
 
     const char *project = cbm_pipeline_project_name(p);
-
-    bool force_legacy_partial = false;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    force_legacy_partial = incr_test_take_force_legacy_partial();
-    incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NONE);
-#endif
 
     /* Exact semantic-manifest routing is read-only. Do not reopen a sealed
      * generation in WAL mode merely to prove that it is already current.
@@ -5255,4 +5275,204 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 
     cbm_log_info("incremental.done", "elapsed_ms", itoa_buf((int)elapsed_ms(t0)));
     return persist_rc;
+}
+
+#endif
+
+typedef struct {
+    const char *db_path;
+    struct timespec started;
+    staged_generation_proof_t proof;
+    closure_plan_t plan;
+    char **deleted;
+    int deleted_count;
+    cbm_file_hash_t *mode_skipped;
+    int mode_skipped_count;
+    bool retained_unresolved_complete;
+    cbm_coverage_row_t *old_cov;
+    int old_cov_count;
+    cbm_file_info_t *changed_files;
+} incremental_entry_t;
+
+typedef struct {
+    int not_found;
+    int abort_preserve;
+    int force_full;
+    bool (*open_store)(incremental_entry_t *);
+    bool (*read_hashes)(incremental_entry_t *);
+    void (*release_hashes)(incremental_entry_t *);
+    void (*close_store)(incremental_entry_t *);
+    cbm_index_exact_fn exact;
+    cbm_index_plan_fn plan;
+    void (*note_route)(incremental_entry_t *, cbm_index_route_t);
+    int (*note_outcome)(incremental_entry_t *, cbm_index_route_t);
+    void (*classify_absent)(incremental_entry_t *);
+    bool (*read_coverage)(incremental_entry_t *);
+    void (*discard_preparation)(incremental_entry_t *);
+    void (*materialize)(incremental_entry_t *);
+    int (*execute)(incremental_entry_t *);
+} incremental_entry_ops_t;
+
+extern int mori_run_incremental_entry(incremental_entry_t *entry, staged_generation_proof_t *proof,
+                                      bool force_full_on_mismatch,
+                                      const incremental_entry_ops_t *ops);
+
+static bool incremental_entry_open_store(incremental_entry_t *entry) {
+    entry->proof.store = cbm_store_open_path_query(entry->db_path);
+    if (!entry->proof.store) {
+        cbm_log_error("incremental.err", "msg", "open_db_failed", "path", entry->db_path);
+    }
+    return entry->proof.store != NULL;
+}
+
+static bool incremental_entry_read_hashes(incremental_entry_t *entry) {
+    cbm_file_hash_t *stored = NULL;
+    staged_generation_proof_t *proof = &entry->proof;
+    if (cbm_store_get_file_hashes(proof->store, proof->project, &stored, &proof->stored_count) !=
+        CBM_STORE_OK) {
+        cbm_log_error("incremental.err", "msg", "manifest_read_failed", "project", proof->project);
+        return false;
+    }
+    proof->stored = stored;
+    return true;
+}
+
+static void incremental_entry_release_hashes(incremental_entry_t *entry) {
+    cbm_store_free_file_hashes((cbm_file_hash_t *)entry->proof.stored, entry->proof.stored_count);
+}
+
+static void incremental_entry_close_store(incremental_entry_t *entry) {
+    cbm_store_close(entry->proof.store);
+}
+
+static void incremental_entry_note_route(incremental_entry_t *entry, cbm_index_route_t route) {
+    (void)entry;
+    cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "staged",
+                 "outcome", staged_route_name(route));
+}
+
+static int incremental_entry_note_outcome(incremental_entry_t *entry, cbm_index_route_t route) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    incr_test_set_last_route(route == CBM_INDEX_ROUTE_NOOP ? CBM_INCREMENTAL_ROUTE_NOOP
+                             : route == CBM_INDEX_ROUTE_CLOSURE
+                                 ? CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR
+                                 : CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+#endif
+    if (route == CBM_INDEX_ROUTE_CLOSURE) {
+        cbm_log_info("incremental.route", "route", "closure_repair", "files",
+                     itoa_buf(entry->plan.count));
+    } else if (route == CBM_INDEX_ROUTE_NOOP) {
+        cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal");
+    } else if (route == CBM_INDEX_ROUTE_FATAL) {
+        return entry->plan.fatal_rc;
+    } else {
+        const char *reason = route == CBM_INDEX_ROUTE_FULL_MODE ? "mode_downgrade_changed"
+                             : entry->proof.metadata_current && !entry->proof.doc_links_current
+                                 ? "doc_links_not_current"
+                                 : "semantic_manifest_changed";
+        cbm_log_info("incremental.force_full", "reason", reason);
+    }
+    return 0;
+}
+
+static void incremental_entry_classify_absent(incremental_entry_t *entry) {
+    const staged_generation_proof_t *proof = &entry->proof;
+    entry->deleted_count =
+        find_deleted_files(cbm_pipeline_repo_path(proof->pipeline), proof->files, proof->file_count,
+                           (cbm_file_hash_t *)proof->stored, proof->stored_count, &entry->deleted,
+                           &entry->mode_skipped, &entry->mode_skipped_count);
+    cbm_log_info("incremental.classify", "changed", itoa_buf(entry->plan.count), "unchanged", "0",
+                 "deleted", itoa_buf(entry->deleted_count), "mode_skipped",
+                 itoa_buf(entry->mode_skipped_count));
+}
+
+static bool incremental_entry_read_coverage(incremental_entry_t *entry) {
+    const staged_generation_proof_t *proof = &entry->proof;
+    entry->retained_unresolved_complete =
+        incremental_retained_capture_complete(proof->store, proof->project);
+    if (cbm_store_coverage_get(proof->store, proof->project, &entry->old_cov,
+                               &entry->old_cov_count) != CBM_STORE_OK) {
+        cbm_log_error("incremental.err", "msg", "coverage_read_failed", "project", proof->project);
+        return false;
+    }
+    return true;
+}
+
+static void incremental_entry_discard_preparation(incremental_entry_t *entry) {
+    cbm_store_free_coverage(entry->old_cov, entry->old_cov_count);
+    for (int i = 0; i < entry->deleted_count; i++) {
+        free(entry->deleted[i]);
+    }
+    free(entry->deleted);
+    free_mode_skipped(entry->mode_skipped, entry->mode_skipped_count);
+    incremental_entry_close_store(entry);
+    closure_plan_free(&entry->plan);
+}
+
+static void incremental_entry_materialize(incremental_entry_t *entry) {
+    int count = entry->plan.count;
+    entry->changed_files = count > 0 ? malloc((size_t)count * sizeof(*entry->changed_files)) : NULL;
+    for (int i = 0; i < count; i++) {
+        entry->changed_files[i] = entry->plan.files[i];
+    }
+    cbm_log_info("incremental.reparse", "files", itoa_buf(count));
+}
+
+static int incremental_entry_execute(incremental_entry_t *entry) {
+    const staged_generation_proof_t *proof = &entry->proof;
+    /* The executor takes ownership of the prepared repair and query store. */
+    return run_closure_delta(proof->pipeline, entry->db_path, proof->project, proof->baseline,
+                             proof->baseline_count, &entry->plan, entry->changed_files,
+                             entry->plan.count, entry->deleted, entry->deleted_count,
+                             entry->mode_skipped, entry->mode_skipped_count, entry->old_cov,
+                             entry->old_cov_count, entry->retained_unresolved_complete,
+                             proof->store, proof->files, proof->file_count, entry->started);
+}
+
+int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
+                                 int file_count, const cbm_file_hash_t *baseline_manifest,
+                                 int baseline_count, bool force_full_on_mismatch) {
+    struct timespec t0;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    bool force_legacy_partial = incr_test_take_force_legacy_partial();
+    incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_NONE);
+    if (force_legacy_partial || getenv("CBM_TEST_INCREMENTAL_ENTRY_C")) {
+        return incremental_run_c(p, db_path, files, file_count, baseline_manifest, baseline_count,
+                                 force_full_on_mismatch, force_legacy_partial, t0);
+    }
+#endif
+    static const incremental_entry_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .force_full = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .open_store = incremental_entry_open_store,
+        .read_hashes = incremental_entry_read_hashes,
+        .release_hashes = incremental_entry_release_hashes,
+        .close_store = incremental_entry_close_store,
+        .exact = staged_generation_current,
+        .plan = staged_generation_plan,
+        .note_route = incremental_entry_note_route,
+        .note_outcome = incremental_entry_note_outcome,
+        .classify_absent = incremental_entry_classify_absent,
+        .read_coverage = incremental_entry_read_coverage,
+        .discard_preparation = incremental_entry_discard_preparation,
+        .materialize = incremental_entry_materialize,
+        .execute = incremental_entry_execute,
+    };
+    incremental_entry_t entry = {
+        .db_path = db_path,
+        .started = t0,
+        .proof =
+            {
+                .pipeline = p,
+                .project = cbm_pipeline_project_name(p),
+                .files = files,
+                .file_count = file_count,
+                .baseline = baseline_manifest,
+                .baseline_count = baseline_count,
+            },
+    };
+    entry.proof.closure = &entry.plan;
+    return mori_run_incremental_entry(&entry, &entry.proof, force_full_on_mismatch, &ops);
 }
