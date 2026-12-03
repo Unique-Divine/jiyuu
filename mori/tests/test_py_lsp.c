@@ -7595,6 +7595,17 @@ static void pympro_registry(CBMArena *a, CBMTypeRegistry *reg) {
     pympro_class(a, reg, "m.Wide62Deep", wide_deep, 63, NULL);
     pympro_class(a, reg, "w.W62", NULL, 0, NULL);
     pympro_method(reg, "w.W62", "work");
+
+    /* Left and Right share Root. C3 selects Right.work before Root.work,
+     * while depth-first lookup reaches Root through Left first. */
+    const char *diamond[63];
+    for (int i = 0; i < 60; i++)
+        diamond[i] = wide[i];
+    diamond[60] = "m.Left";
+    diamond[61] = "m.Right";
+    diamond[62] = wide[60];
+    pympro_class(a, reg, "m.Diamond64", diamond, 62, NULL);
+    pympro_class(a, reg, "m.Diamond65", diamond, 63, NULL);
 }
 
 static const char *const PYMRO_CLASSES[] = {
@@ -7602,6 +7613,7 @@ static const char *const PYMRO_CLASSES[] = {
     "m.A",      "m.First",     "m.Second",    "m.Bad",    "m.Alias",  "m.AliasChild",
     "m.AliasLoop", "m.Cyc",    "m.Ext",       "m.D0",     "m.D3",     "m.D10",
     "m.Wide63", "m.Wide64",    "m.Wide62Deep", "m.Unknown", "ext.Mixin",
+    "m.Diamond64", "m.Diamond65",
 };
 
 static const char *const PYMRO_MEMBERS[] = {"work", "__init__", "go", "own", "deep", "mid",
@@ -7657,6 +7669,10 @@ static const PyMroExpected PYMRO_EXPECTED[] = {
     {"m.Wide64", "__init__", NULL, "w.W0.__init__"},
     {"m.Wide62Deep", "__init__", NULL, "w.W0.__init__"},
     {"m.Wide62Deep", "go", "m.Base.go", "m.Base.go"},
+    {"m.Diamond64", "work", "m.Right.work", "m.Right.work"},
+    {"m.Diamond64", "__init__", "m.Root.__init__", "m.Root.__init__"},
+    {"m.Diamond65", "work", "m.Root.work", "m.Root.work"},
+    {"m.Diamond65", "__init__", "m.Root.__init__", "w.W0.__init__"},
 };
 
 static const PyMroExpected *pymro_expected(const char *cls, const char *member) {
