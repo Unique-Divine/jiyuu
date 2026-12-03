@@ -7461,8 +7461,12 @@ TEST(rustlsp_scoped_path_resolution) {
 
     int mismatches = 0;
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
-        mismatches += rustpath_check_scene(&scenes[i].scene, scenes[i].cases,
-                                          sizeof(scenes[i].cases) / sizeof(scenes[i].cases[0]));
+        const size_t count = sizeof(scenes[i].cases) / sizeof(scenes[i].cases[0]);
+        ASSERT_NULL(scenes[i].cases[0].path);
+        for (size_t j = 1; j < count; j++) {
+            ASSERT_NOT_NULL(scenes[i].cases[j].path);
+        }
+        mismatches += rustpath_check_scene(&scenes[i].scene, scenes[i].cases, count);
     }
     const RustPathCase bare_custom[] = {{"foo", "foo", "foo"}};
     const RustPathScene bare = {NULL, NULL, true, false, false};
