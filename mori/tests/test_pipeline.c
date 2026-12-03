@@ -7343,6 +7343,215 @@ TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full) {
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum { PARTITION_TEST_PATHS = 4 };
+typedef struct {
+    char trace[64];
+    size_t trace_count;
+    const cbm_lsp_surface_row_t *first_stored, *first_fresh;
+    const char *decline;
+    const char *dep[PARTITION_TEST_PATHS], *body[PARTITION_TEST_PATHS];
+    int dep_count, body_count, surface_changed;
+    bool deleted_scope_changed;
+    bool targets_allocated;
+    unsigned removed_count;
+    bool removed_changed, removed_deleted, removed_before_scope_decline;
+} partition_test_trace_t;
+
+static void observe_surface_partition_trace(void *userdata, char step,
+                                            const cbm_lsp_surface_row_t *stored,
+                                            const cbm_lsp_surface_row_t *fresh) {
+    partition_test_trace_t *trace = userdata;
+    if (trace->trace_count == 1 && (step == 'C' || step == 'G')) {
+        trace->first_stored = stored;
+        trace->first_fresh = fresh;
+    }
+    if (trace->trace_count < sizeof(trace->trace) - 1) {
+        trace->trace[trace->trace_count] = step;
+    }
+    trace->trace_count++;
+}
+
+static void observe_surface_partition_result(void *userdata,
+                                             const cbm_surface_partition_test_result_t *result) {
+    partition_test_trace_t *trace = userdata;
+    trace->decline = result->decline;
+    trace->dep_count = result->dep_count;
+    trace->body_count = result->body_count;
+    trace->surface_changed = result->surface_changed;
+    trace->deleted_scope_changed = result->deleted_scope_changed;
+    trace->targets_allocated = result->dep_targets && result->body_targets;
+    for (int i = 0; i < result->dep_count && i < PARTITION_TEST_PATHS; i++) {
+        trace->dep[i] = result->dep_targets[i];
+    }
+    for (int i = 0; i < result->body_count && i < PARTITION_TEST_PATHS; i++) {
+        trace->body[i] = result->body_targets[i];
+    }
+    trace->removed_count = cbm_ht_count(result->removed_names);
+    trace->removed_changed = cbm_ht_get(result->removed_names, "ChangedRemoved") != NULL;
+    trace->removed_deleted = cbm_ht_get(result->removed_names, "DeletedRemoved") != NULL;
+    trace->removed_before_scope_decline = cbm_ht_get(result->removed_names, "ScopeRemoved") != NULL;
+}
+
+TEST(pipeline_closure_surface_partition_targets_order) {
+    char keep[128], changed_defs[160], deleted_defs[128], added_defs[240], scope_old[240],
+        scope_new[160];
+    /* Current surface version, with non-Python metadata accepted by the
+     * real namespace validator. Only a few definition fields are needed. */
+    char head[48];
+    snprintf(head, sizeof(head), "{\"v\":4,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
+    snprintf(keep, sizeof(keep), "%s\"lsp\":[{\"sn\":\"Keep\"}]}", head);
+    snprintf(changed_defs, sizeof(changed_defs),
+             "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"ChangedRemoved\"}]}", head);
+    snprintf(deleted_defs, sizeof(deleted_defs), "%s\"lsp\":[{\"sn\":\"DeletedRemoved\"}]}", head);
+    snprintf(added_defs, sizeof(added_defs),
+             "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"Added\"}],\"dl\":\"ts1\\nI\\tnew\\n\"}", head);
+    snprintf(scope_old, sizeof(scope_old),
+             "%s\"lsp\":[{\"sn\":\"Keep\"}],\"dl\":\"ts1\\nD\\tScopeRemoved\\t0\\nI\\told\\n\"}",
+             head);
+    snprintf(scope_new, sizeof(scope_new),
+             "%s\"lsp\":[{\"sn\":\"Keep\"}],\"dl\":\"ts1\\nI\\tnew\\n\"}", head);
+    cbm_lsp_surface_row_t stored[] = {
+        {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
+        {.rel_path = "changed.ts", .surface_sha = "old", .defs_json = changed_defs},
+        {.rel_path = "deleted.ts", .surface_sha = "old", .defs_json = deleted_defs},
+        {.rel_path = "sticky.ts", .surface_sha = "old", .defs_json = scope_old},
+        {.rel_path = "added.ts", .surface_sha = "old", .defs_json = keep},
+        {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
+        {.rel_path = "scope.ts", .surface_sha = "old", .defs_json = scope_old},
+        {.rel_path = "missing-fresh.ts", .surface_sha = "old", .defs_json = keep},
+    };
+    cbm_lsp_surface_row_t fresh[] = {
+        {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
+        {.rel_path = "body.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "changed.ts", .surface_sha = "new", .defs_json = keep},
+        {.rel_path = "added.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
+        {.rel_path = "scope.ts", .surface_sha = "new", .defs_json = scope_new},
+        {.rel_path = "missing-stored.ts", .surface_sha = "new", .defs_json = keep},
+    };
+    /* Path storage is distinct from the equally spelled row keys. */
+    char body[] = "body.ts", changed[] = "changed.ts", deleted[] = "deleted.ts";
+    char sticky[] = "sticky.ts", added[] = "added.ts", invalid[] = "metadata.py";
+    char scope[] = "scope.ts", missing_stored[] = "missing-stored.ts";
+    char missing_fresh[] = "missing-fresh.ts", missing_deleted[] = "missing-deleted.ts";
+    struct {
+        char *paths[PARTITION_TEST_PATHS];
+        int changed, deleted;
+        bool fail_alloc, fail_name_check;
+        const char *decline, *trace;
+        const cbm_lsp_surface_row_t *first_stored, *first_fresh;
+        const char *dep[PARTITION_TEST_PATHS], *body;
+        int dep_count, changed_count;
+        bool sticky, removed_changed, removed_deleted, removed_scope;
+    } cases[] = {
+        {
+            .paths = {body, changed, deleted, sticky},
+            .changed = 2,
+            .deleted = 2,
+            .trace = "ACPHBCPHNSDGPXSGPXST",
+            .first_stored = &stored[0],
+            .first_fresh = &fresh[0],
+            .dep = {changed, deleted, sticky},
+            .body = body,
+            .dep_count = 3,
+            .changed_count = 1,
+            .sticky = true,
+            .removed_changed = true,
+            .removed_deleted = true,
+        },
+        {.paths = {body}, .changed = 1, .fail_alloc = true, .decline = "alloc", .trace = "A"},
+        {.paths = {missing_stored},
+         .changed = 1,
+         .decline = "missing_surface_row",
+         .trace = "AC",
+         .first_fresh = &fresh[6]},
+        {.paths = {missing_fresh},
+         .changed = 1,
+         .decline = "missing_surface_row",
+         .trace = "AC",
+         .first_stored = &stored[7]},
+        {.paths = {invalid},
+         .changed = 1,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "ACP",
+         .first_stored = &stored[5],
+         .first_fresh = &fresh[4]},
+        {.paths = {added},
+         .changed = 1,
+         .decline = "added_definition_names",
+         .trace = "ACPHN",
+         .first_stored = &stored[4],
+         .first_fresh = &fresh[3]},
+        {.paths = {changed},
+         .changed = 1,
+         .fail_name_check = true,
+         .decline = "added_definition_names",
+         .trace = "ACPHN",
+         .first_stored = &stored[1],
+         .first_fresh = &fresh[2]},
+        {.paths = {scope},
+         .changed = 1,
+         .decline = "doc_scope_changed",
+         .trace = "ACPHNS",
+         .first_stored = &stored[6],
+         .first_fresh = &fresh[5],
+         .removed_scope = true},
+        {.paths = {sticky, invalid},
+         .deleted = 2,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "AGPXSTGP",
+         .first_stored = &stored[3],
+         .dep = {sticky},
+         .dep_count = 1,
+         .sticky = true},
+        {.paths = {missing_deleted},
+         .deleted = 1,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "AGP"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        partition_test_trace_t trace = {0};
+        cbm_surface_partition_test_input_t input = {
+            .paths = cases[i].paths,
+            .changed_count = cases[i].changed,
+            .deleted_count = cases[i].deleted,
+            .stored = stored,
+            .stored_count = sizeof(stored) / sizeof(stored[0]),
+            .fresh = fresh,
+            .fresh_count = sizeof(fresh) / sizeof(fresh[0]),
+            .fail_target_alloc = cases[i].fail_alloc,
+            .fail_name_check = cases[i].fail_name_check,
+            .observe = observe_surface_partition_trace,
+            .userdata = &trace,
+        };
+        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        if (cases[i].decline) {
+            ASSERT_STR_EQ(trace.decline, cases[i].decline);
+        } else {
+            ASSERT_NULL(trace.decline);
+        }
+        ASSERT_STR_EQ(trace.trace, cases[i].trace);
+        ASSERT_EQ(trace.trace_count, strlen(cases[i].trace));
+        ASSERT_TRUE(trace.first_stored == cases[i].first_stored);
+        ASSERT_TRUE(trace.first_fresh == cases[i].first_fresh);
+        ASSERT_EQ(trace.targets_allocated, !cases[i].fail_alloc);
+        ASSERT_EQ(trace.dep_count, cases[i].dep_count);
+        ASSERT_EQ(trace.body_count, cases[i].body ? 1 : 0);
+        ASSERT_TRUE(trace.body[0] == cases[i].body);
+        for (int target = 0; target < trace.dep_count; target++) {
+            ASSERT_TRUE(trace.dep[target] == cases[i].dep[target]);
+        }
+        ASSERT_EQ(trace.surface_changed, cases[i].changed_count);
+        ASSERT_EQ(trace.deleted_scope_changed, cases[i].sticky);
+        ASSERT_EQ(trace.removed_changed, cases[i].removed_changed);
+        ASSERT_EQ(trace.removed_deleted, cases[i].removed_deleted);
+        ASSERT_EQ(trace.removed_before_scope_decline, cases[i].removed_scope);
+        ASSERT_EQ(trace.removed_count,
+                  cases[i].removed_changed + cases[i].removed_deleted + cases[i].removed_scope);
+    }
+    PASS();
+}
+
 enum { REHYDRATE_WITNESSES = 9 };
 
 typedef struct {
@@ -8390,6 +8599,118 @@ static bool incremental_entry_fixture_sql(const char *path, const char *sql) {
         sqlite3_close(db);
     }
     return ok;
+}
+
+typedef struct {
+    unsigned calls;
+    const char *cause;
+} partition_decline_probe_t;
+
+static void observe_partition_decline(void *userdata, const char *decline) {
+    partition_decline_probe_t *probe = userdata;
+    probe->calls++;
+    probe->cause = decline;
+}
+
+static int partition_surface_index(const cbm_lsp_surface_row_t *rows, int count, const char *path) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(rows[i].rel_path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+TEST(pipeline_closure_missing_stored_surface_declines_to_full) {
+    static const char project[] = "partition-missing";
+    static const char changed[] = "export function closureProbeHelper(x: number): string {\n"
+                                  "  return String(x + 11);\n"
+                                  "}\n";
+    char tmp[] = "/tmp/cbm_closure_missing_surface_XXXXXX", db[256];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db, sizeof(db), "%s/closure.db", tmp);
+    closure_probe_repo(tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(cbm_pipeline_set_project_name(p, project));
+    int seeded = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seeded, 0);
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *original = NULL;
+    int original_count = 0;
+    int original_rc = cbm_store_get_lsp_surfaces(store, project, &original, &original_count);
+    cbm_store_close(store);
+    ASSERT_EQ(original_rc, CBM_STORE_OK);
+    int old_lib = partition_surface_index(original, original_count, "lib.ts");
+    ASSERT_GTE(old_lib, 0);
+    ASSERT_GT(original_count, 1);
+    ASSERT_TRUE(incremental_entry_fixture_sql(
+        db, "DELETE FROM lsp_surface WHERE project='partition-missing' AND rel_path='lib.ts'"));
+    store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *remaining = NULL;
+    int remaining_count = 0;
+    int remaining_rc = cbm_store_get_lsp_surfaces(store, project, &remaining, &remaining_count);
+    cbm_store_close(store);
+    bool only_lib_removed = remaining_rc == CBM_STORE_OK && remaining_count == original_count - 1 &&
+                            partition_surface_index(remaining, remaining_count, "lib.ts") == -1;
+    for (int i = 0; only_lib_removed && i < remaining_count; i++) {
+        int previous = i < old_lib ? i : i + 1;
+        only_lib_removed = strcmp(remaining[i].rel_path, original[previous].rel_path) == 0 &&
+                           strcmp(remaining[i].surface_sha, original[previous].surface_sha) == 0 &&
+                           strcmp(remaining[i].defs_json, original[previous].defs_json) == 0;
+    }
+    cbm_store_free_lsp_surfaces(remaining, remaining_count);
+
+    write_temp_file(tmp, "lib.ts", changed);
+    p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(cbm_pipeline_set_project_name(p, project));
+    cbm_pipeline_incremental_test_reset_faults();
+    partition_decline_probe_t probe = {0};
+    cbm_pipeline_test_surface_partition_observe_once(observe_partition_decline, &probe);
+    int rebuilt = cbm_pipeline_run(p);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_test_surface_partition_observe_once(NULL, NULL);
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+
+    store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *fresh = NULL;
+    int fresh_count = 0;
+    int fresh_rc = cbm_store_get_lsp_surfaces(store, project, &fresh, &fresh_count);
+    int fresh_lib = partition_surface_index(fresh, fresh_count, "lib.ts");
+    bool surface_restored =
+        fresh_rc == CBM_STORE_OK && fresh_count == original_count && fresh_lib >= 0 &&
+        strcmp(fresh[fresh_lib].surface_sha, original[old_lib].surface_sha) == 0;
+    cbm_file_hash_t hash = {0};
+    char expected[CBM_SHA256_HEX_LEN + 1];
+    cbm_sha256_hex(changed, sizeof(changed) - 1, expected);
+    bool new_hash = cbm_store_get_file_hash(store, project, "lib.ts", &hash) == CBM_STORE_OK &&
+                    hash.sha256 && strcmp(hash.sha256, expected) == 0;
+    int refs = named_edge_to_file_count(store, project, "CALL_REFERENCE", "closureProbeCaller",
+                                        "closureProbeHelper", "lib.ts");
+    cbm_store_clear_file_hash(&hash);
+    cbm_store_free_lsp_surfaces(original, original_count);
+    cbm_store_free_lsp_surfaces(fresh, fresh_count);
+    cbm_store_close(store);
+    int stages = count_generation_stage_artifacts(tmp, "closure.db");
+    th_rmtree(tmp);
+
+    ASSERT_TRUE(only_lib_removed);
+    ASSERT_EQ(rebuilt, 0);
+    ASSERT_EQ(probe.calls, 1);
+    ASSERT_STR_EQ(probe.cause, "missing_surface_row");
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(surface_restored);
+    ASSERT_TRUE(new_hash);
+    ASSERT_EQ(refs, 1);
+    ASSERT_EQ(stages, 0);
+    PASS();
 }
 
 TEST(pipeline_closure_snapshot_purge_callback_order) {
@@ -38480,6 +38801,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
     RUN_TEST(pipeline_closure_snapshot_purge_callback_order);
+    RUN_TEST(pipeline_closure_surface_partition_targets_order);
+    RUN_TEST(pipeline_closure_missing_stored_surface_declines_to_full);
     RUN_TEST(pipeline_closure_snapshot_purge_failure_preserves_db);
     RUN_TEST(pipeline_closure_clone_failure_preserves_db);
     RUN_TEST(pipeline_closure_writable_open_failure_preserves_db);
