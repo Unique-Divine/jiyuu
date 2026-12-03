@@ -2327,13 +2327,6 @@ static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
     run->args[worker] = run->common;
     run->args[worker].worker_id = worker;
     run->args[worker].arena = &run->arenas[worker];
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    const char *fail_worker = getenv("CBM_TEST_REHYDRATE_FAIL_WORKER");
-    if (fail_worker && strcmp(fail_worker, itoa_buf(worker)) == 0) {
-        cbm_log_info("delta.rehydrate_start_failure", "worker", fail_worker);
-        return false;
-    }
-#endif
     return cbm_thread_create(&run->threads[worker], 0, rehydrate_worker, &run->args[worker]) == 0;
 }
 
@@ -2344,24 +2337,6 @@ static void rehydrate_worker_run_inline(rehydrate_workers_t *run, int worker) {
 static void rehydrate_worker_join(rehydrate_workers_t *run, int worker) {
     cbm_thread_join(&run->threads[worker]);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void rehydrate_workers_c(rehydrate_workers_t *run, int workers) {
-    int spawned = 0;
-    for (int w = 0; w < workers; w++) {
-        if (!rehydrate_worker_start(run, w)) {
-            break;
-        }
-        spawned++;
-    }
-    for (int w = spawned; w < workers; w++) {
-        rehydrate_worker_run_inline(run, w);
-    }
-    for (int w = 0; w < spawned; w++) {
-        rehydrate_worker_join(run, w);
-    }
-}
-#endif
 
 /* Probe-extract a set of files into a throwaway graph to compute their
  * FRESH surfaces without touching the real state. Parses the changed files
@@ -4126,24 +4101,7 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
             .run_inline = rehydrate_worker_run_inline,
             .join = rehydrate_worker_join,
         };
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        if (getenv("CBM_TEST_REHYDRATE_WORKERS_C")) {
-            rehydrate_workers_c(&work, workers);
-        } else
-#endif
-        {
-            mori_closure_rehydrate_workers(&work, &ops, workers);
-        }
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        if (getenv("CBM_TEST_REHYDRATE_TRACE")) {
-            cbm_log_info("delta.rehydrate_schedule", "workers", itoa_buf(workers), "rows",
-                         itoa_buf(elig_count));
-            for (int i = 0; i < elig_count; i++) {
-                cbm_log_info("delta.rehydrate_row", "path", elig[i]->rel_path, "defs",
-                             itoa_buf(row_counts[i]));
-            }
-        }
-#endif
+        mori_closure_rehydrate_workers(&work, &ops, workers);
         free(threads);
         free(wargs);
         bool decode_ok = true;
