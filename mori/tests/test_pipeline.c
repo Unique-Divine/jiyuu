@@ -10293,16 +10293,11 @@ typedef struct {
     size_t count;
     int build_status;
     bool equal;
-    char selected;
     manifest_race_mutation_t *mutation;
 } final_manifest_trace_t;
 
 static void final_manifest_trace_step(void *userdata, char step) {
     final_manifest_trace_t *trace = userdata;
-    if (step == 'C' || step == 'U') {
-        trace->selected = step;
-        return;
-    }
     if (trace->count < sizeof(trace->steps) - 1) {
         trace->steps[trace->count] = step;
     }
@@ -10372,15 +10367,9 @@ TEST(pipeline_full_final_manifest_gate_order) {
         {true, CBM_NOT_FOUND, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "HBE"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        final_manifest_trace_t native = {.build_status = cases[i].built, .equal = cases[i].equal};
-        final_manifest_trace_t trace = native;
-        int native_rc = cbm_pipeline_test_final_manifest_gate((cbm_final_manifest_gate_t *)&native,
-                                                              cases[i].frozen, &ops, true);
-        int rc = cbm_pipeline_test_final_manifest_gate((cbm_final_manifest_gate_t *)&trace,
-                                                       cases[i].frozen, &ops, false);
-        ASSERT_EQ(rc, native_rc);
-        ASSERT_EQ(trace.count, native.count);
-        ASSERT_STR_EQ(trace.steps, native.steps);
+        final_manifest_trace_t trace = {.build_status = cases[i].built, .equal = cases[i].equal};
+        int rc =
+            mori_final_manifest_gate((cbm_final_manifest_gate_t *)&trace, cases[i].frozen, &ops);
         ASSERT_EQ(rc, cases[i].expected_status);
         ASSERT_EQ(trace.count, strlen(cases[i].expected_steps));
         ASSERT_STR_EQ(trace.steps, cases[i].expected_steps);
@@ -10388,7 +10377,7 @@ TEST(pipeline_full_final_manifest_gate_order) {
     PASS();
 }
 
-static int check_late_source_limit_final_manifest(bool reference) {
+TEST(pipeline_late_source_limit_preserves_previous_generation) {
     char *repo = th_mktempdir("cbm_pipeline_late_limit");
     ASSERT_NOT_NULL(repo);
     ASSERT_EQ(th_write_file(TH_PATH(repo, "first.c"), "int first;\n"), 0);
@@ -10409,12 +10398,12 @@ static int check_late_source_limit_final_manifest(bool reference) {
     policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
     cbm_pipeline_set_resource_policy(pipeline, &policy);
     final_manifest_trace_t limited = {.mutation = &mutation};
-    cbm_pipeline_test_final_manifest_observe_once(reference, final_manifest_trace_step, &limited);
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &limited);
     int rc = cbm_pipeline_run(pipeline);
     cbm_index_resource_violation_t violation = {0};
     cbm_pipeline_get_resource_violation(pipeline, &violation);
     cbm_pipeline_free(pipeline);
-    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
     bool rejected_candidate = !cbm_file_exists(db_path);
     int rejected_stages = count_generation_stage_artifacts(repo, "index.db");
@@ -10422,10 +10411,10 @@ static int check_late_source_limit_final_manifest(bool reference) {
     pipeline = cbm_pipeline_new(repo, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(pipeline);
     final_manifest_trace_t retry = {0};
-    cbm_pipeline_test_final_manifest_observe_once(reference, final_manifest_trace_step, &retry);
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &retry);
     int retried = cbm_pipeline_run(pipeline);
     cbm_pipeline_free(pipeline);
-    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     bool published = cbm_file_exists(db_path);
     int retry_stages = count_generation_stage_artifacts(repo, "index.db");
     th_cleanup(repo);
@@ -10435,21 +10424,14 @@ static int check_late_source_limit_final_manifest(bool reference) {
     ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
     ASSERT_EQ(violation.observed, 2);
     ASSERT_EQ(violation.limit, 1);
-    ASSERT_EQ(limited.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(limited.steps, "HBE");
     ASSERT_TRUE(rejected_candidate);
     ASSERT_EQ(rejected_stages, 0);
     ASSERT_EQ(retried, 0);
-    ASSERT_EQ(retry.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(retry.steps, "HBODW");
     ASSERT_TRUE(published);
     ASSERT_EQ(retry_stages, 0);
     PASS();
-}
-
-TEST(pipeline_late_source_limit_preserves_previous_generation) {
-    ASSERT_EQ(check_late_source_limit_final_manifest(true), 0);
-    return check_late_source_limit_final_manifest(false);
 }
 
 static bool final_manifest_saved_hash(const char *path, const char *project, const char *source) {
@@ -10471,7 +10453,7 @@ static bool final_manifest_saved_hash(const char *path, const char *project, con
 /* A graph and its exact manifest are one generation. If source bytes change
  * after extraction but before publication, the mixed generation must be
  * rejected and the previous live DB preserved. */
-static int check_source_mutation_final_manifest(bool reference) {
+TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_generation_race_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -10502,10 +10484,10 @@ static int check_source_mutation_final_manifest(bool reference) {
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
     final_manifest_trace_t rejected = {.mutation = &mutation};
-    cbm_pipeline_test_final_manifest_observe_once(reference, final_manifest_trace_step, &rejected);
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &rejected);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
-    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
     unsigned char *after = read_file_bytes(db_path, &after_len);
     bool preserved =
@@ -10522,10 +10504,10 @@ static int check_source_mutation_final_manifest(bool reference) {
     cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(retry);
     final_manifest_trace_t accepted = {0};
-    cbm_pipeline_test_final_manifest_observe_once(reference, final_manifest_trace_step, &accepted);
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &accepted);
     int retry_rc = cbm_pipeline_run(retry);
     cbm_pipeline_free(retry);
-    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     bool retry_hash = final_manifest_saved_hash(db_path, project, final_source);
     int retry_stable = -1;
     int retry_final = -1;
@@ -10537,7 +10519,6 @@ static int check_source_mutation_final_manifest(bool reference) {
 
     ASSERT_EQ(mutation.write_rc, 0);
     ASSERT_EQ(raced_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
-    ASSERT_EQ(rejected.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(rejected.steps, "HBOLR");
     ASSERT_TRUE(preserved);
     ASSERT_TRUE(raced_hash);
@@ -10545,18 +10526,12 @@ static int check_source_mutation_final_manifest(bool reference) {
     ASSERT_EQ(raced_extracted, 0);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
-    ASSERT_EQ(accepted.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(accepted.steps, "HBODW");
     ASSERT_TRUE(retry_hash);
     ASSERT_EQ(retry_stable, 0);
     ASSERT_EQ(retry_final, 1);
     ASSERT_EQ(retry_stage_count, 0);
     PASS();
-}
-
-TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) {
-    ASSERT_EQ(check_source_mutation_final_manifest(true), 0);
-    return check_source_mutation_final_manifest(false);
 }
 
 /* Publication must never write through a name another local process can
