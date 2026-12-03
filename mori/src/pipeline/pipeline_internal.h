@@ -2190,6 +2190,14 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
+/* Observe the assembled definitions from the next rehydration. A negative
+ * worker index selects the control run with no injected failure. */
+typedef void (*cbm_pipeline_test_rehydrate_fn)(void *userdata, int failed_worker,
+                                               const CBMLSPDef *defs, int count);
+void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
+                                                  cbm_pipeline_test_rehydrate_fn observe,
+                                                  void *userdata);
+
 /* Shared persistence-hook plumbing. Tests use the incremental facade above so
  * one reset covers route, extraction, and publication faults. */
 bool cbm_pipeline_persist_test_take_failure_after_stage_dump(void);
