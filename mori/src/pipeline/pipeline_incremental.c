@@ -72,6 +72,23 @@ typedef struct {
 static atomic_bool g_incr_test_rehydrate_pending = false;
 static incr_test_rehydrate_t g_incr_test_rehydrate;
 
+typedef struct {
+    bool reference;
+    const char *clone_from;
+    cbm_pipeline_test_stage_step_fn observe;
+    void *userdata;
+} incr_test_open_stage_t;
+
+static atomic_bool g_incr_test_open_stage_pending;
+static incr_test_open_stage_t g_incr_test_open_stage;
+
+void cbm_pipeline_incremental_test_open_stage_once(bool reference, const char *clone_from,
+                                                   cbm_pipeline_test_stage_step_fn observe,
+                                                   void *userdata) {
+    g_incr_test_open_stage = (incr_test_open_stage_t){reference, clone_from, observe, userdata};
+    atomic_store(&g_incr_test_open_stage_pending, true);
+}
+
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -113,6 +130,7 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_purge_sql_failed, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
+    atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
 
@@ -3623,6 +3641,7 @@ typedef struct {
 
     char *stage;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    incr_test_open_stage_t test_open_stage;
     bool test_fail_purge_sql;
 #endif
     cbm_store_t *staging;
@@ -3668,8 +3687,26 @@ typedef struct {
 
 extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops);
 
-static bool closure_execute_open_stage(closure_run_t *run) {
-    struct timespec t;
+typedef struct {
+    void (*prepare)(closure_run_t *);
+    bool (*clone)(closure_run_t *);
+    bool (*open)(closure_run_t *);
+} closure_open_stage_ops_t;
+
+extern bool mori_closure_open_stage(closure_run_t *run, const closure_open_stage_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void closure_observe_stage_step(closure_run_t *run, char step) {
+    if (run->test_open_stage.observe) {
+        run->test_open_stage.observe(run->test_open_stage.userdata, step, run->stage);
+    }
+}
+#endif
+
+static void closure_prepare_stage(closure_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_stage_step(run, 'P');
+#endif
     cbm_store_close(run->route_store);
     /* The repair re-extracts files: their Module QNs follow the stem
      * collisions of the whole discovered set, as in a full run. */
@@ -3677,12 +3714,30 @@ static bool closure_execute_open_stage(closure_run_t *run) {
     /* The env join's inputs in the files the repair leaves alone. */
     cbm_arena_init_lazy(&run->envjoin_base.arena, CBM_SZ_4K);
     cbm_arena_init_lazy(&run->decl_arena, CBM_SZ_4K);
+}
 
+static bool closure_clone_stage(closure_run_t *run) {
+    const char *clone_from = run->db_path;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_stage_step(run, 'C');
+    if (run->test_open_stage.clone_from) {
+        clone_from = run->test_open_stage.clone_from;
+    }
+#endif
+    struct timespec t;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    if (cbm_delta_stage_clone(run->db_path, &run->stage) != 0) {
+    if (cbm_delta_stage_clone(clone_from, &run->stage) != 0) {
         return false;
     }
     cbm_log_info("delta.clone", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    return true;
+}
+
+static bool closure_open_writable_stage(closure_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_stage_step(run, 'O');
+#endif
+    struct timespec t;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t);
     run->staging = cbm_store_open_path(run->stage);
     if (!run->staging) {
@@ -3690,6 +3745,36 @@ static bool closure_execute_open_stage(closure_run_t *run) {
     }
     cbm_log_info("delta.staging_open", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
     return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static bool closure_open_stage_c(closure_run_t *run, const closure_open_stage_ops_t *ops) {
+    ops->prepare(run);
+    if (!ops->clone(run)) {
+        return false;
+    }
+    if (!ops->open(run)) {
+        return false;
+    }
+    return true;
+}
+#endif
+
+static bool closure_execute_open_stage(closure_run_t *run) {
+    static const closure_open_stage_ops_t ops = {
+        .prepare = closure_prepare_stage,
+        .clone = closure_clone_stage,
+        .open = closure_open_writable_stage,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_open_stage_pending, false)) {
+        run->test_open_stage = g_incr_test_open_stage;
+    }
+    if (run->test_open_stage.reference) {
+        return closure_open_stage_c(run, &ops);
+    }
+#endif
+    return mori_closure_open_stage(run, &ops);
 }
 
 typedef struct {
@@ -3845,6 +3930,7 @@ static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
         .purge = closure_purge_staging,
     };
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_stage_step(run, 'S');
     run->test_fail_purge_sql = atomic_exchange(&g_incr_test_fail_purge_sql, false);
 #endif
     return mori_closure_prepare_purge(run, &ops);
@@ -4272,6 +4358,9 @@ static int closure_execute_publish(closure_run_t *run) {
 }
 
 static void closure_execute_finish(closure_run_t *run, int result) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_stage_step(run, 'F');
+#endif
     if (run->staging) {
         cbm_store_close(run->staging);
     }
