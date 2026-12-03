@@ -2577,61 +2577,6 @@ static void closure_variant_release_frontier(closure_variants_t *run) {
     closure_variant_trace(run, 'F');
 }
 
-/* Variant partners (graph_buffer.c "Definition variants"): a definition
- * written in several files (a struct's header declaration and its source
- * definition, Go build-tagged files) is ONE node whose file_path names one of
- * them, with a DEFINES edge from every file that writes a variant.
- * Re-parsing one of those files alone rebuilds the node without the others'
- * spans and outbound edges, or leaves a changed partner's stale span behind;
- * so every file of such a node joins the closure, to a fixpoint. `paths` is
- * the delta (changed, then deleted from index n_changed on); `dependents`
- * already joined. A deleted partner is in the delta already; any other
- * partner outside the discovery declines, as a dependent would. Returns the
- * decline reason, or NULL.
- * C-family platform files (foo_win.c / foo_posix.c) are no partners: each
- * definition is its own node with its own path QN, and the `variant_key` that
- * relates them is a function of the definition's own path, name and linkage,
- * so re-parsing the changed file alone writes what a full index writes; the
- * group is formed where it is read (store_impact.c), never stored. */
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static const char *closure_add_variant_partners_c(closure_variants_t *run) {
-    if (!closure_variant_prepare(run)) {
-        return "alloc";
-    }
-    const char *decline = NULL;
-    for (int round = 0; run->pending_count > 0 && !decline; round++) {
-        if (round == CLOSURE_VARIANT_ROUNDS_MAX) {
-            decline = "variant_partner_rounds";
-        } else if (!closure_variant_query(run)) {
-            decline = "variant_partner_query_failed";
-        }
-        run->pending_count = 0;
-        for (int i = 0; i < run->partner_count && !decline; i++) {
-            const char *partner = run->partners[i];
-            const char *canonical = closure_variant_canonical(run, partner);
-            if (!canonical) {
-                if (!closure_variant_deleted(run, partner)) {
-                    decline = "variant_partner_not_discovered";
-                }
-                continue;
-            }
-            if (closure_variant_contains(run, canonical)) {
-                continue;
-            }
-            closure_variant_insert(run, canonical);
-            if (!closure_variant_push(run, canonical)) {
-                decline = "alloc";
-                break;
-            }
-        }
-        closure_variant_release_batch(run);
-    }
-    closure_variant_release_frontier(run);
-    return decline;
-}
-
-#endif
-
 /* A query borrows the current frontier and hands out its native batch until
  * release. Reuse the frontier buffer only after the query returns. */
 static int closure_variant_query_next(closure_variants_t *run, const char *const **partners) {
@@ -2661,7 +2606,23 @@ typedef struct {
 extern const char *mori_closure_expand_variants(closure_variants_t *run, int max_rounds,
                                                  const closure_variant_ops_t *ops);
 
-static const char *closure_add_variant_partners_rust(closure_variants_t *run) {
+/* Variant partners (graph_buffer.c "Definition variants"): a definition
+ * written in several files (a struct's header declaration and its source
+ * definition, Go build-tagged files) is ONE node whose file_path names one of
+ * them, with a DEFINES edge from every file that writes a variant.
+ * Re-parsing one of those files alone rebuilds the node without the others'
+ * spans and outbound edges, or leaves a changed partner's stale span behind;
+ * so every file of such a node joins the closure, to a fixpoint. `paths` is
+ * the delta (changed, then deleted from index n_changed on); `dependents`
+ * already joined. A deleted partner is in the delta already; any other
+ * partner outside the discovery declines, as a dependent would. Returns the
+ * decline reason, or NULL.
+ * C-family platform files (foo_win.c / foo_posix.c) are no partners: each
+ * definition is its own node with its own path QN, and the `variant_key` that
+ * relates them is a function of the definition's own path, name and linkage,
+ * so re-parsing the changed file alone writes what a full index writes; the
+ * group is formed where it is read (store_impact.c), never stored. */
+static const char *closure_add_variant_partners(closure_variants_t *run) {
     static const closure_variant_ops_t ops = {
         .prepare = closure_variant_prepare,
         .has_pending = closure_variant_has_pending,
@@ -2677,20 +2638,9 @@ static const char *closure_add_variant_partners_rust(closure_variants_t *run) {
     return mori_closure_expand_variants(run, CLOSURE_VARIANT_ROUNDS_MAX, &ops);
 }
 
-static const char *closure_add_variant_partners(closure_variants_t *run) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[CBM_SZ_16];
-    if (cbm_safe_getenv("CBM_TEST_CLOSURE_VARIANTS_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        return closure_add_variant_partners_c(run);
-    }
-#endif
-    return closure_add_variant_partners_rust(run);
-}
-
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
-                                        cbm_closure_variant_test_report_fn report, bool reference) {
+                                        cbm_closure_variant_test_report_fn report) {
     closure_variants_t run = {
         .closure_set = cbm_ht_create(0),
         .files_by_path = cbm_ht_create(0),
@@ -2709,8 +2659,7 @@ bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *
         if (input->preseed) {
             cbm_ht_set(run.closure_set, input->preseed, (void *)input->preseed);
         }
-        const char *decline = reference ? closure_add_variant_partners_c(&run)
-                                        : closure_add_variant_partners_rust(&run);
+        const char *decline = closure_add_variant_partners(&run);
         report(input->userdata, decline, run.closure_set);
     }
     cbm_ht_free(run.files_by_path);
