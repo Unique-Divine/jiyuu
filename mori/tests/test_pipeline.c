@@ -9098,6 +9098,119 @@ TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
     PASS();
 }
 
+static bool coverage_text_equal(const char *actual, const char *expected) {
+    return actual == expected || (actual && expected && strcmp(actual, expected) == 0);
+}
+
+TEST(pipeline_closure_coverage_payload_order) {
+    CBMHashTable *stale = cbm_ht_create(0);
+    ASSERT_NOT_NULL(stale);
+    cbm_ht_set(stale, "changed.c", stale);
+    cbm_ht_set(stale, "deleted.c", stale);
+    cbm_coverage_row_t old[] = {
+        {"same.c", "parse_partial", "old tuple one"},
+        {"changed.c", "parse_partial", "drop changed"},
+        {"same.c", "parse_partial", "old tuple two"},
+        {"deleted.c", "read", "drop deleted"},
+        {"old-exact", "not_indexed", "drop exact"},
+        {"old-prefix", "not_indexed_other", "drop prefix"},
+        {"without-kind.c", NULL, ""},
+        {NULL, "parse_partial", "drop no path"},
+        {"same-mixed.c", "Not_indexed_file", NULL},
+    };
+    cbm_file_error_t errors[] = {
+        {.path = "changed.c", .phase = "test_declarations", .reason = "new typed row"},
+        {.path = "same.c", .phase = "parse_partial", .reason = "new duplicate tuple"},
+    };
+    cbm_coverage_row_t unresolved[] = {
+        {"changed.c", "unresolved_calls", "[]"},
+        {"same.c", "unresolved_calls", NULL},
+    };
+    char *excluded[] = {"subtree", "another"};
+    cbm_ignored_file_t ignored[] = {
+        {.rel_path = "ignored.c", .reason = "cbmignore"},
+        {.rel_path = "ignored-too.c", .reason = ""},
+    };
+    cbm_closure_coverage_input_t input = {
+        .stale = stale,
+        .old_rows = old,
+        .old_count = sizeof(old) / sizeof(old[0]),
+        .errors = errors,
+        .error_count = sizeof(errors) / sizeof(errors[0]),
+        .unresolved = unresolved,
+        .unresolved_count = sizeof(unresolved) / sizeof(unresolved[0]),
+        .excluded = excluded,
+        .excluded_count = sizeof(excluded) / sizeof(excluded[0]),
+        .ignored = ignored,
+        .ignored_count = sizeof(ignored) / sizeof(ignored[0]),
+        .ignored_total = sizeof(ignored) / sizeof(ignored[0]),
+        .current_complete = true,
+        .retained_complete = true,
+    };
+    const cbm_coverage_row_t expected[] = {
+        old[0],
+        old[2],
+        old[6],
+        old[8],
+        {errors[0].path, errors[0].phase, errors[0].reason},
+        {errors[1].path, errors[1].phase, errors[1].reason},
+        unresolved[0],
+        unresolved[1],
+        {excluded[0], "not_indexed_dir", "excluded subtree"},
+        {excluded[1], "not_indexed_dir", "excluded subtree"},
+        {ignored[0].rel_path, "not_indexed_file", ignored[0].reason},
+        {ignored[1].rel_path, "not_indexed_file", ignored[1].reason},
+    };
+    cbm_coverage_row_t rows[32];
+    cbm_closure_coverage_result_t result;
+    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    for (int i = 0; i < result.count; i++) {
+        ASSERT_TRUE(rows[i].rel_path == expected[i].rel_path);
+        ASSERT_TRUE(coverage_text_equal(rows[i].kind, expected[i].kind));
+        ASSERT_TRUE(coverage_text_equal(rows[i].detail, expected[i].detail));
+        if (i < 8) {
+            ASSERT_TRUE(rows[i].kind == expected[i].kind);
+            ASSERT_TRUE(rows[i].detail == expected[i].detail);
+        }
+    }
+
+    /* Empty allocation, nonempty allocation with every row filtered, truncation,
+     * allocation failure taking priority, and both completeness operands. */
+    cbm_closure_coverage_input_t empty = {.current_complete = true, .retained_complete = true};
+    cbm_pipeline_test_closure_coverage(&empty, NULL, true, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    empty.stale = stale;
+    empty.old_rows = &old[1];
+    empty.old_count = 1;
+    cbm_pipeline_test_closure_coverage(&empty, rows, true, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+
+    input.ignored_total++;
+    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_TRUE(result.unresolved_complete);
+    cbm_pipeline_test_closure_coverage(&input, NULL, false, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+    for (int flags = 0; flags < 4; flags++) {
+        input.current_complete = (flags & 1) != 0;
+        input.retained_complete = (flags & 2) != 0;
+        cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+        ASSERT_EQ(result.unresolved_complete, flags == 3);
+    }
+    cbm_ht_free(stale);
+    PASS();
+}
+
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
     char repo[] = "/tmp/cbm_inc_entry_faults_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -37236,6 +37349,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_rebuild_cancel_before_postpasses);
     RUN_TEST(pipeline_closure_patch_callback_order);
     RUN_TEST(pipeline_closure_patch_relink_failure_rolls_back_stage);
+    RUN_TEST(pipeline_closure_coverage_payload_order);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);

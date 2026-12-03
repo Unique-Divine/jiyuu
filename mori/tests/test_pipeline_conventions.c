@@ -355,6 +355,114 @@ TEST(pipeline_conventions_typed_failure_incremental_degrades_the_file) {
     ASSERT_EQ(pc_init_status, 0); return pc_typed_degrade(true);
 }
 
+static int pc_count_coverage(const cbm_coverage_row_t *rows, int count, const char *path,
+                             const char *kind, const char *detail) {
+    int matches = 0;
+    for (int i = 0; i < count; i++) {
+        if (pc_text(rows[i].rel_path, path) && pc_text(rows[i].kind, kind) &&
+            (!detail || pc_text(rows[i].detail, detail))) {
+            matches++;
+        }
+    }
+    return matches;
+}
+
+static bool pc_seed_coverage(pc_fixture_t *fixture, int *ignored_stored, int *ignored_total) {
+    const cbm_coverage_row_t seed[] = {
+        {"aux.c", "parse_partial", "6-7"},
+        {"unit.c", "parse_partial", "10-11"},
+        {"aux.c", "not_indexed_seed", "old by-design row"},
+        {"ignored.c", "not_indexed_file", "old ignored reason"},
+    };
+    cbm_store_t *store = cbm_store_open_path(fixture->db);
+    cbm_coverage_meta_t meta = {0};
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    bool ok = store && cbm_store_coverage_meta_get(store, PC_PROJECT, &meta) == CBM_STORE_OK;
+    if (ok) {
+        *ignored_stored = meta.ignored_files_stored;
+        *ignored_total = meta.ignored_files_total;
+        ok = cbm_store_coverage_replace_ex(store, PC_PROJECT, seed, sizeof(seed) / sizeof(seed[0]),
+                                           &meta) == CBM_STORE_OK &&
+             cbm_store_coverage_get(store, PC_PROJECT, &rows, &count) == CBM_STORE_OK;
+    }
+    for (size_t i = 0; ok && i < sizeof(seed) / sizeof(seed[0]); i++) {
+        ok = pc_count_coverage(rows, count, seed[i].rel_path, seed[i].kind, seed[i].detail) == 1;
+    }
+    cbm_store_free_coverage(rows, count);
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_close(store);
+    return ok;
+}
+
+TEST(pipeline_conventions_closure_commits_coverage_rows_and_metadata) {
+    ASSERT_EQ(pc_init_status, 0);
+    pc_env_t env;
+    pc_fixture_t fixture = {0};
+    char ignore[1024], baseline[128], published[128] = {0};
+    int ignored_stored = 0, ignored_total = 0;
+    bool setup = pc_env_begin(&env, true) && pc_fixture_open(&fixture, true) &&
+                 pc_path(ignore, sizeof(ignore), fixture.repo, ".cbmignore") &&
+                 pc_write(ignore, "ignored.c\n") &&
+                 pc_source_write(&fixture, "ignored.c", "void ignored(void) {}\n");
+    bool seeded = setup && pc_seed(&fixture, pc_config0) && pc_generation(fixture.db, baseline) &&
+                  pc_seed_coverage(&fixture, &ignored_stored, &ignored_total);
+    bool changed = seeded && pc_source_write(&fixture, "unit.c", pc_bad_source);
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    int rc = changed ? pc_run(&fixture, CBM_MODE_FULL, 0, NULL, NULL, &route) : -999;
+    bool graph = rc == 0 && pc_generation(fixture.db, published) &&
+                 strcmp(baseline, published) != 0 && pc_ordinary_graph(fixture.db, "preserved") &&
+                 pc_no_roles(fixture.db);
+
+    cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(fixture.db) : NULL;
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    cbm_coverage_meta_t meta = {0};
+    cbm_project_t project = {0};
+    bool read = store && cbm_store_coverage_get(store, PC_PROJECT, &rows, &count) == CBM_STORE_OK &&
+                cbm_store_coverage_meta_get(store, PC_PROJECT, &meta) == CBM_STORE_OK &&
+                cbm_store_get_project(store, PC_PROJECT, &project) == CBM_STORE_OK;
+    const char *typed = cbm_test_extract_status_message(CBM_TEST_EXTRACT_MISSING_ARGUMENT);
+    int retained = pc_count_coverage(rows, count, "aux.c", "parse_partial", "6-7");
+    int stale = pc_count_coverage(rows, count, "unit.c", "parse_partial", "10-11");
+    int old_design = pc_count_coverage(rows, count, "aux.c", "not_indexed_seed", NULL);
+    int typed_count = pc_count_coverage(rows, count, "unit.c", "test_declarations", NULL);
+    int typed_exact = pc_count_coverage(rows, count, "unit.c", "test_declarations", typed);
+    int ignored = pc_count_coverage(rows, count, "ignored.c", "not_indexed_file", "cbmignore");
+    int old_ignore =
+        pc_count_coverage(rows, count, "ignored.c", "not_indexed_file", "old ignored reason");
+    bool metadata =
+        read && pc_text(meta.index_mode, "full") && pc_text(meta.recording_status, "complete") &&
+        pc_text(meta.generation, project.indexed_at) &&
+        meta.ignored_files_stored == ignored_stored && meta.ignored_files_total == ignored_total &&
+        ignored_stored > 0 && meta.coverage_version == CBM_SEMANTIC_INDEX_VERSION &&
+        meta.hash_records_complete && meta.unresolved_calls_complete &&
+        (!meta.indexed_checkout_sha || !*meta.indexed_checkout_sha);
+    cbm_store_free_coverage(rows, count);
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_project_free_fields(&project);
+    cbm_store_close(store);
+    bool cleanup = pc_close(&fixture, &env);
+
+    ASSERT_TRUE(setup);
+    ASSERT_TRUE(seeded);
+    ASSERT_TRUE(changed);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_TRUE(graph);
+    ASSERT_TRUE(read);
+    ASSERT_EQ(retained, 1);
+    ASSERT_EQ(stale, 0);
+    ASSERT_EQ(old_design, 0);
+    ASSERT_EQ(typed_count, 1);
+    ASSERT_EQ(typed_exact, 1);
+    ASSERT_EQ(ignored, 1);
+    ASSERT_EQ(old_ignore, 0);
+    ASSERT_TRUE(metadata);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
 typedef struct { pc_fixture_t *fixture; int called; bool staged, written; } pc_hook_t;
 static void pc_mutate_config(cbm_pipeline_t *p, const char *staging, void *opaque) {
     (void)p; pc_hook_t *h = opaque;
@@ -627,6 +735,7 @@ SUITE(pipeline_conventions) {
     RUN_TEST(pipeline_conventions_absent_and_default_omit_role_properties);
     RUN_TEST(pipeline_conventions_typed_failure_full_degrades_the_file);
     RUN_TEST(pipeline_conventions_typed_failure_incremental_degrades_the_file);
+    RUN_TEST(pipeline_conventions_closure_commits_coverage_rows_and_metadata);
     RUN_TEST(pipeline_conventions_publication_config_mutation_preserves_generation);
     RUN_TEST(pipeline_conventions_published_owners_survive_join_and_config_edit);
     RUN_TEST(pipeline_conventions_disabled_required_parallel_crosswalk_preserves_generation);
