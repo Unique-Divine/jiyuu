@@ -2568,9 +2568,10 @@ TEST(ktlsp_top_level_declaration_regression) {
         const char *source;
         bool null_root;
         bool recovered;
+        bool keep_in_error;
     } cases[] = {
-        {"", true, false},
-        {"", false, false},
+        {"", true, false, false},
+        {"", false, false, false},
         {"class First {}\n"
          "typealias Alias = First\n"
          "object Singleton {}\n"
@@ -2578,8 +2579,9 @@ TEST(ktlsp_top_level_declaration_regression) {
          "val item: Alias = First()\n"
          "fun marker() {}\n"
          "fun duplicate(value: First) {}\n"
-         "typealias Hook = () -> First\n", false, false},
-        {"fun keep() {}\nfun broken( {\n}\n", false, true},
+         "typealias Hook = () -> First\n", false, false, false},
+        {"fun keep() {}\nfun broken( {\n}\n", false, true, false},
+        {"class Broken {\nfun keep() {}\n", false, true, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2592,6 +2594,14 @@ TEST(ktlsp_top_level_declaration_regression) {
         TSNode root = cases[i].null_root ? (TSNode){0} : ts_tree_root_node(tree);
         if (!cases[i].null_root) {
             ASSERT_EQ(cases[i].recovered, ts_node_has_error(root));
+        }
+        if (cases[i].keep_in_error) {
+            ASSERT_EQ(1, ts_node_named_child_count(root));
+            TSNode error = ts_node_named_child(root, 0);
+            ASSERT_STR_EQ("ERROR", ts_node_type(error));
+            TSNode function = ts_node_named_child(error, 1);
+            ASSERT_FALSE(ts_node_is_null(function));
+            ASSERT_STR_EQ("function_declaration", ts_node_type(function));
         }
         CBMArena arena;
         cbm_arena_init(&arena);
