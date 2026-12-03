@@ -4553,18 +4553,16 @@ static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef struct {
     bool stop_after_structure;
-    bool reference;
     cbm_pipeline_test_full_extract_step_fn observe;
     void *userdata;
 } full_extract_test_t;
 
 static CBM_TLS full_extract_test_t full_extract_test_next;
 
-void cbm_pipeline_test_full_extract_once(bool stop_after_structure, bool reference,
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
                                          cbm_pipeline_test_full_extract_step_fn observe,
                                          void *userdata) {
-    full_extract_test_next =
-        (full_extract_test_t){stop_after_structure, reference, observe, userdata};
+    full_extract_test_next = (full_extract_test_t){stop_after_structure, observe, userdata};
 }
 #endif
 
@@ -4654,28 +4652,6 @@ static void full_extract_prune_images(cbm_full_build_t *run) {
     (void)cbm_gbuf_delete_unreferenced(run->pipeline->gbuf, "Image", DK_IMAGE_EDGES);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int full_extract_complete_c(cbm_full_build_t *run, int workers, bool parallel,
-                                   const cbm_full_extract_ops_t *ops) {
-    int rc = ops->extract(run, workers, parallel);
-    if (rc != ops->abort_preserve) {
-        if (ops->cancelled(run)) {
-            rc = ops->not_found;
-        } else {
-            ops->prune_images(run);
-        }
-    }
-    ops->release_stems(run);
-    return rc;
-}
-
-int cbm_pipeline_test_full_extract_completion(cbm_full_build_t *run, int workers, bool parallel,
-                                              const cbm_full_extract_ops_t *ops, bool reference) {
-    return reference ? full_extract_complete_c(run, workers, parallel, ops)
-                     : cbm_rust_complete_full_extraction(run, workers, parallel, ops);
-}
-#endif
-
 static int full_extract(cbm_full_build_t *run, int workers, bool parallel) {
     static const cbm_full_extract_ops_t ops = {
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
@@ -4685,11 +4661,6 @@ static int full_extract(cbm_full_build_t *run, int workers, bool parallel) {
         .prune_images = full_extract_prune_images,
         .release_stems = full_release_stem_marks,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (run->extract_test.reference) {
-        return full_extract_complete_c(run, workers, parallel, &ops);
-    }
-#endif
     return cbm_rust_complete_full_extraction(run, workers, parallel, &ops);
 }
 
