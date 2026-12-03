@@ -345,6 +345,7 @@ fn build_files<'a>(
                 reduce_file_terms(&mut scratch);
                 let (indices, weights): (Vec<_>, Vec<_>) =
                     scratch.iter().map(|term| (term.index, term.weight)).unzip();
+                ffi_output::rows(&indices);
                 let norm = norm(&weights);
                 File {
                     node,
@@ -550,8 +551,6 @@ struct SectionVector {
 
 impl SectionVector {
     fn dot(&self, terms: Terms<'_>) -> (f32, c_int) {
-        ffi_output::rows(terms.indices);
-        ffi_output::rows(terms.weights);
         let mut shared = 0;
         // SAFETY: each corpus term index is in the dense section arrays.
         let dot = unsafe {
