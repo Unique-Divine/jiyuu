@@ -1220,6 +1220,10 @@ mod c_local_definitions;
 mod c_declarator_type;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_output.rs"]
+mod c_call_output;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_fp_binding.rs"]
 mod c_fp_binding;
 
