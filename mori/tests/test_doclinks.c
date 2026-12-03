@@ -1090,6 +1090,10 @@ TEST(doclinks_cs_scope_bounds) {
          CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nT\t0\t1\t8\tc\t-\tLocal\t\t\nX\t5\t6\nX\t2\t5\nX\t3\t4", true,
          CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary.Nested", true, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_MISSING},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary..Nested", false, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nR\t1\t1\t1\t10\tCycle", false, CBM_DOCLINK_UNRESOLVED,
          CBM_DOCLINK_REASON_GRAPH_GAP},
     };
@@ -1368,6 +1372,8 @@ static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
         int delta;
     } changes[] = {
         {marker, marker, CBM_DOCLINK_DELTA_LOCAL},
+        {"cs1\n!\trejected\n", "cs1\n!\trejected\n\n", CBM_DOCLINK_DELTA_GLOBAL},
+        {"cs1\n", "cs1\n\n", CBM_DOCLINK_DELTA_LOCAL},
         {marker, empty, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, marker, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, source->doc_scope, CBM_DOCLINK_DELTA_LOCAL},
@@ -2448,6 +2454,7 @@ TEST(doclinks_cs_scope_transaction) {
         if (cases[i].target) {
             ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
             ASSERT_NOT_NULL(out.target);
+            ASSERT_TRUE(out.exact);
             ASSERT_STR_EQ(out.target->qualified_name, cases[i].target);
         } else {
             ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
@@ -2660,6 +2667,9 @@ TEST(doclinks_cs_local_memo) {
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
+        if (strcmp(classes[i], "Other.Other") == 0) {
+            ASSERT_NOT_NULL(strstr(props, "\"line\":2,"));
+        }
         dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
@@ -2927,13 +2937,16 @@ TEST(doclinks_cs_project_usings) {
                   "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
                   "</Project>\n");
     th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
-                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+                  "<Project><ItemGroup><Using Include=\"PropsOnly\"/></ItemGroup></Project>\n");
     th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
     th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
     th_write_file(TH_PATH(tmp, "Library.cs"),
                   "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "PropsOnly.cs"),
+                  "namespace PropsOnly { public class Settings { } }\n");
     th_write_file(TH_PATH(tmp, "App/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "/// <see cref=\"Settings\"/>\n"
                   "public class Docs { }\n");
     th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
@@ -2948,6 +2961,8 @@ TEST(doclinks_cs_project_usings) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     dm_edge(db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "App.Docs.Docs", "PropsOnly.Settings", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
     dm_row(db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
