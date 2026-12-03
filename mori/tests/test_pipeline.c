@@ -10054,6 +10054,155 @@ TEST(pipeline_full_extract_completion_real_routes) {
     return check_full_extract_route(false, true);
 }
 
+typedef struct {
+    char steps[64];
+    size_t count;
+    int fail_worker;
+    bool declarations_failed;
+    bool over_budget;
+    bool cancelled;
+    int merged_nodes;
+    int reported_nodes;
+    int reported_errors;
+} extract_aggregate_trace_t;
+
+static extract_aggregate_trace_t *extract_aggregate_step(cbm_extract_aggregate_t *run, char step) {
+    extract_aggregate_trace_t *trace = (extract_aggregate_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static bool extract_aggregate_has_buffer(cbm_extract_aggregate_t *run, int worker) {
+    extract_aggregate_step(run, (char)('0' + worker));
+    return worker != 1;
+}
+
+static int extract_aggregate_merge_buffer(cbm_extract_aggregate_t *run, int worker) {
+    return extract_aggregate_step(run, (char)('a' + worker))->fail_worker == worker ? -19 : 0;
+}
+
+static cbm_extract_totals_t extract_aggregate_release_buffer(cbm_extract_aggregate_t *run,
+                                                             int worker) {
+    extract_aggregate_step(run, (char)('A' + worker));
+    return (cbm_extract_totals_t){.nodes = worker + 1, .errors = (worker + 1) * 2};
+}
+
+static void extract_aggregate_finish_merge(cbm_extract_aggregate_t *run, int nodes) {
+    extract_aggregate_step(run, 'M')->merged_nodes = nodes;
+}
+
+static int extract_aggregate_diagnostic_count(cbm_extract_aggregate_t *run, int worker) {
+    static const int counts[] = {1, 2, 0, 1};
+    (void)run;
+    return counts[worker];
+}
+
+static void extract_aggregate_drain_diagnostic(cbm_extract_aggregate_t *run, int worker,
+                                               int record) {
+    static const char records[][2] = {{'u'}, {'w', 'x'}, {0}, {'z'}};
+    extract_aggregate_step(run, records[worker][record]);
+}
+
+static void extract_aggregate_release_worker_diagnostics(cbm_extract_aggregate_t *run, int worker) {
+    extract_aggregate_step(run, (char)('k' + worker));
+}
+
+static void extract_aggregate_release_diagnostics(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'E');
+}
+
+static void extract_aggregate_merge_packages(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'P');
+}
+
+static void extract_aggregate_release_workers(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'W');
+}
+
+static bool extract_aggregate_declarations_failed(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'T')->declarations_failed;
+}
+
+static bool extract_aggregate_over_budget(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'B')->over_budget;
+}
+
+static bool extract_aggregate_check_cancelled(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'X')->cancelled;
+}
+
+static void extract_aggregate_report_failure(cbm_extract_aggregate_t *run, bool declarations) {
+    extract_aggregate_step(run, declarations ? 'Y' : 'F');
+}
+
+static void extract_aggregate_report_success(cbm_extract_aggregate_t *run, int nodes, int errors) {
+    extract_aggregate_trace_t *trace = extract_aggregate_step(run, 'S');
+    trace->reported_nodes = nodes;
+    trace->reported_errors = errors;
+}
+
+TEST(pipeline_parallel_extract_aggregation_order) {
+    static const cbm_extract_aggregate_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .abort_over_budget = CBM_PIPELINE_ABORT_OVER_BUDGET,
+        .not_found = CBM_NOT_FOUND,
+        .has_buffer = extract_aggregate_has_buffer,
+        .merge_buffer = extract_aggregate_merge_buffer,
+        .release_buffer = extract_aggregate_release_buffer,
+        .finish_merge = extract_aggregate_finish_merge,
+        .diagnostic_count = extract_aggregate_diagnostic_count,
+        .drain_diagnostic = extract_aggregate_drain_diagnostic,
+        .release_worker_diagnostics = extract_aggregate_release_worker_diagnostics,
+        .release_diagnostics = extract_aggregate_release_diagnostics,
+        .merge_packages = extract_aggregate_merge_packages,
+        .release_workers = extract_aggregate_release_workers,
+        .declarations_failed = extract_aggregate_declarations_failed,
+        .over_budget = extract_aggregate_over_budget,
+        .cancelled = extract_aggregate_check_cancelled,
+        .report_failure = extract_aggregate_report_failure,
+        .report_success = extract_aggregate_report_success,
+    };
+    static const struct {
+        int fail_worker;
+        bool have_diagnostics;
+        bool declarations;
+        bool budget;
+        bool cancelled;
+        int expected_status;
+        const char *expected_steps;
+    } cases[] = {
+        {-1, true, false, false, false, 0, "0aA12cC3dDMukwxlmznEPWTBXS"},
+        {-1, false, false, false, false, 0, "0aA12cC3dDMPWTBXS"},
+        {-1, true, false, false, true, CBM_NOT_FOUND, "0aA12cC3dDMukwxlmznEPWTBX"},
+        {2, true, false, false, true, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12cC3DMukwxlmznEPWTBF"},
+        {0, true, false, false, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12C3DMukwxlmznEPWTBF"},
+        {2, true, false, true, true, CBM_PIPELINE_ABORT_OVER_BUDGET, "0aA12cC3DMukwxlmznEPWTB"},
+        {2, true, true, true, true, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12cC3DMukwxlmznEPWTY"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        extract_aggregate_trace_t trace = {
+            .fail_worker = cases[i].fail_worker,
+            .declarations_failed = cases[i].declarations,
+            .over_budget = cases[i].budget,
+            .cancelled = cases[i].cancelled,
+            .reported_nodes = -1,
+            .reported_errors = -1,
+        };
+        int rc = mori_extract_aggregate((cbm_extract_aggregate_t *)&trace, 4,
+                                        cases[i].have_diagnostics, &ops);
+        ASSERT_EQ(rc, cases[i].expected_status);
+        ASSERT_EQ(trace.count, strlen(cases[i].expected_steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].expected_steps);
+        ASSERT_EQ(trace.merged_nodes, 8);
+        ASSERT_EQ(trace.reported_nodes, rc == 0 ? 8 : -1);
+        ASSERT_EQ(trace.reported_errors, rc == 0 ? 16 : -1);
+    }
+    PASS();
+}
+
 TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
     char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
@@ -33965,6 +34114,143 @@ static bool mutate_backpressure_fixture(void) {
     return true;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum { EXTRACT_MERGE_FIXTURE_FILES = 64 };
+
+typedef struct {
+    char sha[65];
+    size_t size;
+} extract_merge_fixture_hash_t;
+
+static bool extract_merge_fixture_hashes(extract_merge_fixture_hash_t *hashes) {
+    for (int i = 0; i < EXTRACT_MERGE_FIXTURE_FILES; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/f%02d.go", g_tmpdir, i);
+        unsigned char *bytes = read_file_bytes(path, &hashes[i].size);
+        if (!bytes) {
+            return false;
+        }
+        cbm_sha256_hex(bytes, hashes[i].size, hashes[i].sha);
+        free(bytes);
+    }
+    return true;
+}
+
+static bool extract_merge_fixture_generation(const char *db, const char *project,
+                                             const extract_merge_fixture_hash_t *hashes,
+                                             bool edited) {
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    if (!store) {
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; ok && i < EXTRACT_MERGE_FIXTURE_FILES; i++) {
+        char path[32], existing[32], added[32];
+        snprintf(path, sizeof(path), "f%02d.go", i);
+        snprintf(existing, sizeof(existing), "F%02d", i);
+        snprintf(added, sizeof(added), "G%02d", i);
+        cbm_file_hash_t hash = {0};
+        ok = cbm_store_get_file_hash(store, project, path, &hash) == CBM_STORE_OK && hash.sha256 &&
+             strcmp(hash.sha256, hashes[i].sha) == 0 && hash.size == (int64_t)hashes[i].size &&
+             named_node_count(store, project, existing) == 1 &&
+             named_node_count(store, project, added) == (edited ? 1 : 0);
+        cbm_store_clear_file_hash(&hash);
+    }
+    if (ok && edited) {
+        ok = named_edge_count(store, project, "CALLS", "G00", "F00") == 1;
+    }
+    cbm_store_close(store);
+    return ok;
+}
+
+typedef struct {
+    full_extract_trace_t trace;
+    bool arm_fault;
+    bool stale_fault;
+} extract_merge_observation_t;
+
+static void extract_merge_observe_route(void *userdata, char step, cbm_gbuf_t *graph) {
+    (void)graph;
+    extract_merge_observation_t *observation = userdata;
+    full_extract_trace_step(&observation->trace, step);
+    /* The incremental closure probe can also merge extraction buffers. */
+    if (step == 'P' && observation->arm_fault) {
+        observation->stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(true);
+        observation->arm_fault = false;
+    }
+}
+
+TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
+    ASSERT_TRUE(write_backpressure_fixture());
+    char db[512], project[256];
+    snprintf(db, sizeof(db), "%s/merge-fault.db", g_tmpdir);
+    extract_merge_fixture_hash_t old_hashes[EXTRACT_MERGE_FIXTURE_FILES];
+    extract_merge_fixture_hash_t new_hashes[EXTRACT_MERGE_FIXTURE_FILES];
+    ASSERT_TRUE(extract_merge_fixture_hashes(old_hashes));
+    cbm_pipeline_t *p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+
+    XlangEnvSave saved = xlang_env_select(true);
+    int seeded = cbm_pipeline_run(p);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seeded, 0);
+    ASSERT_TRUE(extract_merge_fixture_generation(db, project, old_hashes, false));
+    ASSERT_TRUE(mutate_backpressure_fixture());
+    ASSERT_TRUE(extract_merge_fixture_hashes(new_hashes));
+
+    size_t old_len = 0, fault_len = 0;
+    unsigned char *old_db = read_file_bytes(db, &old_len);
+    p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    saved = xlang_env_select(true);
+    bool stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
+    extract_merge_observation_t fault = {.arm_fault = true};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &fault);
+    int faulted = cbm_pipeline_run(p);
+    bool unused_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    unsigned char *fault_db = read_file_bytes(db, &fault_len);
+    bool preserved =
+        old_db && fault_db && old_len == fault_len && memcmp(old_db, fault_db, old_len) == 0;
+    free(old_db);
+    free(fault_db);
+    int fault_stages = count_generation_stage_artifacts(g_tmpdir, "merge-fault.db");
+    bool old_generation = extract_merge_fixture_generation(db, project, old_hashes, false);
+
+    p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    saved = xlang_env_select(true);
+    extract_merge_observation_t retry = {0};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &retry);
+    int retried = cbm_pipeline_run(p);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    bool new_generation = extract_merge_fixture_generation(db, project, new_hashes, true);
+    int retry_stages = count_generation_stage_artifacts(g_tmpdir, "merge-fault.db");
+    th_rmtree(g_tmpdir);
+
+    ASSERT_FALSE(stale_fault);
+    ASSERT_FALSE(fault.stale_fault);
+    ASSERT_FALSE(fault.arm_fault);
+    ASSERT_FALSE(unused_fault);
+    ASSERT_EQ(faulted, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_STR_EQ(fault.trace.steps, "BPR");
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(old_generation);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(retried, 0);
+    ASSERT_STR_EQ(retry.trace.steps, "BPCIR");
+    ASSERT_TRUE(new_generation);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+#endif
+
 TEST(pipeline_backpressure_futile_nap_disengages) {
     /* 64 tiny files: > MIN_FILES_FOR_PARALLEL (50) so the parallel path (and its
      * back-pressure gate) actually runs; old-code cycles (~64) >> the bound. */
@@ -38070,6 +38356,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
     RUN_TEST(pipeline_full_extract_completion_order);
     RUN_TEST(pipeline_full_extract_completion_real_routes);
+    RUN_TEST(pipeline_parallel_extract_aggregation_order);
+    RUN_TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);

@@ -1235,6 +1235,41 @@ typedef struct {
 int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                             CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                             int worker_count, const cbm_parallel_extract_opts_t *opts);
+
+typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
+
+typedef struct {
+    int nodes;
+    int errors;
+} cbm_extract_totals_t;
+
+typedef struct {
+    int abort_preserve;
+    int abort_over_budget;
+    int not_found;
+    bool (*has_buffer)(cbm_extract_aggregate_t *, int worker);
+    int (*merge_buffer)(cbm_extract_aggregate_t *, int worker);
+    cbm_extract_totals_t (*release_buffer)(cbm_extract_aggregate_t *, int worker);
+    void (*finish_merge)(cbm_extract_aggregate_t *, int nodes);
+    int (*diagnostic_count)(cbm_extract_aggregate_t *, int worker);
+    void (*drain_diagnostic)(cbm_extract_aggregate_t *, int worker, int record);
+    void (*release_worker_diagnostics)(cbm_extract_aggregate_t *, int worker);
+    void (*release_diagnostics)(cbm_extract_aggregate_t *);
+    void (*merge_packages)(cbm_extract_aggregate_t *);
+    void (*release_workers)(cbm_extract_aggregate_t *);
+    bool (*declarations_failed)(cbm_extract_aggregate_t *);
+    bool (*over_budget)(cbm_extract_aggregate_t *);
+    bool (*cancelled)(cbm_extract_aggregate_t *);
+    void (*report_failure)(cbm_extract_aggregate_t *, bool declarations);
+    void (*report_success)(cbm_extract_aggregate_t *, int nodes, int errors);
+} cbm_extract_aggregate_ops_t;
+
+int mori_extract_aggregate(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
+                           const cbm_extract_aggregate_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending);
+#endif
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                          CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                          int worker_count);
