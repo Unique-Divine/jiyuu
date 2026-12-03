@@ -4734,6 +4734,9 @@ TEST(ktlsp_run_file_regression) {
         for (int j = 0; j < actual.defs.count; j++) {
             ASSERT_STR_EQ(qns[j], actual.defs.items[j].qualified_name);
         }
+        if (cases[i].repaired) {
+            ASSERT_EQ(1, actual.resolved_calls.count);
+        }
         bool found = false;
         for (int j = 0; j < actual.resolved_calls.count; j++) {
             const CBMResolvedCall *got = &actual.resolved_calls.items[j];
@@ -4742,7 +4745,8 @@ TEST(ktlsp_run_file_regression) {
             if (cases[i].caller && strcmp(cases[i].caller, got->caller_qn) == 0 &&
                 strcmp(cases[i].callee_leaf, leaf) == 0) {
                 if (cases[i].repaired) {
-                    ASSERT_TRUE(got->site_start_byte > (uint32_t)(strstr(source, "println") - source));
+                    ASSERT_EQ(64, got->site_start_byte);
+                    ASSERT_EQ(83, got->site_end_byte);
                 }
                 found = true;
             }
