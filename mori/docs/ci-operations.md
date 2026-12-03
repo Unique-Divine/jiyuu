@@ -68,6 +68,14 @@ gh run rerun <run-id> --repo Unique-Divine/jiyuu --failed
 | Compiler, linker, or signing error | Reproduce the failing target with the compiler and SDK versions from the job log. Check recent build and native interface changes. |
 | Smoke, replay, or CLI parity mismatch | Inspect the named fixture and expected output. Use the same candidate and frozen C reference as the failing run. |
 
+Package graph replay uses `parity/allowlist-v0.13.1.jsonl` for the
+published C 0.13.1 reference. Replay fixtures live under runner scratch.
+On Apple Silicon, `/tmp` resolves to `/private/tmp`, and the frozen C
+binary treats `private` as part of the checkout name when scoring tokens.
+Keep the fixtures out of that path and use a short `/tmp` path for Unix
+sockets. After replay, check the Rust GraphQL planner log and the
+`FixtureItem` resolver edge success message in the same job step.
+
 For linked CLI checks in a local checkout, run
 `just --justfile jiyuu-mori/justfile parity` from `mori/`. For release helper
 tests, run `bun test scripts/release.test.ts` from the same directory.
