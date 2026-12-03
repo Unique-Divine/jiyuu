@@ -2304,11 +2304,6 @@ typedef struct {
 int cbm_rust_staged_snapshot(cbm_staged_run_t *run, bool frozen, bool promoted,
                              const cbm_staged_snapshot_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_snapshot_c(cbm_staged_run_t *run, bool frozen, bool promoted,
-                                        const cbm_staged_snapshot_ops_t *ops);
-#endif
-
 typedef struct cbm_final_manifest_gate cbm_final_manifest_gate_t;
 typedef struct {
     int discover_limit;

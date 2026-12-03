@@ -4979,17 +4979,6 @@ static int staged_snapshot_ordinary(cbm_staged_run_t *run) {
         &run->baseline_count);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_snapshot_c(cbm_staged_run_t *run, bool frozen, bool promoted,
-                                        const cbm_staged_snapshot_ops_t *ops) {
-    int rc = frozen ? ops->frozen(run) : promoted ? ops->promoted(run) : ops->ordinary(run);
-    if (rc != 0) {
-        return rc == ops->discover_limit ? ops->resource_limit : ops->abort_preserve;
-    }
-    return 0;
-}
-#endif
-
 static int staged_run_snapshot(cbm_staged_run_t *run) {
     /* Snapshot once before routing. The same bytes drive exact no-op checks
      * and are compared with fresh rediscovery before replacement. */
@@ -5002,13 +4991,6 @@ static int staged_run_snapshot(cbm_staged_run_t *run) {
         .ordinary = staged_snapshot_ordinary,
     };
     bool frozen = run->pipeline->frozen != NULL;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[CBM_SZ_16];
-    if (cbm_safe_getenv("CBM_TEST_STAGED_SNAPSHOT_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        return cbm_pipeline_test_staged_snapshot_c(run, frozen, run->mode_promoted, &ops);
-    }
-#endif
     return cbm_rust_staged_snapshot(run, frozen, run->mode_promoted, &ops);
 }
 
