@@ -10,17 +10,53 @@ struct FullBuild {
 }
 
 type StatusOp = unsafe extern "C" fn(*mut FullBuild) -> c_int;
+type ExtractOp = unsafe extern "C" fn(*mut FullBuild, c_int, bool) -> c_int;
+type Action = unsafe extern "C" fn(*mut FullBuild);
 
 #[repr(C)]
 struct Ops {
     structure: StatusOp,
     workers: StatusOp,
-    extract: unsafe extern "C" fn(*mut FullBuild, c_int, bool) -> c_int,
+    extract: ExtractOp,
     tests: StatusOp,
     history: StatusOp,
-    predump: unsafe extern "C" fn(*mut FullBuild),
+    predump: Action,
     fence: StatusOp,
     stage_write: StatusOp,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct ExtractOps {
+    abort_preserve: c_int,
+    not_found: c_int,
+    extract: ExtractOp,
+    cancelled: StatusOp,
+    prune_images: Action,
+    release_stems: Action,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_complete_full_extraction(
+    ctx: *mut FullBuild,
+    workers: c_int,
+    parallel: bool,
+    ops: &ExtractOps,
+) -> c_int {
+    // SAFETY: C owns the live build and all pass state for this call.
+    unsafe {
+        let mut rc = (ops.extract)(ctx, workers, parallel);
+        if rc != ops.abort_preserve {
+            if (ops.cancelled)(ctx) != 0 {
+                rc = ops.not_found;
+            } else {
+                (ops.prune_images)(ctx);
+            }
+        }
+        (ops.release_stems)(ctx);
+        rc
+    }
 }
 
 fn status(rc: c_int) -> Result<(), c_int> {

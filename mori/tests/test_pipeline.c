@@ -9780,11 +9780,18 @@ TEST(pipeline_full_extract_completion_order) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int parallel = 0; parallel <= 1; parallel++) {
-            full_extract_trace_t trace = {.extracted = cases[i].extracted,
-                                          .cancelled = cases[i].cancelled};
+            full_extract_trace_t native = {.extracted = cases[i].extracted,
+                                           .cancelled = cases[i].cancelled};
+            full_extract_trace_t trace = native;
             int workers = parallel ? 4 : 2;
+            int c_rc = cbm_pipeline_test_full_extract_completion(
+                (cbm_full_build_t *)&native, workers, parallel != 0, &ops, true);
             int rc = cbm_pipeline_test_full_extract_completion((cbm_full_build_t *)&trace, workers,
-                                                               parallel != 0, &ops);
+                                                               parallel != 0, &ops, false);
+            ASSERT_EQ(rc, c_rc);
+            ASSERT_EQ(trace.workers, native.workers);
+            ASSERT_EQ(trace.count, native.count);
+            ASSERT_STR_EQ(trace.steps, native.steps);
             ASSERT_EQ(rc, cases[i].expected);
             ASSERT_EQ(trace.workers, workers);
             ASSERT_EQ(trace.count, strlen(cases[i].tail) + 1);
@@ -9815,7 +9822,7 @@ static void full_extract_observe_fixture(void *userdata, char step, cbm_gbuf_t *
     }
 }
 
-static int check_full_extract_route(bool parallel, bool stop_after_structure) {
+static int check_full_extract_route(bool parallel, bool stop_after_structure, bool reference) {
     char repo[] = "/tmp/cbm_full_extract_completion_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     write_temp_file(repo, "app.py",
@@ -9835,10 +9842,10 @@ static int check_full_extract_route(bool parallel, bool stop_after_structure) {
     ASSERT_NOT_NULL(p);
     XlangEnvSave saved = xlang_env_select(parallel);
     full_extract_fixture_t fixture = {0};
-    cbm_pipeline_test_full_extract_once(stop_after_structure, full_extract_observe_fixture,
-                                        &fixture);
+    cbm_pipeline_test_full_extract_once(stop_after_structure, reference,
+                                        full_extract_observe_fixture, &fixture);
     int rc = cbm_pipeline_run(p);
-    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    cbm_pipeline_test_full_extract_once(false, false, NULL, NULL);
     xlang_env_restore(&saved);
     cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(db) : NULL;
     const char *project = cbm_pipeline_project_name(p);
@@ -9870,9 +9877,11 @@ static int check_full_extract_route(bool parallel, bool stop_after_structure) {
 }
 
 TEST(pipeline_full_extract_completion_real_routes) {
-    ASSERT_EQ(check_full_extract_route(false, false), 0);
-    ASSERT_EQ(check_full_extract_route(true, false), 0);
-    return check_full_extract_route(false, true);
+    ASSERT_EQ(check_full_extract_route(false, false, true), 0);
+    ASSERT_EQ(check_full_extract_route(true, false, true), 0);
+    ASSERT_EQ(check_full_extract_route(false, false, false), 0);
+    ASSERT_EQ(check_full_extract_route(true, false, false), 0);
+    return check_full_extract_route(false, true, false);
 }
 
 TEST(pipeline_closure_publication_abort_preserves_previous_generation) {

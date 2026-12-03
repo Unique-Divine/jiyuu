@@ -1694,13 +1694,16 @@ typedef struct {
     void (*release_stems)(cbm_full_build_t *);
 } cbm_full_extract_ops_t;
 
+int cbm_rust_complete_full_extraction(cbm_full_build_t *run, int workers, bool parallel,
+                                      const cbm_full_extract_ops_t *ops);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef void (*cbm_pipeline_test_full_extract_step_fn)(void *, char, cbm_gbuf_t *);
-void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure, bool reference,
                                          cbm_pipeline_test_full_extract_step_fn observe,
                                          void *userdata);
 int cbm_pipeline_test_full_extract_completion(cbm_full_build_t *run, int workers, bool parallel,
-                                              const cbm_full_extract_ops_t *ops);
+                                              const cbm_full_extract_ops_t *ops, bool reference);
 #endif
 
 /* Source publication starts after the staged run and borrows native state.
