@@ -16,6 +16,9 @@ scripts/hooks/pre-commit       text eol=lf
 # file must keep its exact bytes on every platform (no eol conversion). (#919)
 tools/tree-sitter-chialisp/test/corpus/comments.txt -text
 
+# Resolver fixtures compare byte offsets against these source files.
+tests/fixtures/resolver/** text eol=lf
+
 # llvm-profdata text captures: tests/test_profile_text_parser.py checks their
 # SHA-256, so they keep their exact bytes on every platform (no eol conversion).
 tests/fixtures/profile_text/*.proftext -text
