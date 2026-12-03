@@ -2936,13 +2936,16 @@ TEST(doclinks_cs_project_usings) {
                   "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
                   "</Project>\n");
     th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
-                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+                  "<Project><ItemGroup><Using Include=\"PropsOnly\"/></ItemGroup></Project>\n");
     th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
     th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
     th_write_file(TH_PATH(tmp, "Library.cs"),
                   "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "PropsOnly.cs"),
+                  "namespace PropsOnly { public class Settings { } }\n");
     th_write_file(TH_PATH(tmp, "App/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "/// <see cref=\"Settings\"/>\n"
                   "public class Docs { }\n");
     th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
@@ -2957,6 +2960,8 @@ TEST(doclinks_cs_project_usings) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     dm_edge(db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "App.Docs.Docs", "PropsOnly.Settings", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
     dm_row(db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
