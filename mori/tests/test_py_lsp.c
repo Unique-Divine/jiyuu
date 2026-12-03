@@ -8149,6 +8149,16 @@ TEST(pylsp_invocation_fixture_extracts) {
         "\n"
         "    return inner()\n");
     ASSERT_NOT_NULL(r);
+    int module_calls = 0;
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &r->resolved_calls.items[i];
+        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.module_call") != 0)
+            continue;
+        module_calls++;
+        ASSERT_EQ(check_invocation_row(row, "test.main.module_call", "os.path.join", 710, 732), 0);
+        ASSERT_EQ(check_invocation_metadata(row, "lsp_module_attr", NULL, 0.92f), 0);
+    }
+    ASSERT_EQ(module_calls, 1);
     cbm_free_result(r);
     PASS();
 }
@@ -8297,6 +8307,32 @@ TEST(pylsp_walk_fixture_extracts) {
         "    pick = lambda: make()\n"
         "    return pick().norm()\n");
     ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *name;
+        uint32_t start;
+        uint32_t end;
+    } expected[] = {
+        {"value", 1012, 1017},
+        {"Vector", 1032, 1038},
+        {"v", 1044, 1045},
+        {"v", 1066, 1067},
+        {"first", 1089, 1094},
+        {"rest", 1097, 1101},
+    };
+    size_t next = 0;
+    for (int i = 0; i < r->usages.count; i++) {
+        const CBMUsage *row = &r->usages.items[i];
+        if (!row->enclosing_func_qn || strcmp(row->enclosing_func_qn, "test.main.matched") != 0)
+            continue;
+        ASSERT_LT(next, sizeof(expected) / sizeof(*expected));
+        ASSERT_STR_EQ(row->ref_name, expected[next].name);
+        ASSERT_EQ(row->site_start_byte, expected[next].start);
+        ASSERT_EQ(row->site_end_byte, expected[next].end);
+        ASSERT_EQ(row->kind, CBM_USAGE_VALUE);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        next++;
+    }
+    ASSERT_EQ(next, sizeof(expected) / sizeof(*expected));
     cbm_free_result(r);
     PASS();
 }
