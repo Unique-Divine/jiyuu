@@ -263,8 +263,13 @@ typedef struct {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
-                                           const cbm_frozen_outcome_ops_t *ops);
-int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops);
+                                           const cbm_frozen_outcome_ops_t *ops, bool reference);
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops,
+                                       bool reference);
+typedef void (*cbm_frozen_outcome_observer_fn)(void *, char phase, bool reference);
+void cbm_pipeline_test_frozen_outcome_observe(bool reference,
+                                              cbm_frozen_outcome_observer_fn observe,
+                                              void *userdata);
 #endif
 
 /* Freeze Swift declaration/extension ownership after all definitions are registered. */
