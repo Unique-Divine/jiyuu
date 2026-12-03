@@ -1706,7 +1706,7 @@ TEST(pylsp_import_rebinding_and_wildcard_rows_across_registries) {
     };
     bool matches = true;
     for (int shared_mode = 0; shared_mode < 2; shared_mode++) {
-        for (int fail = 0; fail < 2; fail++) {
+        for (int fail = 0; fail < 3; fail++) {
             CBMArena owner, arena;
             cbm_arena_init(&owner);
             cbm_arena_init(&arena);
@@ -1714,7 +1714,8 @@ TEST(pylsp_import_rebinding_and_wildcard_rows_across_registries) {
                                                     : NULL;
             CBMResolvedCallArray out = {0};
             CBMLSPStatus status = CBM_LSP_SCOPE_FAILED;
-            cbm_py_test_module_scratch_fail_after(fail ? 0 : -1);
+            cbm_py_test_module_scratch_fail_after(fail == 1 ? 0 : -1);
+            cbm_py_test_import_join_fail_after(fail == 2 ? 1 : -1);
             if (shared_mode && registry) {
                 status = cbm_run_py_lsp_cross_with_registry_status(
                     &arena, source, (int)strlen(source), "project.use", registry, names, qns, 3,
@@ -1723,7 +1724,14 @@ TEST(pylsp_import_rebinding_and_wildcard_rows_across_registries) {
                 status = cbm_run_py_lsp_cross_status(&arena, source, (int)strlen(source),
                     "project.use", defs, 3, names, qns, 3, NULL, &out, NULL);
             }
+            bool injected = cbm_py_test_import_join_failure_injected();
+            cbm_py_test_import_join_fail_after(-1);
             cbm_py_test_module_scratch_fail_after(-1);
+            if (injected != (fail == 2)) {
+                printf("\n  Python shared=%d failure_mode=%d: join injection=%d\n",
+                       shared_mode, fail, injected);
+                matches = false;
+            }
             if (status != CBM_LSP_COMPLETE || out.count != 3) {
                 printf("\n  Python shared=%d allocation_failure=%d: status %d, %d rows\n",
                        shared_mode, fail, status, out.count);
