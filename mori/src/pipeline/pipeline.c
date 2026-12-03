@@ -4863,21 +4863,6 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
                             &p->ignored_total);
 }
 
-typedef struct cbm_staged_run cbm_staged_run_t;
-
-typedef struct {
-    int force_full_reindex;
-    int (*prepare)(cbm_staged_run_t *);
-    int (*discover)(cbm_staged_run_t *);
-    int (*snapshot)(cbm_staged_run_t *);
-    int (*try_incremental)(cbm_staged_run_t *);
-    int (*rediscover)(cbm_staged_run_t *);
-    int (*build_full)(cbm_staged_run_t *);
-    void (*cleanup)(cbm_staged_run_t *);
-} cbm_staged_run_ops_t;
-
-int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
-
 struct cbm_staged_run {
     cbm_pipeline_t *pipeline;
     struct timespec t_pipeline_total;
@@ -4973,27 +4958,40 @@ static int staged_run_discover(cbm_staged_run_t *run) {
     return 0;
 }
 
-static int staged_run_snapshot(cbm_staged_run_t *run) {
+static int staged_snapshot_frozen(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    /* Snapshot every semantic input once before routing/extraction. The same
-     * bytes drive exact no-op comparison and are checked against a fresh
-     * rediscovery immediately before any replacement is published. */
-    int rc = p->frozen
-                 ? cbm_pipeline_build_frozen_manifest(p, run->files, run->file_count,
-                                                      p->excluded_dirs, p->excluded_count,
-                                                      &run->baseline_manifest, &run->baseline_count)
-             : run->mode_promoted
-                 ? cbm_pipeline_build_fresh_semantic_manifest(
-                       p, p->project_name, &run->baseline_manifest, &run->baseline_count)
-                 : cbm_pipeline_build_semantic_manifest(
-                       p, p->project_name, p->repo_path, run->files, run->file_count,
-                       p->excluded_dirs, p->excluded_count, &p->git_ctx, p->userconfig,
-                       &run->baseline_manifest, &run->baseline_count);
-    if (rc != 0) {
-        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                                 : CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    return 0;
+    return cbm_pipeline_build_frozen_manifest(p, run->files, run->file_count, p->excluded_dirs,
+                                               p->excluded_count, &run->baseline_manifest,
+                                               &run->baseline_count);
+}
+
+static int staged_snapshot_promoted(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_fresh_semantic_manifest(
+        p, p->project_name, &run->baseline_manifest, &run->baseline_count);
+}
+
+static int staged_snapshot_ordinary(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_semantic_manifest(
+        p, p->project_name, p->repo_path, run->files, run->file_count, p->excluded_dirs,
+        p->excluded_count, &p->git_ctx, p->userconfig, &run->baseline_manifest,
+        &run->baseline_count);
+}
+
+static int staged_run_snapshot(cbm_staged_run_t *run) {
+    /* Snapshot once before routing. The same bytes drive exact no-op checks
+     * and are compared with fresh rediscovery before replacement. */
+    static const cbm_staged_snapshot_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .frozen = staged_snapshot_frozen,
+        .promoted = staged_snapshot_promoted,
+        .ordinary = staged_snapshot_ordinary,
+    };
+    bool frozen = run->pipeline->frozen != NULL;
+    return cbm_rust_staged_snapshot(run, frozen, run->mode_promoted, &ops);
 }
 
 static int staged_run_try_incremental(cbm_staged_run_t *run) {
