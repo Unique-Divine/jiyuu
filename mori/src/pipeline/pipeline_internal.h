@@ -2198,6 +2198,14 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
+/* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
+ * the native transaction; uppercase 'A' reports its actual result. */
+typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int result,
+                                                cbm_store_t *staging);
+void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
+                                              void *userdata);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]);
+
 /* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
 typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);
 void cbm_pipeline_incremental_test_rebuild_once(char fault,
