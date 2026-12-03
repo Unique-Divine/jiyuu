@@ -1,4 +1,4 @@
-//! Classify a closure repair's semantic manifest delta before native probes.
+//! Plan an incremental closure repair against the previous generation.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -142,5 +142,320 @@ unsafe fn manifest_rows<'a>(
     } else {
         // SAFETY: the caller owns the nonempty array for this borrow.
         unsafe { slice::from_raw_parts(rows, count as usize) }
+    }
+}
+
+#[repr(C)]
+struct PlanRun {
+    _opaque: [u8; 0],
+}
+
+type PlanCheck = unsafe extern "C" fn(*mut PlanRun) -> *const c_char;
+
+#[repr(C)]
+struct PlanOps {
+    budget_floor_files: c_int,
+    budget_percent: c_int,
+    classify_manifest: PlanCheck,
+    check_doc_scope: PlanCheck,
+    check_k8s: PlanCheck,
+    check_terraform: PlanCheck,
+    check_graphql: PlanCheck,
+    check_ansible: PlanCheck,
+    check_stem_marks: PlanCheck,
+    check_env_join: PlanCheck,
+    probe_surfaces_and_dependents: PlanCheck,
+    check_ansible_dependents: PlanCheck,
+    expand_members: PlanCheck,
+    member_count: unsafe extern "C" fn(*const PlanRun) -> c_int,
+    materialize: unsafe extern "C" fn(*mut PlanRun, c_int) -> *const c_char,
+    check_graphql_plan: PlanCheck,
+    finish: unsafe extern "C" fn(*mut PlanRun, *const c_char) -> c_int,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_plan(
+    run: *mut PlanRun,
+    ops: &PlanOps,
+    file_count: c_int,
+) -> c_int {
+    // SAFETY: C lends the state and callback table for synchronous use. Each
+    // callback returns NULL or a decline reason valid through finish.
+    unsafe {
+        let decline = (|| {
+            for check in [
+                ops.classify_manifest,
+                ops.check_doc_scope,
+                ops.check_k8s,
+                ops.check_terraform,
+                ops.check_graphql,
+                ops.check_ansible,
+                ops.check_stem_marks,
+                ops.check_env_join,
+                ops.probe_surfaces_and_dependents,
+                ops.check_ansible_dependents,
+                ops.expand_members,
+            ] {
+                let reason = check(run);
+                if !reason.is_null() {
+                    return reason;
+                }
+            }
+
+            // A deletion can require a purge even with no files to reparse.
+            let members = (ops.member_count)(run);
+            if members > ops.budget_floor_files
+                && i64::from(members) * 100
+                    > i64::from(file_count) * i64::from(ops.budget_percent)
+            {
+                return c"budget_exceeded".as_ptr();
+            }
+
+            let reason = (ops.materialize)(run, members);
+            if !reason.is_null() {
+                return reason;
+            }
+            (ops.check_graphql_plan)(run)
+        })();
+
+        (ops.finish)(run, decline)
+    }
+}
+
+/// Whether the previous generation's SwiftPM target-path inputs are current.
+///
+/// The caller lends both arrays and their non-null path and digest strings for
+/// the call. Negative counts, absent arrays and missing strings fail closed.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_swift_metadata_current(
+    metadata_current: bool,
+    stored: *const FileHash,
+    stored_count: c_int,
+    fresh: *const FileHash,
+    fresh_count: c_int,
+) -> bool {
+    if !metadata_current {
+        return false;
+    }
+    // SAFETY: the caller lends both arrays. Validation rejects missing rows
+    // or strings before the path and digest comparison.
+    let Some(stored) = (unsafe { checked_manifest_rows(stored, stored_count) })
+    else {
+        return false;
+    };
+    // SAFETY: the fresh rows follow the same borrowing contract as stored.
+    let Some(fresh) = (unsafe { checked_manifest_rows(fresh, fresh_count) })
+    else {
+        return false;
+    };
+
+    let mut fresh_digests = HashMap::new();
+    for row in fresh {
+        // SAFETY: these are validated, live manifest strings.
+        let path = unsafe { CStr::from_ptr(row.path) }.to_bytes();
+        if !is_swift_manifest(path) {
+            continue;
+        }
+        // SAFETY: the digest shares the path's lifetime.
+        let digest = unsafe { CStr::from_ptr(row.sha256) }.to_bytes();
+        if fresh_digests.try_reserve(1).is_err()
+            || fresh_digests.insert(path, digest).is_some()
+        {
+            return false;
+        }
+    }
+
+    let mut matched = 0;
+    for row in stored {
+        // SAFETY: these are validated, live manifest strings.
+        let path = unsafe { CStr::from_ptr(row.path) }.to_bytes();
+        if !is_swift_manifest(path) {
+            continue;
+        }
+        // SAFETY: the digest shares the path's lifetime.
+        let digest = unsafe { CStr::from_ptr(row.sha256) }.to_bytes();
+        if fresh_digests.get(path).copied() != Some(digest) {
+            return false;
+        }
+        // Count each stored row, preserving duplicate-row behavior.
+        matched += 1;
+    }
+    matched == fresh_digests.len()
+}
+
+fn is_swift_manifest(path: &[u8]) -> bool {
+    path == b"Package.swift" || path.ends_with(b"/Package.swift")
+}
+
+/// Each nonempty array belongs to the caller for the returned borrow.
+unsafe fn checked_manifest_rows<'a>(
+    rows: *const FileHash,
+    count: c_int,
+) -> Option<&'a [FileHash]> {
+    if count < 0 || (count > 0 && rows.is_null()) {
+        return None;
+    }
+    // SAFETY: the caller lends initialized rows, and the count and pointer
+    // are valid for creating the slice.
+    let rows = unsafe { manifest_rows(rows, count) };
+    rows.iter()
+        .all(|row| !row.path.is_null() && !row.sha256.is_null())
+        .then_some(rows)
+}
+
+#[repr(C)]
+struct SurfacePlan {
+    _opaque: [u8; 0],
+}
+
+type SurfaceCheck = unsafe extern "C" fn(*mut SurfacePlan) -> *const c_char;
+
+#[repr(C)]
+struct SurfaceOps {
+    load_stored: SurfaceCheck,
+    load_doc_links: SurfaceCheck,
+    index_rows: SurfaceCheck,
+    probe: SurfaceCheck,
+    partition_targets: SurfaceCheck,
+    release_row_index: unsafe extern "C" fn(*mut SurfacePlan),
+    query_dependents: unsafe extern "C" fn(*mut SurfacePlan, bool) -> bool,
+    release_targets: unsafe extern "C" fn(*mut SurfacePlan),
+    deleted_doc_scope_changed: unsafe extern "C" fn(*const SurfacePlan) -> bool,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
+    state: *mut SurfacePlan,
+    ops: &SurfaceOps,
+) -> *const c_char {
+    // SAFETY: the native caller owns state and all scratch storage. Each
+    // operation uses that same state, and reasons outlive scratch cleanup.
+    unsafe {
+        let decline = (|| {
+            for check in [
+                ops.load_stored,
+                ops.load_doc_links,
+                ops.index_rows,
+                ops.probe,
+                ops.partition_targets,
+            ] {
+                let reason = check(state);
+                if !reason.is_null() {
+                    return reason;
+                }
+            }
+            std::ptr::null()
+        })();
+        (ops.release_row_index)(state);
+
+        // A failed query takes precedence over a deleted file's scope change.
+        let decline = if decline.is_null()
+            && (!(ops.query_dependents)(state, false)
+                || !(ops.query_dependents)(state, true))
+        {
+            c"dependent_query_failed".as_ptr()
+        } else {
+            decline
+        };
+        (ops.release_targets)(state);
+
+        if decline.is_null() && (ops.deleted_doc_scope_changed)(state) {
+            c"doc_scope_changed".as_ptr()
+        } else {
+            decline
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Trace {
+        fail_query: Option<bool>,
+        operations: Vec<&'static str>,
+    }
+
+    unsafe extern "C" fn pass(_: *mut SurfacePlan) -> *const c_char {
+        std::ptr::null()
+    }
+
+    unsafe extern "C" fn release_index(state: *mut SurfacePlan) {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe { (*state.cast::<Trace>()).operations.push("release_index") }
+    }
+
+    unsafe extern "C" fn query(
+        state: *mut SurfacePlan,
+        body_only: bool,
+    ) -> bool {
+        // SAFETY: the test lends its live trace through each callback.
+        let trace = unsafe { &mut *state.cast::<Trace>() };
+        trace
+            .operations
+            .push(if body_only { "body" } else { "surface" });
+        trace.fail_query != Some(body_only)
+    }
+
+    unsafe extern "C" fn release_targets(state: *mut SurfacePlan) {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe { (*state.cast::<Trace>()).operations.push("release_targets") }
+    }
+
+    unsafe extern "C" fn deleted_scope_changed(
+        state: *const SurfacePlan,
+    ) -> bool {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe {
+            (*state.cast::<Trace>()).operations.last()
+                == Some(&"release_targets")
+        }
+    }
+
+    #[test]
+    fn dependent_queries_precede_deleted_scope_decline() {
+        let ops = SurfaceOps {
+            load_stored: pass,
+            load_doc_links: pass,
+            index_rows: pass,
+            probe: pass,
+            partition_targets: pass,
+            release_row_index: release_index,
+            query_dependents: query,
+            release_targets,
+            deleted_doc_scope_changed: deleted_scope_changed,
+        };
+        for fail_query in [Some(false), Some(true), None] {
+            let mut trace = Trace {
+                fail_query,
+                operations: Vec::new(),
+            };
+            // SAFETY: the trace and callback table stay live for the call.
+            let decline = unsafe {
+                mori_closure_probe_surfaces_and_dependents(
+                    (&raw mut trace).cast(),
+                    &ops,
+                )
+            };
+            let expected = if fail_query.is_some() {
+                c"dependent_query_failed"
+            } else {
+                c"doc_scope_changed"
+            };
+            // SAFETY: all expected declines return static, terminated reasons.
+            assert!(!decline.is_null());
+            assert_eq!(unsafe { CStr::from_ptr(decline) }, expected);
+            if fail_query == Some(false) {
+                assert_eq!(
+                    trace.operations,
+                    ["release_index", "surface", "release_targets"]
+                );
+            } else {
+                assert_eq!(
+                    trace.operations,
+                    ["release_index", "surface", "body", "release_targets"]
+                );
+            }
+        }
     }
 }
