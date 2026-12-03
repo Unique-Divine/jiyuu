@@ -749,6 +749,7 @@ typedef struct {
     char trace[12];
     size_t count;
     bool changed;
+    char selected;
 } pf_final_manifest_t;
 
 static void pf_change_source_before_inner_manifest(void *userdata) {
@@ -760,6 +761,10 @@ static void pf_change_source_before_inner_manifest(void *userdata) {
 
 static void pf_observe_inner_manifest(void *userdata, char step) {
     pf_final_manifest_t *probe = userdata;
+    if (step == 'C' || step == 'U') {
+        probe->selected = step;
+        return;
+    }
     if (probe->count < sizeof(probe->trace) - 1) {
         probe->trace[probe->count] = step;
     }
@@ -770,17 +775,17 @@ static void pf_observe_inner_manifest(void *userdata, char step) {
     }
 }
 
-TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
+static int check_frozen_inner_final_manifest(bool reference) {
     ASSERT_EQ(pf_init_status, 0);
     pf_fixture_t f = {0};
     bool setup = pf_open(&f) && pf_real_control(&f);
     cbm_pipeline_frozen_t *owner = NULL;
     bool ready = setup && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
     pf_final_manifest_t fault = {.mutate = &f};
-    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &fault);
+    cbm_pipeline_test_final_manifest_observe_once(reference, pf_observe_inner_manifest, &fault);
     cbm_pipeline_frozen_status_t status =
         ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
-    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
     bool preserved = ready && !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
                      pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
@@ -790,10 +795,10 @@ TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
     bool retry_ready =
         preserved && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
     pf_final_manifest_t retry = {0};
-    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &retry);
+    cbm_pipeline_test_final_manifest_observe_once(reference, pf_observe_inner_manifest, &retry);
     cbm_pipeline_frozen_status_t retried =
         retry_ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
-    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    cbm_pipeline_test_final_manifest_observe_once(false, NULL, NULL);
     bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
                      pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
                      pf_directory_only(f.destination, "candidate.db") && pf_ordinary_graph(f.db);
@@ -813,16 +818,23 @@ TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
     ASSERT_TRUE(ready);
     ASSERT_TRUE(fault.changed);
     ASSERT_EQ(status, CBM_PIPELINE_FROZEN_INPUT_CHANGED);
+    ASSERT_EQ(fault.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(fault.trace, "HBFMLR");
     ASSERT_TRUE(preserved);
     ASSERT_TRUE(retry_ready);
     ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_EQ(retry.selected, reference ? 'C' : 'U');
     ASSERT_STR_EQ(retry.trace, "HBFDW");
     ASSERT_TRUE(candidate);
     ASSERT_TRUE(new_node);
     ASSERT_TRUE(control);
     ASSERT_TRUE(cleanup);
     PASS();
+}
+
+TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
+    ASSERT_EQ(check_frozen_inner_final_manifest(true), 0);
+    return check_frozen_inner_final_manifest(false);
 }
 
 static bool pf_sidecar_refusal(pf_fixture_t *f, const char *suffix) {
