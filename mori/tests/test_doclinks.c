@@ -1834,6 +1834,34 @@ TEST(doclinks_cs_member_candidates) {
     PASS();
 }
 
+TEST(doclinks_cs_overload_targets) {
+    char tmp[] = "/tmp/cbm_dlcs_overload_targets_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n");
+    th_write_file(TH_PATH(tmp, "Choices.cs"),
+                  "namespace Library { public partial class Choices { public void Choose(int value) { } } }\n");
+    th_write_file(TH_PATH(tmp, "GenericChoices.cs"),
+                  "namespace Library { public partial class Choices { public void Choose<T>(T value) { } } }\n");
+    th_write_file(TH_PATH(tmp, "Plain.cs"),
+                  "using Library;\n/// <see cref=\"Choices.Choose\"/>\npublic class Plain { }\n");
+    th_write_file(TH_PATH(tmp, "GenericDocs.cs"),
+                  "using Library;\n/// <see cref=\"Choices.Choose{T}(T)\"/>\npublic class GenericDocs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/overloads.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Plain.Plain", "Choices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Plain.Plain", "GenericChoices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 0);
+    dm_edge(db, "GenericDocs.GenericDocs", "GenericChoices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
 TEST(doclinks_cs_declaration_targets) {
     char tmp[] = "/tmp/cbm_dlcs_targets_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -3237,6 +3265,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_successful_signature_work);
     RUN_TEST(doclinks_cs_member_candidates);
+    RUN_TEST(doclinks_cs_overload_targets);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
     RUN_TEST(doclinks_cs_hierarchy);
