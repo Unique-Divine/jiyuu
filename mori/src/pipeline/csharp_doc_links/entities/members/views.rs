@@ -38,14 +38,12 @@ impl RowIndex {
         let mut spans = Spans::default();
         for entity in view(entities, query.entity) {
             let query = MemberQuery { entity, ..*query };
-            let mut high = 0;
-            let low = unsafe {
+            let (low, high) = unsafe {
                 member_range(
                     self.builder,
                     self.members,
                     self.member_count,
                     &query,
-                    &mut high,
                 )
             };
             if low < high {
