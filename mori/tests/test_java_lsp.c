@@ -4293,6 +4293,9 @@ TEST(jlsp_file_defs_regression) {
     PASS();
 }
 
+static const char jlsp_enum_metadata_source[] =
+    "enum Subject { A, B; int code; int readCode() { return code; } }";
+
 TEST(jlsp_signature_patch_regression) {
     enum { SCAN, INDEXED, STALE_INDEX };
     const struct {
@@ -4331,6 +4334,8 @@ TEST(jlsp_signature_patch_regression) {
         {.source = "enum Color { RED; int code() { return 1; } }",
          .qn = "fixture.Main.Color.code", .count = 1, .index_mode = INDEXED,
          .patched = 0, .returns = "int"},
+        {.source = jlsp_enum_metadata_source, .qn = "fixture.Main.Subject.readCode",
+         .count = 1, .index_mode = INDEXED, .patched = 0, .returns = "int"},
         {.source = "record Subject(int value) { public int value() { return value; } }",
          .qn = "fixture.Main.Subject.value", .count = 1, .patched = 0, .returns = "int"},
         {.source = "@interface Subject { int m(); }",
@@ -4548,6 +4553,8 @@ TEST(jlsp_field_metadata_regression) {
         {.source = "enum Subject { A, B; String label; int code; }",
          .rows = {{.owner = "fixture.Main.Subject",
                    .fields = {{"label", "java.lang.String"}, {"code", "int"}}}}},
+        {.source = jlsp_enum_metadata_source,
+         .rows = {{.owner = "fixture.Main.Subject", .fields = {{"code", "int"}}}}},
         {.source = "interface Subject { int CONSTANT = 1; }",
          .rows = {{.owner = "fixture.Main.Subject"}}},
         {.source = "record Subject(int component) { static int count; }",
