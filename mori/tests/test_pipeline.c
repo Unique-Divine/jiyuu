@@ -34160,9 +34160,21 @@ static bool extract_merge_fixture_generation(const char *db, const char *project
     return ok;
 }
 
+typedef struct {
+    full_extract_trace_t trace;
+    bool arm_fault;
+    bool stale_fault;
+} extract_merge_observation_t;
+
 static void extract_merge_observe_route(void *userdata, char step, cbm_gbuf_t *graph) {
     (void)graph;
-    full_extract_trace_step(userdata, step);
+    extract_merge_observation_t *observation = userdata;
+    full_extract_trace_step(&observation->trace, step);
+    if (step == 'P' && observation->arm_fault) {
+        /* The incremental closure probe can also merge extraction buffers. */
+        observation->stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(true);
+        observation->arm_fault = false;
+    }
 }
 
 TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
@@ -34190,9 +34202,9 @@ TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
     p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     saved = xlang_env_select(true);
-    bool stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(true);
-    full_extract_trace_t fault_trace = {0};
-    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &fault_trace);
+    bool stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
+    extract_merge_observation_t fault = {.arm_fault = true};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &fault);
     int faulted = cbm_pipeline_run(p);
     bool unused_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
     cbm_pipeline_test_full_extract_once(false, NULL, NULL);
@@ -34209,8 +34221,8 @@ TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
     p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     saved = xlang_env_select(true);
-    full_extract_trace_t retry_trace = {0};
-    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &retry_trace);
+    extract_merge_observation_t retry = {0};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &retry);
     int retried = cbm_pipeline_run(p);
     cbm_pipeline_test_full_extract_once(false, NULL, NULL);
     xlang_env_restore(&saved);
@@ -34220,14 +34232,16 @@ TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
     th_rmtree(g_tmpdir);
 
     ASSERT_FALSE(stale_fault);
+    ASSERT_FALSE(fault.stale_fault);
+    ASSERT_FALSE(fault.arm_fault);
     ASSERT_FALSE(unused_fault);
     ASSERT_EQ(faulted, CBM_PIPELINE_ABORT_PRESERVE_DB);
-    ASSERT_STR_EQ(fault_trace.steps, "BPR");
+    ASSERT_STR_EQ(fault.trace.steps, "BPR");
     ASSERT_TRUE(preserved);
     ASSERT_TRUE(old_generation);
     ASSERT_EQ(fault_stages, 0);
     ASSERT_EQ(retried, 0);
-    ASSERT_STR_EQ(retry_trace.steps, "BPCIR");
+    ASSERT_STR_EQ(retry.trace.steps, "BPCIR");
     ASSERT_TRUE(new_generation);
     ASSERT_EQ(retry_stages, 0);
     PASS();
