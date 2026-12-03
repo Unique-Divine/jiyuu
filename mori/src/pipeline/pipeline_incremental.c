@@ -104,7 +104,6 @@ void cbm_pipeline_incremental_test_rehydrate_schedule_once(
 }
 
 typedef struct {
-    bool reference;
     char fault;
     cbm_pipeline_test_rebuild_step_fn observe;
     void *userdata;
@@ -113,10 +112,10 @@ typedef struct {
 static atomic_bool g_incr_test_rebuild_pending;
 static incr_test_rebuild_t g_incr_test_rebuild;
 
-void cbm_pipeline_incremental_test_rebuild_once(bool reference, char fault,
+void cbm_pipeline_incremental_test_rebuild_once(char fault,
                                                 cbm_pipeline_test_rebuild_step_fn observe,
                                                 void *userdata) {
-    g_incr_test_rebuild = (incr_test_rebuild_t){reference, fault, observe, userdata};
+    g_incr_test_rebuild = (incr_test_rebuild_t){fault, observe, userdata};
     atomic_store(&g_incr_test_rebuild_pending, true);
 }
 
@@ -4296,22 +4295,6 @@ static int closure_rebuild_postpasses(closure_rebuild_run_t *rebuild) {
     return rc;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int closure_rebuild_c(closure_rebuild_run_t *run, const closure_rebuild_ops_t *ops) {
-    int rc = ops->files(run);
-    if (rc == 0) {
-        rc = ops->k8s(run);
-    }
-    if (rc == 0) {
-        rc = ops->cancel(run);
-    }
-    if (rc == 0) {
-        rc = ops->postpasses(run);
-    }
-    return rc;
-}
-#endif
-
 static int closure_execute_rebuild(closure_run_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'B', 0);
@@ -4376,15 +4359,7 @@ static int closure_execute_rebuild(closure_run_t *run) {
         .postpasses = closure_rebuild_postpasses,
     };
     closure_rebuild_run_t rebuild = {.run = run, .ctx = &ctx};
-    int phase_rc;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (run->test_rebuild.reference) {
-        phase_rc = closure_rebuild_c(&rebuild, &ops);
-    } else
-#endif
-    {
-        phase_rc = mori_closure_rebuild(&rebuild, &ops);
-    }
+    int phase_rc = mori_closure_rebuild(&rebuild, &ops);
     if (ctx.return_type_table) {
         for (int i = 0; i < ctx.return_type_table->count; i++) {
             free((void *)ctx.return_type_table->entries[i].return_type);
