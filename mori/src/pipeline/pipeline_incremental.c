@@ -88,6 +88,37 @@ void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
     atomic_store(&g_incr_test_open_stage_pending, true);
 }
 
+typedef struct {
+    char fault;
+    cbm_pipeline_test_rehydrate_step_fn observe;
+    void *userdata;
+} incr_test_rehydrate_schedule_t;
+
+static atomic_bool g_incr_test_rehydrate_schedule_pending;
+static incr_test_rehydrate_schedule_t g_incr_test_rehydrate_schedule;
+
+void cbm_pipeline_incremental_test_rehydrate_schedule_once(
+    char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata) {
+    g_incr_test_rehydrate_schedule = (incr_test_rehydrate_schedule_t){fault, observe, userdata};
+    atomic_store(&g_incr_test_rehydrate_schedule_pending, true);
+}
+
+typedef struct {
+    char fault;
+    cbm_pipeline_test_rebuild_step_fn observe;
+    void *userdata;
+} incr_test_rebuild_t;
+
+static atomic_bool g_incr_test_rebuild_pending;
+static incr_test_rebuild_t g_incr_test_rebuild;
+
+void cbm_pipeline_incremental_test_rebuild_once(char fault,
+                                                cbm_pipeline_test_rebuild_step_fn observe,
+                                                void *userdata) {
+    g_incr_test_rebuild = (incr_test_rebuild_t){fault, observe, userdata};
+    atomic_store(&g_incr_test_rebuild_pending, true);
+}
+
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -129,6 +160,8 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_purge_sql_failed, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
+    atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
+    atomic_store(&g_incr_test_rebuild_pending, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -2036,13 +2069,22 @@ typedef struct {
     CBMArena *arena;      /* this worker's arena (owned by cr) */
     CBMLSPDef **row_defs; /* per-row result pointers */
     int *row_counts;      /* per-row def counts; -1 = decode failure */
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    int corrupt_row;
+#endif
 } rehydrate_worker_t;
 
 static void *rehydrate_worker(void *arg) {
     rehydrate_worker_t *w = (rehydrate_worker_t *)arg;
     for (int i = w->worker_id; i < w->row_count; i += w->worker_count) {
         CBMLSPDef *defs = NULL;
-        int count = cbm_lsp_surface_defs_from_json(w->arena, w->rows[i]->defs_json, &defs);
+        const char *json = w->rows[i]->defs_json;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (i == w->corrupt_row) {
+            json = "{";
+        }
+#endif
+        int count = cbm_lsp_surface_defs_from_json(w->arena, json, &defs);
         w->row_defs[i] = defs;
         w->row_counts[i] = count;
     }
@@ -3641,6 +3683,8 @@ typedef struct {
     char *stage;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     incr_test_open_stage_t test_open_stage;
+    incr_test_rehydrate_schedule_t test_rehydrate_schedule;
+    incr_test_rebuild_t test_rebuild;
     bool test_fail_purge_sql;
 #endif
     cbm_store_t *staging;
@@ -3919,27 +3963,111 @@ static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
     return mori_closure_prepare_purge(run, &ops);
 }
 
-static bool closure_execute_rehydrate(closure_run_t *run) {
-    struct timespec t;
-    /* Small graph: proxies with real ids, then the name registry from them. */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+typedef struct {
+    closure_run_t *run;
+    struct timespec started;
+    const cbm_lsp_surface_row_t **eligible;
+    CBMLSPDef **row_defs;
+    int *row_counts;
+    int count;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    incr_test_rehydrate_t test_workers;
+    int failed_worker;
+#endif
+} closure_rehydrate_run_t;
+
+typedef struct {
+    const int *counts;
+    int count;
+} closure_decoded_rows_t;
+
+typedef struct {
+    bool (*create_graph)(closure_rehydrate_run_t *);
+    bool (*preseed)(closure_rehydrate_run_t *);
+    bool (*load_envjoin)(closure_rehydrate_run_t *);
+    bool (*seed_registry)(closure_rehydrate_run_t *);
+    bool (*decode)(closure_rehydrate_run_t *, closure_decoded_rows_t *);
+    void (*reject_decode)(closure_rehydrate_run_t *, int row);
+    bool (*assemble)(closure_rehydrate_run_t *, int64_t total);
+} closure_rehydrate_ops_t;
+
+extern bool mori_closure_rehydrate(closure_rehydrate_run_t *run,
+                                   const closure_rehydrate_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void closure_observe_rehydrate_step(closure_run_t *run, char step, int result) {
+    if (run->test_rehydrate_schedule.observe) {
+        run->test_rehydrate_schedule.observe(run->test_rehydrate_schedule.userdata, step, result);
+    }
+}
+
+static bool closure_rehydrate_shadow_table(closure_run_t *run, char fault, const char *sql) {
+    if (run->test_rehydrate_schedule.fault != fault) {
+        return true;
+    }
+    sqlite3 *db = cbm_store_get_db(run->staging);
+    return db && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+#endif
+
+static bool closure_rehydrate_create_graph(closure_rehydrate_run_t *rehydrate) {
+    closure_run_t *run = rehydrate->run;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &rehydrate->started);
     run->gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline));
-    if (!run->gbuf) {
+    return run->gbuf != NULL;
+}
+
+static bool closure_rehydrate_preseed(closure_rehydrate_run_t *rehydrate) {
+    closure_run_t *run = rehydrate->run;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!closure_rehydrate_shadow_table(run, 'P', "CREATE TEMP VIEW nodes AS SELECT 0 AS unused")) {
         return false;
     }
+#endif
     run->max_db_id = cbm_delta_preseed(run->staging, run->project, run->gbuf);
-    if (run->max_db_id < 0 ||
-        cbm_delta_envjoin_base(run->staging, run->project, &run->envjoin_base) != 0) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(run, 'P', run->max_db_id < 0 ? -1 : 0);
+#endif
+    return run->max_db_id >= 0;
+}
+
+static bool closure_rehydrate_load_envjoin(closure_rehydrate_run_t *rehydrate) {
+    closure_run_t *run = rehydrate->run;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!closure_rehydrate_shadow_table(run, 'E', "CREATE TEMP VIEW edges AS SELECT 0 AS unused")) {
         return false;
     }
-    run->registry = cbm_registry_new();
+#endif
+    int rc = cbm_delta_envjoin_base(run->staging, run->project, &run->envjoin_base);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(run, 'E', rc);
+#endif
+    return rc == 0;
+}
+
+static bool closure_rehydrate_seed_registry(closure_rehydrate_run_t *rehydrate) {
+    closure_run_t *run = rehydrate->run;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test_rehydrate_schedule.fault != 'R')
+#endif
+    {
+        run->registry = cbm_registry_new();
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(run, 'R', run->registry ? 0 : -1);
+#endif
     if (!run->registry) {
         return false;
     }
     registry_seed_from_gbuf(run->registry, run->gbuf, run->project, run->files, run->file_count);
     cbm_log_info("delta.preseed_done", "registry", itoa_buf(cbm_registry_size(run->registry)),
-                 "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+                 "elapsed_ms", itoa_buf((int)elapsed_ms(rehydrate->started)));
+    return true;
+}
 
+static bool closure_rehydrate_decode(closure_rehydrate_run_t *rehydrate,
+                                     closure_decoded_rows_t *decoded) {
+    closure_run_t *run = rehydrate->run;
     /* Stale-surface set + rehydrated base defs, exactly as the plan computed
      * them. The stale set owns copies of keys from the purge list. */
     run->stale_surface_set = cbm_ht_create((size_t)(run->purge_count) * PAIR_LEN + CBM_SZ_64);
@@ -3955,120 +4083,225 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
     }
     cbm_arena_init(&run->cr.arena);
     run->cr_arena_live = true;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    {
-        /* Eligible rows first (skip everything being re-parsed or deleted),
-         * then fan the JSON decode out across workers. */
-        const cbm_lsp_surface_row_t **elig = (const cbm_lsp_surface_row_t **)calloc(
-            (size_t)(run->plan->stored_count ? run->plan->stored_count : 1), sizeof(*elig));
-        if (!elig) {
-            return false;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &rehydrate->started);
+    /* Eligible rows first (skip everything being re-parsed or deleted),
+     * then fan the JSON decode out across workers. */
+    const cbm_lsp_surface_row_t **elig =
+        calloc((size_t)(run->plan->stored_count ? run->plan->stored_count : 1), sizeof(*elig));
+    rehydrate->eligible = elig;
+    if (!elig) {
+        return false;
+    }
+    int elig_count = 0;
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
+        if (!cbm_ht_get(run->stale_surface_set, row->rel_path)) {
+            elig[elig_count++] = row;
         }
-        int elig_count = 0;
-        for (int i = 0; i < run->plan->stored_count; i++) {
-            const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
-            if (!cbm_ht_get(run->stale_surface_set, row->rel_path)) {
-                elig[elig_count++] = row;
-            }
-        }
-        int workers = cbm_pipeline_worker_count(run->pipeline);
-        if (workers < 1) {
-            workers = 1;
-        }
-        if (workers > elig_count) {
-            workers = elig_count ? elig_count : 1;
-        }
-        CBMLSPDef **row_defs =
-            (CBMLSPDef **)calloc((size_t)(elig_count ? elig_count : 1), sizeof(*row_defs));
-        int *row_counts = (int *)calloc((size_t)(elig_count ? elig_count : 1), sizeof(int));
-        run->cr.rehydrate_arenas = (CBMArena *)calloc((size_t)workers, sizeof(CBMArena));
-        cbm_thread_t *threads = (cbm_thread_t *)calloc((size_t)workers, sizeof(cbm_thread_t));
-        rehydrate_worker_t *wargs = (rehydrate_worker_t *)calloc((size_t)workers, sizeof(*wargs));
-        if (!row_defs || !row_counts || !run->cr.rehydrate_arenas || !threads || !wargs) {
-            free(elig);
-            free(row_defs);
-            free(row_counts);
-            free(threads);
-            free(wargs);
-            return false;
-        }
-        run->cr.rehydrate_arena_count = workers;
-        /* A start failure sends every remaining partition to the caller. */
-        for (int w = 0; w < workers; w++) {
-            cbm_arena_init(&run->cr.rehydrate_arenas[w]);
-            wargs[w] = (rehydrate_worker_t){
-                .rows = elig,
-                .row_count = elig_count,
-                .worker_id = w,
-                .worker_count = workers,
-                .arena = &run->cr.rehydrate_arenas[w],
-                .row_defs = row_defs,
-                .row_counts = row_counts,
-            };
-        }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        incr_test_rehydrate_t test = incr_test_take_rehydrate();
-#endif
-        rehydrate_workers_t work = {
-            .threads = threads,
-            .args = wargs,
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-            .fail_worker = test.fail_worker,
-            .failed_worker = -1,
-#endif
-        };
-        static const native_worker_ops_t ops = {
-            .start = rehydrate_worker_start,
-            .run_inline = rehydrate_worker_run_inline,
-            .join = rehydrate_worker_join,
-        };
-        mori_run_workers(&work, &ops, workers);
+    }
+    int workers = cbm_pipeline_worker_count(run->pipeline);
+    if (workers < 1) {
+        workers = 1;
+    }
+    if (workers > elig_count) {
+        workers = elig_count ? elig_count : 1;
+    }
+    CBMLSPDef **row_defs =
+        (CBMLSPDef **)calloc((size_t)(elig_count ? elig_count : 1), sizeof(*row_defs));
+    int *row_counts = (int *)calloc((size_t)(elig_count ? elig_count : 1), sizeof(int));
+    rehydrate->row_defs = row_defs;
+    rehydrate->row_counts = row_counts;
+    rehydrate->count = elig_count;
+    run->cr.rehydrate_arenas = (CBMArena *)calloc((size_t)workers, sizeof(CBMArena));
+    cbm_thread_t *threads = (cbm_thread_t *)calloc((size_t)workers, sizeof(cbm_thread_t));
+    rehydrate_worker_t *wargs = (rehydrate_worker_t *)calloc((size_t)workers, sizeof(*wargs));
+    if (!row_defs || !row_counts || !run->cr.rehydrate_arenas || !threads || !wargs) {
         free(threads);
         free(wargs);
-        bool decode_ok = true;
-        int64_t total = 0;
-        for (int i = 0; i < elig_count; i++) {
-            if (row_counts[i] < 0) {
-                cbm_log_error("delta.rehydrate_failed", "path", elig[i]->rel_path);
-                decode_ok = false;
-                break;
-            }
-            total += row_counts[i];
-        }
-        if (decode_ok && total > 0) {
-            run->cr.base_defs =
-                (CBMLSPDef *)cbm_arena_alloc(&run->cr.arena, (size_t)total * sizeof(CBMLSPDef));
-            if (!run->cr.base_defs) {
-                decode_ok = false;
-            } else {
-                for (int i = 0; i < elig_count; i++) {
-                    if (row_counts[i] > 0) {
-                        memcpy(run->cr.base_defs + run->cr.base_def_count, row_defs[i],
-                               (size_t)row_counts[i] * sizeof(CBMLSPDef));
-                        run->cr.base_def_count += row_counts[i];
-                    }
-                }
-            }
-        }
-        free(elig);
-        free(row_defs);
-        free(row_counts);
-        if (!decode_ok) {
-            return false;
-        }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        if (test.observe) {
-            test.observe(test.userdata, work.failed_worker, run->cr.base_defs,
-                         run->cr.base_def_count);
-        }
-#endif
+        return false;
     }
-    cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
+    run->cr.rehydrate_arena_count = workers;
+    /* A start failure sends every remaining partition to the caller. */
+    for (int w = 0; w < workers; w++) {
+        cbm_arena_init(&run->cr.rehydrate_arenas[w]);
+        wargs[w] = (rehydrate_worker_t){
+            .rows = elig,
+            .row_count = elig_count,
+            .worker_id = w,
+            .worker_count = workers,
+            .arena = &run->cr.rehydrate_arenas[w],
+            .row_defs = row_defs,
+            .row_counts = row_counts,
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+            .corrupt_row = run->test_rehydrate_schedule.fault == 'D' ? 1 : -1,
+#endif
+        };
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    rehydrate->test_workers = incr_test_take_rehydrate();
+#endif
+    rehydrate_workers_t work = {
+        .threads = threads,
+        .args = wargs,
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        .fail_worker = rehydrate->test_workers.fail_worker,
+        .failed_worker = -1,
+#endif
+    };
+    static const native_worker_ops_t ops = {
+        .start = rehydrate_worker_start,
+        .run_inline = rehydrate_worker_run_inline,
+        .join = rehydrate_worker_join,
+    };
+    mori_run_workers(&work, &ops, workers);
+    free(threads);
+    free(wargs);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    rehydrate->failed_worker = work.failed_worker;
+    closure_observe_rehydrate_step(run, 'D', elig_count);
+#endif
+    *decoded = (closure_decoded_rows_t){row_counts, elig_count};
     return true;
 }
 
+static void closure_rehydrate_reject_decode(closure_rehydrate_run_t *rehydrate, int row) {
+    cbm_log_error("delta.rehydrate_failed", "path", rehydrate->eligible[row]->rel_path);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(rehydrate->run, 'X', row);
+#endif
+}
+
+static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64_t total) {
+    closure_run_t *run = rehydrate->run;
+    run->cr.base_defs = cbm_arena_alloc(&run->cr.arena, (size_t)total * sizeof(*run->cr.base_defs));
+    if (!run->cr.base_defs) {
+        return false;
+    }
+    for (int i = 0; i < rehydrate->count; i++) {
+        int count = rehydrate->row_counts[i];
+        if (count > 0) {
+            memcpy(run->cr.base_defs + run->cr.base_def_count, rehydrate->row_defs[i],
+                   (size_t)count * sizeof(*run->cr.base_defs));
+            run->cr.base_def_count += count;
+        }
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(run, 'A', run->cr.base_def_count);
+#endif
+    return true;
+}
+
+static bool closure_execute_rehydrate(closure_run_t *run) {
+    static const closure_rehydrate_ops_t ops = {
+        .create_graph = closure_rehydrate_create_graph,
+        .preseed = closure_rehydrate_preseed,
+        .load_envjoin = closure_rehydrate_load_envjoin,
+        .seed_registry = closure_rehydrate_seed_registry,
+        .decode = closure_rehydrate_decode,
+        .reject_decode = closure_rehydrate_reject_decode,
+        .assemble = closure_rehydrate_assemble,
+    };
+    closure_rehydrate_run_t rehydrate = {.run = run};
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_rehydrate_schedule_pending, false)) {
+        run->test_rehydrate_schedule = g_incr_test_rehydrate_schedule;
+    }
+#endif
+    bool ok = mori_closure_rehydrate(&rehydrate, &ops);
+    free(rehydrate.eligible);
+    free(rehydrate.row_defs);
+    free(rehydrate.row_counts);
+    if (!ok) {
+        return false;
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (rehydrate.test_workers.observe) {
+        rehydrate.test_workers.observe(rehydrate.test_workers.userdata, rehydrate.failed_worker,
+                                       run->cr.base_defs, run->cr.base_def_count);
+    }
+#endif
+    cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(rehydrate.started)));
+    return true;
+}
+
+typedef struct {
+    closure_run_t *run;
+    cbm_pipeline_ctx_t *ctx;
+} closure_rebuild_run_t;
+
+typedef struct {
+    int (*files)(closure_rebuild_run_t *);
+    int (*k8s)(closure_rebuild_run_t *);
+    int (*cancel)(closure_rebuild_run_t *);
+    int (*postpasses)(closure_rebuild_run_t *);
+} closure_rebuild_ops_t;
+
+extern int mori_closure_rebuild(closure_rebuild_run_t *run, const closure_rebuild_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void closure_observe_rebuild_step(closure_run_t *run, char step, int result) {
+    if (run->test_rebuild.observe) {
+        run->test_rebuild.observe(run->test_rebuild.userdata, step, result);
+    }
+}
+#endif
+
+static int closure_rebuild_files(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+    int rc =
+        execute_incremental_files(rebuild->ctx, run->changed_files, run->changed_count, &run->cr);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'E', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_k8s(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test_rebuild.fault == 'K') {
+        cbm_pipeline_k8s_test_fail_prep_once();
+    }
+#endif
+    int rc = cbm_pipeline_pass_k8s(rebuild->ctx, run->changed_files, run->changed_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'K', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_cancel(closure_rebuild_run_t *rebuild) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_run_t *run = rebuild->run;
+    if (run->test_rebuild.fault == 'C') {
+        cbm_pipeline_cancel(run->pipeline);
+    }
+#endif
+    int rc = cbm_pipeline_check_cancel(rebuild->ctx);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'C', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_postpasses(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+    int rc = execute_incremental_postpasses(rebuild->ctx, run->changed_files, run->changed_count,
+                                            run->project, false);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'P', rc);
+#endif
+    return rc;
+}
+
 static int closure_execute_rebuild(closure_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rehydrate_step(run, 'B', 0);
+    if (atomic_exchange(&g_incr_test_rebuild_pending, false)) {
+        run->test_rebuild = g_incr_test_rebuild;
+    }
+#endif
     char **excluded_dirs = NULL;
     int excluded_count = 0;
     cbm_pipeline_get_excluded(run->pipeline, &excluded_dirs, &excluded_count);
@@ -4119,18 +4352,14 @@ static int closure_execute_rebuild(closure_run_t *run) {
     }
 
     cbm_clock_gettime(CLOCK_MONOTONIC, &run->repair_start);
-    int phase_rc =
-        execute_incremental_files(&ctx, run->changed_files, run->changed_count, &run->cr);
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_pass_k8s(&ctx, run->changed_files, run->changed_count);
-    }
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_check_cancel(&ctx);
-    }
-    if (phase_rc == 0) {
-        phase_rc = execute_incremental_postpasses(&ctx, run->changed_files, run->changed_count,
-                                                  run->project, false);
-    }
+    static const closure_rebuild_ops_t ops = {
+        .files = closure_rebuild_files,
+        .k8s = closure_rebuild_k8s,
+        .cancel = closure_rebuild_cancel,
+        .postpasses = closure_rebuild_postpasses,
+    };
+    closure_rebuild_run_t rebuild = {.run = run, .ctx = &ctx};
+    int phase_rc = mori_closure_rebuild(&rebuild, &ops);
     if (ctx.return_type_table) {
         for (int i = 0; i < ctx.return_type_table->count; i++) {
             free((void *)ctx.return_type_table->entries[i].return_type);
@@ -4144,6 +4373,9 @@ static int closure_execute_rebuild(closure_run_t *run) {
     cbm_pipeline_set_pkgmap(NULL);
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(NULL);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'T', phase_rc);
+#endif
     if (phase_rc != 0) {
         cbm_log_error("delta.err", "phase", "extract_resolve", "rc", itoa_buf(phase_rc));
     }
@@ -4343,6 +4575,8 @@ static int closure_execute_publish(closure_run_t *run) {
 static void closure_execute_finish(closure_run_t *run, int result) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_stage_step(run, 'F');
+    closure_observe_rehydrate_step(run, 'F', result);
+    closure_observe_rebuild_step(run, 'F', result);
 #endif
     if (run->staging) {
         cbm_store_close(run->staging);
