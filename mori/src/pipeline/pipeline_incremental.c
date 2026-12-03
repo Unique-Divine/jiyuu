@@ -3149,6 +3149,7 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     return change > 0 ? "python_namespace_changed" : NULL;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool closure_is_swift_manifest(const char *path) {
     const char *slash = strrchr(path, '/');
     return strcmp(slash ? slash + SKIP_ONE : path, "Package.swift") == 0;
@@ -3177,7 +3178,7 @@ static bool closure_manifest_rows_valid(const cbm_file_hash_t *rows, int count) 
     return true;
 }
 
-static bool closure_metadata_current(bool metadata_current, const cbm_file_hash_t *stored,
+static bool closure_metadata_current_c(bool metadata_current, const cbm_file_hash_t *stored,
                                      int stored_count, const cbm_file_hash_t *fresh,
                                      int fresh_count) {
     if (!metadata_current || !closure_manifest_rows_valid(stored, stored_count) ||
@@ -3208,6 +3209,24 @@ static bool closure_metadata_current(bool metadata_current, const cbm_file_hash_
     }
     cbm_ht_free(by_path);
     return current && old_count == new_count;
+}
+#endif
+
+extern bool mori_closure_swift_metadata_current(bool metadata_current,
+                                                const cbm_file_hash_t *stored, int stored_count,
+                                                const cbm_file_hash_t *fresh, int fresh_count);
+
+static bool closure_metadata_current(bool metadata_current, const cbm_file_hash_t *stored,
+                                     int stored_count, const cbm_file_hash_t *fresh,
+                                     int fresh_count) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_SWIFT_METADATA_C")) {
+        return closure_metadata_current_c(metadata_current, stored, stored_count, fresh,
+                                          fresh_count);
+    }
+#endif
+    return mori_closure_swift_metadata_current(metadata_current, stored, stored_count, fresh,
+                                               fresh_count);
 }
 
 /* closure_graphql_decline over the completed closure. On a decline the

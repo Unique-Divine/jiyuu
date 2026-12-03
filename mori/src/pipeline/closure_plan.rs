@@ -1,4 +1,4 @@
-//! Classify a closure repair's semantic manifest delta before native probes.
+//! Plan an incremental closure repair against the previous generation.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -220,4 +220,85 @@ unsafe extern "C" fn mori_closure_plan(
 
         (ops.finish)(run, decline)
     }
+}
+
+/// Whether the previous generation's SwiftPM target-path inputs are current.
+///
+/// The caller lends both arrays and their non-null path and digest strings for
+/// the call. Negative counts, absent arrays and missing strings fail closed.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_swift_metadata_current(
+    metadata_current: bool,
+    stored: *const FileHash,
+    stored_count: c_int,
+    fresh: *const FileHash,
+    fresh_count: c_int,
+) -> bool {
+    if !metadata_current {
+        return false;
+    }
+    // SAFETY: the caller lends both arrays. Validation rejects missing rows
+    // or strings before the path and digest comparison.
+    let Some(stored) = (unsafe { checked_manifest_rows(stored, stored_count) })
+    else {
+        return false;
+    };
+    // SAFETY: the fresh rows follow the same borrowing contract as stored.
+    let Some(fresh) = (unsafe { checked_manifest_rows(fresh, fresh_count) })
+    else {
+        return false;
+    };
+
+    let mut fresh_digests = HashMap::new();
+    for row in fresh {
+        // SAFETY: these are validated, live manifest strings.
+        let path = unsafe { CStr::from_ptr(row.path) }.to_bytes();
+        if !is_swift_manifest(path) {
+            continue;
+        }
+        // SAFETY: the digest shares the path's lifetime.
+        let digest = unsafe { CStr::from_ptr(row.sha256) }.to_bytes();
+        if fresh_digests.try_reserve(1).is_err()
+            || fresh_digests.insert(path, digest).is_some()
+        {
+            return false;
+        }
+    }
+
+    let mut matched = 0;
+    for row in stored {
+        // SAFETY: these are validated, live manifest strings.
+        let path = unsafe { CStr::from_ptr(row.path) }.to_bytes();
+        if !is_swift_manifest(path) {
+            continue;
+        }
+        // SAFETY: the digest shares the path's lifetime.
+        let digest = unsafe { CStr::from_ptr(row.sha256) }.to_bytes();
+        if fresh_digests.get(path).copied() != Some(digest) {
+            return false;
+        }
+        // Count each stored row, preserving duplicate-row behavior.
+        matched += 1;
+    }
+    matched == fresh_digests.len()
+}
+
+fn is_swift_manifest(path: &[u8]) -> bool {
+    path == b"Package.swift" || path.ends_with(b"/Package.swift")
+}
+
+/// Each nonempty array belongs to the caller for the returned borrow.
+unsafe fn checked_manifest_rows<'a>(
+    rows: *const FileHash,
+    count: c_int,
+) -> Option<&'a [FileHash]> {
+    if count < 0 || (count > 0 && rows.is_null()) {
+        return None;
+    }
+    // SAFETY: the caller lends initialized rows, and the count and pointer
+    // are valid for creating the slice.
+    let rows = unsafe { manifest_rows(rows, count) };
+    rows.iter()
+        .all(|row| !row.path.is_null() && !row.sha256.is_null())
+        .then_some(rows)
 }
