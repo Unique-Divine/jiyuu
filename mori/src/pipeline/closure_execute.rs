@@ -186,6 +186,43 @@ unsafe extern "C" fn mori_closure_rebuild(
     0
 }
 
+type PatchStep = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+#[repr(C)]
+struct PatchOps {
+    image_guard: PatchStep,
+    doc_merge: PatchStep,
+    clear_build_edges: PatchStep,
+    clear_env_edges: PatchStep,
+    patch_graph: PatchStep,
+    prune_process: PatchStep,
+    prune_image: PatchStep,
+    prune_route: PatchStep,
+    complexity: PatchStep,
+    importance: PatchStep,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_patch(
+    run: *mut c_void,
+    ops: &PatchOps,
+) -> bool {
+    // SAFETY: The native caller lends the context and matching synchronous
+    // operations. Native code owns the staging transaction and its resources.
+    unsafe {
+        (ops.image_guard)(run) == 0
+            && (ops.doc_merge)(run) == 0
+            && (ops.clear_build_edges)(run) >= 0
+            && (ops.clear_env_edges)(run) >= 0
+            && (ops.patch_graph)(run) == 0
+            && (ops.prune_process)(run) >= 0
+            && (ops.prune_image)(run) >= 0
+            && (ops.prune_route)(run) >= 0
+            && (ops.complexity)(run) == 0
+            && (ops.importance)(run) == 0
+    }
+}
+
 type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
 
 #[repr(C)]
