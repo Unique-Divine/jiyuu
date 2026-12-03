@@ -9103,6 +9103,30 @@ static bool coverage_text_equal(const char *actual, const char *expected) {
     return actual == expected || (actual && expected && strcmp(actual, expected) == 0);
 }
 
+enum { FULL_COVERAGE_FIXTURE_ROWS = 8 };
+
+static bool full_coverage_compare(const cbm_full_coverage_input_t *input, cbm_coverage_row_t *rows,
+                                  cbm_full_coverage_result_t *result) {
+    cbm_coverage_row_t native_rows[FULL_COVERAGE_FIXTURE_ROWS];
+    cbm_full_coverage_result_t native_result;
+    cbm_pipeline_test_full_coverage(input, rows ? native_rows : NULL, &native_result, true);
+    cbm_pipeline_test_full_coverage(input, rows, result, false);
+    if (native_result.count != result->count ||
+        !coverage_text_equal(native_result.recording_status, result->recording_status) ||
+        native_result.unresolved_complete != result->unresolved_complete || result->count < 0 ||
+        result->count > FULL_COVERAGE_FIXTURE_ROWS) {
+        return false;
+    }
+    for (int i = 0; i < result->count; i++) {
+        if (native_rows[i].rel_path != rows[i].rel_path ||
+            !coverage_text_equal(native_rows[i].kind, rows[i].kind) ||
+            !coverage_text_equal(native_rows[i].detail, rows[i].detail)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 TEST(pipeline_full_coverage_payload_order) {
     cbm_coverage_row_t unresolved[] = {
         {"same.js", "unresolved_calls", "[{\"line\":5}]"},
@@ -9142,7 +9166,7 @@ TEST(pipeline_full_coverage_payload_order) {
     cbm_coverage_row_t rows[sizeof(expected) / sizeof(expected[0]) + 1];
     rows[sizeof(expected) / sizeof(expected[0])] = sentinel;
     cbm_full_coverage_result_t result;
-    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_TRUE(full_coverage_compare(&input, rows, &result));
     ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_TRUE(result.unresolved_complete);
@@ -9160,33 +9184,41 @@ TEST(pipeline_full_coverage_payload_order) {
     ASSERT_TRUE(rows[result.count].rel_path == sentinel.rel_path);
 
     input.capture_failed = true;
-    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_TRUE(full_coverage_compare(&input, rows, &result));
     ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_FALSE(result.unresolved_complete);
 
     input.capture_failed = false;
     input.ignored_total++;
-    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_TRUE(full_coverage_compare(&input, rows, &result));
     ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
     ASSERT_STR_EQ(result.recording_status, "truncated");
     ASSERT_TRUE(result.unresolved_complete);
-    cbm_pipeline_test_full_coverage(&input, NULL, &result);
+    ASSERT_TRUE(full_coverage_compare(&input, NULL, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "unavailable");
     ASSERT_FALSE(result.unresolved_complete);
 
     cbm_full_coverage_input_t empty = {0};
-    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_TRUE(full_coverage_compare(&empty, NULL, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_TRUE(result.unresolved_complete);
     empty.ignored_total = 1;
     empty.capture_failed = true;
-    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_TRUE(full_coverage_compare(&empty, NULL, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "truncated");
     ASSERT_FALSE(result.unresolved_complete);
+
+    rows[0] = sentinel;
+    input.unresolved_count = -1;
+    ASSERT_TRUE(full_coverage_compare(&input, rows, &result));
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+    ASSERT_TRUE(rows[0].rel_path == sentinel.rel_path);
     PASS();
 }
 
@@ -9194,7 +9226,7 @@ static void full_coverage_add_typed_error(void *userdata) {
     cbm_pipeline_add_file_error(userdata, "servicio.js", "2-2", "parse_partial");
 }
 
-TEST(pipeline_full_coverage_persists_payload_and_metadata) {
+static int check_full_coverage_persists_payload_and_metadata(bool reference) {
     char tmp[] = "/tmp/cbm_full_coverage_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     char repo[128], db[128];
@@ -9214,9 +9246,12 @@ TEST(pipeline_full_coverage_persists_payload_and_metadata) {
     cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     cbm_pipeline_incremental_test_before_final_manifest_once(full_coverage_add_typed_error, p);
+    ASSERT_FALSE(cbm_pipeline_test_full_coverage_use_c(reference));
     int rc = cbm_pipeline_run(p);
+    bool unused_reference = cbm_pipeline_test_full_coverage_use_c(false);
     cbm_pipeline_incremental_test_reset_faults();
     ASSERT_EQ(rc, 0);
+    ASSERT_FALSE(unused_reference);
     const char *project = cbm_pipeline_project_name(p);
 
     cbm_coverage_row_t *unresolved = NULL;
@@ -9272,6 +9307,11 @@ TEST(pipeline_full_coverage_persists_payload_and_metadata) {
     cbm_pipeline_free(p);
     th_rmtree(tmp);
     PASS();
+}
+
+TEST(pipeline_full_coverage_persists_payload_and_metadata) {
+    ASSERT_EQ(check_full_coverage_persists_payload_and_metadata(true), 0);
+    return check_full_coverage_persists_payload_and_metadata(false);
 }
 
 TEST(pipeline_closure_coverage_payload_order) {
