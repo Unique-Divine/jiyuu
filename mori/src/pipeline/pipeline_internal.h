@@ -1826,10 +1826,6 @@ typedef struct {
 
 int cbm_rust_source_commit(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_source_commit_c(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops);
-#endif
-
 /* Full dumps and closure repairs use the same private-stage writer. These
  * synchronous callbacks borrow the stage and its generation for one call. */
 typedef struct cbm_stage_write cbm_stage_write_t;
