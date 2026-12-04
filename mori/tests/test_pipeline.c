@@ -10881,29 +10881,21 @@ TEST(pipeline_incremental_exact_generation_proof) {
          true},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        exact_generation_trace_t c = {
+        exact_generation_trace_t rust = {
             .coverage_rc = cases[i].coverage_rc,
             .coverage = cases[i].coverage,
             .docs_rc = cases[i].docs_rc,
             .docs = cases[i].docs,
             .manifests_equal = cases[i].manifests_equal,
         };
-        exact_generation_trace_t rust = c;
-        bool c_meta = !cases[i].metadata_ok, c_docs = !cases[i].docs_ok;
-        bool rust_meta = c_meta, rust_docs = c_docs;
-        bool c_exact = cbm_pipeline_exact_generation_test_c(&c, &ops, "full", &c_meta, &c_docs);
+        bool rust_meta = !cases[i].metadata_ok, rust_docs = !cases[i].docs_ok;
         bool rust_exact =
             mori_incremental_exact_generation(&rust, &ops, "full", &rust_meta, &rust_docs);
-        ASSERT_EQ(c_exact, cases[i].exact);
-        ASSERT_EQ(c_meta, cases[i].metadata_ok);
-        ASSERT_EQ(c_docs, cases[i].docs_ok);
-        ASSERT_EQ(c.trace_count, strlen(cases[i].trace));
-        ASSERT_STR_EQ(c.trace, cases[i].trace);
-        ASSERT_EQ(rust_exact, c_exact);
-        ASSERT_EQ(rust_meta, c_meta);
-        ASSERT_EQ(rust_docs, c_docs);
-        ASSERT_EQ(rust.trace_count, c.trace_count);
-        ASSERT_STR_EQ(rust.trace, c.trace);
+        ASSERT_EQ(rust_exact, cases[i].exact);
+        ASSERT_EQ(rust_meta, cases[i].metadata_ok);
+        ASSERT_EQ(rust_docs, cases[i].docs_ok);
+        ASSERT_EQ(rust.trace_count, strlen(cases[i].trace));
+        ASSERT_STR_EQ(rust.trace, cases[i].trace);
     }
     PASS();
 }

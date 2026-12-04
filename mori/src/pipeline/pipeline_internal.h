@@ -1903,12 +1903,6 @@ typedef struct {
 bool mori_incremental_exact_generation(void *data, const cbm_exact_generation_ops_t *ops,
                                        const char *mode, bool *metadata_current,
                                        bool *doc_links_current);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-bool cbm_pipeline_exact_generation_test_c(void *data, const cbm_exact_generation_ops_t *ops,
-                                          const char *mode, bool *metadata_current,
-                                          bool *doc_links_current);
-#endif
-
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,
                                                const cbm_file_hash_t *baseline_manifest,
                                                int baseline_count);
