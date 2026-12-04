@@ -232,6 +232,7 @@ extern "C" fn cbm_rust_extract_spill_line(budget: usize) -> usize {
     budget - budget / SPILL_EARLY_DIVISOR
 }
 
+#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 #[derive(Default)]
 struct PostJoinGrowth {
@@ -240,10 +241,14 @@ struct PostJoinGrowth {
     refs: i64,
 }
 
+#[cfg(feature = "native-engine-abi")]
 type PostJoinCheck = unsafe extern "C" fn(*const ExtractContext) -> bool;
+#[cfg(feature = "native-engine-abi")]
 type PostJoinMeasure = unsafe extern "C" fn(*const ExtractContext) -> usize;
+#[cfg(feature = "native-engine-abi")]
 type PostJoinAction = unsafe extern "C" fn(*mut ExtractContext);
 
+#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct PostJoinSpillOps {
     budget: PostJoinMeasure,
@@ -267,7 +272,8 @@ struct PostJoinSpillOps {
     report_stats: PostJoinAction,
 }
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn mori_post_join_spill(
     context: *mut ExtractContext,
     ops: &PostJoinSpillOps,
