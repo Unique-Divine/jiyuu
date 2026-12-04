@@ -5812,28 +5812,6 @@ static bool publish_destination_prepare_store(cbm_source_commit_t *commit) {
     return cbm_store_prepare_path_for_replace(commit->publish->final_path) == CBM_STORE_OK;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_prepare_publish_destination_c(cbm_source_commit_t *run,
-                                                     const cbm_publish_destination_ops_t *ops,
-                                                     bool final_existed, bool backup_succeeded) {
-    bool final_exists_now = ops->exists(run);
-    if (final_exists_now != final_existed) {
-        return ops->abort_preserve_db;
-    }
-    if (!final_exists_now) {
-        return ops->remove_sidecars(run) ? 0 : ops->persist_failed;
-    }
-    if (!backup_succeeded) {
-        if (ops->probe_sidecars(run) != ops->sidecars_absent) {
-            ops->report_sidecars_preserved(run);
-            return ops->persist_failed;
-        }
-        return ops->prepare_uncopied(run);
-    }
-    return ops->prepare_store(run) && ops->remove_sidecars(run) ? 0 : ops->persist_failed;
-}
-#endif
-
 static int source_commit_prepare(cbm_source_commit_t *commit) {
     static const cbm_publish_destination_ops_t ops = {
         .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,

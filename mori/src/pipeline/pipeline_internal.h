@@ -1842,12 +1842,6 @@ int cbm_rust_prepare_publish_destination(cbm_source_commit_t *run,
                                           const cbm_publish_destination_ops_t *ops,
                                           bool final_existed, bool backup_succeeded);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_prepare_publish_destination_c(cbm_source_commit_t *run,
-                                                     const cbm_publish_destination_ops_t *ops,
-                                                     bool final_existed, bool backup_succeeded);
-#endif
-
 /* Full dumps and closure repairs use the same private-stage writer. These
  * synchronous callbacks borrow the stage and its generation for one call. */
 typedef struct cbm_stage_write cbm_stage_write_t;
