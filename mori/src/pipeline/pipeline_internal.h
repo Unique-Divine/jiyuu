@@ -1285,11 +1285,6 @@ typedef struct {
 
 void mori_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops,
-                                      bool reference);
-#endif
-
 typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
 
 typedef struct {

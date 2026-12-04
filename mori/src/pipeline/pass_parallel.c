@@ -834,51 +834,6 @@ static void pp_post_join_report_stats(extract_ctx_t *ec) {
 
 static bool pp_extract_aborted(const extract_ctx_t *ec);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static void pp_post_join_spill_c(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
-    size_t budget = ops->budget(ec);
-    if (budget != 0 && ops->has_owner(ec) && ops->owner_allows(ec) && ops->env_allows(ec) &&
-        !ops->active(ec) && !ops->aborted(ec)) {
-        cbm_post_join_spill_growth_t sample;
-        ops->growth(ec, &sample);
-        size_t charged = ops->charged(ec);
-        size_t line = cbm_rust_extract_spill_line(budget);
-        bool spill = sample.growth > line || charged > line - sample.growth;
-        ops->report_projection(ec, &sample, charged, line, spill);
-        if (spill) {
-            ops->enter(ec);
-        }
-    }
-    if (ops->active(ec) && !ops->aborted(ec)) {
-        ops->sweep(ec);
-    }
-    if (ops->has_store(ec)) {
-        ops->report_stats(ec);
-    }
-}
-
-void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops,
-                                      bool reference) {
-    if (reference) {
-        pp_post_join_spill_c(ctx, ops);
-    } else {
-        mori_post_join_spill(ctx, ops);
-    }
-}
-#endif
-
-static void pp_post_join_spill(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[CBM_SZ_16];
-    if (cbm_safe_getenv("CBM_TEST_POST_JOIN_SPILL_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        pp_post_join_spill_c(ec, ops);
-        return;
-    }
-#endif
-    mori_post_join_spill(ec, ops);
-}
-
 /* Diagnostic (CBM_MEM_PHASES=1): where does the charge go between the
  * near-budget latch and the first over-budget observation? One line per
  * 256 MB step of the charge above its last logged value while spill mode is
@@ -1494,7 +1449,7 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
         .has_store = pp_post_join_has_store,
         .report_stats = pp_post_join_report_stats,
     };
-    pp_post_join_spill(&ec, &post_join_spill_ops);
+    mori_post_join_spill(&ec, &post_join_spill_ops);
     cbm_mutex_destroy(&ec.spill_mu);
     cbm_free(CBM_MEM_CLASS_OTHER, ec.slot_state);
     ec.slot_state = NULL;
