@@ -1826,6 +1826,28 @@ typedef struct {
 
 int cbm_rust_source_commit(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops);
 
+typedef struct {
+    int abort_preserve_db;
+    int persist_failed;
+    int sidecars_absent;
+    bool (*exists)(cbm_source_commit_t *);
+    bool (*remove_sidecars)(cbm_source_commit_t *);
+    int (*probe_sidecars)(cbm_source_commit_t *);
+    void (*report_sidecars_preserved)(cbm_source_commit_t *);
+    int (*prepare_uncopied)(cbm_source_commit_t *);
+    bool (*prepare_store)(cbm_source_commit_t *);
+} cbm_publish_destination_ops_t;
+
+int cbm_rust_prepare_publish_destination(cbm_source_commit_t *run,
+                                          const cbm_publish_destination_ops_t *ops,
+                                          bool final_existed, bool backup_succeeded);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_prepare_publish_destination_c(cbm_source_commit_t *run,
+                                                     const cbm_publish_destination_ops_t *ops,
+                                                     bool final_existed, bool backup_succeeded);
+#endif
+
 /* Full dumps and closure repairs use the same private-stage writer. These
  * synchronous callbacks borrow the stage and its generation for one call. */
 typedef struct cbm_stage_write cbm_stage_write_t;

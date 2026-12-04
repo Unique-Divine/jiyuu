@@ -130,6 +130,62 @@ struct SourceCommitOps {
 }
 
 #[cfg(feature = "native-engine-abi")]
+type DestinationCheck = unsafe extern "C" fn(*mut SourceCommit) -> bool;
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct DestinationOps {
+    abort_preserve_db: c_int,
+    persist_failed: c_int,
+    sidecars_absent: c_int,
+    exists: DestinationCheck,
+    remove_sidecars: DestinationCheck,
+    probe_sidecars: CommitStatus,
+    report_sidecars_preserved: CommitAction,
+    prepare_uncopied: CommitStatus,
+    prepare_store: DestinationCheck,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_prepare_publish_destination(
+    run: *mut SourceCommit,
+    ops: &DestinationOps,
+    final_existed: bool,
+    backup_succeeded: bool,
+) -> c_int {
+    // SAFETY: C lends the destination paths and rollback state to these
+    // synchronous callbacks.
+    unsafe {
+        let exists = (ops.exists)(run);
+        if exists != final_existed {
+            return ops.abort_preserve_db;
+        }
+        if !exists {
+            // A crash can leave sidecars even when the main file is absent.
+            return if (ops.remove_sidecars)(run) {
+                0
+            } else {
+                ops.persist_failed
+            };
+        }
+        if !backup_succeeded {
+            // Sidecars may contain the only recoverable committed pages.
+            if (ops.probe_sidecars)(run) != ops.sidecars_absent {
+                (ops.report_sidecars_preserved)(run);
+                return ops.persist_failed;
+            }
+            return (ops.prepare_uncopied)(run);
+        }
+        if (ops.prepare_store)(run) && (ops.remove_sidecars)(run) {
+            0
+        } else {
+            ops.persist_failed
+        }
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_source_commit(
     run: *mut SourceCommit,

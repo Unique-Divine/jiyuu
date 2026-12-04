@@ -11705,6 +11705,105 @@ TEST(pipeline_source_commit_order) {
     PASS();
 }
 
+typedef struct {
+    bool final_existed;
+    bool exists_now;
+    bool backup_succeeded;
+    bool sidecars_removed;
+    int sidecars_status;
+    int uncopied_status;
+    bool store_prepared;
+    int expected;
+    const char *steps;
+} publish_destination_case_t;
+
+typedef struct {
+    const publish_destination_case_t *input;
+    char steps[8];
+    size_t count;
+} publish_destination_trace_t;
+
+static const publish_destination_case_t *publish_destination_trace_step(cbm_source_commit_t *run,
+                                                                          char step) {
+    publish_destination_trace_t *trace = (publish_destination_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace->input;
+}
+
+static bool publish_destination_trace_exists(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'X')->exists_now;
+}
+
+static bool publish_destination_trace_remove_sidecars(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'R')->sidecars_removed;
+}
+
+static int publish_destination_trace_probe_sidecars(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'S')->sidecars_status;
+}
+
+static void publish_destination_trace_preserve_sidecars(cbm_source_commit_t *run) {
+    (void)publish_destination_trace_step(run, 'L');
+}
+
+static int publish_destination_trace_prepare_uncopied(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'U')->uncopied_status;
+}
+
+static bool publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'P')->store_prepared;
+}
+
+TEST(pipeline_publish_destination_order) {
+    static const cbm_publish_destination_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .sidecars_absent = CBM_PATH_INFO_ABSENT,
+        .exists = publish_destination_trace_exists,
+        .remove_sidecars = publish_destination_trace_remove_sidecars,
+        .probe_sidecars = publish_destination_trace_probe_sidecars,
+        .report_sidecars_preserved = publish_destination_trace_preserve_sidecars,
+        .prepare_uncopied = publish_destination_trace_prepare_uncopied,
+        .prepare_store = publish_destination_trace_prepare_store,
+    };
+    static const publish_destination_case_t cases[] = {
+        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         "X"},
+        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         "X"},
+        {false, false, false, true, CBM_PATH_INFO_OK, 0, false, 0, "XR"},
+        {false, false, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XR"},
+        {true, true, false, true, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, true, CBM_PIPELINE_PERSIST_FAILED,
+         "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, 0, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, true, -29, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, true, 29, "XSU"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, false, CBM_PIPELINE_PERSIST_FAILED, "XP"},
+        {true, true, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, true, 0, "XPR"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const publish_destination_case_t *input = &cases[i];
+        publish_destination_trace_t native = {.input = input};
+        publish_destination_trace_t rust = {.input = input};
+        int native_rc = cbm_pipeline_test_prepare_publish_destination_c(
+            (cbm_source_commit_t *)&native, &ops, input->final_existed, input->backup_succeeded);
+        int rust_rc = cbm_rust_prepare_publish_destination(
+            (cbm_source_commit_t *)&rust, &ops, input->final_existed, input->backup_succeeded);
+        ASSERT_EQ(native_rc, input->expected);
+        ASSERT_EQ(rust_rc, native_rc);
+        ASSERT_EQ(native.count, strlen(input->steps));
+        ASSERT_EQ(rust.count, native.count);
+        ASSERT_STR_EQ(native.steps, input->steps);
+        ASSERT_STR_EQ(rust.steps, native.steps);
+    }
+    PASS();
+}
+
 /* A graph and its exact manifest are one generation. If source bytes change
  * after extraction but before publication, the mixed generation must be
  * rejected and the previous live DB preserved. */
@@ -40192,6 +40291,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_commit_order);
+    RUN_TEST(pipeline_publish_destination_order);
     RUN_TEST(pipeline_full_final_manifest_gate_order);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
