@@ -2340,10 +2340,6 @@ typedef struct {
 
 int cbm_rust_staged_incremental(cbm_staged_run_t *run, bool frozen, bool has_base,
                                 const cbm_staged_incremental_ops_t *ops);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_staged_incremental_test_c(cbm_staged_run_t *run, bool frozen, bool has_base,
-                                           const cbm_staged_incremental_ops_t *ops);
-#endif
 
 typedef struct {
     int discover_limit;

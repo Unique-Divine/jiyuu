@@ -10674,7 +10674,6 @@ TEST(pipeline_staged_incremental_admission) {
 
     for (size_t owner = 0; owner < sizeof(owners) / sizeof(owners[0]); owner++) {
         for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
-            staged_incremental_trace_t c = {.result = results[i]};
             staged_incremental_trace_t rust = {.result = results[i]};
             bool frozen = owners[owner].frozen;
             bool has_base = owners[owner].has_base;
@@ -10685,14 +10684,10 @@ TEST(pipeline_staged_incremental_admission) {
             if (runs_route && frozen && results[i] >= 0) {
                 expected_trace = 12;
             }
-            int c_result = cbm_pipeline_staged_incremental_test_c((cbm_staged_run_t *)&c, frozen,
-                                                                  has_base, &ops);
-            int rust_result =
+            int result =
                 cbm_rust_staged_incremental((cbm_staged_run_t *)&rust, frozen, has_base, &ops);
-            ASSERT_EQ(c_result, expected_result);
-            ASSERT_EQ(rust_result, c_result);
-            ASSERT_EQ(c.trace, expected_trace);
-            ASSERT_EQ(rust.trace, c.trace);
+            ASSERT_EQ(result, expected_result);
+            ASSERT_EQ(rust.trace, expected_trace);
         }
     }
     PASS();

@@ -5010,17 +5010,6 @@ static void staged_run_mark_incremental(cbm_staged_run_t *run) {
     run->pipeline->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_staged_incremental_test_c(cbm_staged_run_t *run, bool frozen, bool has_base,
-                                           const cbm_staged_incremental_ops_t *ops) {
-    int rc = frozen && !has_base ? ops->force_full_reindex : ops->try_incremental(run);
-    if (frozen && rc >= 0) {
-        ops->mark_incremental(run);
-    }
-    return rc;
-}
-#endif
-
 static int staged_run_try_incremental(cbm_staged_run_t *run) {
     static const cbm_staged_incremental_ops_t ops = {
         .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
