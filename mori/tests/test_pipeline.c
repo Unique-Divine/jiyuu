@@ -11078,28 +11078,20 @@ TEST(pipeline_full_build_worker_selection) {
         {true, 65, 8, 0, 17, "B"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        full_worker_trace_t native = {
+        full_worker_trace_t trace = {
             .extract = {.extracted = -41},
             .configured_workers = cases[i].configured_workers,
             .structure_status = cases[i].structure_status,
         };
-        full_worker_trace_t rust = native;
-        int native_rc = cbm_pipeline_test_full_worker_policy_c((cbm_full_build_t *)&native, &ops,
-                                                               cases[i].files, 50, cases[i].frozen);
-        int rust_rc = cbm_rust_full_build((cbm_full_build_t *)&rust, &ops, cases[i].files, 50,
-                                          cases[i].frozen);
+        int rc = cbm_rust_full_build((cbm_full_build_t *)&trace, &ops, cases[i].files, 50,
+                                     cases[i].frozen);
         int expected_rc = cases[i].structure_status ? cases[i].structure_status : -41;
-        ASSERT_EQ(native_rc, expected_rc);
-        ASSERT_EQ(rust_rc, expected_rc);
-        ASSERT_EQ(native.extract.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.extract.count, native.extract.count);
-        ASSERT_STR_EQ(native.extract.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.extract.steps, native.extract.steps);
-        ASSERT_EQ(native.extract.workers, cases[i].expected_workers);
-        ASSERT_EQ(rust.extract.workers, native.extract.workers);
+        ASSERT_EQ(rc, expected_rc);
+        ASSERT_EQ(trace.extract.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.extract.steps, cases[i].steps);
+        ASSERT_EQ(trace.extract.workers, cases[i].expected_workers);
         int observed = cases[i].frozen && !cases[i].structure_status ? 1 : 0;
-        ASSERT_EQ(native.observed_workers, observed);
-        ASSERT_EQ(rust.observed_workers, observed);
+        ASSERT_EQ(trace.observed_workers, observed);
     }
     PASS();
 }

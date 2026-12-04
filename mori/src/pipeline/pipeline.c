@@ -4728,24 +4728,6 @@ static void full_observe_frozen_workers(cbm_full_build_t *run, int workers) {
     frozen_observe(run->pipeline, 0, (unsigned)workers);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_full_worker_policy_c(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
-                                           int file_count, int parallel_threshold, bool frozen) {
-    int rc = ops->structure(run);
-    if (rc != 0) {
-        return rc;
-    }
-    int workers;
-    if (frozen) {
-        ops->observe_frozen_workers(run, 1);
-        workers = 1;
-    } else {
-        workers = ops->workers(run);
-    }
-    return ops->extract(run, workers, workers > 1 && file_count > parallel_threshold);
-}
-#endif
-
 static void full_release_stem_marks(cbm_full_build_t *run) {
     if (run->ctx->stem_marks) {
         run->ctx->stem_marks = NULL;
