@@ -2296,7 +2296,7 @@ fn cypher_projects_blobs_in_text_affinity_columns_like_c() {
 }
 
 #[test]
-fn unordered_aliases_fall_back_for_rotating_edge_property_buffers() {
+fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
     const WIDE: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine AS last";
     const NARROW: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.nine AS last";
     let fixture = Fixture::new();
@@ -2314,15 +2314,29 @@ fn unordered_aliases_fall_back_for_rotating_edge_property_buffers() {
     );
     drop(db);
 
-    let pages =
-        fixture.compare_query_pages(&[(WIDE, 0, false), (NARROW, 0, true)]);
-    // In C the ninth lookup reuses the first empty property's buffer.
-    assert_eq!(
-        pages[0]["rows"],
-        json!([["ninth", "", "", "", "", "", "", "", "ninth"]])
-    );
-    assert_eq!(pages[1]["columns"], json!(["first", "last"]));
-    assert_eq!(pages[1]["rows"], json!([["", "ninth"]]));
+    // Compare the current evaluators. The pinned C reference predates the
+    // fix for the ninth lookup overwriting the first empty property.
+    let bin = Path::new(MORI);
+    for backend in ["c", "rust"] {
+        fixture.start_query_daemon(bin, Some(backend));
+        let before = fixture.rust_query_count();
+        let output = fixture.query_output(bin, CLIENT, WIDE);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            fixture.rust_query_count() - before,
+            usize::from(backend == "rust")
+        );
+        let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(page["columns"][0], "first");
+        assert_eq!(page["columns"][8], "last");
+        assert_eq!(
+            page["rows"],
+            json!([["", "", "", "", "", "", "", "", "ninth"]])
+        );
+    }
+    let pages = fixture.compare_query_pages(&[(NARROW, 0, true)]);
+    assert_eq!(pages[0]["columns"], json!(["first", "last"]));
+    assert_eq!(pages[0]["rows"], json!([["", "ninth"]]));
 }
 
 #[test]
@@ -2776,7 +2790,6 @@ fn optional_and_bounded_paths_match_native_query_pages() {
 #[test]
 fn unsupported_syntax_and_supported_storage_errors_are_distinct() {
     for query in [
-        "MATCH (a)-[r:CALLS]->(b) RETURN r.one, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine ORDER BY r.one",
         "MATCH (count)-[:CALLS]->(b) RETURN b.name",
         "MATCH (a)-[:CALLS]->(b) RETURN typo.name",
         "MATCH (a)-[:CALLS]->(b) RETURN a.name MATCH (n)",
@@ -2786,6 +2799,7 @@ fn unsupported_syntax_and_supported_storage_errors_are_distinct() {
 
     // These queries exercise combinations of separately migrated grammar.
     for query in [
+        "MATCH (a)-[r:CALLS]->(b) RETURN r.one, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine ORDER BY r.one",
         "MATCH (a {name: '.*'})-[:CALLS*1..2]->(b) RETURN b.name",
         "MATCH (a) WHERE a.name =~ '.*' RETURN collect(a.name)",
     ] {
@@ -2875,21 +2889,31 @@ extend type Query {
         rust.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
         ["cafe", "later", "old", "schema.graphqls"]
     );
-    assert!(rust[0].1.contains("café"), "{rust:?}");
-    assert!(rust[2].1.contains("[String!]!"), "{rust:?}");
+    let field_props = |row: usize| -> Value {
+        serde_json::from_str(&rust[row].1).expect("field properties")
+    };
+    let cafe = field_props(0);
+    assert_eq!(cafe["return_type"], "String");
+    assert_eq!(cafe["deprecated"], "true");
+    assert_eq!(cafe["deprecation_reason"], "café");
+    let later = field_props(1);
+    assert_eq!(later["return_type"], "Int");
+    assert!(later.get("deprecated").is_none(), "{later}");
+    let old = field_props(2);
+    assert_eq!(old["return_type"], "[String!]!");
+    assert_eq!(old["deprecated"], "true");
+    assert_eq!(old["deprecation_reason"], "Use \"new\"");
     let module: Value =
         serde_json::from_str(&rust[3].1).expect("module properties");
     assert_eq!(module["graphql_schema_defined"], "true");
     assert_eq!(module["graphql_schema_query"], "Query");
     assert_eq!(module["graphql_schema_mutation"], "Mutation");
-    let field_marker = "extract.graphql_field_spans";
-    assert!(default_logs.contains(field_marker), "{default_logs}");
-    assert!(rust_logs.contains(field_marker), "{rust_logs}");
-    for marker in [
-        "extract.graphql_schema_roots",
-        "extract.graphql_parse_input",
-    ] {
-        assert!(!default_logs.contains(marker), "{default_logs}");
+    for marker in ["extract.graphql_field_spans", "extract.graphql_parse_input"]
+    {
+        assert!(default_logs.contains(marker), "{default_logs}");
         assert!(rust_logs.contains(marker), "{rust_logs}");
     }
+    let roots_marker = "extract.graphql_schema_roots";
+    assert!(!default_logs.contains(roots_marker), "{default_logs}");
+    assert!(rust_logs.contains(roots_marker), "{rust_logs}");
 }

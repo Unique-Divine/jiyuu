@@ -276,7 +276,7 @@ static cbm_system_info_t detect_system_windows(void) {
  * extract workers: several threads then raced on the flag AND on the struct,
  * and a struct assignment is not atomic, so a reader could see half of one.
  * TSan caught it on all three platforms (system_info.c:284 against :274, from
- * extract_worker).
+ * the parallel extraction scheduler).
  *
  * Three states rather than a flag, so the winner of the compare-exchange is the
  * only writer of cached_info: a loser returns the copy it detected itself,

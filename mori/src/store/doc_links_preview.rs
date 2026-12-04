@@ -90,6 +90,26 @@ struct PreviewRow {
     reason: PreviewText,
 }
 
+// Keep these in sync with the preview ABI assertions in store.c.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{align_of, offset_of};
+
+    assert!(size_of::<PreviewText>() == 24);
+    assert!(align_of::<PreviewText>() == 8);
+    assert!(offset_of!(PreviewText, text) == 0);
+    assert!(offset_of!(PreviewText, length) == 8);
+    assert!(offset_of!(PreviewText, original_bytes) == 16);
+
+    assert!(size_of::<PreviewRow>() == 104);
+    assert!(align_of::<PreviewRow>() == 8);
+    assert!(offset_of!(PreviewRow, rel_path) == 0);
+    assert!(offset_of!(PreviewRow, line) == 24);
+    assert!(offset_of!(PreviewRow, syntax) == 32);
+    assert!(offset_of!(PreviewRow, raw) == 56);
+    assert!(offset_of!(PreviewRow, reason) == 80);
+};
+
 struct Page {
     rows: NonNull<PreviewRow>,
     len: usize,

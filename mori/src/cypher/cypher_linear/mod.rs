@@ -46,7 +46,6 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: usize = 1024;
 const PROPERTY_LIMIT: usize = 511;
 const ORDER_KEYS_MAX: usize = 8;
-const NATIVE_EDGE_PROPERTY_BUFFERS: usize = 8;
 // CAST uses SQLite's integer conversion, as sqlite3_column_int does in C.
 const NODE_COLUMNS: &str = "n.id, n.label, n.name, n.qualified_name, n.file_path, CAST(n.start_line AS INTEGER), CAST(n.end_line AS INTEGER), n.properties";
 
@@ -888,32 +887,6 @@ impl<'a> Parser<'a> {
             }
             projections.push(self.projection()?);
         }
-        // The native row builder can retain a pointer into the property scratch
-        // ring. Keep newly supported projections on that executor when later
-        // property reads could overwrite the retained bytes.
-        let new_scalar = projections.iter().any(|item| {
-            let ProjectionExpression::Scalar(call) = &item.expression else {
-                return false;
-            };
-            match call.scalar() {
-                Scalar::Substring => false,
-                Scalar::Coalesce => call.first_reference().is_none(),
-                Scalar::Left | Scalar::Right | Scalar::Replace => true,
-            }
-        });
-        if new_scalar {
-            let reads = projections
-                .iter()
-                .map(|item| match &item.expression {
-                    ProjectionExpression::Scalar(call) => call.property_reads(),
-                    ProjectionExpression::Field(_, Some(_)) => 1,
-                    _ => 0,
-                })
-                .sum::<usize>();
-            if reads > NATIVE_EDGE_PROPERTY_BUFFERS {
-                return Err(Unsupported.into());
-            }
-        }
         Ok(projections)
     }
 
@@ -1105,20 +1078,6 @@ fn match_query<'a>(
         None if return_star => rows::star_projections(&parser.names),
         _ => parser.projections(32)?,
     };
-    // C can retain a pointer to an empty edge-property buffer while
-    // projecting later columns. A ninth lookup can overwrite that cell.
-    if projections
-        .iter()
-        .filter(|p| {
-            matches!(p.expression,
-                ProjectionExpression::Field(Binding::Edge(_), Some(name)) if name != "type"
-            )
-        })
-        .count()
-        > NATIVE_EDGE_PROPERTY_BUFFERS
-    {
-        return Err(ParseError::Unsupported);
-    }
     let mut order = Vec::new();
     let ordered = parser.keyword("ORDER");
     if ordered {

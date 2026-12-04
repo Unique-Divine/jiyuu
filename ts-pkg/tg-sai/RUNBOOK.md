@@ -999,6 +999,13 @@ tg-sai pool retire --ref <ref>          # prints the record
 tg-sai pool retire --ref <ref> --run    # retires it; filling resumes
 ```
 
+Field `nextFillAt` in `pool status` shows the latest future local timing
+gate for a new fill, including saved pool pacing, spacing after the last
+member add, and active create or invite holds. If there is no future
+gate or a fill is open, the field is `null`. For an open fill, field
+`nextFillReason` distinguishes work in progress, a scheduled retry
+whose time is in `open.nextAttemptMs`, and a fill blocked for repair.
+
 Retiring sends `pool-fail` with stage `other` and error `operator_retired`
 for every `failed` fill (the filler's own report was best effort) and for
 an `active` fill that has a chat. Retiring never deletes or edits the

@@ -38,6 +38,14 @@ struct Gap {
     fired: bool,
 }
 
+fn seed_gap_definitions(
+    mut ids: impl Iterator<Item = Id>,
+    seed: impl FnMut(Id) -> Checked<()>,
+    graph_unavailable: impl FnOnce() -> Checked<()>,
+) -> Checked<()> {
+    ids.try_for_each(seed).or_else(|()| graph_unavailable())
+}
+
 fn spaces(text: &[u8]) -> &[u8] {
     let start = text.iter().take_while(|&&byte| horizontal(byte)).count();
     &text[start..]
@@ -472,31 +480,35 @@ impl<'a> Reach<'a> {
     }
 
     fn gap_seeds(&self, gap: &Gap, seeds: &mut Scratch<Id>) -> Checked<()> {
+        let graph_unavailable = || {
+            self.fallback(
+                Fallback::GraphUnavailable,
+                c"graph read failed".as_ptr(),
+            )
+        };
         let path = self.source_path(gap.file);
         match self.enclosing(path, gap.start) {
             Ok(Some(def)) => return self.allocate(seeds.push(def.id)),
-            Err(()) => {
-                return self.fallback(
-                    Fallback::GraphUnavailable,
-                    c"graph read failed".as_ptr(),
-                );
-            }
+            Err(()) => return graph_unavailable(),
             Ok(None) => {}
         }
         let Ok(defs) = self.definitions(path) else {
-            return self.fallback(
-                Fallback::GraphUnavailable,
-                c"graph read failed".as_ptr(),
-            );
+            return graph_unavailable();
         };
-        for def in defs {
-            if !def.variant_span
-                && (gap.start..=gap.end).contains(&def.start_line)
-            {
-                self.allocate(seeds.push(def.id))?;
-            }
-        }
-        Ok(())
+        let ids = defs
+            .iter()
+            .filter(|def| {
+                !def.variant_span
+                    && (gap.start..=gap.end).contains(&def.start_line)
+            })
+            .map(|def| def.id);
+        // Keep any earlier seeds and let the reach pass continue if the
+        // fallback can still be recorded.
+        seed_gap_definitions(
+            ids,
+            |id| self.allocate(seeds.push(id)),
+            graph_unavailable,
+        )
     }
 
     // A parse gap can hide references written on its own lines. From a
@@ -713,4 +725,38 @@ impl<'a> Reach<'a> {
 fn starts(handler: Id, role: &Role<'_>, starters: &[Id]) -> bool {
     handler != role.id
         && starters[role.starters.0..role.starters.1].contains(&handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_gap_seed_keeps_prior_definitions_and_reports_fallback() {
+        let mut seeds = Vec::new();
+        let mut recorded = false;
+        assert_eq!(
+            seed_gap_definitions(
+                [11, 12, 13].into_iter(),
+                |id| {
+                    if id == 12 {
+                        return Err(());
+                    }
+                    seeds.push(id);
+                    Ok(())
+                },
+                || {
+                    recorded = true;
+                    Ok(())
+                },
+            ),
+            Ok(()),
+        );
+        assert_eq!(seeds, [11]);
+        assert!(recorded);
+        assert_eq!(
+            seed_gap_definitions([12].into_iter(), |_| Err(()), || Err(())),
+            Err(()),
+        );
+    }
 }

@@ -119,11 +119,13 @@ CBMGoResolveStatus cbm_run_go_lsp_cross_with_registry_status(
     const char **import_qns, int import_count, TSTree *cached_tree,
     CBMResolvedCallArray *out, const _Atomic int *cancelled);
 
-/* Refine existing Go call facts against a sealed project registry. Append
- * results only after the Rust resolver completes, before the AST walk. */
-CBMGoResolveStatus cbm_go_resolve_cross_metadata(
+/* Return the original array plus metadata refinements in the result arena.
+ * The published array is read-only during staging. Output may alias it when
+ * no metadata rows were produced. */
+CBMGoResolveStatus cbm_go_stage_cross_metadata(
     CBMFileResult *result, const CBMTypeRegistry *reg, const char **import_names,
-    const char **import_qns, int import_count, const _Atomic int *cancelled);
+    const char **import_qns, int import_count, const _Atomic int *cancelled,
+    CBMResolvedCallArray *output);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Cancel this thread's next Go walk after it stages the given row count.

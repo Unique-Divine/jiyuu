@@ -33,7 +33,14 @@ cat > "$ENV_PROBE" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\t%s\n' "${CBM_CACHE_DIR-}" "${CBM_RUNTIME_DIR-}" >> "$CBM_SMOKE_ENV_PROBE"
 case "${1-}" in
-    --version) echo "v0.0.0-probe"; exit 0 ;;
+    --version)
+        if [[ -n "${CBM_SMOKE_ARCHIVE_PROBE:-}" ]]; then
+            archives=("$SMOKE_UPDATE_FIXTURE_DIR"/codebase-memory-mcp-*.tar.gz)
+            tar -tzf "${archives[0]}" > "$CBM_SMOKE_ARCHIVE_PROBE" || exit 1
+        fi
+        echo "v0.0.0-probe"
+        exit 0
+        ;;
     daemon) [[ "${2-}" == status ]] && exit 1; exit 0 ;;
 esac
 echo '{}'
@@ -101,3 +108,20 @@ if [[ -z "$init_line" || -z "$early_trap_line" || -z "$fixture_line" ]] ||
 fi
 
 echo "PASS: smoke harness isolates its daemon runtime and cache from the caller"
+
+case "$(uname -s)" in
+    Linux|Darwin)
+        # Drive the actual archive wrapper without needing a product binary.
+        CBM_SMOKE_ENV_PROBE="$ENV_LOG" \
+        CBM_SMOKE_ARCHIVE_PROBE="$WORKDIR/archive-members" \
+            "$ROOT/scripts/smoke-local.sh" "$ENV_PROBE" > "$WORKDIR/local.out" 2>&1 || true
+        if [[ ! -s "$WORKDIR/archive-members" ]]; then
+            cat "$WORKDIR/local.out" >&2
+            fail "smoke-local did not stage a release archive"
+        fi
+        printf '%s\n' codebase-memory-mcp LICENSE NOTICE THIRD_PARTY_NOTICES.md \
+            > "$WORKDIR/release-members"
+        diff -u "$WORKDIR/release-members" "$WORKDIR/archive-members"
+        echo "PASS: local smoke archive matches the Mori release inventory"
+        ;;
+esac

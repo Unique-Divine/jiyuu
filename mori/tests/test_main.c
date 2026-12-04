@@ -1780,6 +1780,7 @@ extern int tf_coverage_parent_failure_args(int *argc, char **argv);
 extern void tf_coverage_parent_failure_finish(void);
 #endif
 extern void suite_git_context(void);
+extern void suite_git_passes(void);
 extern void suite_discover(void);
 extern void suite_graph_buffer(void);
 extern void suite_registry(void);
@@ -1828,6 +1829,7 @@ extern void suite_store_pragmas(void);
 extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
+extern void suite_config_passes(void);
 extern void suite_doclinks(void);
 extern void suite_doc_mentions(void);
 extern void suite_doc_mentions_cost(void);
@@ -2488,6 +2490,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(coverage_parent_failure);
 #endif
     RUN_SELECTED_SUITE(git_context);
+    RUN_SELECTED_SUITE(git_passes);
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */
@@ -2568,6 +2571,7 @@ int main(int argc, char **argv) {
 
     /* Config link */
     RUN_SELECTED_SUITE(configlink);
+    RUN_SELECTED_SUITE(config_passes);
 
     /* Markdown file reference link */
     RUN_SELECTED_SUITE(doclinks);

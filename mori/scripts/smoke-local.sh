@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Full local smoke, including the release download/install/update phases that
+# Full local smoke, including the release download and update phases that
 # plain `scripts/smoke-test.sh <binary>` skips without an artifact fixture.
 #
 # Usage: scripts/smoke-local.sh <binary> [ui]
@@ -13,10 +13,9 @@ usage() {
 Usage: scripts/smoke-local.sh <binary> [standard|ui]
 
 The canonical unix smoke entry: identical in local CI, PR CI, dry run and
-release. Stages a complete release fixture (binary + LICENSE + install.sh +
+release. Stages a complete release fixture (binary + LICENSE + NOTICE +
 THIRD_PARTY_NOTICES.md), serves it on a kernel-assigned port, then runs
-scripts/smoke-test.sh (all phases, including the download/checksum/install/
-update E2E) inside a disposable HOME/XDG/TMPDIR sandbox with every agent-config
+scripts/smoke-test.sh (all phases, including the download, checksum and update) inside a disposable HOME/XDG/TMPDIR sandbox with every agent-config
 destination override neutralized.
 
 Arguments:
@@ -30,7 +29,7 @@ Environment:
 
 Environment:
   CBM_SMOKE_ARTIFACT_DIR   Release mode: an EXTRACTED release artifact
-               directory. Sidecars (LICENSE, install.sh, THIRD_PARTY_NOTICES.md)
+               directory. Sidecars (LICENSE, NOTICE, THIRD_PARTY_NOTICES.md)
                are validated and served from THERE instead of regenerated, so
                the release venue smokes exactly the bytes it publishes; an
                incomplete archive fails the smoke. Unset (default): sidecars
@@ -71,7 +70,7 @@ REQUIRE_UI="${SMOKE_REQUIRE_UI:-0}"
 ARTIFACT_DIR="${CBM_SMOKE_ARTIFACT_DIR:-}"
 if [ -n "$ARTIFACT_DIR" ]; then
     ARTIFACT_DIR="$(cd "$ARTIFACT_DIR" && pwd)"
-    for required in LICENSE install.sh THIRD_PARTY_NOTICES.md; do
+    for required in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
         [ -s "$ARTIFACT_DIR/$required" ] || {
             echo "smoke-local: release artifact is missing $required" >&2
             exit 2
@@ -87,7 +86,7 @@ esac
 case "$(uname -m)" in
 arm64 | aarch64) ARCH=arm64 ;;
 x86_64)
-    # Match install.sh: a Rosetta shell reports x86_64 even though the
+    # A Rosetta shell reports x86_64 even though the
     # installer correctly selects the native Apple Silicon artifact.
     if [ "$OS" = "darwin" ] &&
         sysctl -n machdep.cpu.brand_string 2>/dev/null | grep -qi apple; then
@@ -122,10 +121,10 @@ mkdir -p "$FIXTURE_DIR" "$SMOKE_TEMP_DIR" "$SMOKE_HOME" "$SMOKE_XDG_CONFIG" \
     "$SMOKE_APPDATA" "$SMOKE_LOCALAPPDATA"
 cp "$BINARY" "$FIXTURE_DIR/codebase-memory-mcp"
 if [ -n "$ARTIFACT_DIR" ]; then
-    cp "$ARTIFACT_DIR/LICENSE" \
-        "$ARTIFACT_DIR/install.sh" "$ARTIFACT_DIR/THIRD_PARTY_NOTICES.md" "$FIXTURE_DIR/"
+    cp "$ARTIFACT_DIR/LICENSE" "$ARTIFACT_DIR/NOTICE" \
+        "$ARTIFACT_DIR/THIRD_PARTY_NOTICES.md" "$FIXTURE_DIR/"
 else
-    cp "$ROOT/LICENSE" "$ROOT/install.sh" "$FIXTURE_DIR/"
+    cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$FIXTURE_DIR/"
     "$ROOT/scripts/gen-third-party-notices.sh" "$FIXTURE_DIR/THIRD_PARTY_NOTICES.md"
 fi
 
@@ -134,7 +133,7 @@ fi
 # would smoke a release layout we never ship.
 EXPECTED_ARTIFACT="codebase-memory-mcp-${OS}-${ARCH}.tar.gz"
 tar -czf "$FIXTURE_DIR/$EXPECTED_ARTIFACT" -C "$FIXTURE_DIR" \
-    codebase-memory-mcp LICENSE install.sh THIRD_PARTY_NOTICES.md
+    codebase-memory-mcp LICENSE NOTICE THIRD_PARTY_NOTICES.md
 
 # Linux install/update resolves the portable release asset even when this local
 # smoke started from the dynamic production binary.

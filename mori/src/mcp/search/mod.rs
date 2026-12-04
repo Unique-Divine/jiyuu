@@ -551,4 +551,78 @@ mod tests {
             assert_eq!(saturated, expected_window);
         }
     }
+    #[test]
+    fn ranked_reader_boosts_names_and_labels_and_pages_by_id() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nodes (
+                id INTEGER PRIMARY KEY, label TEXT, name TEXT, project TEXT,
+                qualified_name TEXT, file_path TEXT, start_line INT, end_line INT, properties TEXT
+             );
+             CREATE VIRTUAL TABLE nodes_fts USING fts5(
+                name, qualified_name, label, file_path, body
+             );
+             INSERT INTO nodes VALUES
+                 (60,'Function','needle','test','test.needle','a',1,2,'{}'),
+                 (21,'Method','needle','test','test.needle','a',1,2,'{}'),
+                 (45,'Function','needle','test','test.needle','a',1,2,'{}'),
+                 (1,'Route','needle','test','test.needle','a',1,2,'{}'),
+                 (2,'Class','needle','test','test.needle','a',1,2,'{}'),
+                 (3,'Table','needle','test','test.needle','a',1,2,'{}'),
+                 (4,'Module','needle','test','test.needle','a',1,2,'{}'),
+                 (5,'Method','Needle','test','test.needle','a',1,2,'{}'),
+                 (7,'Module','Needle','test','test.needle','a',1,2,'{}'),
+                 (8,'Function','needle_suffix','test','test.needle','a',1,2,'{}'),
+                 (9,'File','needle','test','test.needle','a',1,2,'{}'),
+                 (10,'Folder','needle','test','test.needle','a',1,2,'{}'),
+                 (11,'Variable','needle','test','test.needle','a',1,2,'{}'),
+                 (12,'Project','needle','test','test.needle','a',1,2,'{}');
+             INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
+                 SELECT id,'needle',qualified_name,label,file_path FROM nodes;",
+        )
+        .unwrap();
+        // Give every row the same lexical score so only the boosts and ID
+        // determine order.
+        let mut filters = RankFilters {
+            fts_query: c"needle".as_ptr(),
+            project: c"test".as_ptr(),
+            file_like: ptr::null(),
+            label: ptr::null(),
+            kind: ptr::null(),
+            namespace: ptr::null(),
+            label_weight: 1.0,
+        };
+        for (offset, limit, label, expected_total, expected_ids) in [
+            (0, 2, ptr::null(), 10, &[21, 45][..]),
+            (2, 2, ptr::null(), 10, &[60, 1][..]),
+            (4, 10, ptr::null(), 10, &[2, 3, 4, 5, 7, 8][..]),
+            (0, 10, c"File".as_ptr(), 1, &[9][..]),
+        ] {
+            filters.label = label;
+            let request = RankRequest {
+                filters: &filters,
+                exact_query: c"needle".as_ptr(),
+                limit,
+                offset,
+                candidate_limit: 20,
+            };
+            let mut total = 0;
+            let mut saturated = false;
+            let mut output = ResultRows::default();
+            // SAFETY: The connection, request, and outputs stay live until return.
+            assert!(unsafe {
+                mori_rank_search(
+                    db.handle(),
+                    &request,
+                    &mut total,
+                    &mut saturated,
+                    ptr::from_mut(&mut output).cast(),
+                    capture,
+                )
+            });
+            assert_eq!(output.ids, expected_ids);
+            assert_eq!(total, expected_total);
+            assert!(!saturated);
+        }
+    }
 }

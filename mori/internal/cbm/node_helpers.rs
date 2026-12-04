@@ -2,14 +2,11 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
+// Re-exported so modules that import it from node_helpers keep resolving.
+pub(crate) use crate::native_type_registry::cbm_arena_strndup;
 use crate::{lang_specs::lang, native_tree::RawNode};
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        source: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -31,7 +28,7 @@ pub unsafe extern "C" fn cbm_node_text(
         } else {
             (source.add(range.start), range.len())
         };
-        cbm_arena_strndup(arena, source, len)
+        cbm_arena_strndup(arena.cast(), source, len)
     }
 }
 
@@ -46,9 +43,10 @@ pub unsafe extern "C" fn cbm_rust_find_child_by_kind(
 ) {
     // SAFETY: The caller supplies the live node, the kind, and output storage.
     unsafe {
+        let kind = CStr::from_ptr(kind);
         let child = (*parent)
             .indexed_children()
-            .find(|child| child.is(CStr::from_ptr(kind)))
+            .find(|child| child.is(kind))
             .unwrap_or(RawNode::NULL);
         out.write(child);
     }
@@ -64,13 +62,17 @@ pub unsafe extern "C" fn cbm_find_children_by_kind(
     out: *mut RawNode,
     max: c_int,
 ) -> c_int {
+    if max <= 0 {
+        return 0;
+    }
     let mut count = 0;
     // SAFETY: The caller supplies the live node, kind, and output capacity.
     unsafe {
+        let kind = CStr::from_ptr(kind);
         for child in parent
             .indexed_children()
-            .filter(|child| child.is(CStr::from_ptr(kind)))
-            .take(max.max(0) as usize)
+            .filter(|child| child.is(kind))
+            .take(max as usize)
         {
             out.add(count).write(child);
             count += 1;

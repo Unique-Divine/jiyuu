@@ -1,7 +1,7 @@
 # The gh-rev CLI
 
 Command `gh-rev` is the executable used by this skill. It maintains a local
-Markdown review ledger, selects immutable review snapshots, and tracks finding
+Markdown review ledger, records review snapshot evidence, and tracks finding
 status. It does not judge code or generate review findings. Use the
 `gh-pr-review` skill for that work.
 
@@ -39,6 +39,7 @@ change the review target or silently lose ledger history.
 | `next` | Allocate the next revision template for the selected authority |
 | `status` | Read review counts, recommendations, and target paths |
 | `status todo` | List unresolved finding markers |
+| `list` | Show Git worktrees and their saved review targets |
 | `context` | Print or create the target's human-authored context file |
 | `sync` | Repair counters and reconcile branch histories with open PRs |
 | `register` | Explicitly register a checkout for migration or offline use |
@@ -73,11 +74,15 @@ gh-rev open owner__repo --branch feature/cache --base main --head local
 gh-rev next owner__repo --branch feature/cache --head local --label initial
 ```
 
-PR mode reviews the published GitHub head. Branch mode reviews the exact local
-branch; `--head local` acknowledges local intent when an adopted PR has
-diverged. Do not combine `--pr` with `--head local`. Inspect the returned
-authority and base/head SHAs before reviewing, and use the same selectors for
-allocation. If `next` reports changed commits, reopen and review the new range.
+PR mode reviews the published GitHub head. Option `--head local` selects
+the exact local branch commit. Option `--head worktree` adds staged, unstaged,
+and non-ignored untracked changes from the selected checkout. Both local
+authorities can use the branch's canonical PR history discovered from the
+checkout. Use the explicit `--pr` selector by itself for a published review.
+
+Inspect the returned `snapshot_authority`, base/head SHAs, and any worktree
+evidence before reviewing. Repeat the selectors for allocation. If `next`
+reports a change, reopen and review the newly selected snapshot.
 
 GitHub discovery uses the authenticated `gh` CLI. PR adoption requires an exact
 local head branch in the matching repository; fork PR adoption is unsupported.

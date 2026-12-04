@@ -54,25 +54,6 @@ impl<'a> ScalarCall<'a> {
         self.first_field().map(|field| (field.name, field.property))
     }
 
-    pub(super) fn scalar(&self) -> Scalar {
-        self.scalar
-    }
-
-    pub(super) fn property_reads(&self) -> usize {
-        self.args
-            .iter()
-            .filter(|arg| {
-                matches!(
-                    arg,
-                    Operand::Field(Field {
-                        property: Some(_),
-                        ..
-                    })
-                )
-            })
-            .count()
-    }
-
     fn first_field(&self) -> Option<Field<'a>> {
         match self.args.first()? {
             Operand::Field(field) => Some(*field),

@@ -5,6 +5,7 @@
 #include "foundation/mem_core.h"   // class accounting for the bound allocators
 #include "foundation/mem_events.h" // waste sanitizer: the bound allocators bypass every observer
 #include "foundation/log.h"        // cbm_log_warn -- extract.lsp.skipped
+#include "foundation/sanitized.h"
 #include "cbm.h"
 #include "arena.h"   // CBMArena, cbm_arena_init/alloc/strdup/destroy
 #include "graphql_extract.h"
@@ -25,7 +26,6 @@
 #include "lsp/rust_lsp.h"
 #include "lsp/lsp_work.h"
 #include "preprocessor.h"
-#include "sql_values.h" // #1735: literal INSERT rows kept out of the SQL parse
 #include "cpp_branch_views.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"  // cbm_fopen — crash-supervisor per-file marker write
@@ -71,7 +71,6 @@ int cbm_macro_extraction_enabled(void) {
 }
 
 #define NSEC_PER_SEC 1000000000ULL
-#define USEC_TO_NSEC 1000ULL
 /* Use compat.h's cbm_clock_gettime which accepts CLOCK_MONOTONIC (value
  * varies by platform: 1 on Linux/Windows, 6 on macOS). We pass the
  * platform value via the compat.h fallback. */
@@ -501,85 +500,6 @@ void cbm_diagram_arrows_push(CBMDiagramArrowArray *arr, CBMArena *a, CBMDiagramA
     arr->items[arr->count++] = da;
 }
 
-// --- String input reader (for parse_with_options) ---
-
-typedef struct {
-    const char *string;
-    uint32_t length;
-    /* #2078: serve one "\n" at offset `length` -- see cbm_parse_source. */
-    bool virtual_newline;
-} CBMStringInput;
-
-static const char *cbm_string_read(void *payload, uint32_t byte, TSPoint point,
-                                   uint32_t *bytes_read) {
-    (void)point;
-    CBMStringInput *self = (CBMStringInput *)payload;
-    if (byte >= self->length) {
-        if (self->virtual_newline && byte == self->length) {
-            *bytes_read = 1;
-            return "\n";
-        }
-        *bytes_read = 0;
-        return "";
-    }
-    *bytes_read = self->length - byte;
-    return self->string + byte;
-}
-
-/* Where the parser stands after reading all `len` real bytes. */
-static TSPoint cbm_source_end_point(const char *source, uint32_t len) {
-    TSPoint end = {0, 0};
-    const char *p = source;
-    const char *stop = source + len;
-    const char *nl;
-    while (p < stop && (nl = memchr(p, '\n', (size_t)(stop - p))) != NULL) {
-        end.row++;
-        p = nl + 1;
-    }
-    end.column = (uint32_t)(stop - p);
-    return end;
-}
-
-/* #2078: parse every file as if its last line were terminated.
- *
- * Many grammars treat the line terminator as part of the construct it ends --
- * a markdown fence, heading or list marker, a Makefile recipe, a Dockerfile
- * instruction. A file whose last byte is not "\n" leaves that construct
- * unterminated: at best a zero-width MISSING token (#1610/#1746 excuse those at
- * EOF), at worst a WIDTH-BEARING error that costs the whole last line or, for a
- * one-line file, the whole file, and sometimes a silent loss (an unterminated
- * markdown heading produced no Section and no flag). The same bytes plus one
- * "\n" parse clean, so the absent newline is supplied instead of excused.
- *
- * The parser reads one virtual "\n" past EOF; afterwards a single tree edit
- * deletes it again. tree-sitter's own edit arithmetic then clamps every node
- * that reached into the virtual byte back to the real end -- byte offsets AND
- * row/column points -- so every consumer (def line ranges, node text, call
- * byte spans, parse-coverage ranges, the retained tree the LSP passes reuse)
- * sees only real bytes and real lines; nothing downstream needs to know. The
- * caller's buffer is never copied or written.
- *
- * A file that is empty or already ends in "\n" is parsed exactly as before. */
-TSTree *cbm_parse_source(TSParser *parser, const char *source, uint32_t source_len,
-                         TSParseOptions opts) {
-    CBMStringInput input = {source, source_len, source_len > 0 && source[source_len - 1] != '\n'};
-    TSInput ts_input = {&input, cbm_string_read, TSInputEncodingUTF8, NULL};
-    TSTree *tree = ts_parser_parse_with_options(parser, NULL, ts_input, opts);
-    if (tree && input.virtual_newline) {
-        TSPoint end = cbm_source_end_point(source, source_len);
-        TSInputEdit drop_virtual_newline = {
-            .start_byte = source_len,
-            .old_end_byte = source_len + 1,
-            .new_end_byte = source_len,
-            .start_point = end,
-            .old_end_point = {end.row + 1, 0},
-            .new_end_point = end,
-        };
-        ts_tree_edit(tree, &drop_virtual_newline);
-    }
-    return tree;
-}
-
 // --- Parse timeout callback ---
 
 /* Budget for the tree-sitter progress callback. The PRIMARY gate is per-thread
@@ -590,7 +510,6 @@ TSTree *cbm_parse_source(TSParser *parser, const char *source, uint32_t source_l
  * those defs anchored (e.g. a Celery.send_task definition backing an ASYNC_CALLS
  * edge). A generous WALL ceiling stays as a backstop so a genuinely
  * stuck/spinning parse still terminates in bounded time. */
-#define CBM_PARSE_WALL_CEILING_FACTOR 12ULL /* ~60 s ceiling for the 5 s CPU budget */
 /* The unified walk has NO budget: it walks every node of every file.
  *
  * It used to stop on a thread-CPU deadline, which made the GRAPH a function of
@@ -631,18 +550,6 @@ static uint32_t cbm_walk_max_nodes(void) {
     return CBM_WALK_MAX_NODES_DEFAULT;
 }
 
-typedef struct {
-    uint64_t cpu_deadline_ns; // trip once this thread's CPU time passes it
-    uint64_t wall_ceiling_ns; // hard wall backstop for a spinning/stuck parse
-    /* Set by the callback when IT ended the parse. ts_parser_parse_with_options
-     * returns NULL for several reasons and the budget is only one of them, but
-     * the failure used to be reported as "parse timeout" whenever a budget was
-     * configured at all. A 7-line .properties file was accused of timing out
-     * (2026-09-19); whatever really happened to it, saying "timeout" sent the
-     * next reader looking at the clock. */
-    bool tripped;
-} CBMParseBudget;
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Deterministic RED-repro seam (armed by CBM_TEST_WALL_STALL_ON in
  * cbm_extract_file_ex): when set, the timeout callback reads the WALL clock this
@@ -652,48 +559,64 @@ typedef struct {
  * / tight-ceiling budget drops the file. Thread-local so it cannot leak across
  * worker threads. Compiled only into seam-enabled test artifacts. */
 static CBM_TLS uint64_t tl_parse_wall_seam_offset_ns = 0;
+static CBM_TLS const uint64_t *tl_parse_test_clocks = NULL;
 #endif
 
-/* tree-sitter's TSProgressCallback mandates a non-const TSParseState*; a const
- * parameter here would not match the opts.progress_callback assignment below. */
-// cppcheck-suppress constParameterCallback
-static bool cbm_timeout_cb(TSParseState *state) {
-    CBMParseBudget *budget = (CBMParseBudget *)state->payload;
-    uint64_t wall = now_ns();
+/* The budget's start clock is real even in seam-enabled tests. */
+uint64_t cbm_parse_wall_start_ns(void) {
+    return now_ns();
+}
+
+uint64_t cbm_parse_cpu_time_ns(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
-    wall += tl_parse_wall_seam_offset_ns;
-#endif
-    bool over =
-        cbm_thread_cpu_time_ns() > budget->cpu_deadline_ns || wall > budget->wall_ceiling_ns;
-    if (over) {
-        budget->tripped = true; /* so a NULL tree can name its real cause */
+    if (tl_parse_test_clocks) {
+        return tl_parse_test_clocks[0];
     }
+#endif
+    return cbm_thread_cpu_time_ns();
+}
+
+uint64_t cbm_parse_wall_time_ns(void) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (tl_parse_test_clocks) {
+        return tl_parse_test_clocks[1];
+    }
+    return now_ns() + tl_parse_wall_seam_offset_ns;
+#else
+    return now_ns();
+#endif
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Mirror Rust's budget layout for the direct deadline callback test. */
+typedef struct {
+    uint64_t cpu_deadline_ns;
+    uint64_t wall_ceiling_ns;
+    bool tripped;
+} CBMParseBudget;
+
+bool cbm_parse_timeout_callback(TSParseState *state);
+
+bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
+                                    uint64_t wall, bool *tripped) {
+    const uint64_t clocks[] = {cpu, wall};
+    CBMParseBudget budget = {cpu_deadline, wall_ceiling, *tripped};
+    TSParseState state = {.payload = &budget};
+    tl_parse_test_clocks = clocks;
+    bool over = cbm_parse_timeout_callback(&state);
+    tl_parse_test_clocks = NULL;
+    *tripped = budget.tripped;
     return over;
 }
+#endif
 
-// --- Thread-local parser pool ---
-// TSParser is not thread-safe, but can be reused across files on the same thread.
-// We keep one parser per thread, and just switch language as needed.
-// This avoids ~70K ts_parser_new()/ts_parser_delete() cycles on large repos.
+// Preserve the parser and scrub its slab-owned state before worker teardown.
+void cbm_release_thread_parser(void);
 
-static CBM_TLS TSParser *tl_parser = NULL;
-static CBM_TLS CBMLanguage tl_parser_lang = CBM_LANG_COUNT; // invalid sentinel
-
-// Get or create a thread-local parser configured for the given language.
-static TSParser *get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang) {
-    if (!tl_parser) {
-        tl_parser = ts_parser_new();
-        if (!tl_parser) {
-            return NULL;
-        }
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
-    if (tl_parser_lang != lang) {
-        ts_parser_set_language(tl_parser, ts_lang);
-        tl_parser_lang = lang;
-    }
-    return tl_parser;
-}
+TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
+                                      const char *expanded, uint32_t length);
+TSTree *cbm_parse_source_view(const TSLanguage *ts_lang, CBMLanguage language,
+                               const char *view, uint32_t length, int64_t timeout_micros);
 
 // --- Allocator binding (defense-in-depth, #424) ---
 
@@ -913,15 +836,6 @@ int cbm_init(void) {
     return 0;
 }
 
-void cbm_reset_thread_parser(void) {
-    // Release parser's internal slab-allocated subtrees (stack, cached token).
-    // Must be called BEFORE cbm_slab_reset_thread() to avoid corrupting
-    // live slab chunks that the parser still references.
-    if (tl_parser) {
-        ts_parser_reset(tl_parser);
-    }
-}
-
 enum { FIELD_CACHE_SLOTS = 512, FIELD_NAME_CACHED_MAX = 31 };
 typedef struct {
     const TSLanguage *lang;
@@ -1038,11 +952,7 @@ void cbm_cursor_release(cbm_cursor_lease_t *lease) {
 
 void cbm_destroy_thread_parser(void) {
     // Full cleanup: delete the parser. Call on worker thread exit.
-    if (tl_parser) {
-        ts_parser_delete(tl_parser);
-        tl_parser = NULL;
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
+    cbm_release_thread_parser();
     if (tl_cursor_live) {
         ts_tree_cursor_delete(&tl_cursor);
         tl_cursor_live = false;
@@ -1586,6 +1496,119 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
     return true;
 }
 
+static bool cbm_markdown_inline_blank(char c) {
+    return c == ' ' || c == '\t';
+}
+
+static bool cbm_markdown_inline_escape(const char *p, const char *end) {
+    return *p == '\\' && p + 1 < end && ispunct((unsigned char)p[1]);
+}
+
+static const char *cbm_markdown_inline_delimited(const char *p, const char *end, char close,
+                                                 char invalid) {
+    for (; p < end; p++) {
+        if (cbm_markdown_inline_escape(p, end)) {
+            p++;
+        } else if (*p == close) {
+            return p + 1;
+        } else if (*p == invalid || *p == '\r') {
+            break;
+        }
+    }
+    return NULL;
+}
+
+/* Validate the single-line destination and optional title before discarding
+ * a block-grammar error. The doc-link scanner handles reference extraction. */
+static bool cbm_markdown_inline_has_close(const char *p, const char *end) {
+    while (p < end && cbm_markdown_inline_blank(*p)) {
+        p++;
+    }
+    if (p < end && *p == '<') {
+        p = cbm_markdown_inline_delimited(p + 1, end, '>', '<');
+        if (!p) {
+            return false;
+        }
+    } else {
+        uint32_t depth = 0;
+        for (; p < end && !cbm_markdown_inline_blank(*p); p++) {
+            unsigned char c = (unsigned char)*p;
+            if (cbm_markdown_inline_escape(p, end)) {
+                p++;
+            } else if (c == ')' && depth == 0) {
+                return true;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (c < ' ' || c == 127) {
+                return false;
+            }
+        }
+        if (depth != 0) {
+            return false;
+        }
+    }
+    if (p == end || *p == ')') {
+        return p < end;
+    }
+    if (!cbm_markdown_inline_blank(*p)) {
+        return false;
+    }
+    do {
+        p++;
+    } while (p < end && cbm_markdown_inline_blank(*p));
+    if (p == end || *p == ')') {
+        return p < end;
+    }
+    if (*p == '(') {
+        p = cbm_markdown_inline_delimited(p + 1, end, ')', '(');
+    } else if (*p == '"' || *p == '\'') {
+        p = cbm_markdown_inline_delimited(p + 1, end, *p, '\0');
+    } else {
+        return false;
+    }
+    if (!p) {
+        return false;
+    }
+    while (p < end && cbm_markdown_inline_blank(*p)) {
+        p++;
+    }
+    return p < end && *p == ')';
+}
+
+/* The Markdown block grammar can mistake an inline label at the start of a
+ * paragraph for a reference definition. An ERROR wrapping just that label
+ * leaves the inline destination to the doc-link scanner. */
+static bool cbm_is_markdown_inline_label_miss(TSNode n, const char *source, int source_len) {
+    if (ts_node_is_missing(n) || ts_node_child_count(n) != 1) {
+        return false;
+    }
+    TSNode label = ts_node_child(n, 0);
+    uint32_t end = ts_node_end_byte(n);
+    if (end >= (uint32_t)source_len || source[end] != '(' ||
+        strcmp(ts_node_type(label), "link_label") != 0 || ts_node_has_error(label)) {
+        return false;
+    }
+    const char *tail = source + end + 1;
+    size_t remaining = (size_t)source_len - end - 1;
+    const char *newline = memchr(tail, '\n', remaining);
+    if (!cbm_markdown_inline_has_close(tail, newline ? newline : tail + remaining)) {
+        return false;
+    }
+    uint32_t children = ts_node_named_child_count(label);
+    for (uint32_t i = 0; i < children; i++) {
+        TSNode child = ts_node_named_child(label, i);
+        uint32_t start = ts_node_start_byte(child);
+        if (start + 1 < end && ts_node_end_byte(child) == start + 2 &&
+            strcmp(ts_node_type(child), "backslash_escape") == 0 &&
+            (source[start + 1] == '[' || source[start + 1] == ']')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The two walks below visit, in source order, every ERROR or MISSING node that
  * is top-most in its chain: they step into a child that merely contains an
  * error and never into an ERROR subtree. That descent follows the nesting of
@@ -1597,7 +1620,7 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
  * stops on exactly the visible children ts_node_child enumerates. */
 typedef void (*cbm_error_node_fn)(TSNode node, void *arg);
 
-static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len,
+static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len, bool markdown,
                                  cbm_error_node_fn fn, void *arg) {
     /* The thread's reusable cursor: the walk completes before anything else on
      * this thread can ask for it, and the callbacks never do. */
@@ -1612,7 +1635,8 @@ static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len
         if (ts_node_is_missing(c) || strcmp(ts_node_type(c), "ERROR") == 0) {
             /* An absent final newline only means nothing was dropped. Anything
              * else is the top-most region; do not descend. */
-            if (!cbm_is_eof_terminator_miss(c, source, source_len)) {
+            if (!cbm_is_eof_terminator_miss(c, source, source_len) &&
+                !(markdown && cbm_is_markdown_inline_label_miss(c, source, source_len))) {
                 fn(c, arg);
             }
         } else if (ts_node_has_error(c)) {
@@ -1641,8 +1665,8 @@ static void cbm_collect_error_region(TSNode c, void *arg) {
 }
 
 static void cbm_collect_error_regions(TSNode n, cbm_error_regions_t *acc, const char *source,
-                                      int source_len) {
-    cbm_walk_error_nodes(n, source, source_len, cbm_collect_error_region, acc);
+                                      int source_len, bool markdown) {
+    cbm_walk_error_nodes(n, source, source_len, markdown, cbm_collect_error_region, acc);
 }
 
 /* ── Phase 2 line map: what the preprocessed parse already explained ───────
@@ -1766,7 +1790,7 @@ static void cbm_mark_pp_error_row(TSNode c, void *arg) {
 static void cbm_mark_pp_error_rows(TSNode n, uint8_t *rows, uint32_t row_count, const char *src,
                                    int src_len) {
     cbm_pp_error_rows_t marks = {rows, row_count};
-    cbm_walk_error_nodes(n, src, src_len, cbm_mark_pp_error_row, &marks);
+    cbm_walk_error_nodes(n, src, src_len, false, cbm_mark_pp_error_row, &marks);
 }
 
 /* The ONE line counter for a source buffer (#1967). Every caller that asks
@@ -3226,6 +3250,12 @@ enum { CBM_PROJ_MIN_ERROR_LINES = 20 };
  * name is on its first raw line, and whose span has definition syntax (the
  * #961 gates). Everything else the projected walk produced is discarded. */
 static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLanguage *ts_lang) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    /* Check what this pass alone adds after raw and preprocessed extraction. */
+    if (getenv("CBM_TEST_SKIP_CPP_PROJECTION")) {
+        return;
+    }
+#endif
     CBMFileResult *result = raw_ctx->result;
     if (!ts_node_has_error(raw_ctx->root)) {
         return;
@@ -3238,7 +3268,8 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
         regs.ends[0] = ts_node_end_point(raw_ctx->root).row + 1;
         regs.count = 1;
     } else {
-        cbm_collect_error_regions(raw_ctx->root, &regs, raw_ctx->source, raw_ctx->source_len);
+        cbm_collect_error_regions(raw_ctx->root, &regs, raw_ctx->source, raw_ctx->source_len,
+                                  false);
         for (int r = 0; r < regs.count && !broken; r++) {
             broken = regs.ends[r] >= regs.starts[r] + CBM_PROJ_MIN_ERROR_LINES;
         }
@@ -3250,15 +3281,9 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
     if (!projected) {
         return;
     }
-    TSParser *parser = get_thread_parser(ts_lang, raw_ctx->language);
-    TSTree *tree = NULL;
-    if (parser) {
-        ts_parser_reset(parser);
-        TSParseOptions opts = {0};
-        /* The projection keeps the raw source's length and line structure,
-         * so it is parsed under the same terminated-last-line rule (#2078). */
-        tree = cbm_parse_source(parser, projected, (uint32_t)raw_ctx->source_len, opts);
-    }
+    /* The projection already keeps the raw length and line structure. */
+    TSTree *tree =
+        cbm_parse_source_view(ts_lang, raw_ctx->language, projected, (uint32_t)raw_ctx->source_len, 0);
     CBMHashTable *held = tree ? cbm_ht_create(CBM_SZ_256) : NULL;
     if (held) {
         for (int i = 0; i < result->defs.count; i++) {
@@ -3386,9 +3411,9 @@ static const char *swift_mask_conditional_directives(CBMArena *a, TSNode root, c
 }
 
 /* Lines the error regions of this tree cover; a region past the cap counts one. */
-static uint64_t swift_error_lines(TSTree *tree, const char *source, int source_len) {
+uint64_t cbm_swift_error_lines(TSTree *tree, const char *source, int source_len) {
     cbm_error_regions_t regions = {{0}, {0}, 0, 0};
-    cbm_collect_error_regions(ts_tree_root_node(tree), &regions, source, source_len);
+    cbm_collect_error_regions(ts_tree_root_node(tree), &regions, source, source_len, false);
     uint64_t lines = (uint64_t)regions.dropped;
     for (int i = 0; i < regions.count; i++) {
         lines += regions.ends[i] - regions.starts[i] + SKIP_ONE;
@@ -3396,131 +3421,10 @@ static uint64_t swift_error_lines(TSTree *tree, const char *source, int source_l
     return lines;
 }
 
-/* The vendored GraphQL grammar has no string escapes: in `"Use \"}\""` the
- * `\"` ends the string, the `}` after it closes the enclosing type, and
- * error recovery drops the fields that follow. Parse a copy whose escape
- * sequences inside string values are blanked: same length and lines, so
- * every node's offsets hold for the real source, which extraction reads
- * (string values, such as a deprecation reason, are decoded from it).
- * Returns `source` when it holds no escape to blank. */
-enum { GQL_MASK_BLOCK_QUOTE = 3 };
-
-typedef enum { GQL_MASK_CODE, GQL_MASK_COMMENT, GQL_MASK_STRING, GQL_MASK_BLOCK } gql_mask_state_t;
-
-static bool gql_mask_block_quote(const char *s, int i, int len) {
-    return i + GQL_MASK_BLOCK_QUOTE <= len && strncmp(s + i, "\"\"\"", GQL_MASK_BLOCK_QUOTE) == 0;
-}
-
-/* One step outside strings; returns the next state, advancing *i past an
- * opening """. */
-static gql_mask_state_t gql_mask_code(const char *s, int *i, int len) {
-    if (s[*i] == '#') {
-        return GQL_MASK_COMMENT;
-    }
-    if (gql_mask_block_quote(s, *i, len)) {
-        *i += GQL_MASK_BLOCK_QUOTE - SKIP_ONE;
-        return GQL_MASK_BLOCK;
-    }
-    return s[*i] == '"' ? GQL_MASK_STRING : GQL_MASK_CODE;
-}
-
-/* One step inside "...": an escape and its character are blanked. */
-static gql_mask_state_t gql_mask_string(char *s, int *i, int len) {
-    if (s[*i] == '\\' && *i + SKIP_ONE < len && s[*i + SKIP_ONE] != '\n') {
-        s[*i] = ' ';
-        s[++(*i)] = ' ';
-        return GQL_MASK_STRING;
-    }
-    return s[*i] == '"' || s[*i] == '\n' ? GQL_MASK_CODE : GQL_MASK_STRING;
-}
-
-/* One step inside """...""": only \""" escapes, and every backslash is
- * blanked so the grammar never sees one. */
-static gql_mask_state_t gql_mask_block(char *s, int *i, int len) {
-    if (s[*i] == '\\') {
-        s[*i] = ' ';
-        if (gql_mask_block_quote(s, *i + SKIP_ONE, len)) {
-            memset(s + *i + SKIP_ONE, ' ', GQL_MASK_BLOCK_QUOTE);
-            *i += GQL_MASK_BLOCK_QUOTE;
-        }
-        return GQL_MASK_BLOCK;
-    }
-    if (gql_mask_block_quote(s, *i, len)) {
-        *i += GQL_MASK_BLOCK_QUOTE - SKIP_ONE;
-        return GQL_MASK_CODE;
-    }
-    return GQL_MASK_BLOCK;
-}
-
-static void (*graphql_parse_masker)(char *, size_t);
-
-void cbm_graphql_set_parse_masker(void (*mask)(char *, size_t)) {
-    graphql_parse_masker = mask;
-}
-
-static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language,
-                                               const char *source, int source_len) {
-    if (language != CBM_LANG_GRAPHQL || !source || source_len <= 0 ||
-        !memchr(source, '\\', (size_t)source_len)) {
-        return source;
-    }
-    char *masked = cbm_arena_alloc(a, (size_t)source_len + SKIP_ONE);
-    if (!masked) {
-        return source;
-    }
-    memcpy(masked, source, (size_t)source_len);
-    masked[source_len] = '\0';
-    if (graphql_parse_masker) {
-        graphql_parse_masker(masked, (size_t)source_len);
-        cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
-        return masked;
-    }
-    gql_mask_state_t state = GQL_MASK_CODE;
-    for (int i = 0; i < source_len; i++) {
-        switch (state) {
-        case GQL_MASK_CODE:
-            state = gql_mask_code(masked, &i, source_len);
-            break;
-        case GQL_MASK_COMMENT:
-            state = masked[i] == '\n' ? GQL_MASK_CODE : GQL_MASK_COMMENT;
-            break;
-        case GQL_MASK_STRING:
-            state = gql_mask_string(masked, &i, source_len);
-            break;
-        case GQL_MASK_BLOCK:
-            state = gql_mask_block(masked, &i, source_len);
-            break;
-        }
-    }
-    return masked;
-}
-
-/* Masking can also make a file read worse: an `#error` line from a dropped
- * branch stays in a type body. Keep the re-parse only when its error regions
- * cover no more lines than the first parse's (#2061). Counting regions instead
- * would reject a re-parse that splits one large region into a few small ones. */
-static TSTree *swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
-                                             CBMLanguage language, const char *source,
-                                             int source_len, TSParseOptions opts) {
-    if (!tree || language != CBM_LANG_SWIFT || !ts_node_has_error(ts_tree_root_node(tree))) {
-        return tree;
-    }
-    const char *masked =
-        swift_mask_conditional_directives(a, ts_tree_root_node(tree), source, source_len);
-    if (masked == source) {
-        return tree;
-    }
-    ts_parser_reset(parser);
-    TSTree *retry = cbm_parse_source(parser, masked, (uint32_t)source_len, opts);
-    if (retry && swift_error_lines(retry, masked, source_len) <=
-                     swift_error_lines(tree, source, source_len)) {
-        ts_tree_delete(tree);
-        return retry;
-    }
-    if (retry) {
-        ts_tree_delete(retry);
-    }
-    return tree;
+const char *cbm_swift_retry_source(CBMArena *a, TSTree *tree, const char *source, int source_len) {
+    TSNode root = ts_tree_root_node(tree);
+    return ts_node_has_error(root) ? swift_mask_conditional_directives(a, root, source, source_len)
+                                   : source;
 }
 
 /* Initial block for the per-file traversal scratch arena, chosen by measuring
@@ -3541,7 +3445,7 @@ enum { CBM_EXTRACT_SCRATCH_KEEP_BYTES = 4 * CBM_SZ_1K * CBM_SZ_1K };
 /* The #1735 value-row exclusion is always on. Test builds can turn it off for
  * one file (CBM_TEST_SQL_FULL_PARSE_ON=<rel_path substring>) so a test can
  * compare the excluded parse against the full one on the same source. */
-static bool cbm_sql_values_exclusion_on(const char *rel_path) {
+bool cbm_sql_values_exclusion_on(const char *rel_path) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     const char *full_on = getenv("CBM_TEST_SQL_FULL_PARSE_ON");
     if (full_on && full_on[0] && rel_path && strstr(rel_path, full_on)) {
@@ -3588,6 +3492,20 @@ static void cpp_view_drop_seen(CBMFileResult *r, int defs_before, int imports_be
     r->imports.count = w;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Trip one deadline inside the branch parse without changing the raw parse. */
+static void cpp_branch_test_clocks(uint64_t clocks[2]) {
+    const char *mode = getenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+    if (mode && strcmp(mode, "cpu") == 0) {
+        clocks[0] = UINT64_MAX;
+        tl_parse_test_clocks = clocks;
+    } else if (mode && strcmp(mode, "wall") == 0) {
+        clocks[1] = UINT64_MAX;
+        tl_parse_test_clocks = clocks;
+    }
+}
+#endif
+
 /* Haskell: the scanner parses the first branch of an #if group and swallows
  * the rest up to #endif as one token, so what is written once per
  * configuration (a definition, an import, a call in the other branch) was
@@ -3604,23 +3522,19 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
     int views = cbm_cpp_branch_view_count(raw->arena, raw->source, raw->source_len);
     for (int v = 1; v <= views; v++) {
         char *view = cbm_cpp_branch_view(raw->arena, raw->source, raw->source_len, v);
-        TSParser *parser = view ? get_thread_parser(ts_lang, raw->language) : NULL;
-        if (!parser) {
+        if (!view) {
             return;
         }
-        ts_parser_reset(parser);
-        TSParseOptions opts = {0};
-        CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-        if (timeout_micros > 0) {
-            uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-            budget.cpu_deadline_ns = cbm_thread_cpu_time_ns() + budget_ns;
-            budget.wall_ceiling_ns = now_ns() + budget_ns * CBM_PARSE_WALL_CEILING_FACTOR;
-            opts.payload = &budget;
-            opts.progress_callback = cbm_timeout_cb;
-        }
-        /* A view keeps the raw source's length and line structure, so it is
-         * parsed under the same terminated-last-line rule (#2078). */
-        TSTree *tree = cbm_parse_source(parser, view, (uint32_t)raw->source_len, opts);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        uint64_t clocks[2] = {0};
+        const uint64_t *saved_clocks = tl_parse_test_clocks;
+        cpp_branch_test_clocks(clocks);
+#endif
+        TSTree *tree = cbm_parse_source_view(ts_lang, raw->language, view,
+                                             (uint32_t)raw->source_len, timeout_micros);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        tl_parse_test_clocks = saved_clocks;
+#endif
         if (!tree) {
             return;
         }
@@ -3881,6 +3795,306 @@ static void cbm_swift_type_imports(CBMFileResult *result, CBMLanguage language) 
     }
 }
 
+typedef void (*DbtRelationSink)(void *context, const char *model, size_t model_len,
+                                 const char *name, size_t name_len, uint32_t first, uint32_t end);
+extern void mori_extract_dbt(const char *source, uint32_t source_len, const char *path,
+                            const TSLanguage *grammar, void *context, DbtRelationSink sink);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    const char *model_qn;
+} DbtResult;
+
+static void store_dbt_relation(void *context, const char *model, size_t model_len, const char *name,
+                              size_t name_len, uint32_t first, uint32_t end) {
+    DbtResult *result = context;
+    CBMExtractCtx *ctx = result->ctx;
+    CBM_MSAN_WRITTEN(name, name_len);
+    const char *relation = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!relation) {
+        return;
+    }
+    if (!result->model_qn) {
+        CBM_MSAN_WRITTEN(model, model_len);
+        const char *stem = cbm_arena_strndup(ctx->arena, model, model_len);
+        if (!stem) {
+            return;
+        }
+        result->model_qn = cbm_fqn_compute(ctx->arena, ctx->project, ctx->rel_path, stem);
+        if (!result->model_qn) {
+            return;
+        }
+        cbm_defs_push(&ctx->result->defs, ctx->arena,
+                      (CBMDefinition){.name = stem,
+                                      .qualified_name = result->model_qn,
+                                      .label = "Model",
+                                      .file_path = ctx->rel_path,
+                                      .start_line = TS_LINE_OFFSET,
+                                      .end_line = ts_node_end_point(ctx->root).row + TS_LINE_OFFSET,
+                                      .is_exported = true});
+    }
+    cbm_usages_push(&ctx->result->usages, ctx->arena,
+                    (CBMUsage){.ref_name = relation,
+                               .enclosing_func_qn = result->model_qn,
+                               .site_start_byte = first,
+                               .site_end_byte = end});
+}
+
+static void extract_dbt(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len <= 0 || !ctx->rel_path) {
+        return;
+    }
+    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_JINJA2);
+    if (grammar) {
+        DbtResult result = {.ctx = ctx};
+        mori_extract_dbt(ctx->source, (uint32_t)ctx->source_len, ctx->rel_path, grammar, &result,
+                         store_dbt_relation);
+    }
+}
+
+typedef struct {
+    const char *bytes;
+    size_t len;
+} K8sText;
+
+typedef struct {
+    K8sText name;
+    K8sText qn;
+    K8sText version;
+    K8sText labels;
+    int first_line;
+    int last_line;
+} K8sDefView;
+
+typedef struct {
+    CBMK8sFactKind fact;
+    int def_index;
+    K8sText kind, ns, name, route, container, key;
+    K8sText group, version, path, selector, url, release;
+    const char *via, *edge; /* static C strings supplied by the Rust extractor */
+    int line, start_line, end_line;
+} K8sFactView;
+
+typedef struct {
+    int (*definition)(void *, const K8sDefView *);
+    void (*import)(void *, const K8sText *, const K8sText *);
+    void (*fact)(void *, const K8sFactView *);
+    void (*deploy_namespace)(void *, const K8sText *);
+} K8sSinks;
+
+extern void mori_extract_k8s(TSNode root, const char *source, size_t source_len,
+                             CBMLanguage language, const char *project, const char *path,
+                             const char *module, void *context, const K8sSinks *sinks);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    int first_fact;
+} K8sSinkContext;
+
+static const char *store_k8s_text(CBMArena *arena, K8sText text) {
+    return text.bytes ? cbm_arena_strndup(arena, text.len ? text.bytes : "", text.len) : NULL;
+}
+
+static int store_k8s_definition(void *userdata, const K8sDefView *view) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMArena *arena = ctx->arena;
+    CBMDefinition def = {
+        .name = store_k8s_text(arena, view->name),
+        .qualified_name = store_k8s_text(arena, view->qn),
+        .label = cbm_arena_strdup(arena, "Resource"),
+        .file_path = ctx->rel_path,
+        .start_line = view->first_line,
+        .end_line = view->last_line,
+    };
+    if (view->version.bytes || view->labels.bytes) {
+        const char **props = cbm_arena_alloc(arena, 5 * sizeof(*props));
+        if (props) {
+            int n = 0;
+            if (view->version.bytes) {
+                props[n++] = "version";
+                props[n++] = store_k8s_text(arena, view->version);
+            }
+            if (view->labels.bytes) {
+                props[n++] = "labels";
+                props[n++] = store_k8s_text(arena, view->labels);
+            }
+            props[n] = NULL;
+            def.extra_props = props;
+        }
+    }
+    cbm_defs_push(&ctx->result->defs, arena, def);
+    context->first_fact = ctx->result->k8s_facts.count;
+    return ctx->result->defs.count - 1;
+}
+
+static void store_k8s_import(void *userdata, const K8sText *name, const K8sText *path) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMImport import = {
+        .local_name = store_k8s_text(ctx->arena, *name),
+        .module_path = store_k8s_text(ctx->arena, *path),
+    };
+    cbm_imports_push(&ctx->result->imports, ctx->arena, import);
+}
+
+static void store_k8s_fact(void *userdata, const K8sFactView *row) {
+    K8sSinkContext *context = userdata;
+    CBMArena *arena = context->ctx->arena;
+    CBMK8sFact fact = {
+        .fact = row->fact,
+        .def_index = row->def_index,
+        .kind = store_k8s_text(arena, row->kind),
+        .ns = store_k8s_text(arena, row->ns),
+        .name = store_k8s_text(arena, row->name),
+        .via = row->via,
+        .edge = row->edge,
+        .route = store_k8s_text(arena, row->route),
+        .container = store_k8s_text(arena, row->container),
+        .key = store_k8s_text(arena, row->key),
+        .group = store_k8s_text(arena, row->group),
+        .version = store_k8s_text(arena, row->version),
+        .path = store_k8s_text(arena, row->path),
+        .selector = store_k8s_text(arena, row->selector),
+        .url = store_k8s_text(arena, row->url),
+        .release = store_k8s_text(arena, row->release),
+        .line = row->line,
+        .start_line = row->start_line,
+        .end_line = row->end_line,
+    };
+    cbm_k8sfact_push(&context->ctx->result->k8s_facts, arena, fact);
+}
+
+static void store_k8s_deploy_namespace(void *userdata, const K8sText *ns) {
+    K8sSinkContext *context = userdata;
+    CBMK8sFactArray *facts = &context->ctx->result->k8s_facts;
+    for (int i = context->first_fact; i < facts->count; i++) {
+        if (facts->items[i].fact == CBM_K8S_FACT_DEPLOY) {
+            facts->items[i].ns = store_k8s_text(context->ctx->arena, *ns);
+        }
+    }
+}
+
+void cbm_extract_k8s(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    static const K8sSinks sinks = {store_k8s_definition, store_k8s_import, store_k8s_fact,
+                                   store_k8s_deploy_namespace};
+    K8sSinkContext context = {.ctx = ctx};
+    mori_extract_k8s(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                      ctx->project, ctx->rel_path, ctx->module_qn, &context, &sinks);
+}
+
+typedef void (*NextjsRouteSink)(void *context, const char *path, size_t path_len,
+                                const char *method, size_t method_len, uint32_t first, uint32_t last);
+extern void mori_extract_nextjs_routes(const TSNode *root, const char *source, size_t source_len,
+                                      const char *file, void *context, NextjsRouteSink sink);
+
+static void store_nextjs_route(void *context, const char *path, size_t path_len, const char *method,
+                               size_t method_len, uint32_t first, uint32_t last) {
+    CBMExtractCtx *ctx = context;
+    CBM_MSAN_WRITTEN(method, method_len);
+    const char *name = cbm_arena_strndup(ctx->arena, method, method_len);
+    if (!name) {
+        return;
+    }
+    const char *qn =
+        cbm_fqn_compute_source_lang(ctx->arena, ctx->project, ctx->rel_path, name, ctx->language);
+    for (int i = 0; qn && i < ctx->result->defs.count; i++) {
+        CBMDefinition *def = &ctx->result->defs.items[i];
+        if (!def->route_path && def->label && def->qualified_name &&
+            strcmp(def->label, "Function") == 0 && strcmp(def->qualified_name, qn) == 0 &&
+            def->start_line >= first && def->end_line <= last) {
+            CBM_MSAN_WRITTEN(path, path_len);
+            def->route_path = cbm_arena_strndup(ctx->arena, path, path_len);
+            if (def->route_path) {
+                def->route_method = name;
+            }
+            return;
+        }
+    }
+}
+
+static void extract_nextjs_routes(CBMExtractCtx *ctx) {
+    if ((ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_JAVASCRIPT) &&
+        ctx->rel_path && ctx->source && ctx->source_len > 0) {
+        mori_extract_nextjs_routes(&ctx->root, ctx->source, (size_t)ctx->source_len, ctx->rel_path,
+                                   ctx, store_nextjs_route);
+    }
+}
+
+typedef struct {
+    TSTree *tree;
+    uint64_t started_ns;
+    uint64_t finished_ns;
+    const char *error;
+} CBMRawParse;
+
+typedef struct {
+    CBMArena *arena;
+    const TSLanguage *grammar;
+    const char *source;
+    const char *path;
+    CBMLanguage language;
+    int len;
+    int64_t timeout_micros;
+    bool graphql;
+    bool sql;
+    bool swift;
+} CBMRawParseRequest;
+
+void cbm_parse_raw_file(const CBMRawParseRequest *request, CBMRawParse *out);
+
+bool cbm_configure_raw_parse_test_budget(const char *rel_path, uint64_t duration_ns) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    tl_parse_wall_seam_offset_ns = 0;
+    const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
+    if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
+        tl_parse_wall_seam_offset_ns = duration_ns + NSEC_PER_SEC;
+    }
+    const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
+    return timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0;
+#else
+    (void)rel_path;
+    (void)duration_ns;
+    return false;
+#endif
+}
+
+uint64_t cbm_raw_parse_finish_ns(void) {
+    uint64_t now = now_ns();
+#ifdef CBM_ENABLE_TEST_SEAMS
+    now += tl_parse_wall_seam_offset_ns;
+#endif
+    return now;
+}
+
+const char *cbm_prepare_graphql_parse_source(CBMArena *arena, const char *source, int len) {
+    const char *masked = mori_graphql_mask_string_escapes(arena, source, len);
+    if (masked != source) {
+        cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
+    }
+    return masked;
+}
+
+static CBMRawParseRequest cbm_raw_parse_request(CBMArena *arena, const TSLanguage *grammar,
+                                                CBMLanguage language, const char *source, int len,
+                                                const char *path, int64_t timeout_micros) {
+    return (CBMRawParseRequest){
+        .arena = arena,
+        .grammar = grammar,
+        .source = source,
+        .path = path,
+        .language = language,
+        .len = len,
+        .timeout_micros = timeout_micros,
+        .graphql = language == CBM_LANG_GRAPHQL,
+        .sql = language == CBM_LANG_SQL,
+        .swift = language == CBM_LANG_SWIFT,
+    };
+}
+
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,
@@ -4012,77 +4226,15 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         return result;
     }
 
-    // Get thread-local parser (reused across files on same thread)
-    TSParser *parser = get_thread_parser(ts_lang, language);
-    if (!parser) {
-        result->has_error = true;
-        result->error_msg = cbm_arena_strdup(a, "parser alloc failed");
-        cbm_index_mark_done(rel_path);
-        return result;
-    }
-
-    // Reset parser state from any previous parse (cancellation flags etc.)
-    ts_parser_reset(parser);
-
-    uint64_t t0 = now_ns();
-
-    // Timeout options for parse_with_options
-    TSParseOptions opts = {0};
-    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-    uint64_t budget_ns = 0;
-    if (timeout_micros > 0) {
-        budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-        // Descheduling burns wall time but not CPU: gate on this thread's CPU
-        // time so a starved-but-parseable file is not abandoned, with a generous
-        // wall ceiling as a backstop against a genuinely spinning/stuck parse.
-        budget.cpu_deadline_ns = cbm_thread_cpu_time_ns() + budget_ns;
-        budget.wall_ceiling_ns = t0 + budget_ns * CBM_PARSE_WALL_CEILING_FACTOR;
-        opts.payload = &budget;
-        opts.progress_callback = cbm_timeout_cb;
-#ifdef CBM_ENABLE_TEST_SEAMS
-        tl_parse_wall_seam_offset_ns = 0;
-        const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
-        if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
-            // Push the wall reading past the 1x budget (the old wall-only budget
-            // trips) but well under the generous ceiling (the CPU-time budget
-            // survives): budget + 1 s, deterministic, no real timing involved.
-            tl_parse_wall_seam_offset_ns = budget_ns + NSEC_PER_SEC;
-        }
-        const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
-        if (timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0) {
-            budget.wall_ceiling_ns = 0;
-        }
-#endif
-    }
-
-    /* #1735: a SQL data dump's literal-only INSERT rows carry no graph content
-     * but dominate its parse. Keep them out through included ranges; offsets
-     * and positions of everything kept are unchanged. The parser is
-     * thread-local and reused, so the ranges are cleared right after. The last
-     * range ends at the real EOF, so the virtual final newline cbm_parse_source
-     * supplies (#2078) stays outside a ranged parse. */
-    CBMSqlKeptRanges sql_kept = {NULL, 0};
-    bool sql_ranged = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path) &&
-                      cbm_sql_values_kept_ranges(source, (uint32_t)source_len, &sql_kept) &&
-                      ts_parser_set_included_ranges(parser, sql_kept.items, sql_kept.count);
-    const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len);
-    TSTree *tree = cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
-    tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
-    if (sql_ranged) {
-        (void)ts_parser_set_included_ranges(parser, NULL, 0);
-    }
-    cbm_sql_kept_ranges_free(&sql_kept);
-    uint64_t t1 = now_ns();
-#ifdef CBM_ENABLE_TEST_SEAMS
-    t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */
-#endif
-
+    CBMRawParseRequest request = cbm_raw_parse_request(a, ts_lang, language, source, source_len,
+                                                       rel_path, timeout_micros);
+    CBMRawParse parsed;
+    cbm_parse_raw_file(&request, &parsed);
+    TSTree *tree = parsed.tree;
+    uint64_t t0 = parsed.started_ns, t1 = parsed.finished_ns;
     if (!tree) {
         result->has_error = true;
-        /* Only the budget's own callback may call this a timeout. Any other
-         * NULL is a parse failure, and saying so is the difference between a
-         * reader chasing the clock and a reader chasing the real cause. */
-        result->error_msg = cbm_arena_strdup(a, budget.tripped ? "parse timeout" : "parse failed");
+        result->error_msg = cbm_arena_strdup(a, parsed.error);
         cbm_index_mark_done(rel_path);
         return result;
     }
@@ -4168,7 +4320,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
                      rel_path ? rel_path : "");
     }
 
-    // Channel detection (Socket.IO / EventEmitter) — JS/TS only.
+    // Channel detection for the supported pub/sub APIs.
     cbm_extract_channels(&ctx);
 
     // Diagrams: blocks of documents and diagram files (self-gated by language).
@@ -4177,8 +4329,8 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // OpenAPI operations as Routes (self-gated: API description documents).
     cbm_extract_openapi(&ctx);
 
-    // Next.js App Router handlers' routes (self-gated: app/**/route.ts and route.js).
-    cbm_extract_nextjs_routes(&ctx);
+    // Next.js App Router routes use definitions emitted before the unified walk.
+    extract_nextjs_routes(&ctx);
 
     // K8s / Kustomize semantic pass (additional structured extraction for YAML-based infra files).
     if (ctx.language == CBM_LANG_KUSTOMIZE || ctx.language == CBM_LANG_K8S) {
@@ -4189,7 +4341,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // which the SQL grammar cannot read. Self-gated — SQL files only, and only
     // those carrying a real dbt builtin call.
     if (ctx.language == CBM_LANG_SQL) {
-        cbm_extract_dbt(&ctx);
+        extract_dbt(&ctx);
     }
 
     // LSP type-aware call/usage resolution (per-file). Runs in every mode;
@@ -4301,406 +4453,393 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             int usages_before = result->usages.count;
             int resolved_before = result->resolved_calls.count;
 
-            // Parse expanded source with fresh tree
-            TSParser *pp_parser = get_thread_parser(ts_lang, language);
-            if (pp_parser) {
-                ts_parser_reset(pp_parser);
-                CBMStringInput pp_input = {expanded, (uint32_t)expanded_len, false};
-                TSInput pp_ts_input = {
-                    &pp_input,
-                    cbm_string_read,
-                    TSInputEncodingUTF8,
-                    NULL,
+            TSTree *pp_tree =
+                cbm_parse_preprocessed_source(ts_lang, language, expanded, (uint32_t)expanded_len);
+            if (pp_tree) {
+                TSNode pp_root = ts_tree_root_node(pp_tree);
+
+                // Build context for expanded source — extract only calls via unified extractor
+                CBMExtractCtx pp_ctx = {
+                    .arena = a,
+                    .scratch = scratch,
+                    .result = result,
+                    .source = expanded,
+                    .source_len = expanded_len,
+                    .language = language,
+                    .project = project,
+                    .rel_path = rel_path,
+                    .module_qn = result->module_qn,
+                    .root = pp_root,
+                    /* Preset switches still apply, but expanded bytes
+                     * cannot acquire a raw configured definition identity. */
+                    .test_declarations = test_declarations,
+                    .test_declarations_raw_source = false,
                 };
-                TSParseOptions pp_opts = {0};
-                TSTree *pp_tree =
-                    ts_parser_parse_with_options(pp_parser, NULL, pp_ts_input, pp_opts);
-                if (pp_tree) {
-                    TSNode pp_root = ts_tree_root_node(pp_tree);
+                // Re-run unified extraction on expanded source.
+                // This adds macro-expanded calls; duplicates with original calls are
+                // harmless (pipeline deduplicates by caller+callee).
+                cbm_extract_unified(&pp_ctx);
 
-                    // Build context for expanded source — extract only calls via unified extractor
-                    CBMExtractCtx pp_ctx = {
-                        .arena = a,
-                        .scratch = scratch,
-                        .result = result,
-                        .source = expanded,
-                        .source_len = expanded_len,
-                        .language = language,
-                        .project = project,
-                        .rel_path = rel_path,
-                        .module_qn = result->module_qn,
-                        .root = pp_root,
-                        /* Preset switches still apply, but expanded bytes
-                         * cannot acquire a raw configured definition identity. */
-                        .test_declarations = test_declarations,
-                        .test_declarations_raw_source = false,
-                    };
-                    // Re-run unified extraction on expanded source.
-                    // This adds macro-expanded calls; duplicates with original calls are
-                    // harmless (pipeline deduplicates by caller+callee).
-                    cbm_extract_unified(&pp_ctx);
+                /* Stamp parser carriers before C-LSP performs any
+                 * origin-sensitive rewrite. Numeric spans in the expanded
+                 * buffer may collide with unrelated raw-source spans. */
+                for (int i = calls_before; i < result->calls.count; i++) {
+                    result->calls.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
+                for (int i = usages_before; i < result->usages.count; i++) {
+                    result->usages.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
 
-                    /* Stamp parser carriers before C-LSP performs any
-                     * origin-sensitive rewrite. Numeric spans in the expanded
-                     * buffer may collide with unrelated raw-source spans. */
-                    for (int i = calls_before; i < result->calls.count; i++) {
-                        result->calls.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
-                    for (int i = usages_before; i < result->usages.count; i++) {
-                        result->usages.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
+                // Also run LSP on expanded source for additional type-resolved
+                // calls (language is already C/C++/CUDA — checked in enclosing
+                // block). Runs in every mode.
+                if (!result->lsp_skipped) {
+                    cbm_run_c_lsp(a, result, expanded, expanded_len, pp_root,
+                                  language != CBM_LANG_C, CBM_SOURCE_ORIGIN_PREPROCESSED);
+                }
 
-                    // Also run LSP on expanded source for additional type-resolved
-                    // calls (language is already C/C++/CUDA — checked in enclosing
-                    // block). Runs in every mode.
-                    if (!result->lsp_skipped) {
-                        cbm_run_c_lsp(a, result, expanded, expanded_len, pp_root,
-                                      language != CBM_LANG_C, CBM_SOURCE_ORIGIN_PREPROCESSED);
-                    }
+                /* All C-LSP emitters stamp origin directly so rewrite-time
+                 * comparisons are already safe. Keep this boundary sweep as
+                 * a defensive invariant for any future emitter added to the
+                 * C resolver. */
+                for (int i = resolved_before; i < result->resolved_calls.count; i++) {
+                    result->resolved_calls.items[i].source_origin =
+                        CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
 
-                    /* All C-LSP emitters stamp origin directly so rewrite-time
-                     * comparisons are already safe. Keep this boundary sweep as
-                     * a defensive invariant for any future emitter added to the
-                     * C resolver. */
-                    for (int i = resolved_before; i < result->resolved_calls.count; i++) {
-                        result->resolved_calls.items[i].source_origin =
-                            CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
-
-                    /* #961: a def whose body braces are split across
-                     * #ifdef/#else branches parses as an ERROR region on the
-                     * RAW source (both branches present at once -> unbalanced
-                     * braces), so the raw defs walk silently dropped it. The
-                     * expanded tree parses clean (simplecpp picked one
-                     * branch) and same-file token lines stay aligned, so
-                     * recover defs from it — adopting ONLY those that
-                     * intersect a raw ERROR region, whose name is visible on
-                     * the raw source line, and whose QN the raw pass did not
-                     * already extract.
-                     *
-                     * #1989: build-system export macros (<MOD>_API,
-                     * <lib>_EXPORT, ...) are empty on the real compile line but
-                     * opaque to tree-sitter, so `class MOD_API Foo` misparses
-                     * with the macro as the type name — often with NO raw ERROR
-                     * region at all (the class_specifier "succeeds" with the
-                     * wrong name; enums and free functions do error out). When
-                     * export-macro candidates were collected for this file, also
-                     * adopt expanded defs that replace a raw def literally named
-                     * as a candidate, or that correct a raw misparse label (the
-                     * raw pass extracted the same name as Function/Method from
-                     * the broken function_definition shape; the expanded tree
-                     * yields a proper type def). Superseded raw defs are
-                     * dropped so the corrected definition is not shadowed by
-                     * the qualified-name dedup. With no candidates the block
-                     * reduces to the original #961 behavior. */
-                    if (ts_node_has_error(root) || export_cand_count > 0) {
-                        cbm_error_regions_t raw_regs = {{0}, {0}, 0, 0};
-                        cbm_collect_error_regions(root, &raw_regs, source, source_len);
-                        if (raw_regs.count > 0 || export_cand_count > 0) {
-                            int defs_before = result->defs.count;
-                            cbm_extract_definitions(&pp_ctx);
-                            int w = defs_before;
-                            char *superseded = NULL;
-                            if (export_cand_count > 0 && defs_before > 0) {
-                                superseded =
-                                    (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before);
-                            }
-                            /* Remap every expanded def up front and find the
-                             * mis-nested raw twins that flat expanded copies
-                             * replace (cbm_misnested_raw_twin). A twin is
-                             * dropped only once its replacement is adopted. */
-                            /* Counted through the context the extraction
-                             * appended to (pp_ctx.result is `result`). */
-                            int pp_count = pp_ctx.result->defs.count - defs_before;
-                            int *pp_state = pp_count > 0
-                                                ? (int *)cbm_calloc(CBM_MEM_CLASS_EXTRACT,
-                                                                    (size_t)pp_count * sizeof(int))
-                                                : NULL;
-                            int twin_count = pp_state ? cbm_prepare_preprocessed_defs(
-                                                            result, defs_before, preprocessed,
-                                                            &raw_regs, source, source_len, pp_state)
-                                                      : 0;
-                            char *misnested =
-                                twin_count > 0
-                                    ? (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before)
-                                    : NULL;
-                            /* Losing copy -> winner, one per expanded def at
-                             * most (cbm_requalify_push allocates on use). */
-                            cbm_requalify_rule_t *requalify = NULL;
-                            int requalify_count = 0;
-                            /* #1989: spans of defs already adopted from the
-                             * expanded tree. A def nested inside one of these
-                             * (an inline method of a rescued class) was dropped
-                             * by the raw pass — the misparsed
-                             * `class MOD_API Foo {...}` parsed as a
-                             * function_definition, and nested defs in its body
-                             * are never walked. Bounded: one span per adopted
-                             * def, capped at 64. */
-                            struct {
-                                uint32_t start;
-                                uint32_t end;
-                            } rescued_spans[64];
-                            int rescued_count = 0;
-                            for (int i = defs_before; i < result->defs.count; i++) {
-                                CBMDefinition *d = &result->defs.items[i];
-                                bool adopt = false;
-                                int supersede_j = -1;
-                                int pp_twin =
-                                    pp_state ? pp_state[i - defs_before] : CBM_PP_DEF_NO_TWIN;
-                                bool mapped = pp_state
-                                                  ? pp_twin != CBM_PP_DEF_UNMAPPED
-                                                  : cbm_remap_preprocessed_def(d, preprocessed);
-                                if (mapped) {
-                                    for (int rj = 0; rj < raw_regs.count && !adopt; rj++) {
-                                        if (d->start_line <= raw_regs.ends[rj] &&
-                                            d->end_line >= raw_regs.starts[rj]) {
-                                            adopt = true;
-                                        }
-                                    }
-                                    if (!adopt && export_cand_count > 0 && d->name) {
-                                        for (int ci = 0; ci < export_cand_count && !adopt; ci++) {
-                                            for (int j = 0; j < defs_before && !adopt; j++) {
-                                                CBMDefinition *r = &result->defs.items[j];
-                                                if (!r->name ||
-                                                    strcmp(r->name, export_cands[ci]) != 0) {
-                                                    continue;
-                                                }
-                                                if (r->start_line <= d->end_line &&
-                                                    d->start_line <= r->end_line &&
-                                                    cbm_span_contains_type_def(
-                                                        source, source_len, d->start_line,
-                                                        d->end_line, d->name)) {
-                                                    adopt = true;
-                                                    supersede_j = j;
-                                                }
-                                            }
-                                        }
-                                        if (!adopt && d->label && cbm_def_label_is_type(d->label)) {
-                                            for (int j = 0; j < defs_before && !adopt; j++) {
-                                                CBMDefinition *r = &result->defs.items[j];
-                                                /* Widened past callables (#1989): the
-                                                 * misparse also mints value-label raw
-                                                 * defs for types (`class X_API FEmpty {}`
-                                                 * -> Variable FEmpty). Same name,
-                                                 * overlapping span, raw label is NOT a
-                                                 * type => raw is the misparse artifact. */
-                                                if (!r->name || !r->label || !d->name ||
-                                                    strcmp(r->name, d->name) != 0 ||
-                                                    cbm_def_label_is_type(r->label)) {
-                                                    continue;
-                                                }
-                                                if (r->start_line <= d->end_line &&
-                                                    d->start_line <= r->end_line) {
-                                                    adopt = true;
-                                                    supersede_j = j;
-                                                }
-                                            }
-                                        }
-                                        /* Nested rescue (#1989): a def nested inside
-                                         * an already-adopted def's span — the inline
-                                         * method of a rescued class, dropped by the
-                                         * raw pass because the class parsed as a
-                                         * function body. The same validation gates
-                                         * (name-on-line, shape, QN dedup) still run
-                                         * below before it lands. */
-                                        if (!adopt && rescued_count > 0) {
-                                            for (int k = 0; k < rescued_count && !adopt; k++) {
-                                                if (d->start_line >= rescued_spans[k].start &&
-                                                    d->end_line <= rescued_spans[k].end) {
-                                                    adopt = true;
-                                                }
-                                            }
-                                        }
+                /* #961: a def whose body braces are split across
+                 * #ifdef/#else branches parses as an ERROR region on the
+                 * RAW source (both branches present at once -> unbalanced
+                 * braces), so the raw defs walk silently dropped it. The
+                 * expanded tree parses clean (simplecpp picked one
+                 * branch) and same-file token lines stay aligned, so
+                 * recover defs from it — adopting ONLY those that
+                 * intersect a raw ERROR region, whose name is visible on
+                 * the raw source line, and whose QN the raw pass did not
+                 * already extract.
+                 *
+                 * #1989: build-system export macros (<MOD>_API,
+                 * <lib>_EXPORT, ...) are empty on the real compile line but
+                 * opaque to tree-sitter, so `class MOD_API Foo` misparses
+                 * with the macro as the type name — often with NO raw ERROR
+                 * region at all (the class_specifier "succeeds" with the
+                 * wrong name; enums and free functions do error out). When
+                 * export-macro candidates were collected for this file, also
+                 * adopt expanded defs that replace a raw def literally named
+                 * as a candidate, or that correct a raw misparse label (the
+                 * raw pass extracted the same name as Function/Method from
+                 * the broken function_definition shape; the expanded tree
+                 * yields a proper type def). Superseded raw defs are
+                 * dropped so the corrected definition is not shadowed by
+                 * the qualified-name dedup. With no candidates the block
+                 * reduces to the original #961 behavior. */
+                if (ts_node_has_error(root) || export_cand_count > 0) {
+                    cbm_error_regions_t raw_regs = {{0}, {0}, 0, 0};
+                    cbm_collect_error_regions(root, &raw_regs, source, source_len, false);
+                    if (raw_regs.count > 0 || export_cand_count > 0) {
+                        int defs_before = result->defs.count;
+                        cbm_extract_definitions(&pp_ctx);
+                        int w = defs_before;
+                        char *superseded = NULL;
+                        if (export_cand_count > 0 && defs_before > 0) {
+                            superseded =
+                                (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before);
+                        }
+                        /* Remap every expanded def up front and find the
+                         * mis-nested raw twins that flat expanded copies
+                         * replace (cbm_misnested_raw_twin). A twin is
+                         * dropped only once its replacement is adopted. */
+                        /* Counted through the context the extraction
+                         * appended to (pp_ctx.result is `result`). */
+                        int pp_count = pp_ctx.result->defs.count - defs_before;
+                        int *pp_state = pp_count > 0
+                                            ? (int *)cbm_calloc(CBM_MEM_CLASS_EXTRACT,
+                                                                (size_t)pp_count * sizeof(int))
+                                            : NULL;
+                        int twin_count = pp_state ? cbm_prepare_preprocessed_defs(
+                                                        result, defs_before, preprocessed,
+                                                        &raw_regs, source, source_len, pp_state)
+                                                  : 0;
+                        char *misnested =
+                            twin_count > 0
+                                ? (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before)
+                                : NULL;
+                        /* Losing copy -> winner, one per expanded def at
+                         * most (cbm_requalify_push allocates on use). */
+                        cbm_requalify_rule_t *requalify = NULL;
+                        int requalify_count = 0;
+                        /* #1989: spans of defs already adopted from the
+                         * expanded tree. A def nested inside one of these
+                         * (an inline method of a rescued class) was dropped
+                         * by the raw pass — the misparsed
+                         * `class MOD_API Foo {...}` parsed as a
+                         * function_definition, and nested defs in its body
+                         * are never walked. Bounded: one span per adopted
+                         * def, capped at 64. */
+                        struct {
+                            uint32_t start;
+                            uint32_t end;
+                        } rescued_spans[64];
+                        int rescued_count = 0;
+                        for (int i = defs_before; i < result->defs.count; i++) {
+                            CBMDefinition *d = &result->defs.items[i];
+                            bool adopt = false;
+                            int supersede_j = -1;
+                            int pp_twin =
+                                pp_state ? pp_state[i - defs_before] : CBM_PP_DEF_NO_TWIN;
+                            bool mapped = pp_state
+                                              ? pp_twin != CBM_PP_DEF_UNMAPPED
+                                              : cbm_remap_preprocessed_def(d, preprocessed);
+                            if (mapped) {
+                                for (int rj = 0; rj < raw_regs.count && !adopt; rj++) {
+                                    if (d->start_line <= raw_regs.ends[rj] &&
+                                        d->end_line >= raw_regs.starts[rj]) {
+                                        adopt = true;
                                     }
                                 }
-                                if (adopt &&
-                                    (!d->name ||
-                                     !cbm_line_contains(source, source_len, d->start_line,
-                                                        d->name) ||
-                                     (!cbm_span_contains_callable_def(source, source_len,
-                                                                      d->start_line, d->end_line,
-                                                                      d->name) &&
-                                      !cbm_span_contains_type_def(source, source_len, d->start_line,
-                                                                  d->end_line, d->name)))) {
-                                    adopt = false;
-                                }
-                                for (int j = 0; j < defs_before && adopt; j++) {
-                                    if (j == supersede_j || (superseded && superseded[j])) {
-                                        continue; // being replaced by this very def
-                                    }
-                                    const char *q = result->defs.items[j].qualified_name;
-                                    if (q && d->qualified_name &&
-                                        strcmp(q, d->qualified_name) == 0) {
-                                        /* #1989: a raw def holding the same QN is
-                                         * usually a reject — unless it is the
-                                         * misparse artifact this very def came to
-                                         * replace (raw "Function FCalc" from the
-                                         * broken `class MOD_API FCalc` shape vs the
-                                         * rescued "Class FCalc"). Same name, same
-                                         * span, raw label is not a type: supersede
-                                         * instead of dropping the correction. */
-                                        CBMDefinition *r = &result->defs.items[j];
-                                        if (d->label && cbm_def_label_is_type(d->label) &&
-                                            r->label && r->name && d->name &&
-                                            strcmp(r->name, d->name) == 0 &&
-                                            !cbm_def_label_is_type(r->label) &&
-                                            r->start_line == d->start_line &&
-                                            r->end_line == d->end_line && superseded) {
-                                            superseded[j] = 1;
-                                            continue;
-                                        }
-                                        adopt = false;
-                                    }
-                                    /* Same site, different QN: one definition the
-                                     * two parses scoped differently. The raw copy
-                                     * wins, unless it is the mis-nested twin this
-                                     * def replaces (cbm_misnested_raw_twin) or its
-                                     * QN is already another label's
-                                     * (cbm_raw_qn_held_by_other_label); what the
-                                     * expanded pass gave this copy's QN moves to
-                                     * the raw one. */
-                                    if (adopt && j != pp_twin &&
-                                        cbm_raw_def_same_site(&result->defs.items[j], d) &&
-                                        !cbm_raw_qn_held_by_other_label(result->defs.items,
-                                                                        defs_before, j)) {
-                                        adopt = false;
-                                        cbm_requalify_push(&requalify, &requalify_count, pp_count,
-                                                           d->qualified_name,
-                                                           result->defs.items[j].qualified_name,
-                                                           true);
-                                    }
-                                }
-                                if (adopt) {
-                                    if (supersede_j >= 0 && supersede_j < defs_before &&
-                                        superseded) {
-                                        superseded[supersede_j] = 1;
-                                    }
-                                    /* The flat copy replaces its mis-nested raw
-                                     * twin; what sat under the twin's QN moves
-                                     * to this one below. Without room for that
-                                     * move the twin stays. */
-                                    if (pp_twin >= 0 && misnested && !misnested[pp_twin]) {
-                                        int moves = requalify_count;
-                                        cbm_requalify_push(
-                                            &requalify, &requalify_count, pp_count,
-                                            result->defs.items[pp_twin].qualified_name,
-                                            d->qualified_name, false);
-                                        misnested[pp_twin] = (char)(requalify_count > moves);
-                                    }
-                                    /* Phantom-artifact suppression (#1989): on the
-                                     * raw tree `class MOD_API Foo : public Base
-                                     * {...}` parses as a function_definition whose
-                                     * declarator is the BASE-CLASS name, so the raw
-                                     * pass mints a bogus Function def named after
-                                     * the base spanning the whole class. Fingerprint:
-                                     * a raw callable def with an IDENTICAL span to
-                                     * the adopted type def whose name is one of the
-                                     * adopted def's base classes. A real method is
-                                     * a strict subset of the class span and never
-                                     * carries a base-class name. */
-                                    if (d->label && cbm_def_label_is_type(d->label) && superseded &&
-                                        d->base_classes) {
-                                        for (int j = 0; j < defs_before; j++) {
+                                if (!adopt && export_cand_count > 0 && d->name) {
+                                    for (int ci = 0; ci < export_cand_count && !adopt; ci++) {
+                                        for (int j = 0; j < defs_before && !adopt; j++) {
                                             CBMDefinition *r = &result->defs.items[j];
-                                            if (!r->label || !r->name ||
-                                                !cbm_def_label_is_callable(r->label) ||
-                                                r->start_line != d->start_line ||
-                                                r->end_line != d->end_line) {
+                                            if (!r->name ||
+                                                strcmp(r->name, export_cands[ci]) != 0) {
                                                 continue;
                                             }
-                                            for (const char **b = d->base_classes; *b; b++) {
-                                                if (strcmp(*b, r->name) == 0) {
-                                                    superseded[j] = 1;
-                                                    break;
-                                                }
+                                            if (r->start_line <= d->end_line &&
+                                                d->start_line <= r->end_line &&
+                                                cbm_span_contains_type_def(
+                                                    source, source_len, d->start_line,
+                                                    d->end_line, d->name)) {
+                                                adopt = true;
+                                                supersede_j = j;
                                             }
                                         }
                                     }
-                                    if (rescued_count < 64) {
-                                        rescued_spans[rescued_count].start = d->start_line;
-                                        rescued_spans[rescued_count].end = d->end_line;
-                                        rescued_count++;
+                                    if (!adopt && d->label && cbm_def_label_is_type(d->label)) {
+                                        for (int j = 0; j < defs_before && !adopt; j++) {
+                                            CBMDefinition *r = &result->defs.items[j];
+                                            /* Widened past callables (#1989): the
+                                             * misparse also mints value-label raw
+                                             * defs for types (`class X_API FEmpty {}`
+                                             * -> Variable FEmpty). Same name,
+                                             * overlapping span, raw label is NOT a
+                                             * type => raw is the misparse artifact. */
+                                            if (!r->name || !r->label || !d->name ||
+                                                strcmp(r->name, d->name) != 0 ||
+                                                cbm_def_label_is_type(r->label)) {
+                                                continue;
+                                            }
+                                            if (r->start_line <= d->end_line &&
+                                                d->start_line <= r->end_line) {
+                                                adopt = true;
+                                                supersede_j = j;
+                                            }
+                                        }
                                     }
-                                    result->defs.items[w++] = *d;
-                                }
-                            }
-                            if (superseded || misnested) {
-                                int rw = 0;
-                                for (int j = 0; j < defs_before; j++) {
-                                    if (!(superseded && superseded[j]) &&
-                                        !(misnested && misnested[j])) {
-                                        result->defs.items[rw++] = result->defs.items[j];
+                                    /* Nested rescue (#1989): a def nested inside
+                                     * an already-adopted def's span — the inline
+                                     * method of a rescued class, dropped by the
+                                     * raw pass because the class parsed as a
+                                     * function body. The same validation gates
+                                     * (name-on-line, shape, QN dedup) still run
+                                     * below before it lands. */
+                                    if (!adopt && rescued_count > 0) {
+                                        for (int k = 0; k < rescued_count && !adopt; k++) {
+                                            if (d->start_line >= rescued_spans[k].start &&
+                                                d->end_line <= rescued_spans[k].end) {
+                                                adopt = true;
+                                            }
+                                        }
                                     }
                                 }
-                                int shift = defs_before - rw;
-                                if (shift > 0 && w > defs_before) {
-                                    memmove(&result->defs.items[rw],
-                                            &result->defs.items[defs_before],
-                                            (size_t)(w - defs_before) * sizeof(CBMDefinition));
+                            }
+                            if (adopt &&
+                                (!d->name ||
+                                 !cbm_line_contains(source, source_len, d->start_line,
+                                                    d->name) ||
+                                 (!cbm_span_contains_callable_def(source, source_len,
+                                                                  d->start_line, d->end_line,
+                                                                  d->name) &&
+                                  !cbm_span_contains_type_def(source, source_len, d->start_line,
+                                                              d->end_line, d->name)))) {
+                                adopt = false;
+                            }
+                            for (int j = 0; j < defs_before && adopt; j++) {
+                                if (j == supersede_j || (superseded && superseded[j])) {
+                                    continue; // being replaced by this very def
                                 }
-                                w -= shift;
-                                cbm_free(CBM_MEM_CLASS_EXTRACT, superseded);
+                                const char *q = result->defs.items[j].qualified_name;
+                                if (q && d->qualified_name &&
+                                    strcmp(q, d->qualified_name) == 0) {
+                                    /* #1989: a raw def holding the same QN is
+                                     * usually a reject — unless it is the
+                                     * misparse artifact this very def came to
+                                     * replace (raw "Function FCalc" from the
+                                     * broken `class MOD_API FCalc` shape vs the
+                                     * rescued "Class FCalc"). Same name, same
+                                     * span, raw label is not a type: supersede
+                                     * instead of dropping the correction. */
+                                    CBMDefinition *r = &result->defs.items[j];
+                                    if (d->label && cbm_def_label_is_type(d->label) &&
+                                        r->label && r->name && d->name &&
+                                        strcmp(r->name, d->name) == 0 &&
+                                        !cbm_def_label_is_type(r->label) &&
+                                        r->start_line == d->start_line &&
+                                        r->end_line == d->end_line && superseded) {
+                                        superseded[j] = 1;
+                                        continue;
+                                    }
+                                    adopt = false;
+                                }
+                                /* Same site, different QN: one definition the
+                                 * two parses scoped differently. The raw copy
+                                 * wins, unless it is the mis-nested twin this
+                                 * def replaces (cbm_misnested_raw_twin) or its
+                                 * QN is already another label's
+                                 * (cbm_raw_qn_held_by_other_label); what the
+                                 * expanded pass gave this copy's QN moves to
+                                 * the raw one. */
+                                if (adopt && j != pp_twin &&
+                                    cbm_raw_def_same_site(&result->defs.items[j], d) &&
+                                    !cbm_raw_qn_held_by_other_label(result->defs.items,
+                                                                    defs_before, j)) {
+                                    adopt = false;
+                                    cbm_requalify_push(&requalify, &requalify_count, pp_count,
+                                                       d->qualified_name,
+                                                       result->defs.items[j].qualified_name,
+                                                       true);
+                                }
                             }
-                            result->defs.count = w;
-                            if (requalify_count > 0) {
-                                cbm_requalify_result(a, result, requalify, requalify_count);
+                            if (adopt) {
+                                if (supersede_j >= 0 && supersede_j < defs_before &&
+                                    superseded) {
+                                    superseded[supersede_j] = 1;
+                                }
+                                /* The flat copy replaces its mis-nested raw
+                                 * twin; what sat under the twin's QN moves
+                                 * to this one below. Without room for that
+                                 * move the twin stays. */
+                                if (pp_twin >= 0 && misnested && !misnested[pp_twin]) {
+                                    int moves = requalify_count;
+                                    cbm_requalify_push(
+                                        &requalify, &requalify_count, pp_count,
+                                        result->defs.items[pp_twin].qualified_name,
+                                        d->qualified_name, false);
+                                    misnested[pp_twin] = (char)(requalify_count > moves);
+                                }
+                                /* Phantom-artifact suppression (#1989): on the
+                                 * raw tree `class MOD_API Foo : public Base
+                                 * {...}` parses as a function_definition whose
+                                 * declarator is the BASE-CLASS name, so the raw
+                                 * pass mints a bogus Function def named after
+                                 * the base spanning the whole class. Fingerprint:
+                                 * a raw callable def with an IDENTICAL span to
+                                 * the adopted type def whose name is one of the
+                                 * adopted def's base classes. A real method is
+                                 * a strict subset of the class span and never
+                                 * carries a base-class name. */
+                                if (d->label && cbm_def_label_is_type(d->label) && superseded &&
+                                    d->base_classes) {
+                                    for (int j = 0; j < defs_before; j++) {
+                                        CBMDefinition *r = &result->defs.items[j];
+                                        if (!r->label || !r->name ||
+                                            !cbm_def_label_is_callable(r->label) ||
+                                            r->start_line != d->start_line ||
+                                            r->end_line != d->end_line) {
+                                            continue;
+                                        }
+                                        for (const char **b = d->base_classes; *b; b++) {
+                                            if (strcmp(*b, r->name) == 0) {
+                                                superseded[j] = 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (rescued_count < 64) {
+                                    rescued_spans[rescued_count].start = d->start_line;
+                                    rescued_spans[rescued_count].end = d->end_line;
+                                    rescued_count++;
+                                }
+                                result->defs.items[w++] = *d;
                             }
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, misnested);
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, requalify);
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, pp_state);
                         }
-                    }
-
-                    /* Build the original-line map before the expanded tree
-                     * goes away. Skipped when the expanded parse is itself a
-                     * total loss (root is ERROR), because then it vouches for
-                     * nothing and there is no refinement to make. */
-                    if (strcmp(ts_node_type(pp_root), "ERROR") != 0) {
-                        uint32_t orig_lines = cbm_source_line_count(source, source_len);
-                        uint8_t *map = (uint8_t *)cbm_arena_alloc(a, (size_t)orig_lines + 2);
-                        int exp_lines = preprocessed->expanded_line_count;
-                        uint8_t *bad_rows =
-                            exp_lines > 0 ? (uint8_t *)calloc((size_t)exp_lines + 2, 1) : NULL;
-                        if (map && bad_rows) {
-                            memset(map, 0, (size_t)orig_lines + 2);
-                            cbm_mark_no_code_lines(source, source_len, map, orig_lines);
-                            cbm_mark_pp_error_rows(pp_root, bad_rows, (uint32_t)exp_lines, expanded,
-                                                   expanded_len);
-                            /* Walk the expanded text once. An expanded line
-                             * only vouches for its original line when it
-                             * actually HAS content: the preprocessor emits a
-                             * blank line where it dropped a branch, and a
-                             * blank line proves nothing about the code that
-                             * used to be there. */
-                            uint32_t eline = 1;
-                            bool eline_has_text = false;
-                            for (int ci = 0; ci <= expanded_len; ci++) {
-                                if (ci < expanded_len && expanded[ci] != '\n') {
-                                    char ch = expanded[ci];
-                                    if (ch != ' ' && ch != '\t' && ch != '\r') {
-                                        eline_has_text = true;
-                                    }
-                                    continue;
+                        if (superseded || misnested) {
+                            int rw = 0;
+                            for (int j = 0; j < defs_before; j++) {
+                                if (!(superseded && superseded[j]) &&
+                                    !(misnested && misnested[j])) {
+                                    result->defs.items[rw++] = result->defs.items[j];
                                 }
-                                if (eline_has_text && (int)eline <= exp_lines && !bad_rows[eline] &&
-                                    preprocessed->belongs_to_main_file[eline]) {
-                                    uint32_t orig =
-                                        preprocessed->original_line_by_expanded_line[eline];
-                                    if (orig >= 1 && orig <= orig_lines) {
-                                        map[orig] |= CBM_LINE_PP_PARSED;
-                                    }
-                                }
-                                eline++;
-                                eline_has_text = false;
                             }
-                            pp_line_map = map;
-                            pp_line_map_lines = orig_lines;
+                            int shift = defs_before - rw;
+                            if (shift > 0 && w > defs_before) {
+                                memmove(&result->defs.items[rw],
+                                        &result->defs.items[defs_before],
+                                        (size_t)(w - defs_before) * sizeof(CBMDefinition));
+                            }
+                            w -= shift;
+                            cbm_free(CBM_MEM_CLASS_EXTRACT, superseded);
                         }
-                        free(bad_rows);
+                        result->defs.count = w;
+                        if (requalify_count > 0) {
+                            cbm_requalify_result(a, result, requalify, requalify_count);
+                        }
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, misnested);
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, requalify);
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, pp_state);
                     }
-
-                    ts_tree_delete(pp_tree);
                 }
+
+                /* Build the original-line map before the expanded tree
+                 * goes away. Skipped when the expanded parse is itself a
+                 * total loss (root is ERROR), because then it vouches for
+                 * nothing and there is no refinement to make. */
+                if (strcmp(ts_node_type(pp_root), "ERROR") != 0) {
+                    uint32_t orig_lines = cbm_source_line_count(source, source_len);
+                    uint8_t *map = (uint8_t *)cbm_arena_alloc(a, (size_t)orig_lines + 2);
+                    int exp_lines = preprocessed->expanded_line_count;
+                    uint8_t *bad_rows =
+                        exp_lines > 0 ? (uint8_t *)calloc((size_t)exp_lines + 2, 1) : NULL;
+                    if (map && bad_rows) {
+                        memset(map, 0, (size_t)orig_lines + 2);
+                        cbm_mark_no_code_lines(source, source_len, map, orig_lines);
+                        cbm_mark_pp_error_rows(pp_root, bad_rows, (uint32_t)exp_lines, expanded,
+                                               expanded_len);
+                        /* Walk the expanded text once. An expanded line
+                         * only vouches for its original line when it
+                         * actually HAS content: the preprocessor emits a
+                         * blank line where it dropped a branch, and a
+                         * blank line proves nothing about the code that
+                         * used to be there. */
+                        uint32_t eline = 1;
+                        bool eline_has_text = false;
+                        for (int ci = 0; ci <= expanded_len; ci++) {
+                            if (ci < expanded_len && expanded[ci] != '\n') {
+                                char ch = expanded[ci];
+                                if (ch != ' ' && ch != '\t' && ch != '\r') {
+                                    eline_has_text = true;
+                                }
+                                continue;
+                            }
+                            if (eline_has_text && (int)eline <= exp_lines && !bad_rows[eline] &&
+                                preprocessed->belongs_to_main_file[eline]) {
+                                uint32_t orig =
+                                    preprocessed->original_line_by_expanded_line[eline];
+                                if (orig >= 1 && orig <= orig_lines) {
+                                    map[orig] |= CBM_LINE_PP_PARSED;
+                                }
+                            }
+                            eline++;
+                            eline_has_text = false;
+                        }
+                        pp_line_map = map;
+                        pp_line_map_lines = orig_lines;
+                    }
+                    free(bad_rows);
+                }
+
+                ts_tree_delete(pp_tree);
             }
             cbm_preprocessed_source_free(preprocessed);
             atomic_fetch_add(&total_files_preprocessed, 1);
@@ -4810,7 +4949,8 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         if (strcmp(ts_node_type(root), "ERROR") == 0) {
             cbm_error_regions_push(&regs, root); /* whole file unparseable */
         } else {
-            cbm_collect_error_regions(root, &regs, source, source_len);
+            cbm_collect_error_regions(root, &regs, source, source_len,
+                                      language == CBM_LANG_MARKDOWN);
         }
         /* Recovery subtraction runs on the RAW ranges, before the Phase 2
          * refinement below. Its evidence is a whole definition that starts
@@ -4971,6 +5111,38 @@ CBMFileResult *cbm_extract_file_ex_with_tests(
     return cbm_extract_file_ex_with_tests_cancellable(
         source, source_len, language, project, rel_path, timeout_micros, extra_defines,
         include_paths, macro_table, return_type_table, test_declarations, NULL);
+}
+
+typedef void (*CBMChannelSink)(void *context, const char *name, size_t name_len,
+                               const char *transport, const char *function, size_t function_len,
+                               CBMChannelDirection direction);
+extern void mori_extract_channels(TSNode root, const char *source, size_t source_len,
+                                  CBMLanguage language, CBMArena *scratch, void *context,
+                                  CBMChannelSink sink);
+
+static void store_extracted_channel(void *context, const char *name, size_t name_len,
+                                    const char *transport, const char *function,
+                                    size_t function_len, CBMChannelDirection direction) {
+    CBMExtractCtx *ctx = context;
+    const char *saved_name = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!saved_name) {
+        return;
+    }
+    CBMChannel channel = {
+        .channel_name = saved_name,
+        .transport = transport,
+        .enclosing_func_qn = function ? cbm_arena_strndup(ctx->arena, function, function_len) : NULL,
+        .direction = direction,
+    };
+    cbm_channels_push(&ctx->result->channels, ctx->arena, channel);
+}
+
+void cbm_extract_channels(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    mori_extract_channels(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                          ctx->scratch ? ctx->scratch : ctx->arena, ctx, store_extracted_channel);
 }
 
 CBMFileResult *cbm_extract_file_ex_with_tests_cancellable(

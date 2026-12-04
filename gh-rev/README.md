@@ -4,7 +4,7 @@
 request reviews. Ledger state lives under `~/gh/` by default, outside reviewed
 repositories.
 
-## Command contract
+## Command Contract
 
 Run directly from the current worktree (or a discovered checkout with `-C`):
 
@@ -36,7 +36,12 @@ base/head snapshot. `next` refreshes the same authority and refuses allocation
 if either commit moved. A direct `next` performs selection and allocation while
 holding the workspace lock.
 
-`-C <path>` discovers another worktree.
+`-C <path>` discovers another worktree. Command `gh-rev list` joins Git's
+worktree list with the saved target, PR number, and unresolved finding count
+for each branch. It uses only local data. A detached checkout or a branch
+without a saved target has no ledger assignment. The command lists worktrees
+belonging to the selected Git checkout. Separate clones with the same remote
+share ledger history when selected with `-C` or used as the current checkout.
 
 Use `sync` to repair counters, recover interrupted adoption, and reconcile
 existing branch histories in bulk. It is not required before ordinary review
@@ -86,21 +91,51 @@ State written by the earlier prototype may contain a full target beneath a PR
 key. Targeted PR resolution and `sync` preserve that target and merge its
 `pr-N` history into the branch-owned model before writing the alias form.
 
-The GitHub PR head is authoritative for PR reviews. The exact local branch is
-authoritative for branch reviews. If those heads diverge, PR commands continue
-and report the selected `head_authority`, local branch SHA, optional
-`origin/<branch>` SHA, PR SHA, and divergence. Branch `open` and `next` require
-explicit local intent:
+## Snapshot Authority
+
+The ledger target identifies the review history. Field `snapshot_authority`
+identifies what the reviewer saw.
+
+| Authority | Selection | Scope |
+| --- | --- | --- |
+| `published` | `--pr N`, or the default with one matching open PR | GitHub base and head |
+| `committed` | `--head local`, or the default with no matching PR | Selected base and exact local branch commit |
+| `worktree` | `--head worktree` | Selected base and checked-out branch commit, plus staged, unstaged, and non-ignored untracked changes |
+
+A branch selected from its checkout still joins its open PR's canonical
+history with an explicit local authority. Use the same checkout and authority
+for selection and allocation:
 
 ```bash
-gh-rev open owner__repo --branch feature/name --head local
-gh-rev next owner__repo --branch feature/name --head local
+gh-rev -C /path/to/worktree open --head worktree
+gh-rev -C /path/to/worktree next --head worktree --label follow-up
 ```
 
-Option `--head local` is invalid with `--pr`; branch reviews otherwise always
-use the exact local branch.
+The selected branch must be checked out for a worktree review. The open
+snapshot includes versioned hashes of the staged and unstaged Git patches
+and a sorted manifest of untracked paths, modes, and content hashes. The
+ledger stores evidence, with no copies of file contents. Revision YAML uses
+`committed_head_sha` for the underlying branch commit in a worktree review,
+so consumers that require a published `head_sha` can distinguish it. The
+`head_sha` field in command output identifies the underlying commit for all
+three authorities.
 
-## PR adoption and recovery
+Submodule evidence comes from the parent checkout's Git patch. It captures
+gitlink changes and a dirty marker. Review the submodule checkout separately
+for evidence of changes inside it.
+
+Command `next` captures the same evidence again and refuses to allocate
+if the range, authority, or included paths and contents changed. Run
+`open` again and review the new evidence before allocating. Review staged
+and unstaged changes separately with `git diff --cached` and `git diff`, and
+read the untracked paths listed in the manifest.
+
+Use `--pr N` alone to select a published review. For compatibility, explicit
+slug and branch selectors still select the local branch. If it diverges
+from its adopted PR, pass `--head local` to confirm that choice. Output also
+includes the local and PR head SHAs and a divergence flag.
+
+## PR Adoption and Recovery
 
 New branch ledgers use percent-encoded `br-v2-*` directories. Existing
 persisted directories remain valid. A pre-registry legacy `br-*` directory is
@@ -145,7 +180,7 @@ just check
 Command `just check` runs formatting verification, Clippy with warnings denied,
 and all Rust tests.
 
-## Build provenance
+## Build Provenance
 
 Command `gh-rev --version` prints package and Git provenance as JSON:
 
@@ -161,7 +196,7 @@ Field `dirty` reports changes in the `gh-rev` package and the workspace's root
 `Cargo.toml` and `Cargo.lock`. It is `null` when Git metadata was unavailable at
 build time.
 
-## Install or update
+## Install or Update
 
 Install the verified release binary at the path used by this workstation:
 

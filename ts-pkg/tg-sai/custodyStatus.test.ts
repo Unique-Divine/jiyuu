@@ -126,6 +126,7 @@ describe("custody status cadence", () => {
     let pending = 1
     const sent: CustodyStatusReport[] = []
     const logs: string[] = []
+    const deliveries: Record<string, unknown>[] = []
     const r = new CustodyStatusReporter({
       build: (nowMs) => ({
         accountId: String(ACCOUNT),
@@ -140,12 +141,17 @@ describe("custody status cadence", () => {
         (async (report) => {
           sent.push(report)
         }),
-      log: (level, msg) => logs.push(`${level}:${msg}`),
+      log: (level, msg, attrs) => {
+        logs.push(`${level}:${msg}`)
+        if (level === "info" && msg === "custody status sent" && attrs)
+          deliveries.push(attrs)
+      },
     })
     return {
       r,
       sent,
       logs,
+      deliveries,
       setPending: (n: number) => {
         pending = n
       },
@@ -181,6 +187,50 @@ describe("custody status cadence", () => {
     )
     expect(await f.r.tick(NOW + 10_000 + CUSTODY_STATUS_INTERVAL_MS)).toBe(true)
     expect(f.sent.map((s) => s.background?.pending)).toEqual([1, 2, 2])
+    expect(f.deliveries).toEqual([
+      {
+        observedAtMs: NOW,
+        heartbeat: false,
+        changed: {
+          holds: true,
+          addsToday: true,
+          background: true,
+          groupCount: true,
+          dealChatPool: true,
+        },
+      },
+      {
+        observedAtMs: NOW + 10_000,
+        heartbeat: false,
+        changed: { background: true },
+      },
+      {
+        observedAtMs: NOW + 10_000 + CUSTODY_STATUS_INTERVAL_MS,
+        heartbeat: true,
+        changed: {},
+      },
+    ])
+  })
+  test("a failed change is only recorded after successful delivery", async () => {
+    let fail = false
+    const f = reporter({
+      send: async () => {
+        if (fail) throw new Error("offline")
+      },
+    })
+    expect(await f.r.tick(NOW)).toBe(true)
+    f.setPending(2)
+    fail = true
+    expect(await f.r.tick(NOW + 1)).toBe(false)
+    expect(f.deliveries).toHaveLength(1)
+    fail = false
+    const retry = NOW + 1 + CUSTODY_STATUS_INTERVAL_MS
+    expect(await f.r.tick(retry)).toBe(true)
+    expect(f.deliveries[1]).toEqual({
+      observedAtMs: retry,
+      heartbeat: false,
+      changed: { background: true },
+    })
   })
   test("an unknown op is logged once an hour and never thrown", async () => {
     const f = reporter({

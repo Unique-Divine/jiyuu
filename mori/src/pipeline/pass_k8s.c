@@ -551,7 +551,7 @@ static bool k8s_cluster_scoped(const char *kind) {
  * cluster-scoped kind, `?` when the deploy decides; `effective_ns` (when
  * not NULL) is the namespace a kustomize build gives it. `version` (NULL or
  * "": none) is the version of its apiVersion, which the key leaves out;
- * `labels` (NULL: none) its metadata.labels as "k=v,k2=v2" (extract_k8s.c:
+ * `labels` (NULL: none) its metadata.labels as "k=v,k2=v2" (extract_k8s.rs:
  * nothing JSON escapes in it); `ecosystem` (NULL: a manifest's) what
  * declares it otherwise -- "terraform" (pass_terraform.c), plain text. NULL
  * for a QN without a well-formed key (the caller keeps the plain source
@@ -1181,7 +1181,7 @@ typedef struct {
     int end_line;
 } k8s_img_t;
 
-/* A patch a kustomization states (extract_k8s.c PATCH fact): what it names
+/* A patch a kustomization states (extract_k8s.rs PATCH fact): what it names
  * in the kustomization's build. */
 typedef struct {
     char *kust;    /* the kustomization file */
@@ -1879,7 +1879,7 @@ static void handle_k8s_manifest(cbm_pipeline_ctx_t *ctx, const char *rel_path, c
             continue;
         }
 
-        const char *version = NULL; /* extract_k8s.c's extra properties */
+        const char *version = NULL; /* extract_k8s.rs's extra properties */
         const char *labels = NULL;
         for (const char **kv = def->extra_props; kv && kv[0] && kv[SKIP_ONE]; kv += PAIR_LEN) {
             if (strcmp(kv[0], "version") == 0) {
@@ -2714,7 +2714,7 @@ static void k8s_prep_worker(int worker_id, void *arg) {
         }
         k8s_prep_file(job, i, &job->prep[i - job->begin]);
     }
-    /* Per-thread extraction state, torn down like extract_worker's. */
+    /* Per-thread extraction state, torn down like pp_finish_extract_worker. */
     cbm_destroy_thread_parser();
     cbm_work_arena_release();
     cbm_slab_destroy_thread();
@@ -5493,6 +5493,14 @@ static void k8s_report(uint64_t candidates, int selectors, int refs, int ref_edg
     }
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static _Thread_local bool test_fail_k8s_prep;
+
+void cbm_pipeline_k8s_test_fail_prep_once(void) {
+    test_fail_k8s_prep = true;
+}
+#endif
+
 int cbm_pipeline_pass_k8s(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count) {
     static const k8s_ops_t ops = {
         .cancelled = k8s_cancelled,
@@ -5522,8 +5530,15 @@ int cbm_pipeline_pass_k8s(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
         .files = files,
         .file_count = file_count,
         .bundles = {.charts = cbm_ht_create(0)},
-        .prep = cbm_calloc(CBM_MEM_CLASS_OTHER, K8S_CHUNK * sizeof(*r.prep)),
     };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (test_fail_k8s_prep) {
+        test_fail_k8s_prep = false;
+    } else
+#endif
+    {
+        r.prep = cbm_calloc(CBM_MEM_CLASS_OTHER, K8S_CHUNK * sizeof(*r.prep));
+    }
     if (r.prep) {
         r.workers = cbm_default_worker_count(false);
         if (cbm_rust_k8s_run(&r, ctx, ctx->gbuf, file_count, K8S_CHUNK, &ops)) {

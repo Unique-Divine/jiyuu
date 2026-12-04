@@ -1,5 +1,7 @@
 //! Schedule the full build while C owns the graph, passes, and stage.
 
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::c_char;
 use std::ffi::c_int;
 
 #[repr(C)]
@@ -8,21 +10,122 @@ struct FullBuild {
 }
 
 type StatusOp = unsafe extern "C" fn(*mut FullBuild) -> c_int;
+type ExtractOp = unsafe extern "C" fn(*mut FullBuild, c_int, bool) -> c_int;
+type Action = unsafe extern "C" fn(*mut FullBuild);
 
 #[repr(C)]
 struct Ops {
     structure: StatusOp,
     workers: StatusOp,
-    extract: unsafe extern "C" fn(*mut FullBuild, c_int, bool) -> c_int,
+    extract: ExtractOp,
     tests: StatusOp,
     history: StatusOp,
-    predump: unsafe extern "C" fn(*mut FullBuild),
+    predump: Action,
     fence: StatusOp,
     stage_write: StatusOp,
 }
 
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct ExtractOps {
+    abort_preserve: c_int,
+    not_found: c_int,
+    extract: ExtractOp,
+    cancelled: StatusOp,
+    prune_images: Action,
+    release_stems: Action,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_complete_full_extraction(
+    ctx: *mut FullBuild,
+    workers: c_int,
+    parallel: bool,
+    ops: &ExtractOps,
+) -> c_int {
+    // SAFETY: C owns the live build and all pass state for this call.
+    unsafe {
+        let mut rc = (ops.extract)(ctx, workers, parallel);
+        if rc != ops.abort_preserve {
+            if (ops.cancelled)(ctx) != 0 {
+                rc = ops.not_found;
+            } else {
+                (ops.prune_images)(ctx);
+            }
+        }
+        (ops.release_stems)(ctx);
+        rc
+    }
+}
+
 fn status(rc: c_int) -> Result<(), c_int> {
     if rc == 0 { Ok(()) } else { Err(rc) }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct FinalManifestGate {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+type ManifestAction = unsafe extern "C" fn(*mut FinalManifestGate);
+#[cfg(feature = "native-engine-abi")]
+type ManifestCheck = unsafe extern "C" fn(*mut FinalManifestGate) -> bool;
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct FinalManifestOps {
+    discover_limit: c_int,
+    resource_limit: c_int,
+    abort_preserve: c_int,
+    before_manifest: ManifestAction,
+    build: unsafe extern "C" fn(*mut FinalManifestGate) -> c_int,
+    equal_ordinary: ManifestCheck,
+    equal_frozen: ManifestCheck,
+    mark_frozen_mismatch: ManifestAction,
+    report_build_error: ManifestAction,
+    report_mismatch: ManifestAction,
+    release: ManifestAction,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_final_manifest_gate(
+    run: *mut FinalManifestGate,
+    frozen: bool,
+    ops: &FinalManifestOps,
+) -> c_int {
+    // SAFETY: Native code lends the gate context for this call. It owns the
+    // manifest and its cleanup. Only a successful build can hand us a
+    // manifest to compare and release on mismatch.
+    unsafe {
+        (ops.before_manifest)(run);
+        let rc = (ops.build)(run);
+        if rc != 0 {
+            (ops.report_build_error)(run);
+            return if rc == ops.discover_limit {
+                ops.resource_limit
+            } else {
+                ops.abort_preserve
+            };
+        }
+        let equal = if frozen {
+            (ops.equal_frozen)(run)
+        } else {
+            (ops.equal_ordinary)(run)
+        };
+        if !equal {
+            if frozen {
+                (ops.mark_frozen_mismatch)(run);
+            }
+            (ops.report_mismatch)(run);
+            (ops.release)(run);
+            return ops.abort_preserve;
+        }
+    }
+    0
 }
 
 #[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
@@ -52,6 +155,89 @@ unsafe extern "C" fn cbm_rust_full_build(
         })()
     };
     result.err().unwrap_or(0)
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpPipeline {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpContext {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+type PredumpPass = unsafe extern "C" fn(*mut PredumpContext);
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpOps {
+    cancelled: unsafe extern "C" fn(*const PredumpPipeline) -> c_int,
+    doc_candidates_enabled: unsafe extern "C" fn(*const PredumpPipeline) -> bool,
+    timed_pass:
+        unsafe extern "C" fn(*mut PredumpContext, PredumpPass, *const c_char),
+    decorator_tags: PredumpPass,
+    configlink: PredumpPass,
+    operator_pass: PredumpPass,
+    doclinks: PredumpPass,
+    route_match: PredumpPass,
+    ensemble_routing: PredumpPass,
+    similarity: PredumpPass,
+    semantic_edges: PredumpPass,
+    complexity: PredumpPass,
+    importance: PredumpPass,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_run_predump(
+    pipeline: *const PredumpPipeline,
+    ctx: *mut PredumpContext,
+    fast: bool,
+    ops: *const PredumpOps,
+) {
+    enum Gate {
+        EveryMode,
+        SkipFast,
+        FastDocCandidates,
+    }
+    use Gate::*;
+
+    // SAFETY: C lends the live pipeline, pass context, and matching callbacks
+    // for this synchronous call. Pass names are static C strings.
+    unsafe {
+        let ops = &*ops;
+        let passes = [
+            (ops.decorator_tags, c"decorator_tags", EveryMode),
+            (ops.configlink, c"configlink", EveryMode),
+            (ops.operator_pass, c"operator", EveryMode),
+            (ops.doclinks, c"doclinks", EveryMode),
+            (ops.route_match, c"route_match", EveryMode),
+            (ops.ensemble_routing, c"ensemble_routing", EveryMode),
+            (ops.similarity, c"similarity", SkipFast),
+            (ops.semantic_edges, c"semantic_edges", FastDocCandidates),
+            (ops.complexity, c"complexity", EveryMode),
+            // Importance needs the CALLS, USAGE, and TESTS edges already emitted.
+            (ops.importance, c"importance", EveryMode),
+        ];
+        for (pass, name, gate) in passes {
+            if (ops.cancelled)(pipeline) != 0 {
+                break;
+            }
+            if !fast
+                || match gate {
+                    EveryMode => true,
+                    SkipFast => false,
+                    FastDocCandidates => (ops.doc_candidates_enabled)(pipeline),
+                }
+            {
+                (ops.timed_pass)(ctx, pass, name.as_ptr());
+            }
+        }
+    }
 }
 
 #[cfg(test)]

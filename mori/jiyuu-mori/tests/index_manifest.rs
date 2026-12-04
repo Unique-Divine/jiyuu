@@ -15,7 +15,8 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let output = Command::new("mktemp")
-            .args(["-d", "/tmp/mori-manifest-XXXXXXXX"])
+            .arg("-d")
+            .arg(std::env::temp_dir().join("mori-manifest-XXXXXXXX"))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -33,19 +34,17 @@ impl Drop for Fixture {
 
 struct IndexSession {
     root: PathBuf,
-    routing_override: Option<&'static str>,
     seen_logs: HashSet<PathBuf>,
 }
 
 impl IndexSession {
-    fn new(root: PathBuf, routing_override: Option<&'static str>) -> Self {
+    fn new(root: PathBuf) -> Self {
         let mut dirs = fs::DirBuilder::new();
         dirs.recursive(true).mode(0o700);
         dirs.create(root.join("cache")).unwrap();
         dirs.create(root.join("rt")).unwrap();
         Self {
             root,
-            routing_override,
             seen_logs: HashSet::new(),
         }
     }
@@ -61,9 +60,6 @@ impl IndexSession {
             .env("CBM_RUNTIME_DIR", self.root.join("rt"))
             .env("CBM_PROFILE", "1")
             .env("CBM_LOG_LEVEL", "info");
-        if let Some(routing) = self.routing_override {
-            command.env("MORI_IMPL_INDEX_ROUTE", routing);
-        }
         command
     }
 
@@ -98,9 +94,7 @@ impl IndexSession {
                 line.contains("msg=pipeline.index_route implementation=rust")
             })
             .collect();
-        if let Some((generation, decision)) =
-            outcome.filter(|_| self.routing_override.is_none())
-        {
+        if let Some((generation, decision)) = outcome {
             assert_eq!(witnesses.len(), 1, "{logs}");
             assert!(
                 witnesses[0].contains(&format!(
@@ -339,8 +333,7 @@ impl IndexSession {
             "serving DB bytes changed"
         );
         eprintln!(
-            "{} route kept the serving generation after ADR migration failed",
-            self.routing_override.unwrap_or("default")
+            "The route kept the serving generation after ADR migration failed"
         );
     }
 }
@@ -368,7 +361,7 @@ struct Step {
 }
 
 #[test]
-fn default_rust_routing_preserves_native_update_paths_and_generation() {
+fn rust_routing_matches_clean_rebuilds_and_preserves_generation() {
     let fixture = Fixture::new();
     let repo = fixture.0.join("source");
     fs::create_dir_all(repo.join("server")).unwrap();
@@ -426,53 +419,36 @@ fn default_rust_routing_preserves_native_update_paths_and_generation() {
         },
     ];
 
-    let mut native = IndexSession::new(fixture.0.join("control"), Some("c"));
-    let mut rust = IndexSession::new(fixture.0.join("candidate"), None);
-    let mut previous_native = String::new();
-    let mut previous_rust = String::new();
+    let mut session = IndexSession::new(fixture.0.join("candidate"));
+    let mut previous_generation = String::new();
     let mut project: Option<String> = None;
-    for step in steps {
+    let terms = ["name:value", "body:retention"];
+    for (i, step) in steps.into_iter().enumerate() {
         if let Some((path, content)) = step.edit {
             fs::write(repo.join(path), content).unwrap();
         }
         if step.decision == Some(("staged", "full")) {
-            let name = project.as_deref().unwrap();
-            native.check_adr_failure(&repo, name);
-            rust.check_adr_failure(&repo, name);
+            session.check_adr_failure(&repo, project.as_deref().unwrap());
         }
-        let (name, native_generation, native_routes) =
-            native.index(&repo, &step);
-        let (rust_name, rust_generation, rust_routes) = rust.index(&repo, &step);
-        assert_eq!(rust_name, name);
-        let terms = ["name:value", "body:retention"];
-        let native_fts = native.fts(&name, terms);
-        assert!(!native_fts.tokens.is_empty());
-        assert!(native_fts.rankings.iter().all(|rows| !rows.is_empty()));
-        assert_eq!(rust.fts(&name, terms), native_fts);
+        let (name, generation, routes) = session.index(&repo, &step);
+        assert_eq!(generation != previous_generation, step.publishes);
+        assert_eq!(routes.len(), step.route_count);
+
+        let mut clean =
+            IndexSession::new(fixture.0.join(format!("clean-route-{i}")));
+        let (clean_name, clean_generation, _) = clean.index(&repo, &fresh);
+        assert_eq!(clean_name, name);
+        let fts = session.fts(&name, terms);
+        assert!(!fts.tokens.is_empty());
+        assert!(fts.rankings.iter().all(|rows| !rows.is_empty()));
+        assert_eq!(fts, clean.fts(&name, terms));
+        assert_eq!(session.graph(&name), clean.graph(&name));
         if step.decision == Some(("staged", "closure")) {
-            let mut clean =
-                IndexSession::new(fixture.0.join("clean"), Some("unrecognized"));
-            let (clean_name, clean_generation, _) = clean.index(&repo, &fresh);
-            assert_eq!(clean_name, name);
             let (_, clean_after_noop, _) = clean.index(&repo, &steps[1]);
             assert_eq!(clean_after_noop, clean_generation);
-            let expected = clean.graph(&name);
-            assert_eq!(native.graph(&name), expected);
-            assert_eq!(rust.graph(&name), expected);
-            eprintln!(
-                "Closure repair matched clean full nodes, edges, and file hashes"
-            );
-        }
-        if step.decision == Some(("staged", "full")) {
-            assert_eq!(rust.graph(&name), native.graph(&name));
         }
         project = Some(name);
-        assert_eq!(native_generation != previous_native, step.publishes);
-        assert_eq!(rust_generation != previous_rust, step.publishes);
-        assert_eq!(native_routes.len(), step.route_count);
-        assert_eq!(rust_routes, native_routes);
-        previous_native = native_generation;
-        previous_rust = rust_generation;
+        previous_generation = generation;
     }
 
     fs::write(
@@ -480,12 +456,13 @@ fn default_rust_routing_preserves_native_update_paths_and_generation() {
         "type Query { value: Int another: Int latest: Int }\n",
     )
     .unwrap();
-    let (name, next_generation, next_routes) = rust.index(&repo, &steps[3]);
-    let (_, _, native_routes) = native.index(&repo, &steps[3]);
-    assert_ne!(next_generation, previous_rust);
+    let (name, next_generation, next_routes) = session.index(&repo, &steps[3]);
+    assert_ne!(next_generation, previous_generation);
     assert_eq!(next_routes.len(), 3);
-    assert_eq!(next_routes, native_routes);
-    assert_eq!(rust.graph(&name), native.graph(&name));
+    let mut clean = IndexSession::new(fixture.0.join("clean-latest"));
+    let (clean_name, _, _) = clean.index(&repo, &fresh);
+    assert_eq!(clean_name, name);
+    assert_eq!(session.graph(&name), clean.graph(&name));
 }
 
 #[test]
@@ -548,7 +525,7 @@ function total(xs: number[]): number { return sum(xs) }
             session.take_worker_logs(),
         )
     };
-    let mut warm = IndexSession::new(fixture.0.join("warm"), None);
+    let mut warm = IndexSession::new(fixture.0.join("warm"));
     let (project, _) = run(&mut warm);
     let terms = ["docs", "guide"];
 
@@ -568,8 +545,7 @@ function total(xs: number[]): number { return sum(xs) }
             "{logs}"
         );
 
-        let mut clean =
-            IndexSession::new(fixture.0.join(format!("clean-{i}")), None);
+        let mut clean = IndexSession::new(fixture.0.join(format!("clean-{i}")));
         let (clean_project, _) = run(&mut clean);
         assert_eq!(project, clean_project);
         let expected = clean.fts(&project, terms);
@@ -620,4 +596,136 @@ function total(xs: number[]): number { return sum(xs) }
         fs::read(&db_path).unwrap() == previous_db,
         "serving DB bytes changed"
     );
+}
+
+#[test]
+fn semantic_edges_match_across_checkout_roots() {
+    let fixture = Fixture::new();
+    let left = fixture.0.join("encode.packet-payload-prefix");
+    let right = fixture.0.join("random.zebras-hunting-meadows");
+    fs::create_dir(&left).unwrap();
+    fs::write(
+        left.join("codec.py"),
+        r#"def encode_packet(payload, prefix):
+    return prefix + payload.strip().encode()
+
+def decode_packet(payload, prefix):
+    return payload.decode().removeprefix(prefix).strip()
+
+def encode_frame(payload, prefix):
+    return prefix + payload.strip().encode()
+
+def decode_frame(payload, prefix):
+    return payload.decode().removeprefix(prefix).strip()
+
+def compile_query(table, clause):
+    return table.lower() + clause.strip()
+
+def parse_query(table, clause):
+    return table.lower() + clause.strip()
+
+def load_marker(path, label):
+    return path.read_text().split(label)
+
+def read_marker(path, label):
+    return path.read_text().split(label)
+"#,
+    )
+    .unwrap();
+    let git = |repo: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &fixture.0)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    git(&left, &["init", "-q"]);
+    git(&left, &["add", "codec.py"]);
+    git(
+        &left,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "Semantic fixture",
+        ],
+    );
+    git(
+        &left,
+        &["clone", "-q", ".", "../random.zebras-hunting-meadows"],
+    );
+    assert_eq!(
+        git(&left, &["rev-parse", "HEAD"]),
+        git(&right, &["rev-parse", "HEAD"])
+    );
+
+    let session = IndexSession::new(fixture.0.join("index"));
+    let index = |repo: &Path| {
+        let result = session
+            .command()
+            .env("HOME", &fixture.0)
+            .env("CBM_SEMANTIC_THRESHOLD", "0.23")
+            .args([
+                "cli",
+                "--quiet",
+                "index_repository",
+                "--mode",
+                "moderate",
+                "--repo_path",
+            ])
+            .arg(repo)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let reply: serde_json::Value =
+            serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(reply["status"], "indexed", "{reply}");
+        let project = reply["project"].as_str().unwrap();
+        let db = Connection::open_with_flags(
+            session.db_path(project),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let prefix = format!("{project}.");
+        let local = |name: String| {
+            name.strip_prefix(&prefix).unwrap_or(&name).to_owned()
+        };
+        let mut rows = db
+            .prepare(
+                "SELECT src.qualified_name, dst.qualified_name, edge.properties
+                 FROM edges edge
+                 JOIN nodes src ON src.id = edge.source_id
+                 JOIN nodes dst ON dst.id = edge.target_id
+                 WHERE edge.type = 'SEMANTICALLY_RELATED'",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    local(row.get(0)?),
+                    local(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(rows.iter().any(|(src, dst, _)| {
+            src.starts_with("codec.") && dst.starts_with("codec.")
+        }));
+        rows.sort_unstable();
+        (project.to_owned(), rows)
+    };
+    let (left_project, left_edges) = index(&left);
+    let (right_project, right_edges) = index(&right);
+    assert_ne!(left_project, right_project);
+    assert_eq!(left_edges, right_edges);
 }

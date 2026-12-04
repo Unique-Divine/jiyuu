@@ -16,54 +16,148 @@ type Registry = c_void;
 type GoContext = c_void;
 type Scope = c_void;
 
-const TYPE_UNKNOWN: u32 = 0;
-const TYPE_NAMED: u32 = 1;
-const TYPE_POINTER: u32 = 2;
-const TYPE_SLICE: u32 = 3;
-const TYPE_MAP: u32 = 4;
-const TYPE_CHANNEL: u32 = 5;
-const TYPE_FUNC: u32 = 6;
+pub(crate) const TYPE_UNKNOWN: u32 = 0;
+pub(crate) const TYPE_NAMED: u32 = 1;
+pub(crate) const TYPE_POINTER: u32 = 2;
+pub(crate) const TYPE_SLICE: u32 = 3;
+pub(crate) const TYPE_MAP: u32 = 4;
+pub(crate) const TYPE_CHANNEL: u32 = 5;
+pub(crate) const TYPE_FUNC: u32 = 6;
 const TYPE_INTERFACE: u32 = 7;
-const TYPE_BUILTIN: u32 = 9;
-const TYPE_TUPLE: u32 = 10;
-const TYPE_PARAM: u32 = 11;
+pub(crate) const TYPE_BUILTIN: u32 = 9;
+pub(crate) const TYPE_TUPLE: u32 = 10;
+pub(crate) const TYPE_PARAM: u32 = 11;
+pub(crate) const TYPE_REFERENCE: u32 = 12;
+pub(crate) const TYPE_RVALUE_REF: u32 = 13;
+pub(crate) const TYPE_TEMPLATE: u32 = 14;
+pub(crate) const TYPE_ALIAS: u32 = 15;
+pub(crate) const TYPE_UNION: u32 = 16;
+pub(crate) const TYPE_LITERAL: u32 = 17;
+pub(crate) const TYPE_PROTOCOL: u32 = 18;
+pub(crate) const TYPE_MODULE: u32 = 19;
+pub(crate) const TYPE_CALLABLE: u32 = 20;
+pub(crate) const TYPE_INTERSECTION: u32 = 21;
+pub(crate) const TYPE_TS_LITERAL: u32 = 22;
+pub(crate) const TYPE_INDEXED: u32 = 23;
+pub(crate) const TYPE_KEYOF: u32 = 24;
+pub(crate) const TYPE_TYPEOF_QUERY: u32 = 25;
+pub(crate) const TYPE_CONDITIONAL: u32 = 26;
+pub(crate) const TYPE_INFER: u32 = 28;
 
-/// The fields of the native type union read by Go expression evaluation.
+/// Shared view of the native CBMType fields used by Rust.
 #[repr(C)]
 pub(crate) struct RawType {
-    kind: u32,
-    data: Data,
+    pub(crate) kind: u32,
+    pub(crate) data: Data,
 }
 
 #[repr(C)]
-union Data {
-    name: *const c_char,
-    element: Type,
-    map: Map,
-    signature: Signature,
-    tuple: Tuple,
+pub(crate) union Data {
+    pub(crate) name: *const c_char,
+    pub(crate) element: Type,
+    pub(crate) map: Map,
+    pub(crate) channel: Channel,
+    pub(crate) signature: Signature,
+    pub(crate) tuple: Tuple,
+    pub(crate) template: Template,
+    pub(crate) alias: Alias,
+    pub(crate) members: Tuple,
+    pub(crate) literal: Literal,
+    pub(crate) callable: CallableType,
+    pub(crate) ts_literal: TsLiteral,
+    pub(crate) indexed: Indexed,
+    pub(crate) conditional: Conditional,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Map {
-    key: Type,
-    value: Type,
+pub(crate) struct Map {
+    pub(crate) key: Type,
+    pub(crate) value: Type,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Tuple {
-    elems: TypeList,
-    count: c_int,
+pub(crate) struct Channel {
+    pub(crate) element: Type,
+    pub(crate) direction: c_int,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Alias {
+    pub(crate) name: *const c_char,
+    pub(crate) underlying: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Literal {
+    pub(crate) base: Type,
+    pub(crate) text: *const c_char,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct CallableType {
+    pub(crate) params: TypeList,
+    pub(crate) returns: Type,
+    pub(crate) count: c_int,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct TsLiteral {
+    pub(crate) tag: *const c_char,
+    pub(crate) value: *const c_char,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Indexed {
+    pub(crate) object: Type,
+    pub(crate) index: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Conditional {
+    pub(crate) check: Type,
+    pub(crate) extends: Type,
+    pub(crate) true_branch: Type,
+    pub(crate) false_branch: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Tuple {
+    pub(crate) elems: TypeList,
+    pub(crate) count: c_int,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Signature {
-    _param_names: *const *const c_char,
-    params: TypeList,
-    returns: TypeList,
+    pub(crate) param_names: *const *const c_char,
+    pub(crate) params: TypeList,
+    pub(crate) returns: TypeList,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Template {
+    pub(crate) name: *const c_char,
+    pub(crate) args: *const Type,
+    pub(crate) count: c_int,
+}
+
+/// The caller keeps the native type and its template arguments live.
+pub(crate) unsafe fn view_template(ty: Type) -> Option<Template> {
+    // SAFETY: Only the template tag permits reading the template union field.
+    unsafe {
+        (!ty.is_null() && (*ty).kind == TYPE_TEMPLATE)
+            .then(|| (*ty).data.template)
+    }
 }
 
 pub(crate) type Type = *const RawType;
@@ -143,13 +237,13 @@ unsafe fn optional_name<'file>(ptr: *const c_char) -> Option<&'file CStr> {
 }
 
 #[repr(C)]
-struct Output {
-    target: *const c_char,
-    strategy: *const c_char,
-    reason: *const c_char,
-    confidence: f32,
-    kind: u32,
-    site: SourceSite,
+pub(crate) struct Output {
+    pub(crate) target: *const c_char,
+    pub(crate) strategy: *const c_char,
+    pub(crate) reason: *const c_char,
+    pub(crate) confidence: f32,
+    pub(crate) kind: u32,
+    pub(crate) site: SourceSite,
 }
 
 pub(crate) enum TypeView<'file> {
@@ -233,43 +327,48 @@ fn terminated<T>(items: *const *const T) -> impl Iterator<Item = *const T> {
 
 /// The host owns arena storage, scope state, and result publication.
 #[repr(C)]
-struct Operations {
-    scope_lookup:
+pub(crate) struct Operations {
+    pub(crate) scope_lookup:
         unsafe extern "C" fn(*mut GoContext, *const c_char, *mut Type) -> bool,
-    import: unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
-    parse_type: unsafe extern "C" fn(*mut GoContext, *const RawNode) -> Type,
-    push_scope: unsafe extern "C" fn(*mut GoContext, *mut *mut Scope) -> bool,
-    pop_scope: unsafe extern "C" fn(*mut GoContext, *mut Scope),
-    bind: unsafe extern "C" fn(*mut GoContext, *const c_char, Type) -> bool,
-    bind_value: unsafe extern "C" fn(
+    pub(crate) import:
+        unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
+    pub(crate) parse_type:
+        unsafe extern "C" fn(*mut GoContext, *const RawNode) -> Type,
+    pub(crate) push_scope:
+        unsafe extern "C" fn(*mut GoContext, *mut *mut Scope) -> bool,
+    pub(crate) pop_scope: unsafe extern "C" fn(*mut GoContext, *mut Scope),
+    pub(crate) bind:
+        unsafe extern "C" fn(*mut GoContext, *const c_char, Type) -> bool,
+    pub(crate) bind_value: unsafe extern "C" fn(
         *mut GoContext,
         *const c_char,
         Type,
         *const c_char,
     ) -> bool,
-    set_caller: unsafe extern "C" fn(*mut GoContext, *const c_char),
-    scope_callable:
+    pub(crate) set_caller: unsafe extern "C" fn(*mut GoContext, *const c_char),
+    pub(crate) scope_callable:
         unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
-    clear_callable: unsafe extern "C" fn(*mut GoContext, *const c_char),
-    emit: unsafe extern "C" fn(*mut GoContext, *const Output) -> bool,
-    cancelled: unsafe extern "C" fn(*mut GoContext) -> bool,
+    pub(crate) clear_callable:
+        unsafe extern "C" fn(*mut GoContext, *const c_char),
+    pub(crate) emit: unsafe extern "C" fn(*mut GoContext, *const Output) -> bool,
+    pub(crate) cancelled: unsafe extern "C" fn(*mut GoContext) -> bool,
 }
 
 #[repr(C)]
-struct Input {
-    root: RawNode,
-    source: *const u8,
-    source_len: usize,
-    package: *const c_char,
-    path: *const c_char,
-    arena: *mut Arena,
-    registry: *const Registry,
-    context: *mut GoContext,
-    operations: *const Operations,
-    depth_limit: usize,
-    import_names: NameList,
-    import_values: NameList,
-    import_count: usize,
+pub(crate) struct Input {
+    pub(crate) root: RawNode,
+    pub(crate) source: *const u8,
+    pub(crate) source_len: usize,
+    pub(crate) package: *const c_char,
+    pub(crate) path: *const c_char,
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const Registry,
+    pub(crate) context: *mut GoContext,
+    pub(crate) operations: *const Operations,
+    pub(crate) depth_limit: usize,
+    pub(crate) import_names: NameList,
+    pub(crate) import_values: NameList,
+    pub(crate) import_count: usize,
 }
 
 unsafe extern "C" {
@@ -279,6 +378,12 @@ unsafe extern "C" {
     pub(crate) fn cbm_type_builtin(
         arena: *mut Arena,
         name: *const c_char,
+    ) -> Type;
+    pub(crate) fn cbm_type_func(
+        arena: *mut Arena,
+        names: *const *const c_char,
+        types: *const Type,
+        returns: *const Type,
     ) -> Type;
     pub(crate) fn cbm_type_pointer(arena: *mut Arena, element: Type) -> Type;
     pub(crate) fn cbm_type_slice(arena: *mut Arena, element: Type) -> Type;
@@ -298,14 +403,14 @@ unsafe extern "C" {
         data: *const u8,
         len: usize,
     ) -> *const c_char;
-    fn cbm_go_eval_func(
+    pub(crate) fn cbm_go_eval_func(
         arena: *mut Arena,
         params: TypeList,
         param_count: usize,
         returns: TypeList,
         return_count: usize,
     ) -> Type;
-    fn cbm_go_eval_tuple(
+    pub(crate) fn cbm_go_eval_tuple(
         arena: *mut Arena,
         values: TypeList,
         count: c_int,
@@ -731,8 +836,7 @@ unsafe fn with_input<T>(
     operation(&file, root)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_walk_file(input: *const Input) -> ResolveStatus {
+pub(crate) unsafe fn mori_go_walk_file(input: *const Input) -> ResolveStatus {
     unsafe {
         with_input(input, |file, root| {
             if file.keep_working() {

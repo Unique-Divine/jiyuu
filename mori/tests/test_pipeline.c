@@ -34,6 +34,7 @@
 #include <string.h>
 #include <stdatomic.h>
 #include "foundation/compat_thread.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -41,6 +42,34 @@
 #include "mcp/mcp.h"
 #include "yyjson/yyjson.h"
 #include "sqlite3.h" /* vendored/sqlite3 — PRAGMA integrity_check on dumped DBs */
+
+/* Whole-file read for byte-identity assertions on a published database. */
+static unsigned char *read_file_bytes(const char *path, size_t *len_out) {
+    *len_out = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size < 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    unsigned char *buf = malloc((size_t)size + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) {
+        free(buf);
+        return NULL;
+    }
+    *len_out = got;
+    return buf;
+}
 
 /* ── Helper: create temp test repo with known layout ───────────── */
 
@@ -4719,6 +4748,96 @@ static int k8s_inc_count(const char *db_path, const char *sql) {
     return n;
 }
 
+static char purge_log[8192];
+static int purge_progress_lines;
+
+static void purge_log_sink(const char *line) {
+    if (!line || !strstr(line, "msg=delta.purge.")) {
+        return;
+    }
+    if (strstr(line, "msg=delta.purge.progress")) {
+        purge_progress_lines++;
+    }
+    size_t used = strlen(purge_log);
+    (void)snprintf(purge_log + used, sizeof(purge_log) - used, "%s\n", line);
+}
+
+static void capture_purge_logs(void) {
+    purge_log[0] = '\0';
+    purge_progress_lines = 0;
+    cbm_log_set_sink_ex(purge_log_sink, CBM_LOG_SINK_TEE);
+}
+
+/* #1300: a real closure repair announces the SQL purge before it starts,
+ * emits bounded progress, and confirms completion after the last chunk. */
+TEST(incr_purge_reports_bounded_progress_issue1300) {
+    enum { FILES = 96, CHANGED = 24, SQL_STRESS_PATHS = 4201 };
+    char tmp[256] = "/tmp/cbm_purge_closure_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/generation.db", tmp);
+    for (int i = 0; i < FILES; i++) {
+        char name[32], source[96];
+        snprintf(name, sizeof(name), "file_%02d.py", i);
+        snprintf(source, sizeof(source), "def item_%02d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, source);
+    }
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    for (int i = 0; i < CHANGED; i++) {
+        char name[32], source[96];
+        snprintf(name, sizeof(name), "file_%02d.py", i);
+        snprintf(source, sizeof(source), "\ndef item_%02d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, source);
+    }
+
+    CBMLogLevel saved_level = cbm_log_get_level();
+    CBMLogFormat saved_format = cbm_log_get_format();
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    capture_purge_logs();
+    int rc = k8s_inc_index(tmp, db);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_log_set_sink(NULL);
+    cbm_log_set_level(saved_level);
+    cbm_log_set_format(saved_format);
+    const char *start = strstr(purge_log, "msg=delta.purge.start files_total=24");
+    const char *last = strstr(purge_log, "msg=delta.purge.progress files_done=24 files_total=24");
+    const char *done = strstr(purge_log, "msg=delta.purge.done files_total=24");
+    const bool ordered = start && last && done && start < last && last < done;
+    const int actual_progress = purge_progress_lines;
+    int moved = k8s_inc_count(
+        db, "SELECT COUNT(*) FROM nodes WHERE label='Function' AND start_line=2");
+    th_rmtree(tmp);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_TRUE(ordered);
+    ASSERT_GT(actual_progress, 0);
+    ASSERT_EQ(moved, CHANGED);
+
+    /* Cross the 20-chunk cap without indexing thousands of source files. */
+    cbm_store_t *store = cbm_store_open_memory();
+    ASSERT_NOT_NULL(store);
+    const char *paths[SQL_STRESS_PATHS];
+    for (int i = 0; i < SQL_STRESS_PATHS; i++) {
+        paths[i] = "missing.py";
+    }
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    capture_purge_logs();
+    rc = cbm_delta_purge(store, "purge-progress", paths, SQL_STRESS_PATHS);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_level(saved_level);
+    cbm_log_set_format(saved_format);
+    cbm_store_close(store);
+    ASSERT_EQ(rc, 0);
+    ASSERT_GT(purge_progress_lines, 1);
+    ASSERT_TRUE(purge_progress_lines <= 21);
+    ASSERT_NOT_NULL(strstr(purge_log,
+                           "msg=delta.purge.progress files_done=4201 files_total=4201"));
+    ASSERT_NOT_NULL(strstr(purge_log, "msg=delta.purge.done files_total=4201"));
+    PASS();
+}
+
 TEST(incremental_k8s_edits_reach_other_files) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_k8sinc_XXXXXX");
@@ -4802,7 +4921,6 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
  * behind -- a full index never makes one without a SPAWNS edge. One script
  * (pass_shell.c) and one Python call (pass_spawns.c) start programs; the
  * program a kept script starts stays.
- * - `legacy`: both go at once, through the full-load route.
  * - otherwise in two steps: the script alone goes through closure repair,
  *   then the Python file, whose deletion the Python namespace admission
  *   declines (a deleted module's names leave its importers' namespaces), so
@@ -4810,7 +4928,7 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
  * Returns the Process count after the last deletion, or -1. *route: the route
  * of the first (or only) step; *after_script and *python_route: the count and
  * the route after the script-only step and the Python step (two-step mode). */
-static int incremental_spawner_delete(bool legacy, cbm_incremental_route_t *route,
+static int incremental_spawner_delete(cbm_incremental_route_t *route,
                                       int *after_script, cbm_incremental_route_t *python_route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_spawngc_XXXXXX");
@@ -4828,19 +4946,12 @@ static int incremental_spawner_delete(bool legacy, cbm_incremental_route_t *rout
     char path[512];
     snprintf(path, sizeof(path), "%s/hack/a.sh", tmp);
     (void)remove(path);
-    if (!legacy) {
-        *after_script = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, processes) : -1;
-        *route = cbm_pipeline_incremental_test_last_route();
-    }
+    *after_script = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, processes) : -1;
+    *route = cbm_pipeline_incremental_test_last_route();
     snprintf(path, sizeof(path), "%s/app.py", tmp);
     (void)remove(path);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#endif
     int after = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, processes) : -1;
-    *(legacy ? route : python_route) = cbm_pipeline_incremental_test_last_route();
+    *python_route = cbm_pipeline_incremental_test_last_route();
     th_rmtree(tmp);
     return full == 3 ? after : -1;
 }
@@ -4849,24 +4960,18 @@ TEST(incremental_deleted_spawner_drops_its_process) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
     cbm_incremental_route_t python_route = CBM_INCREMENTAL_ROUTE_NONE;
     int after_script = -1;
-    int left = incremental_spawner_delete(false, &route, &after_script, &python_route);
+    int left = incremental_spawner_delete(&route, &after_script, &python_route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(after_script, 2); /* tool-a gone; tool-b and tool-c stay */
     ASSERT_EQ(python_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_EQ(left, 1);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    left = incremental_spawner_delete(true, &route, &after_script, &python_route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_EQ(left, 1);
-#endif
     PASS();
 }
 
 /* Deleting the only script requesting a URL leaves no Route behind -- a full
  * index never makes one without an edge; the Route a kept script requests
- * stays. `legacy`: through the full-load route, else closure repair. Returns
- * the Route count after the deletion, or -1; *route: the route taken. */
-static int incremental_caller_delete(bool legacy, cbm_incremental_route_t *route) {
+ * stays. Returns the Route count after the deletion, or -1. */
+static int incremental_caller_delete(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_routegc_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -4881,11 +4986,6 @@ static int incremental_caller_delete(bool legacy, cbm_incremental_route_t *route
     char path[512];
     snprintf(path, sizeof(path), "%s/hack/a.sh", tmp);
     (void)remove(path);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#endif
     int after = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, routes) : -1;
     *route = cbm_pipeline_incremental_test_last_route();
     th_rmtree(tmp);
@@ -4894,22 +4994,16 @@ static int incremental_caller_delete(bool legacy, cbm_incremental_route_t *route
 
 TEST(incremental_deleted_caller_drops_its_route) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int left = incremental_caller_delete(false, &route);
+    int left = incremental_caller_delete(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(left, 1);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    left = incremental_caller_delete(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_EQ(left, 1);
-#endif
     PASS();
 }
 
 /* Deleting the only Dockerfile naming an image leaves no Image node behind;
- * the image another Dockerfile still names stays. `legacy`: through the
- * full-load route, else the closure-repair route. Returns the Image count
+ * the image another Dockerfile still names stays. Returns the Image count
  * after the deletion, or -1; *route: the route taken. */
-static int incremental_dockerfile_delete(bool legacy, cbm_incremental_route_t *route) {
+static int incremental_dockerfile_delete(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_imagegc_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -4925,13 +5019,6 @@ static int incremental_dockerfile_delete(bool legacy, cbm_incremental_route_t *r
     char path[512];
     snprintf(path, sizeof(path), "%s/a/Dockerfile", tmp);
     (void)remove(path);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     int after = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, images) : -1;
     *route = cbm_pipeline_incremental_test_last_route();
     th_rmtree(tmp);
@@ -4940,10 +5027,8 @@ static int incremental_dockerfile_delete(bool legacy, cbm_incremental_route_t *r
 
 /* Editing one Dockerfile keeps every image's build edge -- also the one
  * between nodes that both pre-existed (Image -> the unchanged Dockerfile),
- * which the incremental routes recompute whole. `legacy`: through the
- * full-load route, else the closure-repair route. Returns the build edge
- * count before / after as "full=N inc=M", or NULL; *route: the route taken. */
-static char *incremental_build_keep(bool legacy, cbm_incremental_route_t *route) {
+ * which closure repair recomputes whole. Returns the build edge count before / after as "full=N inc=M", or NULL; *route: the route taken. */
+static char *incremental_build_keep(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_buildkeep_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -4962,13 +5047,6 @@ static char *incremental_build_keep(bool legacy, cbm_incremental_route_t *route)
         "AND s.label='Image' AND json_extract(e.properties,'$.via')='build'";
     int full = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, builds) : -1;
     write_temp_file(tmp, "src/web/Dockerfile", "FROM nginx:1.27\n# edited\n");
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     char *out = NULL;
     if (k8s_inc_index(tmp, db_path) == 0) {
         char buf[64];
@@ -4982,26 +5060,19 @@ static char *incremental_build_keep(bool legacy, cbm_incremental_route_t *route)
 
 TEST(incremental_dockerfile_edit_keeps_build_edges) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    char *got = incremental_build_keep(false, &route);
+    char *got = incremental_build_keep(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "full=2 inc=2");
     free(got);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    got = incremental_build_keep(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_NOT_NULL(got);
-    ASSERT_STR_EQ(got, "full=2 inc=2");
-    free(got);
-#endif
     PASS();
 }
 
 /* Editing a Retrofit interface keeps its requests as HTTP_CALLS (#2723): the
  * incremental routes re-extract the file and must not mint HANDLES for it.
- * `legacy`: through the full-load route, else the closure-repair route. Returns "full=calls/handles
+ * Returns "full=calls/handles
  * inc=calls/handles", or NULL; *route: the route taken. */
-static char *incremental_retrofit_keep(bool legacy, cbm_incremental_route_t *route) {
+static char *incremental_retrofit_keep(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_retrofitkeep_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -5032,13 +5103,6 @@ static char *incremental_retrofit_keep(bool legacy, cbm_incremental_route_t *rou
                     "    @GET(\"/v1/orders/{id}\")\n    suspend fun getOrder(id: String): String\n"
                     "    @POST(\"v1/orders\")\n    suspend fun createOrder(body: String): String\n"
                     "}\n");
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     char *out = NULL;
     if (k8s_inc_index(tmp, db_path) == 0) {
         char buf[64];
@@ -5053,26 +5117,18 @@ static char *incremental_retrofit_keep(bool legacy, cbm_incremental_route_t *rou
 
 TEST(incremental_edit_keeps_retrofit_http_calls_issue2723) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    char *got = incremental_retrofit_keep(false, &route);
+    char *got = incremental_retrofit_keep(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "full=2/0 inc=2/0");
     free(got);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    got = incremental_retrofit_keep(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_NOT_NULL(got);
-    ASSERT_STR_EQ(got, "full=2/0 inc=2/0");
-    free(got);
-#endif
     PASS();
 }
 
 /* A compose file's edit replaces its build edges: the renamed image keeps
- * no edge (nor node), the new one has its edge. `legacy`: through the
- * full-load route, else the closure-repair route. Returns "old=N new=M"
+ * no edge (nor node), the new one has its edge. Returns "old=N new=M"
  * after the edit, or NULL; *route: the route taken. */
-static char *incremental_compose_edit(bool legacy, cbm_incremental_route_t *route) {
+static char *incremental_compose_edit(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_composeedit_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -5097,13 +5153,6 @@ static char *incremental_compose_edit(bool legacy, cbm_incremental_route_t *rout
     write_temp_file(tmp, "compose.yaml",
                     "services:\n  web:\n    image: acme/web-new\n    build: ./src/web\n"
                     "  api:\n    image: acme/api\n    build: ./src/api\n");
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     char *out = NULL;
     if (k8s_inc_index(tmp, db_path) == 0) {
         char buf[64];
@@ -5118,28 +5167,20 @@ static char *incremental_compose_edit(bool legacy, cbm_incremental_route_t *rout
 
 TEST(incremental_compose_edit_replaces_build_edges) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    char *got = incremental_compose_edit(false, &route);
+    char *got = incremental_compose_edit(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "old=0 new=1");
     free(got);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    got = incremental_compose_edit(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_NOT_NULL(got);
-    ASSERT_STR_EQ(got, "old=0 new=1");
-    free(got);
-#endif
     PASS();
 }
 
 /* Renaming a variable in a compose service's environment (and, with
  * `dockerfile`, in a Dockerfile's ENV) replaces its container-scoped EnvVar;
- * the unchanged compose file and Dockerfile keep theirs, once. `legacy`:
- * through the full-load route, else the closure-repair route (a renamed ENV
- * is a new Variable name, which the closure route leaves to a full
- * rebuild). Returns "old=N new=M keep=K", or NULL. */
-static char *incremental_env_edit(bool legacy, bool dockerfile, cbm_incremental_route_t *route) {
+ * the unchanged compose file and Dockerfile keep theirs, once. Renaming an ENV
+ * declaration introduces a new Variable name and requires a full rebuild.
+ * Returns "old=N new=M keep=K", or NULL. */
+static char *incremental_env_edit(bool dockerfile, cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_envedit_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -5174,13 +5215,6 @@ static char *incremental_env_edit(bool legacy, bool dockerfile, cbm_incremental_
     }
     write_temp_file(tmp, "compose.yaml",
                     "services:\n  web:\n    image: acme/web\n    environment:\n      NEW_C: x\n");
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     char *out = NULL;
     if (k8s_inc_index(tmp, db_path) == 0) {
         char buf[64];
@@ -5195,23 +5229,16 @@ static char *incremental_env_edit(bool legacy, bool dockerfile, cbm_incremental_
 
 TEST(incremental_env_edit_replaces_scoped_envvars) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    char *got = incremental_env_edit(false, false, &route);
+    char *got = incremental_env_edit(false, &route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "old=0 new=1 keep=2");
     free(got);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    got = incremental_env_edit(true, false, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_NOT_NULL(got);
-    ASSERT_STR_EQ(got, "old=0 new=1 keep=2");
-    free(got);
-    got = incremental_env_edit(true, true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    got = incremental_env_edit(true, &route);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "old=0 new=2 keep=1");
     free(got);
-#endif
     PASS();
 }
 
@@ -6406,9 +6433,8 @@ TEST(incremental_compose_dotenv_change_rebuilds) {
 
 /* Editing a Dockerfile keeps the build edge an unchanged script declares
  * for it: image build edges are recomputed whole, so the files that declared
- * builds before are read again. `legacy`: through the full-load route, else
- * the closure-repair route. Returns "full=N inc=M", or NULL. */
-static char *incremental_docker_build_keep(bool legacy, cbm_incremental_route_t *route) {
+ * builds before are read again. Returns "full=N inc=M", or NULL. */
+static char *incremental_docker_build_keep(cbm_incremental_route_t *route) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_dockerbuild_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -6425,13 +6451,6 @@ static char *incremental_docker_build_keep(bool legacy, cbm_incremental_route_t 
         "AND s.label='Image' AND json_extract(e.properties,'$.tool')='docker-build'";
     int full = k8s_inc_index(tmp, db_path) == 0 ? k8s_inc_count(db_path, builds) : -1;
     write_temp_file(tmp, "svc/Dockerfile", "FROM golang:1.22\n# edited\n");
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (legacy) {
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
-    }
-#else
-    (void)legacy;
-#endif
     char *out = NULL;
     if (k8s_inc_index(tmp, db_path) == 0) {
         char buf[64];
@@ -6445,18 +6464,11 @@ static char *incremental_docker_build_keep(bool legacy, cbm_incremental_route_t 
 
 TEST(incremental_dockerfile_edit_keeps_docker_build_edges) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    char *got = incremental_docker_build_keep(false, &route);
+    char *got = incremental_docker_build_keep(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_NOT_NULL(got);
     ASSERT_STR_EQ(got, "full=1 inc=1");
     free(got);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    got = incremental_docker_build_keep(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_NOT_NULL(got);
-    ASSERT_STR_EQ(got, "full=1 inc=1");
-    free(got);
-#endif
     PASS();
 }
 
@@ -6500,14 +6512,9 @@ TEST(incremental_second_build_declarer_keeps_the_edge) {
 
 TEST(incremental_deleted_dockerfile_drops_its_image) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int left = incremental_dockerfile_delete(false, &route);
+    int left = incremental_dockerfile_delete(&route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(left, 1);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    left = incremental_dockerfile_delete(true, &route);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_EQ(left, 1);
-#endif
     PASS();
 }
 
@@ -6742,11 +6749,9 @@ TEST(pipeline_incremental_cross_file_call_reference_matches_fresh_full) {
 
 /* #2427 rank probes: one bare call, two same-named candidates, and the
  * registry's test ranking alone decides which one the call binds. Three runs
- * on one database: a full index, then a comment-only edit of the caller on
- * the closure-repair route, then another on the forced legacy-partial route.
- * Both incremental routes re-resolve the caller against a registry seeded from
- * stored nodes rather than the extractor's definitions, which is where a
- * seeder that loses the verdict shows. */
+ * on one database: a full index and two successive comment-only caller edits
+ * through closure repair. The repair re-resolves the caller against a registry
+ * seeded from stored nodes, which exposes a seeder that lost the verdict. */
 typedef struct {
     int want[3];
     int other[3];
@@ -6779,11 +6784,6 @@ static void rank_probe(const char *tmp, const char *caller_path, const char *cal
             write_temp_file(tmp, caller_path, edited);
         }
         cbm_pipeline_incremental_test_reset_faults();
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        if (run == 2) {
-            cbm_pipeline_incremental_test_force_legacy_partial_once();
-        }
-#endif
         cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
         if (!p) {
             return;
@@ -6804,8 +6804,8 @@ static void rank_probe(const char *tmp, const char *caller_path, const char *cal
 /* "latest" spells "test", so the QN scan the extractor's verdict replaced
  * ranked the production Parse below a helper in a _test.go file, whose Go QN
  * names only its package and so spells nothing. The verdict ranks them the
- * right way round, and both incremental routes must read the same verdict
- * back from the stored nodes: the closure-repair proxies once carried no
+ * right way round, and closure repair must read the same verdict back from
+ * the stored nodes: the closure-repair proxies once carried no
  * is_test, every candidate scored as production, and the smaller QN -- the
  * test helper -- won. */
 TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental) {
@@ -6828,7 +6828,7 @@ TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental) {
     ASSERT_EQ(r.want[1], 1);
     ASSERT_EQ(r.other[1], 0);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
     ASSERT_EQ(r.want[2], 1);
     ASSERT_EQ(r.other[2], 0);
@@ -6838,8 +6838,8 @@ TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental) {
 /* A generated fake beside its callers: client/fake shares more of the caller's
  * package path than the real store does, so on the extractor's verdict alone
  * (a fake is not a test file) the fake wins on proximity. The test-double path
- * rule ranks it last in the full index and, through the incremental seed's own
- * use of the rule, on both incremental routes. */
+ * rule ranks it last in the full index and during closure repair through
+ * the incremental registry seed. */
 TEST(pipeline_registry_ranks_test_doubles_last_full_and_incremental) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_rank_double_XXXXXX");
@@ -6859,7 +6859,7 @@ TEST(pipeline_registry_ranks_test_doubles_last_full_and_incremental) {
     ASSERT_EQ(r.want[1], 1);
     ASSERT_EQ(r.other[1], 0);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
     ASSERT_EQ(r.want[2], 1);
     ASSERT_EQ(r.other[2], 0);
@@ -6906,7 +6906,7 @@ static void rank_probe_parallel(const char *tmp, const char *source, const char 
  * carries is_test=false. On that verdict alone the variable, one package
  * nearer the caller, beat the production function on proximity. The registry
  * applies the extractor's own file rule (cbm_is_test_file) as well, in the
- * full index and on both incremental routes. */
+ * full index and during closure repair. */
 TEST(pipeline_registry_ranks_test_file_variable_last_full_and_incremental) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_rank_tfvar_XXXXXX");
@@ -6933,7 +6933,7 @@ TEST(pipeline_registry_ranks_test_file_variable_last_full_and_incremental) {
     ASSERT_EQ(r.want[1], 1);
     ASSERT_EQ(r.other[1], 0);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
     ASSERT_EQ(r.want[2], 1);
     ASSERT_EQ(r.other[2], 0);
@@ -6975,7 +6975,7 @@ TEST(pipeline_registry_ranks_test_file_class_last_full_and_incremental) {
     ASSERT_EQ(r.want[1], 1);
     ASSERT_EQ(r.other[1], 0);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
     ASSERT_EQ(r.want[2], 1);
     ASSERT_EQ(r.other[2], 0);
@@ -7021,7 +7021,7 @@ TEST(pipeline_registry_test_caller_ranks_test_helpers_full_and_incremental) {
     ASSERT_EQ(r.want[1], 1);
     ASSERT_EQ(r.other[1], 0);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(r.route[2], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 #endif
     ASSERT_EQ(r.want[2], 1);
     ASSERT_EQ(r.other[2], 0);
@@ -7125,7 +7125,7 @@ static void gate_fixture(const char *tmp) {
  * Scala receiver named after its owner, and a C call through a
  * function-pointer member, which the C member resolver types (C is off the
  * gate's allowlist). A veto, not a re-pick: a refused call stays unresolved.
- * Full index (sequential and parallel) and both incremental routes. Java is
+ * Full index (sequential and parallel) and successive closure repairs. Java is
  * off the allowlist too (the registry test pins every language's scope); the
  * Java files only share the fixture. */
 TEST(pipeline_registry_receiver_gate_full_and_incremental) {
@@ -7161,14 +7161,14 @@ TEST(pipeline_registry_receiver_gate_full_and_incremental) {
         int want = cases[i].expect;
         bool routes_ok = r.route[1] == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        routes_ok = routes_ok && r.route[2] == CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL;
+        routes_ok = routes_ok && r.route[2] == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
 #endif
         bool others_zero = r.other[0] == 0 && par_other == 0 && r.other[1] == 0 && r.other[2] == 0;
         if (r.want[0] != want || par != want || !routes_ok || r.want[1] != want ||
             r.want[2] != want || !others_zero) {
             char why[256];
             snprintf(why, sizeof(why),
-                     "%s -> %s: want %d, got full %d parallel %d closure %d legacy %d, other "
+                     "%s -> %s: want %d, got full %d parallel %d first repair %d second repair %d, other "
                      "%d %d %d %d (routes %d %d)",
                      cases[i].source, cases[i].target, want, r.want[0], par, r.want[1], r.want[2],
                      r.other[0], par_other, r.other[1], r.other[2], (int)r.route[1],
@@ -7287,6 +7287,394 @@ TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
     PASS();
 }
 
+typedef struct {
+    char steps[64];
+    const char *step_paths[64];
+    size_t step_count;
+    const char *keys[10];
+    const char *values[10];
+    size_t member_count;
+    const char *decline;
+    int row_dependents;
+} closure_members_trace_t;
+
+static void observe_closure_member_step(void *userdata, char step, const char *path) {
+    closure_members_trace_t *trace = userdata;
+    if (trace->step_count == sizeof(trace->steps) - 1) {
+        trace->steps[0] = '!';
+        return;
+    }
+    trace->steps[trace->step_count] = step;
+    trace->step_paths[trace->step_count++] = path;
+}
+
+static void observe_closure_member_entry(const char *key, void *value, void *userdata) {
+    closure_members_trace_t *trace = userdata;
+    if (trace->member_count < sizeof(trace->keys) / sizeof(trace->keys[0])) {
+        trace->keys[trace->member_count] = key;
+        trace->values[trace->member_count] = value;
+    }
+    trace->member_count++;
+}
+
+static void observe_closure_members(void *userdata, const char *decline,
+                                    const CBMHashTable *members, int row_dependents) {
+    closure_members_trace_t *trace = userdata;
+    trace->decline = decline;
+    trace->row_dependents = row_dependents;
+    cbm_ht_foreach(members, observe_closure_member_entry, trace);
+}
+
+static bool closure_member_has_identity(const closure_members_trace_t *trace, const char *path) {
+    for (size_t i = 0; i < trace->member_count; i++) {
+        if (trace->keys[i] == path && trace->values[i] == path) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool closure_member_row_steps(const closure_members_trace_t *trace, size_t start,
+                                     const char *path, const char *steps) {
+    for (size_t i = start; i < trace->step_count; i++) {
+        if (trace->steps[i] == 'D' && trace->step_paths[i] == path) {
+            for (size_t j = 0; steps[j]; j++) {
+                if (i + j >= trace->step_count || trace->step_paths[i + j] != path ||
+                    trace->steps[i + j] != steps[j]) {
+                    return false;
+                }
+            }
+            size_t end = i + strlen(steps);
+            return end == trace->step_count || trace->steps[end] == 'D';
+        }
+    }
+    return false;
+}
+
+enum { VARIANT_TEST_ROUNDS = 8, VARIANT_TEST_FILES = 73 };
+
+typedef struct {
+    const char *const *expected;
+    int expected_count;
+    const char *const *partners;
+    int partner_count;
+    bool fail;
+} variant_round_t;
+
+typedef struct {
+    variant_round_t rounds[VARIANT_TEST_ROUNDS];
+    const char *const *members;
+    int member_count;
+    bool membership_matches;
+    bool frontiers_match;
+    int queries;
+    char events[192];
+    size_t event_count;
+    const char *decline;
+} variant_trace_t;
+
+static int query_closure_variants(void *data, const char *const *pending, int count,
+                                   const char *const **partners, int *partner_count) {
+    variant_trace_t *trace = data;
+    int index = trace->queries++;
+    if (index >= VARIANT_TEST_ROUNDS) {
+        trace->frontiers_match = false;
+        return CBM_STORE_ERR;
+    }
+    const variant_round_t *round = &trace->rounds[index];
+    if (count != round->expected_count) {
+        trace->frontiers_match = false;
+    } else {
+        for (int i = 0; i < count; i++) {
+            if (pending[i] != round->expected[i]) {
+                trace->frontiers_match = false;
+            }
+        }
+    }
+    *partners = round->partners;
+    *partner_count = round->partner_count;
+    return round->fail ? CBM_STORE_ERR : CBM_STORE_OK;
+}
+
+static void observe_variant_event(void *data, char event) {
+    variant_trace_t *trace = data;
+    if (trace->event_count == sizeof(trace->events) - 1) {
+        trace->events[0] = '!';
+        return;
+    }
+    trace->events[trace->event_count++] = event;
+}
+
+static void report_closure_variants(void *data, const char *decline,
+                                    const CBMHashTable *members) {
+    variant_trace_t *trace = data;
+    trace->decline = decline;
+    trace->membership_matches = cbm_ht_count(members) == (size_t)trace->member_count;
+    for (int i = 0; i < trace->member_count; i++) {
+        const char *path = trace->members[i];
+        if (cbm_ht_get_key(members, path) != path || cbm_ht_get(members, path) != path) {
+            trace->membership_matches = false;
+        }
+    }
+}
+
+static int check_closure_variants(cbm_closure_variant_test_input_t *input, variant_trace_t *trace,
+                                   int queries, const char *events, const char *decline) {
+    trace->frontiers_match = true;
+    trace->queries = 0;
+    trace->event_count = 0;
+    memset(trace->events, 0, sizeof(trace->events));
+    input->userdata = trace;
+    ASSERT_TRUE(cbm_pipeline_test_closure_variants(input, report_closure_variants));
+    ASSERT_TRUE(trace->frontiers_match);
+    ASSERT_TRUE(trace->membership_matches);
+    ASSERT_EQ(trace->queries, queries);
+    ASSERT_STR_EQ(trace->events, events);
+    if (decline) {
+        ASSERT_STR_EQ(trace->decline, decline);
+    } else {
+        ASSERT_NULL(trace->decline);
+    }
+    PASS();
+}
+
+TEST(pipeline_closure_variant_fixed_point) {
+    char seed[] = "seed.go", same_seed[] = "seed.go", deleted[] = "old.go";
+    char first[] = "first.go", second[] = "second.go";
+    char *paths[] = {seed, deleted};
+    char *dependents[] = {same_seed, seed};
+    cbm_file_info_t files[] = {{.rel_path = seed}, {.rel_path = first}, {.rel_path = second}};
+    const char *members[] = {seed, first, second};
+    const char *initial[] = {seed, deleted, same_seed, seed};
+    const char *first_batch[] = {deleted, first, first, seed};
+    const char *second_batch[] = {second, first};
+    const char *cycle[] = {first, seed, second};
+    cbm_closure_variant_test_input_t input = {
+        .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]),
+        .paths = paths,
+        .path_count = sizeof(paths) / sizeof(paths[0]),
+        .changed_count = 1,
+        .dependents = dependents,
+        .dependent_count = sizeof(dependents) / sizeof(dependents[0]),
+        .preseed = seed,
+        .query = query_closure_variants,
+        .observe = observe_variant_event,
+    };
+    variant_trace_t trace = {
+        .rounds = {{initial, 4, first_batch, 4, false},
+                   {members + 1, 1, second_batch, 2, false},
+                   {members + 2, 1, cycle, 3, false}},
+        .members = members,
+        .member_count = 3,
+    };
+    ASSERT_EQ(check_closure_variants(&input, &trace, 3, "AQIRQIRQRF", NULL), 0);
+
+    /* An absent changed path does not receive the deleted-path exception. */
+    const char *absent_changed[] = {"other.go", first};
+    char other[] = "other.go";
+    paths[0] = other;
+    const char *changed_frontier[] = {other, deleted, same_seed, seed};
+    trace.rounds[0] = (variant_round_t){changed_frontier, 4, absent_changed, 2, false};
+    trace.member_count = 1;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 1, "AQRF",
+                                    "variant_partner_not_discovered"), 0);
+
+    input.path_count = 0;
+    input.changed_count = 0;
+    input.dependent_count = 0;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 0, "AF", NULL), 0);
+    input.fail_alloc = true;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 0, "A", "alloc"), 0);
+    PASS();
+}
+
+TEST(pipeline_closure_variant_round_limit_and_faults) {
+    char names[VARIANT_TEST_FILES][24];
+    const char *members[VARIANT_TEST_FILES];
+    cbm_file_info_t files[VARIANT_TEST_FILES] = {0};
+    for (int i = 0; i < VARIANT_TEST_FILES; i++) {
+        snprintf(names[i], sizeof(names[i]), "variant_%d.go", i);
+        members[i] = names[i];
+        files[i].rel_path = names[i];
+    }
+    char *paths[] = {names[0]};
+    cbm_closure_variant_test_input_t input = {
+        .files = files,
+        .file_count = VARIANT_TEST_FILES,
+        .paths = paths,
+        .path_count = 1,
+        .changed_count = 1,
+        .preseed = names[0],
+        .query = query_closure_variants,
+        .observe = observe_variant_event,
+    };
+    variant_trace_t trace = {.members = members, .member_count = VARIANT_TEST_ROUNDS};
+    for (int i = 0; i < VARIANT_TEST_ROUNDS - 1; i++) {
+        trace.rounds[i] = (variant_round_t){members + i, 1, members + i + 1, 1, false};
+    }
+    variant_round_t *eighth = &trace.rounds[VARIANT_TEST_ROUNDS - 1];
+    *eighth = (variant_round_t){members + 7, 1, members, 1, false};
+    static const char seven[] = "AQIRQIRQIRQIRQIRQIRQIR";
+    char events[192];
+    snprintf(events, sizeof(events), "%sQRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, NULL), 0);
+
+    /* One eighth-round admission exhausts the cap before the ninth query. */
+    eighth->partners = members + 8;
+    trace.member_count = 9;
+    snprintf(events, sizeof(events), "%sQIRRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_rounds"), 0);
+
+    /* Errors in the eighth round take precedence over the limit. */
+    eighth->fail = true;
+    trace.member_count = 8;
+    snprintf(events, sizeof(events), "%sQRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_query_failed"), 0);
+
+    const char *missing[] = {names[8], "missing.go", names[9]};
+    eighth->fail = false;
+    eighth->partners = missing;
+    eighth->partner_count = sizeof(missing) / sizeof(missing[0]);
+    trace.member_count = 9;
+    snprintf(events, sizeof(events), "%sQIRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events,
+                                    "variant_partner_not_discovered"), 0);
+
+    /* A single seed reserves 65 frontier entries. The 66th is inserted in
+     * the native hash before growing the frontier. The 65 fresh entries here
+     * plus the final extra spelling fill and exceed that allocation. */
+    const char *wide[66];
+    char extra[] = "extra.go";
+    cbm_file_info_t wide_files[VARIANT_TEST_FILES + 1];
+    memcpy(wide_files, files, sizeof(files));
+    wide_files[VARIANT_TEST_FILES] = (cbm_file_info_t){.rel_path = extra};
+    memcpy(wide, members + 8, 65 * sizeof(*wide));
+    wide[65] = extra;
+    const char *all_members[VARIANT_TEST_FILES + 1];
+    memcpy(all_members, members, sizeof(members));
+    all_members[VARIANT_TEST_FILES] = extra;
+    input.files = wide_files;
+    input.file_count = VARIANT_TEST_FILES + 1;
+    input.fail_growth = true;
+    eighth->partners = wide;
+    eighth->partner_count = sizeof(wide) / sizeof(wide[0]);
+    trace.members = all_members;
+    trace.member_count = VARIANT_TEST_FILES + 1;
+    size_t offset = (size_t)snprintf(events, sizeof(events), "%sQ", seven);
+    memset(events + offset, 'I', sizeof(wide) / sizeof(wide[0]));
+    strcpy(events + offset + sizeof(wide) / sizeof(wide[0]), "GRF");
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "alloc"), 0);
+    input.fail_growth = false;
+    strcpy(events + offset + sizeof(wide) / sizeof(wide[0]), "GRRF");
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_rounds"), 0);
+    PASS();
+}
+
+TEST(pipeline_closure_member_admission_order) {
+    char changed[] = "changed.ts", same_change[] = "changed.ts";
+    char deleted[] = "gone.ts", seed[] = "seed.md", same_seed[] = "seed.md";
+    char graph[] = "graph.md", same_graph[] = "graph.md";
+    char variant[] = "variant.md", same_variant[] = "variant.md";
+    char line[] = "line.md", same_line[] = "line.md";
+    char row[] = "row.c", code[] = "code.c";
+    char absent_graph[] = "absent-graph.md", seeded_absent[] = "absent-graph.md";
+    char absent_line[] = "absent-line.md", absent_row[] = "absent-row.md";
+    cbm_file_info_t files[] = {
+        {.rel_path = seed, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = graph, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = variant, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = line, .language = CBM_LANG_MARKDOWN},
+        {.rel_path = row, .language = CBM_LANG_C},
+        {.rel_path = code, .language = CBM_LANG_C},
+    };
+    char *changes[] = {changed, same_change, same_seed, deleted};
+    char *dependents[] = {graph, same_graph, same_seed};
+    char *line_docs[] = {absent_line, same_graph, same_variant, line, code, same_line};
+    cbm_doc_link_row_t rows[] = {
+        {.rel_path = same_line, .raw = "removedName", .reason = "missing"},
+        {.rel_path = same_graph, .raw = "lib/gone.ts::member", .reason = "ambiguous"},
+        {.rel_path = same_variant, .raw = "removedName", .reason = "missing"},
+        {.rel_path = row, .raw = "docs/gone.ts::member", .reason = "missing"},
+        {.rel_path = absent_row, .raw = "removedName", .reason = "missing"},
+        {.rel_path = code, .raw = "docs/gone.ts::member", .reason = "external"},
+    };
+    cbm_closure_members_test_input_t input = {
+        .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]),
+        .changed_paths = changes,
+        .changed_count = 3,
+        .deleted_count = 1,
+        .dependents = dependents,
+        .dependent_count = sizeof(dependents) / sizeof(dependents[0]),
+        .line_docs = line_docs,
+        .line_doc_count = sizeof(line_docs) / sizeof(line_docs[0]),
+        .rows = rows,
+        .row_count = sizeof(rows) / sizeof(rows[0]),
+        .preseed = seed,
+        .removed_name = "removedName",
+        .variant_path = same_variant,
+        .observe = observe_closure_member_step,
+    };
+    closure_members_trace_t mixed = {0};
+    input.userdata = &mixed;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_NULL(mixed.decline);
+    /* Row visitation follows the native hash table's order. Check each owner's
+     * callback sequence without imposing an order on different owners. */
+    static const char before_rows[] = "HIHH" "DHIDHDH" "V" "LLHLHLHILLH" "NMW";
+    size_t row_start = sizeof(before_rows) - 1;
+    ASSERT_TRUE(strncmp(mixed.steps, before_rows, row_start) == 0);
+    ASSERT_EQ(mixed.step_count - row_start, 10);
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_line, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_graph, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, same_variant, "DH"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, row, "DHI"));
+    ASSERT_TRUE(closure_member_row_steps(&mixed, row_start, absent_row, "D"));
+    ASSERT_EQ(mixed.member_count, 6);
+    ASSERT_TRUE(closure_member_has_identity(&mixed, changed));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, seed));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, graph));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, variant));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, line));
+    ASSERT_TRUE(closure_member_has_identity(&mixed, row));
+    ASSERT_EQ(mixed.row_dependents, 1);
+
+    closure_members_trace_t line_only = {0};
+    input.row_count = 0;
+    input.userdata = &line_only;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_NULL(line_only.decline);
+    ASSERT_STR_EQ(line_only.steps, before_rows);
+    ASSERT_EQ(line_only.member_count, 5);
+    ASSERT_TRUE(closure_member_has_identity(&line_only, line));
+    ASSERT_EQ(line_only.row_dependents, 0);
+
+    closure_members_trace_t variant_fault = {0};
+    input.variant_decline = "variant_partner_query_failed";
+    input.userdata = &variant_fault;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_STR_EQ(variant_fault.decline, input.variant_decline);
+    ASSERT_STR_EQ(variant_fault.steps, "HIHHDHIDHDHV");
+    ASSERT_EQ(variant_fault.member_count, 3);
+
+    closure_members_trace_t missing = {0};
+    char *missing_dependents[] = {absent_graph, graph};
+    input.changed_count = 1;
+    input.dependents = missing_dependents;
+    input.dependent_count = sizeof(missing_dependents) / sizeof(missing_dependents[0]);
+    input.preseed = seeded_absent;
+    input.userdata = &missing;
+    ASSERT_TRUE(cbm_pipeline_test_closure_members(&input, observe_closure_members));
+    ASSERT_STR_EQ(missing.decline, "dependent_not_discovered");
+    ASSERT_STR_EQ(missing.steps, "HID");
+    ASSERT_TRUE(missing.step_paths[2] == absent_graph);
+    ASSERT_EQ(missing.member_count, 2);
+    ASSERT_TRUE(closure_member_has_identity(&missing, changed));
+    ASSERT_TRUE(closure_member_has_identity(&missing, seeded_absent));
+    PASS();
+}
+
 TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_body_XXXXXX");
@@ -7341,6 +7729,295 @@ TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full) {
     ASSERT_EQ(repaired_refs, full_refs);
     PASS();
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum { PARTITION_TEST_PATHS = 4 };
+typedef struct {
+    char trace[64];
+    size_t trace_count;
+    const cbm_lsp_surface_row_t *first_stored, *first_fresh;
+    const char *decline;
+    const char *dep[PARTITION_TEST_PATHS], *body[PARTITION_TEST_PATHS];
+    int dep_count, body_count, surface_changed;
+    bool deleted_scope_changed;
+    bool targets_allocated;
+    unsigned removed_count;
+    bool removed_changed, removed_deleted, removed_before_scope_decline;
+} partition_test_trace_t;
+
+static void observe_surface_partition_trace(void *userdata, char step,
+                                            const cbm_lsp_surface_row_t *stored,
+                                            const cbm_lsp_surface_row_t *fresh) {
+    partition_test_trace_t *trace = userdata;
+    if (trace->trace_count == 1 && (step == 'C' || step == 'G')) {
+        trace->first_stored = stored;
+        trace->first_fresh = fresh;
+    }
+    if (trace->trace_count < sizeof(trace->trace) - 1) {
+        trace->trace[trace->trace_count] = step;
+    }
+    trace->trace_count++;
+}
+
+static void observe_surface_partition_result(void *userdata,
+                                             const cbm_surface_partition_test_result_t *result) {
+    partition_test_trace_t *trace = userdata;
+    trace->decline = result->decline;
+    trace->dep_count = result->dep_count;
+    trace->body_count = result->body_count;
+    trace->surface_changed = result->surface_changed;
+    trace->deleted_scope_changed = result->deleted_scope_changed;
+    trace->targets_allocated = result->dep_targets && result->body_targets;
+    for (int i = 0; i < result->dep_count && i < PARTITION_TEST_PATHS; i++) {
+        trace->dep[i] = result->dep_targets[i];
+    }
+    for (int i = 0; i < result->body_count && i < PARTITION_TEST_PATHS; i++) {
+        trace->body[i] = result->body_targets[i];
+    }
+    trace->removed_count = cbm_ht_count(result->removed_names);
+    trace->removed_changed = cbm_ht_get(result->removed_names, "ChangedRemoved") != NULL;
+    trace->removed_deleted = cbm_ht_get(result->removed_names, "DeletedRemoved") != NULL;
+    trace->removed_before_scope_decline = cbm_ht_get(result->removed_names, "ScopeRemoved") != NULL;
+}
+
+TEST(pipeline_closure_surface_partition_targets_order) {
+    char keep[128], changed_defs[160], deleted_defs[128], added_defs[240], scope_old[240],
+        scope_new[160];
+    /* Current surface version, with non-Python metadata accepted by the
+     * real namespace validator. Only a few definition fields are needed. */
+    char head[48];
+    snprintf(head, sizeof(head), "{\"v\":4,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
+    snprintf(keep, sizeof(keep), "%s\"lsp\":[{\"sn\":\"Keep\"}]}", head);
+    snprintf(changed_defs, sizeof(changed_defs),
+             "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"ChangedRemoved\"}]}", head);
+    snprintf(deleted_defs, sizeof(deleted_defs), "%s\"lsp\":[{\"sn\":\"DeletedRemoved\"}]}", head);
+    snprintf(added_defs, sizeof(added_defs),
+             "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"Added\"}],\"dl\":\"ts1\\nI\\tnew\\n\"}", head);
+    snprintf(scope_old, sizeof(scope_old),
+             "%s\"lsp\":[{\"sn\":\"Keep\"}],\"dl\":\"ts1\\nD\\tScopeRemoved\\t0\\nI\\told\\n\"}",
+             head);
+    snprintf(scope_new, sizeof(scope_new),
+             "%s\"lsp\":[{\"sn\":\"Keep\"}],\"dl\":\"ts1\\nI\\tnew\\n\"}", head);
+    cbm_lsp_surface_row_t stored[] = {
+        {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
+        {.rel_path = "changed.ts", .surface_sha = "old", .defs_json = changed_defs},
+        {.rel_path = "deleted.ts", .surface_sha = "old", .defs_json = deleted_defs},
+        {.rel_path = "sticky.ts", .surface_sha = "old", .defs_json = scope_old},
+        {.rel_path = "added.ts", .surface_sha = "old", .defs_json = keep},
+        {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
+        {.rel_path = "scope.ts", .surface_sha = "old", .defs_json = scope_old},
+        {.rel_path = "missing-fresh.ts", .surface_sha = "old", .defs_json = keep},
+    };
+    cbm_lsp_surface_row_t fresh[] = {
+        {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
+        {.rel_path = "body.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "changed.ts", .surface_sha = "new", .defs_json = keep},
+        {.rel_path = "added.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
+        {.rel_path = "scope.ts", .surface_sha = "new", .defs_json = scope_new},
+        {.rel_path = "missing-stored.ts", .surface_sha = "new", .defs_json = keep},
+    };
+    /* Path storage is distinct from the equally spelled row keys. */
+    char body[] = "body.ts", changed[] = "changed.ts", deleted[] = "deleted.ts";
+    char sticky[] = "sticky.ts", added[] = "added.ts", invalid[] = "metadata.py";
+    char scope[] = "scope.ts", missing_stored[] = "missing-stored.ts";
+    char missing_fresh[] = "missing-fresh.ts", missing_deleted[] = "missing-deleted.ts";
+    struct {
+        char *paths[PARTITION_TEST_PATHS];
+        int changed, deleted;
+        bool fail_alloc, fail_name_check;
+        const char *decline, *trace;
+        const cbm_lsp_surface_row_t *first_stored, *first_fresh;
+        const char *dep[PARTITION_TEST_PATHS], *body;
+        int dep_count, changed_count;
+        bool sticky, removed_changed, removed_deleted, removed_scope;
+    } cases[] = {
+        {
+            .paths = {body, changed, deleted, sticky},
+            .changed = 2,
+            .deleted = 2,
+            .trace = "ACPHBCPHNSDGPXSGPXST",
+            .first_stored = &stored[0],
+            .first_fresh = &fresh[0],
+            .dep = {changed, deleted, sticky},
+            .body = body,
+            .dep_count = 3,
+            .changed_count = 1,
+            .sticky = true,
+            .removed_changed = true,
+            .removed_deleted = true,
+        },
+        {.paths = {body}, .changed = 1, .fail_alloc = true, .decline = "alloc", .trace = "A"},
+        {.paths = {missing_stored},
+         .changed = 1,
+         .decline = "missing_surface_row",
+         .trace = "AC",
+         .first_fresh = &fresh[6]},
+        {.paths = {missing_fresh},
+         .changed = 1,
+         .decline = "missing_surface_row",
+         .trace = "AC",
+         .first_stored = &stored[7]},
+        {.paths = {invalid},
+         .changed = 1,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "ACP",
+         .first_stored = &stored[5],
+         .first_fresh = &fresh[4]},
+        {.paths = {added},
+         .changed = 1,
+         .decline = "added_definition_names",
+         .trace = "ACPHN",
+         .first_stored = &stored[4],
+         .first_fresh = &fresh[3]},
+        {.paths = {changed},
+         .changed = 1,
+         .fail_name_check = true,
+         .decline = "added_definition_names",
+         .trace = "ACPHN",
+         .first_stored = &stored[1],
+         .first_fresh = &fresh[2]},
+        {.paths = {scope},
+         .changed = 1,
+         .decline = "doc_scope_changed",
+         .trace = "ACPHNS",
+         .first_stored = &stored[6],
+         .first_fresh = &fresh[5],
+         .removed_scope = true},
+        {.paths = {sticky, invalid},
+         .deleted = 2,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "AGPXSTGP",
+         .first_stored = &stored[3],
+         .dep = {sticky},
+         .dep_count = 1,
+         .sticky = true},
+        {.paths = {missing_deleted},
+         .deleted = 1,
+         .decline = "python_namespace_metadata_invalid",
+         .trace = "AGP"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        partition_test_trace_t trace = {0};
+        cbm_surface_partition_test_input_t input = {
+            .paths = cases[i].paths,
+            .changed_count = cases[i].changed,
+            .deleted_count = cases[i].deleted,
+            .stored = stored,
+            .stored_count = sizeof(stored) / sizeof(stored[0]),
+            .fresh = fresh,
+            .fresh_count = sizeof(fresh) / sizeof(fresh[0]),
+            .fail_target_alloc = cases[i].fail_alloc,
+            .fail_name_check = cases[i].fail_name_check,
+            .observe = observe_surface_partition_trace,
+            .userdata = &trace,
+        };
+        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        if (cases[i].decline) {
+            ASSERT_STR_EQ(trace.decline, cases[i].decline);
+        } else {
+            ASSERT_NULL(trace.decline);
+        }
+        ASSERT_STR_EQ(trace.trace, cases[i].trace);
+        ASSERT_EQ(trace.trace_count, strlen(cases[i].trace));
+        ASSERT_TRUE(trace.first_stored == cases[i].first_stored);
+        ASSERT_TRUE(trace.first_fresh == cases[i].first_fresh);
+        ASSERT_EQ(trace.targets_allocated, !cases[i].fail_alloc);
+        ASSERT_EQ(trace.dep_count, cases[i].dep_count);
+        ASSERT_EQ(trace.body_count, cases[i].body ? 1 : 0);
+        ASSERT_TRUE(trace.body[0] == cases[i].body);
+        for (int target = 0; target < trace.dep_count; target++) {
+            ASSERT_TRUE(trace.dep[target] == cases[i].dep[target]);
+        }
+        ASSERT_EQ(trace.surface_changed, cases[i].changed_count);
+        ASSERT_EQ(trace.deleted_scope_changed, cases[i].sticky);
+        ASSERT_EQ(trace.removed_changed, cases[i].removed_changed);
+        ASSERT_EQ(trace.removed_deleted, cases[i].removed_deleted);
+        ASSERT_EQ(trace.removed_before_scope_decline, cases[i].removed_scope);
+        ASSERT_EQ(trace.removed_count,
+                  cases[i].removed_changed + cases[i].removed_deleted + cases[i].removed_scope);
+    }
+    PASS();
+}
+
+enum { REHYDRATE_WITNESSES = 9 };
+
+typedef struct {
+    bool observed;
+    int failed_worker;
+    int count;
+    char names[REHYDRATE_WITNESSES][32];
+} rehydrate_observation_t;
+
+static void capture_rehydrated_defs(void *userdata, int failed_worker, const CBMLSPDef *defs,
+                                    int count) {
+    rehydrate_observation_t *observation = userdata;
+    observation->observed = true;
+    observation->failed_worker = failed_worker;
+    observation->count = count;
+    for (int i = 0; i < count && i < REHYDRATE_WITNESSES; i++) {
+        snprintf(observation->names[i], sizeof(observation->names[i]), "%s",
+                 defs[i].short_name ? defs[i].short_name : "");
+    }
+}
+
+TEST(pipeline_closure_rehydrate_retains_order_after_start_failure) {
+    char repo[] = "/tmp/cbm_closure_rehydrate_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    for (int i = 0; i < REHYDRATE_WITNESSES; i++) {
+        char filename[32], source[96];
+        snprintf(filename, sizeof(filename), "stable%02d.ts", i);
+        snprintf(source, sizeof(source), "export function witness%02d(): number { return %d; }\n",
+                 i, i);
+        write_temp_file(repo, filename, source);
+    }
+    write_temp_file(repo, "edited.ts", "export function edited(): number { return 0; }\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(rc, 0);
+
+    const int failed_workers[] = {-1, 0, 1, 3};
+    rehydrate_observation_t control = {0};
+    for (size_t mode = 0; mode < sizeof(failed_workers) / sizeof(failed_workers[0]); mode++) {
+        char source[96];
+        snprintf(source, sizeof(source), "export function edited(): number { return %zu; }\n",
+                 mode + 1);
+        write_temp_file(repo, "edited.ts", source);
+
+        rehydrate_observation_t observed = {0};
+        XlangEnvSave saved = xlang_env_select(true);
+        cbm_pipeline_incremental_test_rehydrate_once(failed_workers[mode], capture_rehydrated_defs,
+                                                     &observed);
+        p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+        rc = p ? cbm_pipeline_run(p) : -1;
+        cbm_pipeline_free(p);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        cbm_pipeline_incremental_test_reset_faults();
+        xlang_env_restore(&saved);
+
+        ASSERT_EQ(rc, 0);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_TRUE(observed.observed);
+        ASSERT_EQ(observed.failed_worker, failed_workers[mode]);
+        ASSERT_EQ(observed.count, REHYDRATE_WITNESSES);
+        if (mode == 0) {
+            control = observed;
+        }
+        for (int i = 0; i < REHYDRATE_WITNESSES; i++) {
+            char expected[32];
+            snprintf(expected, sizeof(expected), "witness%02d", i);
+            ASSERT_STR_EQ(control.names[i], expected);
+            ASSERT_STR_EQ(observed.names[i], control.names[i]);
+        }
+    }
+    th_rmtree(repo);
+    PASS();
+}
+#endif
 
 /* Companion to pipeline_adr_written_during_reindex_survives (the full route):
  * an ADR written from the publication hook mid-reindex must also survive the
@@ -8285,6 +8962,2130 @@ static void mutate_semantic_input_before_final_manifest(void *userdata) {
     mutation->write_rc = th_write_file(mutation->path, mutation->replacement);
 }
 
+static void cancel_before_final_manifest(void *userdata) {
+    cbm_pipeline_cancel(userdata);
+}
+
+static int incremental_entry_fixture_run(cbm_pipeline_t *pipeline, const char *db,
+                                         cbm_file_info_t *files, int count, bool force_full) {
+    cbm_file_hash_t *rows = NULL;
+    int row_count = 0;
+    int rc = cbm_pipeline_build_fresh_semantic_manifest(
+        pipeline, cbm_pipeline_project_name(pipeline), &rows, &row_count);
+    if (rc == 0) {
+        rc = cbm_pipeline_run_incremental(pipeline, db, files, count, rows, row_count, force_full);
+    }
+    cbm_pipeline_free_semantic_manifest(rows, row_count);
+    return rc;
+}
+
+static bool incremental_entry_fixture_sql(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    bool ok = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK &&
+              sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+    if (db) {
+        sqlite3_close(db);
+    }
+    return ok;
+}
+
+typedef struct {
+    unsigned calls;
+    const char *cause;
+} partition_decline_probe_t;
+
+static void observe_partition_decline(void *userdata, const char *decline) {
+    partition_decline_probe_t *probe = userdata;
+    probe->calls++;
+    probe->cause = decline;
+}
+
+static int partition_surface_index(const cbm_lsp_surface_row_t *rows, int count, const char *path) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(rows[i].rel_path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+TEST(pipeline_closure_missing_stored_surface_declines_to_full) {
+    static const char project[] = "partition-missing";
+    static const char changed[] = "export function closureProbeHelper(x: number): string {\n"
+                                  "  return String(x + 11);\n"
+                                  "}\n";
+    char tmp[] = "/tmp/cbm_closure_missing_surface_XXXXXX", db[256];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db, sizeof(db), "%s/closure.db", tmp);
+    closure_probe_repo(tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(cbm_pipeline_set_project_name(p, project));
+    int seeded = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seeded, 0);
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *original = NULL;
+    int original_count = 0;
+    int original_rc = cbm_store_get_lsp_surfaces(store, project, &original, &original_count);
+    cbm_store_close(store);
+    ASSERT_EQ(original_rc, CBM_STORE_OK);
+    int old_lib = partition_surface_index(original, original_count, "lib.ts");
+    ASSERT_GTE(old_lib, 0);
+    ASSERT_GT(original_count, 1);
+    ASSERT_TRUE(incremental_entry_fixture_sql(
+        db, "DELETE FROM lsp_surface WHERE project='partition-missing' AND rel_path='lib.ts'"));
+    store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *remaining = NULL;
+    int remaining_count = 0;
+    int remaining_rc = cbm_store_get_lsp_surfaces(store, project, &remaining, &remaining_count);
+    cbm_store_close(store);
+    bool only_lib_removed = remaining_rc == CBM_STORE_OK && remaining_count == original_count - 1 &&
+                            partition_surface_index(remaining, remaining_count, "lib.ts") == -1;
+    for (int i = 0; only_lib_removed && i < remaining_count; i++) {
+        int previous = i < old_lib ? i : i + 1;
+        only_lib_removed = strcmp(remaining[i].rel_path, original[previous].rel_path) == 0 &&
+                           strcmp(remaining[i].surface_sha, original[previous].surface_sha) == 0 &&
+                           strcmp(remaining[i].defs_json, original[previous].defs_json) == 0;
+    }
+    cbm_store_free_lsp_surfaces(remaining, remaining_count);
+
+    write_temp_file(tmp, "lib.ts", changed);
+    p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(cbm_pipeline_set_project_name(p, project));
+    cbm_pipeline_incremental_test_reset_faults();
+    partition_decline_probe_t probe = {0};
+    cbm_pipeline_test_surface_partition_observe_once(observe_partition_decline, &probe);
+    int rebuilt = cbm_pipeline_run(p);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_test_surface_partition_observe_once(NULL, NULL);
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+
+    store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *fresh = NULL;
+    int fresh_count = 0;
+    int fresh_rc = cbm_store_get_lsp_surfaces(store, project, &fresh, &fresh_count);
+    int fresh_lib = partition_surface_index(fresh, fresh_count, "lib.ts");
+    bool surface_restored =
+        fresh_rc == CBM_STORE_OK && fresh_count == original_count && fresh_lib >= 0 &&
+        strcmp(fresh[fresh_lib].surface_sha, original[old_lib].surface_sha) == 0;
+    cbm_file_hash_t hash = {0};
+    char expected[CBM_SHA256_HEX_LEN + 1];
+    cbm_sha256_hex(changed, sizeof(changed) - 1, expected);
+    bool new_hash = cbm_store_get_file_hash(store, project, "lib.ts", &hash) == CBM_STORE_OK &&
+                    hash.sha256 && strcmp(hash.sha256, expected) == 0;
+    int refs = named_edge_to_file_count(store, project, "CALL_REFERENCE", "closureProbeCaller",
+                                        "closureProbeHelper", "lib.ts");
+    cbm_store_clear_file_hash(&hash);
+    cbm_store_free_lsp_surfaces(original, original_count);
+    cbm_store_free_lsp_surfaces(fresh, fresh_count);
+    cbm_store_close(store);
+    int stages = count_generation_stage_artifacts(tmp, "closure.db");
+    th_rmtree(tmp);
+
+    ASSERT_TRUE(only_lib_removed);
+    ASSERT_EQ(rebuilt, 0);
+    ASSERT_EQ(probe.calls, 1);
+    ASSERT_STR_EQ(probe.cause, "missing_surface_row");
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(surface_restored);
+    ASSERT_TRUE(new_hash);
+    ASSERT_EQ(refs, 1);
+    ASSERT_EQ(stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_snapshot_purge_callback_order) {
+    static const struct {
+        char fail;
+        const char *trace;
+    } cases[] = {
+        {0, "DIASP"}, {'D', "DIASP"}, /* A declarer query failure is normalized to an empty list. */
+        {'I', "DI"},  {'A', "DIA"},   {'S', "DIAS"}, {'P', "DIASP"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char trace[6];
+        bool ok = cbm_pipeline_incremental_test_purge_trace(cases[i].fail, trace);
+        ASSERT_STR_EQ(trace, cases[i].trace);
+        ASSERT_EQ(ok, !cases[i].fail || cases[i].fail == 'D');
+    }
+    PASS();
+}
+
+TEST(pipeline_closure_snapshot_purge_failure_preserves_db) {
+    char repo[] = "/tmp/cbm_closure_purge_sql_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+
+    write_temp_file(repo, "lib.ts",
+                    "export function closureProbeHelper(x: number): string {\n"
+                    "  return String(x + 7);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+
+    /* Call the real incremental entry directly so full fallback cannot hide
+     * what the closure did to the live generation. */
+    cbm_pipeline_incremental_test_fail_purge_sql_once();
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    bool fault_hit = cbm_pipeline_incremental_test_purge_sql_failed();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int retry = cbm_pipeline_run(p);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    int retry_refs =
+        store ? named_edge_to_file_count(store, cbm_pipeline_project_name(p), "CALL_REFERENCE",
+                                         "closureProbeCaller", "closureProbeHelper", "lib.ts")
+              : -1;
+    if (store) {
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_TRUE(fault_hit);
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(retry, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(retry_refs, 1);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+typedef struct {
+    const char *repo;
+    const char *clone_basename;
+    const unsigned char *live;
+    size_t live_len;
+    bool corrupt_clone;
+    bool clone_matches;
+    bool clone_locked;
+    int corrupt_rc;
+    int minted_artifacts;
+    int count;
+    char steps[6];
+} closure_stage_fault_t;
+
+static void observe_closure_stage_mint(void *userdata) {
+    closure_stage_fault_t *fault = userdata;
+    fault->minted_artifacts = count_generation_stage_artifacts(fault->repo, fault->clone_basename);
+}
+
+static void observe_closure_stage_step(void *userdata, char step, const char *stage) {
+    closure_stage_fault_t *fault = userdata;
+    if (fault->count == 5) {
+        fault->steps[0] = '!';
+        return;
+    }
+    fault->steps[fault->count++] = step;
+    if (step != 'O' || !stage) {
+        return;
+    }
+
+    size_t clone_len = 0;
+    unsigned char *clone = read_file_bytes(stage, &clone_len);
+    fault->clone_matches = clone && fault->live && clone_len == fault->live_len &&
+                           memcmp(clone, fault->live, clone_len) == 0;
+    free(clone);
+    char lock[600];
+    snprintf(lock, sizeof(lock), "%s.lock", stage);
+    cbm_path_info_t lock_info;
+    if (cbm_path_info_utf8(lock, &lock_info) == 0) {
+        int hold = cbm_pipeline_stage_lock_hold(stage);
+        fault->clone_locked = hold < 0;
+        if (hold >= 0) {
+            cbm_pipeline_stage_lock_drop(stage, hold);
+        }
+    }
+    if (fault->corrupt_clone) {
+        fault->corrupt_rc = th_write_file(stage, "not a SQLite database");
+    }
+}
+
+static int check_closure_stage_fault(bool fail_open) {
+    char repo[] = "/tmp/cbm_closure_open_stage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], missing_db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    snprintf(missing_db, sizeof(missing_db), "%s/missing.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+    cbm_path_info_t missing_info;
+    ASSERT_NEQ(cbm_path_info_utf8(missing_db, &missing_info), 0);
+
+    write_temp_file(repo, "lib.ts",
+                    "export function closureProbeHelper(x: number): string {\n"
+                    "  return String(x + 7);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_stage_fault_t fault = {
+        .repo = repo,
+        .clone_basename = fail_open ? "closure.db" : "missing.db",
+        .live = before,
+        .live_len = before_len,
+        .corrupt_clone = fail_open,
+        .corrupt_rc = -1,
+    };
+    cbm_pipeline_incremental_test_after_stage_created_once(observe_closure_stage_mint, &fault);
+    cbm_pipeline_incremental_test_open_stage_once(fail_open ? NULL : missing_db,
+                                                  observe_closure_stage_step, &fault);
+    /* Direct incremental entry exposes FORCE_FULL before a full build can replace the DB. */
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+    int missing_stages = count_generation_stage_artifacts(repo, "missing.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_stage_fault_t retry = {.live = before, .live_len = before_len};
+    cbm_pipeline_incremental_test_open_stage_once(NULL, observe_closure_stage_step, &retry);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    free(before);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(fault.steps, fail_open ? "PCOF" : "PCF");
+    ASSERT_EQ(fault.minted_artifacts, 2);
+    if (fail_open) {
+        ASSERT_TRUE(fault.clone_matches);
+        ASSERT_TRUE(fault.clone_locked);
+        ASSERT_EQ(fault.corrupt_rc, 0);
+    }
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(missing_stages, 0);
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "PCOSF");
+    ASSERT_TRUE(retry.clone_matches);
+    ASSERT_TRUE(retry.clone_locked);
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_clone_failure_preserves_db) {
+    return check_closure_stage_fault(false);
+}
+
+TEST(pipeline_closure_writable_open_failure_preserves_db) {
+    return check_closure_stage_fault(true);
+}
+
+typedef struct {
+    char steps[8];
+    int results[7];
+    int count;
+} closure_rehydrate_trace_t;
+
+static void capture_rehydrate_step(void *userdata, char step, int result) {
+    closure_rehydrate_trace_t *trace = userdata;
+    if (trace->count == (int)(sizeof(trace->steps) - 1)) {
+        trace->steps[0] = '!';
+        return;
+    }
+    trace->steps[trace->count] = step;
+    trace->results[trace->count++] = result;
+}
+
+static int check_rehydrate_schedule_fault(char fault, const char *expected) {
+    enum { STABLE_FILES = 3 };
+    char repo[] = "/tmp/cbm_closure_rehydrate_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    for (int i = 0; i < STABLE_FILES; i++) {
+        char name[32], source[96];
+        snprintf(name, sizeof(name), "stable%02d.ts", i);
+        snprintf(source, sizeof(source), "export function witness%02d(): number { return %d; }\n",
+                 i, i);
+        write_temp_file(repo, name, source);
+    }
+    write_temp_file(repo, "edited.ts", "export function edited(): number { return 0; }\n");
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+
+    write_temp_file(repo, "edited.ts", "export function edited(): number { return 7; }\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_rehydrate_trace_t attempt = {0};
+    cbm_pipeline_incremental_test_rehydrate_schedule_once(fault, capture_rehydrate_step, &attempt);
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_rehydrate_trace_t retry = {0};
+    rehydrate_observation_t defs = {0};
+    cbm_pipeline_incremental_test_rehydrate_schedule_once(0, capture_rehydrate_step, &retry);
+    cbm_pipeline_incremental_test_rehydrate_once(-1, capture_rehydrated_defs, &defs);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(attempt.steps, expected);
+    ASSERT_EQ(attempt.results[attempt.count - 1], CBM_PIPELINE_FORCE_FULL_REINDEX);
+    if (fault == 'D') {
+        ASSERT_EQ(attempt.results[3], STABLE_FILES);
+        ASSERT_EQ(attempt.results[4], 1); /* Rejected the second eligible native decode. */
+    } else {
+        ASSERT_LT(attempt.results[attempt.count - 2], 0);
+    }
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "PERDABF");
+    ASSERT_EQ(retry.results[3], STABLE_FILES);
+    ASSERT_EQ(retry.results[4], STABLE_FILES);
+    ASSERT_TRUE(defs.observed);
+    ASSERT_EQ(defs.count, STABLE_FILES);
+    for (int i = 0; i < STABLE_FILES; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "witness%02d", i);
+        ASSERT_STR_EQ(defs.names[i], name);
+    }
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_rehydrate_preseed_failure_preserves_db) {
+    return check_rehydrate_schedule_fault('P', "PF");
+}
+
+TEST(pipeline_closure_rehydrate_envjoin_failure_preserves_db) {
+    return check_rehydrate_schedule_fault('E', "PEF");
+}
+
+TEST(pipeline_closure_rehydrate_registry_failure_preserves_db) {
+    return check_rehydrate_schedule_fault('R', "PERF");
+}
+
+TEST(pipeline_closure_rehydrate_rejects_nonfirst_negative_count) {
+    return check_rehydrate_schedule_fault('D', "PERDXF");
+}
+
+typedef struct {
+    char steps[7];
+    int results[6];
+    int count;
+    bool maps_released;
+} closure_rebuild_trace_t;
+
+static void capture_rebuild_step(void *userdata, char step, int result) {
+    closure_rebuild_trace_t *trace = userdata;
+    if (trace->count == (int)(sizeof(trace->steps) - 1)) {
+        trace->steps[0] = '!';
+        return;
+    }
+    trace->steps[trace->count] = step;
+    trace->results[trace->count++] = result;
+    if (step == 'T') {
+        trace->maps_released = !cbm_pipeline_get_pkgmap() && !cbm_pipeline_get_nsmap();
+    }
+}
+
+static int check_closure_rebuild_fault(char fault, const char *expected) {
+    char repo[] = "/tmp/cbm_closure_rebuild_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+
+    write_temp_file(repo, "lib.ts",
+                    "export function closureProbeHelper(x: number): string {\n"
+                    "  return String(x + 7);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_rebuild_trace_t failed = {0};
+    cbm_pipeline_incremental_test_rebuild_once(fault, capture_rebuild_step, &failed);
+    /* Observe the closure result before the public entry can fall back to a full build. */
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    bool cancelled = atomic_load(cbm_pipeline_cancelled_ptr(p)) != 0;
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_rebuild_trace_t retry = {0};
+    cbm_pipeline_incremental_test_rebuild_once(0, capture_rebuild_step, &retry);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(failed.steps, expected);
+    int failure_step = failed.count - 3;
+    for (int i = 0; i < failure_step; i++) {
+        ASSERT_EQ(failed.results[i], 0);
+    }
+    ASSERT_EQ(failed.results[failure_step], CBM_NOT_FOUND);
+    ASSERT_EQ(failed.results[failed.count - 2], CBM_NOT_FOUND);
+    ASSERT_EQ(failed.results[failed.count - 1], CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(cancelled, fault == 'C');
+    ASSERT_TRUE(failed.maps_released);
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "EKCPTF");
+    for (int i = 0; i < retry.count; i++) {
+        ASSERT_EQ(retry.results[i], 0);
+    }
+    ASSERT_TRUE(retry.maps_released);
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_rebuild_k8s_failure_preserves_db) {
+    return check_closure_rebuild_fault('K', "EKTF");
+}
+
+TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
+    return check_closure_rebuild_fault('C', "EKCTF");
+}
+
+TEST(pipeline_closure_patch_callback_order) {
+    static const char order[] = "IDBEAPMRCS";
+    char trace[sizeof(order)];
+    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(0, 0, trace));
+    ASSERT_STR_EQ(trace, order);
+    const int statuses[] = {-1, 1};
+    for (size_t i = 0; i < strlen(order); i++) {
+        for (size_t j = 0; j < sizeof(statuses) / sizeof(statuses[0]); j++) {
+            char expected[sizeof(order)];
+            size_t prefix = i + 1;
+            int status = statuses[j];
+            bool accepts_count = strchr("BEPMR", order[i]) != NULL;
+            bool expected_ok = status > 0 && accepts_count;
+            snprintf(expected, sizeof(expected), "%.*s",
+                     expected_ok ? (int)strlen(order) : (int)prefix, order);
+            bool ok = cbm_pipeline_incremental_test_patch_trace(order[i], status, trace);
+            ASSERT_EQ(ok, expected_ok);
+            ASSERT_STR_EQ(trace, expected);
+        }
+    }
+    PASS();
+}
+
+static const char patch_helper_line_sql[] =
+    "SELECT start_line FROM nodes WHERE label='Function' AND name='closureProbeHelper'"
+    " AND file_path='lib.ts'";
+static const char patch_caller_count_sql[] =
+    "SELECT count(*) FROM nodes WHERE label='Function' AND name='closureProbeCaller'"
+    " AND file_path='caller.ts'";
+static const char patch_inbound_ref_count_sql[] =
+    "SELECT count(*) FROM edges e JOIN nodes s ON s.id=e.source_id"
+    " JOIN nodes t ON t.id=e.target_id WHERE e.type='CALL_REFERENCE'"
+    " AND s.name='closureProbeCaller' AND s.file_path='caller.ts'"
+    " AND t.name='closureProbeHelper' AND t.file_path='lib.ts'";
+
+static int patch_fixture_query(sqlite3 *db, const char *sql, int if_empty) {
+    sqlite3_stmt *statement = NULL;
+    int value = -1;
+    if (db && sqlite3_prepare_v2(db, sql, -1, &statement, NULL) == SQLITE_OK) {
+        int rc = sqlite3_step(statement);
+        if (rc == SQLITE_ROW) {
+            value = sqlite3_column_int(statement, 0);
+        } else if (rc == SQLITE_DONE) {
+            value = if_empty;
+        }
+    }
+    sqlite3_finalize(statement);
+    return value;
+}
+
+typedef struct {
+    bool arm_trigger;
+    bool trigger_installed;
+    bool trigger_in_txn;
+    bool autocommit_before;
+    bool autocommit_after;
+    int trigger_hits;
+    int helper_before;
+    int refs_before;
+    int helper_after;
+    int refs_after;
+    int caller_after;
+    int patch_rc;
+    int publications;
+    int count;
+    char steps[12];
+} closure_patch_fault_t;
+
+static void patch_fixture_record_relink(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+    (void)argc;
+    (void)argv;
+    closure_patch_fault_t *fault = sqlite3_user_data(ctx);
+    fault->trigger_in_txn = !sqlite3_get_autocommit(sqlite3_context_db_handle(ctx));
+    fault->trigger_hits++;
+    sqlite3_result_null(ctx);
+}
+
+static bool patch_fixture_install_fault(sqlite3 *db, closure_patch_fault_t *fault) {
+    static const char sql[] =
+        "CREATE TEMP TRIGGER closure_patch_test_abort BEFORE INSERT ON main.edges"
+        " WHEN NEW.type='CALL_REFERENCE'"
+        " AND EXISTS (SELECT 1 FROM nodes WHERE id=NEW.source_id"
+        " AND name='closureProbeCaller' AND file_path='caller.ts')"
+        " AND EXISTS (SELECT 1 FROM nodes WHERE id=NEW.target_id"
+        " AND name='closureProbeHelper' AND file_path='lib.ts' AND start_line=2)"
+        " BEGIN SELECT closure_patch_record_relink();"
+        " SELECT RAISE(ABORT, 'closure patch relink test fault'); END;";
+    return sqlite3_create_function_v2(db, "closure_patch_record_relink", 0,
+                                      SQLITE_UTF8 | SQLITE_INNOCUOUS, fault,
+                                      patch_fixture_record_relink, NULL, NULL, NULL) == SQLITE_OK &&
+           sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static void capture_patch_fault(void *userdata, char step, int result, cbm_store_t *staging) {
+    closure_patch_fault_t *fault = userdata;
+    if (fault->count == (int)(sizeof(fault->steps) - 1)) {
+        fault->steps[0] = '!';
+        return;
+    }
+    fault->steps[fault->count++] = step;
+    if (step == 'a') {
+        sqlite3 *db = cbm_store_get_db(staging);
+        fault->autocommit_before = sqlite3_get_autocommit(db);
+        fault->helper_before = patch_fixture_query(db, patch_helper_line_sql, 0);
+        fault->refs_before = patch_fixture_query(db, patch_inbound_ref_count_sql, -1);
+        if (fault->arm_trigger) {
+            fault->trigger_installed = patch_fixture_install_fault(db, fault);
+        }
+    } else if (step == 'A') {
+        sqlite3 *db = cbm_store_get_db(staging);
+        fault->patch_rc = result;
+        fault->autocommit_after = sqlite3_get_autocommit(db);
+        fault->helper_after = patch_fixture_query(db, patch_helper_line_sql, 0);
+        fault->refs_after = patch_fixture_query(db, patch_inbound_ref_count_sql, -1);
+        fault->caller_after = patch_fixture_query(db, patch_caller_count_sql, -1);
+    }
+}
+
+static void record_patch_publication(void *userdata) {
+    closure_patch_fault_t *fault = userdata;
+    fault->publications++;
+}
+
+TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
+    char repo[] = "/tmp/cbm_closure_patch_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    sqlite3 *raw = cbm_store_get_db(store);
+    int original_helper_line = patch_fixture_query(raw, patch_helper_line_sql, 0);
+    int original_refs = patch_fixture_query(raw, patch_inbound_ref_count_sql, -1);
+    cbm_store_close(store);
+
+    /* Only the target moves. The unchanged caller's incoming edge must be restored
+     * by the native inbound-snapshot relink inside the patch transaction. */
+    write_temp_file(repo, "lib.ts",
+                    "\nexport function closureProbeHelper(x: number): string {\n"
+                    "  return String(x);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_patch_fault_t fault = {.arm_trigger = true};
+    cbm_pipeline_incremental_test_patch_once(capture_patch_fault, &fault);
+    cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &fault);
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_patch_fault_t retry = {0};
+    cbm_pipeline_incremental_test_patch_once(capture_patch_fault, &retry);
+    cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &retry);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    store = cbm_store_open_path_query(db);
+    raw = store ? cbm_store_get_db(store) : NULL;
+    int live_helper = patch_fixture_query(raw, patch_helper_line_sql, 0);
+    int live_refs = patch_fixture_query(raw, patch_inbound_ref_count_sql, -1);
+    if (store) {
+        cbm_store_close(store);
+    }
+    th_rmtree(repo);
+
+    ASSERT_EQ(original_helper_line, 1);
+    ASSERT_EQ(original_refs, 1);
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(fault.steps, "IDBEaA");
+    ASSERT_TRUE(fault.trigger_installed);
+    ASSERT_EQ(fault.trigger_hits, 1);
+    ASSERT_TRUE(fault.trigger_in_txn);
+    ASSERT_EQ(fault.patch_rc, CBM_NOT_FOUND);
+    ASSERT_TRUE(fault.autocommit_before);
+    ASSERT_TRUE(fault.autocommit_after);
+    ASSERT_EQ(fault.helper_before, 0);
+    ASSERT_EQ(fault.refs_before, 0);
+    ASSERT_EQ(fault.helper_after, 0);
+    ASSERT_EQ(fault.refs_after, 0);
+    ASSERT_EQ(fault.caller_after, 1);
+    ASSERT_EQ(fault.publications, 0);
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRCS");
+    ASSERT_EQ(retry.patch_rc, 0);
+    ASSERT_EQ(retry.helper_after, 2);
+    ASSERT_EQ(retry.refs_after, 1);
+    ASSERT_EQ(retry.publications, 1);
+    ASSERT_EQ(live_helper, 2);
+    ASSERT_EQ(live_refs, 1);
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+static bool coverage_text_equal(const char *actual, const char *expected) {
+    return actual == expected || (actual && expected && strcmp(actual, expected) == 0);
+}
+
+TEST(pipeline_full_coverage_payload_order) {
+    cbm_coverage_row_t unresolved[] = {
+        {"same.js", "unresolved_calls", "[{\"line\":5}]"},
+        {"no-kind.js", NULL, ""},
+    };
+    cbm_file_error_t errors[] = {
+        {.path = "same.js", .phase = "parse_partial", .reason = "4-4"},
+        {.path = NULL, .phase = "read", .reason = NULL},
+    };
+    char *excluded[] = {"excluded", NULL};
+    cbm_ignored_file_t ignored[] = {
+        {.rel_path = "ignored.js", .reason = "cbmignore"},
+        {.rel_path = "bundle.min.js", .reason = NULL},
+    };
+    cbm_full_coverage_input_t input = {
+        .unresolved = unresolved,
+        .unresolved_count = sizeof(unresolved) / sizeof(unresolved[0]),
+        .errors = errors,
+        .error_count = sizeof(errors) / sizeof(errors[0]),
+        .excluded = excluded,
+        .excluded_count = sizeof(excluded) / sizeof(excluded[0]),
+        .ignored = ignored,
+        .ignored_count = sizeof(ignored) / sizeof(ignored[0]),
+        .ignored_total = sizeof(ignored) / sizeof(ignored[0]),
+    };
+    const cbm_coverage_row_t expected[] = {
+        unresolved[0],
+        unresolved[1],
+        {errors[0].path, errors[0].phase, errors[0].reason},
+        {errors[1].path, errors[1].phase, errors[1].reason},
+        {excluded[0], "not_indexed_dir", "excluded subtree"},
+        {excluded[1], "not_indexed_dir", "excluded subtree"},
+        {ignored[0].rel_path, "not_indexed_file", ignored[0].reason},
+        {ignored[1].rel_path, "not_indexed_file", ignored[1].reason},
+    };
+    const cbm_coverage_row_t sentinel = {"sentinel", "untouched", ""};
+    cbm_coverage_row_t rows[sizeof(expected) / sizeof(expected[0]) + 1];
+    rows[sizeof(expected) / sizeof(expected[0])] = sentinel;
+    cbm_full_coverage_result_t result;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    for (int i = 0; i < result.count; i++) {
+        ASSERT_TRUE(rows[i].rel_path == expected[i].rel_path);
+        ASSERT_TRUE(coverage_text_equal(rows[i].kind, expected[i].kind));
+        ASSERT_TRUE(coverage_text_equal(rows[i].detail, expected[i].detail));
+        if (i < 4) {
+            ASSERT_TRUE(rows[i].kind == expected[i].kind);
+        }
+        if (i < 4 || i >= 6) {
+            ASSERT_TRUE(rows[i].detail == expected[i].detail);
+        }
+    }
+    ASSERT_TRUE(rows[result.count].rel_path == sentinel.rel_path);
+
+    input.capture_failed = true;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_FALSE(result.unresolved_complete);
+
+    input.capture_failed = false;
+    input.ignored_total++;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_TRUE(result.unresolved_complete);
+    cbm_pipeline_test_full_coverage(&input, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+
+    cbm_full_coverage_input_t empty = {0};
+    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    empty.ignored_total = 1;
+    empty.capture_failed = true;
+    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_FALSE(result.unresolved_complete);
+
+    rows[0] = sentinel;
+    input.unresolved_count = -1;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+    ASSERT_TRUE(rows[0].rel_path == sentinel.rel_path);
+    PASS();
+}
+
+static void full_coverage_add_typed_error(void *userdata) {
+    cbm_pipeline_add_file_error(userdata, "servicio.js", "2-2", "parse_partial");
+}
+
+TEST(pipeline_full_coverage_persists_payload_and_metadata) {
+    char tmp[] = "/tmp/cbm_full_coverage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char repo[128], db[128];
+    snprintf(repo, sizeof(repo), "%s/source", tmp);
+    snprintf(db, sizeof(db), "%s/full.db", tmp);
+    write_temp_file(repo, "cliente.js",
+                    "export function crearCliente() { function buscar(id) { return id; } "
+                    "return { buscar }; }\n");
+    write_temp_file(repo, "servicio.js",
+                    "export function crearServicio({ cliente }) {\n"
+                    "  function procesar(id) { return cliente.buscar(id); }\n"
+                    "  return { procesar };\n}\n");
+    write_temp_file(repo, ".cbmignore", "ignored.js\n");
+    write_temp_file(repo, "ignored.js", "function ignored() {}\n");
+    write_temp_file(repo, ".next/excluded.js", "function excluded() {}\n");
+    write_temp_file(repo, "bundle.png", "ignored by suffix\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    cbm_pipeline_incremental_test_before_final_manifest_once(full_coverage_add_typed_error, p);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
+    const char *project = cbm_pipeline_project_name(p);
+
+    cbm_coverage_row_t *unresolved = NULL;
+    int unresolved_count = 0;
+    bool complete = false;
+    cbm_pipeline_get_unresolved_calls(p, &unresolved, &unresolved_count, &complete);
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(unresolved_count, 1);
+    ASSERT_STR_EQ(unresolved[0].rel_path, "servicio.js");
+    ASSERT_STR_EQ(unresolved[0].kind, "unresolved_calls");
+    ASSERT_NOT_NULL(unresolved[0].detail);
+    ASSERT_NOT_NULL(strstr(unresolved[0].detail, "buscar"));
+    ASSERT_NOT_NULL(strstr(unresolved[0].detail, "method_not_in_registry"));
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_store_coverage_get(store, project, &rows, &count), CBM_STORE_OK);
+    /* The database read sorts by path and kind. The pre-store test pins
+     * builder order independently of this query. */
+    const cbm_coverage_row_t expected[] = {
+        {".next", "not_indexed_dir", "excluded subtree"},
+        {"bundle.png", "not_indexed_file", "ignored-suffix"},
+        {"ignored.js", "not_indexed_file", "cbmignore"},
+        {"servicio.js", "parse_partial", "2-2"},
+        unresolved[0],
+    };
+    ASSERT_EQ(count, sizeof(expected) / sizeof(expected[0]));
+    for (int i = 0; i < count; i++) {
+        ASSERT_STR_EQ(rows[i].rel_path, expected[i].rel_path);
+        ASSERT_STR_EQ(rows[i].kind, expected[i].kind);
+        ASSERT_STR_EQ(rows[i].detail, expected[i].detail);
+    }
+    cbm_coverage_meta_t meta = {0};
+    cbm_project_t published = {0};
+    ASSERT_EQ(cbm_store_coverage_meta_get(store, project, &meta), CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_get_project(store, project, &published), CBM_STORE_OK);
+    ASSERT_STR_EQ(meta.project, project);
+    ASSERT_STR_EQ(meta.generation, published.indexed_at);
+    ASSERT_STR_EQ(meta.index_mode, "full");
+    ASSERT_STR_EQ(meta.recording_status, "complete");
+    ASSERT_EQ(meta.ignored_files_stored, 2);
+    ASSERT_EQ(meta.ignored_files_total, 2);
+    ASSERT_EQ(meta.coverage_version, CBM_SEMANTIC_INDEX_VERSION);
+    ASSERT_TRUE(meta.hash_records_complete);
+    ASSERT_TRUE(meta.unresolved_calls_complete);
+    ASSERT_TRUE(!meta.indexed_checkout_sha || !*meta.indexed_checkout_sha);
+    cbm_project_free_fields(&published);
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_free_coverage(rows, count);
+    cbm_store_close(store);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_closure_coverage_payload_order) {
+    CBMHashTable *stale = cbm_ht_create(0);
+    ASSERT_NOT_NULL(stale);
+    cbm_ht_set(stale, "changed.c", stale);
+    cbm_ht_set(stale, "deleted.c", stale);
+    cbm_coverage_row_t old[] = {
+        {"same.c", "parse_partial", "old tuple one"},
+        {"changed.c", "parse_partial", "drop changed"},
+        {"same.c", "parse_partial", "old tuple two"},
+        {"deleted.c", "read", "drop deleted"},
+        {"old-exact", "not_indexed", "drop exact"},
+        {"old-prefix", "not_indexed_other", "drop prefix"},
+        {"without-kind.c", NULL, ""},
+        {NULL, "parse_partial", "drop no path"},
+        {"same-mixed.c", "Not_indexed_file", NULL},
+    };
+    cbm_file_error_t errors[] = {
+        {.path = "changed.c", .phase = "test_declarations", .reason = "new typed row"},
+        {.path = "same.c", .phase = "parse_partial", .reason = "new duplicate tuple"},
+    };
+    cbm_coverage_row_t unresolved[] = {
+        {"changed.c", "unresolved_calls", "[]"},
+        {"same.c", "unresolved_calls", NULL},
+    };
+    char *excluded[] = {"subtree", "another"};
+    cbm_ignored_file_t ignored[] = {
+        {.rel_path = "ignored.c", .reason = "cbmignore"},
+        {.rel_path = "ignored-too.c", .reason = ""},
+    };
+    cbm_closure_coverage_input_t input = {
+        .stale = stale,
+        .old_rows = old,
+        .old_count = sizeof(old) / sizeof(old[0]),
+        .errors = errors,
+        .error_count = sizeof(errors) / sizeof(errors[0]),
+        .unresolved = unresolved,
+        .unresolved_count = sizeof(unresolved) / sizeof(unresolved[0]),
+        .excluded = excluded,
+        .excluded_count = sizeof(excluded) / sizeof(excluded[0]),
+        .ignored = ignored,
+        .ignored_count = sizeof(ignored) / sizeof(ignored[0]),
+        .ignored_total = sizeof(ignored) / sizeof(ignored[0]),
+        .current_complete = true,
+        .retained_complete = true,
+    };
+    const cbm_coverage_row_t expected[] = {
+        old[0],
+        old[2],
+        old[6],
+        old[8],
+        {errors[0].path, errors[0].phase, errors[0].reason},
+        {errors[1].path, errors[1].phase, errors[1].reason},
+        unresolved[0],
+        unresolved[1],
+        {excluded[0], "not_indexed_dir", "excluded subtree"},
+        {excluded[1], "not_indexed_dir", "excluded subtree"},
+        {ignored[0].rel_path, "not_indexed_file", ignored[0].reason},
+        {ignored[1].rel_path, "not_indexed_file", ignored[1].reason},
+    };
+    cbm_coverage_row_t rows[32];
+    cbm_closure_coverage_result_t result;
+    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    for (int i = 0; i < result.count; i++) {
+        ASSERT_TRUE(rows[i].rel_path == expected[i].rel_path);
+        ASSERT_TRUE(coverage_text_equal(rows[i].kind, expected[i].kind));
+        ASSERT_TRUE(coverage_text_equal(rows[i].detail, expected[i].detail));
+        if (i < 8) {
+            ASSERT_TRUE(rows[i].kind == expected[i].kind);
+            ASSERT_TRUE(rows[i].detail == expected[i].detail);
+        }
+    }
+
+    /* Empty allocation, nonempty allocation with every row filtered, truncation,
+     * allocation failure taking priority, and both completeness operands. */
+    cbm_closure_coverage_input_t empty = {.current_complete = true, .retained_complete = true};
+    cbm_pipeline_test_closure_coverage(&empty, NULL, true, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    empty.stale = stale;
+    empty.old_rows = &old[1];
+    empty.old_count = 1;
+    cbm_pipeline_test_closure_coverage(&empty, rows, true, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+
+    input.ignored_total++;
+    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_TRUE(result.unresolved_complete);
+    cbm_pipeline_test_closure_coverage(&input, NULL, false, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+    for (int flags = 0; flags < 4; flags++) {
+        input.current_complete = (flags & 1) != 0;
+        input.retained_complete = (flags & 2) != 0;
+        cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+        ASSERT_EQ(result.unresolved_complete, flags == 3);
+    }
+    cbm_ht_free(stale);
+    PASS();
+}
+
+TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
+    char repo[] = "/tmp/cbm_inc_entry_faults_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char path[512], missing[512], original[128], after[128];
+    snprintf(path, sizeof(path), "%s/index.db", repo);
+    snprintf(missing, sizeof(missing), "%s/missing.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(path, original, sizeof(original)), CBM_STORE_OK);
+
+    p = cbm_pipeline_new(repo, path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int open_rc = incremental_entry_fixture_run(p, missing, NULL, 0, false);
+    cbm_incremental_route_t open_route = cbm_pipeline_incremental_test_last_route();
+    int noop_rc = incremental_entry_fixture_run(p, path, NULL, 0, false);
+    cbm_incremental_route_t noop_route = cbm_pipeline_incremental_test_last_route();
+
+    write_temp_file(
+        repo, "lib.ts",
+        "export function closureProbeHelper(x: number): string { return String(x + 2); }\n");
+    int mode_rc = incremental_entry_fixture_run(p, path, NULL, 0, true);
+    cbm_incremental_route_t mode_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_fatal_plan_once();
+    int fatal_rc = incremental_entry_fixture_run(p, path, NULL, 0, false);
+    cbm_incremental_route_t fatal_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    int discover_rc = cbm_discover(repo, &opts, &files, &count);
+    bool broke_coverage = incremental_entry_fixture_sql(path, "DROP TABLE index_coverage;");
+    int coverage_rc = incremental_entry_fixture_run(p, path, files, count, false);
+    cbm_incremental_route_t coverage_route = cbm_pipeline_incremental_test_last_route();
+    bool broke_hashes = incremental_entry_fixture_sql(path, "DROP TABLE file_hashes;");
+    int manifest_rc = incremental_entry_fixture_run(p, path, files, count, false);
+    cbm_incremental_route_t manifest_route = cbm_pipeline_incremental_test_last_route();
+    cbm_discover_free(files, count);
+    cbm_pipeline_free(p);
+
+    int receipt_rc = read_published_generation(path, after, sizeof(after));
+    int stage_count = count_generation_stage_artifacts(repo, "index.db");
+    cbm_path_info_t missing_info;
+    bool missing_created = cbm_path_info_utf8(missing, &missing_info) == 0;
+    th_rmtree(repo);
+
+    ASSERT_EQ(open_rc, CBM_NOT_FOUND);
+    ASSERT_EQ(open_route, CBM_INCREMENTAL_ROUTE_NONE);
+    ASSERT_FALSE(missing_created);
+    ASSERT_EQ(noop_rc, 0);
+    ASSERT_EQ(noop_route, CBM_INCREMENTAL_ROUTE_NOOP);
+    ASSERT_EQ(mode_rc, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(mode_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(fatal_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(fatal_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(discover_rc, 0);
+    ASSERT_TRUE(broke_coverage);
+    ASSERT_EQ(coverage_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(coverage_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_TRUE(broke_hashes);
+    ASSERT_EQ(manifest_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(manifest_route, CBM_INCREMENTAL_ROUTE_NONE);
+    ASSERT_EQ(receipt_rc, CBM_STORE_OK);
+    ASSERT_STR_EQ(after, original);
+    ASSERT_EQ(stage_count, 0);
+    PASS();
+}
+
+enum { ABSENT_FIXTURE_ROWS = 70 };
+
+typedef struct {
+    const char *paths[ABSENT_FIXTURE_ROWS];
+    int errors[ABSENT_FIXTURE_ROWS];
+    int count;
+} absent_probe_trace_t;
+
+static int absent_fixture_probe_error(void *userdata, const char *path) {
+    (void)userdata;
+#if defined(_WIN32)
+    if (strcmp(path, "blocker/child.c") == 0) {
+        return ENOTDIR;
+    }
+#endif
+    if (strcmp(path, "denied.c") == 0 || strncmp(path, "maybe-", 6) == 0) {
+        return EACCES;
+    }
+    if (strcmp(path, "unstable.c") == 0) {
+        return EIO;
+    }
+    if (strcmp(path, "loop.c") == 0) {
+        return ELOOP;
+    }
+    return 0;
+}
+
+static void absent_fixture_observe(void *userdata, const char *path, int error) {
+    absent_probe_trace_t *trace = userdata;
+    if (trace->count < ABSENT_FIXTURE_ROWS) {
+        trace->paths[trace->count] = path;
+        trace->errors[trace->count] = error;
+    }
+    trace->count++;
+}
+
+static void absent_fixture_free(char **deleted, int deleted_count, cbm_file_hash_t *kept,
+                                int kept_count) {
+    for (int i = 0; i < deleted_count; i++) {
+        free(deleted[i]);
+    }
+    free(deleted);
+    cbm_store_free_file_hashes(kept, kept_count);
+}
+
+TEST(pipeline_incremental_absent_probe_order) {
+    char repo[] = "/tmp/cbm_absent_paths_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    write_temp_file(repo, "kept.c", "int keep;");
+    write_temp_file(repo, "blocker", "regular file");
+#if !defined(_WIN32)
+    const char *dangling = TH_PATH(repo, "dangling.c");
+    ASSERT_EQ(symlink("missing-target", dangling), 0);
+    struct stat st;
+    ASSERT_EQ(lstat(dangling, &st), 0);
+    ASSERT_TRUE(S_ISLNK(st.st_mode));
+#endif
+    char long_path[CBM_SZ_4K + 1];
+    memset(long_path, 'x', sizeof(long_path) - 1);
+    long_path[sizeof(long_path) - 1] = '\0';
+
+    cbm_file_info_t discovered = {.rel_path = "discovered-but-missing.c"};
+    cbm_file_hash_t stored[] = {
+        {.rel_path = CBM_SEMANTIC_INPUT_GIT_CONTEXT},
+        {.rel_path = "kept.c", .sha256 = "keep-sha", .mtime_ns = 11, .size = 19},
+        {.rel_path = "discovered-but-missing.c"},
+        {.rel_path = "missing.c"},
+        {.rel_path = "blocker/child.c"},
+        {.rel_path = long_path, .mtime_ns = 13, .size = 27},
+#if !defined(_WIN32)
+        {.rel_path = "dangling.c"},
+#endif
+        {.rel_path = "denied.c", .sha256 = "denied-sha"},
+        {.rel_path = "unstable.c"},
+        {.rel_path = "loop.c"},
+    };
+    const char *const probe_paths[] = {
+        "kept.c",     "missing.c",  "blocker/child.c",
+#if !defined(_WIN32)
+        "dangling.c",
+#endif
+        "denied.c",   "unstable.c", "loop.c",
+    };
+    const int probe_errors[] = {
+        0,      ENOENT, ENOTDIR,
+#if !defined(_WIN32)
+        ENOENT,
+#endif
+        EACCES, EIO,    ELOOP,
+    };
+    const char *const deleted_paths[] = {
+        "missing.c",
+        "blocker/child.c",
+#if !defined(_WIN32)
+        "dangling.c",
+#endif
+    };
+    const char *const kept_paths[] = {"kept.c", long_path, "denied.c", "unstable.c", "loop.c"};
+    absent_probe_trace_t trace = {0};
+    cbm_test_absent_files_t test = {
+        .probe_error = absent_fixture_probe_error,
+        .observe_probe = absent_fixture_observe,
+        .userdata = &trace,
+    };
+    char **deleted = NULL;
+    cbm_file_hash_t *kept = NULL;
+    int kept_count = 0, deleted_count = 0;
+    bool complete = cbm_pipeline_test_classify_absent_files(
+        repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &deleted,
+        &deleted_count, &kept, &kept_count);
+    th_rmtree(repo);
+
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
+    for (int i = 0; i < trace.count; i++) {
+        ASSERT_STR_EQ(trace.paths[i], probe_paths[i]);
+        ASSERT_EQ(trace.errors[i], probe_errors[i]);
+    }
+    ASSERT_EQ(deleted_count, sizeof(deleted_paths) / sizeof(deleted_paths[0]));
+    ASSERT_EQ(kept_count, sizeof(kept_paths) / sizeof(kept_paths[0]));
+    for (int i = 0; i < deleted_count; i++) {
+        ASSERT_STR_EQ(deleted[i], deleted_paths[i]);
+    }
+    for (int i = 0; i < kept_count; i++) {
+        ASSERT_STR_EQ(kept[i].rel_path, kept_paths[i]);
+        ASSERT_NULL(kept[i].project);
+    }
+    ASSERT_STR_EQ(kept[0].sha256, "keep-sha");
+    ASSERT_EQ(kept[0].mtime_ns, 11);
+    ASSERT_EQ(kept[0].size, 19);
+    ASSERT_NULL(kept[1].sha256);
+    ASSERT_EQ(kept[1].mtime_ns, 13);
+    ASSERT_EQ(kept[1].size, 27);
+    absent_fixture_free(deleted, deleted_count, kept, kept_count);
+    PASS();
+}
+
+TEST(pipeline_incremental_absent_allocation_prefixes) {
+    static const struct {
+        cbm_test_absent_fault_t fault;
+        int fail_after;
+        bool subsequent_skips;
+        int input_count;
+        int visits;
+        int deleted;
+        int kept;
+    } cases[] = {
+        {CBM_TEST_ABSENT_NO_FAULT, 0, false, 4, 0, 0, 0}, /* null root */
+        {CBM_TEST_ABSENT_INIT_DELETED, 0, false, 4, 0, 0, 0},
+        {CBM_TEST_ABSENT_INIT_SKIPPED, 0, false, 4, 0, 0, 0},
+        {CBM_TEST_ABSENT_GROW_DELETED, 0, false, ABSENT_FIXTURE_ROWS, 66, 64, 1},
+        {CBM_TEST_ABSENT_GROW_SKIPPED, 0, true, ABSENT_FIXTURE_ROWS, 66, 1, 64},
+        {CBM_TEST_ABSENT_COPY_SKIPPED_PATH, 1, true, 4, 3, 1, 1},
+        {CBM_TEST_ABSENT_COPY_SKIPPED_HASH, 1, true, 4, 3, 1, 1},
+        {CBM_TEST_ABSENT_COPY_DELETED_PATH, 1, false, 4, 3, 1, 1},
+    };
+    char repo[] = "/tmp/cbm_absent_alloc_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    for (size_t mode = 0; mode < sizeof(cases) / sizeof(cases[0]); mode++) {
+        cbm_file_hash_t stored[ABSENT_FIXTURE_ROWS] = {0};
+        char names[ABSENT_FIXTURE_ROWS][32];
+        int count = cases[mode].input_count;
+        for (int i = 0; i < count; i++) {
+            bool skip = i == 0 || (i > 1 && cases[mode].subsequent_skips);
+            snprintf(names[i], sizeof(names[i]), "%s-%02d.c", skip ? "maybe" : "absent", i);
+            stored[i] = (cbm_file_hash_t){
+                .rel_path = names[i],
+                .sha256 = "accepted-sha",
+                .mtime_ns = i,
+                .size = i + 100,
+            };
+        }
+        absent_probe_trace_t trace = {0};
+        cbm_test_absent_files_t test = {
+            .fault = cases[mode].fault,
+            .fail_after = cases[mode].fail_after,
+            .probe_error = absent_fixture_probe_error,
+            .observe_probe = absent_fixture_observe,
+            .userdata = &trace,
+        };
+        char **deleted = NULL;
+        cbm_file_hash_t *kept = NULL;
+        int kept_count = -1, deleted_count = -1;
+        bool complete = cbm_pipeline_test_classify_absent_files(mode == 0 ? NULL : repo, NULL, 0,
+                                                                stored, count, &test, &deleted,
+                                                                &deleted_count, &kept, &kept_count);
+        ASSERT_FALSE(complete);
+        ASSERT_EQ(trace.count, cases[mode].visits);
+        ASSERT_EQ(deleted_count, cases[mode].deleted);
+        ASSERT_EQ(kept_count, cases[mode].kept);
+        if (trace.count == 0) {
+            ASSERT_NULL(deleted);
+            ASSERT_NULL(kept);
+        }
+        for (int i = 0; i < trace.count; i++) {
+            ASSERT_STR_EQ(trace.paths[i], stored[i].rel_path);
+        }
+        for (int i = 0; i < deleted_count; i++) {
+            ASSERT_STR_EQ(deleted[i], stored[i + 1].rel_path);
+        }
+        for (int i = 0; i < kept_count; i++) {
+            const cbm_file_hash_t *before = &stored[i ? i + 1 : 0];
+            ASSERT_STR_EQ(kept[i].rel_path, before->rel_path);
+            ASSERT_STR_EQ(kept[i].sha256, before->sha256);
+            ASSERT_EQ(kept[i].mtime_ns, before->mtime_ns);
+            ASSERT_EQ(kept[i].size, before->size);
+        }
+        absent_fixture_free(deleted, deleted_count, kept, kept_count);
+    }
+    th_rmtree(repo);
+    PASS();
+}
+
+static bool same_retained_nodes(const cbm_node_t *before, int count, const cbm_node_t *after,
+                                int after_count) {
+    if (count <= 0 || count != after_count) {
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        const cbm_node_t *old = &before[i];
+        bool found = false;
+        for (int j = 0; j < after_count; j++) {
+            const cbm_node_t *row = &after[j];
+            if (row->id == old->id) {
+                found = strcmp(row->project, old->project) == 0 &&
+                        strcmp(row->qualified_name, old->qualified_name) == 0 &&
+                        strcmp(row->name, old->name) == 0 && strcmp(row->label, old->label) == 0 &&
+                        strcmp(row->file_path, old->file_path) == 0 &&
+                        row->start_line == old->start_line && row->end_line == old->end_line;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
+    char repo[] = "/tmp/cbm_inc_entry_delete_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/index.db", repo);
+    write_temp_file(repo, "hack/removed.sh",
+                    "#!/bin/sh\ncurl -fsSL https://dl.example.com/a.tgz\n");
+    write_temp_file(repo, "hack/omitted.sh", "#!/bin/sh\nwget https://dl.example.com/b.tgz\n");
+    write_temp_file(repo, "hack/visible.sh", "#!/bin/sh\necho visible\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    ASSERT_EQ(seed, 0);
+    const char *seed_project = cbm_pipeline_project_name(p);
+    cbm_store_t *before = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(before);
+    cbm_file_hash_t old_hash = {0};
+    cbm_node_t *old_nodes = NULL;
+    int old_count = 0;
+    ASSERT_EQ(cbm_store_get_file_hash(before, seed_project, "hack/omitted.sh", &old_hash),
+              CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_find_nodes_by_file(before, seed_project, "hack/omitted.sh", &old_nodes,
+                                           &old_count),
+              CBM_STORE_OK);
+    cbm_file_hash_t removed_hash = {0};
+    cbm_node_t *removed_nodes = NULL;
+    int removed_count = 0;
+    ASSERT_EQ(cbm_store_get_file_hash(before, seed_project, "hack/removed.sh", &removed_hash),
+              CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_find_nodes_by_file(before, seed_project, "hack/removed.sh", &removed_nodes,
+                                           &removed_count),
+              CBM_STORE_OK);
+    cbm_store_clear_file_hash(&removed_hash);
+    cbm_store_free_nodes(removed_nodes, removed_count);
+    ASSERT_GT(removed_count, 0);
+    cbm_store_close(before);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(cbm_unlink(TH_PATH(repo, "hack/removed.sh")), 0);
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    const char *project = cbm_pipeline_project_name(p);
+    char source[512], relative[] = "hack/visible.sh";
+    snprintf(source, sizeof(source), "%s/%s", repo, relative);
+    cbm_file_info_t discovered = {
+        .path = source,
+        .rel_path = relative,
+        .language = CBM_LANG_BASH,
+    };
+    /* hack/omitted.sh remains on disk and in the validated manifest, but is absent
+     * from the discovery list supplied to the incremental entry. */
+    int rc = incremental_entry_fixture_run(p, db, &discovered, 1, false);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    cbm_file_hash_t kept = {0}, deleted = {0};
+    int kept_rc = store ? cbm_store_get_file_hash(store, project, "hack/omitted.sh", &kept) : -999;
+    int deleted_rc =
+        store ? cbm_store_get_file_hash(store, project, "hack/removed.sh", &deleted) : -999;
+    cbm_node_t *kept_nodes = NULL, *deleted_nodes = NULL;
+    int kept_count = 0, deleted_count = 0;
+    int kept_nodes_rc = CBM_STORE_ERR, deleted_nodes_rc = CBM_STORE_ERR;
+    if (store) {
+        kept_nodes_rc = cbm_store_find_nodes_by_file(store, project, "hack/omitted.sh", &kept_nodes,
+                                                     &kept_count);
+        deleted_nodes_rc = cbm_store_find_nodes_by_file(store, project, "hack/removed.sh",
+                                                        &deleted_nodes, &deleted_count);
+        cbm_store_close(store);
+    }
+    bool same_hash = kept_rc == CBM_STORE_OK && strcmp(kept.project, old_hash.project) == 0 &&
+                     strcmp(kept.rel_path, old_hash.rel_path) == 0 &&
+                     strcmp(kept.sha256, old_hash.sha256) == 0 &&
+                     kept.mtime_ns == old_hash.mtime_ns && kept.size == old_hash.size;
+    bool same_nodes = kept_nodes_rc == CBM_STORE_OK &&
+                      same_retained_nodes(old_nodes, old_count, kept_nodes, kept_count);
+    cbm_store_free_nodes(old_nodes, old_count);
+    cbm_store_clear_file_hash(&old_hash);
+    cbm_store_clear_file_hash(&kept);
+    cbm_store_clear_file_hash(&deleted);
+    cbm_store_free_nodes(kept_nodes, kept_count);
+    cbm_store_free_nodes(deleted_nodes, deleted_count);
+    cbm_pipeline_free(p);
+    int stages = count_generation_stage_artifacts(repo, "index.db");
+    th_rmtree(repo);
+
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(kept_rc, CBM_STORE_OK);
+    ASSERT_EQ(deleted_rc, CBM_STORE_NOT_FOUND);
+    ASSERT_EQ(kept_nodes_rc, CBM_STORE_OK);
+    ASSERT_EQ(deleted_nodes_rc, CBM_STORE_OK);
+    ASSERT_TRUE(same_hash);
+    ASSERT_TRUE(same_nodes);
+    ASSERT_EQ(deleted_count, 0);
+    ASSERT_EQ(stages, 0);
+    PASS();
+}
+
+static bool deletion_fixture_path_matches(cbm_store_t *store, const char *project, const char *path,
+                                          bool indexed) {
+    cbm_file_hash_t hash = {0};
+    cbm_node_t *nodes = NULL;
+    int count = 0;
+    int hash_rc = cbm_store_get_file_hash(store, project, path, &hash);
+    int nodes_rc = cbm_store_find_nodes_by_file(store, project, path, &nodes, &count);
+    cbm_store_clear_file_hash(&hash);
+    cbm_store_free_nodes(nodes, count);
+    return nodes_rc == CBM_STORE_OK && (indexed ? hash_rc == CBM_STORE_OK && count > 0
+                                                : hash_rc == CBM_STORE_NOT_FOUND && count == 0);
+}
+
+TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence) {
+    char repo[] = "/tmp/cbm_inc_incomplete_absence_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/index.db", repo);
+    const char *first = "hack/first.sh", *second = "hack/second.sh";
+    write_temp_file(repo, first, "#!/bin/sh\ncurl -fsSL https://dl.example.com/a.tgz\n");
+    write_temp_file(repo, second, "#!/bin/sh\nwget https://dl.example.com/b.tgz\n");
+    write_temp_file(repo, "hack/visible.sh", "#!/bin/sh\necho visible\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    bool seeded = deletion_fixture_path_matches(store, project, first, true) &&
+                  deletion_fixture_path_matches(store, project, second, true);
+    cbm_store_close(store);
+    cbm_pipeline_free(p);
+    ASSERT_TRUE(seeded);
+    ASSERT_EQ(cbm_unlink(TH_PATH(repo, first)), 0);
+    ASSERT_EQ(cbm_unlink(TH_PATH(repo, second)), 0);
+
+    char source[512], relative[] = "hack/visible.sh";
+    snprintf(source, sizeof(source), "%s/%s", repo, relative);
+    cbm_file_info_t discovered = {
+        .path = source,
+        .rel_path = relative,
+        .language = CBM_LANG_BASH,
+    };
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    cbm_pipeline_incremental_test_reset_faults();
+    /* The first deleted path enters the prefix before the second copy fails. */
+    cbm_pipeline_incremental_test_fail_deleted_copy_once(1);
+    int faulted = incremental_entry_fixture_run(p, db, &discovered, 1, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    bool fault_hit = cbm_pipeline_incremental_test_deleted_copy_failed();
+    cbm_pipeline_incremental_test_reset_faults();
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "index.db");
+    project = cbm_pipeline_project_name(p);
+    store = cbm_store_open_path_query(db);
+    bool retained = store && deletion_fixture_path_matches(store, project, first, true) &&
+                    deletion_fixture_path_matches(store, project, second, true);
+    if (store) {
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int retry = incremental_entry_fixture_run(p, db, &discovered, 1, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    project = cbm_pipeline_project_name(p);
+    store = cbm_store_open_path_query(db);
+    bool removed = store && deletion_fixture_path_matches(store, project, first, false) &&
+                   deletion_fixture_path_matches(store, project, second, false);
+    if (store) {
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+    int retry_stages = count_generation_stage_artifacts(repo, "index.db");
+    th_rmtree(repo);
+
+    ASSERT_TRUE(fault_hit);
+    ASSERT_EQ(faulted, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(retained);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(retry, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_TRUE(removed);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+typedef struct {
+    char steps[8];
+    size_t count;
+    int extracted;
+    int cancelled;
+    int workers;
+} full_extract_trace_t;
+
+static void full_extract_trace_step(full_extract_trace_t *trace, char step) {
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+}
+
+static int full_extract_trace_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    full_extract_trace_t *trace = (full_extract_trace_t *)run;
+    full_extract_trace_step(trace, parallel ? 'P' : 'S');
+    trace->workers = workers;
+    return trace->extracted;
+}
+
+static int full_extract_trace_cancelled(cbm_full_build_t *run) {
+    full_extract_trace_t *trace = (full_extract_trace_t *)run;
+    full_extract_trace_step(trace, 'C');
+    return trace->cancelled;
+}
+
+static void full_extract_trace_prune(cbm_full_build_t *run) {
+    full_extract_trace_step((full_extract_trace_t *)run, 'I');
+}
+
+static void full_extract_trace_release(cbm_full_build_t *run) {
+    full_extract_trace_step((full_extract_trace_t *)run, 'R');
+}
+
+TEST(pipeline_full_extract_completion_order) {
+    static const cbm_full_extract_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .extract = full_extract_trace_extract,
+        .cancelled = full_extract_trace_cancelled,
+        .prune_images = full_extract_trace_prune,
+        .release_stems = full_extract_trace_release,
+    };
+    static const struct {
+        int extracted;
+        int cancelled;
+        int expected;
+        const char *tail;
+    } cases[] = {
+        {CBM_PIPELINE_ABORT_PRESERVE_DB, CBM_NOT_FOUND, CBM_PIPELINE_ABORT_PRESERVE_DB, "R"},
+        {CBM_PIPELINE_ABORT_PRESERVE_DB, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "R"},
+        {0, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {23, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {-41, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {0, 0, 0, "CIR"},
+        {23, 0, 23, "CIR"},
+        {-41, 0, -41, "CIR"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int parallel = 0; parallel <= 1; parallel++) {
+            full_extract_trace_t trace = {.extracted = cases[i].extracted,
+                                          .cancelled = cases[i].cancelled};
+            int workers = parallel ? 4 : 2;
+            int rc = cbm_rust_complete_full_extraction((cbm_full_build_t *)&trace, workers,
+                                                       parallel != 0, &ops);
+            ASSERT_EQ(rc, cases[i].expected);
+            ASSERT_EQ(trace.workers, workers);
+            ASSERT_EQ(trace.count, strlen(cases[i].tail) + 1);
+            ASSERT_EQ(trace.steps[0], parallel ? 'P' : 'S');
+            ASSERT_STR_EQ(trace.steps + 1, cases[i].tail);
+        }
+    }
+    PASS();
+}
+
+typedef struct {
+    full_extract_trace_t trace;
+    bool seeded_images;
+} full_extract_fixture_t;
+
+static void full_extract_observe_fixture(void *userdata, char step, cbm_gbuf_t *graph) {
+    full_extract_fixture_t *fixture = userdata;
+    full_extract_trace_step(&fixture->trace, step);
+    if (step == 'I') {
+        int64_t orphan = cbm_gbuf_upsert_node(graph, "Image", "completion-orphan",
+                                              "__completion__.orphan", "", 0, 0, "{}");
+        int64_t kept = cbm_gbuf_upsert_node(graph, "Image", "completion-kept",
+                                            "__completion__.kept", "", 0, 0, "{}");
+        int64_t owner = cbm_gbuf_upsert_node(graph, "Service", "completion-owner",
+                                             "__completion__.owner", "", 0, 0, "{}");
+        fixture->seeded_images = orphan > 0 && kept > 0 && owner > 0 &&
+                                 cbm_gbuf_insert_edge(graph, owner, kept, "USAGE", "{}") > 0;
+    }
+}
+
+static int check_full_extract_route(bool parallel, bool stop_after_structure) {
+    char repo[] = "/tmp/cbm_full_extract_completion_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    write_temp_file(repo, "app.py",
+                    "def completion_target():\n    return 1\n\n"
+                    "def completion_caller():\n    return completion_target()\n");
+    if (parallel) {
+        for (int i = 0; i < 51; i++) {
+            char filename[32], content[64];
+            snprintf(filename, sizeof(filename), "pad_%02d.py", i);
+            snprintf(content, sizeof(content), "def completion_pad_%02d():\n    return %d\n", i, i);
+            write_temp_file(repo, filename, content);
+        }
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/index.db", repo);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    XlangEnvSave saved = xlang_env_select(parallel);
+    full_extract_fixture_t fixture = {0};
+    cbm_pipeline_test_full_extract_once(stop_after_structure, full_extract_observe_fixture,
+                                        &fixture);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(db) : NULL;
+    const char *project = cbm_pipeline_project_name(p);
+    int calls = -1, orphan = -1, kept = -1;
+    if (store) {
+        calls = named_edge_count(store, project, "CALLS", "completion_caller", "completion_target");
+        orphan = named_node_count(store, project, "completion-orphan");
+        kept = named_node_count(store, project, "completion-kept");
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+    bool published = cbm_file_exists(db);
+    th_rmtree(repo);
+
+    const char *expected_trace = stop_after_structure ? "BR" : parallel ? "BPCIR" : "BSCIR";
+    ASSERT_EQ(fixture.trace.count, strlen(expected_trace));
+    ASSERT_STR_EQ(fixture.trace.steps, expected_trace);
+    if (stop_after_structure) {
+        ASSERT_EQ(rc, CBM_NOT_FOUND);
+        ASSERT_FALSE(published);
+    } else {
+        ASSERT_EQ(rc, 0);
+        ASSERT_TRUE(fixture.seeded_images);
+        ASSERT_EQ(calls, 1);
+        ASSERT_EQ(orphan, 0);
+        ASSERT_EQ(kept, 1);
+    }
+    PASS();
+}
+
+TEST(pipeline_full_extract_completion_real_routes) {
+    ASSERT_EQ(check_full_extract_route(false, false), 0);
+    ASSERT_EQ(check_full_extract_route(true, false), 0);
+    return check_full_extract_route(false, true);
+}
+
+typedef struct {
+    char steps[64];
+    size_t count;
+    int fail_worker;
+    bool declarations_failed;
+    bool over_budget;
+    bool cancelled;
+    int merged_nodes;
+    int reported_nodes;
+    int reported_errors;
+} extract_aggregate_trace_t;
+
+static extract_aggregate_trace_t *extract_aggregate_step(cbm_extract_aggregate_t *run, char step) {
+    extract_aggregate_trace_t *trace = (extract_aggregate_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static bool extract_aggregate_has_buffer(cbm_extract_aggregate_t *run, int worker) {
+    extract_aggregate_step(run, (char)('0' + worker));
+    return worker != 1;
+}
+
+static int extract_aggregate_merge_buffer(cbm_extract_aggregate_t *run, int worker) {
+    return extract_aggregate_step(run, (char)('a' + worker))->fail_worker == worker ? -19 : 0;
+}
+
+static cbm_extract_totals_t extract_aggregate_release_buffer(cbm_extract_aggregate_t *run,
+                                                             int worker) {
+    extract_aggregate_step(run, (char)('A' + worker));
+    return (cbm_extract_totals_t){.nodes = worker + 1, .errors = (worker + 1) * 2};
+}
+
+static void extract_aggregate_finish_merge(cbm_extract_aggregate_t *run, int nodes) {
+    extract_aggregate_step(run, 'M')->merged_nodes = nodes;
+}
+
+static int extract_aggregate_diagnostic_count(cbm_extract_aggregate_t *run, int worker) {
+    static const int counts[] = {1, 2, 0, 1};
+    (void)run;
+    return counts[worker];
+}
+
+static void extract_aggregate_drain_diagnostic(cbm_extract_aggregate_t *run, int worker,
+                                               int record) {
+    static const char records[][2] = {{'u'}, {'w', 'x'}, {0}, {'z'}};
+    extract_aggregate_step(run, records[worker][record]);
+}
+
+static void extract_aggregate_release_worker_diagnostics(cbm_extract_aggregate_t *run, int worker) {
+    extract_aggregate_step(run, (char)('k' + worker));
+}
+
+static void extract_aggregate_release_diagnostics(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'E');
+}
+
+static void extract_aggregate_merge_packages(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'P');
+}
+
+static void extract_aggregate_release_workers(cbm_extract_aggregate_t *run) {
+    extract_aggregate_step(run, 'W');
+}
+
+static bool extract_aggregate_declarations_failed(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'T')->declarations_failed;
+}
+
+static bool extract_aggregate_over_budget(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'B')->over_budget;
+}
+
+static bool extract_aggregate_check_cancelled(cbm_extract_aggregate_t *run) {
+    return extract_aggregate_step(run, 'X')->cancelled;
+}
+
+static void extract_aggregate_report_failure(cbm_extract_aggregate_t *run, bool declarations) {
+    extract_aggregate_step(run, declarations ? 'Y' : 'F');
+}
+
+static void extract_aggregate_report_success(cbm_extract_aggregate_t *run, int nodes, int errors) {
+    extract_aggregate_trace_t *trace = extract_aggregate_step(run, 'S');
+    trace->reported_nodes = nodes;
+    trace->reported_errors = errors;
+}
+
+TEST(pipeline_parallel_extract_aggregation_order) {
+    static const cbm_extract_aggregate_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .abort_over_budget = CBM_PIPELINE_ABORT_OVER_BUDGET,
+        .not_found = CBM_NOT_FOUND,
+        .has_buffer = extract_aggregate_has_buffer,
+        .merge_buffer = extract_aggregate_merge_buffer,
+        .release_buffer = extract_aggregate_release_buffer,
+        .finish_merge = extract_aggregate_finish_merge,
+        .diagnostic_count = extract_aggregate_diagnostic_count,
+        .drain_diagnostic = extract_aggregate_drain_diagnostic,
+        .release_worker_diagnostics = extract_aggregate_release_worker_diagnostics,
+        .release_diagnostics = extract_aggregate_release_diagnostics,
+        .merge_packages = extract_aggregate_merge_packages,
+        .release_workers = extract_aggregate_release_workers,
+        .declarations_failed = extract_aggregate_declarations_failed,
+        .over_budget = extract_aggregate_over_budget,
+        .cancelled = extract_aggregate_check_cancelled,
+        .report_failure = extract_aggregate_report_failure,
+        .report_success = extract_aggregate_report_success,
+    };
+    static const struct {
+        int fail_worker;
+        bool have_diagnostics;
+        bool declarations;
+        bool budget;
+        bool cancelled;
+        int expected_status;
+        const char *expected_steps;
+    } cases[] = {
+        {-1, true, false, false, false, 0, "0aA12cC3dDMukwxlmznEPWTBXS"},
+        {-1, false, false, false, false, 0, "0aA12cC3dDMPWTBXS"},
+        {-1, true, false, false, true, CBM_NOT_FOUND, "0aA12cC3dDMukwxlmznEPWTBX"},
+        {2, true, false, false, true, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12cC3DMukwxlmznEPWTBF"},
+        {0, true, false, false, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12C3DMukwxlmznEPWTBF"},
+        {2, true, false, true, true, CBM_PIPELINE_ABORT_OVER_BUDGET, "0aA12cC3DMukwxlmznEPWTB"},
+        {2, true, true, true, true, CBM_PIPELINE_ABORT_PRESERVE_DB, "0aA12cC3DMukwxlmznEPWTY"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        extract_aggregate_trace_t trace = {
+            .fail_worker = cases[i].fail_worker,
+            .declarations_failed = cases[i].declarations,
+            .over_budget = cases[i].budget,
+            .cancelled = cases[i].cancelled,
+            .reported_nodes = -1,
+            .reported_errors = -1,
+        };
+        int rc = mori_extract_aggregate((cbm_extract_aggregate_t *)&trace, 4,
+                                        cases[i].have_diagnostics, &ops);
+        ASSERT_EQ(rc, cases[i].expected_status);
+        ASSERT_EQ(trace.count, strlen(cases[i].expected_steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].expected_steps);
+        ASSERT_EQ(trace.merged_nodes, 8);
+        ASSERT_EQ(trace.reported_nodes, rc == 0 ? 8 : -1);
+        ASSERT_EQ(trace.reported_errors, rc == 0 ? 16 : -1);
+    }
+    PASS();
+}
+
+TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
+    char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db_path, sizeof(db_path), "%s/closure.db", tmp);
+    snprintf(source_path, sizeof(source_path), "%s/lib.ts", tmp);
+    snprintf(late_path, sizeof(late_path), "%s/late.ts", tmp);
+    closure_probe_repo(tmp);
+
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, baseline, sizeof(baseline)), CBM_STORE_OK);
+
+    /* Both edits preserve the exported surface and select closure repair. */
+    ASSERT_EQ(th_write_file(source_path, "export function closureProbeHelper(x: number): string {\n"
+                                         "  return String(x + 1);\n"
+                                         "}\n"),
+              0);
+    manifest_race_mutation_t mutation = {
+        .path = source_path,
+        .replacement = "export function closureProbeHelper(x: number): string {\n"
+                       "  return String(x + 2);\n"
+                       "}\n",
+        .write_rc = -1,
+    };
+    manifest_race_mutation_t addition = {
+        .path = late_path,
+        .replacement = "export const late = 1;\n",
+        .write_rc = -1,
+    };
+    enum { SOURCE_CHANGED, DISCOVERY_LIMIT, CANCEL_BEFORE_MANIFEST, CANCEL_AFTER_PREPARE, END };
+    for (int fault = SOURCE_CHANGED; fault < END; fault++) {
+        p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        if (fault == SOURCE_CHANGED) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &mutation);
+        } else if (fault == DISCOVERY_LIMIT) {
+            cbm_index_resource_policy_t policy;
+            cbm_index_policy_init(&policy);
+            policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 3};
+            cbm_pipeline_set_resource_policy(p, &policy);
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &addition);
+        } else if (fault == CANCEL_BEFORE_MANIFEST) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(cancel_before_final_manifest,
+                                                                     p);
+        } else {
+            cbm_pipeline_incremental_test_cancel_after_destination_prepare_once();
+        }
+        int rc = cbm_pipeline_run(p);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        cbm_pipeline_free(p);
+        cbm_pipeline_incremental_test_reset_faults();
+
+        if (fault == DISCOVERY_LIMIT) {
+            ASSERT_EQ(addition.write_rc, 0);
+            ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+            ASSERT_EQ(cbm_unlink(late_path), 0);
+        } else {
+            ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+        }
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+        ASSERT_STR_EQ(observed, baseline);
+        ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    }
+    ASSERT_EQ(mutation.write_rc, 0);
+
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(baseline, observed) != 0);
+    ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+    PASS();
+}
+
+typedef struct {
+    char steps[12];
+    size_t count;
+    int build_status;
+    bool equal;
+    manifest_race_mutation_t *mutation;
+} final_manifest_trace_t;
+
+static void final_manifest_trace_step(void *userdata, char step) {
+    final_manifest_trace_t *trace = userdata;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    if (step == 'H' && trace->mutation) {
+        /* An incremental closure also has a final-manifest hook. Arm the
+         * mutation when the full-build gate has actually been entered. */
+        cbm_pipeline_incremental_test_before_final_manifest_once(
+            mutate_semantic_input_before_final_manifest, trace->mutation);
+    }
+}
+
+#define TRACE_FINAL_MANIFEST_ACTION(name, step)        \
+    static void name(cbm_final_manifest_gate_t *run) { \
+        final_manifest_trace_step(run, step);          \
+    }
+TRACE_FINAL_MANIFEST_ACTION(final_manifest_trace_before, 'H')
+TRACE_FINAL_MANIFEST_ACTION(final_manifest_trace_mark, 'M')
+TRACE_FINAL_MANIFEST_ACTION(final_manifest_trace_build_error, 'E')
+TRACE_FINAL_MANIFEST_ACTION(final_manifest_trace_mismatch, 'L')
+TRACE_FINAL_MANIFEST_ACTION(final_manifest_trace_release, 'R')
+#undef TRACE_FINAL_MANIFEST_ACTION
+
+static int final_manifest_trace_build(cbm_final_manifest_gate_t *run) {
+    final_manifest_trace_step(run, 'B');
+    return ((final_manifest_trace_t *)run)->build_status;
+}
+
+static bool final_manifest_trace_equal_ordinary(cbm_final_manifest_gate_t *run) {
+    final_manifest_trace_step(run, 'O');
+    return ((final_manifest_trace_t *)run)->equal;
+}
+
+static bool final_manifest_trace_equal_frozen(cbm_final_manifest_gate_t *run) {
+    final_manifest_trace_step(run, 'F');
+    return ((final_manifest_trace_t *)run)->equal;
+}
+
+TEST(pipeline_full_final_manifest_gate_order) {
+    static const cbm_final_manifest_gate_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .before_manifest = final_manifest_trace_before,
+        .build = final_manifest_trace_build,
+        .equal_ordinary = final_manifest_trace_equal_ordinary,
+        .equal_frozen = final_manifest_trace_equal_frozen,
+        .mark_frozen_mismatch = final_manifest_trace_mark,
+        .report_build_error = final_manifest_trace_build_error,
+        .report_mismatch = final_manifest_trace_mismatch,
+        .release = final_manifest_trace_release,
+    };
+    static const struct {
+        bool frozen;
+        int built;
+        bool equal;
+        int expected_status;
+        const char *expected_steps;
+    } cases[] = {
+        {false, 0, true, 0, "HBO"},
+        {true, 0, true, 0, "HBF"},
+        {false, 0, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "HBOLR"},
+        {true, 0, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "HBFMLR"},
+        {false, CBM_DISCOVER_LIMIT_EXCEEDED, false, CBM_PIPELINE_RESOURCE_LIMIT, "HBE"},
+        {true, CBM_DISCOVER_LIMIT_EXCEEDED, false, CBM_PIPELINE_RESOURCE_LIMIT, "HBE"},
+        {false, CBM_NOT_FOUND, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "HBE"},
+        {true, CBM_NOT_FOUND, false, CBM_PIPELINE_ABORT_PRESERVE_DB, "HBE"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        final_manifest_trace_t trace = {.build_status = cases[i].built, .equal = cases[i].equal};
+        int rc =
+            mori_final_manifest_gate((cbm_final_manifest_gate_t *)&trace, cases[i].frozen, &ops);
+        ASSERT_EQ(rc, cases[i].expected_status);
+        ASSERT_EQ(trace.count, strlen(cases[i].expected_steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].expected_steps);
+    }
+    PASS();
+}
+
 TEST(pipeline_late_source_limit_preserves_previous_generation) {
     char *repo = th_mktempdir("cbm_pipeline_late_limit");
     ASSERT_NOT_NULL(repo);
@@ -8299,28 +11100,63 @@ TEST(pipeline_late_source_limit_preserves_previous_generation) {
         .replacement = "late = 2\n",
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(pipeline);
     cbm_index_resource_policy_t policy;
     cbm_index_policy_init(&policy);
     policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
     cbm_pipeline_set_resource_policy(pipeline, &policy);
+    final_manifest_trace_t limited = {.mutation = &mutation};
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &limited);
     int rc = cbm_pipeline_run(pipeline);
     cbm_index_resource_violation_t violation = {0};
     cbm_pipeline_get_resource_violation(pipeline, &violation);
     cbm_pipeline_free(pipeline);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
+    bool rejected_candidate = !cbm_file_exists(db_path);
+    int rejected_stages = count_generation_stage_artifacts(repo, "index.db");
+
+    pipeline = cbm_pipeline_new(repo, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    final_manifest_trace_t retry = {0};
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &retry);
+    int retried = cbm_pipeline_run(pipeline);
+    cbm_pipeline_free(pipeline);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    bool published = cbm_file_exists(db_path);
+    int retry_stages = count_generation_stage_artifacts(repo, "index.db");
+    th_cleanup(repo);
 
     ASSERT_EQ(mutation.write_rc, 0);
     ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
     ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
     ASSERT_EQ(violation.observed, 2);
     ASSERT_EQ(violation.limit, 1);
-    ASSERT_FALSE(cbm_file_exists(db_path));
-    th_cleanup(repo);
+    ASSERT_STR_EQ(limited.steps, "HBE");
+    ASSERT_TRUE(rejected_candidate);
+    ASSERT_EQ(rejected_stages, 0);
+    ASSERT_EQ(retried, 0);
+    ASSERT_STR_EQ(retry.steps, "HBODW");
+    ASSERT_TRUE(published);
+    ASSERT_EQ(retry_stages, 0);
     PASS();
+}
+
+static bool final_manifest_saved_hash(const char *path, const char *project, const char *source) {
+    cbm_store_t *store = cbm_store_open_path_query(path);
+    if (!store) {
+        return false;
+    }
+    cbm_file_hash_t hash = {0};
+    char expected[65];
+    size_t size = strlen(source);
+    cbm_sha256_hex(source, size, expected);
+    bool ok = cbm_store_get_file_hash(store, project, "generation.py", &hash) == CBM_STORE_OK &&
+              hash.sha256 && strcmp(hash.sha256, expected) == 0 && hash.size == (int64_t)size;
+    cbm_store_clear_file_hash(&hash);
+    cbm_store_close(store);
+    return ok;
 }
 
 /* A graph and its exact manifest are one generation. If source bytes change
@@ -8332,9 +11168,11 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     char source_path[512];
     char db_path[512];
+    const char *stable_source = "def StableGeneration():\n    return 1\n";
+    const char *final_source = "def FinalGeneration():\n    return 3\n";
     snprintf(source_path, sizeof(source_path), "%s/generation.py", tmp);
     snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
-    ASSERT_EQ(th_write_file(source_path, "def StableGeneration():\n    return 1\n"), 0);
+    ASSERT_EQ(th_write_file(source_path, stable_source), 0);
 
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
@@ -8343,19 +11181,29 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
     cbm_pipeline_free(baseline);
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db_path, &before_len);
 
     ASSERT_EQ(th_write_file(source_path, "def ExtractedGeneration():\n    return 2\n"), 0);
     manifest_race_mutation_t mutation = {
         .path = source_path,
-        .replacement = "def FinalGeneration():\n    return 3\n",
+        .replacement = final_source,
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    final_manifest_trace_t rejected = {.mutation = &mutation};
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &rejected);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    cbm_pipeline_incremental_test_reset_faults();
+    unsigned char *after = read_file_bytes(db_path, &after_len);
+    bool preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    bool raced_hash = final_manifest_saved_hash(db_path, project, stable_source);
     int raced_stable = -1;
     int raced_extracted = -1;
     observe_named_generation(db_path, project, "StableGeneration", "ExtractedGeneration",
@@ -8364,8 +11212,12 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
 
     cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(retry);
+    final_manifest_trace_t accepted = {0};
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &accepted);
     int retry_rc = cbm_pipeline_run(retry);
     cbm_pipeline_free(retry);
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    bool retry_hash = final_manifest_saved_hash(db_path, project, final_source);
     int retry_stable = -1;
     int retry_final = -1;
     observe_named_generation(db_path, project, "StableGeneration", "FinalGeneration", &retry_stable,
@@ -8376,10 +11228,15 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
 
     ASSERT_EQ(mutation.write_rc, 0);
     ASSERT_EQ(raced_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_STR_EQ(rejected.steps, "HBOLR");
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(raced_hash);
     ASSERT_EQ(raced_stable, 1);
     ASSERT_EQ(raced_extracted, 0);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
+    ASSERT_STR_EQ(accepted.steps, "HBODW");
+    ASSERT_TRUE(retry_hash);
     ASSERT_EQ(retry_stable, 0);
     ASSERT_EQ(retry_final, 1);
     ASSERT_EQ(retry_stage_count, 0);
@@ -9415,35 +12272,27 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
     cbm_store_free_coverage(rows, row_count);
     cbm_store_coverage_meta_clear(&meta);
     cbm_store_close(store);
-    /* A partial repair cannot fill an omitted signal for unchanged files. */
+    /* Incomplete capture requires rebuilding instead of reusing missing rows. */
     write_temp_file(tmp, "changed.py", "def NewCoverage():\n    return 2\n");
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
-    cbm_pipeline_t *partial = cbm_pipeline_new(tmp, db_path, CBM_MODE_FAST);
-    ASSERT_NOT_NULL(partial);
-    ASSERT_EQ(cbm_pipeline_run(partial), 0);
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    cbm_pipeline_free(partial);
+    cbm_pipeline_t *rebuilt = cbm_pipeline_new(tmp, db_path, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(rebuilt);
+    ASSERT_EQ(cbm_pipeline_run(rebuilt), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    cbm_pipeline_free(rebuilt);
     store = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(store);
     ASSERT_EQ(cbm_store_coverage_meta_get(store, project, &meta), CBM_STORE_OK);
     ASSERT_STR_EQ(meta.recording_status, "complete");
-    ASSERT_FALSE(meta.unresolved_calls_complete);
+    ASSERT_TRUE(meta.unresolved_calls_complete);
     cbm_store_coverage_meta_clear(&meta);
     rows = NULL;
     row_count = 0;
     ASSERT_EQ(cbm_store_coverage_get_path(store, project, "generation.py", &rows, &row_count),
               CBM_STORE_OK);
-    ASSERT_EQ(row_count, 1);
-    ASSERT_STR_EQ(rows[0].kind, "parse_partial");
+    ASSERT_EQ(row_count, 0);
     cbm_store_free_coverage(rows, row_count);
     cbm_store_close(store);
-    cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_t *repair = cbm_pipeline_new(tmp, db_path, CBM_MODE_FAST);
-    ASSERT_NOT_NULL(repair);
-    ASSERT_EQ(cbm_pipeline_run(repair), 0);
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
-    cbm_pipeline_free(repair);
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *unchanged = cbm_pipeline_new(tmp, db_path, CBM_MODE_FAST);
     ASSERT_NOT_NULL(unchanged);
@@ -10116,8 +12965,8 @@ TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generatio
     PASS();
 }
 
-/* Keep the legacy partial route test-only so its fail-closed behavior remains
- * covered even though production semantic changes now force a full rebuild. */
+/* An incremental request can fall back to a full dump. A failure after
+ * writing the stage must preserve the serving graph and allow a clean retry. */
 TEST(pipeline_incremental_persist_failure_preserves_previous_generation_and_retries) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_incr_fail_XXXXXX");
@@ -10136,7 +12985,6 @@ TEST(pipeline_incremental_persist_failure_preserves_previous_generation_and_retr
 
     write_temp_file(tmp, "generation.py",
                     "def AfterIncrementalPersist():\n    return 2\n# changed generation\n");
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
     cbm_pipeline_incremental_test_fail_after_stage_dump_once();
     cbm_pipeline_t *faulted = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(faulted);
@@ -10164,7 +13012,7 @@ TEST(pipeline_incremental_persist_failure_preserves_previous_generation_and_retr
     th_rmtree(tmp);
 
     ASSERT_EQ(faulted_rc, CBM_PIPELINE_PERSIST_FAILED);
-    ASSERT_EQ(faulted_route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(faulted_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_EQ(faulted_before, 1);
     ASSERT_EQ(faulted_after, 0);
     ASSERT_EQ(faulted_stage_count, 0);
@@ -10198,8 +13046,7 @@ TEST(pipeline_incremental_successful_publication_preserves_adr) {
     cbm_store_close(adr_store);
 
     write_temp_file(tmp, "generation.py",
-                    "def AfterAdrIncremental():\n    return 2\n# changed generation\n");
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
+                    "def BeforeAdrIncremental():\n    return 2\n# changed generation\n");
     cbm_pipeline_t *incremental = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(incremental);
     int run_rc = cbm_pipeline_run(incremental);
@@ -10216,7 +13063,7 @@ TEST(pipeline_incremental_successful_publication_preserves_adr) {
     th_rmtree(tmp);
 
     ASSERT_EQ(run_rc, 0);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_TRUE(adr_matches);
     PASS();
 }
@@ -10970,7 +13817,7 @@ static void observe_incremental_generation(const char *db_path, const char *proj
                                            int *after_count) {
     *before_count = -1;
     *after_count = -1;
-    cbm_store_t *store = cbm_store_open_path(db_path);
+    cbm_store_t *store = cbm_store_open_path_query(db_path);
     if (!store || !project) {
         if (store) {
             cbm_store_close(store);
@@ -10981,34 +13828,38 @@ static void observe_incremental_generation(const char *db_path, const char *proj
     int before = 0;
     int after = 0;
     for (int i = 0; i < generation_size; i++) {
-        char before_name[32];
-        char after_name[32];
-        snprintf(before_name, sizeof(before_name), "Before%02d", i);
-        snprintf(after_name, sizeof(after_name), "After%02d", i);
-        int before_nodes = named_node_count(store, project, before_name);
-        int after_nodes = named_node_count(store, project, after_name);
-        if (before_nodes < 0 || after_nodes < 0) {
+        char name[32];
+        snprintf(name, sizeof(name), "Stable%02d", i);
+        cbm_node_t *nodes = NULL;
+        int count = 0;
+        if (cbm_store_find_nodes_by_name(store, project, name, &nodes, &count) != CBM_STORE_OK ||
+            count != 1) {
+            cbm_store_free_nodes(nodes, count);
             cbm_store_close(store);
             return;
         }
-        before += before_nodes;
-        after += after_nodes;
+        before += nodes[0].start_line == 1;
+        after += nodes[0].start_line == 2;
+        cbm_store_free_nodes(nodes, count);
     }
     cbm_store_close(store);
     *before_count = before;
     *after_count = after;
 }
 
-/* A parallel incremental run must preserve its prior database when the
- * per-file result cache cannot be allocated. A clean retry must then converge
- * to the new generation.
- *
- * RED before fail-closed propagation: the injected allocation failure skips
- * extract/resolve, but the caller dumps the already-purged graph, advances all
- * file hashes, and returns 0. The second graph is empty and the third run is a
- * no-op instead of recovering the missing definitions. */
+static atomic_bool observed_incremental_cache_failure;
+
+static void observe_incremental_cache_failure(const char *line) {
+    if (line && strstr(line, "result_cache_alloc")) {
+        atomic_store(&observed_incremental_cache_failure, true);
+    }
+}
+
+/* A parallel closure that cannot allocate its result cache falls back to a full
+ * rebuild. If that rebuild also fails before publication, the served generation
+ * must survive intact and a clean retry must still repair the changed files. */
 TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_retries) {
-    enum { GENERATION_SIZE = 51 };
+    enum { GENERATION_SIZE = 51, DISCOVERED_FILES = 180 };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_incr_cache_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -11024,11 +13875,11 @@ TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_r
     cbm_setenv("CBM_WORKERS", "4", 1);
 
     int setup_ok = 1;
-    for (int i = 0; setup_ok && i < GENERATION_SIZE; i++) {
+    for (int i = 0; setup_ok && i < DISCOVERED_FILES; i++) {
         char path[512];
         char source[128];
         snprintf(path, sizeof(path), "%s/generation_%02d.py", tmp, i);
-        snprintf(source, sizeof(source), "def Before%02d():\n    return %d\n", i, i);
+        snprintf(source, sizeof(source), "def Stable%02d():\n    return %d\n", i, i);
         setup_ok = th_write_file(path, source) == 0;
     }
 
@@ -11047,25 +13898,32 @@ TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_r
         }
     }
 
+    size_t baseline_len = 0;
+    unsigned char *baseline_db = read_file_bytes(db_path, &baseline_len);
     int edit_ok = setup_ok && first_rc == 0;
     for (int i = 0; edit_ok && i < GENERATION_SIZE; i++) {
         char path[512];
         char source[160];
         snprintf(path, sizeof(path), "%s/generation_%02d.py", tmp, i);
         snprintf(source, sizeof(source),
-                 "def After%02d():\n    return %d\n# edited generation %02d\n", i, i, i);
+                 "\ndef Stable%02d():\n    return %d\n# edited generation %02d\n", i, i, i);
         edit_ok = th_write_file(path, source) == 0;
     }
 
     int second_rc = -1;
     int second_before = -1;
     int second_after = -1;
+    cbm_incremental_route_t second_route = CBM_INCREMENTAL_ROUTE_NONE;
+    atomic_store(&observed_incremental_cache_failure, false);
     if (edit_ok) {
         cbm_pipeline_incremental_test_fail_result_cache_alloc_once();
-        cbm_pipeline_incremental_test_force_legacy_partial_once();
+        cbm_pipeline_incremental_test_fail_after_stage_dump_once();
         cbm_pipeline_t *second = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
         if (second) {
+            cbm_log_set_sink_ex(observe_incremental_cache_failure, CBM_LOG_SINK_TEE);
             second_rc = cbm_pipeline_run(second);
+            cbm_log_set_sink(NULL);
+            second_route = cbm_pipeline_incremental_test_last_route();
             observe_incremental_generation(db_path, cbm_pipeline_project_name(second),
                                            GENERATION_SIZE, &second_before, &second_after);
             cbm_pipeline_free(second);
@@ -11073,13 +13931,22 @@ TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_r
     }
     cbm_pipeline_incremental_test_reset_faults();
 
+    size_t faulted_len = 0;
+    unsigned char *faulted_db = read_file_bytes(db_path, &faulted_len);
+    bool db_preserved = baseline_db && faulted_db && baseline_len == faulted_len &&
+                        memcmp(baseline_db, faulted_db, baseline_len) == 0;
+    free(baseline_db);
+    free(faulted_db);
+
     int third_rc = -1;
     int retry_before = -1;
     int retry_after = -1;
+    cbm_incremental_route_t retry_route = CBM_INCREMENTAL_ROUTE_NONE;
     if (edit_ok) {
         cbm_pipeline_t *third = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
         if (third) {
             third_rc = cbm_pipeline_run(third);
+            retry_route = cbm_pipeline_incremental_test_last_route();
             observe_incremental_generation(db_path, cbm_pipeline_project_name(third),
                                            GENERATION_SIZE, &retry_before, &retry_after);
             cbm_pipeline_free(third);
@@ -11101,7 +13968,7 @@ TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_r
     }
     th_rmtree(tmp);
 
-    bool second_is_preserved_failure = second_rc == CBM_PIPELINE_ABORT_PRESERVE_DB &&
+    bool second_is_preserved_failure = second_rc == CBM_PIPELINE_PERSIST_FAILED &&
                                        second_before == GENERATION_SIZE && second_after == 0;
     if (!second_is_preserved_failure) {
         printf("  incremental cache failure diagnostic: rc=%d before=%d after=%d\n", second_rc,
@@ -11113,8 +13980,12 @@ TEST(pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_r
     ASSERT_EQ(baseline_before, GENERATION_SIZE);
     ASSERT_EQ(baseline_after, 0);
     ASSERT_TRUE(edit_ok);
+    ASSERT_TRUE(atomic_load(&observed_incremental_cache_failure));
+    ASSERT_EQ(second_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_TRUE(second_is_preserved_failure);
+    ASSERT_TRUE(db_preserved);
     ASSERT_EQ(third_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(retry_before, 0);
     ASSERT_EQ(retry_after, GENERATION_SIZE);
     PASS();
@@ -28017,7 +30888,7 @@ TEST(project_name_uniqueness) {
     PASS();
 }
 
-/* ── Git diff helpers (pass_gitdiff.c) ─────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ────────────────────────────── */
 
 TEST(gitdiff_parse_range_with_count) {
     int start, count;
@@ -28165,7 +31036,7 @@ TEST(gitdiff_parse_hunks_deletion) {
     PASS();
 }
 
-/* ── Config helpers (pass_configures.c) ───────────────────────── */
+/* ── Config helpers (configures.rs) ───────────────────────── */
 
 TEST(configures_is_env_var_name) {
     ASSERT(cbm_is_env_var_name("DATABASE_URL"));
@@ -28557,7 +31428,7 @@ TEST(decorator_tags_java_class_methods) {
     PASS();
 }
 
-/* ── Compile commands helpers (pass_compile_commands.c) ────────── */
+/* ── Compile commands helpers (compile_commands.rs) ────────────── */
 
 TEST(compile_commands_split_command) {
     char *args[16];
@@ -31063,6 +33934,87 @@ TEST(full_reindex_preserves_exact_long_db_path) {
 }
 #endif
 
+TEST(pipeline_promoted_snapshot_limit_preserves_live_generation) {
+    char tmp[] = "/tmp/cbm_promoted_snapshot_limit_XXXXXX";
+    char db[512], imported[512];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    snprintf(imported, sizeof(imported), "%s/imported.db", tmp);
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "main.go"), "package main\n\nfunc main() {}\n"), 0);
+    ASSERT_TRUE(cbm_mkdir_p(TH_PATH(tmp, "tools"), 0755));
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "tools/util.go"),
+                            "package tools\n\nfunc StoredBefore() string { return \"old\" }\n"),
+              0);
+
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    cbm_pipeline_set_persistence(pipeline, true);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char *project = strdup(cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+    ASSERT_NOT_NULL(project);
+    ASSERT_TRUE(cbm_artifact_exists(tmp));
+    size_t original_size = 0, preserved_size = 0;
+    unsigned char *original = read_file_bytes(db, &original_size);
+    ASSERT_NOT_NULL(original);
+
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "tools/util.go"),
+                            "package tools\n\nfunc StoredAfter() string { return \"new\" }\n"),
+              0);
+    cbm_index_resource_policy_t policy;
+    cbm_index_policy_init(&policy);
+    policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
+    const cbm_index_mode_t modes[] = {CBM_MODE_FAST, CBM_MODE_FULL};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        cbm_pipeline_incremental_test_reset_faults();
+        pipeline = cbm_pipeline_new(tmp, db, modes[i]);
+        ASSERT_NOT_NULL(pipeline);
+        cbm_pipeline_set_resource_policy(pipeline, &policy);
+        artifact_publish_observer_t publish = {0};
+        ASSERT_EQ(run_observing_artifact_publish(pipeline, &publish), CBM_PIPELINE_RESOURCE_LIMIT);
+        cbm_index_resource_violation_t violation = {0};
+        cbm_pipeline_get_resource_violation(pipeline, &violation);
+        ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
+        ASSERT_EQ(violation.limit, 1);
+        ASSERT_EQ(violation.observed, 2);
+        ASSERT_EQ(cbm_pipeline_get_mode(pipeline), CBM_MODE_FULL);
+        /* The exclusion survives only when requested discovery completed. */
+        ASSERT_EQ(pipeline_reports_excluded_dir(pipeline, "tools"), modes[i] == CBM_MODE_FAST);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_NONE);
+        ASSERT_EQ(publish.rename_calls, 0);
+        ASSERT_EQ(publish.export_count, 0);
+        cbm_pipeline_free(pipeline);
+        ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
+    }
+
+    unsigned char *preserved = read_file_bytes(db, &preserved_size);
+    bool same_db = preserved && original_size == preserved_size &&
+                   memcmp(original, preserved, original_size) == 0;
+    free(original);
+    free(preserved);
+    imported_generation_t artifact = import_artifact_generation(tmp, imported, project);
+    cbm_pipeline_incremental_test_reset_faults();
+    observed_fast_run_t retry = run_observed_fast_pipeline(tmp, db);
+    int old_nodes = -1, new_nodes = -1;
+    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
+    bool still_full = stored_mode_is_full(db, project);
+    cbm_pipeline_incremental_test_reset_faults();
+    free(project);
+    th_rmtree(tmp);
+
+    ASSERT_TRUE(same_db);
+    ASSERT_EQ(artifact.rc, 0);
+    ASSERT_EQ(artifact.before_nodes, 1);
+    ASSERT_EQ(artifact.after_nodes, 0);
+    ASSERT_EQ(retry.rc, 0);
+    ASSERT_EQ(retry.route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(retry.tools_excluded);
+    ASSERT_TRUE(still_full);
+    ASSERT_EQ(old_nodes, 0);
+    ASSERT_EQ(new_nodes, 1);
+    PASS();
+}
+
 TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete) {
     char tmpdir[256];
     char artifact_tmpdir[256];
@@ -32097,33 +35049,142 @@ static bool mutate_backpressure_fixture(void) {
     return true;
 }
 
-/* Whole-file read for byte-identity assertions on a published database. */
-static unsigned char *read_file_bytes(const char *path, size_t *len_out) {
-    *len_out = 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return NULL;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum { EXTRACT_MERGE_FIXTURE_FILES = 64 };
+
+typedef struct {
+    char sha[65];
+    size_t size;
+} extract_merge_fixture_hash_t;
+
+static bool extract_merge_fixture_hashes(extract_merge_fixture_hash_t *hashes) {
+    for (int i = 0; i < EXTRACT_MERGE_FIXTURE_FILES; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/f%02d.go", g_tmpdir, i);
+        unsigned char *bytes = read_file_bytes(path, &hashes[i].size);
+        if (!bytes) {
+            return false;
+        }
+        cbm_sha256_hex(bytes, hashes[i].size, hashes[i].sha);
+        free(bytes);
     }
-    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (size < 0) {
-        fclose(f);
-        return NULL;
-    }
-    rewind(f);
-    unsigned char *buf = malloc((size_t)size + 1);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, (size_t)size, f);
-    fclose(f);
-    if (got != (size_t)size) {
-        free(buf);
-        return NULL;
-    }
-    *len_out = got;
-    return buf;
+    return true;
 }
+
+static bool extract_merge_fixture_generation(const char *db, const char *project,
+                                             const extract_merge_fixture_hash_t *hashes,
+                                             bool edited) {
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    if (!store) {
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; ok && i < EXTRACT_MERGE_FIXTURE_FILES; i++) {
+        char path[32], existing[32], added[32];
+        snprintf(path, sizeof(path), "f%02d.go", i);
+        snprintf(existing, sizeof(existing), "F%02d", i);
+        snprintf(added, sizeof(added), "G%02d", i);
+        cbm_file_hash_t hash = {0};
+        ok = cbm_store_get_file_hash(store, project, path, &hash) == CBM_STORE_OK && hash.sha256 &&
+             strcmp(hash.sha256, hashes[i].sha) == 0 && hash.size == (int64_t)hashes[i].size &&
+             named_node_count(store, project, existing) == 1 &&
+             named_node_count(store, project, added) == (edited ? 1 : 0);
+        cbm_store_clear_file_hash(&hash);
+    }
+    if (ok && edited) {
+        ok = named_edge_count(store, project, "CALLS", "G00", "F00") == 1;
+    }
+    cbm_store_close(store);
+    return ok;
+}
+
+typedef struct {
+    full_extract_trace_t trace;
+    bool arm_fault;
+    bool stale_fault;
+} extract_merge_observation_t;
+
+static void extract_merge_observe_route(void *userdata, char step, cbm_gbuf_t *graph) {
+    (void)graph;
+    extract_merge_observation_t *observation = userdata;
+    full_extract_trace_step(&observation->trace, step);
+    /* The incremental closure probe can also merge extraction buffers. */
+    if (step == 'P' && observation->arm_fault) {
+        observation->stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(true);
+        observation->arm_fault = false;
+    }
+}
+
+TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation) {
+    ASSERT_TRUE(write_backpressure_fixture());
+    char db[512], project[256];
+    snprintf(db, sizeof(db), "%s/merge-fault.db", g_tmpdir);
+    extract_merge_fixture_hash_t old_hashes[EXTRACT_MERGE_FIXTURE_FILES];
+    extract_merge_fixture_hash_t new_hashes[EXTRACT_MERGE_FIXTURE_FILES];
+    ASSERT_TRUE(extract_merge_fixture_hashes(old_hashes));
+    cbm_pipeline_t *p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+
+    XlangEnvSave saved = xlang_env_select(true);
+    int seeded = cbm_pipeline_run(p);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seeded, 0);
+    ASSERT_TRUE(extract_merge_fixture_generation(db, project, old_hashes, false));
+    ASSERT_TRUE(mutate_backpressure_fixture());
+    ASSERT_TRUE(extract_merge_fixture_hashes(new_hashes));
+
+    size_t old_len = 0, fault_len = 0;
+    unsigned char *old_db = read_file_bytes(db, &old_len);
+    p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    saved = xlang_env_select(true);
+    bool stale_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
+    extract_merge_observation_t fault = {.arm_fault = true};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &fault);
+    int faulted = cbm_pipeline_run(p);
+    bool unused_fault = cbm_pipeline_test_parallel_extract_merge_fault_once(false);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    unsigned char *fault_db = read_file_bytes(db, &fault_len);
+    bool preserved =
+        old_db && fault_db && old_len == fault_len && memcmp(old_db, fault_db, old_len) == 0;
+    free(old_db);
+    free(fault_db);
+    int fault_stages = count_generation_stage_artifacts(g_tmpdir, "merge-fault.db");
+    bool old_generation = extract_merge_fixture_generation(db, project, old_hashes, false);
+
+    p = cbm_pipeline_new(g_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    saved = xlang_env_select(true);
+    extract_merge_observation_t retry = {0};
+    cbm_pipeline_test_full_extract_once(false, extract_merge_observe_route, &retry);
+    int retried = cbm_pipeline_run(p);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_pipeline_free(p);
+    bool new_generation = extract_merge_fixture_generation(db, project, new_hashes, true);
+    int retry_stages = count_generation_stage_artifacts(g_tmpdir, "merge-fault.db");
+    th_rmtree(g_tmpdir);
+
+    ASSERT_FALSE(stale_fault);
+    ASSERT_FALSE(fault.stale_fault);
+    ASSERT_FALSE(fault.arm_fault);
+    ASSERT_FALSE(unused_fault);
+    ASSERT_EQ(faulted, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_STR_EQ(fault.trace.steps, "BPR");
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(old_generation);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(retried, 0);
+    ASSERT_STR_EQ(retry.trace.steps, "BPCIR");
+    ASSERT_TRUE(new_generation);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+#endif
 
 TEST(pipeline_backpressure_futile_nap_disengages) {
     /* 64 tiny files: > MIN_FILES_FOR_PARALLEL (50) so the parallel path (and its
@@ -33426,8 +36487,16 @@ static void write_sem_family(const char *base, const char *file, const char *sub
     th_write_file(path, body);
 }
 
+static uint64_t semantic_digest_text(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
 /* Step both statements in lockstep; every column of every row must match. */
-static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
+static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows, uint64_t *digest) {
     sqlite3_stmt *sa = NULL;
     sqlite3_stmt *sb = NULL;
     bool same = sqlite3_prepare_v2(a, sql, -1, &sa, NULL) == SQLITE_OK &&
@@ -33437,10 +36506,12 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
         int ra = sqlite3_step(sa);
         int rb = sqlite3_step(sb);
         if (ra != rb) {
+            printf("  result row %d: first status=%d, second status=%d\n", *rows, ra, rb);
             same = false;
             break;
         }
         if (ra != SQLITE_ROW) {
+            same = ra == SQLITE_DONE;
             break;
         }
         int cols = sqlite3_column_count(sa);
@@ -33449,6 +36520,13 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (same && digest) {
+                *digest = semantic_digest_text(*digest, va ? (const char *)va : "\xff");
+            }
+            if (!same) {
+                printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
+                       va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
+            }
         }
         (*rows)++;
     }
@@ -33513,17 +36591,17 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
                               "JOIN nodes n ON n.id = v.node_id ORDER BY n.qualified_name",
-                              &rows));
+                              &rows, NULL));
     ASSERT_EQ(rows, functions);
     ASSERT_TRUE(sem_same_rows(
-        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows));
+        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows, NULL));
     ASSERT_GT(rows, 0);
     ASSERT_TRUE(
         sem_same_rows(a, b,
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &rows));
+                      &rows, NULL));
     ASSERT_GT(rows, 0);
 
     cbm_store_close(sp);
@@ -33581,7 +36659,7 @@ TEST(pipeline_semantic_pair_signals_never_change_the_graph) {
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &edges));
+                      &edges, NULL));
     ASSERT_GT(edges, 0);
     cbm_store_close(sp);
     cbm_store_close(ss);
@@ -33772,6 +36850,195 @@ static void write_doc_candidate_fixture(const char *tmp) {
                     "The mail config loader now validates missing fields and writes the mail "
                     "config back to disk after parsing, so a parsed mail config file always "
                     "carries every field it needs.\n");
+}
+
+typedef struct {
+    const char *name;
+    int functions;
+    const char *threshold;
+    bool identical_fingerprints;
+    int edges;
+} semantic_graph_case_t;
+
+static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_case_t *test) {
+    cbm_gbuf_t *graph = cbm_gbuf_new("sem-parity", root);
+    if (!graph) {
+        return NULL;
+    }
+    char props[1024];
+    if (test->identical_fingerprints) {
+        cbm_minhash_t fingerprint = {0};
+        char hex[CBM_MINHASH_HEX_BUF];
+        cbm_minhash_to_hex(&fingerprint, hex, sizeof(hex));
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\",\"fp\":\"%s\"}", hex);
+    } else {
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\"}");
+    }
+    for (int i = 0; i < test->functions; i++) {
+        int j = test->functions - i - 1;
+        /* Unique QNs, equal tokens. Each function's RI signature is zero,
+         * so every band has exactly test->functions entries. */
+        char qn[] = "sem.LoadConfig.!!!!!!!!";
+        for (int bit = 0; bit < 8; bit++) {
+            qn[sizeof(qn) - 2 - (size_t)bit] = (j & (1 << bit)) ? '@' : '!';
+        }
+        if (!cbm_gbuf_upsert_node(graph, j % 2 ? "Method" : "Function", "LoadConfig", qn,
+                                   "config.go", j + 1, j + 1, props)) {
+            cbm_gbuf_free(graph);
+            return NULL;
+        }
+    }
+    return graph;
+}
+
+static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
+    cbm_gbuf_t *graph = semantic_bound_graph(root, test);
+    ASSERT_NOT_NULL(graph);
+    cbm_pipeline_ctx_t ctx = {.gbuf = graph, .mode = CBM_MODE_FULL};
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", test->threshold, 1);
+    int rc = cbm_pipeline_pass_semantic_edges(&ctx);
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    ASSERT_EQ(rc, 0);
+    const cbm_gbuf_edge_t **edges = NULL;
+    int n = 0;
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(graph, "SEMANTICALLY_RELATED", &edges, &n), 0);
+    ASSERT_EQ(n, test->edges);
+
+    uint64_t digest = UINT64_C(1469598103934665603);
+    int degrees[256] = {0};
+    for (int i = 0; i < n; i++) {
+        const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(graph, edges[i]->source_id);
+        const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_id(graph, edges[i]->target_id);
+        digest = semantic_digest_text(digest, src->qualified_name);
+        digest = semantic_digest_text(digest, tgt->qualified_name);
+        digest = semantic_digest_text(digest, edges[i]->properties_json);
+        degrees[src->start_line]++;
+        degrees[tgt->start_line]++;
+        ASSERT_LTE(degrees[src->start_line], CBM_SEM_MAX_EDGES);
+        ASSERT_LTE(degrees[tgt->start_line], CBM_SEM_MAX_EDGES);
+    }
+    if (n) {
+        ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
+        /* Exact ordered edge identities and property bytes from both native C-vs-Rust jobs.
+         * https://github.com/Unique-Divine/jiyuu/actions/runs/46184398277 */
+        ASSERT_EQ(digest, UINT64_C(0xe096bd5d83555912));
+    }
+    printf("  semantic regression %s passed: %d edges, ordered digest %016llx\n",
+           test->name, n, (unsigned long long)digest);
+    cbm_gbuf_free(graph);
+    return 0;
+}
+
+TEST(pipeline_semantic_edge_bounds) {
+    static const semantic_graph_case_t cases[] = {
+        {"empty", 0, "0.01", false, 0},
+        {"single", 1, "0.01", false, 0},
+        {"near copy", 2, "0.01", true, 0},
+        {"tied at bucket limit", 200, "0.01", false, 991},
+        {"overfull bucket", 201, "0.01", false, 0},
+        {"above every score", 200, "1", false, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_semantic_graph_case("/tmp", &cases[i]), 0);
+    }
+    PASS();
+}
+
+static int index_semantic_fixture(const char *root, const char *database, cbm_index_mode_t mode,
+                                  const char *batch) {
+    cbm_pipeline_t *p = cbm_pipeline_new(root, database, mode);
+    if (!p) {
+        return -1;
+    }
+    if (!cbm_pipeline_set_project_name(p, "tmp-cbm_semparity-a1b2c3")) {
+        cbm_pipeline_free(p);
+        return -1;
+    }
+    cbm_pipeline_set_doc_candidates_enabled(p, true);
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    if (batch) {
+        cbm_setenv("CBM_SEM_BATCH", batch, 1);
+    }
+    int rc = cbm_pipeline_run(p);
+    cbm_unsetenv("CBM_SEM_BATCH");
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    cbm_pipeline_free(p);
+    return rc;
+}
+
+static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, bool doc_only) {
+    uint64_t digest = UINT64_C(1469598103934665603);
+    int edges = 0, vectors = 0, tokens = 0, docs = 0;
+    static const char edge_sql[] =
+        "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
+        "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+        "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2";
+    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges, &digest));
+    ASSERT_EQ(edges, doc_only ? 0 : 66);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors, &digest));
+    ASSERT_EQ(vectors, 31);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT token, hex(vector), printf('%!.26g',idf) "
+                              "FROM token_vectors ORDER BY 1", &tokens, &digest));
+    ASSERT_EQ(tokens, 48);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
+                              "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
+                              &docs, &digest));
+    ASSERT_EQ(docs, 6);
+    /* The project prefix is excluded from the semantic tokens. Doc-only
+     * keeps the same vectors and candidates without the edges. */
+    ASSERT_EQ(digest, doc_only ? UINT64_C(0xe9e9a747d249f1fa) : UINT64_C(0xc86761e3fd386a38));
+    printf("  semantic regression %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
+           name, edges, vectors, tokens, docs);
+    return 0;
+}
+
+TEST(pipeline_semantic_real_inputs) {
+    char tmp[256];
+    // A path-derived project name would put `user` in every function's tokens.
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_semparity_AbUser_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_doc_candidate_fixture(tmp);
+    static const struct {
+        const char *name;
+        cbm_index_mode_t mode;
+        const char *batch;
+    } cases[] = {
+        {"Go corpus", CBM_MODE_FULL, NULL},
+        {"Go corpus batched", CBM_MODE_MODERATE, "5"},
+        {"Go corpus doc only", CBM_MODE_FAST, NULL},
+    };
+    cbm_store_t *full = NULL;
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]) && rc == 0; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/semantic%zu.db", tmp, i);
+        rc = index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch);
+        if (rc != 0) {
+            break;
+        }
+        cbm_store_t *store = cbm_store_open_path(path);
+        if (!store) {
+            printf("  could not open semantic fixture store %s\n", path);
+            rc = -1;
+            break;
+        }
+        if (!full) {
+            full = store;
+        }
+        rc = check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
+                                    cases[i].name, cases[i].mode == CBM_MODE_FAST);
+        if (store != full) {
+            cbm_store_close(store);
+        }
+    }
+    cbm_store_close(full);
+    th_rmtree(tmp);
+    ASSERT_EQ(rc, 0);
+    PASS();
 }
 
 /* Doc -> code candidates end to end: a full index publishes a section's
@@ -34086,56 +37353,43 @@ TEST(pipeline_doc_candidates_explicit_wins_over_mode) {
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* The incremental legacy-partial route mirrors the full path: a fast reindex
- * with doc_candidates explicitly on recomputes candidate rows over the
- * rehydrated project and still adds no SEMANTICALLY_RELATED / SIMILAR_TO
- * edge. */
-TEST(pipeline_doc_candidates_fast_on_legacy_incremental) {
-    char tmp[256];
-    snprintf(tmp, sizeof(tmp), "/tmp/cbm_doccand_finc_XXXXXX");
+/* A FAST rebuild can populate candidates when explicitly enabled. Closure
+ * repair retains the previously published rows and does not promote edges. */
+TEST(pipeline_doc_candidates_fast_on_incremental) {
+    char tmp[] = "/tmp/cbm_doccand_finc_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     write_doc_candidate_fixture(tmp);
-    char dbdir[256];
-    snprintf(dbdir, sizeof(dbdir), "/tmp/cbm_doccand_fidb_XXXXXX");
+    char dbdir[] = "/tmp/cbm_doccand_fidb_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(dbdir));
     char db[512];
     snprintf(db, sizeof(db), "%s/fast.db", dbdir);
 
     doc_mode_run_t first = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, -1);
+    write_temp_file(tmp, "new.go", "package main\nfunc Unrelated() {}\n");
+    doc_mode_run_t rebuilt = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, 1);
+    cbm_incremental_route_t rebuild_route = cbm_pipeline_incremental_test_last_route();
+
     char edited[512];
     snprintf(edited, sizeof(edited), "%s/User_config.go", tmp);
     FILE *ef = cbm_fopen(edited, "a");
     ASSERT_NOT_NULL(ef);
-    (void)fputs("\n// edited after the first index\n", ef);
+    (void)fputs("\n// edited after the rebuild\n", ef);
     (void)fclose(ef);
-    cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
-    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FAST);
-    ASSERT_NOT_NULL(p);
-    cbm_pipeline_set_doc_candidates_enabled(p, true);
-    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
-    int rc = cbm_pipeline_run(p);
-    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
-    ASSERT_EQ(rc, 0);
-    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
-    char project[512];
-    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
-    cbm_pipeline_free(p);
-    cbm_store_t *s = cbm_store_open_path(db);
-    ASSERT_NOT_NULL(s);
-    int rows = doc_candidate_row_count(s);
-    int sem = cbm_store_count_edges_by_type(s, project, "SEMANTICALLY_RELATED");
-    int sim = cbm_store_count_edges_by_type(s, project, "SIMILAR_TO");
-    cbm_store_close(s);
+    doc_mode_run_t repaired = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, 1);
+    cbm_incremental_route_t repair_route = cbm_pipeline_incremental_test_last_route();
     th_rmtree(tmp);
     th_rmtree(dbdir);
     cbm_pipeline_incremental_test_reset_faults();
 
     ASSERT_EQ(first.rows, 0);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    ASSERT_GT(rows, 0);
-    ASSERT_EQ(sem, 0);
-    ASSERT_EQ(sim, 0);
+    ASSERT_EQ(rebuild_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_GT(rebuilt.rows, 0);
+    ASSERT_EQ(rebuilt.sem, 0);
+    ASSERT_EQ(rebuilt.sim, 0);
+    ASSERT_EQ(repair_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(repaired.rows, rebuilt.rows);
+    ASSERT_EQ(repaired.sem, 0);
+    ASSERT_EQ(repaired.sim, 0);
     PASS();
 }
 #endif
@@ -34729,9 +37983,8 @@ TEST(pipeline_swift_incremental_restores_default_signature_issue2061) {
                     "    func good() { self.service.ping(a: 1) }\n"
                     "    func bad() { self.service.ping(x: 1) }\n"
                     "}\n");
-    char db_path[512], closure_db_path[512], caller_path[512], project[512], service_path[512];
+    char db_path[512], caller_path[512], project[512], service_path[512];
     snprintf(db_path, sizeof(db_path), "%s/swift-restore.db", tmp);
-    snprintf(closure_db_path, sizeof(closure_db_path), "%s/swift-closure.db", tmp);
     snprintf(caller_path, sizeof(caller_path), "%s/Sources/Caller.swift", tmp);
     snprintf(service_path, sizeof(service_path), "%s/Sources/Service.swift", tmp);
 
@@ -34749,38 +38002,14 @@ TEST(pipeline_swift_incremental_restores_default_signature_issue2061) {
 
     FILE *caller = fopen(caller_path, "ab");
     ASSERT_NOT_NULL(caller);
-    ASSERT_TRUE(fputs("// incremental marker\n", caller) >= 0);
-    ASSERT_EQ(fclose(caller), 0);
-    ASSERT_EQ(pipeline_test_set_mtime(caller_path, 2000000000, 0), 0);
-    cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
-    cbm_pipeline_t *legacy = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_EQ(cbm_pipeline_run(legacy), 0);
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-    store = cbm_store_open_path(db_path);
-    ASSERT_NOT_NULL(store);
-    ASSERT_TRUE(swift_default_restore_graph_is_valid(store, project, true));
-    cbm_store_close(store);
-    cbm_pipeline_free(legacy);
-    cbm_pipeline_incremental_test_reset_faults();
-    /* The test-only legacy partial route predates persisted LSP surfaces.
-     * Seed a separate full generation for closure-repair assertions. */
-    cbm_pipeline_t *closure_seed = cbm_pipeline_new(tmp, closure_db_path, CBM_MODE_FULL);
-    ASSERT_NOT_NULL(closure_seed);
-    ASSERT_EQ(cbm_pipeline_run(closure_seed), 0);
-    cbm_pipeline_free(closure_seed);
-
-    caller = fopen(caller_path, "ab");
-    ASSERT_NOT_NULL(caller);
     ASSERT_TRUE(fputs("// closure marker\n", caller) >= 0);
     ASSERT_EQ(fclose(caller), 0);
     ASSERT_EQ(pipeline_test_set_mtime(caller_path, 2000000001, 0), 0);
-    cbm_pipeline_t *closure = cbm_pipeline_new(tmp, closure_db_path, CBM_MODE_FULL);
+    cbm_pipeline_t *closure = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(closure);
     ASSERT_EQ(cbm_pipeline_run(closure), 0);
     ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-    store = cbm_store_open_path(closure_db_path);
+    store = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(store);
     ASSERT_TRUE(swift_default_restore_graph_is_valid(store, project, true));
     cbm_store_close(store);
@@ -34792,11 +38021,11 @@ TEST(pipeline_swift_incremental_restores_default_signature_issue2061) {
                     "    func other(a: Int, b: Int = 0) {}\n"
                     "}\n");
     ASSERT_EQ(pipeline_test_set_mtime(service_path, 2000000002, 0), 0);
-    cbm_pipeline_t *defaults_removed = cbm_pipeline_new(tmp, closure_db_path, CBM_MODE_FULL);
+    cbm_pipeline_t *defaults_removed = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(defaults_removed);
     ASSERT_EQ(cbm_pipeline_run(defaults_removed), 0);
     ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-    store = cbm_store_open_path(closure_db_path);
+    store = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(store);
     ASSERT_TRUE(swift_default_restore_graph_is_valid(store, project, false));
     cbm_store_close(store);
@@ -35924,13 +39153,15 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_semantic_batched_matches_unbatched);
     RUN_TEST(pipeline_semantic_pair_signals_never_change_the_graph);
     RUN_TEST(pipeline_semantic_edges_carry_p);
+    RUN_TEST(pipeline_semantic_edge_bounds);
+    RUN_TEST(pipeline_semantic_real_inputs);
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
     RUN_TEST(pipeline_doc_candidates_off_clears_rows_on_delta);
     RUN_TEST(pipeline_doc_candidates_default_follows_mode);
     RUN_TEST(pipeline_doc_candidates_explicit_wins_over_mode);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    RUN_TEST(pipeline_doc_candidates_fast_on_legacy_incremental);
+    RUN_TEST(pipeline_doc_candidates_fast_on_incremental);
 #endif
     RUN_TEST(pipeline_doc_candidates_skip_exact_links_and_use_format_curves);
     RUN_TEST(pipeline_doc_candidates_home_position_and_kinds);
@@ -35947,9 +39178,11 @@ SUITE(pipeline) {
  * broad pipeline suite so RED/GREEN iterations exercise only this boundary;
  * the default all-suite run still executes it. */
 SUITE(pipeline_semantic_manifest_repro) {
+    RUN_TEST(pipeline_promoted_snapshot_limit_preserves_live_generation);
     RUN_TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete);
     RUN_TEST(pipeline_incremental_repoints_call_reference_without_stale_edge);
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
+    RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
     RUN_TEST(incremental_k8s_edits_reach_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
@@ -36013,6 +39246,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_sql_table_rename_drops_stale_lineage);
     RUN_TEST(pipeline_dbt_jinja_lineage);
     RUN_TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold);
+    RUN_TEST(pipeline_closure_variant_fixed_point);
+    RUN_TEST(pipeline_closure_variant_round_limit_and_faults);
+    RUN_TEST(pipeline_closure_member_admission_order);
     RUN_TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full);
     RUN_TEST(pipeline_incremental_root_path_refreshed_across_directories);
     RUN_TEST(pipeline_closure_repair_removed_def_drops_dependent_edge);
@@ -36023,6 +39259,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_repair_budget_declines_to_full);
     RUN_TEST(pipeline_incremental_tsconfig_alias_change_matches_fresh_full);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(pipeline_closure_rehydrate_retains_order_after_start_failure);
     RUN_TEST(pipeline_publication_stamps_full_and_delta_generations);
     RUN_TEST(pipeline_git_context_change_forces_full_and_refreshes_branch);
     RUN_TEST(pipeline_global_extension_config_change_forces_full);
@@ -36036,6 +39273,34 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
+    RUN_TEST(pipeline_closure_snapshot_purge_callback_order);
+    RUN_TEST(pipeline_closure_surface_partition_targets_order);
+    RUN_TEST(pipeline_closure_missing_stored_surface_declines_to_full);
+    RUN_TEST(pipeline_closure_snapshot_purge_failure_preserves_db);
+    RUN_TEST(pipeline_closure_clone_failure_preserves_db);
+    RUN_TEST(pipeline_closure_writable_open_failure_preserves_db);
+    RUN_TEST(pipeline_closure_rehydrate_preseed_failure_preserves_db);
+    RUN_TEST(pipeline_closure_rehydrate_envjoin_failure_preserves_db);
+    RUN_TEST(pipeline_closure_rehydrate_registry_failure_preserves_db);
+    RUN_TEST(pipeline_closure_rehydrate_rejects_nonfirst_negative_count);
+    RUN_TEST(pipeline_closure_rebuild_k8s_failure_preserves_db);
+    RUN_TEST(pipeline_closure_rebuild_cancel_before_postpasses);
+    RUN_TEST(pipeline_closure_patch_callback_order);
+    RUN_TEST(pipeline_closure_patch_relink_failure_rolls_back_stage);
+    RUN_TEST(pipeline_closure_coverage_payload_order);
+    RUN_TEST(pipeline_full_coverage_payload_order);
+    RUN_TEST(pipeline_full_coverage_persists_payload_and_metadata);
+    RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
+    RUN_TEST(pipeline_incremental_absent_probe_order);
+    RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
+    RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
+    RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
+    RUN_TEST(pipeline_full_extract_completion_order);
+    RUN_TEST(pipeline_full_extract_completion_real_routes);
+    RUN_TEST(pipeline_parallel_extract_aggregation_order);
+    RUN_TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation);
+    RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
+    RUN_TEST(pipeline_full_final_manifest_gate_order);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation);

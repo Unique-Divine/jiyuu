@@ -3,6 +3,9 @@
  */
 #include "test_framework.h"
 #include "../src/foundation/yaml.h"
+#include "cbm.h"
+#include "arena.h"
+#include "lang_specs.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1030,7 +1033,221 @@ TEST(yaml_unterminated_trailing_spaces) {
 
 /* ── Suite registration ────────────────────────────────────────── */
 
+
+typedef struct {
+    int definitions;
+    int imports;
+    int facts;
+    int name_length;
+    const char *first_qn;
+    const char *labels;
+    const char *import_order;
+    const char *fact_names;
+    const char *fact_routes;
+} K8sExpected;
+
+static bool k8s_regression_fixture(const char *fixture, const char *source, CBMLanguage lang,
+                                   K8sExpected expected) {
+    TSParser *parser = ts_parser_new();
+    TSTree *tree = NULL;
+    CBMFileResult *result = NULL;
+    bool ok = false;
+    const int len = (int)strlen(source);
+    if (!parser || !ts_parser_set_language(parser, cbm_ts_language(lang))) {
+        goto done;
+    }
+    tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    result = cbm_result_alloc();
+    if (!tree || !result) {
+        goto done;
+    }
+    cbm_arena_init(&result->arena);
+    CBMExtractCtx ctx = {
+        .source = source, .source_len = len, .language = lang,
+        .root = ts_tree_root_node(tree), .arena = &result->arena, .result = result,
+        .project = "parity", .rel_path = "//infra\\\\services//stack.yaml",
+        .module_qn = "parity.infra.services.stack",
+    };
+    cbm_extract_k8s(&ctx);
+    if (result->defs.count != expected.definitions || result->imports.count != expected.imports ||
+        result->k8s_facts.count != expected.facts) {
+        fprintf(stderr, "%s Rust record counts (definitions/imports/facts) %d/%d/%d, "
+                        "expected %d/%d/%d\n", fixture, result->defs.count, result->imports.count,
+                result->k8s_facts.count, expected.definitions, expected.imports, expected.facts);
+        goto done;
+    }
+    if (expected.first_qn && strcmp(result->defs.items[0].qualified_name, expected.first_qn) != 0) {
+        goto done;
+    }
+    if (expected.labels) {
+        const char **props = result->defs.items[0].extra_props;
+        if (!props || strcmp(props[0], "version") != 0 || strcmp(props[1], "v1") != 0 ||
+            strcmp(props[2], "labels") != 0 || strcmp(props[3], expected.labels) != 0 || props[4]) {
+            goto done;
+        }
+    }
+    if (expected.name_length && (int)strlen(result->defs.items[0].name) != expected.name_length) {
+        goto done;
+    }
+    if (expected.import_order) {
+        char names[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->imports.count; i++) {
+            const CBMImport *import = &result->imports.items[i];
+            int n = snprintf(names + used, sizeof(names) - used, "%s:%s\n",
+                             import->local_name, import->module_path);
+            if (n < 0 || (size_t)n >= sizeof(names) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(names, expected.import_order) != 0) {
+            fprintf(stderr, "%s import order:\n%s", fixture, names);
+            goto done;
+        }
+    }
+    if (expected.fact_names) {
+        char names[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->k8s_facts.count; i++) {
+            const CBMK8sFact *fact = &result->k8s_facts.items[i];
+            int n = snprintf(names + used, sizeof(names) - used, "%s\n", fact->name ? fact->name : "-");
+            if (n < 0 || (size_t)n >= sizeof(names) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(names, expected.fact_names) != 0) {
+            fprintf(stderr, "%s fact order:\n%s", fixture, names);
+            goto done;
+        }
+    }
+    if (expected.fact_routes) {
+        char routes[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->k8s_facts.count; i++) {
+            const CBMK8sFact *fact = &result->k8s_facts.items[i];
+            if (fact->fact != CBM_K8S_FACT_ROUTE) {
+                continue;
+            }
+            int n = snprintf(routes + used, sizeof(routes) - used, "%s\n",
+                             fact->route ? fact->route : "-");
+            if (n < 0 || (size_t)n >= sizeof(routes) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(routes, expected.fact_routes) != 0) {
+            fprintf(stderr, "%s route order:\n%s", fixture, routes);
+            goto done;
+        }
+    }
+    ok = true;
+done:
+    cbm_free_result(result);
+    if (tree) {
+        ts_tree_delete(tree);
+    }
+    if (parser) {
+        ts_parser_delete(parser);
+    }
+    return ok;
+}
+
+TEST(extract_k8s_ordered_records) {
+    const char *pod = "apiVersion: v1\nkind: Pod\nmetadata: # trailing comment\n  name: web\n"
+                      "  namespace: apps\n  labels:\n    z: last\n    a: first\n    skip: 'a,b'\n"
+                      "spec:\n  serviceAccountName: account\n  imagePullSecrets:\n    - name: pull\n"
+                      "  containers:\n    - name: nginx\n      image: nginx:1.27\n"
+                      "      env:\n        - name: SERVICE_URL\n          value: https://api.apps.svc:443\n"
+                      "        - name: TOKEN\n          valueFrom:\n            secretKeyRef: {name: token, key: token}\n"
+                      "---\n# YAML document comment\napiVersion: v1\nkind: Service\n"
+                      "metadata:\n  name: api\n  namespace: apps\n---\napiVersion: v1\nkind: ConfigMap\n"
+                      "metadata:\n  name: duplicate\n  labels:\n    version: v1\n    version: v2\n";
+    ASSERT_TRUE(k8s_regression_fixture("pod and services", pod, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 3, .facts = 7,
+        .first_qn = "parity.infra.services.stack.yaml::core/Pod/apps/web",
+        .labels = "a=first,z=last",
+        .fact_names = "account\npull\nnginx:1.27\nSERVICE_URL\napi\nTOKEN\ntoken\n",
+    }));
+
+    const char *routes = "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: routes\n"
+                         "spec:\n  rules:\n    - host: api.example.net\n      http:\n        paths:\n"
+                         "          - path: /one\n            backend: {service: {name: api}}\n"
+                         "          - path: two\n            backend: {serviceName: old}\n"
+                         "---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\n"
+                         "metadata:\n  name: web\nspec:\n  hostnames: [web.example.net, www.example.net]\n"
+                         "  parentRefs:\n    - name: edge\n  rules:\n    - matches:\n"
+                         "        - path: {value: /health}\n        - path: {value: /ready}\n"
+                         "      backendRefs:\n        - name: web\n          namespace: apps\n"
+                         "        - kind: Secret\n          name: unused\n    - {}\n";
+    ASSERT_TRUE(k8s_regression_fixture("ingress and gateway routes", routes, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 2, .facts = 12,
+        .fact_names = "api\nold\napi\nweb\nweb\nweb\nweb\n-\n-\nedge\nweb\nunused\n",
+        .fact_routes = "api.example.net/one\napi.example.net/two\n"
+                       "web.example.net/health\nweb.example.net/ready\n"
+                       "www.example.net/health\nwww.example.net/ready\n"
+                       "web.example.net/\nwww.example.net/\n",
+    }));
+
+    const char *deployments = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n"
+                              "metadata:\n  name: apps\nspec:\n  path: ./apps\n  targetNamespace: production\n"
+                              "  sourceRef: {kind: GitRepository, name: repo}\n"
+                              "---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n"
+                              "metadata:\n  name: engine\nspec:\n  chart:\n    spec:\n"
+                              "      chart: ./charts/engine\n      sourceRef:\n        kind: GitRepository\n"
+                              "        name: repo\n---\napiVersion: apiextensions.k8s.io/v1\n"
+                              "kind: CustomResourceDefinition\nmetadata:\n  name: tests.example.net\n"
+                              "spec:\n  group: example.net\n  names: {kind: Test}\n"
+                              "---\napiVersion: kubermatic.k8c.io/v1\nkind: Cluster\nmetadata:\n"
+                              "  name: cluster\nspec:\n  cloud:\n    aws:\n      credentialsReference:\n"
+                              "        name: creds\n        namespace: apps\n";
+    ASSERT_TRUE(k8s_regression_fixture("deployments and CRDs", deployments, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 4, .facts = 6,
+        .fact_names = "./apps\nrepo\nrepo\n./charts/engine\nexample.net\ncreds\n",
+    }));
+
+    const char *kustomize = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
+                            "resources: # keep order and duplicates\n  # - old.yaml\n  - svc.yaml\n"
+                            "  - 'svc.yaml'\n  - dir/deploy.yaml\npatches:\n  - patch.yaml\n"
+                            "  - path: with-target.yaml\n    target:\n      kind: Deployment\n"
+                            "      name: web\n      labelSelector: tier=frontend\n"
+                            "  - path: unsupported.yaml\n    target:\n      kind: Pod\n"
+                            "      annotationSelector: key=value\n  - patch: |-\n      apiVersion: v1\n"
+                            "      kind: Service\n      metadata:\n        name: web # note\n"
+                            "      ---\n      apiVersion: apps/v1\n      kind: Deployment\n"
+                            "      metadata:\n        name: 'work'\n        namespace: apps\n"
+                            "helmCharts:\n  - name: site\n    version: 1.2.3\n    repo: https://charts.example.net\n"
+                            "    releaseName: site\n    namespace: apps\n    valuesFile: values.yaml\n";
+    ASSERT_TRUE(k8s_regression_fixture("kustomize", kustomize, CBM_LANG_KUSTOMIZE, (K8sExpected){
+        .definitions = 1, .imports = 7, .facts = 4,
+        .first_qn = "parity.infra.services.stack.Kustomization",
+        .import_order = "resources:svc.yaml\nresources:svc.yaml\nresources:dir/deploy.yaml\n"
+                        "patches:patch.yaml\npatches:with-target.yaml\npatches:unsupported.yaml\n"
+                        "valuesFile:values.yaml\n",
+        .fact_names = "web\nweb\nwork\nsite\n",
+    }));
+    ASSERT_TRUE(k8s_regression_fixture("empty manifest", "", CBM_LANG_K8S, (K8sExpected){0}));
+    ASSERT_TRUE(k8s_regression_fixture("empty kustomization", "", CBM_LANG_KUSTOMIZE, (K8sExpected){0}));
+    PASS();
+}
+
+TEST(extract_k8s_identity_and_path_bounds) {
+    char token[540], source[1400];
+    memset(token, 'x', sizeof(token) - 1);
+    token[sizeof(token) - 1] = '\0';
+    snprintf(source, sizeof(source),
+             "apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\nspec:\n  %s: ignore\n"
+             "  serviceAccountName: account\n", token, token);
+    ASSERT_TRUE(k8s_regression_fixture("identity and path bounds", source, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 1, .facts = 1, .name_length = 259, .fact_names = "account\n",
+    }));
+    PASS();
+}
+
 SUITE(yaml) {
+    RUN_TEST(extract_k8s_ordered_records);
+    RUN_TEST(extract_k8s_identity_and_path_bounds);
     /* Parsing: NULL / empty */
     RUN_TEST(yaml_parse_null_input);
     RUN_TEST(yaml_parse_empty_string);

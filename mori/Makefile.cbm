@@ -389,14 +389,7 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/extract_imports.c \
     $(CBM_DIR)/extract_usages.c \
     $(CBM_DIR)/extract_unified.c \
-    $(CBM_DIR)/extract_url_fold.c \
     $(CBM_DIR)/extract_semantic.c \
-    $(CBM_DIR)/extract_type_refs.c \
-    $(CBM_DIR)/extract_type_assigns.c \
-    $(CBM_DIR)/extract_env_accesses.c \
-    $(CBM_DIR)/extract_channels.c \
-    $(CBM_DIR)/extract_k8s.c \
-    $(CBM_DIR)/extract_dbt.c \
     $(CBM_DIR)/doclink.c \
     $(CBM_DIR)/doclink_cs.c \
     $(CBM_DIR)/doclink_md.c \
@@ -418,9 +411,7 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/doclink_php.c \
     $(CBM_DIR)/doclink_c.c \
     $(CBM_DIR)/diagram.c \
-    $(CBM_DIR)/route_path.c \
     $(CBM_DIR)/openapi.c \
-    $(CBM_DIR)/extract_nextjs.c \
     $(CBM_DIR)/sql_values.c \
     $(CBM_DIR)/php_inline_html.c \
     $(CBM_DIR)/helpers.c \
@@ -429,8 +420,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/result_spill.c \
     $(CBM_DIR)/macro_table.c \
     $(CBM_DIR)/iris_export_xml.c \
-    $(CBM_DIR)/service_patterns.c \
-    $(CBM_DIR)/spawn_patterns.c \
     $(CBM_DIR)/resolve_stats.c
 
 # LSP resolvers (compiled as one unit via lsp_all.c)
@@ -536,27 +525,22 @@ PIPELINE_SRCS = \
     src/pipeline/pass_lsp_cross.c \
     src/pipeline/pass_usages.c \
     src/pipeline/pass_semantic.c \
-    src/pipeline/pass_githistory.c \
-    src/pipeline/pass_gitdiff.c \
-    src/pipeline/pass_configures.c \
-    src/pipeline/pass_configlink.c \
     src/pipeline/pass_doclinks_abi.c \
     src/pipeline/doc_links.c \
     src/pipeline/doc_links_cs.c \
-    src/pipeline/doc_links_md.c \
+    src/pipeline/doc_links_md_abi.c \
     src/pipeline/doc_links_pdf_abi.c \
-    src/pipeline/doc_links_rst.c \
-    src/pipeline/doc_links_adoc.c \
+    src/pipeline/doc_links_rst_abi.c \
+    src/pipeline/doc_links_adoc_abi.c \
     src/pipeline/doc_links_go.c \
     src/pipeline/doc_links_jvm_host.c \
-    src/pipeline/doc_links_rs.c \
+    src/pipeline/doc_links_rs_abi.c \
     src/pipeline/doc_links_perl.c \
     src/pipeline/doc_links_ts.c \
     src/pipeline/doc_links_php.c \
     src/pipeline/doc_links_c.c \
     src/pipeline/doc_links_msbuild.c \
     src/pipeline/pass_route_nodes.c \
-    src/pipeline/pass_compile_commands.c \
     src/pipeline/pass_infrascan.c \
     src/pipeline/pass_k8s.c \
     src/pipeline/helm_template.c \
@@ -565,10 +549,9 @@ PIPELINE_SRCS = \
     src/pipeline/pass_terraform.c \
     src/pipeline/pass_ansible.c \
     src/pipeline/pass_docker.c \
-    src/pipeline/pass_envjoin.c \
     src/pipeline/pass_ci.c \
     src/pipeline/pass_similarity_bridge.c \
-    src/pipeline/pass_semantic_edges.c \
+    src/pipeline/pass_semantic_edges_bridge.c \
     src/pipeline/pass_complexity_bridge.c \
     src/pipeline/pass_cross_repo.c \
     src/pipeline/artifact.c \
@@ -862,11 +845,12 @@ TEST_DISCOVER_SRCS = \
     tests/test_inventory_filter_structure_extra.c \
     tests/test_inventory_filter_support.c \
     tests/test_git_context.c \
+    tests/test_git_passes.c \
     tests/test_discover.c
 
 TEST_GRAPH_BUFFER_SRCS = tests/test_graph_buffer.c
 
-TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_index_format.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
+TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_config_passes.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_index_format.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
 
 TEST_WATCHER_SRCS = tests/test_watcher.c tests/test_svn_state.c
 
@@ -1478,23 +1462,10 @@ cbm-third-party: $(OBJS_THIRD_PARTY_PROD)
 
 MAIN_SRC = src/main.c
 
-# Rebuild when the build CONFIGURATION changes, not only when sources do. The
-# product binary is compiled in ONE shot from sources, so after a TEST_SEAMS or
-# version flip make finds the binary newer than every source and skips the recipe
-# entirely, handing back a binary built with the PREVIOUS configuration. The
-# dangerous direction is a release build silently keeping test seams, which is a
-# property no reviewer can see by reading the diff. The stamp's CONTENT is the
-# configuration and it is rewritten only when that content changes, so ordinary
-# incremental builds are unaffected. (Single-quoted: the signature may contain
-# the escaped quotes of -DCBM_VERSION, which are literal inside '', but must not
-# contain a literal single quote.) The config-flavoured prod objects above
-# depend on the stamp for the same reason as the binary.
-# SANITIZE belongs here: it changes the instrumentation compiled into every
-# object, so a build that only changes it MUST rebuild. Its absence made
-# `scripts/test.sh SANITIZE= ...` -- the documented way to get a plain build
-# for trap debugging -- silently re-run the previously instrumented binary,
-# which during this bisect produced a "crashes without sanitizers too" result
-# that was pure artifact and sent the investigation down the wrong path.
+# Rebuild when the configuration changes. Keep the stamp timestamp on a
+# no-op build. SANITIZE and TEST_SEAMS affect objects as well as the link,
+# so warm builds must not retain artifacts compiled with old flags.
+# The signature can contain escaped quotes such as -DCBM_VERSION.
 BUILD_CONFIG_SIG := CC=$(CC)|CXX=$(CXX)|CFLAGS_PROD=$(CFLAGS_PROD)|CXXFLAGS_PROD=$(CXXFLAGS_PROD)|TEST_SEAMS=$(TEST_SEAMS)|CFLAGS_EXTRA=$(CFLAGS_EXTRA)|SANITIZE=$(SANITIZE)|MEMWASTE=$(MEMWASTE)|MEMWASTE_ACCESS=$(MEMWASTE_ACCESS)|MEMWASTE_PROFILE=$(MEMWASTE_PROFILE)|TEST_COVERAGE=$(TEST_COVERAGE)|LIBMORI_WITH_UI=$(LIBMORI_WITH_UI)
 .PHONY: build-config-check
 build-config-check:
@@ -1504,11 +1475,51 @@ $(BUILD_DIR)/.build-config: build-config-check | $(BUILD_DIR)
 	else mv -f $@.tmp $@; rm -f $(BUILD_DIR)/codebase-memory-mcp; \
 	echo "=== build config changed -> full rebuild: $(BUILD_CONFIG_SIG) ==="; fi
 
-$(BUILD_DIR)/codebase-memory-mcp: $(MAIN_SRC) $(PROD_SRCS) $(EXTRACTION_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC) $(OBJS_VENDORED_PROD) $(BUILD_DIR)/.build-config $(PROJECT_HDRS) $(NATIVE_ENGINE_ARCHIVE) | $(BUILD_DIR)
-	$(CC) $(CFLAGS_PROD) -o $@ \
-		$(MAIN_SRC) $(PROD_SRCS) \
-		$(EXTRACTION_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC) \
-		$(OBJS_VENDORED_PROD) $(NATIVE_ENGINE_ARCHIVE) \
+# Keep the source order at link time and share the first-party objects
+# between standalone builds. The UI build replaces the stub object.
+STANDALONE_DIR = $(BUILD_DIR)/standalone
+STANDALONE_PROD_SRCS = $(PROD_SRCS)
+STANDALONE_WITH_UI := $(filter cbm-with-ui,$(MAKECMDGOALS))
+STANDALONE_EMBED_OBJS =
+ifneq ($(STANDALONE_WITH_UI),)
+STANDALONE_PROD_SRCS = $(subst src/ui/embedded_stub.c,src/ui/embedded_assets.c,$(PROD_SRCS))
+STANDALONE_EMBED_OBJS = $(wildcard $(BUILD_DIR)/embedded/embed_*.o)
+endif
+STANDALONE_MAIN_OBJ := $(patsubst %.c,$(STANDALONE_DIR)/%.o,$(MAIN_SRC))
+STANDALONE_PROD_OBJS := $(patsubst %.c,$(STANDALONE_DIR)/%.o,$(STANDALONE_PROD_SRCS))
+STANDALONE_EXTRACT_OBJS := $(patsubst %.c,$(STANDALONE_DIR)/%.o,$(EXTRACTION_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC))
+STANDALONE_OBJS := $(STANDALONE_MAIN_OBJ) $(STANDALONE_PROD_OBJS) $(STANDALONE_EXTRACT_OBJS)
+
+# Match the flags from the old combined compiler invocation. Clang warns
+# when it sees a flag intended for another stage of the driver.
+STANDALONE_FLAGS = $(CFLAGS_PROD) $(if $(filter yes,$(IS_CLANG)),-Qunused-arguments)
+$(STANDALONE_DIR)/%.o: %.c Makefile.cbm $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(STANDALONE_FLAGS))
+
+# Make's timestamp checks cannot see a removed prerequisite. Record the
+# ordered link inputs and mode because both variants publish the same path.
+$(BUILD_DIR)/.standalone-link-config: build-config-check | $(BUILD_DIR)
+	@printf '%s\n' '$(STANDALONE_WITH_UI)|$(LDFLAGS)|$(NATIVE_ENGINE_TEST_SYSTEM_LIBS)' > $@.tmp
+	@printf '%s\n' $(STANDALONE_MAIN_OBJ) $(STANDALONE_PROD_OBJS) >> $@.tmp
+	@printf '%s\n' $(STANDALONE_EXTRACT_OBJS) >> $@.tmp
+	@printf '%s\n' $(OBJS_VENDORED_PROD) $(NATIVE_ENGINE_ARCHIVE) >> $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+STANDALONE_LINK_INPUTS = $(STANDALONE_OBJS)
+ifeq ($(IS_MINGW),yes)
+# Keep the longer object paths within the Windows process argument limit.
+STANDALONE_LINK_INPUTS = @$@.rsp
+define standalone-link-inputs
+	@printf '%s\n' $(STANDALONE_MAIN_OBJ) $(STANDALONE_PROD_OBJS) > $@.rsp
+	@printf '%s\n' $(STANDALONE_EXTRACT_OBJS) >> $@.rsp
+endef
+endif
+
+$(BUILD_DIR)/codebase-memory-mcp: $(STANDALONE_OBJS) $(OBJS_VENDORED_PROD) $(NATIVE_ENGINE_ARCHIVE) $(BUILD_DIR)/.standalone-link-config
+	$(standalone-link-inputs)
+	$(CC) $(STANDALONE_FLAGS) -o $@ \
+		$(STANDALONE_LINK_INPUTS) $(OBJS_VENDORED_PROD) \
+		$(STANDALONE_EMBED_OBJS) $(NATIVE_ENGINE_ARCHIVE) \
 		$(LDFLAGS) $(NATIVE_ENGINE_TEST_SYSTEM_LIBS)
 
 cbm: $(BUILD_DIR)/codebase-memory-mcp
@@ -1521,9 +1532,7 @@ cbm: $(BUILD_DIR)/codebase-memory-mcp
 # under -DCBM_AS_LIBRARY so its main is named cbm_c_main (and with
 # CBM_PROGRAM_NAME "mori", so `mori --version` prints `mori <version>`).
 # mori/jiyuu-mori's build.rs runs this target and links the archive whole
-# (+whole-archive). The binary rule compiles first-party code in one compiler
-# call. The library needs one object per source, so those get their own rule
-# here under LIBMORI_DIR.
+# (+whole-archive). Keep these objects separate from the standalone objects.
 # Members are appended with `ar q`, which keeps two members of the same base
 # name, and the archive is rebuilt from scratch so no stale member survives.
 #
@@ -1547,30 +1556,30 @@ LIBMORI_A = $(BUILD_DIR)/libmori-c.a
 
 # Publish the object last so an interrupted write cannot leave an old object
 # paired with a new include graph.
-define libmori-compile
+define prod-compile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_PROD) $(1) -MMD -MP -MQ $@ -MF $(@:.o=.d).tmp -c -o $@.tmp $<
+	$(CC) $(1) -MMD -MP -MQ $@ -MF $(@:.o=.d).tmp -c -o $@.tmp $<
 	rm -f $@
 	mv -f $(@:.o=.d).tmp $(@:.o=.d)
 	mv -f $@.tmp $@
 endef
 
 $(LIBMORI_DIR)/%.o: %.c $(BUILD_DIR)/.build-config | $(BUILD_DIR)
-	$(call libmori-compile)
+	$(call prod-compile,$(CFLAGS_PROD))
 
 $(LIBMORI_MAIN_OBJ): $(MAIN_SRC) $(BUILD_DIR)/.build-config | $(BUILD_DIR)
-	$(call libmori-compile,-DCBM_AS_LIBRARY=1 -DCBM_PROGRAM_NAME='"mori"')
+	$(call prod-compile,$(CFLAGS_PROD) -DCBM_AS_LIBRARY=1 -DCBM_PROGRAM_NAME='"mori"')
 
 # Warm build directories may have objects from before dependency tracking or
 # lose a depfile. Recompile those objects to recover their include graph.
-LIBMORI_DEPS := $(LIBMORI_MAIN_OBJ:.o=.d) $(LIBMORI_OBJS:.o=.d)
-LIBMORI_KNOWN_DEPS := $(wildcard $(LIBMORI_DEPS))
-LIBMORI_MISSING_DEPS := $(filter-out $(LIBMORI_KNOWN_DEPS),$(LIBMORI_DEPS))
-ifneq ($(LIBMORI_MISSING_DEPS),)
-.PHONY: libmori-missing-depfile
-$(LIBMORI_MISSING_DEPS:.d=.o): libmori-missing-depfile
+PROD_DEPS := $(STANDALONE_OBJS:.o=.d) $(LIBMORI_MAIN_OBJ:.o=.d) $(LIBMORI_OBJS:.o=.d)
+PROD_KNOWN_DEPS := $(wildcard $(PROD_DEPS))
+PROD_MISSING_DEPS := $(filter-out $(PROD_KNOWN_DEPS),$(PROD_DEPS))
+ifneq ($(PROD_MISSING_DEPS),)
+.PHONY: prod-missing-depfile
+$(PROD_MISSING_DEPS:.d=.o): prod-missing-depfile
 endif
--include $(LIBMORI_KNOWN_DEPS)
+-include $(PROD_KNOWN_DEPS)
 
 # Generated by `embed` (scripts/embed-frontend.sh) with the asset objects.
 src/ui/embedded_assets.c: embed
@@ -1591,13 +1600,6 @@ libmori-c: $(LIBMORI_A)
 
 # ── Build with embedded UI (requires Node.js) ───────────────────
 
-# Swap embedded_stub.c for the generated embedded_assets.c
-UI_SRCS_WITH_ASSETS = $(subst src/ui/embedded_stub.c,src/ui/embedded_assets.c,$(UI_SRCS))
-PROD_SRCS_WITH_ASSETS = $(subst src/ui/embedded_stub.c,src/ui/embedded_assets.c,$(PROD_SRCS))
-
-# Embedded asset object files (generated by embed script)
-EMBED_OBJS = $(wildcard $(BUILD_DIR)/embedded/embed_*.o)
-
 # The UI build uses neither Playwright browsers nor optional ONNX Runtime
 # native GPU packages. Browser inference uses onnxruntime-web.
 frontend:
@@ -1606,13 +1608,7 @@ frontend:
 embed: frontend
 	scripts/embed-frontend.sh graph-ui/dist $(BUILD_DIR)/embedded
 
-cbm-with-ui: embed $(OBJS_VENDORED_PROD) $(NATIVE_ENGINE_ARCHIVE)
-	$(CC) $(CFLAGS_PROD) -o $(BUILD_DIR)/codebase-memory-mcp \
-		$(MAIN_SRC) $(PROD_SRCS_WITH_ASSETS) \
-		$(EXTRACTION_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC) \
-		$(OBJS_VENDORED_PROD) \
-		$(wildcard $(BUILD_DIR)/embedded/embed_*.o) $(NATIVE_ENGINE_ARCHIVE) \
-		$(LDFLAGS) $(NATIVE_ENGINE_TEST_SYSTEM_LIBS)
+cbm-with-ui: $(BUILD_DIR)/codebase-memory-mcp
 	@echo "Built with UI: $(BUILD_DIR)/codebase-memory-mcp"
 
 clean-c: export BUILD_DIR := $(BUILD_DIR)

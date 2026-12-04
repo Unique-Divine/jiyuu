@@ -1,28 +1,20 @@
 //! Enumerate LSH candidates in the order used for semantic edge admission.
 
-use std::{ffi::c_int, mem::MaybeUninit, slice};
+use std::{ffi::c_int, mem::MaybeUninit};
 
-// Keep these constants and the C layouts below in sync with pass_semantic_edges.c.
-const BAND_COUNT: usize = 16;
-const BAND_BITS: usize = 4;
-const BAND_VALUES: usize = 1 << BAND_BITS;
-const MAX_CANDIDATES: usize = 200;
-const SEEN_CAPACITY: usize = 8192;
+// The semantic edge pass builds bands in this order and uses the same scratch layout.
+pub(super) const BAND_COUNT: usize = 16;
+pub(super) const BAND_BITS: usize = 4;
+pub(super) const BAND_VALUES: usize = 1 << BAND_BITS;
+pub(super) const MAX_CANDIDATES: usize = 200;
+pub(super) const SEEN_CAPACITY: usize = 8192;
 
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Bucket {
-    items: *const c_int,
-    count: c_int,
-    _capacity: c_int,
-}
-
-type Bands = [[Bucket; BAND_VALUES]; BAND_COUNT];
+pub(super) type Bands<'a> = [[&'a [c_int]; BAND_VALUES]; BAND_COUNT];
 
 #[repr(C)]
-struct Seen {
-    ids: [c_int; SEEN_CAPACITY],
-    stamps: [c_int; SEEN_CAPACITY],
+pub(super) struct Seen {
+    pub(super) ids: [c_int; SEEN_CAPACITY],
+    pub(super) stamps: [c_int; SEEN_CAPACITY],
 }
 
 impl Seen {
@@ -46,87 +38,54 @@ impl Seen {
     }
 }
 
-/// C lends an immutable band table and its bucket storage for this call. The
-/// worker exclusively owns zero-initialized scratch and an output array sized
-/// for `MAX_CANDIDATES`. Each call uses a distinct, nonnegative source index
-/// below `c_int::MAX` on that worker. Only the returned prefix is initialized.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_semantic_collect_candidates(
-    bands: *const Bands,
+/// Each worker uses a distinct nonnegative source index below `c_int::MAX`.
+/// Only the returned prefix of the candidate array is initialized.
+pub(super) fn collect_candidates(
+    bands: &Bands<'_>,
     mut signature: u64,
     source: c_int,
-    seen: *mut Seen,
-    candidates: *mut [MaybeUninit<c_int>; MAX_CANDIDATES],
-) -> c_int {
-    // SAFETY: the synchronous caller supplies these arrays for the call and
-    // shares only the read-only band table across workers.
-    let (bands, seen, candidates) =
-        unsafe { (&*bands, &mut *seen, &mut *candidates) };
+    seen: &mut Seen,
+    candidates: &mut [MaybeUninit<c_int>; MAX_CANDIDATES],
+) -> usize {
     let stamp = source + 1;
     let mut count = 0;
     for band in bands {
-        let bucket = &band[signature as usize & (BAND_VALUES - 1)];
+        let bucket = band[signature as usize & (BAND_VALUES - 1)];
         signature >>= BAND_BITS;
-        if bucket.count <= 0 || bucket.count as usize > MAX_CANDIDATES {
+        if bucket.len() > MAX_CANDIDATES {
             continue;
         }
-        // SAFETY: a nonempty bucket has count valid C int entries. Empty
-        // buckets can have null item pointers and were skipped above.
-        let items = unsafe {
-            slice::from_raw_parts(bucket.items, bucket.count as usize)
-        };
-        for &target in items {
+        for &target in bucket {
             if target > source && seen.insert(target, stamp) {
                 candidates[count].write(target);
                 count += 1;
                 if count == MAX_CANDIDATES {
-                    return count as c_int;
+                    return count;
                 }
             }
         }
     }
-    count as c_int
+    count
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn bucket(items: &[c_int]) -> Bucket {
-        Bucket {
-            items: items.as_ptr(),
-            count: items.len() as c_int,
-            _capacity: items.len() as c_int,
-        }
-    }
-
-    fn bands() -> Bands {
-        [[Bucket {
-            items: std::ptr::null(),
-            count: 0,
-            _capacity: 0,
-        }; BAND_VALUES]; BAND_COUNT]
+    fn bands<'a>() -> Bands<'a> {
+        [[&[]; BAND_VALUES]; BAND_COUNT]
     }
 
     fn collect(
-        bands: &Bands,
+        bands: &Bands<'_>,
         signature: u64,
         source: c_int,
         seen: &mut Seen,
     ) -> Vec<c_int> {
         let mut output = [MaybeUninit::uninit(); MAX_CANDIDATES];
-        // SAFETY: the test keeps the arrays and bucket items alive throughout
-        // the call. Each reused Seen is passed a new source index.
-        let count = unsafe {
-            mori_semantic_collect_candidates(
-                bands,
-                signature,
-                source,
-                seen,
-                &mut output,
-            )
-        };
-        output[..count as usize]
+        let count =
+            collect_candidates(bands, signature, source, seen, &mut output);
+        output[..count]
             .iter()
             // SAFETY: the collector initializes exactly this prefix.
             .map(|item| unsafe { item.assume_init() })
@@ -139,8 +98,8 @@ mod tests {
         let colliding = SEEN_CAPACITY as c_int + 8;
         let first = [0, 2, 8, colliding];
         let second = [3, 8, 9, colliding];
-        bands[0][6] = bucket(&first);
-        bands[15][11] = bucket(&second);
+        bands[0][6] = &first;
+        bands[15][11] = &second;
         let signature = 0xb000_0000_0000_0006;
         let mut seen = Seen {
             ids: [0; SEEN_CAPACITY],
@@ -161,9 +120,9 @@ mod tests {
         let overfull: Vec<_> = (1..=201).collect();
         let exactly_full: Vec<_> = (200..400).collect();
         let last = [199, 200, 400, 401, 402];
-        bands[0][0] = bucket(&overfull);
-        bands[1][0] = bucket(&exactly_full);
-        bands[2][0] = bucket(&last);
+        bands[0][0] = &overfull;
+        bands[1][0] = &exactly_full;
+        bands[2][0] = &last;
         let mut seen = Seen {
             ids: [0; SEEN_CAPACITY],
             stamps: [0; SEEN_CAPACITY],

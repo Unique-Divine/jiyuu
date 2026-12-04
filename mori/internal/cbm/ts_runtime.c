@@ -18,6 +18,11 @@ cbm_ts_node_byte_range cbm_ffi_ts_node_byte_range(const TSNode *node) {
     return (cbm_ts_node_byte_range){ts_node_start_byte(*node), ts_node_end_byte(*node)};
 }
 
+cbm_ts_node_rows cbm_ffi_ts_node_rows(const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return (cbm_ts_node_rows){ts_node_start_point(*node).row, ts_node_end_point(*node).row};
+}
+
 uint32_t cbm_ffi_ts_node_child_count(const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return ts_node_child_count(*node);
@@ -26,6 +31,11 @@ uint32_t cbm_ffi_ts_node_child_count(const TSNode *node) {
 TSNode cbm_ffi_ts_node_child(const TSNode *node, uint32_t index) {
     cbm_ffi_ts_node_written(node);
     return ts_node_child(*node, index);
+}
+
+TSNode cbm_ffi_ts_node_named_child(const TSNode *node, uint32_t index) {
+    cbm_ffi_ts_node_written(node);
+    return ts_node_named_child(*node, index);
 }
 
 bool cbm_ffi_ts_node_is_named(const TSNode *node) {
@@ -49,6 +59,11 @@ bool cbm_ffi_ts_node_eq(const TSNode *left, const TSNode *right) {
     return ts_node_eq(*left, *right);
 }
 
+const char *cbm_ffi_ts_node_field_name_for_child(const TSNode *node, uint32_t index) {
+    cbm_ffi_ts_node_written(node);
+    return ts_node_field_name_for_child(*node, index);
+}
+
 TSNode cbm_ffi_ts_node_child_by_field_name(const TSNode *node, const char *name, uint32_t length) {
     cbm_ffi_ts_node_written(node);
     return ts_node_child_by_field_name(*node, name, length);
@@ -70,6 +85,12 @@ static void cbm_ffi_ts_cursor_written(const TSTreeCursor *cursor) {
     CBM_MSAN_WRITTEN(&inner->stack.capacity, sizeof(inner->stack.capacity));
     CBM_MSAN_WRITTEN(&inner->root_alias_symbol, sizeof(inner->root_alias_symbol));
 #endif
+}
+
+void cbm_ffi_ts_tree_cursor_reset(TSTreeCursor *cursor, const TSNode *node) {
+    cbm_ffi_ts_cursor_written(cursor);
+    cbm_ffi_ts_node_written(node);
+    ts_tree_cursor_reset(cursor, *node);
 }
 
 void cbm_ffi_ts_tree_cursor_reset_to(TSTreeCursor *cursor, const TSTreeCursor *source) {

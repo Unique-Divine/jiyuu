@@ -1,6 +1,10 @@
 use super::{MORI, Scratch, assert_same, c_binary, command_in, run_in};
+use jiyuu_mori as _;
+use rusqlite::Connection;
 use serde_json::Value;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -27,6 +31,99 @@ SUITE(alpha) {
     RUN_TEST(alpha_uses_lib);
 }
 "#;
+
+unsafe extern "C" {
+    fn cbm_artifact_import(bundle: *const c_char, db: *const c_char) -> c_int;
+    fn cbm_store_open_path_query(path: *const c_char) -> *mut c_void;
+    fn cbm_store_close(store: *mut c_void);
+    fn cbm_store_graph_content_digest(
+        store: *mut c_void,
+        project: *const c_char,
+        digest: *mut u8,
+    ) -> c_int;
+    fn cbm_store_graph_topology_digest(
+        store: *mut c_void,
+        project: *const c_char,
+        digest: *mut u8,
+    ) -> c_int;
+    fn te_db_digest(db: *const c_char, digest: *mut c_char) -> bool;
+}
+
+fn c_path(path: &Path) -> CString {
+    CString::new(path.as_os_str().as_bytes()).unwrap()
+}
+
+fn graph_digests(db: &CStr) -> (String, String) {
+    let mut content = [0; 32];
+    let mut topology = [0; 32];
+    // SAFETY: The path and project are NUL-terminated, and both buffers have 32 bytes.
+    let (content_result, topology_result) = unsafe {
+        let store = cbm_store_open_path_query(db.as_ptr());
+        assert!(!store.is_null());
+        let project = c"test-impact".as_ptr();
+        let content_result =
+            cbm_store_graph_content_digest(store, project, content.as_mut_ptr());
+        let topology_result = cbm_store_graph_topology_digest(
+            store,
+            project,
+            topology.as_mut_ptr(),
+        );
+        cbm_store_close(store);
+        (content_result, topology_result)
+    };
+    assert_eq!((content_result, topology_result), (0, 0));
+    let hex = |digest: [u8; 32]| -> String {
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    (hex(content), hex(topology))
+}
+
+fn comparable_content_digest(
+    scratch: &Scratch,
+    bundle: &Path,
+    receipt: &Value,
+    version: i64,
+) -> String {
+    let path = scratch.0.join("imported.db");
+    let db_path = c_path(&path);
+    let bundle = c_path(bundle);
+    let mut graph = [0; 65];
+    // SAFETY: The paths are NUL-terminated and te_db_digest writes 64 hex bytes plus NUL.
+    unsafe {
+        assert_eq!(cbm_artifact_import(bundle.as_ptr(), db_path.as_ptr()), 0);
+        assert!(te_db_digest(db_path.as_ptr(), graph.as_mut_ptr()));
+        let graph = CStr::from_ptr(graph.as_ptr()).to_str().unwrap();
+        assert_eq!(receipt["graph_sha256"], graph);
+    }
+    let (content, topology) = graph_digests(&db_path);
+    assert_eq!(receipt["graph_content_sha256"], content);
+    assert_eq!(receipt["graph_topology_sha256"], topology);
+
+    let db = Connection::open(&path).unwrap();
+    let stored_version = db
+        .query_row(
+            "SELECT coverage_version FROM index_coverage_meta WHERE project = 'test-impact'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(stored_version, version);
+    // The pinned reference predates checkout-independent semantic indexing.
+    // Align the version field on the imported copy before comparing the entire graph.
+    if version == 14 {
+        assert_eq!(
+            db.execute(
+                "UPDATE index_coverage_meta SET coverage_version = 15 WHERE project = 'test-impact'",
+                [],
+            )
+            .unwrap(),
+            1
+        );
+        drop(db);
+        return graph_digests(&db_path).0;
+    }
+    content
+}
 
 fn git(scratch: &Scratch, repo: &Path, args: &[&str]) -> String {
     let out = command_in(Path::new("git"), scratch)
@@ -171,7 +268,10 @@ fn test_impact_publish_matches_reference() {
     let reference = c_binary();
     let mut outputs = Vec::new();
     let mut receipts = Vec::new();
-    for (bin, side) in [(reference.as_path(), "c"), (Path::new(MORI), "rs")] {
+    let mut content_digests = Vec::new();
+    for (bin, side, version) in
+        [(reference.as_path(), "c", 14), (Path::new(MORI), "rs", 15)]
+    {
         let scratch = Scratch::new(side);
         let bundle = scratch.0.join("bundle");
         let config = repo.join(".codebase-memory.json");
@@ -193,7 +293,7 @@ fn test_impact_publish_matches_reference() {
             "--config",
             config.to_str().unwrap(),
         ];
-        let out = run_in(bin, &scratch, &args);
+        let mut out = run_in(bin, &scratch, &args);
         assert!(out.status.success(), "{out:?}");
         assert!(out.stdout.is_empty());
         assert!(
@@ -208,6 +308,14 @@ fn test_impact_publish_matches_reference() {
         assert_eq!(receipt["commit"], head.trim());
         assert_eq!(receipt["platform"], "fixture");
         assert!(receipt["coverage"].is_null());
+        content_digests.push(comparable_content_digest(
+            &scratch, &bundle, &receipt, version,
+        ));
+        let content = receipt["graph_content_sha256"].as_str().unwrap();
+        let stderr = std::str::from_utf8(&out.stderr).unwrap();
+        let (prefix, reported) = stderr.rsplit_once(" content=").unwrap();
+        assert_eq!(reported.strip_suffix('\n'), Some(content));
+        out.stderr = format!("{prefix}\n").into_bytes();
         receipts.push(receipt);
         outputs.push(out);
 
@@ -219,11 +327,10 @@ fn test_impact_publish_matches_reference() {
             b"test-impact publish: status 1: publish: the output directory already exists\n"
         );
     }
-    // The physical SQLite digest may depend on the database build. The
-    // topology and content digests describe the exported graph itself.
-    for field in ["schema", "graph_content_sha256", "graph_topology_sha256"] {
+    for field in ["schema", "graph_topology_sha256"] {
         assert_eq!(receipts[0][field], receipts[1][field]);
     }
+    assert_eq!(content_digests[0], content_digests[1]);
     assert_output_matches(&outputs[1], &outputs[0]);
 }
 
