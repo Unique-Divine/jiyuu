@@ -169,6 +169,48 @@ unsafe extern "C" fn cbm_rust_staged_run(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct StagedDiscoveryOps {
+    discover_limit: c_int,
+    resource_limit: c_int,
+    not_found: c_int,
+    initial: Stage,
+    prepare_effective: unsafe extern "C" fn(*mut StagedRun),
+    effective: Stage,
+    cancelled: Stage,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_discovery(
+    run: *mut StagedRun,
+    rediscover: bool,
+    promoted: bool,
+    ops: &StagedDiscoveryOps,
+) -> c_int {
+    // SAFETY: The callbacks synchronously borrow the native run. C owns the
+    // discovered files and reporting lists, including the requested originals.
+    unsafe {
+        let rc = if rediscover {
+            if !promoted {
+                return 0;
+            }
+            (ops.prepare_effective)(run);
+            (ops.effective)(run)
+        } else {
+            (ops.initial)(run)
+        };
+        if rc == ops.discover_limit {
+            ops.resource_limit
+        } else if rc != 0 || (ops.cancelled)(run) != 0 {
+            ops.not_found
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct StagedSnapshotOps {
     discover_limit: c_int,
     resource_limit: c_int,
