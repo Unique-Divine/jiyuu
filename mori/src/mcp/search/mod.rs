@@ -275,6 +275,7 @@ const KIND: c_int = 9;
 const NAMESPACE: c_int = 10;
 const LABEL_WEIGHT: c_int = 11;
 const ALL_CANDIDATES: c_int = -1;
+const PAGE_TOTAL_COLUMN: c_int = 8;
 
 unsafe fn present(value: *const c_char) -> bool {
     // SAFETY: The native plan stores either NULL or a valid C string.
@@ -338,11 +339,6 @@ unsafe extern "C" fn mori_rank_search(
     unsafe {
         let request = &*request;
         let filters = &*request.filters;
-        let Some(ranked) = Statement::prepare_rank_sql(db, ranked_sql::PAGE)
-        else {
-            // Older or lean databases can lack the FTS table.
-            return false;
-        };
         let saturated = Statement::prepare_rank_sql(db, ranked_sql::PROBE)
             .is_none_or(|probe| {
                 probe.bind_text(QUERY, filters.fts_query);
@@ -357,20 +353,46 @@ unsafe extern "C" fn mori_rank_search(
         } else {
             request.candidate_limit
         };
-        *total = count_candidates(db, filters, window);
-        if saturated && *total == 0 && window != ALL_CANDIDATES {
+        let (ranked, first_row) = loop {
+            let sql = if window == ALL_CANDIDATES {
+                ranked_sql::PAGE
+            } else {
+                ranked_sql::PAGE_WITH_COUNT
+            };
+            let Some(ranked) = Statement::prepare_rank_sql(db, sql) else {
+                // Older or lean databases can lack the FTS table.
+                return false;
+            };
+            filters.bind(&ranked);
+            ranked.bind_int(LIMIT, request.limit);
+            ranked.bind_int(OFFSET, request.offset);
+            ranked.bind_int(WINDOW, window);
+            ranked.bind_text(EXACT, request.exact_query);
+
+            if window == ALL_CANDIDATES {
+                // Do not materialize the potentially unbounded fallback.
+                *total = count_candidates(db, filters, window);
+                let first_row = ranked.step();
+                break (ranked, first_row);
+            }
+            let first_row = ranked.step();
+            *total = if first_row == ffi::SQLITE_ROW {
+                ffi::sqlite3_column_int(ranked.0, PAGE_TOTAL_COLUMN)
+            } else {
+                0
+            };
+            if !saturated || *total != 0 {
+                break (ranked, first_row);
+            }
             window = ALL_CANDIDATES;
-            *total = count_candidates(db, filters, window);
-        }
+        };
         *window_saturated = saturated && window != ALL_CANDIDATES;
 
-        filters.bind(&ranked);
-        ranked.bind_int(LIMIT, request.limit);
-        ranked.bind_int(OFFSET, request.offset);
-        ranked.bind_int(WINDOW, window);
-        ranked.bind_text(EXACT, request.exact_query);
-        for _ in 0..request.limit {
-            if ranked.step() != ffi::SQLITE_ROW {
+        for index in 0..request.limit {
+            let status = if index == 0 { first_row } else { ranked.step() };
+            if status != ffi::SQLITE_ROW
+                || ffi::sqlite3_column_type(ranked.0, 0) == ffi::SQLITE_NULL
+            {
                 break;
             }
             emit(context, ranked.0);
@@ -505,7 +527,8 @@ mod tests {
              INSERT INTO nodes VALUES
                  (4,'Function','needle','test','test.a.needle','a',1,2,'{}'),
                  (2,'Function','needle','test','test.b.needle','b',1,2,'{}'),
-                 (1,'Function','needle','test','test.c.needle','c',1,2,'{}');
+                 (1,'Function','needle','test','test.c.needle','c',1,2,'{}'),
+                 (3,'File','needle','test','test.z.needle','z',1,2,'{}');
              INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
                  SELECT id,name,qualified_name,label,file_path FROM nodes;",
         )
@@ -519,16 +542,26 @@ mod tests {
             namespace: ptr::null(),
             label_weight: 1.0,
         };
-        for (path, expected_ids, expected_total, expected_window) in [
-            (ptr::null(), &[4, 2][..], 2, true),
-            (c"c".as_ptr(), &[1][..], 1, false),
+        for (
+            path,
+            label,
+            offset,
+            expected_ids,
+            expected_total,
+            expected_window,
+        ) in [
+            (ptr::null(), ptr::null(), 0, &[4, 2][..], 2, true),
+            (ptr::null(), ptr::null(), 2, &[][..], 2, true),
+            (c"c".as_ptr(), ptr::null(), 0, &[1][..], 1, false),
+            (ptr::null(), c"File".as_ptr(), 0, &[3][..], 1, false),
         ] {
             filters.file_like = path;
+            filters.label = label;
             let request = RankRequest {
                 filters: &filters,
                 exact_query: c"needle".as_ptr(),
                 limit: 5,
-                offset: 0,
+                offset,
                 candidate_limit: 2,
             };
             let mut total = 0;
@@ -560,7 +593,7 @@ mod tests {
                 qualified_name TEXT, file_path TEXT, start_line INT, end_line INT, properties TEXT
              );
              CREATE VIRTUAL TABLE nodes_fts USING fts5(
-                name, qualified_name, label, file_path, body
+                name, qualified_name, label, file_path
              );
              INSERT INTO nodes VALUES
                  (60,'Function','needle','test','test.a.needle','a',1,2,'{}'),

@@ -12,21 +12,20 @@ macro_rules! weights {
 macro_rules! candidate_window {
     ($limit:literal) => {
         concat!(
-            " FROM (SELECT nodes_fts.rowid, ",
+            "SELECT nodes_fts.rowid, ",
             weights!(),
             " AS base_rank FROM nodes_fts
               JOIN nodes AS candidate ON candidate.id = nodes_fts.rowid
               WHERE nodes_fts MATCH ?1
               ORDER BY base_rank, candidate.project, candidate.qualified_name LIMIT ",
-            $limit,
-            ") fts"
+            $limit
         )
     };
 }
 
 macro_rules! node_filters {
-    () => {
-        r" JOIN nodes n ON n.id = fts.rowid
+    ($join:literal) => {
+        concat!($join, r" nodes n ON n.id = fts.rowid
            WHERE n.project = ?2
              AND (?7 IS NOT NULL OR n.label NOT IN ('File','Folder','Variable','Project'))
              AND (?6 IS NULL OR n.file_path LIKE ?6)
@@ -36,7 +35,7 @@ macro_rules! node_filters {
              AND (?10 IS NULL OR (CASE WHEN json_valid(n.properties)
                   THEN json_extract(n.properties,'$.obj_key') END)
                   LIKE ('%/%/' || replace(replace(replace(?10,'\','\\'),'%','\%'),
-                  '_','\_') || '/%') ESCAPE '\')"
+                  '_','\_') || '/%') ESCAPE '\')")
     };
 }
 
@@ -59,28 +58,58 @@ macro_rules! relation_labels {
     };
 }
 
+macro_rules! page_projection {
+    () => {
+        concat!(
+            "SELECT n.id, n.label, n.name, n.qualified_name, n.file_path, n.start_line, n.end_line,
+                    (fts.base_rank
+                     - CASE WHEN n.name = ?8 THEN 30.0
+                            WHEN lower(n.name) = lower(?8) THEN 20.0 ELSE 0.0 END
+                     - CASE WHEN n.label IN (",
+            callable_labels!(),
+            ") THEN 10.0
+                            WHEN n.label = 'Route' THEN 8.0
+                            WHEN n.label IN (",
+            type_like_labels!(),
+            ",",
+            relation_labels!(),
+            ") THEN 5.0
+                            ELSE 0.0 END) AS rank"
+        )
+    };
+}
+
 pub(super) const PAGE: &str = concat!(
-    "SELECT n.id, n.label, n.name, n.qualified_name, n.file_path, n.start_line, n.end_line,
-            (fts.base_rank
-             - CASE WHEN n.name = ?8 THEN 30.0
-                    WHEN lower(n.name) = lower(?8) THEN 20.0 ELSE 0.0 END
-             - CASE WHEN n.label IN (",
-    callable_labels!(),
-    ") THEN 10.0
-                    WHEN n.label = 'Route' THEN 8.0
-                    WHEN n.label IN (",
-    type_like_labels!(),
-    ",",
-    relation_labels!(),
-    ") THEN 5.0
-                    ELSE 0.0 END) AS rank",
+    page_projection!(),
+    " FROM (",
     candidate_window!("?5"),
-    node_filters!(),
+    ") fts",
+    node_filters!(" JOIN"),
     " ORDER BY rank, n.qualified_name LIMIT ?3 OFFSET ?4"
 );
 
-pub(super) const COUNT: &str =
-    concat!("SELECT COUNT(*)", candidate_window!("?3"), node_filters!());
+pub(super) const COUNT: &str = concat!(
+    "SELECT COUNT(*) FROM (",
+    candidate_window!("?3"),
+    ") fts",
+    node_filters!(" JOIN")
+);
+
+// The capped page and count share one ranked window. CROSS JOIN keeps the
+// bounded ID list on the outside of each node lookup. The left join carries
+// the total even when the offset leaves no page rows.
+pub(super) const PAGE_WITH_COUNT: &str = concat!(
+    "WITH fts AS MATERIALIZED (",
+    candidate_window!("?5"),
+    "), page AS (",
+    page_projection!(),
+    " FROM fts",
+    node_filters!(" CROSS JOIN"),
+    " ORDER BY rank, n.qualified_name LIMIT ?3 OFFSET ?4)
+     SELECT page.*, totals.total FROM (SELECT COUNT(*) AS total FROM fts",
+    node_filters!(" CROSS JOIN"),
+    ") totals LEFT JOIN page ON TRUE ORDER BY page.rank, page.qualified_name"
+);
 
 // The probe needs only the existence of an extra match. It intentionally
 // precedes the project and node filters.
