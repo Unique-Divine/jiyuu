@@ -1047,6 +1047,30 @@ TEST(pipeline_full_stage_admission_order_and_ownership) {
     PASS();
 }
 
+TEST(pipeline_coverage_promotion_rank_and_unknown_tags) {
+    static const int requested[] = {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1};
+    static const struct {
+        const char *stored;
+        int expected[4];
+    } cases[] = {
+        {"full", {CBM_MODE_FULL, CBM_MODE_FULL, CBM_MODE_FULL, CBM_MODE_FULL}},
+        {"moderate", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_MODERATE, CBM_MODE_MODERATE}},
+        {"fast", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, CBM_MODE_FAST}},
+        {NULL, {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1}},
+        {"", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1}},
+        {"FULL", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1}},
+        {"moderate ", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1}},
+        {"future", {CBM_MODE_FULL, CBM_MODE_MODERATE, CBM_MODE_FAST, -1}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (size_t j = 0; j < sizeof(requested) / sizeof(requested[0]); j++) {
+            int effective = cbm_rust_promote_coverage_mode(requested[j], cases[i].stored);
+            ASSERT_EQ(effective, cases[i].expected[j]);
+        }
+    }
+    PASS();
+}
+
 #endif
 
 SUITE(pipeline_conventions) {
@@ -1054,6 +1078,7 @@ SUITE(pipeline_conventions) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     RUN_TEST(pipeline_staged_discovery_admission_and_status);
     RUN_TEST(pipeline_full_stage_admission_order_and_ownership);
+    RUN_TEST(pipeline_coverage_promotion_rank_and_unknown_tags);
 #endif
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);

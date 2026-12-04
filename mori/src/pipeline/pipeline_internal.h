@@ -2342,6 +2342,8 @@ typedef struct {
     int (*cancelled)(cbm_staged_run_t *);
 } cbm_staged_discovery_ops_t;
 
+int cbm_rust_promote_coverage_mode(int requested, const char *stored);
+
 int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
                               const cbm_staged_discovery_ops_t *ops);
 
