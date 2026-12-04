@@ -1756,13 +1756,16 @@ extern _Atomic uint64_t g_sh_candidates;
  * any nonzero status. Check the fence after predump and before stage_write. */
 typedef struct cbm_full_build cbm_full_build_t;
 typedef struct {
+    int not_found;
+    int abort_preserve;
     int (*structure)(cbm_full_build_t *);
     int (*workers)(cbm_full_build_t *);
     int (*extract)(cbm_full_build_t *, int workers, bool parallel);
     int (*tests)(cbm_full_build_t *);
     int (*history)(cbm_full_build_t *);
+    int (*cancelled)(cbm_full_build_t *);
     void (*predump)(cbm_full_build_t *);
-    int (*fence)(cbm_full_build_t *);
+    void (*inject_predump_cancel)(cbm_full_build_t *);
     int (*stage_write)(cbm_full_build_t *);
 } cbm_full_build_ops_t;
 

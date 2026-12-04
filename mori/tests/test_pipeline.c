@@ -10900,6 +10900,119 @@ TEST(pipeline_incremental_exact_generation_proof) {
     PASS();
 }
 
+typedef struct {
+    int tests;
+    int history;
+    int polls[3];
+    bool inject_cancel;
+    int write;
+    int expected;
+    const char *steps;
+} full_cancel_case_t;
+
+typedef struct {
+    const full_cancel_case_t *input;
+    size_t polls;
+    bool injected;
+    char steps[10];
+    size_t count;
+} full_cancel_trace_t;
+
+static full_cancel_trace_t *full_cancel_trace_step(cbm_full_build_t *run, char step) {
+    full_cancel_trace_t *trace = (full_cancel_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static int full_cancel_trace_structure(cbm_full_build_t *run) {
+    (void)run;
+    return 0;
+}
+
+static int full_cancel_trace_workers(cbm_full_build_t *run) {
+    (void)run;
+    return 1;
+}
+
+static int full_cancel_trace_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    (void)run;
+    (void)workers;
+    (void)parallel;
+    return 0;
+}
+
+static int full_cancel_trace_tests(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'T')->input->tests;
+}
+
+static int full_cancel_trace_history(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'H')->input->history;
+}
+
+static int full_cancel_trace_cancelled(cbm_full_build_t *run) {
+    full_cancel_trace_t *trace = full_cancel_trace_step(run, 'C');
+    size_t poll = trace->polls++;
+    if (trace->injected || poll >= sizeof(trace->input->polls) / sizeof(trace->input->polls[0])) {
+        return CBM_NOT_FOUND;
+    }
+    return trace->input->polls[poll];
+}
+
+static void full_cancel_trace_predump(cbm_full_build_t *run) {
+    (void)full_cancel_trace_step(run, 'P');
+}
+
+static void full_cancel_trace_inject(cbm_full_build_t *run) {
+    full_cancel_trace_t *trace = full_cancel_trace_step(run, 'I');
+    trace->injected = trace->input->inject_cancel;
+}
+
+static int full_cancel_trace_write(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'W')->input->write;
+}
+
+TEST(pipeline_full_build_cancellation_order) {
+    static const cbm_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .structure = full_cancel_trace_structure,
+        .workers = full_cancel_trace_workers,
+        .extract = full_cancel_trace_extract,
+        .tests = full_cancel_trace_tests,
+        .history = full_cancel_trace_history,
+        .cancelled = full_cancel_trace_cancelled,
+        .predump = full_cancel_trace_predump,
+        .inject_predump_cancel = full_cancel_trace_inject,
+        .stage_write = full_cancel_trace_write,
+    };
+    static const full_cancel_case_t cases[] = {
+        {0, 0, {0, 0, 0}, false, 0, 0, "TCHCPICW"},
+        {0, 0, {0, 0, 0}, false, 19, 19, "TCHCPICW"},
+        {-17, 0, {0, 0, 0}, false, 0, -17, "TC"},
+        {17, 0, {0, 0, 0}, false, 0, 17, "TC"},
+        {-17, 0, {7, 0, 0}, false, 0, CBM_NOT_FOUND, "TC"},
+        {0, 0, {7, 7, 0}, false, 0, CBM_NOT_FOUND, "TCC"},
+        {0, 41, {7, 0, 0}, false, 0, 0, "TCCPICW"},
+        {0, -41, {0, 0, 0}, false, 0, -41, "TCHC"},
+        {0, 41, {0, 0, 0}, false, 0, 41, "TCHC"},
+        {0, -41, {0, 7, 0}, false, 0, CBM_NOT_FOUND, "TCHC"},
+        {0, 0, {0, 7, 0}, false, 0, CBM_NOT_FOUND, "TCHC"},
+        {0, 0, {0, 0, 7}, false, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "TCHCPIC"},
+        {0, 0, {0, 0, 0}, true, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "TCHCPIC"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        full_cancel_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_full_build((cbm_full_build_t *)&trace, &ops, 1, 50);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+    }
+    PASS();
+}
+
 TEST(pipeline_full_extract_completion_order) {
     static const cbm_full_extract_ops_t ops = {
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
@@ -39896,6 +40009,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
     RUN_TEST(pipeline_staged_incremental_admission);
     RUN_TEST(pipeline_incremental_exact_generation_proof);
+    RUN_TEST(pipeline_full_build_cancellation_order);
     RUN_TEST(pipeline_full_extract_completion_order);
     RUN_TEST(pipeline_full_extract_completion_real_routes);
     RUN_TEST(pipeline_parallel_extract_aggregation_order);

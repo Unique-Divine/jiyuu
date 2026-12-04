@@ -4787,18 +4787,18 @@ static int full_tests(cbm_full_build_t *run) {
     CBM_PROF_END_N("pipeline", "pass_tests", t_tests, run->file_count);
     cbm_log_info("pass.timing", "pass", "tests", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
     pipeline_phase_mark("tests");
-    return rc != 0 && check_cancel(run->pipeline) ? CBM_NOT_FOUND : rc;
+    return rc;
 }
 
 static int full_history(cbm_full_build_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
-    int rc = 0;
-    if (!check_cancel(p)) {
-        CBM_PROF_START(t_gh);
-        rc = run_githistory(p, run->ctx);
-        CBM_PROF_END("pipeline", "pass_githistory", t_gh);
-    }
-    return check_cancel(p) ? CBM_NOT_FOUND : rc;
+    CBM_PROF_START(t_gh);
+    int rc = run_githistory(run->pipeline, run->ctx);
+    CBM_PROF_END("pipeline", "pass_githistory", t_gh);
+    return rc;
+}
+
+static int full_cancelled(cbm_full_build_t *run) {
+    return check_cancel(run->pipeline);
 }
 
 static void full_predump(cbm_full_build_t *run) {
@@ -4807,14 +4807,14 @@ static void full_predump(cbm_full_build_t *run) {
     CBM_PROF_END("pipeline", "3_predump_passes_total", t_predump);
 }
 
-static int full_fence(cbm_full_build_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
+static void full_inject_predump_cancel(cbm_full_build_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (cbm_pipeline_persist_test_take_cancel_after_predump()) {
-        atomic_store(p->cancelled, 1);
+        atomic_store(run->pipeline->cancelled, 1);
     }
+#else
+    (void)run;
 #endif
-    return check_cancel(p) ? CBM_PIPELINE_ABORT_PRESERVE_DB : 0;
 }
 
 static int full_stage_write(cbm_full_build_t *run) {
@@ -4828,13 +4828,16 @@ static int full_stage_write(cbm_full_build_t *run) {
 static int run_full_build(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                           int file_count, const cbm_file_hash_t *baseline, int baseline_count) {
     static const cbm_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
         .structure = full_structure,
         .workers = full_workers,
         .extract = full_extract,
         .tests = full_tests,
         .history = full_history,
+        .cancelled = full_cancelled,
         .predump = full_predump,
-        .fence = full_fence,
+        .inject_predump_cancel = full_inject_predump_cancel,
         .stage_write = full_stage_write,
     };
     cbm_full_build_t run = {
