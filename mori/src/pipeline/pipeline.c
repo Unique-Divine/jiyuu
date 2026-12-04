@@ -4720,13 +4720,12 @@ static int full_structure(cbm_full_build_t *run) {
     return check_cancel(run->pipeline);
 }
 
-static int full_workers(cbm_full_build_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
-    if (p->frozen) {
-        frozen_observe(p, 0, 1);
-        return 1;
-    }
-    return cbm_pipeline_worker_count(p);
+static int full_ordinary_workers(cbm_full_build_t *run) {
+    return cbm_pipeline_worker_count(run->pipeline);
+}
+
+static void full_observe_frozen_workers(cbm_full_build_t *run, int workers) {
+    frozen_observe(run->pipeline, 0, (unsigned)workers);
 }
 
 static void full_release_stem_marks(cbm_full_build_t *run) {
@@ -4831,7 +4830,8 @@ static int run_full_build(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, const cbm_
         .not_found = CBM_NOT_FOUND,
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
         .structure = full_structure,
-        .workers = full_workers,
+        .workers = full_ordinary_workers,
+        .observe_frozen_workers = full_observe_frozen_workers,
         .extract = full_extract,
         .tests = full_tests,
         .history = full_history,
@@ -4857,7 +4857,7 @@ static int run_full_build(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, const cbm_
     ctx->stem_marks = &run.marks;
     cbm_log_info("pipeline.full_build_driver", "implementation", "rust", "files",
                  itoa_buf(file_count));
-    int rc = cbm_rust_full_build(&run, &ops, file_count, MIN_FILES_FOR_PARALLEL);
+    int rc = cbm_rust_full_build(&run, &ops, file_count, MIN_FILES_FOR_PARALLEL, p->frozen != NULL);
     full_release_stem_marks(&run); /* structure may have returned before extraction */
     return rc;
 }

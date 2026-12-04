@@ -1760,6 +1760,7 @@ typedef struct {
     int abort_preserve;
     int (*structure)(cbm_full_build_t *);
     int (*workers)(cbm_full_build_t *);
+    void (*observe_frozen_workers)(cbm_full_build_t *, int workers);
     int (*extract)(cbm_full_build_t *, int workers, bool parallel);
     int (*tests)(cbm_full_build_t *);
     int (*history)(cbm_full_build_t *);
@@ -1770,7 +1771,7 @@ typedef struct {
 } cbm_full_build_ops_t;
 
 int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
-                        int file_count, int parallel_threshold);
+                        int file_count, int parallel_threshold, bool frozen);
 
 typedef struct {
     int abort_preserve;
