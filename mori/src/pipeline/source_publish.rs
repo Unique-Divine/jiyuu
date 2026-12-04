@@ -205,6 +205,49 @@ unsafe extern "C" fn cbm_rust_staged_run(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct StagedPrepareOps {
+    not_found: c_int,
+    abort_preserve: c_int,
+    reset: Stage,
+    promote: Stage,
+    note_git: unsafe extern "C" fn(*mut StagedRun),
+    refresh_git: Stage,
+    set_macros: unsafe extern "C" fn(*mut StagedRun, bool),
+    load_config: unsafe extern "C" fn(*mut StagedRun) -> bool,
+    install_override: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_prepare(
+    run: *mut StagedRun,
+    frozen: bool,
+    ops: &StagedPrepareOps,
+) -> c_int {
+    // SAFETY: Native callbacks borrow the staged run and own its configuration.
+    unsafe {
+        let requested = (ops.reset)(run);
+        let mode = if frozen {
+            requested
+        } else {
+            (ops.promote)(run)
+        };
+        (ops.note_git)(run);
+        if !frozen && (ops.refresh_git)(run) != 0 {
+            return ops.not_found;
+        }
+
+        (ops.set_macros)(run, mode == FULL);
+        if !frozen && !(ops.load_config)(run) {
+            return ops.abort_preserve;
+        }
+        (ops.install_override)(run);
+        0
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct StagedIncrementalOps {
     force_full_reindex: c_int,
     try_incremental: Stage,

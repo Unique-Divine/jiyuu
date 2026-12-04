@@ -2359,6 +2359,20 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    int not_found;
+    int abort_preserve;
+    int (*reset)(cbm_staged_run_t *);
+    int (*promote)(cbm_staged_run_t *);
+    void (*note_git)(cbm_staged_run_t *);
+    int (*refresh_git)(cbm_staged_run_t *);
+    void (*set_macros)(cbm_staged_run_t *, bool);
+    bool (*load_config)(cbm_staged_run_t *);
+    void (*install_override)(cbm_staged_run_t *);
+} cbm_staged_prepare_ops_t;
+
+int cbm_rust_staged_prepare(cbm_staged_run_t *run, bool frozen,
+                            const cbm_staged_prepare_ops_t *ops);
+typedef struct {
     int force_full_reindex;
     int (*try_incremental)(cbm_staged_run_t *);
     void (*mark_incremental)(cbm_staged_run_t *);
