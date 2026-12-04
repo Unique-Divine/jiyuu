@@ -15,13 +15,17 @@ type Action = unsafe extern "C" fn(*mut FullBuild);
 
 #[repr(C)]
 struct Ops {
+    not_found: c_int,
+    abort_preserve: c_int,
     structure: StatusOp,
     workers: StatusOp,
+    observe_frozen_workers: unsafe extern "C" fn(*mut FullBuild, c_int),
     extract: ExtractOp,
     tests: StatusOp,
     history: StatusOp,
+    cancelled: StatusOp,
     predump: Action,
-    fence: StatusOp,
+    inject_predump_cancel: Action,
     stage_write: StatusOp,
 }
 
@@ -134,6 +138,7 @@ unsafe extern "C" fn cbm_rust_full_build(
     ops: *const Ops,
     file_count: c_int,
     parallel_threshold: c_int,
+    frozen: bool,
 ) -> c_int {
     // SAFETY: C lends both for this synchronous call. The table's operations
     // accept the same context and retain ownership of all native state.
@@ -141,16 +146,40 @@ unsafe extern "C" fn cbm_rust_full_build(
         let ops = &*ops;
         (|| {
             status((ops.structure)(ctx))?;
-            let workers = (ops.workers)(ctx);
+            let workers = if frozen {
+                let width = 1;
+                (ops.observe_frozen_workers)(ctx, width);
+                width
+            } else {
+                (ops.workers)(ctx)
+            };
             status((ops.extract)(
                 ctx,
                 workers,
                 workers > 1 && file_count > parallel_threshold,
             ))?;
-            status((ops.tests)(ctx))?;
-            status((ops.history)(ctx))?;
+            let tests = (ops.tests)(ctx);
+            if tests != 0 {
+                return Err(if (ops.cancelled)(ctx) != 0 {
+                    ops.not_found
+                } else {
+                    tests
+                });
+            }
+            let history = if (ops.cancelled)(ctx) == 0 {
+                (ops.history)(ctx)
+            } else {
+                0
+            };
+            if (ops.cancelled)(ctx) != 0 {
+                return Err(ops.not_found);
+            }
+            status(history)?;
             (ops.predump)(ctx);
-            status((ops.fence)(ctx))?;
+            (ops.inject_predump_cancel)(ctx);
+            if (ops.cancelled)(ctx) != 0 {
+                return Err(ops.abort_preserve);
+            }
             status((ops.stage_write)(ctx))
         })()
     };
@@ -265,6 +294,9 @@ mod tests {
         // SAFETY: the caller lent this Trace for the synchronous driver call.
         unsafe { (*ctx.cast::<Trace>()).workers }
     }
+    unsafe extern "C" fn observe_frozen_workers(ctx: *mut FullBuild, _: c_int) {
+        step(ctx, "frozen");
+    }
     unsafe extern "C" fn extract(
         ctx: *mut FullBuild,
         _: c_int,
@@ -281,8 +313,14 @@ mod tests {
     unsafe extern "C" fn predump(ctx: *mut FullBuild) {
         step(ctx, "predump");
     }
-    unsafe extern "C" fn fence(ctx: *mut FullBuild) -> c_int {
-        step(ctx, "fence")
+    unsafe extern "C" fn inject_predump_cancel(ctx: *mut FullBuild) {
+        step(ctx, "inject");
+    }
+    unsafe extern "C" fn cancelled(ctx: *mut FullBuild) -> c_int {
+        // SAFETY: the caller lent this Trace for the synchronous driver call.
+        let after_injection =
+            unsafe { (*ctx.cast::<Trace>()).steps.last() == Some(&"inject") };
+        step(ctx, if after_injection { "fence" } else { "cancel" })
     }
     unsafe extern "C" fn stage_write(ctx: *mut FullBuild) -> c_int {
         step(ctx, "stage_write")
@@ -291,27 +329,35 @@ mod tests {
     #[test]
     fn orders_full_build_operations_and_stops_at_failures() {
         let ops = Ops {
+            not_found: -1,
+            abort_preserve: -2,
             structure,
             workers,
+            observe_frozen_workers,
             extract,
             tests,
             history,
+            cancelled,
             predump,
-            fence,
+            inject_predump_cancel,
             stage_write,
         };
-        for (files, workers, extraction) in [
-            (50, 2, "sequential"),
-            (51, 2, "parallel"),
-            (51, 1, "sequential"),
+        for (files, workers, frozen, selection, extraction) in [
+            (50, 2, false, "workers", "sequential"),
+            (51, 2, false, "workers", "parallel"),
+            (51, 1, false, "workers", "sequential"),
+            (65, 8, true, "frozen", "sequential"),
         ] {
             let expected = [
                 "structure",
-                "workers",
+                selection,
                 extraction,
                 "tests",
+                "cancel",
                 "history",
+                "cancel",
                 "predump",
+                "inject",
                 "fence",
                 "stage_write",
             ];
@@ -331,13 +377,24 @@ mod tests {
                 };
                 // SAFETY: the mock callbacks borrow Trace for the call.
                 let rc = unsafe {
-                    cbm_rust_full_build((&raw mut trace).cast(), &ops, files, 50)
+                    cbm_rust_full_build(
+                        (&raw mut trace).cast(),
+                        &ops,
+                        files,
+                        50,
+                        frozen,
+                    )
                 };
                 if let Some(failure) =
                     expected.iter().position(|&op| op == fail_at)
                 {
                     assert_eq!(rc, -2);
-                    assert_eq!(trace.steps, expected[..=failure]);
+                    let last_step = if matches!(fail_at, "tests" | "history") {
+                        failure + 1
+                    } else {
+                        failure
+                    };
+                    assert_eq!(trace.steps, expected[..=last_step]);
                 } else {
                     assert_eq!(rc, 0);
                     assert_eq!(trace.steps, expected);
