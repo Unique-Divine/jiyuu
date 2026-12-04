@@ -66,6 +66,35 @@ pub(crate) struct Candidate {
     has_name_tokens: bool,
 }
 
+// Keep in sync with the file-outline ABI assertions in mcp.c.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+
+    assert!(size_of::<Node>() == 64);
+    assert!(align_of::<Node>() == 8);
+    assert!(offset_of!(Node, id) == 0);
+    assert!(offset_of!(Node, project) == 8);
+    assert!(offset_of!(Node, label) == 16);
+    assert!(offset_of!(Node, name) == 24);
+    assert!(offset_of!(Node, qualified_name) == 32);
+    assert!(offset_of!(Node, file_path) == 40);
+    assert!(offset_of!(Node, start_line) == 48);
+    assert!(offset_of!(Node, end_line) == 52);
+    assert!(offset_of!(Node, properties_json) == 56);
+
+    assert!(size_of::<Candidate>() == 48);
+    assert!(align_of::<Candidate>() == 8);
+    assert!(offset_of!(Candidate, node) == 0);
+    assert!(offset_of!(Candidate, probability) == 8);
+    assert!(offset_of!(Candidate, kind) == 16);
+    assert!(offset_of!(Candidate, position) == 24);
+    assert!(offset_of!(Candidate, shared_terms) == 32);
+    assert!(offset_of!(Candidate, name_tokens) == 36);
+    assert!(offset_of!(Candidate, has_shared_terms) == 40);
+    assert!(offset_of!(Candidate, has_name_tokens) == 41);
+};
+
 type CandidateSink = unsafe extern "C" fn(*mut c_void, *const Candidate);
 
 unsafe extern "C" {
