@@ -34268,6 +34268,90 @@ TEST(pipeline_rediscovery_cancel_preserves_live_generation) {
     return check_rediscovery_preserves_live_generation(true);
 }
 
+static int check_fast_preserves_moderate_coverage(bool legacy) {
+    char tmp[] = "/tmp/cbm_moderate_coverage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    write_temp_file(tmp, "generation.py", "def ModerateBefore():\n    return 1\n");
+
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_MODERATE);
+    ASSERT_NOT_NULL(pipeline);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char project[256];
+    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+
+    if (legacy) {
+        cbm_store_t *store = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(store);
+        cbm_coverage_row_t *rows = NULL;
+        int count = 0;
+        cbm_coverage_meta_t meta = {0};
+        ASSERT_EQ(cbm_store_coverage_get(store, project, &rows, &count), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_coverage_meta_get(store, project, &meta), CBM_STORE_OK);
+        ASSERT_STR_EQ(meta.index_mode, "moderate");
+        meta.coverage_version = CBM_SEMANTIC_INDEX_VERSION - 1;
+        ASSERT_EQ(cbm_store_coverage_replace_ex(store, project, rows, count, &meta), CBM_STORE_OK);
+        cbm_store_free_coverage(rows, count);
+        cbm_store_coverage_meta_clear(&meta);
+        cbm_store_close(store);
+    } else {
+        write_temp_file(tmp, "generation.py", "def ModerateAfter():\n    return 2\n");
+    }
+
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    int rc = cbm_pipeline_run(pipeline);
+    cbm_index_mode_t mode = cbm_pipeline_get_mode(pipeline);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_free(pipeline);
+    int before = -1, after = -1;
+    observe_named_generation(db, project, "ModerateBefore", "ModerateAfter", &before, &after);
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_coverage_meta_t meta = {0};
+    int meta_rc = cbm_store_coverage_meta_get(store, project, &meta);
+    bool stored_moderate = meta.index_mode && strcmp(meta.index_mode, "moderate") == 0;
+    int version = meta.coverage_version;
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_close(store);
+
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    int retry_rc = cbm_pipeline_run(pipeline);
+    cbm_index_mode_t retry_mode = cbm_pipeline_get_mode(pipeline);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_free(pipeline);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(mode, CBM_MODE_MODERATE);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(meta_rc, CBM_STORE_OK);
+    ASSERT_TRUE(stored_moderate);
+    ASSERT_EQ(version, CBM_SEMANTIC_INDEX_VERSION);
+    ASSERT_EQ(before, legacy ? 1 : 0);
+    ASSERT_EQ(after, legacy ? 0 : 1);
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_mode, CBM_MODE_MODERATE);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_NOOP);
+    PASS();
+}
+
+TEST(pipeline_fast_preserves_moderate_coverage_after_edit) {
+    return check_fast_preserves_moderate_coverage(false);
+}
+
+TEST(pipeline_fast_promotes_before_legacy_moderate_coverage_rebuild) {
+    return check_fast_preserves_moderate_coverage(true);
+}
+
 TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete) {
     char tmpdir[256];
     char artifact_tmpdir[256];
@@ -39435,6 +39519,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_rediscovery_limit_preserves_live_generation);
     RUN_TEST(pipeline_rediscovery_cancel_preserves_live_generation);
     RUN_TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete);
+    RUN_TEST(pipeline_fast_preserves_moderate_coverage_after_edit);
+    RUN_TEST(pipeline_fast_promotes_before_legacy_moderate_coverage_rebuild);
     RUN_TEST(pipeline_incremental_repoints_call_reference_without_stale_edge);
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
     RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
