@@ -304,6 +304,42 @@ TEST(pipeline_conventions_config_only_change_rebuilds_same_source) {
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
     ASSERT_EQ(rc, 0); ASSERT_TRUE(rebuilt); PASS();
 }
+TEST(pipeline_conventions_bad_config_precedes_discovery_limit) {
+    ASSERT_EQ(pc_init_status, 0);
+    pc_env_t env;
+    pc_fixture_t f = {0};
+    pc_snapshot_t snapshot;
+    bool ready = pc_env_begin(&env, false) && pc_fixture_open(&f, false) &&
+                 pc_seed(&f, pc_config0) && pc_snapshot(&f, &snapshot);
+    cbm_pipeline_t *pipeline = ready ? cbm_pipeline_new(f.repo, f.db, CBM_MODE_FULL) : NULL;
+    bool configured = pipeline && cbm_pipeline_set_project_name(pipeline, PC_PROJECT);
+    cbm_index_resource_policy_t policy;
+    cbm_index_policy_init(&policy);
+    policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
+    if (configured) {
+        cbm_pipeline_set_resource_policy(pipeline, &policy);
+        cbm_pipeline_set_persistence(pipeline, false);
+    }
+
+    bool invalid = configured && pc_write(f.config, "{\"test_impact\":{\"version\":2}}");
+    int invalid_rc = invalid ? cbm_pipeline_run(pipeline) : -999;
+    bool preserved_after_invalid = invalid && pc_preserved(&f, &snapshot);
+
+    bool corrected = invalid && pc_write(f.config, pc_config0);
+    int limited_rc = corrected ? cbm_pipeline_run(pipeline) : -999;
+    bool preserved_after_limit = corrected && pc_preserved(&f, &snapshot);
+
+    cbm_pipeline_free(pipeline);
+    bool cleaned = pc_close(&f, &env);
+    ASSERT_TRUE(configured);
+    ASSERT_TRUE(cleaned);
+    ASSERT_EQ(invalid_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(limited_rc, CBM_PIPELINE_RESOURCE_LIMIT);
+    ASSERT_TRUE(preserved_after_invalid);
+    ASSERT_TRUE(preserved_after_limit);
+    PASS();
+}
+
 TEST(pipeline_conventions_absent_and_default_omit_role_properties) {
     ASSERT_EQ(pc_init_status, 0);
     pc_env_t env; pc_fixture_t f = {0};
@@ -766,6 +802,110 @@ static const cbm_staged_snapshot_ops_t staged_snapshot_trace_ops = {
     .ordinary = staged_snapshot_record_ordinary,
 };
 
+typedef struct {
+    staged_snapshot_trace_t trace;
+    int requested;
+    int effective;
+    int git_status;
+    bool config_ok;
+    bool macros;
+} staged_prepare_trace_t;
+
+static int staged_prepare_record_reset(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'R');
+    return state->requested;
+}
+
+static int staged_prepare_record_promote(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'P');
+    return state->effective;
+}
+
+static void staged_prepare_record_note_git(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'N');
+}
+
+static int staged_prepare_record_refresh_git(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'G');
+    return state->git_status;
+}
+
+static void staged_prepare_record_macros(cbm_staged_run_t *run, bool enabled) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'M');
+    state->macros = enabled;
+}
+
+static bool staged_prepare_record_load_config(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'L');
+    return state->config_ok;
+}
+
+static void staged_prepare_record_install(cbm_staged_run_t *run) {
+    staged_prepare_trace_t *state = (staged_prepare_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'I');
+}
+
+TEST(pipeline_staged_prepare_order_and_status) {
+    static const cbm_staged_prepare_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .reset = staged_prepare_record_reset,
+        .promote = staged_prepare_record_promote,
+        .note_git = staged_prepare_record_note_git,
+        .refresh_git = staged_prepare_record_refresh_git,
+        .set_macros = staged_prepare_record_macros,
+        .load_config = staged_prepare_record_load_config,
+        .install_override = staged_prepare_record_install,
+    };
+    static const struct {
+        bool frozen;
+        int requested;
+        int effective;
+        int git_status;
+        bool config_ok;
+        int expected;
+        bool macros;
+        const char *trace;
+    } cases[] = {
+        {false, CBM_MODE_FAST, CBM_MODE_FAST, 0, true, 0, false, "RPNGMLI"},
+        {false, CBM_MODE_FAST, CBM_MODE_MODERATE, 0, true, 0, false, "RPNGMLI"},
+        {false, CBM_MODE_FAST, CBM_MODE_FULL, 0, true, 0, true, "RPNGMLI"},
+        {false, CBM_MODE_FULL, CBM_MODE_FULL, -41, false, CBM_NOT_FOUND, false, "RPNG"},
+        {false, CBM_MODE_FULL, CBM_MODE_FULL, 19, true, CBM_NOT_FOUND, false, "RPNG"},
+        {false, CBM_MODE_FAST, CBM_MODE_FULL, 0, false, CBM_PIPELINE_ABORT_PRESERVE_DB, true,
+         "RPNGML"},
+        {true, CBM_MODE_FAST, CBM_MODE_FULL, -41, false, 0, false, "RNMI"},
+        {true, CBM_MODE_FULL, CBM_MODE_FAST, -41, false, 0, true, "RNMI"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        staged_prepare_trace_t c = {
+            .requested = cases[i].requested,
+            .effective = cases[i].effective,
+            .git_status = cases[i].git_status,
+            .config_ok = cases[i].config_ok,
+        };
+        staged_prepare_trace_t rust = c;
+        int c_rc =
+            cbm_pipeline_staged_prepare_test_c((cbm_staged_run_t *)&c, cases[i].frozen, &ops);
+        int rust_rc = cbm_rust_staged_prepare((cbm_staged_run_t *)&rust, cases[i].frozen, &ops);
+        ASSERT_EQ(c_rc, cases[i].expected);
+        ASSERT_EQ(c.macros, cases[i].macros);
+        ASSERT_EQ(c.trace.count, strlen(cases[i].trace));
+        ASSERT_STR_EQ(c.trace.steps, cases[i].trace);
+        ASSERT_EQ(rust_rc, c_rc);
+        ASSERT_EQ(rust.macros, c.macros);
+        ASSERT_EQ(rust.trace.count, c.trace.count);
+        ASSERT_STR_EQ(rust.trace.steps, c.trace.steps);
+    }
+    PASS();
+}
+
 TEST(pipeline_staged_snapshot_builder_and_status) {
     static const struct {
         bool frozen;
@@ -1080,11 +1220,13 @@ SUITE(pipeline_conventions) {
     RUN_TEST(pipeline_full_stage_admission_order_and_ownership);
     RUN_TEST(pipeline_coverage_promotion_rank_and_unknown_tags);
 #endif
+    RUN_TEST(pipeline_staged_prepare_order_and_status);
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);
     RUN_TEST(pipeline_conventions_parallel_roles_qns_and_calls);
     RUN_TEST(pipeline_conventions_config_only_change_rebuilds_same_source);
+    RUN_TEST(pipeline_conventions_bad_config_precedes_discovery_limit);
     RUN_TEST(pipeline_conventions_absent_and_default_omit_role_properties);
     RUN_TEST(pipeline_conventions_typed_failure_full_degrades_the_file);
     RUN_TEST(pipeline_conventions_typed_failure_incremental_degrades_the_file);

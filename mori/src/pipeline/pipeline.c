@@ -4876,6 +4876,7 @@ struct cbm_staged_run {
     cbm_pipeline_t *pipeline;
     struct timespec t_pipeline_total;
     struct timespec t0;
+    struct timespec t_userconfig;
     bool mode_promoted;
     cbm_file_info_t *files;
     int file_count;
@@ -4891,42 +4892,90 @@ struct cbm_staged_run {
     bool restore_requested_discovery;
 };
 
-static int staged_run_prepare(cbm_staged_run_t *run) {
+static int staged_prepare_reset(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
     if (cbm_profile_active) {
         cbm_profile_now(&run->t_pipeline_total);
     }
     cbm_clock_gettime(CLOCK_MONOTONIC, &run->t0);
-
     p->mode = p->requested_mode;
     pipeline_reset_doc_links(p);
     cbm_log_debug("pipeline.setup", "step", "coverage");
-    run->mode_promoted = p->frozen ? false : promote_mode_to_existing_coverage(p);
+    run->mode_promoted = false;
+    return p->mode;
+}
 
-    /* cbm_pipeline_new() may precede the actual run by an arbitrary interval.
-     * Refresh once here, then use this exact snapshot for both Branch graph
-     * construction and the baseline semantic manifest. */
+static int staged_prepare_promote(cbm_staged_run_t *run) {
+    run->mode_promoted = promote_mode_to_existing_coverage(run->pipeline);
+    return run->pipeline->mode;
+}
+
+static void staged_prepare_note_git(cbm_staged_run_t *run) {
+    (void)run;
     cbm_log_debug("pipeline.setup", "step", "git_context");
-    if (!p->frozen && pipeline_refresh_git_context(p) != 0) {
-        return CBM_NOT_FOUND;
-    }
+}
 
-    /* C/C++ #define Macro nodes (#375) dominate extraction on macro-dense repos
-     * (≈49% of nodes on the Linux kernel), so gate them to full mode — moderate
-     * and fast skip them entirely. Set before any extraction dispatch. */
-    cbm_set_macro_extraction(p->mode == CBM_MODE_FULL);
+static int staged_prepare_refresh_git(cbm_staged_run_t *run) {
+    /* Use the same snapshot for Branch nodes and the semantic manifest. */
+    return pipeline_refresh_git_context(run->pipeline);
+}
 
-    /* One project read supplies extensions, declarations and manifest digest.
-     * Snapshot ownership extends through the outer publication guard. */
+static void staged_prepare_set_macros(cbm_staged_run_t *run, bool enabled) {
+    /* Macro nodes dominate extraction on macro-dense repositories. */
+    cbm_set_macro_extraction(enabled);
     cbm_log_debug("pipeline.setup", "step", "test_config");
-    CBM_PROF_START(t_userconfig);
-    if (!p->frozen && !pipeline_load_test_config(p)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_config");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->t_userconfig);
     }
-    cbm_set_user_lang_config(p->userconfig);
-    CBM_PROF_END("pipeline", "0_userconfig_load", t_userconfig);
+}
+
+static bool staged_prepare_load_config(cbm_staged_run_t *run) {
+    if (!pipeline_load_test_config(run->pipeline)) {
+        cbm_log_error("pipeline.err", "phase", "test_declarations_config");
+        return false;
+    }
+    return true;
+}
+
+static void staged_prepare_install_override(cbm_staged_run_t *run) {
+    /* The config snapshot remains live through the outer publication guard. */
+    cbm_set_user_lang_config(run->pipeline->userconfig);
+    CBM_PROF_END("pipeline", "0_userconfig_load", run->t_userconfig);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_staged_prepare_test_c(cbm_staged_run_t *run, bool frozen,
+                                       const cbm_staged_prepare_ops_t *ops) {
+    int mode = ops->reset(run);
+    if (!frozen) {
+        mode = ops->promote(run);
+    }
+    ops->note_git(run);
+    if (!frozen && ops->refresh_git(run) != 0) {
+        return ops->not_found;
+    }
+    ops->set_macros(run, mode == CBM_MODE_FULL);
+    if (!frozen && !ops->load_config(run)) {
+        return ops->abort_preserve;
+    }
+    ops->install_override(run);
     return 0;
+}
+#endif
+
+static int staged_run_prepare(cbm_staged_run_t *run) {
+    static const cbm_staged_prepare_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .reset = staged_prepare_reset,
+        .promote = staged_prepare_promote,
+        .note_git = staged_prepare_note_git,
+        .refresh_git = staged_prepare_refresh_git,
+        .set_macros = staged_prepare_set_macros,
+        .load_config = staged_prepare_load_config,
+        .install_override = staged_prepare_install_override,
+    };
+    return cbm_rust_staged_prepare(run, run->pipeline->frozen != NULL, &ops);
 }
 
 static int staged_discovery_initial(cbm_staged_run_t *run) {
