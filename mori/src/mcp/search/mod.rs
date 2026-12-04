@@ -261,8 +261,7 @@ unsafe extern "C" fn read_pattern(
     })
 }
 
-// Parameter positions shared by the BM25 statements. The count uses
-// slot 3 for its candidate window, while the page uses slot 5.
+// Parameter positions shared by the BM25 statements.
 const QUERY: c_int = 1;
 const PROJECT: c_int = 2;
 const LIMIT: c_int = 3;
@@ -275,6 +274,7 @@ const KIND: c_int = 9;
 const NAMESPACE: c_int = 10;
 const LABEL_WEIGHT: c_int = 11;
 const ALL_CANDIDATES: c_int = -1;
+const PAGE_TOTAL_COLUMN: c_int = 8;
 
 unsafe fn present(value: *const c_char) -> bool {
     // SAFETY: The native plan stores either NULL or a valid C string.
@@ -298,15 +298,13 @@ impl RankFilters {
                     if present(value) { value } else { ptr::null() },
                 );
             }
-            ffi::sqlite3_bind_double(stmt.0, LABEL_WEIGHT, self.label_weight);
         }
     }
 }
 
-unsafe fn count_candidates(
+unsafe fn count_all_candidates(
     db: *mut sqlite3,
     filters: &RankFilters,
-    window: c_int,
 ) -> c_int {
     // SAFETY: The native request lends the connection and filters.
     unsafe {
@@ -315,7 +313,6 @@ unsafe fn count_candidates(
             return 0;
         };
         filters.bind(&count);
-        count.bind_int(LIMIT, window);
         if count.step() == ffi::SQLITE_ROW {
             ffi::sqlite3_column_int(count.0, 0)
         } else {
@@ -338,11 +335,6 @@ unsafe extern "C" fn mori_rank_search(
     unsafe {
         let request = &*request;
         let filters = &*request.filters;
-        let Some(ranked) = Statement::prepare_rank_sql(db, ranked_sql::PAGE)
-        else {
-            // Older or lean databases can lack the FTS table.
-            return false;
-        };
         let saturated = Statement::prepare_rank_sql(db, ranked_sql::PROBE)
             .is_none_or(|probe| {
                 probe.bind_text(QUERY, filters.fts_query);
@@ -357,20 +349,51 @@ unsafe extern "C" fn mori_rank_search(
         } else {
             request.candidate_limit
         };
-        *total = count_candidates(db, filters, window);
-        if saturated && *total == 0 && window != ALL_CANDIDATES {
+        let (ranked, first_row) = loop {
+            let sql = if window == ALL_CANDIDATES {
+                ranked_sql::PAGE
+            } else {
+                ranked_sql::PAGE_WITH_COUNT
+            };
+            let Some(ranked) = Statement::prepare_rank_sql(db, sql) else {
+                // Older or lean databases can lack the FTS table.
+                return false;
+            };
+            filters.bind(&ranked);
+            ranked.bind_int(LIMIT, request.limit);
+            ranked.bind_int(OFFSET, request.offset);
+            ranked.bind_text(EXACT, request.exact_query);
+            ffi::sqlite3_bind_double(
+                ranked.0,
+                LABEL_WEIGHT,
+                filters.label_weight,
+            );
+
+            if window == ALL_CANDIDATES {
+                // Do not materialize the potentially unbounded fallback.
+                *total = count_all_candidates(db, filters);
+                let first_row = ranked.step();
+                break (ranked, first_row);
+            }
+            ranked.bind_int(WINDOW, window);
+            let first_row = ranked.step();
+            *total = if first_row == ffi::SQLITE_ROW {
+                ffi::sqlite3_column_int(ranked.0, PAGE_TOTAL_COLUMN)
+            } else {
+                0
+            };
+            if !saturated || *total != 0 {
+                break (ranked, first_row);
+            }
             window = ALL_CANDIDATES;
-            *total = count_candidates(db, filters, window);
-        }
+        };
         *window_saturated = saturated && window != ALL_CANDIDATES;
 
-        filters.bind(&ranked);
-        ranked.bind_int(LIMIT, request.limit);
-        ranked.bind_int(OFFSET, request.offset);
-        ranked.bind_int(WINDOW, window);
-        ranked.bind_text(EXACT, request.exact_query);
-        for _ in 0..request.limit {
-            if ranked.step() != ffi::SQLITE_ROW {
+        for index in 0..request.limit {
+            let status = if index == 0 { first_row } else { ranked.step() };
+            if status != ffi::SQLITE_ROW
+                || ffi::sqlite3_column_type(ranked.0, 0) == ffi::SQLITE_NULL
+            {
                 break;
             }
             emit(context, ranked.0);
@@ -500,12 +523,13 @@ mod tests {
                 qualified_name TEXT, file_path TEXT, start_line INT, end_line INT, properties TEXT
              );
              CREATE VIRTUAL TABLE nodes_fts USING fts5(
-                name, qualified_name, label, file_path, body
+                name, qualified_name, label, file_path, body, content=''
              );
              INSERT INTO nodes VALUES
-                 (1,'Function','needle','test','test.a.needle','a',1,2,'{}'),
+                 (4,'Function','needle','test','test.a.needle','a',1,2,'{}'),
                  (2,'Function','needle','test','test.b.needle','b',1,2,'{}'),
-                 (3,'Function','needle','test','test.c.needle','c',1,2,'{}');
+                 (1,'Function','needle','test','test.c.needle','c',1,2,'{}'),
+                 (3,'File','needle','test','test.z.needle','z',1,2,'{}');
              INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
                  SELECT id,name,qualified_name,label,file_path FROM nodes;",
         )
@@ -519,16 +543,28 @@ mod tests {
             namespace: ptr::null(),
             label_weight: 1.0,
         };
-        for (path, expected_ids, expected_total, expected_window) in [
-            (ptr::null(), &[1, 2][..], 2, true),
-            (c"c".as_ptr(), &[3][..], 1, false),
+        for (
+            path,
+            label,
+            offset,
+            expected_ids,
+            expected_total,
+            expected_window,
+        ) in [
+            (ptr::null(), ptr::null(), 0, &[4, 2][..], 2, true),
+            (ptr::null(), ptr::null(), 2, &[][..], 2, true),
+            (c"c".as_ptr(), ptr::null(), 0, &[1][..], 1, false),
+            (c"c".as_ptr(), ptr::null(), 1, &[][..], 1, false),
+            (c"%".as_ptr(), ptr::null(), 1, &[2, 1][..], 3, false),
+            (ptr::null(), c"File".as_ptr(), 0, &[3][..], 1, false),
         ] {
             filters.file_like = path;
+            filters.label = label;
             let request = RankRequest {
                 filters: &filters,
                 exact_query: c"needle".as_ptr(),
                 limit: 5,
-                offset: 0,
+                offset,
                 candidate_limit: 2,
             };
             let mut total = 0;
@@ -552,7 +588,7 @@ mod tests {
         }
     }
     #[test]
-    fn ranked_reader_boosts_names_and_labels_and_pages_by_id() {
+    fn ranked_reader_boosts_names_and_labels_and_pages_by_qualified_name() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE nodes (
@@ -560,29 +596,28 @@ mod tests {
                 qualified_name TEXT, file_path TEXT, start_line INT, end_line INT, properties TEXT
              );
              CREATE VIRTUAL TABLE nodes_fts USING fts5(
-                name, qualified_name, label, file_path, body
+                name, qualified_name, label, file_path
              );
              INSERT INTO nodes VALUES
-                 (60,'Function','needle','test','test.needle','a',1,2,'{}'),
-                 (21,'Method','needle','test','test.needle','a',1,2,'{}'),
-                 (45,'Function','needle','test','test.needle','a',1,2,'{}'),
-                 (1,'Route','needle','test','test.needle','a',1,2,'{}'),
-                 (2,'Class','needle','test','test.needle','a',1,2,'{}'),
-                 (3,'Table','needle','test','test.needle','a',1,2,'{}'),
-                 (4,'Module','needle','test','test.needle','a',1,2,'{}'),
-                 (5,'Method','Needle','test','test.needle','a',1,2,'{}'),
-                 (7,'Module','Needle','test','test.needle','a',1,2,'{}'),
-                 (8,'Function','needle_suffix','test','test.needle','a',1,2,'{}'),
-                 (9,'File','needle','test','test.needle','a',1,2,'{}'),
-                 (10,'Folder','needle','test','test.needle','a',1,2,'{}'),
-                 (11,'Variable','needle','test','test.needle','a',1,2,'{}'),
-                 (12,'Project','needle','test','test.needle','a',1,2,'{}');
+                 (60,'Function','needle','test','test.a.needle','a',1,2,'{}'),
+                 (21,'Method','needle','test','test.b.needle','a',1,2,'{}'),
+                 (45,'Function','needle','test','test.z.needle','a',1,2,'{}'),
+                 (1,'Route','needle','test','test.01.needle','a',1,2,'{}'),
+                 (2,'Class','needle','test','test.02.needle','a',1,2,'{}'),
+                 (3,'Table','needle','test','test.03.needle','a',1,2,'{}'),
+                 (4,'Module','needle','test','test.04.needle','a',1,2,'{}'),
+                 (5,'Method','Needle','test','test.05.needle','a',1,2,'{}'),
+                 (7,'Module','Needle','test','test.07.needle','a',1,2,'{}'),
+                 (8,'Function','needle_suffix','test','test.08.needle','a',1,2,'{}'),
+                 (9,'File','needle','test','test.09.needle','a',1,2,'{}'),
+                 (10,'Folder','needle','test','test.10.needle','a',1,2,'{}'),
+                 (11,'Variable','needle','test','test.11.needle','a',1,2,'{}'),
+                 (12,'Project','needle','test','test.12.needle','a',1,2,'{}');
              INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
                  SELECT id,'needle',qualified_name,label,file_path FROM nodes;",
         )
         .unwrap();
-        // Give every row the same lexical score so only the boosts and ID
-        // determine order.
+        // Give every row the same lexical score to test boosts and qualified names.
         let mut filters = RankFilters {
             fts_query: c"needle".as_ptr(),
             project: c"test".as_ptr(),
@@ -593,8 +628,8 @@ mod tests {
             label_weight: 1.0,
         };
         for (offset, limit, label, expected_total, expected_ids) in [
-            (0, 2, ptr::null(), 10, &[21, 45][..]),
-            (2, 2, ptr::null(), 10, &[60, 1][..]),
+            (0, 2, ptr::null(), 10, &[60, 21][..]),
+            (2, 2, ptr::null(), 10, &[45, 1][..]),
             (4, 10, ptr::null(), 10, &[2, 3, 4, 5, 7, 8][..]),
             (0, 10, c"File".as_ptr(), 1, &[9][..]),
         ] {

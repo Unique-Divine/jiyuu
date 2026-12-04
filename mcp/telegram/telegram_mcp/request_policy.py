@@ -47,11 +47,24 @@ from typing import (
     Union,
 )
 
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, functions
 
+from telegram_mcp import call_history
 from telegram_mcp.call_history import record_failure
 
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
+RPC_NAMES = {
+    functions.messages.GetDialogsRequest: "messages.getDialogs",
+    functions.messages.AddChatUserRequest: "messages.addChatUser",
+    functions.channels.CreateChannelRequest: "channels.createChannel",
+    functions.channels.InviteToChannelRequest: "channels.inviteToChannel",
+    functions.channels.GetFullChannelRequest: "channels.getFullChannel",
+    functions.channels.GetParticipantRequest: "channels.getParticipant",
+    functions.channels.EditAdminRequest: "channels.editAdmin",
+    functions.channels.TogglePreHistoryHiddenRequest: "channels.togglePreHistoryHidden",
+    functions.channels.EditPhotoRequest: "channels.editPhoto",
+    functions.users.GetUsersRequest: "users.getUsers",
+}
 
 LimitKind = Literal["flood_wait", "slow_mode", "premium_flood_wait"]
 LimitSource = Literal["telegram", "cooldown"]
@@ -63,6 +76,18 @@ _flood_sleep_override: ContextVar[Optional[int]] = ContextVar(
 )
 
 
+_single_request: ContextVar[bool] = ContextVar("telegram_mcp_single_request", default=False)
+
+
+@contextlib.contextmanager
+def single_request() -> Generator[None, None, None]:
+    token = _single_request.set(True)
+    try:
+        yield
+    finally:
+        _single_request.reset(token)
+
+
 class PolicyTelegramClient(TelegramClient):
     """TelegramClient whose flood-sleep threshold a task can lower to 0.
 
@@ -70,6 +95,51 @@ class PolicyTelegramClient(TelegramClient):
     request, so a context variable scopes the override to that task without
     affecting concurrent tool calls on the same client.
     """
+
+    async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
+        history = call_history.current()
+        parent = call_history.current_request_id()
+        method = RPC_NAMES.get(type(request))
+        if history is None or parent is None or method is None:
+            return await super().__call__(request, ordered, flood_sleep_threshold)
+        trace = history.call(
+            "rpc", method, parent_id=parent, account_id=getattr(self, "_self_id", None)
+        )
+        trace.dispatch()
+        try:
+            result = await super().__call__(request, ordered, flood_sleep_threshold)
+        except asyncio.CancelledError:
+            trace.finish("cancelled")
+            raise
+        except (
+            errors.FloodWaitError,
+            errors.FloodPremiumWaitError,
+            errors.PeerFloodError,
+        ) as error:
+            code = {
+                errors.FloodWaitError: "flood_wait",
+                errors.FloodPremiumWaitError: "flood_premium_wait",
+                errors.PeerFloodError: "peer_flood",
+            }.get(type(error), "flood_wait")
+            trace.finish("flood", code=code, wait_s=getattr(error, "seconds", None))
+            raise
+        except TimeoutError:
+            trace.finish("timeout", code="timeout")
+            raise
+        except Exception:
+            trace.finish("error")
+            raise
+        else:
+            trace.finish("ok")
+            return result
+
+    @property
+    def _request_retries(self) -> int:
+        return 0 if _single_request.get() else self._configured_request_retries
+
+    @_request_retries.setter
+    def _request_retries(self, value: int) -> None:
+        self._configured_request_retries = value
 
     @property
     def flood_sleep_threshold(self):

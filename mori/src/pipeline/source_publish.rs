@@ -1,6 +1,42 @@
 //! Drive source indexing into a stage and decide how to publish it.
 
-use std::ffi::c_int;
+use std::ffi::{CStr, c_char, c_int};
+
+const FULL: c_int = 0;
+const MODERATE: c_int = 1;
+const FAST: c_int = 2;
+
+fn coverage_rank(mode: c_int) -> u8 {
+    match mode {
+        FULL => 3,
+        MODERATE => 2,
+        FAST => 1,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_promote_coverage_mode(
+    requested: c_int,
+    stored: *const c_char,
+) -> c_int {
+    if stored.is_null() {
+        return requested;
+    }
+    // SAFETY: The C caller retains the NUL-terminated metadata until this call returns.
+    let stored = unsafe { CStr::from_ptr(stored) }.to_bytes();
+    let effective = match stored {
+        b"full" => FULL,
+        b"moderate" => MODERATE,
+        b"fast" => FAST,
+        _ => return requested,
+    };
+    if coverage_rank(effective) > coverage_rank(requested) {
+        effective
+    } else {
+        requested
+    }
+}
 
 #[repr(C)]
 struct Publish {
@@ -164,6 +200,121 @@ unsafe extern "C" fn cbm_rust_staged_run(
         }
         (ops.cleanup)(run);
         rc
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct StagedPrepareOps {
+    not_found: c_int,
+    abort_preserve: c_int,
+    reset: Stage,
+    promote: Stage,
+    note_git: unsafe extern "C" fn(*mut StagedRun),
+    refresh_git: Stage,
+    set_macros: unsafe extern "C" fn(*mut StagedRun, bool),
+    load_config: unsafe extern "C" fn(*mut StagedRun) -> bool,
+    install_override: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_prepare(
+    run: *mut StagedRun,
+    frozen: bool,
+    ops: &StagedPrepareOps,
+) -> c_int {
+    // SAFETY: Native callbacks borrow the staged run and own its configuration.
+    unsafe {
+        let requested = (ops.reset)(run);
+        let mode = if frozen {
+            requested
+        } else {
+            (ops.promote)(run)
+        };
+        (ops.note_git)(run);
+        if !frozen && (ops.refresh_git)(run) != 0 {
+            return ops.not_found;
+        }
+
+        (ops.set_macros)(run, mode == FULL);
+        if !frozen && !(ops.load_config)(run) {
+            return ops.abort_preserve;
+        }
+        (ops.install_override)(run);
+        0
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct StagedIncrementalOps {
+    force_full_reindex: c_int,
+    try_incremental: Stage,
+    mark_incremental: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_incremental(
+    run: *mut StagedRun,
+    frozen: bool,
+    has_base: bool,
+    ops: *const StagedIncrementalOps,
+) -> c_int {
+    // SAFETY: C provides the table and lends the context for this synchronous call.
+    unsafe {
+        let ops = &*ops;
+        if frozen && !has_base {
+            return ops.force_full_reindex;
+        }
+        let rc = (ops.try_incremental)(run);
+        if frozen && rc >= 0 {
+            (ops.mark_incremental)(run);
+        }
+        rc
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct StagedDiscoveryOps {
+    discover_limit: c_int,
+    resource_limit: c_int,
+    not_found: c_int,
+    initial: Stage,
+    prepare_effective: unsafe extern "C" fn(*mut StagedRun),
+    effective: Stage,
+    cancelled: Stage,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_discovery(
+    run: *mut StagedRun,
+    rediscover: bool,
+    promoted: bool,
+    ops: &StagedDiscoveryOps,
+) -> c_int {
+    // SAFETY: The callbacks synchronously borrow the native run. C owns the
+    // discovered files and reporting lists, including the requested originals.
+    unsafe {
+        let rc = if rediscover {
+            if !promoted {
+                return 0;
+            }
+            (ops.prepare_effective)(run);
+            (ops.effective)(run)
+        } else {
+            (ops.initial)(run)
+        };
+        if rc == ops.discover_limit {
+            ops.resource_limit
+        } else if rc != 0 || (ops.cancelled)(run) != 0 {
+            ops.not_found
+        } else {
+            0
+        }
     }
 }
 

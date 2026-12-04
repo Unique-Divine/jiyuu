@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 from telethon import errors
 
+from telegram_mcp import manual_invites
 from telegram_mcp.runtime import *
 
 
@@ -258,6 +259,32 @@ async def invite_to_group(
                 return f"Error: User with ID {user_id} could not be found. {e}"
 
         users_to_add = _distinct_users(users_to_add)
+        if os.environ.get("TELEGRAM_BROKER") == "1":
+            owner = manual_invites.active.get(id(cl))
+            if owner is None:
+                return "Error: the shared invite budget is unavailable."
+            if len(users_to_add) != 1 or not isinstance(entity, (types.Channel, types.Chat)):
+                return (
+                    "Error: shared mode accepts one user invite to a group or channel at a time."
+                )
+            user = users_to_add[0]
+            if not isinstance(user, types.User):
+                return "Error: the invite target is not a verified Telegram user."
+            outcome = await manual_invites.invite(owner, entity, user, history_messages)
+            if outcome in ("added", "already_member", "uncertain", "privacy_restricted"):
+                result = _invite_report(
+                    entity,
+                    1,
+                    [(user.id, "privacy restriction")] if outcome == "privacy_restricted" else [],
+                    [user.id] if outcome == "already_member" else [],
+                    [user.id] if outcome == "uncertain" else [],
+                )
+                return json_result(result)
+            if outcome == "prior_outcome_unknown":
+                return "Error: the previous invite is unconfirmed. Check the user's membership before retrying."
+            if outcome == "budget_unavailable":
+                return "Error: a current Deal Desk add cap is needed for a shared Telegram invite."
+            return f"Error: shared Telegram invite paused ({outcome})."
         if isinstance(entity, Chat):
             return await _invite_to_basic_group(
                 cl, entity, users_to_add, history_messages, group_id, user_ids
@@ -666,6 +693,27 @@ def _admin_action(action: str, chat_id: Union[int, str], user_id: Union[int, str
     )
 
 
+async def _broker_admin_target_is_member(client, channel, user) -> bool:
+    """Prevent EditAdmin from adding someone outside the fill add journal."""
+    if os.environ.get("TELEGRAM_BROKER") != "1":
+        return True
+    try:
+        participant = await client(
+            functions.channels.GetParticipantRequest(channel=channel, participant=user)
+        )
+    except errors.UserNotParticipantError:
+        return False
+    return isinstance(
+        participant.participant,
+        (
+            types.ChannelParticipant,
+            types.ChannelParticipantSelf,
+            types.ChannelParticipantAdmin,
+            types.ChannelParticipantCreator,
+        ),
+    )
+
+
 @mcp.tool(
     annotations=ToolAnnotations(
         title="Promote Admin", openWorldHint=True, destructiveHint=True, idempotentHint=True
@@ -693,6 +741,9 @@ async def promote_admin(
         cl = get_client(account)
         chat = await resolve_entity(group_id, cl)
         user = await resolve_entity(user_id, cl)
+
+        if not await _broker_admin_target_is_member(cl, chat, user):
+            return "Error: an admin target must already be a chat member in broker mode."
 
         # Set default admin rights if not provided
         if not rights:
@@ -1117,6 +1168,24 @@ async def edit_admin_rights(
             manage_topics=manage_topics,
             other=other,
         )
+        if any(
+            (
+                change_info,
+                post_messages,
+                edit_messages,
+                delete_messages,
+                ban_users,
+                invite_users,
+                pin_messages,
+                add_admins,
+                anonymous,
+                manage_call,
+                manage_topics,
+                other,
+            )
+        ):
+            if not await _broker_admin_target_is_member(cl, entity, user):
+                return "Error: an admin target must already be a chat member in broker mode."
         await cl(
             functions.channels.EditAdminRequest(
                 channel=entity, user_id=user, admin_rights=admin_rights, rank=rank

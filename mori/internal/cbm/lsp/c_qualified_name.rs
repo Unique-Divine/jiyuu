@@ -2,9 +2,8 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null;
-use std::slice;
 
-use crate::ffi_output::c_str;
+use crate::ffi_output::{self, c_str};
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
@@ -12,7 +11,6 @@ use crate::native_type_registry::{
     cbm_registry_lookup_type,
 };
 use crate::node_helpers::cbm_node_text;
-use crate::ts_type_text::ffi::mark_written;
 
 /// C lends a live qualified type node, its source and registry, and the
 /// context for the namespace alias callback.
@@ -106,7 +104,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_build_qn(
             written += 1;
         }
         buf.add(written).write(0);
-        mark_written(slice::from_raw_parts(buf, written + 1));
+        ffi_output::written(buf, written + 1);
         buf.cast()
     }
 }

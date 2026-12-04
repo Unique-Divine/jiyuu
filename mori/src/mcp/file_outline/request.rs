@@ -320,6 +320,19 @@ struct TreeBuffer {
     oom: bool,
 }
 
+// Keep in sync with the file-outline ABI assertions in mcp.c.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+
+    assert!(size_of::<TreeBuffer>() == 32);
+    assert!(align_of::<TreeBuffer>() == 8);
+    assert!(offset_of!(TreeBuffer, data) == 0);
+    assert!(offset_of!(TreeBuffer, len) == 8);
+    assert!(offset_of!(TreeBuffer, cap) == 16);
+    assert!(offset_of!(TreeBuffer, oom) == 24);
+};
+
 impl Drop for TreeBuffer {
     fn drop(&mut self) {
         // SAFETY: The compact emitter owns the allocation.

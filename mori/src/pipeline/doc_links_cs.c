@@ -538,8 +538,6 @@ typedef struct {
 static _Atomic uint64_t cs_work_counter;
 /* New import index construction is measured separately from lookup work. */
 static _Atomic uint64_t cs_index_work_counter;
-/* Scratch-table work in the node pass. */
-static _Atomic uint64_t cs_scratch_work_counter;
 static _Atomic bool cs_fail_candidate_alloc;
 static _Atomic bool cs_candidate_alloc_failed;
 
@@ -555,7 +553,6 @@ bool cbm_doclink_cs_test_candidate_alloc_failed(void) {
 void cbm_doclink_cs_test_work_reset(void) {
     atomic_store(&cs_work_counter, 0);
     atomic_store(&cs_index_work_counter, 0);
-    atomic_store(&cs_scratch_work_counter, 0);
 }
 
 uint64_t cbm_doclink_cs_test_work(void) {
@@ -566,10 +563,6 @@ uint64_t cbm_doclink_cs_test_index_work(void) {
     return atomic_load(&cs_index_work_counter);
 }
 
-uint64_t cbm_doclink_cs_test_scratch_work(void) {
-    return atomic_load(&cs_scratch_work_counter);
-}
-
 static void cs_work(uint64_t n) {
     atomic_fetch_add_explicit(&cs_work_counter, n, memory_order_relaxed);
 }
@@ -577,20 +570,12 @@ static void cs_work(uint64_t n) {
 static void cs_index_work(uint64_t n) {
     atomic_fetch_add_explicit(&cs_index_work_counter, n, memory_order_relaxed);
 }
-
-static void cs_scratch_work(uint64_t n) {
-    atomic_fetch_add_explicit(&cs_scratch_work_counter, n, memory_order_relaxed);
-}
 #else
 static void cs_work(uint64_t n) {
     (void)n;
 }
 
 static void cs_index_work(uint64_t n) {
-    (void)n;
-}
-
-static void cs_scratch_work(uint64_t n) {
     (void)n;
 }
 #endif
@@ -2419,10 +2404,10 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
 }
 
 extern bool mori_cs_doclink_bind_file_nodes(const cbm_gbuf_t *graph, cs_file_t *files,
-                                           int count, bool *oom, void (*work)(uint64_t));
+                                           int count, bool *oom);
 
 static bool bind_index_nodes(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    return mori_cs_doclink_bind_file_nodes(in->graph, ix->files, ix->nfiles, &ix->oom, cs_scratch_work);
+    return mori_cs_doclink_bind_file_nodes(in->graph, ix->files, ix->nfiles, &ix->oom);
 }
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
