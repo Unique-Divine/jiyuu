@@ -1,11 +1,26 @@
-// Keep the inner FTS scan independent of the outer node filters so SQLite can
-// order and cap the candidate set before joining it to nodes. Use the same
-// weights and filters for the page and count. The label weight is zero when
-// MATCH already requires that label. Older four-column FTS tables ignore the
-// unused body weight.
+// The label weight is zero when MATCH already requires that label. Older
+// four-column FTS tables ignore the unused body weight.
 macro_rules! weights {
     () => {
         "bm25(nodes_fts, 1.0, 1.0, ?11, 1.0, 0.3)"
+    };
+}
+
+// The contentless FTS table cannot return the qualified name. Read the
+// unique (project, qualified_name) key from nodes before cutting the window.
+// Keep post-filters outside and use the same window for the page and count.
+macro_rules! candidate_window {
+    ($limit:literal) => {
+        concat!(
+            " FROM (SELECT nodes_fts.rowid, ",
+            weights!(),
+            " AS base_rank FROM nodes_fts
+              JOIN nodes AS candidate ON candidate.id = nodes_fts.rowid
+              WHERE nodes_fts MATCH ?1
+              ORDER BY base_rank, candidate.project, candidate.qualified_name LIMIT ",
+            $limit,
+            ") fts"
+        )
     };
 }
 
@@ -58,31 +73,19 @@ pub(super) const PAGE: &str = concat!(
     ",",
     relation_labels!(),
     ") THEN 5.0
-                    ELSE 0.0 END) AS rank
-     FROM (SELECT rowid, ",
-    weights!(),
-    " AS base_rank FROM nodes_fts WHERE nodes_fts MATCH ?1
-      ORDER BY base_rank, rowid LIMIT ?5) fts",
+                    ELSE 0.0 END) AS rank",
+    candidate_window!("?5"),
     node_filters!(),
-    " ORDER BY rank, n.id LIMIT ?3 OFFSET ?4"
+    " ORDER BY rank, n.qualified_name LIMIT ?3 OFFSET ?4"
 );
 
-pub(super) const COUNT: &str = concat!(
-    "SELECT COUNT(*) FROM (
-         SELECT fts.rowid FROM (
-           SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ?1 ORDER BY ",
-    weights!(),
-    " LIMIT ?3
-       ) fts",
-    node_filters!(),
-    ")"
-);
+pub(super) const COUNT: &str =
+    concat!("SELECT COUNT(*)", candidate_window!("?3"), node_filters!());
 
 // The probe needs only the existence of an extra match. It intentionally
 // precedes the project and node filters.
 pub(super) const PROBE: &str =
-    "SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ?1
-    ORDER BY bm25(nodes_fts), rowid LIMIT 1 OFFSET ?2";
+    "SELECT 1 FROM nodes_fts WHERE nodes_fts MATCH ?1 LIMIT 1 OFFSET ?2";
 
 #[cfg(test)]
 mod tests {

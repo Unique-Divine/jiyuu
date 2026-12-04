@@ -500,12 +500,12 @@ mod tests {
                 qualified_name TEXT, file_path TEXT, start_line INT, end_line INT, properties TEXT
              );
              CREATE VIRTUAL TABLE nodes_fts USING fts5(
-                name, qualified_name, label, file_path, body
+                name, qualified_name, label, file_path, body, content=''
              );
              INSERT INTO nodes VALUES
-                 (1,'Function','needle','test','test.a.needle','a',1,2,'{}'),
+                 (4,'Function','needle','test','test.a.needle','a',1,2,'{}'),
                  (2,'Function','needle','test','test.b.needle','b',1,2,'{}'),
-                 (3,'Function','needle','test','test.c.needle','c',1,2,'{}');
+                 (1,'Function','needle','test','test.c.needle','c',1,2,'{}');
              INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
                  SELECT id,name,qualified_name,label,file_path FROM nodes;",
         )
@@ -520,8 +520,8 @@ mod tests {
             label_weight: 1.0,
         };
         for (path, expected_ids, expected_total, expected_window) in [
-            (ptr::null(), &[1, 2][..], 2, true),
-            (c"c".as_ptr(), &[3][..], 1, false),
+            (ptr::null(), &[4, 2][..], 2, true),
+            (c"c".as_ptr(), &[1][..], 1, false),
         ] {
             filters.file_like = path;
             let request = RankRequest {
@@ -552,7 +552,7 @@ mod tests {
         }
     }
     #[test]
-    fn ranked_reader_boosts_names_and_labels_and_pages_by_id() {
+    fn ranked_reader_boosts_names_and_labels_and_pages_by_qualified_name() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE nodes (
@@ -563,26 +563,25 @@ mod tests {
                 name, qualified_name, label, file_path, body
              );
              INSERT INTO nodes VALUES
-                 (60,'Function','needle','test','test.needle','a',1,2,'{}'),
-                 (21,'Method','needle','test','test.needle','a',1,2,'{}'),
-                 (45,'Function','needle','test','test.needle','a',1,2,'{}'),
-                 (1,'Route','needle','test','test.needle','a',1,2,'{}'),
-                 (2,'Class','needle','test','test.needle','a',1,2,'{}'),
-                 (3,'Table','needle','test','test.needle','a',1,2,'{}'),
-                 (4,'Module','needle','test','test.needle','a',1,2,'{}'),
-                 (5,'Method','Needle','test','test.needle','a',1,2,'{}'),
-                 (7,'Module','Needle','test','test.needle','a',1,2,'{}'),
-                 (8,'Function','needle_suffix','test','test.needle','a',1,2,'{}'),
-                 (9,'File','needle','test','test.needle','a',1,2,'{}'),
-                 (10,'Folder','needle','test','test.needle','a',1,2,'{}'),
-                 (11,'Variable','needle','test','test.needle','a',1,2,'{}'),
-                 (12,'Project','needle','test','test.needle','a',1,2,'{}');
+                 (60,'Function','needle','test','test.a.needle','a',1,2,'{}'),
+                 (21,'Method','needle','test','test.b.needle','a',1,2,'{}'),
+                 (45,'Function','needle','test','test.z.needle','a',1,2,'{}'),
+                 (1,'Route','needle','test','test.01.needle','a',1,2,'{}'),
+                 (2,'Class','needle','test','test.02.needle','a',1,2,'{}'),
+                 (3,'Table','needle','test','test.03.needle','a',1,2,'{}'),
+                 (4,'Module','needle','test','test.04.needle','a',1,2,'{}'),
+                 (5,'Method','Needle','test','test.05.needle','a',1,2,'{}'),
+                 (7,'Module','Needle','test','test.07.needle','a',1,2,'{}'),
+                 (8,'Function','needle_suffix','test','test.08.needle','a',1,2,'{}'),
+                 (9,'File','needle','test','test.09.needle','a',1,2,'{}'),
+                 (10,'Folder','needle','test','test.10.needle','a',1,2,'{}'),
+                 (11,'Variable','needle','test','test.11.needle','a',1,2,'{}'),
+                 (12,'Project','needle','test','test.12.needle','a',1,2,'{}');
              INSERT INTO nodes_fts(rowid,name,qualified_name,label,file_path)
                  SELECT id,'needle',qualified_name,label,file_path FROM nodes;",
         )
         .unwrap();
-        // Give every row the same lexical score so only the boosts and ID
-        // determine order.
+        // Give every row the same lexical score to test boosts and qualified names.
         let mut filters = RankFilters {
             fts_query: c"needle".as_ptr(),
             project: c"test".as_ptr(),
@@ -593,8 +592,8 @@ mod tests {
             label_weight: 1.0,
         };
         for (offset, limit, label, expected_total, expected_ids) in [
-            (0, 2, ptr::null(), 10, &[21, 45][..]),
-            (2, 2, ptr::null(), 10, &[60, 1][..]),
+            (0, 2, ptr::null(), 10, &[60, 21][..]),
+            (2, 2, ptr::null(), 10, &[45, 1][..]),
             (4, 10, ptr::null(), 10, &[2, 3, 4, 5, 7, 8][..]),
             (0, 10, c"File".as_ptr(), 1, &[9][..]),
         ] {

@@ -4144,12 +4144,7 @@ enum {
     BM25_COL_END = 6,
     BM25_COL_RANK = 7,
     BM25_SQL_AUTO_LEN = -1,
-    /* Inner FTS5 candidate cap.  SQLite can early-terminate a plain FTS5 query
-     * (no JOIN/WHERE on outer table) of the form:
-     *   SELECT rowid, bm25() FROM nodes_fts WHERE MATCH ? ORDER BY bm25() LIMIT N
-     * By fetching only the top BM25_INNER_LIMIT candidates from the FTS5 index
-     * and then joining/filtering/re-ranking those, we bound all work to O(N) where
-     * N = BM25_INNER_LIMIT rather than the full match set size. */
+    /* Cap the stable FTS window before applying the extra boosts and paging. */
     BM25_INNER_LIMIT = 2000,
     /* Longest label spliced into the MATCH pre-filter; real labels are short
      * identifiers, so anything longer simply skips the pre-filter. */
