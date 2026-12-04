@@ -331,6 +331,25 @@ Migration removes the selected plaintext copies. Previously shared session
 strings and old backups may still contain a usable Telegram authorization.
 Revoke an exposed session in Telegram and enroll a fresh session.
 
+### Launch With a Stored Profile
+
+To use the published server with an existing encrypted `default` profile,
+install `local-secret-store` on `PATH` and add this to Codex's MCP configuration.
+
+```toml
+[mcp_servers.telegram-mcp]
+command = "uvx"
+args = ["uniquedivine-telegram-mcp@2.0.6"]
+
+[mcp_servers.telegram-mcp.env]
+TELEGRAM_STORED_ACCOUNTS = "default"
+TELEGRAM_REQUIRE_STORED_ACCOUNTS = "1"
+```
+
+Start the client and call `mcp_info` to confirm the release and the encrypted
+session. Close other processes using the same saved authorization before
+launching the server.
+
 ### Share an Encrypted Session Across Local MCP Clients
 
 A saved authorization allows one local Telegram connection at a time.
