@@ -4920,7 +4920,7 @@ static int staged_run_prepare(cbm_staged_run_t *run) {
     return 0;
 }
 
-static int staged_run_discover(cbm_staged_run_t *run) {
+static int staged_discovery_initial(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
     /* Phase 1: Discover files */
     cbm_log_debug("pipeline.setup", "step", "discover");
@@ -4952,10 +4952,7 @@ static int staged_run_discover(cbm_staged_run_t *run) {
     CBM_PROF_END_N("pipeline", "1_discover", t_discover, run->file_count);
     cbm_log_info("pipeline.discover", "files", itoa_buf(run->file_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(run->t0)));
-    if (rc != 0 || check_cancel(p)) {
-        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
-    }
-    return 0;
+    return rc;
 }
 
 static int staged_snapshot_frozen(cbm_staged_run_t *run) {
@@ -5008,13 +5005,10 @@ static int staged_run_try_incremental(cbm_staged_run_t *run) {
     return rc;
 }
 
-static int staged_run_rediscover(cbm_staged_run_t *run) {
+static void staged_discovery_prepare_effective(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    /* A changed downgrade rebuilds the complete graph at the stored effective
-     * mode. Keep the requested discovery lists to report the caller's scope. */
-    if (!run->mode_promoted) {
-        return 0;
-    }
+    /* A changed downgrade rebuilds at the stored mode and saves the caller's
+     * reporting lists for staged_run_cleanup to restore. */
     cbm_discover_free(run->files, run->file_count);
     run->files = NULL;
     run->file_count = 0;
@@ -5033,13 +5027,72 @@ static int staged_run_rediscover(cbm_staged_run_t *run) {
     p->ignored_total = 0;
 
     run->opts.mode = p->mode;
+}
+
+static int staged_discovery_effective(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     int rc = pipeline_discover(p, &run->opts, "rediscover", &run->files, &run->file_count);
     cbm_log_info("pipeline.rediscover", "requested_mode", pipeline_mode_name(p->requested_mode),
                  "effective_mode", pipeline_mode_name(p->mode), "files", itoa_buf(run->file_count));
-    if (rc != 0 || check_cancel(p)) {
-        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
+    return rc;
+}
+
+static int staged_discovery_cancelled(cbm_staged_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static int staged_discovery_c(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                              const cbm_staged_discovery_ops_t *ops) {
+    int rc;
+    if (rediscover) {
+        if (!promoted) {
+            return 0;
+        }
+        ops->prepare_effective(run);
+        rc = ops->effective(run);
+    } else {
+        rc = ops->initial(run);
+    }
+    if (rc != 0 || ops->cancelled(run)) {
+        return rc == ops->discover_limit ? ops->resource_limit : ops->not_found;
     }
     return 0;
+}
+
+int cbm_pipeline_test_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                                       const cbm_staged_discovery_ops_t *ops, bool reference) {
+    return reference ? staged_discovery_c(run, rediscover, promoted, ops)
+                     : cbm_rust_staged_discovery(run, rediscover, promoted, ops);
+}
+#endif
+
+static int staged_discovery(cbm_staged_run_t *run, bool rediscover) {
+    static const cbm_staged_discovery_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .not_found = CBM_NOT_FOUND,
+        .initial = staged_discovery_initial,
+        .prepare_effective = staged_discovery_prepare_effective,
+        .effective = staged_discovery_effective,
+        .cancelled = staged_discovery_cancelled,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    char reference[CBM_SZ_16];
+    if (cbm_safe_getenv("CBM_TEST_STAGED_DISCOVERY_C", reference, sizeof(reference), NULL) &&
+        strcmp(reference, "1") == 0) {
+        return staged_discovery_c(run, rediscover, run->mode_promoted, &ops);
+    }
+#endif
+    return cbm_rust_staged_discovery(run, rediscover, run->mode_promoted, &ops);
+}
+
+static int staged_run_discover(cbm_staged_run_t *run) {
+    return staged_discovery(run, false);
+}
+
+static int staged_run_rediscover(cbm_staged_run_t *run) {
+    return staged_discovery(run, true);
 }
 
 static int staged_run_build_full(cbm_staged_run_t *run) {

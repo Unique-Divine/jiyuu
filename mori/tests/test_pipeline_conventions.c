@@ -846,8 +846,109 @@ TEST(pipeline_staged_snapshot_failure_stops_run) {
     PASS();
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    int discover_status;
+    int cancel_status;
+    char events[8];
+    size_t count;
+} staged_discovery_trace_t;
+
+static staged_discovery_trace_t *record_staged_discovery(cbm_staged_run_t *run, char event) {
+    staged_discovery_trace_t *trace = (staged_discovery_trace_t *)run;
+    if (trace->count < sizeof(trace->events) - 1) {
+        trace->events[trace->count++] = event;
+    } else {
+        trace->events[0] = '!';
+    }
+    return trace;
+}
+
+static int staged_discovery_test_initial(cbm_staged_run_t *run) {
+    return record_staged_discovery(run, 'I')->discover_status;
+}
+
+static void staged_discovery_test_prepare_effective(cbm_staged_run_t *run) {
+    record_staged_discovery(run, 'P');
+}
+
+static int staged_discovery_test_effective(cbm_staged_run_t *run) {
+    return record_staged_discovery(run, 'E')->discover_status;
+}
+
+static int staged_discovery_test_cancelled(cbm_staged_run_t *run) {
+    return record_staged_discovery(run, 'C')->cancel_status;
+}
+
+TEST(pipeline_staged_discovery_admission_and_status) {
+    static const cbm_staged_discovery_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .not_found = CBM_NOT_FOUND,
+        .initial = staged_discovery_test_initial,
+        .prepare_effective = staged_discovery_test_prepare_effective,
+        .effective = staged_discovery_test_effective,
+        .cancelled = staged_discovery_test_cancelled,
+    };
+    static const struct {
+        bool rediscover;
+        bool promoted;
+        const char *events;
+    } routes[] = {
+        {false, false, "I"},
+        {false, true, "I"},
+        {true, false, ""},
+        {true, true, "PE"},
+    };
+    static const struct {
+        int raw;
+        int expected;
+        int cancelled_expected;
+    } statuses[] = {
+        {CBM_DISCOVER_OK, 0, CBM_NOT_FOUND},
+        {CBM_DISCOVER_ERROR, CBM_NOT_FOUND, CBM_NOT_FOUND},
+        {CBM_DISCOVER_LIMIT_EXCEEDED, CBM_PIPELINE_RESOURCE_LIMIT, CBM_PIPELINE_RESOURCE_LIMIT},
+        {17, CBM_NOT_FOUND, CBM_NOT_FOUND},
+    };
+    for (size_t route = 0; route < sizeof(routes) / sizeof(routes[0]); route++) {
+        bool skipped = routes[route].events[0] == '\0';
+        for (size_t status = 0; status < sizeof(statuses) / sizeof(statuses[0]); status++) {
+            for (int cancel = 0; cancel <= 1; cancel++) {
+                staged_discovery_trace_t rust = {
+                    .discover_status = statuses[status].raw,
+                    .cancel_status = cancel ? CBM_NOT_FOUND : 0,
+                };
+                staged_discovery_trace_t native = rust;
+                int native_rc = cbm_pipeline_test_staged_discovery(
+                    (cbm_staged_run_t *)&native, routes[route].rediscover, routes[route].promoted,
+                    &ops, true);
+                int rust_rc = cbm_pipeline_test_staged_discovery(
+                    (cbm_staged_run_t *)&rust, routes[route].rediscover, routes[route].promoted,
+                    &ops, false);
+                int expected_rc = skipped ? 0
+                                  : cancel ? statuses[status].cancelled_expected
+                                           : statuses[status].expected;
+                char expected_events[4];
+                snprintf(expected_events, sizeof(expected_events), "%s%s", routes[route].events,
+                         !skipped && statuses[status].raw == CBM_DISCOVER_OK ? "C" : "");
+                ASSERT_EQ(native_rc, rust_rc);
+                ASSERT_EQ(native.count, rust.count);
+                ASSERT_STR_EQ(native.events, rust.events);
+                ASSERT_EQ(rust_rc, expected_rc);
+                ASSERT_EQ(rust.count, strlen(expected_events));
+                ASSERT_STR_EQ(rust.events, expected_events);
+            }
+        }
+    }
+    PASS();
+}
+#endif
+
 SUITE(pipeline_conventions) {
     pc_init_status = cbm_init();
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(pipeline_staged_discovery_admission_and_status);
+#endif
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);
