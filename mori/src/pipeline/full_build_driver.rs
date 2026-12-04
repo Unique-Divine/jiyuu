@@ -15,13 +15,16 @@ type Action = unsafe extern "C" fn(*mut FullBuild);
 
 #[repr(C)]
 struct Ops {
+    not_found: c_int,
+    abort_preserve: c_int,
     structure: StatusOp,
     workers: StatusOp,
     extract: ExtractOp,
     tests: StatusOp,
     history: StatusOp,
+    cancelled: StatusOp,
     predump: Action,
-    fence: StatusOp,
+    inject_predump_cancel: Action,
     stage_write: StatusOp,
 }
 
@@ -147,10 +150,28 @@ unsafe extern "C" fn cbm_rust_full_build(
                 workers,
                 workers > 1 && file_count > parallel_threshold,
             ))?;
-            status((ops.tests)(ctx))?;
-            status((ops.history)(ctx))?;
+            let tests = (ops.tests)(ctx);
+            if tests != 0 {
+                return Err(if (ops.cancelled)(ctx) != 0 {
+                    ops.not_found
+                } else {
+                    tests
+                });
+            }
+            let history = if (ops.cancelled)(ctx) == 0 {
+                (ops.history)(ctx)
+            } else {
+                0
+            };
+            if (ops.cancelled)(ctx) != 0 {
+                return Err(ops.not_found);
+            }
+            status(history)?;
             (ops.predump)(ctx);
-            status((ops.fence)(ctx))?;
+            (ops.inject_predump_cancel)(ctx);
+            if (ops.cancelled)(ctx) != 0 {
+                return Err(ops.abort_preserve);
+            }
             status((ops.stage_write)(ctx))
         })()
     };
@@ -281,8 +302,14 @@ mod tests {
     unsafe extern "C" fn predump(ctx: *mut FullBuild) {
         step(ctx, "predump");
     }
-    unsafe extern "C" fn fence(ctx: *mut FullBuild) -> c_int {
-        step(ctx, "fence")
+    unsafe extern "C" fn inject_predump_cancel(ctx: *mut FullBuild) {
+        step(ctx, "inject");
+    }
+    unsafe extern "C" fn cancelled(ctx: *mut FullBuild) -> c_int {
+        // SAFETY: the caller lent this Trace for the synchronous driver call.
+        let after_injection =
+            unsafe { (*ctx.cast::<Trace>()).steps.last() == Some(&"inject") };
+        step(ctx, if after_injection { "fence" } else { "cancel" })
     }
     unsafe extern "C" fn stage_write(ctx: *mut FullBuild) -> c_int {
         step(ctx, "stage_write")
@@ -291,13 +318,16 @@ mod tests {
     #[test]
     fn orders_full_build_operations_and_stops_at_failures() {
         let ops = Ops {
+            not_found: -1,
+            abort_preserve: -2,
             structure,
             workers,
             extract,
             tests,
             history,
+            cancelled,
             predump,
-            fence,
+            inject_predump_cancel,
             stage_write,
         };
         for (files, workers, extraction) in [
@@ -310,8 +340,11 @@ mod tests {
                 "workers",
                 extraction,
                 "tests",
+                "cancel",
                 "history",
+                "cancel",
                 "predump",
+                "inject",
                 "fence",
                 "stage_write",
             ];
@@ -337,7 +370,12 @@ mod tests {
                     expected.iter().position(|&op| op == fail_at)
                 {
                     assert_eq!(rc, -2);
-                    assert_eq!(trace.steps, expected[..=failure]);
+                    let last_step = if matches!(fail_at, "tests" | "history") {
+                        failure + 1
+                    } else {
+                        failure
+                    };
+                    assert_eq!(trace.steps, expected[..=last_step]);
                 } else {
                     assert_eq!(rc, 0);
                     assert_eq!(trace.steps, expected);
