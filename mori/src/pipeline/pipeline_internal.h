@@ -2377,6 +2377,22 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    void (*release_discovery)(cbm_staged_run_t *);
+    void (*transfer_baseline)(cbm_staged_run_t *);
+    void (*release_baseline)(cbm_staged_run_t *);
+    void (*release_build_inputs)(cbm_staged_run_t *);
+    void (*restore_discovery)(cbm_staged_run_t *);
+    void (*clear_override)(cbm_staged_run_t *);
+} cbm_staged_cleanup_ops_t;
+
+void cbm_rust_staged_cleanup(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
+                             const cbm_staged_cleanup_ops_t *ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_staged_cleanup_test_c(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
+                                        const cbm_staged_cleanup_ops_t *ops);
+#endif
+
+typedef struct {
     int not_found;
     int abort_preserve;
     int (*reset)(cbm_staged_run_t *);

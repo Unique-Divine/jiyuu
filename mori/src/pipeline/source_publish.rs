@@ -256,6 +256,41 @@ unsafe extern "C" fn cbm_rust_staged_run(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct StagedCleanupOps {
+    release_discovery: unsafe extern "C" fn(*mut StagedRun),
+    transfer_baseline: unsafe extern "C" fn(*mut StagedRun),
+    release_baseline: unsafe extern "C" fn(*mut StagedRun),
+    release_build_inputs: unsafe extern "C" fn(*mut StagedRun),
+    restore_discovery: unsafe extern "C" fn(*mut StagedRun),
+    clear_override: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_cleanup(
+    run: *mut StagedRun,
+    frozen: bool,
+    restore_discovery: bool,
+    ops: &StagedCleanupOps,
+) {
+    // SAFETY: Native callbacks synchronously release or transfer the run's state.
+    unsafe {
+        (ops.release_discovery)(run);
+        if frozen {
+            (ops.transfer_baseline)(run);
+        } else {
+            (ops.release_baseline)(run);
+        }
+        (ops.release_build_inputs)(run);
+        if restore_discovery {
+            (ops.restore_discovery)(run);
+        }
+        (ops.clear_override)(run);
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct StagedPrepareOps {
     not_found: c_int,
     abort_preserve: c_int,
