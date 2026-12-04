@@ -12037,18 +12037,12 @@ TEST(pipeline_publish_destination_order) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const publish_destination_case_t *input = &cases[i];
-        publish_destination_trace_t native = {.input = input};
-        publish_destination_trace_t rust = {.input = input};
-        int native_rc = cbm_pipeline_test_prepare_publish_destination_c(
-            (cbm_source_commit_t *)&native, &ops, input->final_existed, input->backup_succeeded);
-        int rust_rc = cbm_rust_prepare_publish_destination(
-            (cbm_source_commit_t *)&rust, &ops, input->final_existed, input->backup_succeeded);
-        ASSERT_EQ(native_rc, input->expected);
-        ASSERT_EQ(rust_rc, native_rc);
-        ASSERT_EQ(native.count, strlen(input->steps));
-        ASSERT_EQ(rust.count, native.count);
-        ASSERT_STR_EQ(native.steps, input->steps);
-        ASSERT_STR_EQ(rust.steps, native.steps);
+        publish_destination_trace_t trace = {.input = input};
+        int status = cbm_rust_prepare_publish_destination(
+            (cbm_source_commit_t *)&trace, &ops, input->final_existed, input->backup_succeeded);
+        ASSERT_EQ(status, input->expected);
+        ASSERT_EQ(trace.count, strlen(input->steps));
+        ASSERT_STR_EQ(trace.steps, input->steps);
     }
     PASS();
 }
