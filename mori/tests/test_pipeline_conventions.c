@@ -918,23 +918,16 @@ TEST(pipeline_staged_discovery_admission_and_status) {
                     .discover_status = statuses[status].raw,
                     .cancel_status = cancel ? CBM_NOT_FOUND : 0,
                 };
-                staged_discovery_trace_t native = rust;
-                int native_rc = cbm_pipeline_test_staged_discovery(
-                    (cbm_staged_run_t *)&native, routes[route].rediscover, routes[route].promoted,
-                    &ops, true);
-                int rust_rc = cbm_pipeline_test_staged_discovery(
+                int rc = cbm_rust_staged_discovery(
                     (cbm_staged_run_t *)&rust, routes[route].rediscover, routes[route].promoted,
-                    &ops, false);
+                    &ops);
                 int expected_rc = skipped ? 0
                                   : cancel ? statuses[status].cancelled_expected
                                            : statuses[status].expected;
                 char expected_events[4];
                 snprintf(expected_events, sizeof(expected_events), "%s%s", routes[route].events,
                          !skipped && statuses[status].raw == CBM_DISCOVER_OK ? "C" : "");
-                ASSERT_EQ(native_rc, rust_rc);
-                ASSERT_EQ(native.count, rust.count);
-                ASSERT_STR_EQ(native.events, rust.events);
-                ASSERT_EQ(rust_rc, expected_rc);
+                ASSERT_EQ(rc, expected_rc);
                 ASSERT_EQ(rust.count, strlen(expected_events));
                 ASSERT_STR_EQ(rust.events, expected_events);
             }
