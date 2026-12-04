@@ -98,6 +98,7 @@ int cbm_pipeline_worker_count_test_last(void) {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static atomic_bool g_persist_test_fail_after_stage_dump = false;
+static atomic_bool g_persist_test_cancel_after_stage_dump = false;
 static atomic_bool g_persist_test_cancel_after_predump = false;
 static atomic_bool g_persist_test_cancel_after_destination_prepare = false;
 static cbm_pipeline_test_hook_fn g_persist_test_before_final_manifest = NULL;
@@ -107,6 +108,10 @@ static void *g_persist_test_after_stage_created_userdata = NULL;
 
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, true);
+}
+
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void) {
+    atomic_store(&g_persist_test_cancel_after_stage_dump, true);
 }
 
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void) {
@@ -170,6 +175,7 @@ bool cbm_pipeline_persist_test_take_cancel_after_destination_prepare(void) {
 
 void cbm_pipeline_persist_test_reset_faults(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, false);
+    atomic_store(&g_persist_test_cancel_after_stage_dump, false);
     atomic_store(&g_persist_test_cancel_after_predump, false);
     atomic_store(&g_persist_test_cancel_after_destination_prepare, false);
     g_persist_test_before_final_manifest = NULL;
@@ -3918,55 +3924,74 @@ static int prepare_existing_generation_for_replace(const char *db_path,
     return 0;
 }
 
+typedef struct {
+    const cbm_pipeline_generation_t *generation;
+    cbm_pipeline_t *frozen;
+} cbm_full_stage_admission_t;
+
+static bool full_stage_valid(void *opaque) {
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    return generation && generation->gbuf && generation->final_db_path && generation->project &&
+           generation->manifest_count >= 0 &&
+           (generation->manifest_count == 0 || generation->manifest) &&
+           generation->coverage_count >= 0 &&
+           (generation->coverage_count == 0 || generation->coverage);
+}
+
+static bool full_stage_cancelled(void *opaque) {
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    return generation->cancelled && atomic_load(generation->cancelled);
+}
+
+static char *full_stage_mint(void *opaque) {
+    cbm_full_stage_admission_t *run = opaque;
+    /* Reserve a private stage before writing the graph or any of its sidecars. */
+    return create_staging_path_impl(run->generation->final_db_path, run->frozen);
+}
+
+static bool full_stage_dump(void *opaque, const char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    return cbm_gbuf_dump_to_sqlite_staged(run->generation->gbuf, stage) == 0;
+}
+
+static bool full_stage_fault_after_dump(void *opaque) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    if (generation->cancelled && atomic_exchange(&g_persist_test_cancel_after_stage_dump, false)) {
+        atomic_store(generation->cancelled, 1);
+    }
+    return cbm_pipeline_persist_test_take_failure_after_stage_dump();
+#else
+    (void)opaque;
+    return false;
+#endif
+}
+
+static void full_stage_discard(void *opaque, char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    discard_generation_frozen(stage, run->frozen);
+    free(stage);
+}
+
+static int full_stage_publish(void *opaque, char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    return publish_staged_impl(stage, run->generation, true, false, run->frozen);
+}
+
 static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
                                    cbm_pipeline_t *frozen) {
-    if (!generation || !generation->gbuf || !generation->final_db_path || !generation->project ||
-        generation->manifest_count < 0 ||
-        (generation->manifest_count > 0 && !generation->manifest) ||
-        generation->coverage_count < 0 ||
-        (generation->coverage_count > 0 && !generation->coverage)) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (generation->cancelled && atomic_load(generation->cancelled)) {
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    /* The staging name must be unpredictable and created exclusively. It used
-     * to be "<db>.stage.<pid>.<counter>", which any other process can compute
-     * in advance; this path is then unlinked and written, so in a
-     * world-writable database directory an attacker could land a symlink in
-     * the window between the two and have us clobber the target. Sharing the
-     * mkstemp-based helper the other staging site already uses closes that:
-     * O_EXCL creation means we only ever write a file we made ourselves.
-     *
-     * The old unlink-first step goes with it. It existed to clear a leftover
-     * file at a name we might reuse; a freshly minted name cannot collide,
-     * and its sidecars cannot pre-exist either. */
-    char *stage_path = create_staging_path_impl(generation->final_db_path, frozen);
-    if (!stage_path) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-
-    int dump_rc = cbm_gbuf_dump_to_sqlite_staged(generation->gbuf, stage_path);
-    if (dump_rc != 0) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (cbm_pipeline_persist_test_take_failure_after_stage_dump()) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-#endif
-    if (generation->cancelled && atomic_load(generation->cancelled)) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    return publish_staged_impl(stage_path, generation, true, false, frozen);
+    static const cbm_full_stage_admission_ops_t ops = {
+        .valid = full_stage_valid,
+        .cancelled = full_stage_cancelled,
+        .mint = full_stage_mint,
+        .dump = full_stage_dump,
+        .fault_after_dump = full_stage_fault_after_dump,
+        .discard = full_stage_discard,
+        .publish = full_stage_publish,
+    };
+    cbm_full_stage_admission_t run = {.generation = generation, .frozen = frozen};
+    return cbm_rust_full_stage_admission(&run, &ops, CBM_PIPELINE_PERSIST_FAILED,
+                                         CBM_PIPELINE_ABORT_PRESERVE_DB);
 }
 
 /* Write the generation's doc_link_unresolved rows (plus the error marker when

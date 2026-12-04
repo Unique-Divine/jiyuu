@@ -12909,60 +12909,88 @@ TEST(pipeline_stage_install_rename_failure_keeps_destination_and_releases_owner)
     PASS();
 }
 
-/* A failure after graph serialization but before metadata/publication must
- * discard only the staged generation. The final path remains the complete old
- * graph and a clean retry converges. */
-TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation) {
-    char tmp[256];
-    snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_full_fail_XXXXXX");
+static int check_full_postdump_preserves_previous_generation(bool cancel) {
+    char tmp[] = "/tmp/cbm_publish_full_postdump_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     write_temp_file(tmp, "generation.py", "def BeforeFullPersist():\n    return 1\n");
-    char db_path[512];
+    char db_path[512], artifact_path[512];
     snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
+    snprintf(artifact_path, sizeof(artifact_path), "%s/%s/%s", tmp, CBM_ARTIFACT_DIR,
+             CBM_ARTIFACT_FILENAME);
 
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(baseline);
+    cbm_pipeline_set_persistence(baseline, true);
     ASSERT_EQ(cbm_pipeline_run(baseline), 0);
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
     cbm_pipeline_free(baseline);
 
+    const char *paths[] = {db_path, artifact_path};
+    unsigned char *before[2] = {0};
+    size_t before_size[2] = {0};
+    for (size_t i = 0; i < 2; i++) {
+        before[i] = read_file_bytes(paths[i], &before_size[i]);
+        ASSERT_NOT_NULL(before[i]);
+        ASSERT_GT(before_size[i], 0);
+    }
+
     write_temp_file(tmp, "generation.py",
                     "def AfterFullPersist():\n    return 2\n# changed generation\n");
-    cbm_pipeline_incremental_test_fail_after_stage_dump_once();
     cbm_pipeline_t *faulted = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(faulted);
+    cbm_pipeline_set_persistence(faulted, true);
+    if (cancel) {
+        cbm_pipeline_incremental_test_cancel_after_stage_dump_once();
+    } else {
+        cbm_pipeline_incremental_test_fail_after_stage_dump_once();
+    }
     int faulted_rc = cbm_pipeline_run(faulted);
     cbm_pipeline_free(faulted);
-    int faulted_before = -1;
-    int faulted_after = -1;
+    bool preserved = true;
+    for (size_t i = 0; i < 2; i++) {
+        size_t size = 0;
+        unsigned char *after = read_file_bytes(paths[i], &size);
+        preserved &= after && size == before_size[i] && memcmp(before[i], after, size) == 0;
+        free(before[i]);
+        free(after);
+    }
+    int faulted_before = -1, faulted_after = -1;
     observe_named_generation(db_path, project, "BeforeFullPersist", "AfterFullPersist",
                              &faulted_before, &faulted_after);
-    int faulted_stage_count = count_generation_stage_artifacts(tmp, "generation.db");
+    int faulted_stages = count_generation_stage_artifacts(tmp, "generation.db");
 
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(retry);
+    cbm_pipeline_set_persistence(retry, true);
     int retry_rc = cbm_pipeline_run(retry);
     cbm_pipeline_free(retry);
-    int retry_before = -1;
-    int retry_after = -1;
+    int retry_before = -1, retry_after = -1;
     observe_named_generation(db_path, project, "BeforeFullPersist", "AfterFullPersist",
                              &retry_before, &retry_after);
-    int retry_stage_count = count_generation_stage_artifacts(tmp, "generation.db");
-    cbm_pipeline_incremental_test_reset_faults();
+    int retry_stages = count_generation_stage_artifacts(tmp, "generation.db");
     th_rmtree(tmp);
 
-    ASSERT_EQ(faulted_rc, CBM_PIPELINE_PERSIST_FAILED);
+    ASSERT_EQ(faulted_rc, cancel ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED);
+    ASSERT_TRUE(preserved);
     ASSERT_EQ(faulted_before, 1);
     ASSERT_EQ(faulted_after, 0);
-    ASSERT_EQ(faulted_stage_count, 0);
+    ASSERT_EQ(faulted_stages, 0);
     ASSERT_EQ(retry_rc, 0);
     ASSERT_EQ(retry_before, 0);
     ASSERT_EQ(retry_after, 1);
-    ASSERT_EQ(retry_stage_count, 0);
+    ASSERT_EQ(retry_stages, 0);
     PASS();
+}
+
+TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation) {
+    return check_full_postdump_preserves_previous_generation(false);
+}
+
+TEST(pipeline_full_cancel_after_stage_dump_preserves_previous_generation) {
+    return check_full_postdump_preserves_previous_generation(true);
 }
 
 /* An incremental request can fall back to a full dump. A failure after
@@ -39541,6 +39569,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_full_cancel_after_destination_prepare_preserves_previous_generation);
     RUN_TEST(pipeline_stage_install_rename_failure_keeps_destination_and_releases_owner);
     RUN_TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation);
+    RUN_TEST(pipeline_full_cancel_after_stage_dump_preserves_previous_generation);
     RUN_TEST(pipeline_incremental_persist_failure_preserves_previous_generation_and_retries);
     RUN_TEST(pipeline_incremental_successful_publication_preserves_adr);
     RUN_TEST(pipeline_adr_migrates_from_legacy_graph_row);

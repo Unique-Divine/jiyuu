@@ -2043,6 +2043,19 @@ typedef struct {
     bool doc_candidates_in_place;
 } cbm_pipeline_generation_t;
 
+typedef struct {
+    bool (*valid)(void *run);
+    bool (*cancelled)(void *run);
+    char *(*mint)(void *run);
+    bool (*dump)(void *run, const char *stage);
+    bool (*fault_after_dump)(void *run);
+    void (*discard)(void *run, char *stage);
+    int (*publish)(void *run, char *stage);
+} cbm_full_stage_admission_ops_t;
+
+int cbm_rust_full_stage_admission(void *run, const cbm_full_stage_admission_ops_t *ops,
+                                  int persist_failed, int abort_preserve_db);
+
 /* Serialize and fully populate a sibling staging database, then atomically
  * replace final_db_path. The old generation is untouched on every failure or
  * cancellation observed before the rename commit point. */
@@ -2467,6 +2480,7 @@ void cbm_pipeline_incremental_test_fail_purge_sql_once(void);
 bool cbm_pipeline_incremental_test_purge_sql_failed(void);
 bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
 /* Observe prepare, clone, writable open, snapshot, and finish on one closure.

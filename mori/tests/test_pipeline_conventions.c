@@ -935,12 +935,125 @@ TEST(pipeline_staged_discovery_admission_and_status) {
     }
     PASS();
 }
+
+typedef struct {
+    bool valid;
+    bool pre_cancel;
+    bool mint_ok;
+    bool dump_ok;
+    bool dump_fault;
+    bool post_cancel;
+    int publish_status;
+    const char *events;
+    int expected;
+} full_stage_case_t;
+
+typedef struct {
+    const full_stage_case_t *input;
+    char stage[1];
+    char events[10];
+    size_t count;
+    size_t polls;
+    size_t consumed;
+    bool bad_stage;
+} full_stage_trace_t;
+
+static full_stage_trace_t *record_full_stage(void *run, char event) {
+    full_stage_trace_t *trace = run;
+    if (trace->count < sizeof(trace->events) - 1) {
+        trace->events[trace->count++] = event;
+    } else {
+        trace->events[0] = '!';
+    }
+    return trace;
+}
+
+static bool full_stage_test_valid(void *run) {
+    return record_full_stage(run, 'V')->input->valid;
+}
+
+static bool full_stage_test_cancelled(void *run) {
+    full_stage_trace_t *trace = record_full_stage(run, 'C');
+    return trace->polls++ == 0 ? trace->input->pre_cancel : trace->input->post_cancel;
+}
+
+static char *full_stage_test_mint(void *run) {
+    full_stage_trace_t *trace = record_full_stage(run, 'M');
+    return trace->input->mint_ok ? trace->stage : NULL;
+}
+
+static bool full_stage_test_dump(void *run, const char *stage) {
+    full_stage_trace_t *trace = record_full_stage(run, 'D');
+    trace->bad_stage |= stage != trace->stage || trace->consumed != 0;
+    return trace->input->dump_ok;
+}
+
+static bool full_stage_test_fault_after_dump(void *run) {
+    return record_full_stage(run, 'F')->input->dump_fault;
+}
+
+static void full_stage_test_discard(void *run, char *stage) {
+    full_stage_trace_t *trace = record_full_stage(run, 'X');
+    trace->bad_stage |= stage != trace->stage;
+    trace->consumed++;
+}
+
+static int full_stage_test_publish(void *run, char *stage) {
+    full_stage_trace_t *trace = record_full_stage(run, 'W');
+    trace->bad_stage |= stage != trace->stage;
+    trace->consumed++;
+    return trace->input->publish_status;
+}
+
+TEST(pipeline_full_stage_admission_order_and_ownership) {
+    static const cbm_full_stage_admission_ops_t ops = {
+        .valid = full_stage_test_valid,
+        .cancelled = full_stage_test_cancelled,
+        .mint = full_stage_test_mint,
+        .dump = full_stage_test_dump,
+        .fault_after_dump = full_stage_test_fault_after_dump,
+        .discard = full_stage_test_discard,
+        .publish = full_stage_test_publish,
+    };
+    static const full_stage_case_t cases[] = {
+        {.pre_cancel = true, .events = "V", .expected = CBM_PIPELINE_PERSIST_FAILED},
+        {.valid = true, .pre_cancel = true, .events = "VC",
+         .expected = CBM_PIPELINE_ABORT_PRESERVE_DB},
+        {.valid = true, .events = "VCM", .expected = CBM_PIPELINE_PERSIST_FAILED},
+        {.valid = true, .mint_ok = true, .dump_fault = true, .post_cancel = true,
+         .events = "VCMDX", .expected = CBM_PIPELINE_PERSIST_FAILED},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .dump_fault = true,
+         .post_cancel = true, .events = "VCMDFX", .expected = CBM_PIPELINE_PERSIST_FAILED},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .post_cancel = true,
+         .events = "VCMDFCX", .expected = CBM_PIPELINE_ABORT_PRESERVE_DB},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .events = "VCMDFCW", .expected = 0},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .events = "VCMDFCW",
+         .publish_status = CBM_PIPELINE_ABORT_PRESERVE_DB, .expected = CBM_PIPELINE_ABORT_PRESERVE_DB},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .events = "VCMDFCW",
+         .publish_status = CBM_PIPELINE_PERSIST_FAILED, .expected = CBM_PIPELINE_PERSIST_FAILED},
+        {.valid = true, .mint_ok = true, .dump_ok = true, .events = "VCMDFCW",
+         .publish_status = 17, .expected = 17},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        full_stage_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_full_stage_admission(&trace, &ops, CBM_PIPELINE_PERSIST_FAILED,
+                                               CBM_PIPELINE_ABORT_PRESERVE_DB);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_STR_EQ(trace.events, cases[i].events);
+        ASSERT_FALSE(trace.bad_stage);
+        size_t consumed = strchr(cases[i].events, 'D') ? 1u : 0u;
+        ASSERT_EQ(trace.consumed, consumed);
+    }
+    PASS();
+}
+
 #endif
 
 SUITE(pipeline_conventions) {
     pc_init_status = cbm_init();
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     RUN_TEST(pipeline_staged_discovery_admission_and_status);
+    RUN_TEST(pipeline_full_stage_admission_order_and_ownership);
 #endif
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
