@@ -2,8 +2,8 @@
 
 Use this workflow when the user wants to continue existing Herdr chats from a
 phone. One pane gives the chat more room. Two evenly split panes can still
-work. Desktop and phone clients share the workspace layout, so apply layout
-changes only at the user's request.
+work. Three panes make chat text and scrollback hard to use. Desktop and phone
+clients share the workspace layout, so apply changes only at the user's request.
 
 Follow the Herdr session check in [SKILL.md](SKILL.md) before reading or
 changing the live layout.

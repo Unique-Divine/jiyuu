@@ -6,8 +6,8 @@ Use `photocraft-cli mcp` for an MCP client, `photocraft-cli serve` for a persist
 
 PhotoCraft v0.23.1 starts a headless session with plain `mcp` when
 `PHOTOCRAFT_CONTROL_PORT` is unset or empty. A populated port selects
-the desktop bridge. Current source documents an explicit `mcp --headless`
-flag and can connect to or start the desktop app with plain `mcp`.
+the desktop bridge. v0.23.1 rejects `mcp --headless`. Current source documents
+that flag and can connect to or start the desktop app with plain `mcp`.
 Check the installed version's help and the matching MCP guide before
 starting a session.
 [v0.23.1 MCP guide](https://github.com/storytold/photocraft/blob/v0.23.1/docs/mcp.md)
