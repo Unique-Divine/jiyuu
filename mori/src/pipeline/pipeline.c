@@ -98,6 +98,7 @@ int cbm_pipeline_worker_count_test_last(void) {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static atomic_bool g_persist_test_fail_after_stage_dump = false;
+static atomic_bool g_persist_test_cancel_after_stage_dump = false;
 static atomic_bool g_persist_test_cancel_after_predump = false;
 static atomic_bool g_persist_test_cancel_after_destination_prepare = false;
 static cbm_pipeline_test_hook_fn g_persist_test_before_final_manifest = NULL;
@@ -107,6 +108,10 @@ static void *g_persist_test_after_stage_created_userdata = NULL;
 
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, true);
+}
+
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void) {
+    atomic_store(&g_persist_test_cancel_after_stage_dump, true);
 }
 
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void) {
@@ -170,6 +175,7 @@ bool cbm_pipeline_persist_test_take_cancel_after_destination_prepare(void) {
 
 void cbm_pipeline_persist_test_reset_faults(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, false);
+    atomic_store(&g_persist_test_cancel_after_stage_dump, false);
     atomic_store(&g_persist_test_cancel_after_predump, false);
     atomic_store(&g_persist_test_cancel_after_destination_prepare, false);
     g_persist_test_before_final_manifest = NULL;
@@ -3954,6 +3960,9 @@ static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
         return CBM_PIPELINE_PERSIST_FAILED;
     }
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (generation->cancelled && atomic_exchange(&g_persist_test_cancel_after_stage_dump, false)) {
+        atomic_store(generation->cancelled, 1);
+    }
     if (cbm_pipeline_persist_test_take_failure_after_stage_dump()) {
         discard_generation_frozen(stage_path, frozen);
         free(stage_path);
