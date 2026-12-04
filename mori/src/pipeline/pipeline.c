@@ -5178,23 +5178,6 @@ static void staged_full_finish(cbm_staged_run_t *run) {
     CBM_PROF_END("pipeline", "TOTAL", run->t_pipeline_total);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
-                                          const cbm_staged_full_build_ops_t *ops) {
-    bool have_graph = ops->allocate_graph(run);
-    bool have_registry = ops->allocate_registry(run);
-    if (frozen && (!have_graph || !have_registry)) {
-        ops->record_frozen_oom(run);
-        return ops->not_found;
-    }
-    int rc = ops->build(run);
-    if (rc == 0) {
-        ops->finish(run);
-    }
-    return rc;
-}
-#endif
-
 static int staged_run_build_full(cbm_staged_run_t *run) {
     static const cbm_staged_full_build_ops_t ops = {
         .not_found = CBM_NOT_FOUND,

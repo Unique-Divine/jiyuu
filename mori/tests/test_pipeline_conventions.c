@@ -963,21 +963,15 @@ TEST(pipeline_staged_full_build_allocation_order) {
         {false, true, true, 41, 41, "GRB"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        staged_full_build_trace_t native = {
+        staged_full_build_trace_t state = {
             .trace = {.build_status = cases[i].build_status},
             .have_graph = cases[i].have_graph,
             .have_registry = cases[i].have_registry,
         };
-        staged_full_build_trace_t rust = native;
-        int native_rc = cbm_pipeline_test_staged_full_build_c((cbm_staged_run_t *)&native,
-                                                               cases[i].frozen, &ops);
-        int rust_rc = cbm_rust_staged_full_build((cbm_staged_run_t *)&rust, cases[i].frozen, &ops);
-        ASSERT_EQ(native_rc, cases[i].expected);
-        ASSERT_EQ(rust_rc, native_rc);
-        ASSERT_EQ(native.trace.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.trace.count, native.trace.count);
-        ASSERT_STR_EQ(native.trace.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.trace.steps, native.trace.steps);
+        int rc = cbm_rust_staged_full_build((cbm_staged_run_t *)&state, cases[i].frozen, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(state.trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(state.trace.steps, cases[i].steps);
     }
     PASS();
 }

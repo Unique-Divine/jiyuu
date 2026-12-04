@@ -2423,8 +2423,6 @@ int cbm_rust_staged_full_build(cbm_staged_run_t *run, bool frozen,
                                const cbm_staged_full_build_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
-                                          const cbm_staged_full_build_ops_t *ops);
 /* Records the fault through fired when it runs. NULL disarms the fault. */
 void cbm_pipeline_test_fail_frozen_registry_once(bool *fired);
 #endif
