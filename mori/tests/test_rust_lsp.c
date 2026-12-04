@@ -20,6 +20,7 @@
 #include "test_framework.h"
 #include "cbm.h"
 #include "lsp/rust_lsp.h"
+#include "lsp/rust_path.h"
 #include "pipeline/lsp_resolve.h"
 #include "pipeline/pass_lsp_cross.h"
 
@@ -7078,12 +7079,6 @@ TEST(rustlsp_followup_b_pathological_no_hang) {
 }
 
 /* ── Scoped paths (rust_path.rs) ─────────────────────────────────── */
-
-extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
-extern const char *cbm_rust_path_leaf(const char *path);
-extern const char *cbm_rust_path_prelude(const char *name);
-extern void cbm_rust_path_strip_turbofish(char *path);
-extern void cbm_rust_path_strip_impl_args(char *path);
 
 static bool rustpath_same(const char *want, const char *got) {
     return want == got || (want && got && strcmp(want, got) == 0);
