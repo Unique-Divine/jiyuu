@@ -2426,10 +2426,6 @@ typedef struct {
 
 void cbm_rust_staged_cleanup(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
                              const cbm_staged_cleanup_ops_t *ops);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_staged_cleanup_test_c(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
-                                        const cbm_staged_cleanup_ops_t *ops);
-#endif
 
 typedef struct {
     int not_found;
