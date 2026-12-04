@@ -1756,13 +1756,16 @@ extern _Atomic uint64_t g_sh_candidates;
  * any nonzero status. Check the fence after predump and before stage_write. */
 typedef struct cbm_full_build cbm_full_build_t;
 typedef struct {
+    int not_found;
+    int abort_preserve;
     int (*structure)(cbm_full_build_t *);
     int (*workers)(cbm_full_build_t *);
     int (*extract)(cbm_full_build_t *, int workers, bool parallel);
     int (*tests)(cbm_full_build_t *);
     int (*history)(cbm_full_build_t *);
+    int (*cancelled)(cbm_full_build_t *);
     void (*predump)(cbm_full_build_t *);
-    int (*fence)(cbm_full_build_t *);
+    void (*inject_predump_cancel)(cbm_full_build_t *);
     int (*stage_write)(cbm_full_build_t *);
 } cbm_full_build_ops_t;
 
@@ -1782,6 +1785,7 @@ int cbm_rust_complete_full_extraction(cbm_full_build_t *run, int workers, bool p
                                       const cbm_full_extract_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_full_cancel_c(cbm_full_build_t *run, const cbm_full_build_ops_t *ops);
 typedef void (*cbm_pipeline_test_full_extract_step_fn)(void *, char, cbm_gbuf_t *);
 void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
                                          cbm_pipeline_test_full_extract_step_fn observe,
