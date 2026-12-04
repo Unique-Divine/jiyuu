@@ -1,5 +1,7 @@
 //! Choose the update route for an existing generation using C-owned proofs.
 
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::{CStr, c_char};
 use std::ffi::{c_int, c_void};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,90 @@ enum Route {
 }
 
 type Exact = unsafe extern "C" fn(*mut c_void) -> bool;
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+#[derive(Default)]
+struct ExactCoverage {
+    mode: *const c_char,
+    version: c_int,
+    hashes_complete: bool,
+    unresolved_complete: bool,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct DocReasonCount {
+    reason: *const c_char,
+    count: c_int,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+#[derive(Default)]
+struct ExactDocSummary {
+    reasons: *const DocReasonCount,
+    count: c_int,
+    present: bool,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct ExactGenerationOps {
+    store_ok: c_int,
+    coverage_version: c_int,
+    read_coverage:
+        unsafe extern "C" fn(*mut c_void, *mut ExactCoverage) -> c_int,
+    read_docs: unsafe extern "C" fn(*mut c_void, *mut ExactDocSummary) -> c_int,
+    release_docs: Action,
+    compare_manifests: Exact,
+    release_coverage: Action,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_incremental_exact_generation(
+    data: *mut c_void,
+    ops: &ExactGenerationOps,
+    mode: *const c_char,
+    metadata_current: &mut bool,
+    doc_links_current: &mut bool,
+) -> bool {
+    // SAFETY: Native callbacks keep their returned strings and rows valid until
+    // the corresponding release. A positive successful row count implies a
+    // valid array of that length, with a string for every reason.
+    unsafe {
+        let mut coverage = ExactCoverage::default();
+        let metadata_ok = (ops.read_coverage)(data, &mut coverage)
+            == ops.store_ok
+            && coverage.version == ops.coverage_version
+            && coverage.hashes_complete
+            && coverage.unresolved_complete
+            && !coverage.mode.is_null()
+            && CStr::from_ptr(coverage.mode) == CStr::from_ptr(mode);
+
+        let mut docs_ok = false;
+        if metadata_ok {
+            let mut docs = ExactDocSummary::default();
+            docs_ok = (ops.read_docs)(data, &mut docs) == ops.store_ok
+                && docs.present
+                && (docs.count <= 0
+                    || std::slice::from_raw_parts(
+                        docs.reasons,
+                        docs.count as usize,
+                    )
+                    .iter()
+                    .all(|row| CStr::from_ptr(row.reason) != c"error"));
+            (ops.release_docs)(data);
+        }
+
+        let exact = docs_ok && (ops.compare_manifests)(data);
+        (ops.release_coverage)(data);
+        *metadata_current = metadata_ok;
+        *doc_links_current = docs_ok;
+        exact
+    }
+}
+
 type TryPlan = unsafe extern "C" fn(*mut c_void) -> Plan;
 
 type RouteAction = unsafe extern "C" fn(*mut c_void) -> c_int;
