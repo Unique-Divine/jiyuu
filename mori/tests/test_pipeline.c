@@ -7246,12 +7246,56 @@ static void closure_fresh_full(const char *tmp, const char *db_path, int *out_no
     cbm_pipeline_free(full);
 }
 
+static int check_manifest_source_threshold(const char *repo) {
+    char real[512], missing[512];
+    snprintf(real, sizeof(real), "%s/mod_00.py", repo);
+    snprintf(missing, sizeof(missing), "%s/missing.py", repo);
+    cbm_file_info_t files[64] = {
+        {.path = real, .rel_path = "mod_00.py"},
+        {.path = missing, .rel_path = "mod_00.py"},
+    };
+    cbm_file_hash_t *serial = NULL, *parallel = NULL;
+    int serial_count = 0, parallel_count = 0;
+    /* Serial deduplicates before touching the missing file. Parallel checks
+     * the pre-hash error first, even though that path already has a row. */
+    int serial_rc = cbm_pipeline_build_semantic_manifest(
+        NULL, "manifest-threshold", repo, files, 63, NULL, 0, NULL, NULL, &serial, &serial_count);
+    int bad_rc =
+        cbm_pipeline_build_semantic_manifest(NULL, "manifest-threshold", repo, files, 64, NULL, 0,
+                                             NULL, NULL, &parallel, &parallel_count);
+    bool no_partial_output = !parallel && parallel_count == 0;
+    cbm_pipeline_free_semantic_manifest(parallel, parallel_count);
+
+    files[1].path = real;
+    int parallel_rc =
+        cbm_pipeline_build_semantic_manifest(NULL, "manifest-threshold", repo, files, 64, NULL, 0,
+                                             NULL, NULL, &parallel, &parallel_count);
+    bool equal =
+        cbm_pipeline_semantic_manifests_equal(serial, serial_count, parallel, parallel_count);
+    bool has_source = false;
+    for (int i = 0; equal && i < serial_count; i++) {
+        equal = strcmp(serial[i].rel_path, parallel[i].rel_path) == 0 &&
+                serial[i].mtime_ns == parallel[i].mtime_ns && serial[i].size == parallel[i].size;
+        has_source |= strcmp(serial[i].rel_path, files[0].rel_path) == 0 && serial[i].size > 0;
+    }
+    cbm_pipeline_free_semantic_manifest(serial, serial_count);
+    cbm_pipeline_free_semantic_manifest(parallel, parallel_count);
+    ASSERT_EQ(serial_rc, 0);
+    ASSERT_EQ(bad_rc, CBM_NOT_FOUND);
+    ASSERT_TRUE(no_partial_output);
+    ASSERT_EQ(parallel_rc, 0);
+    ASSERT_TRUE(equal);
+    ASSERT_TRUE(has_source);
+    PASS();
+}
+
 /* The manifest hash fans out across workers above a file-count threshold;
  * below it the serial path runs. Byte-identity of the parallel build is
  * what the exact no-op route stands on, so pin it with a repo big enough
  * to take the parallel path on BOTH builds: unchanged bytes must route
  * NOOP, and one changed file must still classify exactly. */
-TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
+static int run_parallel_manifest_witness(void) {
+    ASSERT_EQ(cbm_pipeline_worker_count(NULL), 4);
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_par_manifest_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -7262,6 +7306,7 @@ TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
         snprintf(body, sizeof(body), "def par_manifest_%02d():\n    return %d\n", i, i);
         write_temp_file(tmp, name, body);
     }
+    ASSERT_EQ(check_manifest_source_threshold(tmp), 0);
     char db[512];
     snprintf(db, sizeof(db), "%s/manifest.db", tmp);
     cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
@@ -7286,6 +7331,205 @@ TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
     th_rmtree(tmp);
     PASS();
 }
+
+TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold) {
+    XlangEnvSave saved = xlang_env_select(true);
+    int rc = run_parallel_manifest_witness();
+    xlang_env_restore(&saved);
+    return rc;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    const char *path;
+    const char *digest;
+    int64_t mtime;
+    int64_t size;
+} manifest_trace_row_t;
+
+static const manifest_trace_row_t manifest_trace_rows[] = {
+    {"z.py", "abc", 999, 31},  {NULL, NULL, 0, 0},       {"a.py", "def", 194, 23},
+    {"z.py", "012", 1000, 51}, {"m.py", "345", 782, 18},
+};
+
+typedef struct {
+    int workers;
+    int scratch_buffers;
+    int hash_error_index;
+    int hash_error;
+    int append_error;
+    char steps[80];
+    size_t step_count;
+    bool invalid;
+    int next_hash;
+    int next_serial;
+    int allocated;
+    int released;
+    manifest_trace_row_t rows[5];
+    int row_count;
+} manifest_sources_trace_t;
+
+static manifest_sources_trace_t *manifest_trace_step(cbm_manifest_sources_t *run, char step) {
+    manifest_sources_trace_t *trace = (manifest_sources_trace_t *)run;
+    if (trace->step_count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->step_count++] = step;
+    } else {
+        trace->invalid = true;
+    }
+    return trace;
+}
+
+static int manifest_trace_begin(cbm_manifest_sources_t *run) {
+    return manifest_trace_step(run, 'W')->workers;
+}
+
+static bool manifest_trace_allocate(cbm_manifest_sources_t *run, int workers) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'A');
+    trace->invalid |= workers != trace->workers;
+    trace->allocated = trace->scratch_buffers;
+    return trace->allocated == 6;
+}
+
+static void manifest_trace_parallel(cbm_manifest_sources_t *run, int workers) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'P');
+    trace->invalid |= workers != trace->workers || trace->allocated != 6;
+}
+
+static int manifest_trace_hash(cbm_manifest_sources_t *run, int index) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'H');
+    trace->invalid |= index != trace->next_hash++ || trace->allocated != 6;
+    if (index == trace->hash_error_index) {
+        return trace->hash_error;
+    }
+    return (size_t)index < sizeof(manifest_trace_rows) / sizeof(manifest_trace_rows[0]) &&
+                   manifest_trace_rows[index].path
+               ? 0
+               : 1;
+}
+
+static void manifest_trace_error(cbm_manifest_sources_t *run, int index) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'E');
+    trace->invalid |= index != trace->hash_error_index;
+}
+
+static bool manifest_trace_contains(cbm_manifest_sources_t *run, int index) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'D');
+    trace->invalid |= index != trace->next_hash - 1;
+    return index == 3;
+}
+
+static int manifest_trace_record(manifest_sources_trace_t *trace, int index) {
+    if ((size_t)index >= sizeof(manifest_trace_rows) / sizeof(manifest_trace_rows[0]) ||
+        trace->row_count >= (int)(sizeof(trace->rows) / sizeof(trace->rows[0]))) {
+        trace->invalid = true;
+        return CBM_NOT_FOUND;
+    }
+    if (index == 2 && trace->append_error != 0) {
+        return trace->append_error;
+    }
+    trace->rows[trace->row_count++] = manifest_trace_rows[index];
+    return 0;
+}
+
+static int manifest_trace_append(cbm_manifest_sources_t *run, int index) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, '+');
+    trace->invalid |= index != trace->next_hash - 1;
+    return manifest_trace_record(trace, index);
+}
+
+static int manifest_trace_serial(cbm_manifest_sources_t *run, int index) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'S');
+    trace->invalid |= index != trace->next_serial++;
+    if (index == 1 || index == 3 || index > 4) {
+        return 0;
+    }
+    return manifest_trace_record(trace, index);
+}
+
+static void manifest_trace_release(cbm_manifest_sources_t *run) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'R');
+    trace->released += trace->allocated;
+    trace->allocated = 0;
+}
+
+static void manifest_trace_finish(cbm_manifest_sources_t *run, int workers) {
+    manifest_sources_trace_t *trace = manifest_trace_step(run, 'T');
+    trace->invalid |= workers != trace->workers || trace->allocated != 0;
+}
+
+TEST(pipeline_manifest_source_dispatch_and_assembly) {
+    static const cbm_manifest_sources_ops_t ops = {
+        .begin = manifest_trace_begin,
+        .allocate = manifest_trace_allocate,
+        .hash_parallel = manifest_trace_parallel,
+        .hash_status = manifest_trace_hash,
+        .report_hash_error = manifest_trace_error,
+        .contains = manifest_trace_contains,
+        .append = manifest_trace_append,
+        .add_serial = manifest_trace_serial,
+        .release = manifest_trace_release,
+        .finish = manifest_trace_finish,
+    };
+    static const struct {
+        int files, workers, seed, scratch_buffers, hash_error_index, hash_error, append_error;
+        int expected, rows, released;
+        const char *prefix;
+        int remaining;
+        char repeat;
+        const char *suffix;
+    } cases[] = {
+        {0, 2, 0, 6, -1, 0, 0, 0, 0, 0, "W", 0, 0, "T"},
+        {63, 2, 0, 6, 3, -13, 0, 0, 3, 0, "W", 63, 'S', "T"},
+        {64, 1, 0, 6, 3, -13, 0, 0, 3, 0, "W", 64, 'S', "T"},
+        {64, 2, -7, 6, -1, 0, 0, -7, 0, 0, "W", 0, 0, "T"},
+        {64, 2, 16, 6, -1, 0, 0, 16, 0, 0, "W", 0, 0, "T"},
+        {64, 2, 0, 4, 3, -13, 0, 0, 3, 4, "WA", 64, 'S', "RT"},
+        {64, 2, 0, 4, -1, 0, -33, -33, 1, 4, "WASSS", 0, 0, "RT"},
+        {64, 2, 0, 6, -1, 0, 0, 0, 3, 6, "WAPHD+HHD+HDHD+", 59, 'H', "RT"},
+        {64, 2, 0, 6, 3, -13, 0, CBM_NOT_FOUND, 2, 6, "WAPHD+HHD+HE", 0, 0, "RT"},
+        {64, 2, 0, 6, 1, 2, 0, CBM_NOT_FOUND, 1, 6, "WAPHD+HE", 0, 0, "RT"},
+        {64, 2, 0, 6, 3, -13, -27, -27, 1, 6, "WAPHD+HHD+", 0, 0, "RT"},
+        {64, 2, 0, 6, 3, -13, 27, 27, 1, 6, "WAPHD+HHD+", 0, 0, "RT"},
+    };
+    static const manifest_trace_row_t expected_rows[] = {
+        {"z.py", "abc", 999, 31},
+        {"a.py", "def", 194, 23},
+        {"m.py", "345", 782, 18},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        manifest_sources_trace_t trace = {
+            .workers = cases[i].workers,
+            .scratch_buffers = cases[i].scratch_buffers,
+            .hash_error_index = cases[i].hash_error_index,
+            .hash_error = cases[i].hash_error,
+            .append_error = cases[i].append_error,
+        };
+        int status = mori_manifest_collect_sources((cbm_manifest_sources_t *)&trace, &ops,
+                                                   cases[i].files, cases[i].seed);
+        ASSERT_EQ(status, cases[i].expected);
+        ASSERT_FALSE(trace.invalid);
+        char expected[sizeof(trace.steps)] = {0};
+        size_t prefix = strlen(cases[i].prefix);
+        size_t suffix = strlen(cases[i].suffix);
+        size_t remaining = cases[i].remaining;
+        ASSERT_TRUE(prefix + remaining + suffix < sizeof(expected));
+        memcpy(expected, cases[i].prefix, prefix);
+        memset(expected + prefix, cases[i].repeat, remaining);
+        memcpy(expected + prefix + remaining, cases[i].suffix, suffix);
+        ASSERT_STR_EQ(trace.steps, expected);
+        ASSERT_EQ(trace.step_count, strlen(expected));
+        ASSERT_EQ(trace.released, cases[i].released);
+        ASSERT_EQ(trace.row_count, cases[i].rows);
+        for (int k = 0; k < trace.row_count; k++) {
+            ASSERT_STR_EQ(trace.rows[k].path, expected_rows[k].path);
+            ASSERT_STR_EQ(trace.rows[k].digest, expected_rows[k].digest);
+            ASSERT_EQ(trace.rows[k].mtime, expected_rows[k].mtime);
+            ASSERT_EQ(trace.rows[k].size, expected_rows[k].size);
+        }
+    }
+    PASS();
+}
+#endif
 
 typedef struct {
     char steps[64];
@@ -11701,6 +11945,99 @@ TEST(pipeline_source_commit_order) {
         ASSERT_STR_EQ(trace.steps, cases[i].steps);
         ASSERT_EQ(trace.consumed, cases[i].consumed);
         ASSERT_EQ(trace.export_saw_consumed, cases[i].consumed);
+    }
+    PASS();
+}
+
+typedef struct {
+    bool final_existed;
+    bool exists_now;
+    bool backup_succeeded;
+    bool sidecars_removed;
+    int sidecars_status;
+    int uncopied_status;
+    bool store_prepared;
+    int expected;
+    const char *steps;
+} publish_destination_case_t;
+
+typedef struct {
+    const publish_destination_case_t *input;
+    char steps[8];
+    size_t count;
+} publish_destination_trace_t;
+
+static const publish_destination_case_t *publish_destination_trace_step(cbm_source_commit_t *run,
+                                                                          char step) {
+    publish_destination_trace_t *trace = (publish_destination_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace->input;
+}
+
+static bool publish_destination_trace_exists(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'X')->exists_now;
+}
+
+static bool publish_destination_trace_remove_sidecars(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'R')->sidecars_removed;
+}
+
+static int publish_destination_trace_probe_sidecars(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'S')->sidecars_status;
+}
+
+static void publish_destination_trace_preserve_sidecars(cbm_source_commit_t *run) {
+    (void)publish_destination_trace_step(run, 'L');
+}
+
+static int publish_destination_trace_prepare_uncopied(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'U')->uncopied_status;
+}
+
+static bool publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'P')->store_prepared;
+}
+
+TEST(pipeline_publish_destination_order) {
+    static const cbm_publish_destination_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .sidecars_absent = CBM_PATH_INFO_ABSENT,
+        .exists = publish_destination_trace_exists,
+        .remove_sidecars = publish_destination_trace_remove_sidecars,
+        .probe_sidecars = publish_destination_trace_probe_sidecars,
+        .report_sidecars_preserved = publish_destination_trace_preserve_sidecars,
+        .prepare_uncopied = publish_destination_trace_prepare_uncopied,
+        .prepare_store = publish_destination_trace_prepare_store,
+    };
+    static const publish_destination_case_t cases[] = {
+        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         "X"},
+        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         "X"},
+        {false, false, false, true, CBM_PATH_INFO_OK, 0, false, 0, "XR"},
+        {false, false, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XR"},
+        {true, true, false, true, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, true, CBM_PIPELINE_PERSIST_FAILED,
+         "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, 0, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, true, -29, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, true, 29, "XSU"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, false, CBM_PIPELINE_PERSIST_FAILED, "XP"},
+        {true, true, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, true, 0, "XPR"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const publish_destination_case_t *input = &cases[i];
+        publish_destination_trace_t trace = {.input = input};
+        int status = cbm_rust_prepare_publish_destination(
+            (cbm_source_commit_t *)&trace, &ops, input->final_existed, input->backup_succeeded);
+        ASSERT_EQ(status, input->expected);
+        ASSERT_EQ(trace.count, strlen(input->steps));
+        ASSERT_STR_EQ(trace.steps, input->steps);
     }
     PASS();
 }
@@ -40146,6 +40483,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_repair_budget_declines_to_full);
     RUN_TEST(pipeline_incremental_tsconfig_alias_change_matches_fresh_full);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(pipeline_manifest_source_dispatch_and_assembly);
     RUN_TEST(pipeline_closure_rehydrate_retains_order_after_start_failure);
     RUN_TEST(pipeline_publication_stamps_full_and_delta_generations);
     RUN_TEST(pipeline_git_context_change_forces_full_and_refreshes_branch);
@@ -40192,6 +40530,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_commit_order);
+    RUN_TEST(pipeline_publish_destination_order);
     RUN_TEST(pipeline_full_final_manifest_gate_order);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);

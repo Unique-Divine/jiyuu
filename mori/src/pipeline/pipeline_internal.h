@@ -1826,6 +1826,22 @@ typedef struct {
 
 int cbm_rust_source_commit(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops);
 
+typedef struct {
+    int abort_preserve_db;
+    int persist_failed;
+    int sidecars_absent;
+    bool (*exists)(cbm_source_commit_t *);
+    bool (*remove_sidecars)(cbm_source_commit_t *);
+    int (*probe_sidecars)(cbm_source_commit_t *);
+    void (*report_sidecars_preserved)(cbm_source_commit_t *);
+    int (*prepare_uncopied)(cbm_source_commit_t *);
+    bool (*prepare_store)(cbm_source_commit_t *);
+} cbm_publish_destination_ops_t;
+
+int cbm_rust_prepare_publish_destination(cbm_source_commit_t *run,
+                                          const cbm_publish_destination_ops_t *ops,
+                                          bool final_existed, bool backup_succeeded);
+
 /* Full dumps and closure repairs use the same private-stage writer. These
  * synchronous callbacks borrow the stage and its generation for one call. */
 typedef struct cbm_stage_write cbm_stage_write_t;
@@ -1932,6 +1948,24 @@ bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *s
 #define CBM_SEMANTIC_INPUT_GIT_CONTEXT CBM_SEMANTIC_INPUT_PREFIX "git-context-v1"
 #define CBM_SEMANTIC_INPUT_GLOBAL_CONFIG CBM_SEMANTIC_INPUT_PREFIX "global-extension-config-v1"
 #define CBM_SEMANTIC_INPUT_PROJECT_CONFIG CBM_SEMANTIC_INPUT_PREFIX "project-extension-config-v1"
+
+typedef struct cbm_manifest_sources cbm_manifest_sources_t;
+typedef struct {
+    int (*begin)(cbm_manifest_sources_t *);
+    bool (*allocate)(cbm_manifest_sources_t *, int workers);
+    void (*hash_parallel)(cbm_manifest_sources_t *, int workers);
+    int (*hash_status)(cbm_manifest_sources_t *, int index);
+    void (*report_hash_error)(cbm_manifest_sources_t *, int index);
+    bool (*contains)(cbm_manifest_sources_t *, int index);
+    int (*append)(cbm_manifest_sources_t *, int index);
+    int (*add_serial)(cbm_manifest_sources_t *, int index);
+    void (*release)(cbm_manifest_sources_t *);
+    void (*finish)(cbm_manifest_sources_t *, int workers);
+} cbm_manifest_sources_ops_t;
+
+int mori_manifest_collect_sources(cbm_manifest_sources_t *run,
+                                  const cbm_manifest_sources_ops_t *ops, int file_count,
+                                  int seed_status);
 
 int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *project,
                                          const char *repo_path, const cbm_file_info_t *files,
@@ -2375,6 +2409,18 @@ typedef struct {
 } cbm_staged_run_ops_t;
 
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
+
+typedef struct {
+    void (*release_discovery)(cbm_staged_run_t *);
+    void (*transfer_baseline)(cbm_staged_run_t *);
+    void (*release_baseline)(cbm_staged_run_t *);
+    void (*release_build_inputs)(cbm_staged_run_t *);
+    void (*restore_discovery)(cbm_staged_run_t *);
+    void (*clear_override)(cbm_staged_run_t *);
+} cbm_staged_cleanup_ops_t;
+
+void cbm_rust_staged_cleanup(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
+                             const cbm_staged_cleanup_ops_t *ops);
 
 typedef struct {
     int not_found;
