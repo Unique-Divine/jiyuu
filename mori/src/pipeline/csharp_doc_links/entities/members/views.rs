@@ -38,14 +38,12 @@ impl RowIndex {
         let mut spans = Spans::default();
         for entity in view(entities, query.entity) {
             let query = MemberQuery { entity, ..*query };
-            let mut high = 0;
-            let low = unsafe {
+            let (low, high) = unsafe {
                 member_range(
                     self.builder,
                     self.members,
                     self.member_count,
                     &query,
-                    &mut high,
                 )
             };
             if low < high {
@@ -255,4 +253,52 @@ unsafe extern "C" fn mori_cs_doclink_declares_special(
     });
     unsafe { ffi_output::write(visits, count) };
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::csharp_doc_links::scope::files::File;
+    use std::ptr::null;
+
+    #[test]
+    fn nested_members_report_limit_before_the_next_visible_row() {
+        let mut file = File::default();
+        file.unit = NONE;
+        // SAFETY: No unit table is used for a product file without a unit.
+        let context = unsafe { Context::at(null(), &file, null(), 0, 0, NONE) };
+        let query = PartQuery {
+            entity: 0,
+            name: c"Nested".as_ptr(),
+            arity: 0,
+            types_only: true,
+        };
+        for (count, visible, reason) in [
+            (64, None, NONE),
+            (65, None, LIMIT),
+            (65, Some(64), LIMIT),
+            (65, Some(63), PARTS),
+        ] {
+            let extras: [Extra; 65] = std::array::from_fn(|i| Extra {
+                twin: query.entity,
+                name: query.name,
+                arity: query.arity,
+                entity: i as c_int,
+                product: Some(i) == visible,
+            });
+            let entities: [Entity; 65] = std::array::from_fn(|i| Entity {
+                any_product: Some(i) == visible,
+                ..Entity::default()
+            });
+            let index = ExtraIndex {
+                entities: entities.as_ptr(),
+                entity_count: entities.len() as c_int,
+                extras: extras.as_ptr(),
+                extra_count: count,
+            };
+            let result = unseen_part(&index, &context, &query);
+            assert_eq!(result.why, reason, "count={count}, visible={visible:?}");
+            assert_eq!(result.visits, 64);
+        }
+    }
 }

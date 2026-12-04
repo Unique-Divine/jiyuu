@@ -1140,6 +1140,21 @@ static bool markup_script_host(CBMLanguage language) {
            language == CBM_LANG_ASTRO;
 }
 
+TSTree *cbm_parse_embedded_range(const TSLanguage *language, const char *source, uint32_t length,
+                                 const TSRange *range, TSParser **owner);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
+                                           uint32_t length, const TSRange *range) {
+    TSParser *owner = NULL;
+    TSTree *tree = cbm_parse_embedded_range(language, source, length, range, &owner);
+    if (owner) {
+        ts_parser_delete(owner);
+    }
+    return tree;
+}
+#endif
+
 static void parse_one_embedded_block(CBMExtractCtx *ctx, const CBMEmbeddedBlock *block,
                                      CBMLanguage embedded_language) {
     const TSLanguage *language = cbm_ts_language(embedded_language);
@@ -1152,26 +1167,10 @@ static void parse_one_embedded_block(CBMExtractCtx *ctx, const CBMEmbeddedBlock 
         .start_byte = ts_node_start_byte(block->content),
         .end_byte = ts_node_end_byte(block->content),
     };
-    if (range.end_byte <= range.start_byte || range.end_byte > (uint32_t)ctx->source_len) {
-        return;
-    }
-
-    /* One fresh parser/tree per block prevents parser state or error recovery
-     * from one script from changing the next script's result. Parsing the full
-     * original buffer through the absolute included range preserves byte and
-     * point coordinates across CRLF and UTF-8 prefixes. */
-    TSParser *parser = ts_parser_new();
-    if (!parser) {
-        return;
-    }
-    if (!ts_parser_set_language(parser, language) ||
-        !ts_parser_set_included_ranges(parser, &range, 1)) {
-        ts_parser_delete(parser);
-        return;
-    }
-    TSTree *tree = ts_parser_parse_string(parser, NULL, ctx->source, (uint32_t)ctx->source_len);
+    TSParser *parser = NULL;
+    TSTree *tree =
+        cbm_parse_embedded_range(language, ctx->source, (uint32_t)ctx->source_len, &range, &parser);
     if (!tree) {
-        ts_parser_delete(parser);
         return;
     }
 

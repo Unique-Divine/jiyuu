@@ -12,6 +12,7 @@ use crate::native_type_registry::{
 };
 
 const MAX_NAMESPACES: usize = 8;
+const MAX_INDEXED_ARGUMENTS: u32 = 8;
 
 /// The caller lends a null or NUL-terminated type name and its arena.
 #[unsafe(no_mangle)]
@@ -62,7 +63,14 @@ unsafe extern "C" fn cbm_rust_c_adl_resolve(
         };
         let mut namespaces = [null(); MAX_NAMESPACES];
         let mut count = 0;
-        for argument in arguments.named_children() {
+        let argument_count = arguments.named_child_count();
+        let short = argument_count <= MAX_INDEXED_ARGUMENTS;
+        let indexed = (0..if short { argument_count } else { 0 })
+            .filter_map(|index| arguments.named_child(index));
+        // Indexed lookup starts at the first child each time. Keep the
+        // linear cursor walk for wide lists, even if few arguments add a namespace.
+        let wide = (!short).then(|| arguments.named_children());
+        for argument in indexed.chain(wide.into_iter().flatten()) {
             written(argument.as_raw(), 1);
             let qn = (lookup.argument_qn)(lookup.context, argument.as_raw());
             let namespace = cbm_rust_c_adl_namespace(lookup.arena, qn);

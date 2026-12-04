@@ -743,12 +743,17 @@ TEST(ktlsp_constructor_param_property) {
 /* ── 19. Local function ────────────────────────────────────── */
 
 TEST(ktlsp_local_function) {
-    CBMFileResult *r = extract_kotlin("fun outer() {\n"
-                                      "    fun inner() { println(\"hi\") }\n"
-                                      "    inner()\n"
+    CBMFileResult *r = extract_kotlin("class Repo { fun load() {} }\n"
+                                      "fun outer() {\n"
+                                      "    fun inner(repo: Repo) {\n"
+                                      "        println(\"hi\")\n"
+                                      "        repo.load()\n"
+                                      "    }\n"
+                                      "    inner(Repo())\n"
                                       "}\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "inner", "println"), 0);
+    ASSERT_GTE(require_resolved(r, "inner", "Repo.load"), 0);
     cbm_free_result(r);
     PASS();
 }
@@ -1929,6 +1934,11 @@ TEST(ktlsp_member_lookup_regression) {
         ASSERT_STR_EQ(method_cases[i].qn, got ? got->qualified_name : NULL);
         if (got) {
             ASSERT_STR_EQ(name, got->short_name);
+            if (method_cases[i].qn && strcmp(method_cases[i].qn, "kotlin.String.trim") == 0) {
+                ASSERT_STR_EQ("kotlin.String", got->receiver_type);
+                ASSERT_EQ(0, got->min_params);
+                ASSERT_NULL(got->signature);
+            }
         }
     }
 
@@ -2083,9 +2093,19 @@ TEST(ktlsp_source_repair_regression) {
     const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
     ASSERT_STR_EQ(expected, actual);
     ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char object_after_prefix[] = "interface Base {}\nval lambda: Base {}\nobject Marker";
+    actual = cbm_kotlin_repair_source(&arena, object_after_prefix, prefix_len, &rust_len);
+    ASSERT_STR_EQ(expected, actual);
+    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char class_after_nul[] = "interface Base {}\nval lambda: Base {}\0\nclass Marker";
+    rust_len = -1;
+    ASSERT_NULL(cbm_kotlin_repair_source(&arena, class_after_nul, prefix_len, &rust_len));
+    ASSERT_EQ(-1, rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 1);
+    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 3);
     PASS();
 }
 
@@ -2452,9 +2472,13 @@ TEST(ktlsp_ast_signature_regression) {
         size_t param_count;
         const char *params[16];
         const char *returns;
+        bool recovered;
     } cases[] = {
         {.source = ""},
         {.source = "fun empty() {}\n", .name = "empty"},
+        {.source = "fun recover(head: String, missing:, tail: Int) {}\n",
+         .name = "recover", .param_count = 3,
+         .params = {"kotlin.String", NULL, "kotlin.Int"}, .recovered = true},
         {.source = "fun repeat(a: Int, b: String?, c: Int): String = b ?: \"\"\n",
          .name = "repeat", .param_count = 3,
          .params = {"kotlin.Int", "kotlin.String", "kotlin.Int"}, .returns = "kotlin.String"},
@@ -2487,8 +2511,16 @@ TEST(ktlsp_ast_signature_regression) {
         TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
-        ASSERT_TRUE(!ts_node_has_error(root));
+        ASSERT_EQ(cases[i].recovered, ts_node_has_error(root));
         TSNode declaration = ts_node_named_child(root, 0);
+        if (cases[i].recovered) {
+            TSNode parameters = ts_node_named_child(declaration, 1);
+            ASSERT_STR_EQ("function_value_parameters", ts_node_type(parameters));
+            ASSERT_EQ(3, ts_node_named_child_count(parameters));
+            TSNode missing = ts_node_named_child(ts_node_named_child(parameters, 1), 1);
+            ASSERT_FALSE(ts_node_is_null(missing));
+            ASSERT_EQ(ts_node_start_byte(missing), ts_node_end_byte(missing));
+        }
         TSNode name = {0};
         if (cases[i].name) {
             ASSERT_TRUE(!ts_node_is_null(declaration));
@@ -2548,9 +2580,10 @@ TEST(ktlsp_top_level_declaration_regression) {
         const char *source;
         bool null_root;
         bool recovered;
+        bool keep_in_error;
     } cases[] = {
-        {"", true, false},
-        {"", false, false},
+        {"", true, false, false},
+        {"", false, false, false},
         {"class First {}\n"
          "typealias Alias = First\n"
          "object Singleton {}\n"
@@ -2558,8 +2591,9 @@ TEST(ktlsp_top_level_declaration_regression) {
          "val item: Alias = First()\n"
          "fun marker() {}\n"
          "fun duplicate(value: First) {}\n"
-         "typealias Hook = () -> First\n", false, false},
-        {"fun keep() {}\nfun broken( {\n}\n", false, true},
+         "typealias Hook = () -> First\n", false, false, false},
+        {"fun keep() {}\nfun broken( {\n}\n", false, true, false},
+        {"class Broken {\nfun keep() {}\n", false, true, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2572,6 +2606,14 @@ TEST(ktlsp_top_level_declaration_regression) {
         TSNode root = cases[i].null_root ? (TSNode){0} : ts_tree_root_node(tree);
         if (!cases[i].null_root) {
             ASSERT_EQ(cases[i].recovered, ts_node_has_error(root));
+        }
+        if (cases[i].keep_in_error) {
+            ASSERT_EQ(1, ts_node_named_child_count(root));
+            TSNode error = ts_node_named_child(root, 0);
+            ASSERT_STR_EQ("ERROR", ts_node_type(error));
+            TSNode function = ts_node_named_child(error, 1);
+            ASSERT_FALSE(ts_node_is_null(function));
+            ASSERT_STR_EQ("function_declaration", ts_node_type(function));
         }
         CBMArena arena;
         cbm_arena_init(&arena);
@@ -2781,6 +2823,10 @@ TEST(ktlsp_type_declaration_identity_regression) {
         {"interface Face {}\n", NULL, NULL, NULL, false, true, true},
         {"public interface Face {}\n", NULL, NULL, NULL, false, true, true},
         {"internal interface Face {}\n", NULL, NULL, NULL, false, false, true},
+        {"@Tag(\"interface\") class Entry {}\n", NULL, "demo", "demo.Entry",
+         false, true, false},
+        {"@Tag(\"other\") class Entry {}\n", NULL, "demo", "demo.Entry",
+         false, false, false},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2865,6 +2911,25 @@ TEST(ktlsp_method_dsl_receiver_regression) {
         }
         ts_tree_delete(tree);
     }
+
+    const char class_source[] = "class Page {\n"
+                                "    fun head(block: Head.() -> Unit) {}\n"
+                                "}\n";
+    TSTree *tree = ts_parser_parse_string(parser, NULL, class_source, sizeof(class_source) - 1);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    CBMResolvedCallArray resolved = {0};
+    KotlinLSPContext ctx;
+    kotlin_lsp_init(&ctx, &arena, class_source, sizeof(class_source) - 1, &registry,
+                    "demo", "demo.Main", "demo", "Main.kt", &resolved);
+    kotlin_lsp_process_file(&ctx, root);
+    const CBMRegisteredFunc *head = cbm_registry_lookup_func(&registry, "demo.Page.head");
+    ASSERT_NOT_NULL(head);
+    ASSERT_NOT_NULL(head->decorator_qns);
+    ASSERT_STR_EQ("lambda_receiver:demo.Unit", head->decorator_qns[0]);
+    ASSERT_NULL(head->decorator_qns[1]);
+    ts_tree_delete(tree);
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     printf("\n  Verified %zu Kotlin method DSL receiver cases.\n", sizeof(cases) / sizeof(cases[0]));
@@ -3251,16 +3316,18 @@ TEST(ktlsp_for_statement_regression) {
         const char *loop;
         const char *iterable;
         const char *protocol[3];
-        bool consumes;
+        int consume_count;
+        uint32_t consume_offsets[2];
         bool clears_alias;
     } cases[] = {
         {"for (x in xs) { consume(x)\n consume(x) }", "demo.Items",
-         {"demo.Items.iterator", "demo.Items.hasNext", "demo.Items.next"}, true, false},
-        {"for (x in xs) {}", "demo.Partial", {"demo.Partial.next"}, false, false},
-        {"for (x in xs) consume(x)", NULL, {NULL}, true, false},
+         {"demo.Items.iterator", "demo.Items.hasNext", "demo.Items.next"}, 2, {16, 28}, false},
+        {"for (x in xs) {}", "demo.Partial", {"demo.Partial.next"}, 0, {0}, false},
+        /* Each single-call body emits a raw row from both callbacks. */
+        {"for (x in xs) consume(x)", NULL, {NULL}, 2, {14, 14}, false},
         {"for ((x, y) in xs) { consume(y) }", "demo.Partial",
-         {"demo.Partial.next"}, true, false},
-        {"for (x in xs) { alias = ::consume }", "demo.Other", {NULL}, false, true},
+         {"demo.Partial.next"}, 2, {21, 21}, false},
+        {"for (x in xs) { alias = ::consume }", "demo.Other", {NULL}, 0, {0}, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3310,7 +3377,7 @@ TEST(ktlsp_for_statement_regression) {
         ASSERT_STR_EQ(cases[i].clears_alias ? NULL : "demo.original",
                       cbm_scope_lookup_callable(outer, "alias"));
         size_t protocol = 0;
-        bool consumes = false;
+        int consume_count = 0;
         for (int j = 0; j < calls.count; j++) {
             const CBMResolvedCall *actual = &calls.items[j];
             if (strcmp(actual->strategy, "lsp_kt_iterator") == 0) {
@@ -3326,18 +3393,57 @@ TEST(ktlsp_for_statement_regression) {
             }
             if (actual->kind == CBM_RESOLVED_INVOCATION &&
                 strcmp(actual->callee_qn, "demo.consume") == 0) {
-                consumes = true;
+                ASSERT_LT(consume_count, cases[i].consume_count);
+                uint32_t expected = start + cases[i].consume_offsets[consume_count];
+                ASSERT_STR_EQ("demo.walk", actual->caller_qn);
+                ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, actual->source_origin);
+                ASSERT_EQ(expected, actual->site_start_byte);
+                ASSERT_EQ(expected + sizeof("consume(x)") - 1, actual->site_end_byte);
+                consume_count++;
             }
         }
         if (protocol < sizeof(cases[i].protocol) / sizeof(cases[i].protocol[0])) {
             ASSERT_TRUE(cases[i].protocol[protocol] == NULL);
         }
-        ASSERT_EQ(cases[i].consumes, consumes);
+        ASSERT_EQ(cases[i].consume_count, consume_count);
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     printf("\n  Verified %zu Kotlin for statement cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(ktlsp_for_variable_shadows_callable_alias) {
+    const char *source = "fun outside() {}\n"
+                         "fun walk(callbacks: List<() -> Unit>) {\n"
+                         "    val x = ::outside\n"
+                         "    for (x in callbacks) { x() }\n"
+                         "    x()\n"
+                         "}\n";
+    CBMFileResult *result = extract_kotlin(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    const char *after_loop = strstr(source, "    x()\n");
+    ASSERT_NOT_NULL(after_loop);
+    after_loop += sizeof("    ") - 1;
+    int outside_invocations = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *call = &result->resolved_calls.items[i];
+        if (call->kind != CBM_RESOLVED_INVOCATION || !call->callee_qn ||
+            !strstr(call->callee_qn, ".outside")) {
+            continue;
+        }
+        ASSERT_NOT_NULL(call->caller_qn);
+        ASSERT_NOT_NULL(strstr(call->caller_qn, ".walk"));
+        ASSERT_STR_EQ("lsp_callable_alias", call->strategy);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        ASSERT_EQ((uint32_t)(after_loop - source), call->site_start_byte);
+        ASSERT_EQ((uint32_t)(after_loop - source + sizeof("x()") - 1), call->site_end_byte);
+        outside_invocations++;
+    }
+    cbm_free_result(result);
+    ASSERT_EQ(1, outside_invocations);
     PASS();
 }
 
@@ -4401,6 +4507,18 @@ TEST(ktlsp_function_body_regression) {
 }
 
 TEST(ktlsp_top_level_walk_regression) {
+    static const char ordered_source[] = "val value = first()\nfun run() { second() }\n";
+    /* The historical C/Rust comparison emitted the property row three times. */
+    static const struct {
+        const char *caller;
+        const char *callee;
+        uint32_t start, end;
+    } ordered_calls[] = {
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.run", "demo.second", 32, 40},
+    };
     const struct {
         const char *source;
         const char *caller;
@@ -4408,7 +4526,7 @@ TEST(ktlsp_top_level_walk_regression) {
     } cases[] = {
         {"", NULL, NULL},
         {"fun run() {\n first()\n second()\n first()\n}\n", "demo.run", "demo.second"},
-        {"val value = first()\nfun run() { second() }\n", "demo.value", "demo.first"},
+        {ordered_source, "demo.value", "demo.first"},
         {"class Outer {\n class Inner {\n  fun run() { first() }\n }\n}\n",
          "demo.Outer.Inner.run", "demo.first"},
         {"class Outer {\n companion object {\n  fun run() { first() }\n }\n}\n",
@@ -4458,6 +4576,19 @@ TEST(ktlsp_top_level_walk_regression) {
         ASSERT_TRUE(scope == ctx.current_scope);
         ASSERT_TRUE(ctx.enclosing_func_qn == NULL);
         ASSERT_TRUE(ctx.enclosing_class_qn == NULL);
+
+        if (source == ordered_source) {
+            ASSERT_EQ((int)(sizeof(ordered_calls) / sizeof(ordered_calls[0])), calls.count);
+            for (int j = 0; j < calls.count; j++) {
+                const CBMResolvedCall *row = &calls.items[j];
+                ASSERT_STR_EQ(ordered_calls[j].caller, row->caller_qn);
+                ASSERT_STR_EQ(ordered_calls[j].callee, row->callee_qn);
+                ASSERT_EQ(ordered_calls[j].start, row->site_start_byte);
+                ASSERT_EQ(ordered_calls[j].end, row->site_end_byte);
+            }
+            ts_tree_delete(tree);
+            continue;
+        }
 
         bool found = false;
         for (int j = 0; j < calls.count; j++) {
@@ -4603,6 +4734,9 @@ TEST(ktlsp_run_file_regression) {
         for (int j = 0; j < actual.defs.count; j++) {
             ASSERT_STR_EQ(qns[j], actual.defs.items[j].qualified_name);
         }
+        if (cases[i].repaired) {
+            ASSERT_EQ(1, actual.resolved_calls.count);
+        }
         bool found = false;
         for (int j = 0; j < actual.resolved_calls.count; j++) {
             const CBMResolvedCall *got = &actual.resolved_calls.items[j];
@@ -4611,7 +4745,8 @@ TEST(ktlsp_run_file_regression) {
             if (cases[i].caller && strcmp(cases[i].caller, got->caller_qn) == 0 &&
                 strcmp(cases[i].callee_leaf, leaf) == 0) {
                 if (cases[i].repaired) {
-                    ASSERT_TRUE(got->site_start_byte > (uint32_t)(strstr(source, "println") - source));
+                    ASSERT_EQ(64, got->site_start_byte);
+                    ASSERT_EQ(83, got->site_end_byte);
                 }
                 found = true;
             }
@@ -5048,25 +5183,34 @@ TEST(ktlsp_cross_file_regression) {
         int def_count;
         bool imports;
         bool cached;
-        const char *caller;
-        const char *callee;
-        const char *next_callee;
+        int call_count;
+        struct {
+            const char *caller;
+            const char *callee;
+            uint32_t start;
+            uint32_t end;
+        } calls[2];
     } cases[] = {
-        {"", "demo.Main", 0, false, false, NULL, NULL, NULL},
-        {"fun run() { println() }\n", NULL, 0, false, false, NULL, "kotlin.io.println", NULL},
-        {"fun run() { println() }", "solo", 0, false, false, "solo.run", "kotlin.io.println", NULL},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false,
-         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true,
-         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
-        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false,
-         "demo.Main.probe", "remote.Box.read", NULL},
-        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false,
-         NULL, NULL, NULL},
-        {"fun probe(box: Box): Int = box.status\n", "demo.Main", 6, false, false,
-         "demo.Main.probe", "remote.Props.status", NULL},
+        {"", "demo.Main", 0, false, false, 0, {{0}}},
+        {"fun run() { println() }\n", NULL, 0, false, false, 1,
+         {{"run", "kotlin.io.println", 12, 21}}},
+        {"fun run() { println() }", "solo", 0, false, false, 1,
+         {{"solo.run", "kotlin.io.println", 12, 21}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
+         {{"demo.Main.probe", "remote.First.act", 18, 25},
+          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
+         {{"demo.Main.probe", "remote.First.act", 18, 25},
+          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
+         {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
+        {"fun probe(box: Box): Int = box.status\n", "demo.Main", 6, false, false, 2,
+         {{"demo.Main.probe", "remote.Props.status", 31, 37},
+          {"demo.Main.probe", "remote.Props.status", 31, 37}}},
         {"package local\n\nclass Local(val box: Box) {\n    fun probe() { box.read() }\n}\n",
-         "demo.Main", 8, false, false, "local.Local.probe", "remote.Box.read", NULL},
+         "demo.Main", 8, false, false, 1,
+         {{"local.Local.probe", "remote.Box.read", 61, 71}}},
     };
 
     TSParser *parser = ts_parser_new();
@@ -5090,27 +5234,13 @@ TEST(ktlsp_cross_file_regression) {
         CBMLSPDef *rows = cases[i].def_count ? defs : NULL;
         cbm_run_kotlin_lsp_cross(&arena, source, len, cases[i].module, rows, cases[i].def_count,
                                   import_names, import_qns, import_count, cached, &actual);
-        if (!cases[i].callee) {
-            ASSERT_EQ(0, actual.count);
-        } else {
-            ASSERT_TRUE(actual.count > 0);
-            int next = 0;
-            for (; next < actual.count; next++) {
-                const CBMResolvedCall *call = &actual.items[next];
-                if (call->callee_qn && strcmp(cases[i].callee, call->callee_qn) == 0) {
-                    if (cases[i].caller) {
-                        ASSERT_STR_EQ(cases[i].caller, call->caller_qn);
-                    }
-                    ASSERT_TRUE(call->site_end_byte <= (uint32_t)len);
-                    break;
-                }
-            }
-            ASSERT_TRUE(next < actual.count);
-            if (cases[i].next_callee) {
-                ASSERT_TRUE(next + 1 < actual.count);
-                ASSERT_STR_EQ(cases[i].next_callee, actual.items[next + 1].callee_qn);
-                ASSERT_TRUE(actual.items[next].site_start_byte < actual.items[next + 1].site_start_byte);
-            }
+        ASSERT_EQ(cases[i].call_count, actual.count);
+        for (int j = 0; j < actual.count; j++) {
+            const CBMResolvedCall *call = &actual.items[j];
+            ASSERT_STR_EQ(cases[i].calls[j].caller, call->caller_qn);
+            ASSERT_STR_EQ(cases[i].calls[j].callee, call->callee_qn);
+            ASSERT_EQ(cases[i].calls[j].start, call->site_start_byte);
+            ASSERT_EQ(cases[i].calls[j].end, call->site_end_byte);
         }
         if (cached) {
             ASSERT_EQ(len, ts_node_end_byte(ts_tree_root_node(cached)));
@@ -5596,6 +5726,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
+    RUN_TEST(ktlsp_for_variable_shadows_callable_alias);
     RUN_TEST(ktlsp_when_smart_cast_regression);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);

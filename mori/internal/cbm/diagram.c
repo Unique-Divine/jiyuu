@@ -1,7 +1,7 @@
 /*
  * diagram.c — diagrams as graph nodes: a Diagram definition per diagram and a
  * DiagramElement definition per element, with the arrows between elements
- * (CBMDiagramArrow, written as DIAGRAM_ARROW edges by pass_diagrams.c).
+ * (CBMDiagramArrow, written as DIAGRAM_ARROW edges by src/pipeline/diagrams.rs).
  *
  * Where diagrams come from:
  *   - a fenced block of a Markdown file whose info string names a diagram

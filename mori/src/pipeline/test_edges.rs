@@ -292,17 +292,13 @@ mod native {
         if rc != 0 || count <= 0 {
             return 0;
         }
-        // Copy the endpoints before any write to the graph.
-        let calls: Vec<(i64, i64)> =
-            unsafe { slice::from_raw_parts(edges, count as usize) }
-                .iter()
-                .map(|&e| unsafe { ((*e).source_id, (*e).target_id) })
-                .collect();
-
-        let mut written = 0;
-        for (source_id, target_id) in calls {
-            let src = unsafe { cbm_gbuf_find_by_id(graph, source_id) };
-            let tgt = unsafe { cbm_gbuf_find_by_id(graph, target_id) };
+        // Edge and node lookups are read-only. Keep only the endpoints of
+        // eligible TESTS edges before graph writes can invalidate the CALLS slice.
+        let mut tests = Vec::new();
+        for &edge in unsafe { slice::from_raw_parts(edges, count as usize) } {
+            let edge = unsafe { &*edge };
+            let src = unsafe { cbm_gbuf_find_by_id(graph, edge.source_id) };
+            let tgt = unsafe { cbm_gbuf_find_by_id(graph, edge.target_id) };
             let (Some(src), Some(tgt)) =
                 (unsafe { src.as_ref() }, unsafe { tgt.as_ref() })
             else {
@@ -322,10 +318,13 @@ mod native {
                         None => continue,
                     }
                 };
-            unsafe { insert(graph, test_id, tgt.id, c"TESTS") };
-            written += 1;
+            tests.push((test_id, tgt.id));
         }
-        written
+        let count = tests.len() as u64;
+        for (test_id, target_id) in tests {
+            unsafe { insert(graph, test_id, target_id, c"TESTS") };
+        }
+        count
     }
 
     unsafe fn tests_file_edges(

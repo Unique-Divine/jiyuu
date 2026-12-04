@@ -1090,6 +1090,10 @@ TEST(doclinks_cs_scope_bounds) {
          CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nT\t0\t1\t8\tc\t-\tLocal\t\t\nX\t5\t6\nX\t2\t5\nX\t3\t4", true,
          CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary.Nested", true, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_MISSING},
+        {"cs1\nR\t1\t0\t1\t10\tLibrary..Nested", false, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nR\t1\t1\t1\t10\tCycle", false, CBM_DOCLINK_UNRESOLVED,
          CBM_DOCLINK_REASON_GRAPH_GAP},
     };
@@ -1247,12 +1251,17 @@ TEST(doclinks_cs_node_binding_repository) {
     int n;
     dm_edge(db, "Shapes.Docs", "Shapes.Box", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2}"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Size", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Box' AND b.raw = 'Box.Work(int)' "
@@ -1368,6 +1377,8 @@ static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
         int delta;
     } changes[] = {
         {marker, marker, CBM_DOCLINK_DELTA_LOCAL},
+        {"cs1\n!\trejected\n", "cs1\n!\trejected\n\n", CBM_DOCLINK_DELTA_GLOBAL},
+        {"cs1\n", "cs1\n\n", CBM_DOCLINK_DELTA_LOCAL},
         {marker, empty, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, marker, CBM_DOCLINK_DELTA_GLOBAL},
         {source->doc_scope, source->doc_scope, CBM_DOCLINK_DELTA_LOCAL},
@@ -1644,6 +1655,7 @@ TEST(doclinks_cs_signature) {
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
                   "            public void Empty() { }\n"
                   "            public void Empty(int value) { }\n"
+                  "            public void Pick(int value) { }\n"
                   "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
                   "                              int g, int h, int i, int j, int k, int l,\n"
                   "                              int m, int n, int o, int p, int q, int r,\n"
@@ -1664,6 +1676,20 @@ TEST(doclinks_cs_signature) {
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
+    char long_type[257];
+    memset(long_type, 'A', sizeof(long_type) - 1);
+    long_type[sizeof(long_type) - 1] = '\0';
+    char fallback[512];
+    int fallback_len = snprintf(fallback, sizeof(fallback),
+                                "using Library;\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(%s)\"/>\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(string)\"/>\n"
+                                "public class Fallback { }\n",
+                                long_type);
+    ASSERT_GT(fallback_len, 0);
+    ASSERT_LT((size_t)fallback_len, sizeof(fallback));
+    th_write_file(TH_PATH(tmp, "Fallback.cs"), fallback);
+
     char db[512];
     snprintf(db, sizeof(db), "%s/signature.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
@@ -1678,7 +1704,11 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "Fallback.Fallback", "Target.Box.Nested.Pick", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     char reason[80];
+    dm_row(db, "Fallback.cs", "Box{X}.Nested{Y}.Pick(string)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
@@ -1689,6 +1719,48 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(dm_count(db, ordered), 1);
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw = 'V'"), 0);
     th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_successful_signature_work) {
+    const char *const declarations[] = {
+        "",
+        "int a, int b, int c, int d, int e, int f, int g, int h, "
+        "int i, int j, int k, int l, int m, int n, int o, int p, "
+        "int q, int r, int s, int t, int u, int v, int w, int x",
+    };
+    const char *const arguments[] = {
+        "",
+        "int,int,int,int,int,int,int,int,int,int,int,int,"
+        "int,int,int,int,int,int,int,int,int,int,int,int",
+    };
+    uint64_t work[2];
+    for (size_t i = 0; i < sizeof(work) / sizeof(work[0]); i++) {
+        char tmp[] = "/tmp/cbm_dlcs_signature_work_XXXXXX";
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+        char source[512];
+        int n = snprintf(source, sizeof(source), "public class Target { public void Limit(%s) { } }\n",
+                         declarations[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Target.cs"), source);
+        n = snprintf(source, sizeof(source), "/// <see cref=\"Target.Limit(%s)\"/>\npublic class Docs { }\n",
+                     arguments[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Docs.cs"), source);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/signature.db", tmp);
+        cbm_doclink_cs_test_work_reset();
+        ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+        work[i] = cbm_doclink_cs_test_work();
+        char props[256];
+        dm_edge(db, "Docs.Docs", "Target.Target.Limit", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        th_cleanup(tmp);
+    }
+    ASSERT_EQ(work[1], work[0] + 24);
     PASS();
 }
 
@@ -1733,10 +1805,17 @@ TEST(doclinks_cs_member_candidates) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Wide", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":4,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Bounded", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":5,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const struct {
         const char *raw;
         const char *reason;
@@ -1751,6 +1830,34 @@ TEST(doclinks_cs_member_candidates) {
         dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, rows[i].reason);
     }
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_overload_targets) {
+    char tmp[] = "/tmp/cbm_dlcs_overload_targets_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n");
+    th_write_file(TH_PATH(tmp, "Choices.cs"),
+                  "namespace Library { public partial class Choices { public void Choose(int value) { } } }\n");
+    th_write_file(TH_PATH(tmp, "GenericChoices.cs"),
+                  "namespace Library { public partial class Choices { public void Choose<T>(T value) { } } }\n");
+    th_write_file(TH_PATH(tmp, "Plain.cs"),
+                  "using Library;\n/// <see cref=\"Choices.Choose\"/>\npublic class Plain { }\n");
+    th_write_file(TH_PATH(tmp, "GenericDocs.cs"),
+                  "using Library;\n/// <see cref=\"Choices.Choose{T}(T)\"/>\npublic class GenericDocs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/overloads.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Plain.Plain", "Choices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Plain.Plain", "GenericChoices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 0);
+    dm_edge(db, "GenericDocs.GenericDocs", "GenericChoices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -1848,6 +1955,10 @@ TEST(doclinks_cs_lexical_lookup) {
                   "    using LocalPick = Library.Other;\n"
                   "    using Collision = Library.Other;\n"
                   "    public class Collision { }\n"
+                  "    public class T { }\n"
+                  "    public class U { }\n"
+                  "    /// <see cref=\"T\"/> <see cref=\"U\"/>\n"
+                  "    public class TypeNames { }\n"
                   "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
                   "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
                   "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
@@ -1871,6 +1982,15 @@ TEST(doclinks_cs_lexical_lookup) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Targets.Tools.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM nodes"
+                           " WHERE qualified_name LIKE '%.Docs.Docs.Read'"), 1);
+    const char *type_names[] = {"Docs.T", "Docs.U"};
+    for (size_t i = 0; i < sizeof(type_names) / sizeof(type_names[0]); i++) {
+        dm_edge(db, "Docs.TypeNames", type_names[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(db, "Docs.Docs.Read", type_names[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 0);
+    }
     char reason[80];
     dm_row(db, "app/Docs.cs", "Collision", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
@@ -2154,6 +2274,7 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "shared/Core.cs"),
                   "namespace Library {\n"
                   "    public partial class Wrap { public void Shared() { } }\n"
+                  "    public partial class OpenParent : ThirdParty.Base { }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/></summary>\n"
                   "    public class UsesShared { }\n"
@@ -2161,6 +2282,9 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "library/Own.cs"),
                   "namespace Library {\n"
                   "    public interface IHidden { void Hidden(); }\n"
+                  "    public partial class OpenParent { }\n"
+                  "    public class OpenChild : OpenParent { }\n"
+                  "    public class ClosedChild { }\n"
                   "    public partial class Wrap : IHidden {\n"
                   "        public void Extra(int value) { }\n"
                   "        public void Extra() { }\n"
@@ -2170,7 +2294,9 @@ TEST(doclinks_cs_member_index) {
                   "    }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/> <see cref=\"Wrap.Hidden\"/>\n"
-                  "    /// <see cref=\"Wrap.operator +\"/></summary>\n"
+                  "    /// <see cref=\"Wrap.operator +\"/>\n"
+                  "    /// <see cref=\"OpenChild\"/> <see cref=\"OpenChild.Absent\"/>\n"
+                  "    /// <see cref=\"ClosedChild.Absent\"/></summary>\n"
                   "    public class UsesOwn { }\n"
                   "}\n");
 
@@ -2197,6 +2323,12 @@ TEST(doclinks_cs_member_index) {
     ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "library/Own.cs", "Wrap.operator +", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "graph_gap");
+    dm_edge(db, "Own.UsesOwn", "Own.OpenChild", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_row(db, "library/Own.cs", "OpenChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "library/Own.cs", "ClosedChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
@@ -2415,9 +2547,13 @@ TEST(doclinks_cs_scope_transaction) {
         {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
         {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
         {.rel_path = "Docs.cs", .run_file = 3},
+        {.rel_path = "tests/Bad.cs", .scope = "cs1\n!\trejected\nQ\tHeldOnlyByTests\n",
+         .run_file = 4},
+        {.rel_path = "tests/Docs.cs", .run_file = 5},
     };
     const cbm_doclink_build_in_t in = {
-        .ctx = &ctx, .graph = graph, .files = files, .file_count = 4, .run_file_count = 4,
+        .ctx = &ctx, .graph = graph, .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]), .run_file_count = 6,
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
@@ -2430,9 +2566,13 @@ TEST(doclinks_cs_scope_transaction) {
         cbm_doclink_reason_t reason;
     } cases[] = {
         {"Ghost.Restored", 3, "p.c.Repair.Restored", CBM_DOCLINK_REASON_MISSING},
+        {"Other.Restored", 3, NULL, CBM_DOCLINK_REASON_MISSING},
         {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
         {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+        /* A rejected test-only name affects test lookups but never product lookups. */
+        {"HeldOnlyByTests", 3, NULL, CBM_DOCLINK_REASON_MISSING},
+        {"HeldOnlyByTests", 5, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
@@ -2441,6 +2581,7 @@ TEST(doclinks_cs_scope_transaction) {
         if (cases[i].target) {
             ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
             ASSERT_NOT_NULL(out.target);
+            ASSERT_TRUE(out.exact);
             ASSERT_STR_EQ(out.target->qualified_name, cases[i].target);
         } else {
             ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
@@ -2648,17 +2789,26 @@ TEST(doclinks_cs_local_memo) {
     char props[256];
     int n;
     const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
+    const int choice_lines[] = {2, 4, 8, 10, 2};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
+        char line_property[32];
+        snprintf(line_property, sizeof(line_property), "\"line\":%d,", choice_lines[i]);
+        ASSERT_NOT_NULL(strstr(props, line_property));
         dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
     ASSERT_EQ(dm_count(db, missing), 3);
+    const char *missing_sites =
+        "WITH expected(path, source_line) AS (VALUES ('Docs.cs', 2), ('Docs.cs', 4), ('Other.cs', 2)) "
+        "SELECT COUNT(*) FROM expected WHERE (SELECT COUNT(*) FROM doc_link_unresolved "
+        "WHERE rel_path = path AND line = source_line AND raw = 'Unknown' AND reason = 'missing') = 1";
+    ASSERT_EQ(dm_count(db, missing_sites), 3);
     th_cleanup(tmp);
     PASS();
 }
@@ -2920,13 +3070,16 @@ TEST(doclinks_cs_project_usings) {
                   "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
                   "</Project>\n");
     th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
-                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+                  "<Project><ItemGroup><Using Include=\"PropsOnly\"/></ItemGroup></Project>\n");
     th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
     th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
     th_write_file(TH_PATH(tmp, "Library.cs"),
                   "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "PropsOnly.cs"),
+                  "namespace PropsOnly { public class Settings { } }\n");
     th_write_file(TH_PATH(tmp, "App/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "/// <see cref=\"Settings\"/>\n"
                   "public class Docs { }\n");
     th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
                   "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
@@ -2941,6 +3094,8 @@ TEST(doclinks_cs_project_usings) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     dm_edge(db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "App.Docs.Docs", "PropsOnly.Settings", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
     dm_row(db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
@@ -3108,7 +3263,9 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
+    RUN_TEST(doclinks_cs_successful_signature_work);
     RUN_TEST(doclinks_cs_member_candidates);
+    RUN_TEST(doclinks_cs_overload_targets);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
     RUN_TEST(doclinks_cs_hierarchy);

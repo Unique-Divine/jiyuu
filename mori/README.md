@@ -322,6 +322,11 @@ start a fresh session. If the daemon is down at session start, run
 `mori daemon start` with the same executable and cache settings before
 opening Codex.
 
+To disable the Mori hook, remove the command entry that runs
+`mori hook-augment` from `hooks.SessionStart` in the hooks file above.
+Delete the matcher group if it has no commands left, then start a fresh
+Codex session.
+
 From the Jiyuu repository root, run the smoke test to check context delivery
 with your installed Codex CLI. The test uses a temporary Codex configuration,
 a private Mori cache, and a local mock model endpoint.
@@ -364,6 +369,11 @@ path and the legacy graph-tool `PostToolUse` matcher. With a Mori build
 that recognizes both keys, the matcher above lets a graph call reset
 the reminder after repeated searches. Keep the original matcher for a
 rollback to the legacy executable.
+
+To disable the Mori hooks, remove the command entries that run
+`mori hook-augment` from `PreToolUse`, `PostToolUse`, `SessionStart`,
+and `SubagentStart` in the settings file above. Remove matcher groups
+with no commands left, then start a fresh Claude Code session.
 
 `--tool-profile` limits the tools a server exposes, for subagents that
 should only read the graph. Register a second key with the profile:
@@ -466,16 +476,12 @@ mori config set auto_index_limit 50000   # skip repos with more files
 
 ### Existing-Generation Routing
 
-In the linked `mori` executable, Rust selects the existing-generation
-route for an ordinary reindex by default. An exact live match
-ends the run without a copy. After C loads the staged manifest, Rust
-selects no-op, closure repair, full rebuild, or fatal failure. The
-`pipeline.index_route` worker log records the Rust decision. Use
+Rust selects the existing-generation route for ordinary and frozen reindexing.
+An exact live match ends the run without a copy. After C loads the staged
+manifest, Rust selects no-op, closure repair, full rebuild, or fatal failure.
+Native callbacks supply the proofs and execute the selected route. The
+`pipeline.index_route` worker log records each Rust decision. Set
 `CBM_PROFILE=1` to keep worker logs.
-
-Set `MORI_IMPL_INDEX_ROUTE=c` before starting the daemon to use the C
-selector. C owns the proofs and executes the selected route with either
-selector. Both routes compare the semantic manifest in Rust.
 
 ### Full-Build Scheduling
 
@@ -526,9 +532,9 @@ The log event `cross_repo.recovery_driver` identifies the backend.
 
 ### GraphQL SDL Extraction
 
-Rust reads GraphQL field spans. Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when
-starting the linked daemon to also use Rust for operation roots and parser
-input escape masking. The worker logs record which extractors ran.
+Rust masks string escapes before parsing and reads GraphQL field spans.
+Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when starting the linked daemon to also
+use Rust for operation roots. The worker logs record which extractors ran.
 
 ### Markdown Section Extraction
 

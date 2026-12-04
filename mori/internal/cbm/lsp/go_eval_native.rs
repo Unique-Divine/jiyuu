@@ -16,20 +16,35 @@ type Registry = c_void;
 type GoContext = c_void;
 type Scope = c_void;
 
-const TYPE_UNKNOWN: u32 = 0;
+pub(crate) const TYPE_UNKNOWN: u32 = 0;
 pub(crate) const TYPE_NAMED: u32 = 1;
 pub(crate) const TYPE_POINTER: u32 = 2;
 pub(crate) const TYPE_SLICE: u32 = 3;
-const TYPE_MAP: u32 = 4;
-const TYPE_CHANNEL: u32 = 5;
+pub(crate) const TYPE_MAP: u32 = 4;
+pub(crate) const TYPE_CHANNEL: u32 = 5;
 pub(crate) const TYPE_FUNC: u32 = 6;
 const TYPE_INTERFACE: u32 = 7;
 pub(crate) const TYPE_BUILTIN: u32 = 9;
-const TYPE_TUPLE: u32 = 10;
+pub(crate) const TYPE_TUPLE: u32 = 10;
 pub(crate) const TYPE_PARAM: u32 = 11;
+pub(crate) const TYPE_REFERENCE: u32 = 12;
+pub(crate) const TYPE_RVALUE_REF: u32 = 13;
 pub(crate) const TYPE_TEMPLATE: u32 = 14;
+pub(crate) const TYPE_ALIAS: u32 = 15;
+pub(crate) const TYPE_UNION: u32 = 16;
+pub(crate) const TYPE_LITERAL: u32 = 17;
+pub(crate) const TYPE_PROTOCOL: u32 = 18;
+pub(crate) const TYPE_MODULE: u32 = 19;
+pub(crate) const TYPE_CALLABLE: u32 = 20;
+pub(crate) const TYPE_INTERSECTION: u32 = 21;
+pub(crate) const TYPE_TS_LITERAL: u32 = 22;
+pub(crate) const TYPE_INDEXED: u32 = 23;
+pub(crate) const TYPE_KEYOF: u32 = 24;
+pub(crate) const TYPE_TYPEOF_QUERY: u32 = 25;
+pub(crate) const TYPE_CONDITIONAL: u32 = 26;
+pub(crate) const TYPE_INFER: u32 = 28;
 
-/// The fields of the native type union read by Go expression evaluation.
+/// Shared view of the native CBMType fields used by Rust.
 #[repr(C)]
 pub(crate) struct RawType {
     pub(crate) kind: u32,
@@ -40,17 +55,77 @@ pub(crate) struct RawType {
 pub(crate) union Data {
     pub(crate) name: *const c_char,
     pub(crate) element: Type,
-    map: Map,
+    pub(crate) map: Map,
+    pub(crate) channel: Channel,
     pub(crate) signature: Signature,
     pub(crate) tuple: Tuple,
     pub(crate) template: Template,
+    pub(crate) alias: Alias,
+    pub(crate) members: Tuple,
+    pub(crate) literal: Literal,
+    pub(crate) callable: CallableType,
+    pub(crate) ts_literal: TsLiteral,
+    pub(crate) indexed: Indexed,
+    pub(crate) conditional: Conditional,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Map {
-    key: Type,
-    value: Type,
+pub(crate) struct Map {
+    pub(crate) key: Type,
+    pub(crate) value: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Channel {
+    pub(crate) element: Type,
+    pub(crate) direction: c_int,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Alias {
+    pub(crate) name: *const c_char,
+    pub(crate) underlying: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Literal {
+    pub(crate) base: Type,
+    pub(crate) text: *const c_char,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct CallableType {
+    pub(crate) params: TypeList,
+    pub(crate) returns: Type,
+    pub(crate) count: c_int,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct TsLiteral {
+    pub(crate) tag: *const c_char,
+    pub(crate) value: *const c_char,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Indexed {
+    pub(crate) object: Type,
+    pub(crate) index: Type,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Conditional {
+    pub(crate) check: Type,
+    pub(crate) extends: Type,
+    pub(crate) true_branch: Type,
+    pub(crate) false_branch: Type,
 }
 
 #[derive(Clone, Copy)]

@@ -6,7 +6,7 @@
 #include "../../../src/foundation/platform.h"
 #include <stdatomic.h> /* relaxed cache for cbm_lsp_max_walk_depth */
 #include <stdlib.h>    /* atoi (cbm_lsp_max_walk_depth) */
-#include <string.h>    /* strcmp (cbm_scope_lookup_binding) */
+#include <string.h>
 
 typedef struct {
     const char* name;
@@ -53,24 +53,9 @@ typedef struct CBMScope {
 /* The binding of name in THIS frame only (no parent walk), or NULL. */
 const CBMVarBinding *cbm_scope_lookup_local(const CBMScope *scope, const char *name);
 
-/* Return the complete nearest binding in one scope-chain walk, or NULL when
- * unbound. Keep this internal hot-path primitive inline: all language
- * resolvers use cbm_scope_lookup(), while Python also consumes the complete
- * record to avoid repeating the same walk. Each frame is probed through
- * cbm_scope_lookup_local(), which uses the frame's hashed name index once the
- * frame outgrows one chunk (#1527), so a lookup costs one probe per frame
- * rather than a scan of every binding in scope. */
-static inline const CBMVarBinding *cbm_scope_lookup_binding(const CBMScope *scope,
-                                                            const char *name) {
-    if (!name)
-        return NULL;
-    for (const CBMScope *s = scope; s != NULL; s = s->parent) {
-        const CBMVarBinding *b = cbm_scope_lookup_local(s, name);
-        if (b)
-            return b;
-    }
-    return NULL;
-}
+/* Return the complete nearest binding, or NULL when unbound.
+ * Each frame probes its existing name index or linear fallback once. */
+const CBMVarBinding *cbm_scope_lookup_binding(const CBMScope *scope, const char *name);
 
 // Bail-to-UNKNOWN depth for type-lookup chains: alias resolution, MRO walks,
 // embedded-field/struct-traversal. Exceeding this collapses to cbm_type_unknown

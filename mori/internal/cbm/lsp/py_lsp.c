@@ -47,6 +47,18 @@ _Atomic uint64_t cbm_py_wildcard_invalidations = 0;
 _Atomic uint64_t cbm_py_wildcard_invalidation_visits = 0;
 static _Thread_local int py_module_scratch_allocations_left = -1;
 static _Thread_local int py_module_prefix_allocations_left = -1;
+static _Thread_local int py_import_join_statements_left = -1;
+static _Thread_local bool py_import_join_failure_injected;
+
+void cbm_py_test_import_join_fail_after(int successful_statements) {
+    py_import_join_statements_left = successful_statements;
+    py_import_join_failure_injected = false;
+}
+
+bool cbm_py_test_import_join_failure_injected(void) {
+    return py_import_join_failure_injected;
+}
+
 void cbm_py_test_module_scratch_fail_after(int successful_allocations) {
     py_module_scratch_allocations_left = successful_allocations;
 }
@@ -418,6 +430,12 @@ struct PyImportJoin {
  * the module's own list, under NULL. A NULL name files the statement's own row. */
 static bool py_import_join_file(struct PyImportJoin *join, PyImportItem item, const char *name,
                                 bool module_list) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_import_join_statements_left == 0) {
+        py_import_join_failure_injected = true;
+        return false;
+    }
+#endif
     for (int under_statement = module_list ? 0 : 1; under_statement < 2; under_statement++) {
         if (join->item_count == join->item_capacity) {
             int capacity = join->item_capacity ? join->item_capacity * 2 : PY_IMPORT_FIRST_CAPACITY;
@@ -496,6 +514,10 @@ static bool py_import_join_file_statement(PyLSPContext *ctx, const TSNode *state
         join->failed = true;
         return false;
     }
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_import_join_statements_left > 0)
+        py_import_join_statements_left--;
+#endif
     return true;
 }
 

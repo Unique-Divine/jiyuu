@@ -9,6 +9,7 @@
 #include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
+#include "graphql_extract.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
 #include "foundation/slab_alloc.h"
@@ -3452,6 +3453,129 @@ TEST(haskell_infix_definition_name) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const char haskell_cpp_source[] =
+    "{-# LANGUAGE CPP #-}\n"
+    "module Pick where\n"
+    "base x = x\n"
+    "#if PLATFORM\n"
+    "first x = firstCall x\n"
+    "#elif OTHER\n"
+    "later x = laterCall x\n"
+    "#else\n"
+    "last x = lastCall x\n"
+    "#endif\n"
+    "eof x = x";
+
+static CBMFileResult *extract_haskell_cpp(const char *source, int64_t timeout_micros) {
+    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_HASKELL, "t", "Pick.hs",
+                            timeout_micros, NULL, NULL);
+}
+
+TEST(haskell_cpp_branch_views_keep_coordinates) {
+    /* Keep the clocks past their deadlines. With no budget the callback must
+     * stay disabled, so every view still contributes definitions and calls. */
+    ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_BRANCH_TIMEOUT", "wall", 1), 0);
+    CBMFileResult *r = extract_haskell_cpp(haskell_cpp_source, 0);
+    cbm_unsetenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_EQ(count_defs_named(r, "Function", "base"), 1);
+    ASSERT_EQ(count_defs_named(r, "Function", "eof"), 1);
+    const char *names[] = {"first", "later", "last"};
+    const char *callees[] = {"firstCall", "laterCall", "lastCall"};
+    const int lines[] = {5, 7, 9};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const CBMDefinition *d = find_def_in_module(r, names[i]);
+        ASSERT_NOT_NULL(d);
+        ASSERT_EQ(d->start_line, (uint32_t)lines[i]);
+        ASSERT_EQ(d->end_line, (uint32_t)lines[i]);
+        const CBMCall *call = NULL;
+        for (int j = 0; j < r->calls.count && !call; j++) {
+            const CBMCall *candidate = &r->calls.items[j];
+            if (candidate->callee_name && strcmp(candidate->callee_name, callees[i]) == 0) {
+                call = candidate;
+            }
+        }
+        ASSERT_NOT_NULL(call);
+        ASSERT_EQ(call->start_line, lines[i]);
+        ASSERT_EQ(call->site_start_byte,
+                  (uint32_t)(strstr(haskell_cpp_source, callees[i]) - haskell_cpp_source));
+        ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(raw_parse_timeout_allows_next_file) {
+    const char *source = "def healthy(x):\n"
+                         "    a = x + 1\n    b = a + 2\n    c = b + 3\n"
+                         "    d = c + 4\n    e = d + 5\n    f = e + 6\n"
+                         "    g = f + 7\n    h = g + 8\n    return h";
+    int len = (int)strlen(source);
+    ASSERT_EQ(cbm_setenv("CBM_TEST_PARSE_TIMEOUT_ON", "timed.py", 1), 0);
+    CBMFileResult *timed =
+        cbm_extract_file(source, len, CBM_LANG_PYTHON, "t", "timed.py", 1000000, NULL, NULL);
+    cbm_unsetenv("CBM_TEST_PARSE_TIMEOUT_ON");
+    ASSERT_NOT_NULL(timed);
+    ASSERT_TRUE(timed->has_error);
+    ASSERT_STR_EQ(timed->error_msg, "parse timeout");
+    cbm_free_result(timed);
+
+    const char *next = "def replacement(x):\n    return x * 2";
+    CBMFileResult *healthy = cbm_extract_file(next, (int)strlen(next), CBM_LANG_PYTHON, "t",
+                                              "healthy.py", 1000000, NULL, NULL);
+    ASSERT_NOT_NULL(healthy);
+    ASSERT_FALSE(healthy->has_error);
+    ASSERT_FALSE(healthy->parse_incomplete);
+    const CBMDefinition *def = find_def_in_module(healthy, "replacement");
+    ASSERT_NOT_NULL(def);
+    ASSERT_EQ(def->start_line, 1);
+    ASSERT_EQ(def->end_line, 2);
+    ASSERT_FALSE(has_def(healthy, "Function", "healthy"));
+    cbm_free_result(healthy);
+    PASS();
+}
+
+TEST(haskell_cpp_branch_timeout_keeps_raw_status) {
+    CBMFileResult *r = extract_haskell_cpp(haskell_cpp_source, 1000000);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_TRUE(has_def(r, "Function", "later"));
+    uint32_t tree_nodes = r->tree_nodes;
+    cbm_free_result(r);
+
+    const char *clock[] = {"cpu", "wall"};
+    for (size_t i = 0; i < sizeof(clock) / sizeof(clock[0]); i++) {
+        ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_BRANCH_TIMEOUT", clock[i], 1), 0);
+        r = extract_haskell_cpp(haskell_cpp_source, 1000000);
+        cbm_unsetenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->has_error);
+        ASSERT_FALSE(r->parse_incomplete);
+        ASSERT_NULL(r->error_msg);
+        ASSERT_EQ(r->tree_nodes, tree_nodes);
+        ASSERT_TRUE(has_def(r, "Function", "first"));
+        ASSERT_FALSE(has_def(r, "Function", "later"));
+        ASSERT_FALSE(has_def(r, "Function", "last"));
+        cbm_free_result(r);
+    }
+    /* A raw timeout still reports the file error and skips all branch views. */
+    ASSERT_EQ(cbm_setenv("CBM_TEST_PARSE_TIMEOUT_ON", "Pick.hs", 1), 0);
+    r = extract_haskell_cpp(haskell_cpp_source, 1000000);
+    cbm_unsetenv("CBM_TEST_PARSE_TIMEOUT_ON");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(r->has_error);
+    ASSERT_NOT_NULL(r->error_msg);
+    ASSERT_STR_EQ(r->error_msg, "parse timeout");
+    ASSERT_FALSE(has_def(r, "Function", "later"));
+    cbm_free_result(r);
+    PASS();
+}
+#endif
+
 /* --- OCaml --- */
 TEST(ocaml_function) {
     CBMFileResult *r =
@@ -4171,6 +4295,33 @@ TEST(swift_type_imports_preserve_markers_and_complete_file_imports) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
+                                  const char *source, int source_len, TSParseOptions opts);
+
+static bool swift_retry_selects(const char *source, bool expect_retry) {
+    TSParser *parser = ts_parser_new();
+    if (!parser) {
+        return false;
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int length = (int)strlen(source);
+    bool configured = ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_SWIFT));
+    TSTree *raw = configured ? cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0})
+                             : NULL;
+    uintptr_t raw_address = (uintptr_t)raw;
+    bool raw_errors = raw && ts_node_has_error(ts_tree_root_node(raw));
+    TSTree *selected =
+        cbm_swift_retry_conditional_parse(&arena, parser, raw, source, length, (TSParseOptions){0});
+    bool matches = raw_errors && selected && ((uintptr_t)selected != raw_address) == expect_retry;
+    ts_tree_delete(selected);
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    return matches;
+}
+#endif
+
 TEST(swift_conditional_type_members_keep_owners_and_source_lines) {
     const char *source = "open class Session {\n"
                          "#if canImport(Darwin) /* conditional\n"
@@ -4200,6 +4351,9 @@ TEST(swift_conditional_type_members_keep_owners_and_source_lines) {
                          "#endif\n"
                          "*/\n"
                          "func outside() {}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_TRUE(swift_retry_selects(source, true));
+#endif
     CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Session.swift");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
@@ -4267,6 +4421,9 @@ TEST(swift_conditional_retry_keeps_the_better_parse_issue2061) {
                          "    func read<U>(_ closure: (Value) throws -> U) rethrows -> U { "
                          "try closure(value) }\n"
                          "}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_TRUE(swift_retry_selects(source, false));
+#endif
     CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Guarded.swift");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
@@ -5737,24 +5894,43 @@ TEST(graphql_deprecation_reason_decoding) {
  * early and close the type at the brace, so error recovery dropped every
  * later field. The parse now blanks string escapes in a same-length copy. */
 TEST(graphql_escaped_brace_keeps_later_fields) {
-    CBMFileResult *r = extract("type Query { before: String old: String "
-                               "@deprecated(reason: \"Use \\\"}\\\"\") after: String }\n"
-                               "type Next {\n  more: Int @deprecated(reason: \"a \\\\ b \\\"{\\\"\")\n"
-                               "  last: Int\n}\n",
-                               CBM_LANG_GRAPHQL, "t", "query.graphqls");
+    const char *source = "type Query { before: String old: String "
+                         "@deprecated(reason: \"Use \\\"}\\\"\") after: String }\n"
+                         "type Next {\n  more: Int @deprecated(reason: \"a \\\\ b \\\"{\\\"\")\n"
+                         "  last: Int\n}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    const char *expected = "type Query { before: String old: String "
+                           "@deprecated(reason: \"Use   }  \") after: String }\n"
+                           "type Next {\n  more: Int @deprecated(reason: \"a    b   {  \")\n"
+                           "  last: Int\n}\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int len = (int)strlen(source);
+    const char *masked = mori_graphql_mask_string_escapes(&arena, source, len);
+    bool matches = masked != source && strlen(expected) == (size_t)len &&
+                   memcmp(masked, expected, (size_t)len + 1) == 0;
+    cbm_arena_destroy(&arena);
+    ASSERT_TRUE(matches);
+#endif
+    CBMFileResult *r = extract(source, CBM_LANG_GRAPHQL, "t", "query.graphqls");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
     const char *want[] = {"before", "old", "after", "more", "last"};
+    const uint32_t lines[] = {1, 1, 1, 3, 4};
     for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
-        bool found = false;
-        for (int i = 0; i < r->defs.count && !found; i++) {
-            found = strcmp(r->defs.items[i].label, "Field") == 0 &&
-                    strcmp(r->defs.items[i].name, want[w]) == 0;
+        const CBMDefinition *field = NULL;
+        for (int i = 0; i < r->defs.count && !field; i++) {
+            const CBMDefinition *def = &r->defs.items[i];
+            if (strcmp(def->label, "Field") == 0 && strcmp(def->name, want[w]) == 0) {
+                field = def;
+            }
         }
-        if (!found) {
+        if (!field) {
             fprintf(stderr, "  missing Field %s\n", want[w]);
         }
-        ASSERT_TRUE(found);
+        ASSERT_NOT_NULL(field);
+        ASSERT_EQ(field->start_line, lines[w]);
+        ASSERT_EQ(field->end_line, lines[w]);
     }
     ASSERT_STR_EQ(gql_reason_of(r, "old"), "Use \"}\"");
     ASSERT_STR_EQ(gql_reason_of(r, "more"), "a \\ b \"{\"");
@@ -8106,13 +8282,14 @@ TEST(unified_type_refs_order) {
           {"1]Item", "typerefs.unwrap.Bounds"}}},
         {CBM_LANG_TYPESCRIPT, "types.ts",
          "function load(value: Item, count: number): Result {\n"
-         " let local: Box<Item>; const found = call<Item, Item>();\n"
-         " return value as Result;\n}\n",
+         " let local: /* one */ /* two */ Box<Item>; let separate: Extra;\n"
+         " const found = call<Item, Item>(); return value as Result;\n}\n",
          {{": Item", "typerefs.types.load"},
           {": number", "typerefs.types.load"},
           {": Result", "typerefs.types.load"},
           {"Box", "typerefs.types.load"},
           {"Item", "typerefs.types.load"},
+          {"Extra", "typerefs.types.load"},
           {"Item", "typerefs.types.load"},
           {"Item", "typerefs.types.load"}}},
         {CBM_LANG_TSX, "types.tsx",
@@ -8158,7 +8335,7 @@ TEST(unified_type_refs_order) {
         CBMFileResult *rust = extract(cases[i].source, cases[i].lang, "typerefs", file);
         ASSERT_NOT_NULL(rust);
         int count = 0;
-        while (cases[i].expected[count].type_name) {
+        while (count < CBM_SZ_8 && cases[i].expected[count].type_name) {
             count++;
         }
         ASSERT_EQ(rust->type_refs.count, count);
@@ -12305,37 +12482,51 @@ TEST(extract_c_keyword_is_never_a_function_name_c1) {
  * The first-branch projection restores it (curl ossl_connect_step2,
  * Curl_ossl_ctx_init, mbed_configure_ssl, ...: all 11 curl misses). */
 TEST(extract_c_function_lost_to_split_branches_restored_c1) {
-    CBMFileResult *r = extract("#ifdef USE_OPENSSL\n"
-                               "static int ossl_step(int lib, int reason)\n"
-                               "{\n"
-                               "  int result = 0;\n"
-                               "  if(lib == 1) {\n"
-                               "    result = 1;\n"
-                               "  }\n"
-                               "  else if((lib == 2) &&\n"
-                               "#ifndef HAVE_BORINGSSL_LIKE\n"
-                               "          (reason == 3)) {\n"
-                               "#else\n"
-                               "          (reason == 4)) {\n"
-                               "#endif\n"
-                               "    result = trace_retry(reason);\n"
-                               "  }\n"
-                               "  return result;\n"
-                               "}\n"
-                               "\n"
-                               "int ossl_after(void)\n"
-                               "{\n"
-                               "  return ossl_step(1, 2);\n"
-                               "}\n"
-                               "#endif\n",
-                               CBM_LANG_C, "p", "openssl.c");
+    static const char source[] = "#ifdef USE_OPENSSL\n"
+                                 "static int ossl_step(int lib, int reason)\n"
+                                 "{\n"
+                                 "  int result = 0;\n"
+                                 "  if(lib == 1) {\n"
+                                 "    result = 1;\n"
+                                 "  }\n"
+                                 "  else if((lib == 2) &&\n"
+                                 "#ifndef HAVE_BORINGSSL_LIKE\n"
+                                 "          (reason == 3)) {\n"
+                                 "#else\n"
+                                 "          (reason == 4)) {\n"
+                                 "#endif\n"
+                                 "    result = trace_retry(reason);\n"
+                                 "  }\n"
+                                 "  return result;\n"
+                                 "}\n"
+                                 "\n"
+                                 "int ossl_after(void)\n"
+                                 "{\n"
+                                 "  return ossl_step(1, 2);\n"
+                                 "}\n"
+                                 "#endif\n";
+    CBMFileResult *r = extract(source, CBM_LANG_C, "p", "openssl.c");
     ASSERT_NOT_NULL(r);
-    const CBMDefinition *step = c1_def(r, "Function", "ossl_step");
-    ASSERT_NOT_NULL(step);
-    ASSERT_EQ((int)step->start_line, 2);
-    ASSERT_EQ((int)step->end_line, 17);
-    ASSERT_EQ(count_defs_named(r, "Function", "ossl_after"), 1);
+    const char *names[] = {"ossl_step", "ossl_after"};
+    const uint32_t starts[] = {2, 19};
+    const uint32_t ends[] = {17, 22};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const CBMDefinition *def = c1_def(r, "Function", names[i]);
+        ASSERT_NOT_NULL(def);
+        ASSERT_EQ(def->start_line, starts[i]);
+        ASSERT_EQ(def->end_line, ends[i]);
+        ASSERT_EQ(count_defs_named(r, "Function", names[i]), 1);
+    }
     cbm_free_result(r);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(cbm_setenv("CBM_TEST_SKIP_CPP_PROJECTION", "1", 1), 0);
+    r = extract(source, CBM_LANG_C, "p", "openssl.c");
+    cbm_unsetenv("CBM_TEST_SKIP_CPP_PROJECTION");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(has_def(r, "Function", "ossl_step"));
+    cbm_free_result(r);
+#endif
     PASS();
 }
 
@@ -17351,6 +17542,11 @@ SUITE(extraction) {
     RUN_TEST(elixir_folded_clause_metrics_cover_every_clause);
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
     RUN_TEST(haskell_function);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(haskell_cpp_branch_views_keep_coordinates);
+    RUN_TEST(haskell_cpp_branch_timeout_keeps_raw_status);
+    RUN_TEST(raw_parse_timeout_allows_next_file);
+#endif
     RUN_TEST(haskell_infix_definition_name);
     RUN_TEST(ocaml_function);
     RUN_TEST(erlang_function);

@@ -393,6 +393,10 @@ mod go_resolver_bridge;
 mod go_eval;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/type_compare.rs"]
+mod type_compare;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/go_identity.rs"]
 mod go_identity;
 
@@ -642,6 +646,22 @@ mod native_calls;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_overloads.rs"]
+mod registry_overloads;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_names.rs"]
+mod registry_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_prefix.rs"]
+mod registry_prefix;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_chain.rs"]
+mod registry_chain;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_access.rs"]
@@ -1128,6 +1148,10 @@ mod c_chain_stack;
 mod c_chain_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_eval_control.rs"]
+mod c_eval_control;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_member_lookup.rs"]
 mod c_member_lookup;
 
@@ -1140,8 +1164,68 @@ mod c_operator_lookup;
 mod c_template_calls;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_value_expr.rs"]
+mod c_value_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_lookup_expr.rs"]
+mod c_lookup_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_initializers.rs"]
+mod c_initializers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_configured_owner.rs"]
+mod c_configured_owner;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_carriers.rs"]
+mod c_call_carriers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_file_bodies.rs"]
+mod c_file_bodies;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_entry_driver.rs"]
+mod c_entry_driver;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_class_functions.rs"]
+mod c_class_functions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_targets.rs"]
+mod c_call_targets;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_synthetic_calls.rs"]
+mod c_synthetic_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_declaration_bindings.rs"]
+mod c_declaration_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_scope_bindings.rs"]
+mod c_scope_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_cross_definitions.rs"]
+mod c_cross_definitions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_local_definitions.rs"]
+mod c_local_definitions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_declarator_type.rs"]
 mod c_declarator_type;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_output.rs"]
+mod c_call_output;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_fp_binding.rs"]
@@ -1219,14 +1303,44 @@ mod leiden;
 mod store_digest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_coverage.rs"]
+mod closure_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_execute.rs"]
+mod closure_execute;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/frozen_driver.rs"]
+mod frozen_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/full_coverage.rs"]
+mod full_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/githistory_driver.rs"]
+mod githistory_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/incremental_absence.rs"]
+mod incremental_absence;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/index_route.rs"]
+mod index_route;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/parallel_driver.rs"]
+mod parallel_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/resolver_driver.rs"]
+mod resolver_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/sequential_driver.rs"]
+mod sequential_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;

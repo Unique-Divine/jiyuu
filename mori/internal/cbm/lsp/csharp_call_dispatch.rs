@@ -331,9 +331,8 @@ impl Calls {
     }
 }
 
-/// C lends the file context and the invocation node from its tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_cs_resolve_invocation(
+/// The context and invocation node must refer to the same source tree.
+pub(crate) unsafe fn cbm_cs_resolve_invocation(
     ctx: *mut CSharpContext,
     call: &RawNode,
 ) {
@@ -360,9 +359,8 @@ pub(crate) unsafe extern "C" fn cbm_cs_resolve_invocation(
     }
 }
 
-/// C lends the file context and the object creation node from its tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_cs_resolve_object_creation(
+/// The context and object creation node must refer to the same source tree.
+pub(crate) unsafe fn cbm_cs_resolve_object_creation(
     ctx: *mut CSharpContext,
     call: &RawNode,
 ) {

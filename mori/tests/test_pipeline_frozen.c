@@ -630,6 +630,7 @@ typedef struct {
     atomic_int *external;
     char stage[4096];
     bool rename_called;
+    bool sealed_graph;
 } pf_hook_t;
 static void pf_before_publish(cbm_pipeline_t *pipeline, const char *stage, void *context) {
     (void)pipeline;
@@ -688,6 +689,164 @@ static int pf_fail_rename(const char *stage, const char *destination, void *cont
     errno = EACCES;
     return -1;
 }
+
+typedef struct {
+    char trace[8];
+    size_t count;
+    int failure;
+    int failure_after_cancel_probe;
+    int build_status;
+    unsigned diagnostics;
+    bool equal;
+    bool external_cancel;
+    bool cancellation_latched;
+    unsigned releases;
+} pf_outcome_trace_t;
+
+static pf_outcome_trace_t *pf_outcome_step(const void *run, char step) {
+    pf_outcome_trace_t *trace = (pf_outcome_trace_t *)run;
+    if (trace->count < sizeof(trace->trace) - 1) {
+        trace->trace[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static int pf_outcome_stored(const void *run) {
+    return pf_outcome_step(run, 'F')->failure;
+}
+
+static bool pf_outcome_cancelled(const void *run) {
+    pf_outcome_trace_t *trace = pf_outcome_step(run, 'C');
+    trace->cancellation_latched |= trace->external_cancel;
+    if (trace->failure_after_cancel_probe) {
+        trace->failure = trace->failure_after_cancel_probe;
+    }
+    return trace->cancellation_latched;
+}
+
+static unsigned pf_outcome_diagnostics(const void *run) {
+    return pf_outcome_step(run, 'D')->diagnostics;
+}
+
+TEST(pipeline_frozen_stage_outcome_order) {
+    const cbm_frozen_outcome_ops_t ops = {
+        .failure = pf_outcome_stored,
+        .cancelled = pf_outcome_cancelled,
+        .diagnostic_flags = pf_outcome_diagnostics,
+    };
+    static const struct {
+        int stored;
+        int raw;
+        bool cancel;
+        unsigned flags;
+        int expected;
+        const char *steps;
+    } cases[] = {
+        {CBM_PIPELINE_FROZEN_IO, CBM_PIPELINE_RESOURCE_LIMIT, true,
+         CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM, CBM_PIPELINE_FROZEN_IO, "F"},
+        {CBM_PIPELINE_FROZEN_INPUT_CHANGED, CBM_PIPELINE_RESOURCE_LIMIT, true, 0,
+         CBM_PIPELINE_FROZEN_CANCELLED, "FC"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_PIPELINE_PERSIST_FAILED, true, 0,
+         CBM_PIPELINE_FROZEN_CANCELLED, "FC"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_PIPELINE_ABORT_OVER_BUDGET, true, 0,
+         CBM_PIPELINE_FROZEN_CANCELLED, "FC"},
+        {CBM_PIPELINE_FROZEN_OK, 0, true, CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM,
+         CBM_PIPELINE_FROZEN_CANCELLED, "FC"},
+        {CBM_PIPELINE_FROZEN_INPUT_CHANGED, CBM_PIPELINE_RESOURCE_LIMIT, false, 0,
+         CBM_PIPELINE_FROZEN_INPUT_CHANGED, "FCF"},
+        {CBM_PIPELINE_FROZEN_OOM, CBM_PIPELINE_ABORT_OVER_BUDGET, false, 0, CBM_PIPELINE_FROZEN_OOM,
+         "FCF"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_PIPELINE_RESOURCE_LIMIT, false, 0, CBM_PIPELINE_FROZEN_LIMIT,
+         "FCF"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_PIPELINE_ABORT_OVER_BUDGET, false, 0,
+         CBM_PIPELINE_FROZEN_LIMIT, "FCF"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_PIPELINE_PERSIST_FAILED, false,
+         CBM_PIPELINE_FROZEN_FILE_DIAGNOSTIC, CBM_PIPELINE_FROZEN_IO, "FCF"},
+        {CBM_PIPELINE_FROZEN_OK, CBM_NOT_FOUND, false, CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM,
+         CBM_PIPELINE_FROZEN_PIPELINE_ERROR, "FCF"},
+        {CBM_PIPELINE_FROZEN_OK, 0, false,
+         CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM | CBM_PIPELINE_FROZEN_FILE_DIAGNOSTIC,
+         CBM_PIPELINE_FROZEN_OOM, "FCFD"},
+        {CBM_PIPELINE_FROZEN_OK, 0, false,
+         CBM_PIPELINE_FROZEN_DIAGNOSTIC_INCOMPLETE | CBM_PIPELINE_FROZEN_PARSE_GAP,
+         CBM_PIPELINE_FROZEN_PIPELINE_ERROR, "FCFD"},
+        {CBM_PIPELINE_FROZEN_OK, 0, false,
+         CBM_PIPELINE_FROZEN_PARSE_GAP | CBM_PIPELINE_FROZEN_TEST_DECLARATION_GAP,
+         CBM_PIPELINE_FROZEN_OK, "FCFD"},
+        {CBM_PIPELINE_FROZEN_OK, 0, false, 0, CBM_PIPELINE_FROZEN_OK, "FCFD"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        pf_outcome_trace_t trace = {
+            .failure = cases[i].stored,
+            .external_cancel = cases[i].cancel,
+            .diagnostics = cases[i].flags,
+        };
+        int status = cbm_pipeline_test_frozen_stage_outcome(&trace, cases[i].raw, &ops);
+        ASSERT_EQ(status, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.trace, cases[i].steps);
+        ASSERT_EQ(trace.cancellation_latched,
+                  cases[i].cancel && cases[i].stored != CBM_PIPELINE_FROZEN_IO);
+    }
+    pf_outcome_trace_t trace = {.failure_after_cancel_probe = CBM_PIPELINE_FROZEN_INPUT_CHANGED};
+    int status = cbm_pipeline_test_frozen_stage_outcome(&trace, CBM_PIPELINE_RESOURCE_LIMIT, &ops);
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_INPUT_CHANGED);
+    ASSERT_STR_EQ(trace.trace, "FCF");
+    PASS();
+}
+
+static int pf_reconcile_build(void *run) {
+    return pf_outcome_step(run, 'B')->build_status;
+}
+
+static bool pf_reconcile_equal(void *run) {
+    return pf_outcome_step(run, 'E')->equal;
+}
+
+static void pf_reconcile_release(void *run) {
+    pf_outcome_step(run, 'R')->releases++;
+}
+
+TEST(pipeline_frozen_reconcile_outcome_order) {
+    const cbm_frozen_reconcile_ops_t ops = {
+        .build = pf_reconcile_build,
+        .equal = pf_reconcile_equal,
+        .release = pf_reconcile_release,
+        .cancelled = pf_outcome_cancelled,
+    };
+    static const struct {
+        int raw;
+        bool equal;
+        bool cancel;
+        int expected;
+        const char *steps;
+    } cases[] = {
+        {0, true, false, CBM_PIPELINE_FROZEN_OK, "BERC"},
+        {0, false, false, CBM_PIPELINE_FROZEN_INPUT_CHANGED, "BERC"},
+        {CBM_DISCOVER_LIMIT_EXCEEDED, true, false, CBM_PIPELINE_FROZEN_LIMIT, "BRC"},
+        {CBM_NOT_FOUND, true, false, CBM_PIPELINE_FROZEN_IO, "BRC"},
+        {CBM_DISCOVER_LIMIT_EXCEEDED, true, true, CBM_PIPELINE_FROZEN_CANCELLED, "BRC"},
+        {CBM_NOT_FOUND, true, true, CBM_PIPELINE_FROZEN_CANCELLED, "BRC"},
+        {0, true, true, CBM_PIPELINE_FROZEN_CANCELLED, "BERC"},
+        {0, false, true, CBM_PIPELINE_FROZEN_CANCELLED, "BERC"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        pf_outcome_trace_t trace = {
+            .build_status = cases[i].raw,
+            .equal = cases[i].equal,
+            .external_cancel = cases[i].cancel,
+        };
+        int status = cbm_pipeline_test_frozen_reconcile(&trace, &ops);
+        ASSERT_EQ(status, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.trace, cases[i].steps);
+        ASSERT_EQ(trace.cancellation_latched, cases[i].cancel);
+        ASSERT_EQ(trace.releases, 1);
+    }
+    PASS();
+}
+
 static bool pf_hook_failure(pf_fixture_t *f, pf_hook_kind_t kind) {
     cbm_pipeline_frozen_t *owner = NULL;
     if (!pf_source_write(f, "ordinary.c", pf_ordinary) ||
@@ -741,6 +900,87 @@ TEST(pipeline_frozen_final_reconciliation_and_explicit_override) {
     ASSERT_TRUE(positive);
     ASSERT_TRUE(removed);
     ASSERT_TRUE(rejected);
+    PASS();
+}
+
+typedef struct {
+    pf_fixture_t *mutate;
+    char trace[12];
+    size_t count;
+    bool changed;
+} pf_final_manifest_t;
+
+static void pf_change_source_before_inner_manifest(void *userdata) {
+    pf_final_manifest_t *probe = userdata;
+    probe->changed = pf_source_write(
+        probe->mutate, "ordinary.c",
+        "void sink(void) {}\nvoid ordinary(void) { sink(); }\nvoid after_manifest(void) {}\n");
+}
+
+static void pf_observe_inner_manifest(void *userdata, char step) {
+    pf_final_manifest_t *probe = userdata;
+    if (probe->count < sizeof(probe->trace) - 1) {
+        probe->trace[probe->count] = step;
+    }
+    probe->count++;
+    if (step == 'H' && probe->mutate) {
+        cbm_pipeline_incremental_test_before_final_manifest_once(
+            pf_change_source_before_inner_manifest, probe);
+    }
+}
+
+TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    bool setup = pf_open(&f) && pf_real_control(&f);
+    cbm_pipeline_frozen_t *owner = NULL;
+    bool ready = setup && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_final_manifest_t fault = {.mutate = &f};
+    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &fault);
+    cbm_pipeline_frozen_status_t status =
+        ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    cbm_pipeline_incremental_test_reset_faults();
+    bool preserved = ready && !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+
+    owner = NULL;
+    bool retry_ready =
+        preserved && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_final_manifest_t retry = {0};
+    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &retry);
+    cbm_pipeline_frozen_status_t retried =
+        retry_ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_directory_only(f.destination, "candidate.db") && pf_ordinary_graph(f.db);
+    cbm_store_t *store = candidate ? cbm_store_open_path_query(f.db) : NULL;
+    cbm_node_t added = {0};
+    bool new_node = store && pf_node(store, PF_PROJECT ".ordinary.after_manifest", "after_manifest",
+                                     "ordinary.c", NULL, &added);
+    cbm_node_free_fields(&added);
+    if (store) {
+        cbm_store_close(store);
+    }
+    bool control = setup && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_TRUE(setup);
+    ASSERT_TRUE(ready);
+    ASSERT_TRUE(fault.changed);
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_INPUT_CHANGED);
+    ASSERT_STR_EQ(fault.trace, "HBFMLR");
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(retry_ready);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_STR_EQ(retry.trace, "HBFDW");
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(new_node);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(cleanup);
     PASS();
 }
 
@@ -1514,6 +1754,190 @@ static cbm_pipeline_frozen_status_t pf_create_listed(pf_fixture_t *f,
     return cbm_pipeline_frozen_create(&in, out);
 }
 
+typedef struct {
+    pf_route_t route;
+    atomic_int *external;
+    unsigned manifest_calls;
+} pf_snapshot_cancel_t;
+
+static void pf_cancel_during_snapshot(const cbm_pipeline_frozen_route_event_t *event,
+                                      void *context) {
+    pf_snapshot_cancel_t *probe = context;
+    pf_route(event, &probe->route);
+    if (event && event->kind == CBM_PIPELINE_FROZEN_ROUTE_MANIFEST_WORKERS &&
+        ++probe->manifest_calls == 1) {
+        atomic_store(probe->external, 1);
+    }
+}
+
+TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    ASSERT_TRUE(pf_open(&f));
+    ASSERT_TRUE(pf_real_control(&f));
+    static const cbm_pipeline_frozen_file_t files[] = {{"ordinary.c", CBM_LANG_C}};
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, &cancelled);
+    in.files = files;
+    in.file_count = sizeof(files) / sizeof(files[0]);
+
+    cbm_pipeline_frozen_t *owner = NULL;
+    ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+    ASSERT_NOT_NULL(owner);
+    pf_snapshot_cancel_t probe = {.external = &cancelled};
+    pf_hook_t hook = {0};
+    ASSERT_EQ(
+        cbm_pipeline_frozen_set_route_observer_for_tests(owner, pf_cancel_during_snapshot, &probe),
+        CBM_PIPELINE_FROZEN_OK);
+    ASSERT_EQ(cbm_pipeline_frozen_set_publish_hooks_for_tests(owner, NULL, pf_fail_rename, &hook),
+              CBM_PIPELINE_FROZEN_OK);
+    cbm_pipeline_frozen_status_t status = cbm_pipeline_frozen_build(owner);
+    bool preserved = !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+
+    atomic_store(&cancelled, 0);
+    owner = NULL;
+    ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+    ASSERT_NOT_NULL(owner);
+    cbm_pipeline_frozen_status_t retried = cbm_pipeline_frozen_build(owner);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_ordinary_graph(f.db) && pf_directory_only(f.destination, "candidate.db");
+    cbm_pipeline_frozen_free(owner);
+    bool control = pf_files_equal(f.control, f.saved);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_CANCELLED);
+    ASSERT_EQ(probe.manifest_calls, 1);
+    ASSERT_TRUE(probe.route.manifest);
+    ASSERT_FALSE(probe.route.extraction);
+    ASSERT_FALSE(probe.route.history);
+    ASSERT_FALSE(probe.route.invalid);
+    ASSERT_FALSE(hook.rename_called);
+    ASSERT_TRUE(preserved);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
+static void pf_mutate_after_seal(cbm_pipeline_t *pipeline, const char *stage, void *context) {
+    pf_hook_t *hook = context;
+    hook->sealed_graph = pf_ordinary_graph(stage);
+    if (strlen(stage) < sizeof(hook->stage)) {
+        memcpy(hook->stage, stage, strlen(stage) + 1);
+    }
+    pf_before_publish(pipeline, stage, context);
+}
+
+typedef struct {
+    char phases[4];
+    size_t count;
+} pf_outcome_dispatch_t;
+
+static void pf_outcome_dispatched(void *userdata, char phase) {
+    pf_outcome_dispatch_t *dispatch = userdata;
+    if (dispatch->count < sizeof(dispatch->phases) - 1) {
+        dispatch->phases[dispatch->count] = phase;
+    }
+    dispatch->count++;
+}
+
+static int check_frozen_reconcile_after_seal(bool listed) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    bool setup = pf_open(&f) && pf_real_control(&f);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, NULL);
+    static const cbm_pipeline_frozen_file_t files[] = {{"ordinary.c", CBM_LANG_C}};
+    if (listed) {
+        in.files = files;
+        in.file_count = sizeof(files) / sizeof(files[0]);
+    } else {
+        in.resource_policy.max_files.enabled = true;
+        in.resource_policy.max_files.value = 1;
+    }
+    cbm_pipeline_frozen_t *owner = NULL;
+    bool ready =
+        setup && cbm_pipeline_frozen_create(&in, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_hook_t hook = {.fixture = &f, .kind = listed ? PF_DELETE_SOURCE : PF_ADD_SOURCE};
+    bool installed =
+        ready && cbm_pipeline_frozen_set_publish_hooks_for_tests(
+                     owner, pf_mutate_after_seal, pf_fail_rename, &hook) == CBM_PIPELINE_FROZEN_OK;
+    pf_outcome_dispatch_t fault_dispatch = {0};
+    cbm_pipeline_test_frozen_outcome_observe(pf_outcome_dispatched, &fault_dispatch);
+    cbm_pipeline_frozen_status_t status =
+        installed ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_frozen_outcome_observe(NULL, NULL);
+    const cbm_pipeline_t *diag = cbm_pipeline_frozen_diagnostics(owner);
+    cbm_index_resource_violation_t violation = {0};
+    if (diag) {
+        cbm_pipeline_get_resource_violation(diag, &violation);
+    }
+    bool preserved = installed && !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     *hook.stage && pf_absent(hook.stage) &&
+                     pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+
+    if (listed) {
+        setup = setup && pf_source_write(&f, "ordinary.c", pf_ordinary);
+    } else {
+        in.resource_policy.max_files.value = 2;
+    }
+    owner = NULL;
+    bool retry_ready = preserved && setup &&
+                       cbm_pipeline_frozen_create(&in, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_outcome_dispatch_t retry_dispatch = {0};
+    cbm_pipeline_test_frozen_outcome_observe(pf_outcome_dispatched, &retry_dispatch);
+    cbm_pipeline_frozen_status_t retried =
+        retry_ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_frozen_outcome_observe(NULL, NULL);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_ordinary_graph(f.db) &&
+                     (listed || pf_has_qn(f.db, PF_PROJECT ".late.late_added")) &&
+                     pf_directory_only(f.destination, "candidate.db");
+    cbm_pipeline_frozen_free(owner);
+    bool control = setup && pf_files_equal(f.control, f.saved);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_TRUE(setup);
+    ASSERT_TRUE(ready);
+    ASSERT_TRUE(installed);
+    ASSERT_TRUE(hook.called);
+    ASSERT_TRUE(hook.sealed_graph);
+    ASSERT_TRUE(hook.changed);
+    ASSERT_FALSE(hook.rename_called);
+    ASSERT_EQ(fault_dispatch.count, 2);
+    ASSERT_STR_EQ(fault_dispatch.phases, "SR");
+    ASSERT_EQ(status, listed ? CBM_PIPELINE_FROZEN_IO : CBM_PIPELINE_FROZEN_LIMIT);
+    if (!listed) {
+        ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
+        ASSERT_EQ(violation.limit, 1);
+        ASSERT_EQ(violation.observed, 2);
+    }
+    ASSERT_TRUE(preserved);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_EQ(retry_dispatch.count, 2);
+    ASSERT_STR_EQ(retry_dispatch.phases, "SR");
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
+TEST(pipeline_frozen_reconcile_late_file_limit_preserves_destination) {
+    return check_frozen_reconcile_after_seal(false);
+}
+
+TEST(pipeline_frozen_reconcile_missing_listed_file_is_io) {
+    return check_frozen_reconcile_after_seal(true);
+}
+
 /* The build indexes exactly the listed files, under the listed languages: a
  * file on disk that is not listed is not indexed, and a listed language wins
  * over what the name alone would give. */
@@ -1738,6 +2162,12 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_config_snapshot_contract);
     RUN_TEST(pipeline_frozen_detached_graph_and_owned_context);
     RUN_TEST(pipeline_frozen_final_reconciliation_and_explicit_override);
+    RUN_TEST(pipeline_frozen_inner_final_manifest_rejects_mutation);
+    RUN_TEST(pipeline_frozen_stage_outcome_order);
+    RUN_TEST(pipeline_frozen_reconcile_outcome_order);
+    RUN_TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry);
+    RUN_TEST(pipeline_frozen_reconcile_late_file_limit_preserves_destination);
+    RUN_TEST(pipeline_frozen_reconcile_missing_listed_file_is_io);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);
     RUN_TEST(pipeline_frozen_cancel_rename_and_busy_retry);
     RUN_TEST(pipeline_frozen_actual_serial_dispatch_and_history_skip);

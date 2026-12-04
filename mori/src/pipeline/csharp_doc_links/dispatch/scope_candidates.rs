@@ -2,18 +2,12 @@
 
 use super::super::scope::{Using, UsingIndex};
 use super::{Context, Found, Lookup, NONE, Query, borrowed};
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_int};
 use std::slice;
 
 const AMBIGUOUS_TYPE: c_int = -2;
 const VISIBLE_MEMBER: c_int = 1;
 const INVISIBLE_MEMBER: c_int = 2;
-
-#[repr(C)]
-struct Alias {
-    name: *const c_char,
-    directive: c_int,
-}
 
 type Visible = unsafe extern "C" fn(*const Context, c_int) -> bool;
 
@@ -86,9 +80,8 @@ unsafe extern "C" fn mori_cs_doclink_add_aliases(
         return 0;
     }
     // SAFETY: The caller supplies the complete alias table in name and directive order.
-    let aliases = unsafe {
-        slice::from_raw_parts(index.aliases.cast::<Alias>(), index.alias_count)
-    };
+    let aliases =
+        unsafe { slice::from_raw_parts(index.aliases, index.alias_count) };
     let (mut lo, mut hi) = (0, aliases.len());
     while lo < hi {
         visits += 1;

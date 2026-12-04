@@ -238,8 +238,12 @@ jobs:
           REFERENCE_SHA256: ${{ fromJSON(inputs.platform).c_reference_sha256 }}
         run: |
           set -euo pipefail
-          reference_dir="$(mktemp -d "$RUNNER_TEMP/mori-reference.XXXXXX")"
-          trap 'rm -rf "$reference_dir"' EXIT
+          # Keep the fixture path stable because the frozen C tokenizer
+          # reads checkout names. Each hosted job has its own runner scratch.
+          reference_dir="$RUNNER_TEMP/mori-package-replay"
+          mkdir -m 700 "$reference_dir"
+          # The runner removes both scratch paths after replay daemons exit.
+          runtime_dir="$(mktemp -d /tmp/mori-release-replay.XXXXXX)"
           archive="codebase-memory-mcp-0.13.1-$TARGET.tar.gz"
           gh release download mori/v0.13.1 --repo "$GITHUB_REPOSITORY" \
             --pattern "$archive" --dir "$reference_dir"
@@ -247,13 +251,17 @@ jobs:
           tar -xzf "$reference_dir/$archive" -C "$reference_dir" codebase-memory-mcp
           reference="$reference_dir/codebase-memory-mcp"
           test "$("$reference" --version)" = "codebase-memory-mcp 0.13.1"
-          replay="$(mktemp -d /tmp/mori-release-replay.XXXXXX)"
+          # The frozen C binary tokenizes checkout paths. On Darwin /tmp
+          # resolves under /private, which collides with an fx-lib token.
+          # Keep fixtures in runner scratch and Unix sockets in short /tmp paths.
           python3 parity/parity.py ci --bin-a "$reference" --bin-b "$BIN" \
             --profile --export-b rust --verify-export \
-            --work "$replay/w" --rt-prefix "$replay/r"
+            --allowlist parity/allowlist-v0.13.1.jsonl \
+            --scratch-root "$reference_dir" --scratch-root /tmp \
+            --work "$reference_dir/work" --rt-prefix "$runtime_dir/r"
           grep -E 'msg=pass\.route_nodes\.graphql routes=[1-9][0-9]* .*planner=rust writer=rust' \
-            "$replay"/w/b/cache/logs/.worker-log-*
-          python3 - "$replay/w/b/cache" <<'PY'
+            "$reference_dir"/work/b/cache/logs/.worker-log-*
+          python3 - "$reference_dir/work/b/cache" <<'PY'
           from pathlib import Path
           import sqlite3
           import sys
@@ -269,6 +277,7 @@ jobs:
               """).fetchone()
           if row != ("FixtureItem",):
               raise SystemExit(f"FixtureItem resolver missing from the graph: {row}")
+          print("GraphQL FixtureItem HANDLES edge verified")
           PY
       - name: Package archive
         id: package

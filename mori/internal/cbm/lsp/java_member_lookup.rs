@@ -1,4 +1,4 @@
-//! Lookup through the Java registry's first superclass chain.
+//! Follow each Java registry row's first base type, which can be a class or an interface.
 
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr::null;

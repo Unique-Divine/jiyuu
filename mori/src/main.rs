@@ -39,10 +39,6 @@ mod path_verdict;
 mod trace_predecessor;
 
 #[cfg(any(feature = "c-backend", test))]
-#[path = "mcp/index_route.rs"]
-mod index_route;
-
-#[cfg(any(feature = "c-backend", test))]
 #[path = "watcher/repair_recovery.rs"]
 mod repair_recovery;
 
