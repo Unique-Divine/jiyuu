@@ -4817,26 +4817,6 @@ static void full_inject_predump_cancel(cbm_full_build_t *run) {
 #endif
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_full_cancel_c(cbm_full_build_t *run, const cbm_full_build_ops_t *ops) {
-    int rc = ops->tests(run);
-    if (rc != 0) {
-        return ops->cancelled(run) ? ops->not_found : rc;
-    }
-    rc = 0;
-    if (!ops->cancelled(run)) {
-        rc = ops->history(run);
-    }
-    rc = ops->cancelled(run) ? ops->not_found : rc;
-    if (rc != 0) {
-        return rc;
-    }
-    ops->predump(run);
-    ops->inject_predump_cancel(run);
-    return ops->cancelled(run) ? ops->abort_preserve : ops->stage_write(run);
-}
-#endif
-
 static int full_stage_write(cbm_full_build_t *run) {
     struct timespec t;
     CBM_PROF_START(t_dump);
