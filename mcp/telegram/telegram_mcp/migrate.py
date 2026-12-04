@@ -294,7 +294,8 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = MigrationParser(
-        description="Move selected Telegram MCP credentials into the encrypted profile store"
+        description="Move selected Telegram MCP credentials into the encrypted profile store",
+        epilog="Before applying, update the MCP command you will restart to version 2.0.6 or later.",
     )
     parser.add_argument("--env-file", type=Path, help="dotenv file to update")
     parser.add_argument(

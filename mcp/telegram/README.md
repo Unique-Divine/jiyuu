@@ -294,6 +294,11 @@ baseline.
 
 ## Migrate Legacy Telegram MCP Credentials
 
+Before applying the migration, update the Telegram MCP command you will
+restart to 2.0.6 or later. For a pinned `uvx` command, change its package
+version while the existing credentials are still in place. The migrator
+rewrites credential settings and leaves the launcher command as configured.
+
 Run `telegram-mcp-migrate` on a POSIX host under the same user and with the same
 `BOKU_HOME` setting that runs Telegram MCP. The preview lists inherited
 Telegram credential variable names, counts the planned changes, and leaves
