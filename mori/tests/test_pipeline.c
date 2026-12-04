@@ -11004,16 +11004,11 @@ TEST(pipeline_full_build_cancellation_order) {
         {0, 0, {0, 0, 0}, true, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "TCHCPIC"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        full_cancel_trace_t native = {.input = &cases[i]};
-        full_cancel_trace_t rust = {.input = &cases[i]};
-        int native_rc = cbm_pipeline_test_full_cancel_c((cbm_full_build_t *)&native, &ops);
-        int rust_rc = cbm_rust_full_build((cbm_full_build_t *)&rust, &ops, 1, 50);
-        ASSERT_EQ(native_rc, cases[i].expected);
-        ASSERT_EQ(rust_rc, cases[i].expected);
-        ASSERT_EQ(native.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.count, native.count);
-        ASSERT_STR_EQ(native.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.steps, native.steps);
+        full_cancel_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_full_build((cbm_full_build_t *)&trace, &ops, 1, 50);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
     }
     PASS();
 }
