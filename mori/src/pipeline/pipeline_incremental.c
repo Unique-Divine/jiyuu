@@ -692,46 +692,6 @@ static void manifest_sources_finish(cbm_manifest_sources_t *run, int workers) {
                  itoa_buf((int)elapsed_ms(run->started)));
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_manifest_collect_sources_c(cbm_manifest_sources_t *run,
-                                                 const cbm_manifest_sources_ops_t *ops,
-                                                 int file_count, int rc) {
-    enum { MANIFEST_PARALLEL_MIN_FILES = 64 };
-    int workers = ops->begin(run);
-    if (rc == 0 && file_count >= MANIFEST_PARALLEL_MIN_FILES && workers > SKIP_ONE) {
-        if (ops->allocate(run, workers)) {
-            ops->hash_parallel(run, workers);
-            for (int i = 0; rc == 0 && i < file_count; i++) {
-                int status = ops->hash_status(run, i);
-                if (status == 1) {
-                    continue;
-                }
-                if (status != 0) {
-                    ops->report_hash_error(run, i);
-                    rc = CBM_NOT_FOUND;
-                    break;
-                }
-                if (ops->contains(run, i)) {
-                    continue;
-                }
-                rc = ops->append(run, i);
-            }
-        } else {
-            for (int i = 0; rc == 0 && i < file_count; i++) {
-                rc = ops->add_serial(run, i);
-            }
-        }
-        ops->release(run);
-    } else {
-        for (int i = 0; rc == 0 && i < file_count; i++) {
-            rc = ops->add_serial(run, i);
-        }
-    }
-    ops->finish(run, workers);
-    return rc;
-}
-#endif
-
 static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
     const semantic_manifest_inputs_t *inputs = context;
     const char *project = inputs->project;

@@ -7497,39 +7497,34 @@ TEST(pipeline_manifest_source_dispatch_and_assembly) {
         {"m.py", "345", 782, 18},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        int (*const drivers[])(cbm_manifest_sources_t *, const cbm_manifest_sources_ops_t *, int,
-                               int) = {cbm_pipeline_test_manifest_collect_sources_c,
-                                       mori_manifest_collect_sources};
-        for (size_t j = 0; j < sizeof(drivers) / sizeof(drivers[0]); j++) {
-            manifest_sources_trace_t trace = {
-                .workers = cases[i].workers,
-                .scratch_buffers = cases[i].scratch_buffers,
-                .hash_error_index = cases[i].hash_error_index,
-                .hash_error = cases[i].hash_error,
-                .append_error = cases[i].append_error,
-            };
-            int status =
-                drivers[j]((cbm_manifest_sources_t *)&trace, &ops, cases[i].files, cases[i].seed);
-            ASSERT_EQ(status, cases[i].expected);
-            ASSERT_FALSE(trace.invalid);
-            char expected[sizeof(trace.steps)] = {0};
-            size_t prefix = strlen(cases[i].prefix);
-            size_t suffix = strlen(cases[i].suffix);
-            size_t remaining = cases[i].remaining;
-            ASSERT_TRUE(prefix + remaining + suffix < sizeof(expected));
-            memcpy(expected, cases[i].prefix, prefix);
-            memset(expected + prefix, cases[i].repeat, remaining);
-            memcpy(expected + prefix + remaining, cases[i].suffix, suffix);
-            ASSERT_STR_EQ(trace.steps, expected);
-            ASSERT_EQ(trace.step_count, strlen(expected));
-            ASSERT_EQ(trace.released, cases[i].released);
-            ASSERT_EQ(trace.row_count, cases[i].rows);
-            for (int k = 0; k < trace.row_count; k++) {
-                ASSERT_STR_EQ(trace.rows[k].path, expected_rows[k].path);
-                ASSERT_STR_EQ(trace.rows[k].digest, expected_rows[k].digest);
-                ASSERT_EQ(trace.rows[k].mtime, expected_rows[k].mtime);
-                ASSERT_EQ(trace.rows[k].size, expected_rows[k].size);
-            }
+        manifest_sources_trace_t trace = {
+            .workers = cases[i].workers,
+            .scratch_buffers = cases[i].scratch_buffers,
+            .hash_error_index = cases[i].hash_error_index,
+            .hash_error = cases[i].hash_error,
+            .append_error = cases[i].append_error,
+        };
+        int status = mori_manifest_collect_sources((cbm_manifest_sources_t *)&trace, &ops,
+                                                   cases[i].files, cases[i].seed);
+        ASSERT_EQ(status, cases[i].expected);
+        ASSERT_FALSE(trace.invalid);
+        char expected[sizeof(trace.steps)] = {0};
+        size_t prefix = strlen(cases[i].prefix);
+        size_t suffix = strlen(cases[i].suffix);
+        size_t remaining = cases[i].remaining;
+        ASSERT_TRUE(prefix + remaining + suffix < sizeof(expected));
+        memcpy(expected, cases[i].prefix, prefix);
+        memset(expected + prefix, cases[i].repeat, remaining);
+        memcpy(expected + prefix + remaining, cases[i].suffix, suffix);
+        ASSERT_STR_EQ(trace.steps, expected);
+        ASSERT_EQ(trace.step_count, strlen(expected));
+        ASSERT_EQ(trace.released, cases[i].released);
+        ASSERT_EQ(trace.row_count, cases[i].rows);
+        for (int k = 0; k < trace.row_count; k++) {
+            ASSERT_STR_EQ(trace.rows[k].path, expected_rows[k].path);
+            ASSERT_STR_EQ(trace.rows[k].digest, expected_rows[k].digest);
+            ASSERT_EQ(trace.rows[k].mtime, expected_rows[k].mtime);
+            ASSERT_EQ(trace.rows[k].size, expected_rows[k].size);
         }
     }
     PASS();
