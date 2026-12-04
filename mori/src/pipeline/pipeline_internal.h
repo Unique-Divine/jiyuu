@@ -1966,11 +1966,6 @@ typedef struct {
 int mori_manifest_collect_sources(cbm_manifest_sources_t *run,
                                   const cbm_manifest_sources_ops_t *ops, int file_count,
                                   int seed_status);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_manifest_collect_sources_c(cbm_manifest_sources_t *run,
-                                                 const cbm_manifest_sources_ops_t *ops,
-                                                 int file_count, int seed_status);
-#endif
 
 int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *project,
                                          const char *repo_path, const cbm_file_info_t *files,
