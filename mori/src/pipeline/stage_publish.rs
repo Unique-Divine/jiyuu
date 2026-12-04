@@ -2,6 +2,54 @@
 
 use std::ffi::{c_char, c_int};
 
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::c_void;
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct FullStageAdmissionOps {
+    valid: unsafe extern "C" fn(*mut c_void) -> bool,
+    cancelled: unsafe extern "C" fn(*mut c_void) -> bool,
+    mint: unsafe extern "C" fn(*mut c_void) -> *mut c_char,
+    dump: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
+    fault_after_dump: unsafe extern "C" fn(*mut c_void) -> bool,
+    discard: unsafe extern "C" fn(*mut c_void, *mut c_char),
+    publish: unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_int,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_full_stage_admission(
+    run: *mut c_void,
+    ops: &FullStageAdmissionOps,
+    persist_failed: c_int,
+    abort_preserve_db: c_int,
+) -> c_int {
+    // SAFETY: C lends the run and operations. A minted stage must be consumed
+    // exactly once by discard or by the writer.
+    unsafe {
+        if !(ops.valid)(run) {
+            return persist_failed;
+        }
+        if (ops.cancelled)(run) {
+            return abort_preserve_db;
+        }
+        let stage = (ops.mint)(run);
+        if stage.is_null() {
+            return persist_failed;
+        }
+        if !(ops.dump)(run, stage) || (ops.fault_after_dump)(run) {
+            (ops.discard)(run, stage);
+            return persist_failed;
+        }
+        if (ops.cancelled)(run) {
+            (ops.discard)(run, stage);
+            return abort_preserve_db;
+        }
+        (ops.publish)(run, stage)
+    }
+}
+
 #[repr(C)]
 struct StageWrite {
     _opaque: [u8; 0],

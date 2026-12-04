@@ -1258,6 +1258,33 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
                             CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                             int worker_count, const cbm_parallel_extract_opts_t *opts);
 
+typedef struct cbm_extract_ctx cbm_extract_ctx_t;
+
+typedef struct {
+    size_t growth;
+    int64_t defs;
+    int64_t refs;
+} cbm_post_join_spill_growth_t;
+
+typedef struct {
+    size_t (*budget)(const cbm_extract_ctx_t *);
+    bool (*has_owner)(const cbm_extract_ctx_t *);
+    bool (*owner_allows)(const cbm_extract_ctx_t *);
+    bool (*env_allows)(const cbm_extract_ctx_t *);
+    bool (*active)(const cbm_extract_ctx_t *);
+    bool (*aborted)(const cbm_extract_ctx_t *);
+    void (*growth)(const cbm_extract_ctx_t *, cbm_post_join_spill_growth_t *);
+    size_t (*charged)(const cbm_extract_ctx_t *);
+    void (*report_projection)(const cbm_extract_ctx_t *, const cbm_post_join_spill_growth_t *,
+                              size_t charged, size_t line, bool spill);
+    void (*enter)(cbm_extract_ctx_t *);
+    void (*sweep)(cbm_extract_ctx_t *);
+    bool (*has_store)(const cbm_extract_ctx_t *);
+    void (*report_stats)(cbm_extract_ctx_t *);
+} cbm_post_join_spill_ops_t;
+
+void mori_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops);
+
 typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
 
 typedef struct {
@@ -1729,18 +1756,22 @@ extern _Atomic uint64_t g_sh_candidates;
  * any nonzero status. Check the fence after predump and before stage_write. */
 typedef struct cbm_full_build cbm_full_build_t;
 typedef struct {
+    int not_found;
+    int abort_preserve;
     int (*structure)(cbm_full_build_t *);
     int (*workers)(cbm_full_build_t *);
+    void (*observe_frozen_workers)(cbm_full_build_t *, int workers);
     int (*extract)(cbm_full_build_t *, int workers, bool parallel);
     int (*tests)(cbm_full_build_t *);
     int (*history)(cbm_full_build_t *);
+    int (*cancelled)(cbm_full_build_t *);
     void (*predump)(cbm_full_build_t *);
-    int (*fence)(cbm_full_build_t *);
+    void (*inject_predump_cancel)(cbm_full_build_t *);
     int (*stage_write)(cbm_full_build_t *);
 } cbm_full_build_ops_t;
 
 int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
-                        int file_count, int parallel_threshold);
+                        int file_count, int parallel_threshold, bool frozen);
 
 typedef struct {
     int abort_preserve;
@@ -1850,6 +1881,32 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 /* The exact no-op test cbm_pipeline_run_incremental routes by, read-only on
  * an already opened generation: true when that generation is current for the
  * pipeline's mode and records exactly the baseline manifest. */
+typedef struct {
+    const char *mode;
+    int version;
+    bool hashes_complete;
+    bool unresolved_complete;
+} cbm_exact_coverage_t;
+
+typedef struct {
+    const cbm_doc_link_reason_count_t *reasons;
+    int count;
+    bool present;
+} cbm_exact_doc_summary_t;
+
+typedef struct {
+    int store_ok;
+    int coverage_version;
+    int (*read_coverage)(void *, cbm_exact_coverage_t *);
+    int (*read_docs)(void *, cbm_exact_doc_summary_t *);
+    void (*release_docs)(void *);
+    bool (*compare_manifests)(void *);
+    void (*release_coverage)(void *);
+} cbm_exact_generation_ops_t;
+
+bool mori_incremental_exact_generation(void *data, const cbm_exact_generation_ops_t *ops,
+                                       const char *mode, bool *metadata_current,
+                                       bool *doc_links_current);
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,
                                                const cbm_file_hash_t *baseline_manifest,
                                                int baseline_count);
@@ -2015,6 +2072,19 @@ typedef struct {
      * them); a row whose node is gone resolves to nothing when read. */
     bool doc_candidates_in_place;
 } cbm_pipeline_generation_t;
+
+typedef struct {
+    bool (*valid)(void *run);
+    bool (*cancelled)(void *run);
+    char *(*mint)(void *run);
+    bool (*dump)(void *run, const char *stage);
+    bool (*fault_after_dump)(void *run);
+    void (*discard)(void *run, char *stage);
+    int (*publish)(void *run, char *stage);
+} cbm_full_stage_admission_ops_t;
+
+int cbm_rust_full_stage_admission(void *run, const cbm_full_stage_admission_ops_t *ops,
+                                  int persist_failed, int abort_preserve_db);
 
 /* Serialize and fully populate a sibling staging database, then atomically
  * replace final_db_path. The old generation is untouched on every failure or
@@ -2293,6 +2363,44 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    int not_found;
+    int abort_preserve;
+    int (*reset)(cbm_staged_run_t *);
+    int (*promote)(cbm_staged_run_t *);
+    void (*note_git)(cbm_staged_run_t *);
+    int (*refresh_git)(cbm_staged_run_t *);
+    void (*set_macros)(cbm_staged_run_t *, bool);
+    bool (*load_config)(cbm_staged_run_t *);
+    void (*install_override)(cbm_staged_run_t *);
+} cbm_staged_prepare_ops_t;
+
+int cbm_rust_staged_prepare(cbm_staged_run_t *run, bool frozen,
+                            const cbm_staged_prepare_ops_t *ops);
+typedef struct {
+    int force_full_reindex;
+    int (*try_incremental)(cbm_staged_run_t *);
+    void (*mark_incremental)(cbm_staged_run_t *);
+} cbm_staged_incremental_ops_t;
+
+int cbm_rust_staged_incremental(cbm_staged_run_t *run, bool frozen, bool has_base,
+                                const cbm_staged_incremental_ops_t *ops);
+
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int not_found;
+    int (*initial)(cbm_staged_run_t *);
+    void (*prepare_effective)(cbm_staged_run_t *);
+    int (*effective)(cbm_staged_run_t *);
+    int (*cancelled)(cbm_staged_run_t *);
+} cbm_staged_discovery_ops_t;
+
+int cbm_rust_promote_coverage_mode(int requested, const char *stored);
+
+int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                              const cbm_staged_discovery_ops_t *ops);
+
+typedef struct {
     int discover_limit;
     int resource_limit;
     int abort_preserve;
@@ -2427,6 +2535,7 @@ void cbm_pipeline_incremental_test_fail_purge_sql_once(void);
 bool cbm_pipeline_incremental_test_purge_sql_failed(void);
 bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
 /* Observe prepare, clone, writable open, snapshot, and finish on one closure.

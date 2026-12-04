@@ -28,6 +28,7 @@
 #include "rust_lsp.h"
 #include "lsp_work.h"
 #include "rust_cargo.h"
+#include "rust_path.h"
 #include "../helpers.h"
 #include <ctype.h>
 #include <stdint.h>
@@ -43,10 +44,6 @@
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
-extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
-extern const char *cbm_rust_path_prelude(const char *name);
-extern void cbm_rust_path_strip_turbofish(char *path);
-extern void cbm_rust_path_strip_impl_args(char *path);
 extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
 
 void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
@@ -177,16 +174,6 @@ const char *cbm_rust_trait_name_for_test(CBMArena *arena, const CBMTypeRegistry 
 void *cbm_rust_path_arena_alloc(CBMArena *arena, size_t bytes) {
     return cbm_arena_alloc(arena, bytes);
 }
-
-typedef struct {
-    const char *(*use_alias)(RustLSPContext *, const char *);
-    bool (*declared_module)(RustLSPContext *, const char *);
-    bool (*registered_type)(RustLSPContext *, const char *);
-} RustPathLookups;
-
-extern const char *cbm_rust_path_resolve(CBMArena *arena, RustLSPContext *ctx,
-                                        const RustPathLookups *lookups, const char *path,
-                                        const char *module, const char *self_type, bool type_path);
 
 static bool rust_path_declared_module(RustLSPContext *ctx, const char *name) {
     return ctx->registry && cbm_idxmemo_get(&ctx->declared_modules, name) >= 0;

@@ -10642,6 +10642,460 @@ static void full_extract_trace_release(cbm_full_build_t *run) {
     full_extract_trace_step((full_extract_trace_t *)run, 'R');
 }
 
+typedef struct {
+    int result;
+    unsigned int trace;
+} staged_incremental_trace_t;
+
+static int staged_incremental_trace_route(cbm_staged_run_t *run) {
+    staged_incremental_trace_t *state = (staged_incremental_trace_t *)run;
+    state->trace = state->trace * 10 + 1;
+    return state->result;
+}
+
+static void staged_incremental_trace_mark(cbm_staged_run_t *run) {
+    staged_incremental_trace_t *state = (staged_incremental_trace_t *)run;
+    state->trace = state->trace * 10 + 2;
+}
+
+TEST(pipeline_staged_incremental_admission) {
+    static const cbm_staged_incremental_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .try_incremental = staged_incremental_trace_route,
+        .mark_incremental = staged_incremental_trace_mark,
+    };
+    static const int results[] = {0, 23, CBM_PIPELINE_FORCE_FULL_REINDEX,
+                                  CBM_PIPELINE_ABORT_PRESERVE_DB, -41};
+    static const struct {
+        bool frozen;
+        bool has_base;
+        bool runs_route;
+    } owners[] = {{false, false, true}, {true, false, false}, {true, true, true}};
+
+    for (size_t owner = 0; owner < sizeof(owners) / sizeof(owners[0]); owner++) {
+        for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+            staged_incremental_trace_t rust = {.result = results[i]};
+            bool frozen = owners[owner].frozen;
+            bool has_base = owners[owner].has_base;
+            bool runs_route = owners[owner].runs_route;
+            int expected_result = runs_route ? results[i] : ops.force_full_reindex;
+            // Trace digits encode the order: 1 runs the route, 2 records it.
+            unsigned int expected_trace = runs_route ? 1 : 0;
+            if (runs_route && frozen && results[i] >= 0) {
+                expected_trace = 12;
+            }
+            int result =
+                cbm_rust_staged_incremental((cbm_staged_run_t *)&rust, frozen, has_base, &ops);
+            ASSERT_EQ(result, expected_result);
+            ASSERT_EQ(rust.trace, expected_trace);
+        }
+    }
+    PASS();
+}
+
+typedef struct {
+    int coverage_rc;
+    cbm_exact_coverage_t coverage;
+    int docs_rc;
+    cbm_exact_doc_summary_t docs;
+    bool manifests_equal;
+    char trace[8];
+    size_t trace_count;
+} exact_generation_trace_t;
+
+static void exact_generation_trace_step(exact_generation_trace_t *state, char step) {
+    if (state->trace_count < sizeof(state->trace) - 1) {
+        state->trace[state->trace_count] = step;
+    }
+    state->trace_count++;
+}
+
+static int exact_generation_trace_coverage(void *data, cbm_exact_coverage_t *out) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'M');
+    *out = state->coverage;
+    return state->coverage_rc;
+}
+
+static int exact_generation_trace_docs(void *data, cbm_exact_doc_summary_t *out) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'D');
+    *out = state->docs;
+    return state->docs_rc;
+}
+
+static void exact_generation_trace_release_docs(void *data) {
+    exact_generation_trace_step(data, 'd');
+}
+
+static bool exact_generation_trace_compare(void *data) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'E');
+    return state->manifests_equal;
+}
+
+static void exact_generation_trace_release_coverage(void *data) {
+    exact_generation_trace_step(data, 'm');
+}
+
+TEST(pipeline_incremental_exact_generation_proof) {
+    static const cbm_exact_generation_ops_t ops = {
+        .store_ok = CBM_STORE_OK,
+        .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
+        .read_coverage = exact_generation_trace_coverage,
+        .read_docs = exact_generation_trace_docs,
+        .release_docs = exact_generation_trace_release_docs,
+        .compare_manifests = exact_generation_trace_compare,
+        .release_coverage = exact_generation_trace_release_coverage,
+    };
+    static const cbm_doc_link_reason_count_t healthy[] = {{"Error", 1}, {"unresolved", 2}};
+    static const cbm_doc_link_reason_count_t failed[] = {
+        {"unresolved", 2}, {"error", 1}, {"other", 1}};
+    static const struct {
+        int coverage_rc;
+        cbm_exact_coverage_t coverage;
+        int docs_rc;
+        cbm_exact_doc_summary_t docs;
+        bool manifests_equal;
+        const char *trace;
+        bool metadata_ok;
+        bool docs_ok;
+        bool exact;
+    } cases[] = {
+        {CBM_STORE_ERR,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION - 1, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION + 1, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, false, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, false},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {NULL, CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"moderate", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_ERR,
+         {healthy, 2, true},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, false},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {failed, 3, true},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {healthy, 2, true},
+         false,
+         "MDdEm",
+         true,
+         true,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {healthy, 2, true},
+         true,
+         "MDdEm",
+         true,
+         true,
+         true},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "MDdEm",
+         true,
+         true,
+         true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        exact_generation_trace_t rust = {
+            .coverage_rc = cases[i].coverage_rc,
+            .coverage = cases[i].coverage,
+            .docs_rc = cases[i].docs_rc,
+            .docs = cases[i].docs,
+            .manifests_equal = cases[i].manifests_equal,
+        };
+        bool rust_meta = !cases[i].metadata_ok, rust_docs = !cases[i].docs_ok;
+        bool rust_exact =
+            mori_incremental_exact_generation(&rust, &ops, "full", &rust_meta, &rust_docs);
+        ASSERT_EQ(rust_exact, cases[i].exact);
+        ASSERT_EQ(rust_meta, cases[i].metadata_ok);
+        ASSERT_EQ(rust_docs, cases[i].docs_ok);
+        ASSERT_EQ(rust.trace_count, strlen(cases[i].trace));
+        ASSERT_STR_EQ(rust.trace, cases[i].trace);
+    }
+    PASS();
+}
+
+typedef struct {
+    int tests;
+    int history;
+    int polls[3];
+    bool inject_cancel;
+    int write;
+    int expected;
+    const char *steps;
+} full_cancel_case_t;
+
+typedef struct {
+    const full_cancel_case_t *input;
+    size_t polls;
+    bool injected;
+    char steps[10];
+    size_t count;
+} full_cancel_trace_t;
+
+static full_cancel_trace_t *full_cancel_trace_step(cbm_full_build_t *run, char step) {
+    full_cancel_trace_t *trace = (full_cancel_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static int full_cancel_trace_structure(cbm_full_build_t *run) {
+    (void)run;
+    return 0;
+}
+
+static int full_cancel_trace_workers(cbm_full_build_t *run) {
+    (void)run;
+    return 1;
+}
+
+static void full_cancel_trace_frozen_workers(cbm_full_build_t *run, int workers) {
+    (void)workers;
+    (void)full_cancel_trace_step(run, 'F');
+}
+
+static int full_cancel_trace_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    (void)run;
+    (void)workers;
+    (void)parallel;
+    return 0;
+}
+
+static int full_cancel_trace_tests(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'T')->input->tests;
+}
+
+static int full_cancel_trace_history(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'H')->input->history;
+}
+
+static int full_cancel_trace_cancelled(cbm_full_build_t *run) {
+    full_cancel_trace_t *trace = full_cancel_trace_step(run, 'C');
+    size_t poll = trace->polls++;
+    if (trace->injected || poll >= sizeof(trace->input->polls) / sizeof(trace->input->polls[0])) {
+        return CBM_NOT_FOUND;
+    }
+    return trace->input->polls[poll];
+}
+
+static void full_cancel_trace_predump(cbm_full_build_t *run) {
+    (void)full_cancel_trace_step(run, 'P');
+}
+
+static void full_cancel_trace_inject(cbm_full_build_t *run) {
+    full_cancel_trace_t *trace = full_cancel_trace_step(run, 'I');
+    trace->injected = trace->input->inject_cancel;
+}
+
+static int full_cancel_trace_write(cbm_full_build_t *run) {
+    return full_cancel_trace_step(run, 'W')->input->write;
+}
+
+TEST(pipeline_full_build_cancellation_order) {
+    static const cbm_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .structure = full_cancel_trace_structure,
+        .workers = full_cancel_trace_workers,
+        .observe_frozen_workers = full_cancel_trace_frozen_workers,
+        .extract = full_cancel_trace_extract,
+        .tests = full_cancel_trace_tests,
+        .history = full_cancel_trace_history,
+        .cancelled = full_cancel_trace_cancelled,
+        .predump = full_cancel_trace_predump,
+        .inject_predump_cancel = full_cancel_trace_inject,
+        .stage_write = full_cancel_trace_write,
+    };
+    static const full_cancel_case_t cases[] = {
+        {0, 0, {0, 0, 0}, false, 0, 0, "TCHCPICW"},
+        {0, 0, {0, 0, 0}, false, 19, 19, "TCHCPICW"},
+        {-17, 0, {0, 0, 0}, false, 0, -17, "TC"},
+        {17, 0, {0, 0, 0}, false, 0, 17, "TC"},
+        {-17, 0, {7, 0, 0}, false, 0, CBM_NOT_FOUND, "TC"},
+        {0, 0, {7, 7, 0}, false, 0, CBM_NOT_FOUND, "TCC"},
+        {0, 41, {7, 0, 0}, false, 0, 0, "TCCPICW"},
+        {0, -41, {0, 0, 0}, false, 0, -41, "TCHC"},
+        {0, 41, {0, 0, 0}, false, 0, 41, "TCHC"},
+        {0, -41, {0, 7, 0}, false, 0, CBM_NOT_FOUND, "TCHC"},
+        {0, 0, {0, 7, 0}, false, 0, CBM_NOT_FOUND, "TCHC"},
+        {0, 0, {0, 0, 7}, false, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "TCHCPIC"},
+        {0, 0, {0, 0, 0}, true, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "TCHCPIC"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        full_cancel_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_full_build((cbm_full_build_t *)&trace, &ops, 1, 50, false);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+    }
+    PASS();
+}
+
+typedef struct {
+    full_extract_trace_t extract;
+    int configured_workers;
+    int observed_workers;
+    int structure_status;
+} full_worker_trace_t;
+
+static int full_worker_trace_structure(cbm_full_build_t *run) {
+    full_worker_trace_t *trace = (full_worker_trace_t *)run;
+    full_extract_trace_step(&trace->extract, 'B');
+    return trace->structure_status;
+}
+
+static int full_worker_trace_width(cbm_full_build_t *run) {
+    full_worker_trace_t *trace = (full_worker_trace_t *)run;
+    full_extract_trace_step(&trace->extract, 'W');
+    return trace->configured_workers;
+}
+
+static void full_worker_trace_observe(cbm_full_build_t *run, int workers) {
+    full_worker_trace_t *trace = (full_worker_trace_t *)run;
+    full_extract_trace_step(&trace->extract, 'F');
+    trace->observed_workers = workers;
+}
+
+TEST(pipeline_full_build_worker_selection) {
+    static const cbm_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .structure = full_worker_trace_structure,
+        .workers = full_worker_trace_width,
+        .observe_frozen_workers = full_worker_trace_observe,
+        .extract = full_extract_trace_extract,
+        /* The extraction callback returns a sentinel to stop before these phases. */
+        .tests = full_extract_trace_cancelled,
+        .history = full_extract_trace_cancelled,
+        .cancelled = full_extract_trace_cancelled,
+        .predump = full_extract_trace_prune,
+        .inject_predump_cancel = full_extract_trace_prune,
+        .stage_write = full_extract_trace_cancelled,
+    };
+    static const struct {
+        bool frozen;
+        int files;
+        int configured_workers;
+        int expected_workers;
+        int structure_status;
+        const char *steps;
+    } cases[] = {
+        {false, 50, 2, 2, 0, "BWS"},
+        {false, 51, 2, 2, 0, "BWP"},
+        {false, 51, 1, 1, 0, "BWS"},
+        {true, 50, 8, 1, 0, "BFS"},
+        {true, 51, 8, 1, 0, "BFS"},
+        {true, 65, 8, 1, 0, "BFS"},
+        {false, 51, 2, 0, -23, "B"},
+        {true, 65, 8, 0, 17, "B"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        full_worker_trace_t trace = {
+            .extract = {.extracted = -41},
+            .configured_workers = cases[i].configured_workers,
+            .structure_status = cases[i].structure_status,
+        };
+        int rc = cbm_rust_full_build((cbm_full_build_t *)&trace, &ops, cases[i].files, 50,
+                                     cases[i].frozen);
+        int expected_rc = cases[i].structure_status ? cases[i].structure_status : -41;
+        ASSERT_EQ(rc, expected_rc);
+        ASSERT_EQ(trace.extract.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.extract.steps, cases[i].steps);
+        ASSERT_EQ(trace.extract.workers, cases[i].expected_workers);
+        int observed = cases[i].frozen && !cases[i].structure_status ? 1 : 0;
+        ASSERT_EQ(trace.observed_workers, observed);
+    }
+    PASS();
+}
+
 TEST(pipeline_full_extract_completion_order) {
     static const cbm_full_extract_ops_t ops = {
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
@@ -12909,60 +13363,88 @@ TEST(pipeline_stage_install_rename_failure_keeps_destination_and_releases_owner)
     PASS();
 }
 
-/* A failure after graph serialization but before metadata/publication must
- * discard only the staged generation. The final path remains the complete old
- * graph and a clean retry converges. */
-TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation) {
-    char tmp[256];
-    snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_full_fail_XXXXXX");
+static int check_full_postdump_preserves_previous_generation(bool cancel) {
+    char tmp[] = "/tmp/cbm_publish_full_postdump_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     write_temp_file(tmp, "generation.py", "def BeforeFullPersist():\n    return 1\n");
-    char db_path[512];
+    char db_path[512], artifact_path[512];
     snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
+    snprintf(artifact_path, sizeof(artifact_path), "%s/%s/%s", tmp, CBM_ARTIFACT_DIR,
+             CBM_ARTIFACT_FILENAME);
 
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(baseline);
+    cbm_pipeline_set_persistence(baseline, true);
     ASSERT_EQ(cbm_pipeline_run(baseline), 0);
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
     cbm_pipeline_free(baseline);
 
+    const char *paths[] = {db_path, artifact_path};
+    unsigned char *before[2] = {0};
+    size_t before_size[2] = {0};
+    for (size_t i = 0; i < 2; i++) {
+        before[i] = read_file_bytes(paths[i], &before_size[i]);
+        ASSERT_NOT_NULL(before[i]);
+        ASSERT_GT(before_size[i], 0);
+    }
+
     write_temp_file(tmp, "generation.py",
                     "def AfterFullPersist():\n    return 2\n# changed generation\n");
-    cbm_pipeline_incremental_test_fail_after_stage_dump_once();
     cbm_pipeline_t *faulted = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(faulted);
+    cbm_pipeline_set_persistence(faulted, true);
+    if (cancel) {
+        cbm_pipeline_incremental_test_cancel_after_stage_dump_once();
+    } else {
+        cbm_pipeline_incremental_test_fail_after_stage_dump_once();
+    }
     int faulted_rc = cbm_pipeline_run(faulted);
     cbm_pipeline_free(faulted);
-    int faulted_before = -1;
-    int faulted_after = -1;
+    bool preserved = true;
+    for (size_t i = 0; i < 2; i++) {
+        size_t size = 0;
+        unsigned char *after = read_file_bytes(paths[i], &size);
+        preserved &= after && size == before_size[i] && memcmp(before[i], after, size) == 0;
+        free(before[i]);
+        free(after);
+    }
+    int faulted_before = -1, faulted_after = -1;
     observe_named_generation(db_path, project, "BeforeFullPersist", "AfterFullPersist",
                              &faulted_before, &faulted_after);
-    int faulted_stage_count = count_generation_stage_artifacts(tmp, "generation.db");
+    int faulted_stages = count_generation_stage_artifacts(tmp, "generation.db");
 
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(retry);
+    cbm_pipeline_set_persistence(retry, true);
     int retry_rc = cbm_pipeline_run(retry);
     cbm_pipeline_free(retry);
-    int retry_before = -1;
-    int retry_after = -1;
+    int retry_before = -1, retry_after = -1;
     observe_named_generation(db_path, project, "BeforeFullPersist", "AfterFullPersist",
                              &retry_before, &retry_after);
-    int retry_stage_count = count_generation_stage_artifacts(tmp, "generation.db");
-    cbm_pipeline_incremental_test_reset_faults();
+    int retry_stages = count_generation_stage_artifacts(tmp, "generation.db");
     th_rmtree(tmp);
 
-    ASSERT_EQ(faulted_rc, CBM_PIPELINE_PERSIST_FAILED);
+    ASSERT_EQ(faulted_rc, cancel ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED);
+    ASSERT_TRUE(preserved);
     ASSERT_EQ(faulted_before, 1);
     ASSERT_EQ(faulted_after, 0);
-    ASSERT_EQ(faulted_stage_count, 0);
+    ASSERT_EQ(faulted_stages, 0);
     ASSERT_EQ(retry_rc, 0);
     ASSERT_EQ(retry_before, 0);
     ASSERT_EQ(retry_after, 1);
-    ASSERT_EQ(retry_stage_count, 0);
+    ASSERT_EQ(retry_stages, 0);
     PASS();
+}
+
+TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation) {
+    return check_full_postdump_preserves_previous_generation(false);
+}
+
+TEST(pipeline_full_cancel_after_stage_dump_preserves_previous_generation) {
+    return check_full_postdump_preserves_previous_generation(true);
 }
 
 /* An incremental request can fall back to a full dump. A failure after
@@ -34015,6 +34497,315 @@ TEST(pipeline_promoted_snapshot_limit_preserves_live_generation) {
     PASS();
 }
 
+typedef struct {
+    char **excluded;
+    int excluded_count;
+    cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool tools_excluded;
+    bool root_ignored;
+    bool tools_file_ignored;
+} rediscovery_reporting_t;
+
+static rediscovery_reporting_t read_rediscovery_reporting(cbm_pipeline_t *pipeline) {
+    rediscovery_reporting_t report = {0};
+    cbm_pipeline_get_excluded(pipeline, &report.excluded, &report.excluded_count);
+    cbm_pipeline_get_ignored(pipeline, &report.ignored, &report.ignored_count,
+                             &report.ignored_total);
+    for (int i = 0; i < report.excluded_count; i++) {
+        report.tools_excluded |= strcmp(report.excluded[i], "tools") == 0;
+    }
+    for (int i = 0; i < report.ignored_count; i++) {
+        const cbm_ignored_file_t *row = &report.ignored[i];
+        if (strcmp(row->reason, "cbmignore") == 0) {
+            report.root_ignored |= strcmp(row->rel_path, "root_ignore.go") == 0;
+            report.tools_file_ignored |= strcmp(row->rel_path, "tools/tool_ignore.go") == 0;
+        }
+    }
+    return report;
+}
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_index_resource_policy_t policy;
+    bool cancel_after_success;
+    int fallback_count;
+    int rediscovered_count;
+    int full_build_count;
+    bool effective_mode_seen;
+    bool cancelled_after_two_files;
+    rediscovery_reporting_t requested;
+    rediscovery_reporting_t effective;
+} rediscovery_fault_t;
+
+static CBM_TLS rediscovery_fault_t *g_rediscovery_fault;
+
+static void observe_rediscovery_fault(const char *line) {
+    observe_artifact_publish_log(line);
+    rediscovery_fault_t *fault = g_rediscovery_fault;
+    if (strstr(line, "msg=incremental.force_full ") && strstr(line, "reason=mode_downgrade_changed")) {
+        fault->fallback_count++;
+        fault->requested = read_rediscovery_reporting(fault->pipeline);
+        if (!fault->cancel_after_success) {
+            /* Discovery and the promoted snapshot used the original cap of
+             * two. The effective walk is the first to see the smaller cap. */
+            fault->policy.max_files.value = 1;
+            cbm_pipeline_set_resource_policy(fault->pipeline, &fault->policy);
+        }
+    } else if (strstr(line, "msg=pipeline.rediscover ")) {
+        fault->rediscovered_count++;
+        fault->effective_mode_seen = strstr(line, "requested_mode=fast ") &&
+                                     strstr(line, "effective_mode=full ");
+        if (fault->cancel_after_success && strstr(line, " files=2")) {
+            fault->effective = read_rediscovery_reporting(fault->pipeline);
+            fault->cancelled_after_two_files = true;
+            cbm_pipeline_cancel(fault->pipeline);
+        }
+    } else if (strstr(line, "msg=pipeline.full_build_driver ")) {
+        fault->full_build_count++;
+    }
+}
+
+static int run_with_rediscovery_fault(rediscovery_fault_t *fault,
+                                      artifact_publish_observer_t *publish) {
+    cbm_pipeline_set_rename_hook_for_tests(fault->pipeline, observe_successful_publish_rename,
+                                          publish);
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    g_rediscovery_fault = fault;
+    g_artifact_publish_observer = publish;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink_ex(observe_rediscovery_fault, CBM_LOG_SINK_REPLACE);
+    int rc = cbm_pipeline_run(fault->pipeline);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    g_artifact_publish_observer = NULL;
+    g_rediscovery_fault = NULL;
+    return rc;
+}
+
+static int check_rediscovery_preserves_live_generation(bool cancel_after_success) {
+    char tmp[] = "/tmp/cbm_rediscovery_admission_XXXXXX";
+    char repo[256], db[512], artifact_path[512], imported[512];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(repo, sizeof(repo), "%s/source", tmp);
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    snprintf(artifact_path, sizeof(artifact_path), "%s/%s/%s", repo, CBM_ARTIFACT_DIR,
+             CBM_ARTIFACT_FILENAME);
+    snprintf(imported, sizeof(imported), "%s/imported.db", tmp);
+    ASSERT_TRUE(cbm_mkdir_p(repo, 0755));
+    ASSERT_TRUE(cbm_mkdir_p(TH_PATH(repo, "tools"), 0755));
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "main.go"), "package main\n\nfunc main() {}\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, ".cbmignore"), "root_ignore.go\ntools/tool_ignore.go\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "root_ignore.go"), "package main\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/tool_ignore.go"), "package tools\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/util.go"),
+                            "package tools\n\nfunc StoredBefore() string { return \"old\" }\n"),
+              0);
+
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    cbm_pipeline_set_persistence(pipeline, true);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char *project = strdup(cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+    ASSERT_NOT_NULL(project);
+    ASSERT_TRUE(cbm_artifact_exists(repo));
+
+    const char *preserve_paths[] = {db, artifact_path};
+    unsigned char *before[2] = {0};
+    size_t before_size[2] = {0};
+    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
+        before[i] = read_file_bytes(preserve_paths[i], &before_size[i]);
+        ASSERT_NOT_NULL(before[i]);
+        ASSERT_GT(before_size[i], 0);
+    }
+
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/util.go"),
+                            "package tools\n\nfunc StoredAfter() string { return \"new\" }\n"),
+              0);
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    rediscovery_fault_t fault = {.pipeline = pipeline, .cancel_after_success = cancel_after_success};
+    cbm_index_policy_init(&fault.policy);
+    fault.policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 2};
+    cbm_pipeline_set_resource_policy(pipeline, &fault.policy);
+
+    artifact_publish_observer_t publish = {0};
+    int rc = run_with_rediscovery_fault(&fault, &publish);
+    cbm_index_resource_violation_t violation = {0};
+    cbm_pipeline_get_resource_violation(pipeline, &violation);
+    rediscovery_reporting_t restored = read_rediscovery_reporting(pipeline);
+
+    cbm_incremental_route_t failed_route = cbm_pipeline_incremental_test_last_route();
+    cbm_index_mode_t failed_mode = cbm_pipeline_get_mode(pipeline);
+    bool restored_arrays = restored.excluded == fault.requested.excluded &&
+                           restored.ignored == fault.requested.ignored;
+    cbm_pipeline_free(pipeline);
+    int failed_stage_count = count_generation_stage_artifacts(tmp, "live.db");
+    bool live_unchanged = true;
+    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
+        size_t size = 0;
+        unsigned char *after = read_file_bytes(preserve_paths[i], &size);
+        live_unchanged &= after && size == before_size[i] && memcmp(before[i], after, size) == 0;
+        free(before[i]);
+        free(after);
+    }
+
+    cbm_pipeline_incremental_test_reset_faults();
+    observed_fast_run_t retry = run_observed_fast_pipeline(repo, db);
+    int old_nodes = -1, new_nodes = -1;
+    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
+    bool still_full = stored_mode_is_full(db, project);
+    imported_generation_t retry_artifact = import_artifact_generation(repo, imported, project);
+    int retry_stage_count = count_generation_stage_artifacts(tmp, "live.db");
+    cbm_pipeline_incremental_test_reset_faults();
+    free(project);
+    th_rmtree(tmp);
+
+    ASSERT_EQ(fault.fallback_count, 1);
+    ASSERT_EQ(fault.rediscovered_count, 1);
+    ASSERT_TRUE(fault.effective_mode_seen);
+    ASSERT_EQ(failed_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(failed_mode, CBM_MODE_FULL);
+    ASSERT_EQ(fault.full_build_count, 0);
+    ASSERT_EQ(publish.rename_calls, 0);
+    ASSERT_EQ(publish.export_count, 0);
+    if (cancel_after_success) {
+        ASSERT_TRUE(fault.cancelled_after_two_files);
+        ASSERT_EQ(rc, CBM_NOT_FOUND);
+        ASSERT_FALSE(fault.effective.tools_excluded);
+        ASSERT_TRUE(fault.effective.root_ignored && fault.effective.tools_file_ignored);
+        ASSERT_EQ(fault.effective.ignored_count, 2);
+        ASSERT_EQ(fault.effective.ignored_total, 2);
+        ASSERT_EQ(violation.observed, 0);
+    } else {
+        ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+        ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
+        ASSERT_EQ(violation.observed, 2);
+        ASSERT_EQ(violation.limit, 1);
+    }
+    ASSERT_TRUE(restored_arrays);
+    ASSERT_EQ(restored.excluded_count, fault.requested.excluded_count);
+    ASSERT_EQ(restored.ignored_count, 1);
+    ASSERT_EQ(restored.ignored_total, 1);
+    ASSERT_EQ(restored.ignored_count, fault.requested.ignored_count);
+    ASSERT_EQ(restored.ignored_total, fault.requested.ignored_total);
+    ASSERT_TRUE(restored.tools_excluded && restored.root_ignored && !restored.tools_file_ignored);
+    ASSERT_EQ(failed_stage_count, 0);
+    ASSERT_TRUE(live_unchanged);
+    ASSERT_EQ(retry_stage_count, 0);
+
+    ASSERT_EQ(retry.rc, 0);
+    ASSERT_EQ(retry.route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(retry.tools_excluded && still_full);
+    ASSERT_EQ(retry.publish.rename_calls, 1);
+    ASSERT_EQ(retry.publish.export_count, 1);
+    ASSERT_EQ(retry.publish.exports_before_publish, 0);
+    ASSERT_EQ(old_nodes, 0);
+    ASSERT_EQ(new_nodes, 1);
+    ASSERT_EQ(retry_artifact.rc, 0);
+    ASSERT_EQ(retry_artifact.before_nodes, 0);
+    ASSERT_EQ(retry_artifact.after_nodes, 1);
+    PASS();
+}
+
+TEST(pipeline_rediscovery_limit_preserves_live_generation) {
+    return check_rediscovery_preserves_live_generation(false);
+}
+
+TEST(pipeline_rediscovery_cancel_preserves_live_generation) {
+    return check_rediscovery_preserves_live_generation(true);
+}
+
+static int check_fast_preserves_moderate_coverage(bool legacy) {
+    char tmp[] = "/tmp/cbm_moderate_coverage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    write_temp_file(tmp, "generation.py", "def ModerateBefore():\n    return 1\n");
+
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_MODERATE);
+    ASSERT_NOT_NULL(pipeline);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char project[256];
+    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+
+    if (legacy) {
+        cbm_store_t *store = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(store);
+        cbm_coverage_row_t *rows = NULL;
+        int count = 0;
+        cbm_coverage_meta_t meta = {0};
+        ASSERT_EQ(cbm_store_coverage_get(store, project, &rows, &count), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_coverage_meta_get(store, project, &meta), CBM_STORE_OK);
+        ASSERT_STR_EQ(meta.index_mode, "moderate");
+        meta.coverage_version = CBM_SEMANTIC_INDEX_VERSION - 1;
+        ASSERT_EQ(cbm_store_coverage_replace_ex(store, project, rows, count, &meta), CBM_STORE_OK);
+        cbm_store_free_coverage(rows, count);
+        cbm_store_coverage_meta_clear(&meta);
+        cbm_store_close(store);
+    } else {
+        write_temp_file(tmp, "generation.py", "def ModerateAfter():\n    return 2\n");
+    }
+
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    int rc = cbm_pipeline_run(pipeline);
+    cbm_index_mode_t mode = cbm_pipeline_get_mode(pipeline);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_free(pipeline);
+    int before = -1, after = -1;
+    observe_named_generation(db, project, "ModerateBefore", "ModerateAfter", &before, &after);
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_coverage_meta_t meta = {0};
+    int meta_rc = cbm_store_coverage_meta_get(store, project, &meta);
+    bool stored_moderate = meta.index_mode && strcmp(meta.index_mode, "moderate") == 0;
+    int version = meta.coverage_version;
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_close(store);
+
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    int retry_rc = cbm_pipeline_run(pipeline);
+    cbm_index_mode_t retry_mode = cbm_pipeline_get_mode(pipeline);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_free(pipeline);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(mode, CBM_MODE_MODERATE);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(meta_rc, CBM_STORE_OK);
+    ASSERT_TRUE(stored_moderate);
+    ASSERT_EQ(version, CBM_SEMANTIC_INDEX_VERSION);
+    ASSERT_EQ(before, legacy ? 1 : 0);
+    ASSERT_EQ(after, legacy ? 0 : 1);
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_mode, CBM_MODE_MODERATE);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_NOOP);
+    PASS();
+}
+
+TEST(pipeline_fast_preserves_moderate_coverage_after_edit) {
+    return check_fast_preserves_moderate_coverage(false);
+}
+
+TEST(pipeline_fast_promotes_before_legacy_moderate_coverage_rebuild) {
+    return check_fast_preserves_moderate_coverage(true);
+}
+
 TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete) {
     char tmpdir[256];
     char artifact_tmpdir[256];
@@ -39179,7 +39970,11 @@ SUITE(pipeline) {
  * the default all-suite run still executes it. */
 SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_promoted_snapshot_limit_preserves_live_generation);
+    RUN_TEST(pipeline_rediscovery_limit_preserves_live_generation);
+    RUN_TEST(pipeline_rediscovery_cancel_preserves_live_generation);
     RUN_TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete);
+    RUN_TEST(pipeline_fast_preserves_moderate_coverage_after_edit);
+    RUN_TEST(pipeline_fast_promotes_before_legacy_moderate_coverage_rebuild);
     RUN_TEST(pipeline_incremental_repoints_call_reference_without_stale_edge);
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
     RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
@@ -39295,6 +40090,10 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
+    RUN_TEST(pipeline_staged_incremental_admission);
+    RUN_TEST(pipeline_incremental_exact_generation_proof);
+    RUN_TEST(pipeline_full_build_cancellation_order);
+    RUN_TEST(pipeline_full_build_worker_selection);
     RUN_TEST(pipeline_full_extract_completion_order);
     RUN_TEST(pipeline_full_extract_completion_real_routes);
     RUN_TEST(pipeline_parallel_extract_aggregation_order);
@@ -39314,6 +40113,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_full_cancel_after_destination_prepare_preserves_previous_generation);
     RUN_TEST(pipeline_stage_install_rename_failure_keeps_destination_and_releases_owner);
     RUN_TEST(pipeline_full_persist_failure_after_stage_dump_preserves_previous_generation);
+    RUN_TEST(pipeline_full_cancel_after_stage_dump_preserves_previous_generation);
     RUN_TEST(pipeline_incremental_persist_failure_preserves_previous_generation_and_retries);
     RUN_TEST(pipeline_incremental_successful_publication_preserves_adr);
     RUN_TEST(pipeline_adr_migrates_from_legacy_graph_row);

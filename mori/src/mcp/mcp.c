@@ -4144,12 +4144,7 @@ enum {
     BM25_COL_END = 6,
     BM25_COL_RANK = 7,
     BM25_SQL_AUTO_LEN = -1,
-    /* Inner FTS5 candidate cap.  SQLite can early-terminate a plain FTS5 query
-     * (no JOIN/WHERE on outer table) of the form:
-     *   SELECT rowid, bm25() FROM nodes_fts WHERE MATCH ? ORDER BY bm25() LIMIT N
-     * By fetching only the top BM25_INNER_LIMIT candidates from the FTS5 index
-     * and then joining/filtering/re-ranking those, we bound all work to O(N) where
-     * N = BM25_INNER_LIMIT rather than the full match set size. */
+    /* Cap the stable FTS window before applying the extra boosts and paging. */
     BM25_INNER_LIMIT = 2000,
     /* Longest label spliced into the MATCH pre-filter; real labels are short
      * identifiers, so anything longer simply skips the pre-filter. */
@@ -14379,6 +14374,34 @@ static void visit_doc_candidates(cbm_store_t *store, const char *project,
     }
     cbm_store_doc_candidates_free(rows, count);
 }
+
+/* Keep in sync with TreeBuffer in file_outline/request.rs and Node and Candidate
+ * in snippet_window/response/native.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_sb_t) == 32 && _Alignof(cbm_sb_t) == 8 &&
+                   offsetof(cbm_sb_t, buf) == 0 && offsetof(cbm_sb_t, len) == 8 &&
+                   offsetof(cbm_sb_t, cap) == 16 && offsetof(cbm_sb_t, oom) == 24,
+               "Rust file-outline buffer layout");
+_Static_assert(sizeof(cbm_node_t) == 64 && _Alignof(cbm_node_t) == 8 &&
+                   offsetof(cbm_node_t, id) == 0 && offsetof(cbm_node_t, project) == 8 &&
+                   offsetof(cbm_node_t, label) == 16 && offsetof(cbm_node_t, name) == 24 &&
+                   offsetof(cbm_node_t, qualified_name) == 32 &&
+                   offsetof(cbm_node_t, file_path) == 40 &&
+                   offsetof(cbm_node_t, start_line) == 48 && offsetof(cbm_node_t, end_line) == 52 &&
+                   offsetof(cbm_node_t, properties_json) == 56,
+               "Rust file-outline node layout");
+_Static_assert(sizeof(cbm_mcp_snippet_candidate_t) == 48 &&
+                   _Alignof(cbm_mcp_snippet_candidate_t) == 8 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, node) == 0 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, probability) == 8 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, kind) == 16 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, position) == 24 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, shared_terms) == 32 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, name_tokens) == 36 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, has_shared_terms) == 40 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, has_name_tokens) == 41,
+               "Rust file-outline candidate layout");
+#endif
 
 void cbm_mcp_snippet_visit_candidates(cbm_store_t *store, const cbm_node_t *node, bool by_section,
                                       cbm_mcp_snippet_candidate_sink_fn emit, void *context) {
