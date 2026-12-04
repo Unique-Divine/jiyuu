@@ -34015,6 +34015,224 @@ TEST(pipeline_promoted_snapshot_limit_preserves_live_generation) {
     PASS();
 }
 
+typedef struct {
+    char **excluded;
+    int excluded_count;
+    cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool tools_excluded;
+    bool root_ignored;
+    bool tools_file_ignored;
+} rediscovery_reporting_t;
+
+static rediscovery_reporting_t read_rediscovery_reporting(cbm_pipeline_t *pipeline) {
+    rediscovery_reporting_t report = {0};
+    cbm_pipeline_get_excluded(pipeline, &report.excluded, &report.excluded_count);
+    cbm_pipeline_get_ignored(pipeline, &report.ignored, &report.ignored_count,
+                             &report.ignored_total);
+    for (int i = 0; i < report.excluded_count; i++) {
+        report.tools_excluded |= strcmp(report.excluded[i], "tools") == 0;
+    }
+    for (int i = 0; i < report.ignored_count; i++) {
+        const cbm_ignored_file_t *row = &report.ignored[i];
+        if (strcmp(row->reason, "cbmignore") == 0) {
+            report.root_ignored |= strcmp(row->rel_path, "root_ignore.go") == 0;
+            report.tools_file_ignored |= strcmp(row->rel_path, "tools/tool_ignore.go") == 0;
+        }
+    }
+    return report;
+}
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_index_resource_policy_t policy;
+    bool cancel_after_success;
+    int fallback_count;
+    int rediscovered_count;
+    int full_build_count;
+    bool effective_mode_seen;
+    bool cancelled_after_two_files;
+    rediscovery_reporting_t requested;
+    rediscovery_reporting_t effective;
+} rediscovery_fault_t;
+
+static CBM_TLS rediscovery_fault_t *g_rediscovery_fault;
+
+static void observe_rediscovery_fault(const char *line) {
+    observe_artifact_publish_log(line);
+    rediscovery_fault_t *fault = g_rediscovery_fault;
+    if (strstr(line, "msg=incremental.force_full ") && strstr(line, "reason=mode_downgrade_changed")) {
+        fault->fallback_count++;
+        fault->requested = read_rediscovery_reporting(fault->pipeline);
+        if (!fault->cancel_after_success) {
+            /* Discovery and the promoted snapshot used the original cap of
+             * two. The effective walk is the first to see the smaller cap. */
+            fault->policy.max_files.value = 1;
+            cbm_pipeline_set_resource_policy(fault->pipeline, &fault->policy);
+        }
+    } else if (strstr(line, "msg=pipeline.rediscover ")) {
+        fault->rediscovered_count++;
+        fault->effective_mode_seen = strstr(line, "requested_mode=fast ") &&
+                                     strstr(line, "effective_mode=full ");
+        if (fault->cancel_after_success && strstr(line, " files=2")) {
+            fault->effective = read_rediscovery_reporting(fault->pipeline);
+            fault->cancelled_after_two_files = true;
+            cbm_pipeline_cancel(fault->pipeline);
+        }
+    } else if (strstr(line, "msg=pipeline.full_build_driver ")) {
+        fault->full_build_count++;
+    }
+}
+
+static int run_with_rediscovery_fault(rediscovery_fault_t *fault,
+                                      artifact_publish_observer_t *publish) {
+    cbm_pipeline_set_rename_hook_for_tests(fault->pipeline, observe_successful_publish_rename,
+                                          publish);
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    g_rediscovery_fault = fault;
+    g_artifact_publish_observer = publish;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink_ex(observe_rediscovery_fault, CBM_LOG_SINK_REPLACE);
+    int rc = cbm_pipeline_run(fault->pipeline);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    g_artifact_publish_observer = NULL;
+    g_rediscovery_fault = NULL;
+    return rc;
+}
+
+static int check_rediscovery_preserves_live_generation(bool cancel_after_success) {
+    char tmp[] = "/tmp/cbm_rediscovery_admission_XXXXXX";
+    char repo[256], db[512], artifact_path[512], imported[512];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(repo, sizeof(repo), "%s/source", tmp);
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    snprintf(artifact_path, sizeof(artifact_path), "%s/%s/%s", repo, CBM_ARTIFACT_DIR,
+             CBM_ARTIFACT_FILENAME);
+    snprintf(imported, sizeof(imported), "%s/imported.db", tmp);
+    ASSERT_TRUE(cbm_mkdir_p(repo, 0755));
+    ASSERT_TRUE(cbm_mkdir_p(TH_PATH(repo, "tools"), 0755));
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "main.go"), "package main\n\nfunc main() {}\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, ".cbmignore"), "root_ignore.go\ntools/tool_ignore.go\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "root_ignore.go"), "package main\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/tool_ignore.go"), "package tools\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/util.go"),
+                            "package tools\n\nfunc StoredBefore() string { return \"old\" }\n"),
+              0);
+
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    cbm_pipeline_set_persistence(pipeline, true);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char *project = strdup(cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+    ASSERT_NOT_NULL(project);
+    ASSERT_TRUE(cbm_artifact_exists(repo));
+
+    const char *preserve_paths[] = {db, artifact_path};
+    unsigned char *before[2] = {0};
+    size_t before_size[2] = {0};
+    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
+        before[i] = read_file_bytes(preserve_paths[i], &before_size[i]);
+        ASSERT_NOT_NULL(before[i]);
+        ASSERT_GT(before_size[i], 0);
+    }
+
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "tools/util.go"),
+                            "package tools\n\nfunc StoredAfter() string { return \"new\" }\n"),
+              0);
+    cbm_pipeline_incremental_test_reset_faults();
+    pipeline = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    ASSERT_NOT_NULL(pipeline);
+    rediscovery_fault_t fault = {.pipeline = pipeline, .cancel_after_success = cancel_after_success};
+    cbm_index_policy_init(&fault.policy);
+    fault.policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 2};
+    cbm_pipeline_set_resource_policy(pipeline, &fault.policy);
+
+    artifact_publish_observer_t publish = {0};
+    int rc = run_with_rediscovery_fault(&fault, &publish);
+    cbm_index_resource_violation_t violation = {0};
+    cbm_pipeline_get_resource_violation(pipeline, &violation);
+    rediscovery_reporting_t restored = read_rediscovery_reporting(pipeline);
+
+    ASSERT_EQ(fault.fallback_count, 1);
+    ASSERT_EQ(fault.rediscovered_count, 1);
+    ASSERT_TRUE(fault.effective_mode_seen);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(cbm_pipeline_get_mode(pipeline), CBM_MODE_FULL);
+    ASSERT_EQ(fault.full_build_count, 0);
+    ASSERT_EQ(publish.rename_calls, 0);
+    ASSERT_EQ(publish.export_count, 0);
+    if (cancel_after_success) {
+        ASSERT_TRUE(fault.cancelled_after_two_files);
+        ASSERT_EQ(rc, CBM_NOT_FOUND);
+        ASSERT_FALSE(fault.effective.tools_excluded);
+        ASSERT_TRUE(fault.effective.root_ignored && fault.effective.tools_file_ignored);
+        ASSERT_EQ(fault.effective.ignored_count, 2);
+        ASSERT_EQ(fault.effective.ignored_total, 2);
+        ASSERT_EQ(violation.observed, 0);
+    } else {
+        ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+        ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
+        ASSERT_EQ(violation.observed, 2);
+        ASSERT_EQ(violation.limit, 1);
+    }
+    ASSERT_TRUE(restored.excluded == fault.requested.excluded);
+    ASSERT_EQ(restored.excluded_count, fault.requested.excluded_count);
+    ASSERT_TRUE(restored.ignored == fault.requested.ignored);
+    ASSERT_EQ(restored.ignored_count, 1);
+    ASSERT_EQ(restored.ignored_total, 1);
+    ASSERT_EQ(restored.ignored_count, fault.requested.ignored_count);
+    ASSERT_EQ(restored.ignored_total, fault.requested.ignored_total);
+    ASSERT_TRUE(restored.tools_excluded && restored.root_ignored && !restored.tools_file_ignored);
+    cbm_pipeline_free(pipeline);
+    ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
+    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
+        size_t size = 0;
+        unsigned char *after = read_file_bytes(preserve_paths[i], &size);
+        bool same = after && size == before_size[i] && memcmp(before[i], after, size) == 0;
+        free(before[i]);
+        free(after);
+        ASSERT_TRUE(same);
+    }
+
+    cbm_pipeline_incremental_test_reset_faults();
+    observed_fast_run_t retry = run_observed_fast_pipeline(repo, db);
+    int old_nodes = -1, new_nodes = -1;
+    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
+    bool still_full = stored_mode_is_full(db, project);
+    imported_generation_t retry_artifact = import_artifact_generation(repo, imported, project);
+    ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
+    cbm_pipeline_incremental_test_reset_faults();
+    free(project);
+    th_rmtree(tmp);
+
+    ASSERT_EQ(retry.rc, 0);
+    ASSERT_EQ(retry.route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(retry.tools_excluded && still_full);
+    ASSERT_EQ(retry.publish.rename_calls, 1);
+    ASSERT_EQ(retry.publish.export_count, 1);
+    ASSERT_EQ(retry.publish.exports_before_publish, 0);
+    ASSERT_EQ(old_nodes, 0);
+    ASSERT_EQ(new_nodes, 1);
+    ASSERT_EQ(retry_artifact.rc, 0);
+    ASSERT_EQ(retry_artifact.before_nodes, 0);
+    ASSERT_EQ(retry_artifact.after_nodes, 1);
+    PASS();
+}
+
+TEST(pipeline_rediscovery_limit_preserves_live_generation) {
+    return check_rediscovery_preserves_live_generation(false);
+}
+
+TEST(pipeline_rediscovery_cancel_preserves_live_generation) {
+    return check_rediscovery_preserves_live_generation(true);
+}
+
 TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete) {
     char tmpdir[256];
     char artifact_tmpdir[256];
@@ -39179,6 +39397,8 @@ SUITE(pipeline) {
  * the default all-suite run still executes it. */
 SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_promoted_snapshot_limit_preserves_live_generation);
+    RUN_TEST(pipeline_rediscovery_limit_preserves_live_generation);
+    RUN_TEST(pipeline_rediscovery_cancel_preserves_live_generation);
     RUN_TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete);
     RUN_TEST(pipeline_incremental_repoints_call_reference_without_stale_edge);
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
