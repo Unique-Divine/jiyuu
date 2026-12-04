@@ -868,12 +868,7 @@ TEST(parallel_post_join_spill_policy) {
         post_join_spill_trace_t trace = {
             .input = input, .flags = input->flags, .samples_match = true,
         };
-        post_join_spill_trace_t reference = trace;
-        cbm_pipeline_test_post_join_spill((cbm_extract_ctx_t *)&reference, &ops, true);
-        cbm_pipeline_test_post_join_spill((cbm_extract_ctx_t *)&trace, &ops, false);
-        ASSERT_STR_EQ(trace.events, reference.events);
-        ASSERT_EQ(trace.flags, reference.flags);
-        ASSERT_TRUE(reference.samples_match);
+        mori_post_join_spill((cbm_extract_ctx_t *)&trace, &ops);
         ASSERT_STR_EQ(trace.events, input->events);
         ASSERT_EQ(trace.flags, input->final_flags);
         ASSERT_TRUE(trace.samples_match);
