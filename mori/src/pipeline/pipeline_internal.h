@@ -2305,11 +2305,6 @@ typedef struct {
 int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
                               const cbm_staged_discovery_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
-                                       const cbm_staged_discovery_ops_t *ops, bool reference);
-#endif
-
 typedef struct {
     int discover_limit;
     int resource_limit;
