@@ -2,6 +2,7 @@
 #define CBM_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include "arena.h"
 #include "tree_sitter/api.h"
@@ -39,7 +40,7 @@ typedef enum {
 } CBMTestExtractStatus;
 
 // Language enum mirrors lang.Language in Go.
-// Order must match lang_specs.c tables.
+// Order must match the lang module in lang_specs.rs.
 typedef enum {
     CBM_LANG_GO = 0,
     CBM_LANG_PYTHON,
@@ -781,7 +782,7 @@ typedef struct {
     int cap;
 } CBMInfraBindingArray;
 
-/* A fact a Kubernetes manifest states about other objects (extract_k8s.c),
+/* A fact a Kubernetes manifest states about other objects (extract_k8s.rs),
  * resolved by the K8s pass against the objects of the source's bundle.
  *   CBM_K8S_FACT_REF: object def_index names a kind/ns/name object at a
  *     reference path (via), drawn as edge (USAGE, INFRA_MAPS, DEPENDS_ON or
@@ -831,8 +832,8 @@ typedef struct {
     const char *kind;
     const char *ns;
     const char *name;
-    const char *via;
-    const char *edge;
+    const char *via;     /* static storage, retained past result destruction */
+    const char *edge;    /* static storage, retained past result destruction */
     const char *route;
     const char *container;
     const char *key;      /* CONNECTS_TO: the environment variable addressing it */
@@ -1130,9 +1131,6 @@ typedef struct {
      * POD section index. */
     void *doc_memo;
     void *doc_pod_index;
-    /* Markdown: the settled names of the file's headings (extract_defs.c),
-     * NULL until the first heading; allocated in `scratch`. */
-    void *md_headings;
     const cbm_test_declarations_t *test_declarations; /* borrowed for this call only */
     bool test_declarations_raw_source;
     struct CBMTestDefinitionMatch *test_definition_matches; /* traversal scratch */
@@ -1302,6 +1300,14 @@ CBMFileResult *cbm_extract_file_ex_with_tests(
     const char **include_paths, const CBMMacroTable *macro_table,
     const CBMReturnTypeTable *return_type_table, const cbm_test_declarations_t *test_declarations);
 
+/* The pipeline passes its cancel token to resolution in the extraction call. */
+CBMFileResult *cbm_extract_file_ex_with_tests_cancellable(
+    const char *source, int source_len, CBMLanguage language, const char *project,
+    const char *rel_path, int64_t timeout_micros, const char **extra_defines,
+    const char **include_paths, const CBMMacroTable *macro_table,
+    const CBMReturnTypeTable *return_type_table, const cbm_test_declarations_t *test_declarations,
+    const _Atomic int *cancelled);
+
 // Free all memory associated with a result.
 void cbm_free_result(CBMFileResult *result);
 
@@ -1442,10 +1448,6 @@ void cbm_extract_definitions(CBMExtractCtx *ctx);
 /* Internal companion for embedded-language trees that contribute definitions
  * to an existing host-file Module rather than minting a second Module. */
 void cbm_extract_definitions_without_module(CBMExtractCtx *ctx);
-// dbt lineage for Jinja-templated SQL models: emits a Model def plus one usage
-// per ref()/source() call. No-op unless the file parses as SQL and actually
-// contains a dbt builtin call. Defined in extract_dbt.c.
-void cbm_extract_dbt(CBMExtractCtx *ctx);
 // PHP source with its inline-HTML regions blanked so the php_only grammar can
 // parse past `?>` (#2000). Same length and line breaks as the input; returns
 // `source` itself when nothing needs rewriting. Defined in php_inline_html.c.
@@ -1453,9 +1455,6 @@ const char *cbm_php_mask_inline_html(CBMArena *arena, const char *source, int so
 void cbm_extract_imports(CBMExtractCtx *ctx);
 void cbm_extract_usages(CBMExtractCtx *ctx);
 void cbm_extract_semantic(CBMExtractCtx *ctx);
-void cbm_extract_type_refs(CBMExtractCtx *ctx);
-void cbm_extract_env_accesses(CBMExtractCtx *ctx);
-void cbm_extract_type_assigns(CBMExtractCtx *ctx);
 void cbm_extract_channels(CBMExtractCtx *ctx);
 /* Diagrams (diagram.c): a Diagram definition per diagram -- a Markdown, reST
  * or AsciiDoc block, or a diagram file -- with a DiagramElement definition per
@@ -1463,7 +1462,7 @@ void cbm_extract_channels(CBMExtractCtx *ctx);
 void cbm_extract_diagrams(CBMExtractCtx *ctx);
 /* Is a Markdown block a diagram fence, and the labels its parser reads from
  * it (space-joined; NULL for none): a Section's text keeps those labels in
- * place of the fence (extract_markdown_section_body). */
+ * place of the fence in the section body. */
 bool cbm_diagram_fence_is_diagram(const char *source, TSNode block);
 const char *cbm_diagram_fence_labels(CBMExtractCtx *ctx, TSNode block);
 /* A diagram file (CBM_LANG_DIAGRAM): its format comes from its extension. */
@@ -1474,19 +1473,26 @@ void cbm_extract_diagram_file(CBMExtractCtx *ctx);
  * or JSON files whose root says `openapi` or `swagger`. */
 void cbm_extract_openapi(CBMExtractCtx *ctx);
 
-/* Next.js App Router route handlers (extract_nextjs.c): the HTTP verb Functions
- * a route file exports carry the route path its directories name. Self-gated:
- * TS / JS route.ts and route.js under app/ or src/app/. */
-void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
-
 /* Canonicalize route-path parameter placeholders (":id", "{id}", "<id>",
  * "${...}") to a single "{}" token so that client call sites, server handlers
  * and OpenAPI operations rendezvous on the same Route QN regardless of
  * framework syntax. Parameter names are intentionally discarded ("/u/{id}" and
- * "/u/{slug}" both canonicalize to "/u/{}"). The result never exceeds the
- * input length, so out_sz >= strlen(in) + 1 always suffices. Returns out.
- * (route_path.c) */
+ * "/u/{slug}" both canonicalize to "/u/{}"). An unmatched opener can expand,
+ * as with "/<" becoming "/{}". Output stops before a placeholder that would
+ * not fit with the terminating NUL. Returns out.
+ * (route_path.rs) */
 const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz);
+
+/* Fold Python and JS/TS call arguments over the file's string constant map. */
+bool cbm_url_fold_lang(CBMLanguage lang);
+bool cbm_url_has_literal_path(const char *url);
+void cbm_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value);
+/* Recover the literal path after an unknown base and normalize slash joins. */
+const char *cbm_url_fold_call_url(CBMExtractCtx *ctx, TSNode arg);
+/* Preserve raw separators and unresolved placeholders for non-URL strings. */
+const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg);
+/* Require a known leading value for CBMCallArg.value. */
+const char *cbm_url_fold_exact(CBMExtractCtx *ctx, TSNode arg);
 
 // Single-pass unified extraction (replaces the 7 calls above except defs+imports).
 void cbm_extract_unified(CBMExtractCtx *ctx);

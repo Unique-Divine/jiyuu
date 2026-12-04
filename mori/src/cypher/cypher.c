@@ -3258,8 +3258,8 @@ static bool rb_add_row_capped(result_builder_t *rb, rb_distinct_t *d, const char
 #define CYPHER_DEADLINE_BUDGET_MS 30000  /* 30s: generous for legit heavy queries */
 #define CYPHER_DEADLINE_CHECK_MASK 0x3FF /* sample the clock every 1024 iterations */
 
-static _Thread_local uint64_t g_cypher_deadline_ms = 0; /* absolute; 0 = disarmed */
-static _Thread_local bool g_cypher_timed_out = false;
+static _Thread_local const cbm_cypher_budget_t *g_cypher_budget;
+static _Thread_local cbm_cypher_budget_status_t g_cypher_stop;
 /* Sticky for one cbm_cypher_execute call. Unlike row_count, this survives caps
  * that happen before DISTINCT, aggregation, ORDER BY, or the final projection. */
 static _Thread_local bool g_cypher_truncated = false;
@@ -3268,44 +3268,49 @@ static _Thread_local bool g_cypher_truncated = false;
 static _Thread_local char g_cypher_scan_error[CBM_SZ_512];
 static _Thread_local int64_t g_cypher_deadline_override_ms = -1; /* test hook; <0 = default */
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local cbm_cypher_test_clock_fn g_cypher_deadline_clock = NULL;
 
 void cbm_cypher_test_set_deadline_clock(cbm_cypher_test_clock_fn clock_fn) {
     g_cypher_deadline_clock = clock_fn;
 }
-#endif
 
 static uint64_t cypher_deadline_now(void) {
-#ifdef CBM_ENABLE_TEST_SEAMS
     if (g_cypher_deadline_clock) {
         return g_cypher_deadline_clock();
     }
-#endif
     return cbm_now_ms();
 }
 
-static void cypher_deadline_arm(void) {
-    g_cypher_timed_out = false;
-    int64_t budget = g_cypher_deadline_override_ms >= 0 ? g_cypher_deadline_override_ms
-                                                        : CYPHER_DEADLINE_BUDGET_MS;
-    g_cypher_deadline_ms = cypher_deadline_now() + (uint64_t)budget;
+cbm_cypher_budget_t cbm_cypher_budget_start(bool (*cancelled)(void *), void *context) {
+    uint64_t duration = g_cypher_deadline_override_ms >= 0 ? (uint64_t)g_cypher_deadline_override_ms
+                                                           : CYPHER_DEADLINE_BUDGET_MS;
+    return (cbm_cypher_budget_t){cypher_deadline_now() + duration, cancelled, context};
 }
 
-/* True once the query has run past its wall-clock budget. Sticky: after the
- * first trip every subsequent call returns true, so later loops short-circuit. */
-static bool cypher_deadline_exceeded(void) {
-    if (g_cypher_timed_out) {
-        return true;
+uint64_t cbm_cypher_budget_remaining_ms(const cbm_cypher_budget_t *budget) {
+    uint64_t now = cypher_deadline_now();
+    return budget && budget->deadline_ms > now ? budget->deadline_ms - now : 0;
+}
+
+cbm_cypher_budget_status_t cbm_cypher_budget_status(const cbm_cypher_budget_t *budget) {
+    if (!budget) {
+        return CBM_CYPHER_BUDGET_ACTIVE;
     }
-    if (g_cypher_deadline_ms == 0) {
-        return false;
+    if (budget->cancelled && budget->cancelled(budget->cancel_context)) {
+        return CBM_CYPHER_BUDGET_CANCELLED;
     }
-    if (cypher_deadline_now() >= g_cypher_deadline_ms) {
-        g_cypher_timed_out = true;
-        return true;
+    if (cypher_deadline_now() >= budget->deadline_ms) {
+        return CBM_CYPHER_BUDGET_DEADLINE;
     }
-    return false;
+    return CBM_CYPHER_BUDGET_ACTIVE;
+}
+
+/* Sticky so scan, expansion, and aggregation stop after the first abort. */
+static bool cypher_should_stop(void) {
+    if (g_cypher_stop == CBM_CYPHER_BUDGET_ACTIVE) {
+        g_cypher_stop = cbm_cypher_budget_status(g_cypher_budget);
+    }
+    return g_cypher_stop != CBM_CYPHER_BUDGET_ACTIVE;
 }
 
 /* Test-only: force the execution budget (ms) for subsequent queries on this
@@ -3756,7 +3761,7 @@ static void expand_pattern_rels(cbm_store_t *store, cbm_pattern_t *pat, binding_
     for (int ri = 0; ri < pat->rel_count; ri++) {
         /* #601: stop expanding further hops once the wall-clock budget is spent
          * (an unbounded expansion is exactly what blows up here). */
-        if (cypher_deadline_exceeded()) {
+        if (cypher_should_stop()) {
             return;
         }
         cbm_rel_pattern_t *rel = &pat->rels[ri];
@@ -3779,7 +3784,7 @@ static void expand_pattern_rels(cbm_store_t *store, cbm_pattern_t *pat, binding_
         int new_count = 0;
 
         for (int bi = 0; bi < *bind_count; bi++) {
-            if ((bi & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_deadline_exceeded()) {
+            if ((bi & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_should_stop()) {
                 break;
             }
             binding_t *b = &(*bindings)[bi];
@@ -4234,105 +4239,35 @@ static const char *node_keys_list(const cbm_node_t *n, char *buf, size_t buf_sz)
     return buf;
 }
 
-/* Resolve a function argument to its string value (literal or var.prop). */
-static const char *eval_func_arg(binding_t *b, const cbm_func_arg_t *a) {
-    if (a->literal) {
-        return a->literal;
-    }
-    return binding_get_virtual(b, a->variable, a->property);
+/* The native parser and binding lookup own these strings. Rust computes the
+ * scalar into the caller's scratch buffer or returns a resolved argument. */
+extern const char *mori_cypher_eval_scalar(const char *name, size_t count,
+                                         const char *(*read)(void *, size_t), void *context,
+                                         char *output, size_t size);
+
+typedef struct {
+    binding_t *binding;
+    const cbm_func_arg_t *args;
+} scalar_args_t;
+
+static const char *read_scalar_arg(void *context, size_t index) {
+    const scalar_args_t *call = context;
+    const cbm_func_arg_t *arg = &call->args[index];
+    return arg->literal ? arg->literal
+                        : binding_get_virtual(call->binding, arg->variable, arg->property);
 }
 
-/* Evaluate a multi-argument scalar function into func_buf (or a direct value). */
 static const char *eval_multiarg_func(binding_t *b, const cbm_return_item_t *item, char *buf,
                                       size_t bufsz) {
-    const char *f = item->func;
-    int n = item->arg_count;
-    if (strcmp(f, "coalesce") == 0) {
-        for (int i = 0; i < n; i++) {
-            const char *v = eval_func_arg(b, &item->args[i]);
-            if (v && v[0]) {
-                return v;
-            }
-        }
-        return "";
-    }
-    if (strcmp(f, "substring") == 0 && n >= 2) {
-        const char *s = eval_func_arg(b, &item->args[0]);
-        long start = strtol(eval_func_arg(b, &item->args[1]), NULL, CBM_DECIMAL_BASE);
-        size_t slen = strlen(s);
-        if (start < 0 || (size_t)start >= slen) {
-            return "";
-        }
-        size_t take = slen - (size_t)start;
-        if (n >= 3) {
-            long len = strtol(eval_func_arg(b, &item->args[2]), NULL, CBM_DECIMAL_BASE);
-            if (len < 0) {
-                len = 0;
-            }
-            if ((size_t)len < take) {
-                take = (size_t)len;
-            }
-        }
-        if (take >= bufsz) {
-            take = bufsz - SKIP_ONE;
-        }
-        memcpy(buf, s + start, take);
-        buf[take] = '\0';
-        return buf;
-    }
-    if ((strcmp(f, "left") == 0 || strcmp(f, "right") == 0) && n >= 2) {
-        const char *s = eval_func_arg(b, &item->args[0]);
-        long k = strtol(eval_func_arg(b, &item->args[1]), NULL, CBM_DECIMAL_BASE);
-        if (k < 0) {
-            k = 0;
-        }
-        size_t slen = strlen(s);
-        size_t take = (size_t)k < slen ? (size_t)k : slen;
-        if (take >= bufsz) {
-            take = bufsz - SKIP_ONE;
-        }
-        memcpy(buf, (strcmp(f, "left") == 0) ? s : s + (slen - take), take);
-        buf[take] = '\0';
-        return buf;
-    }
-    if (strcmp(f, "replace") == 0 && n >= 3) {
-        const char *s = eval_func_arg(b, &item->args[0]);
-        const char *from = eval_func_arg(b, &item->args[1]);
-        const char *to = eval_func_arg(b, &item->args[2]);
-        size_t fromlen = strlen(from);
-        size_t tolen = strlen(to);
-        size_t pos = 0;
-        const char *pp = s;
-        if (fromlen == 0) {
-            snprintf(buf, bufsz, "%s", s);
-            return buf;
-        }
-        while (*pp && pos < bufsz - SKIP_ONE) {
-            if (strncmp(pp, from, fromlen) == 0) {
-                size_t cpy = tolen;
-                if (pos + cpy >= bufsz) {
-                    cpy = bufsz - SKIP_ONE - pos;
-                }
-                memcpy(buf + pos, to, cpy);
-                pos += cpy;
-                pp += fromlen;
-            } else {
-                buf[pos++] = *pp++;
-            }
-        }
-        buf[pos] = '\0';
-        return buf;
-    }
-    return ""; /* wrong arity → null */
+    scalar_args_t args = {.binding = b, .args = item->args};
+    return mori_cypher_eval_scalar(item->func, (size_t)item->arg_count, read_scalar_arg, &args, buf,
+                                  bufsz);
 }
 
 static const char *project_item(binding_t *b, cbm_return_item_t *item, char *func_buf,
                                 size_t buf_sz) {
     if (item->kase) {
         return eval_case_expr(item->kase, b);
-    }
-    if (item->args) {
-        return eval_multiarg_func(b, item, func_buf, buf_sz);
     }
     /* Entity-introspection functions operate on the bound node/edge itself,
      * not on a scalar property value. */
@@ -4378,43 +4313,46 @@ static const char *project_item(binding_t *b, cbm_return_item_t *item, char *fun
             return "{}";
         }
     }
-    const char *raw = binding_get_virtual(b, item->variable, item->property);
-    if (is_scalar_value_func(item->func)) {
-        return apply_string_func(item->func, raw, func_buf, buf_sz);
+    const char *raw = item->args ? eval_multiarg_func(b, item, func_buf, buf_sz)
+                                : binding_get_virtual(b, item->variable, item->property);
+    if (!item->args && is_scalar_value_func(item->func)) {
+        raw = apply_string_func(item->func, raw, func_buf, buf_sz);
     }
-    /* Direct node/edge fields live in the binding until this row has been
-     * copied by rb_add_row. Keep those allocation-backed values intact: the
-     * fixed per-column scratch buffer exists only to stabilize computed and
-     * JSON-derived rotating-buffer values. Copying every value through it
-     * silently clipped long qualified names and paths to 511 bytes before the
-     * MCP response budget or prefix directory ever saw them. */
-    for (int i = 0; raw && raw[0] && i < b->var_count; i++) {
+    /* An empty value can still point into a rotating property slot. */
+    if (!raw || !raw[0]) {
+        return "";
+    }
+    if (raw == func_buf) {
+        return raw;
+    }
+    /* Direct fields and scalar literals outlive the row and can exceed the
+     * per-column buffer. */
+    for (int i = 0; i < item->arg_count; i++) {
+        if (raw == item->args[i].literal) {
+            return raw;
+        }
+    }
+    for (int i = 0; i < b->var_count; i++) {
         const cbm_node_t *node = &b->var_nodes[i];
         if (raw == node->project || raw == node->label || raw == node->name ||
             raw == node->qualified_name || raw == node->file_path || raw == node->properties_json) {
             return raw;
         }
     }
-    for (int i = 0; raw && raw[0] && i < b->edge_var_count; i++) {
+    for (int i = 0; i < b->edge_var_count; i++) {
         const cbm_edge_t *edge = &b->edge_vars[i];
         if (raw == edge->project || raw == edge->type || raw == edge->properties_json) {
             return raw;
         }
     }
-    /* Copy into the caller's per-column buffer. `raw` may point to node_prop's
-     * rotating scratch buffer, which the next column's projection would overwrite
-     * before rb_add_row copies the assembled row — aliasing every such column to
-     * the last value read. The per-column func_buf gives each column stable storage. */
-    if (raw && raw != func_buf && raw[0]) {
-        size_t len = strlen(raw);
-        if (len >= buf_sz) {
-            len = buf_sz - SKIP_ONE;
-        }
-        memcpy(func_buf, raw, len);
-        func_buf[len] = '\0';
-        return func_buf;
+    /* Stabilize rotating property slots before later columns can reuse them. */
+    size_t len = strlen(raw);
+    if (len >= buf_sz) {
+        len = buf_sz - SKIP_ONE;
     }
-    return raw ? raw : "";
+    memcpy(func_buf, raw, len);
+    func_buf[len] = '\0';
+    return func_buf;
 }
 
 /* Check if a function name is an aggregate */
@@ -5471,7 +5409,7 @@ static void ret_sink_feed_agg(ret_sink_t *s, binding_t *bindings, int bind_count
     for (int bi = 0; bi < bind_count && !s->done; bi++) {
         /* #601: a whole-graph GROUP BY visits every binding. Abort if we blow
          * the wall-clock budget. */
-        if (((s->fed + bi) & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_deadline_exceeded()) {
+        if (((s->fed + bi) & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_should_stop()) {
             s->done = true;
             break;
         }
@@ -6310,7 +6248,7 @@ static int execute_chunk(cbm_store_t *store, cbm_query_t *q, const char *project
 
     int first = *start_index;
     for (int i = 0; i < node_count; i++) {
-        if (((first + i) & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_deadline_exceeded()) {
+        if (((first + i) & CYPHER_DEADLINE_CHECK_MASK) == 0 && cypher_should_stop()) {
             break;
         }
         binding_t b = {0};
@@ -6372,7 +6310,7 @@ static int execute_single(cbm_store_t *store, cbm_query_t *q, const char *projec
     int start_index = 0;
     do {
         rc = execute_chunk(store, q, project, max_rows, &src, chunk, &start_index, &sink);
-    } while (rc == 0 && !src.done && !g_cypher_timed_out);
+    } while (rc == 0 && !src.done && g_cypher_stop == CBM_CYPHER_BUDGET_ACTIVE);
     start_source_close(&src);
 
     if (rc == 0) {
@@ -6631,6 +6569,12 @@ static char *check_projection_scope(const cbm_query_t *q) {
 /* The error of an execution execute_single aborted: a failed start-node scan
  * names the store's error, anything else was an allocation. */
 static char *cypher_abort_error(void) {
+    if (g_cypher_stop == CBM_CYPHER_BUDGET_CANCELLED) {
+        return heap_strdup(CBM_CYPHER_CANCELLED_ERROR);
+    }
+    if (g_cypher_stop == CBM_CYPHER_BUDGET_DEADLINE) {
+        return heap_strdup(CBM_CYPHER_DEADLINE_ERROR);
+    }
     if (g_cypher_scan_error[0]) {
         char buf[CBM_SZ_1K];
         snprintf(buf, sizeof(buf), "query aborted: reading the graph failed (%s)",
@@ -6640,15 +6584,18 @@ static char *cypher_abort_error(void) {
     return heap_strdup("query aborted: out of memory or an allocation limit was reached");
 }
 
-int cbm_cypher_execute(cbm_store_t *store, const char *query, const char *project, int max_rows,
-                       cbm_cypher_result_t *out) {
+static int cypher_execute(cbm_store_t *store, const char *query, const char *project, int max_rows,
+                          cbm_cypher_result_t *out) {
     memset(out, 0, sizeof(*out));
     g_cypher_depth_clamped = 0;
     g_cypher_trail_truncated = 0;
     g_cypher_truncated = false;
     g_cypher_regex_refused = false;
     g_cypher_scan_error[0] = '\0';
-    cypher_deadline_arm(); /* #601: start the wall-clock budget for this query */
+    if (cypher_should_stop()) {
+        out->error = cypher_abort_error();
+        return CBM_NOT_FOUND;
+    }
     /* max_rows sizes the initial binding array: non-positive means the
      * ceiling, and nothing above the ceiling is ever materialized anyway. */
     if (max_rows <= 0 || max_rows > CYPHER_RESULT_CEILING) {
@@ -6708,14 +6655,11 @@ int cbm_cypher_execute(cbm_store_t *store, const char *query, const char *projec
 
     /* #601: abort a runaway query that blew the wall-clock budget before it can
      * return a misleading partial result. Checked before the row ceiling. */
-    if (g_cypher_timed_out) {
+    if (cypher_should_stop()) {
         rb_free(&rb);
         cbm_query_free(q);
         out->truncated = g_cypher_truncated;
-        out->error =
-            heap_strdup("query exceeded the execution time limit — narrow the pattern with a WHERE "
-                        "filter, use a directed MATCH instead of an unbounded OPTIONAL MATCH, or "
-                        "add LIMIT");
+        out->error = cypher_abort_error();
         return CBM_NOT_FOUND;
     }
 
@@ -6725,7 +6669,7 @@ int cbm_cypher_execute(cbm_store_t *store, const char *query, const char *projec
         rb_free(&rb);
         cbm_query_free(q);
         out->truncated = true;
-        out->error = heap_strdup("result exceeded 100k rows — use narrower filters or add LIMIT");
+        out->error = heap_strdup(CBM_CYPHER_ROW_CEILING_ERROR);
         return CBM_NOT_FOUND;
     }
 
@@ -6767,6 +6711,22 @@ int cbm_cypher_execute(cbm_store_t *store, const char *query, const char *projec
 
     cbm_query_free(q);
     return 0;
+}
+
+int cbm_cypher_execute_with_budget(cbm_store_t *store, const char *query, const char *project,
+                                   int max_rows, cbm_cypher_result_t *out,
+                                   const cbm_cypher_budget_t *budget) {
+    g_cypher_stop = CBM_CYPHER_BUDGET_ACTIVE;
+    g_cypher_budget = budget;
+    int rc = cypher_execute(store, query, project, max_rows, out);
+    g_cypher_budget = NULL;
+    return rc;
+}
+
+int cbm_cypher_execute(cbm_store_t *store, const char *query, const char *project, int max_rows,
+                       cbm_cypher_result_t *out) {
+    const cbm_cypher_budget_t budget = cbm_cypher_budget_start(NULL, NULL);
+    return cbm_cypher_execute_with_budget(store, query, project, max_rows, out, &budget);
 }
 
 void cbm_cypher_result_free(cbm_cypher_result_t *r) {

@@ -17,6 +17,7 @@
 
 #include "pipeline/lsp_surface.h"
 #include "foundation/mem_core.h"
+#include "foundation/sanitized.h"
 #include "result_spill.h"
 #include "resolve_stats.h"
 #include "pipeline/pipeline_internal.h"
@@ -39,6 +40,7 @@
 #include "foundation/compat_fs.h"
 #include "foundation/compat.h" /* CBM_TLS */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -170,158 +172,32 @@ static const char *pxc_join_pipe(CBMArena *arena, const char *const *items) {
 /* ── Go result lists for the cross-file registrar ─────────────────
  *
  * The Go registrar reads a def's return_types as '|'-separated type texts and
- * parses each piece on its own (go_lsp.c split_pipe_types ->
- * cbm_parse_return_type_text: `*T`, `[]T`, builtins, named types). A single
+ * parses each piece in Rust as a pointer, slice, builtin, or named type. A single
  * result already is one such text. A result LIST arrives as its raw source,
  * `(*T, error)` or the named `(t *T, err error)`, which parses as nothing, so
  * pxc_go_result_list splits it into its element types. The extractor's
  * return_types are no substitute: clean_type_name strips `[]` and `*` for
  * type-reference edges, and `[]T` read as `T` mistypes `xs[0].M()`. */
 
-enum { PXC_GO_MAX_RESULTS = 16 };
+typedef char *(*pxc_go_results_alloc_fn)(void *context, size_t len);
+extern const char *mori_go_encode_results(const char *raw, void *context,
+                                          pxc_go_results_alloc_fn alloc);
 
-typedef struct {
-    const char *text;
-    size_t len;
-} pxc_span_t;
-
-static bool pxc_is_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+static char *pxc_go_results_arena_alloc(void *context, size_t len) {
+    char *result = cbm_arena_alloc(context, len);
+    /* The encoder fills this entire buffer before returning it to C. */
+    if (result) {
+        CBM_MSAN_WRITTEN(result, len);
+    }
+    return result;
 }
 
-static bool pxc_is_ident_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
-static int pxc_go_depth(char c, int depth) {
-    if (c == '(' || c == '[' || c == '{') {
-        return depth + 1;
-    }
-    if ((c == ')' || c == ']' || c == '}') && depth > 0) {
-        return depth - 1;
-    }
-    return depth;
-}
-
-static pxc_span_t pxc_trim(const char *s, size_t n) {
-    while (n > 0 && pxc_is_space(*s)) {
-        s++;
-        n--;
-    }
-    while (n > 0 && pxc_is_space(s[n - 1])) {
-        n--;
-    }
-    return (pxc_span_t){s, n};
-}
-
-/* Split `(a, b)` at its top-level commas into trimmed elements. A trailing
- * comma (a multi-line list) leaves no element. Returns the element count, or
- * -1 for text that is no result list or holds an empty element. */
-static int pxc_go_split_results(const char *raw, pxc_span_t *out) {
-    size_t n = strlen(raw);
-    if (n < 2 || raw[0] != '(' || raw[n - 1] != ')') {
-        return -1;
-    }
-    const char *s = raw + 1;
-    size_t len = n - 2;
-    int count = 0;
-    int depth = 0;
-    size_t start = 0;
-    for (size_t i = 0; i <= len; i++) {
-        bool end = i == len;
-        if (!end && (s[i] != ',' || depth != 0)) {
-            depth = pxc_go_depth(s[i], depth);
-            continue;
-        }
-        pxc_span_t e = pxc_trim(s + start, i - start);
-        if (e.len == 0 && !(end && count > 0)) {
-            return -1;
-        }
-        if (e.len > 0) {
-            if (count == PXC_GO_MAX_RESULTS) {
-                return -1;
-            }
-            out[count++] = e;
-        }
-        start = i + 1;
-    }
-    return count;
-}
-
-/* Length of the result NAME that starts an element (`err` in `err error`),
- * 0 when the element is a bare type. A type keyword is never a name: `chan T`
- * and `func() T` are types. *lone is set when the whole element is one
- * identifier: a type in `(T, error)`, a grouped name in `(a, b int)`. */
-static size_t pxc_go_result_name(pxc_span_t e, bool *lone) {
-    size_t k = 0;
-    while (k < e.len && pxc_is_ident_char(e.text[k])) {
-        k++;
-    }
-    *lone = k > 0 && k == e.len;
-    if (k == 0 || k == e.len || !pxc_is_space(e.text[k])) {
-        return 0;
-    }
-    static const char *const type_keywords[] = {"chan", "func", "map", "struct", "interface", NULL};
-    for (int i = 0; type_keywords[i]; i++) {
-        if (strlen(type_keywords[i]) == k && memcmp(e.text, type_keywords[i], k) == 0) {
-            return 0;
-        }
-    }
-    return k;
-}
-
-/* Named results: each lone name takes the type of the next `name type`
- * element, as Go groups them. Returns count, or -1 when the list is not a
- * well-formed named list. */
-static int pxc_go_named_types(CBMArena *arena, const pxc_span_t *el, int count,
-                              const char **types) {
-    int pending = 0;
-    for (int i = 0; i < count; i++) {
-        bool lone = false;
-        size_t k = pxc_go_result_name(el[i], &lone);
-        if (k == 0) {
-            if (!lone) {
-                return -1;
-            }
-            pending++;
-            continue;
-        }
-        pxc_span_t t = pxc_trim(el[i].text + k, el[i].len - k);
-        const char *type = cbm_arena_sprintf(arena, "%.*s", (int)t.len, t.text);
-        for (int j = i - pending; j <= i; j++) {
-            types[j] = type;
-        }
-        pending = 0;
-    }
-    return pending == 0 ? count : -1;
-}
-
-/* `(*T, error)` -> `*T|error`; `(t *T, err error)` -> `*T|error`;
- * `(a, b int)` -> `int|int`. NULL when raw is no result list (a single
- * result) or does not split cleanly: the caller keeps the raw text then. */
 static const char *pxc_go_result_list(CBMArena *arena, const char *raw) {
-    pxc_span_t el[PXC_GO_MAX_RESULTS];
-    int count = pxc_go_split_results(raw, el);
-    if (count <= 0) {
-        return NULL;
+    const char *list = mori_go_encode_results(raw, arena, pxc_go_results_arena_alloc);
+    if (list) {
+        cbm_log_debug("lsp.go_result_list", "implementation", "rust");
     }
-    bool named = false;
-    for (int i = 0; i < count && !named; i++) {
-        bool lone = false;
-        named = pxc_go_result_name(el[i], &lone) > 0;
-    }
-    const char *types[PXC_GO_MAX_RESULTS + 1];
-    if (named) {
-        if (pxc_go_named_types(arena, el, count, types) < 0) {
-            return NULL;
-        }
-    } else {
-        for (int i = 0; i < count; i++) {
-            types[i] = cbm_arena_sprintf(arena, "%.*s", (int)el[i].len, el[i].text);
-        }
-    }
-    types[count] = NULL;
-    return pxc_join_pipe(arena, types);
+    return list;
 }
 
 /* ── Cross-file base-class QN resolution ──────────────────────────
@@ -678,8 +554,8 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
             src->decl_namespace ? cbm_arena_strdup(arena, src->decl_namespace) : NULL;
     }
     dst->is_interface = (strcmp(label, "Interface") == 0 || strcmp(label, "Protocol") == 0);
-    /* The return-type string. The Go registrar splits it on '|' (go_lsp.c
-     * split_pipe_types), so a Go result LIST arrives split into its element
+    /* The Rust Go registrar splits return types on '|', so a Go result
+     * list must arrive split into its element
      * types: `(*T, error)` as `*T|error`, a named `(t *T)` as `*T`. The raw
      * list text did not parse, so every variable bound by a cross-file
      * multi-value or named-result call (`t, err := pkg.New()`) stayed untyped
@@ -1858,14 +1734,56 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     cbm_ht_free(resolved);
 }
 
-static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
-                               const CBMResolvedCallArray *src_out) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS int pxc_go_copies_before_fail = -1;
+static CBM_TLS _Atomic int *pxc_go_metadata_cancel_token;
+
+int cbm_pxc_test_go_copy_fail_after(int rows) {
+    int previous = pxc_go_copies_before_fail;
+    pxc_go_copies_before_fail = rows;
+    return previous;
+}
+
+void cbm_pxc_test_go_cancel_before_metadata_publish(_Atomic int *cancelled) {
+    pxc_go_metadata_cancel_token = cancelled;
+}
+#endif
+
+static bool pxc_copy_resolved_call(CBMArena *arena, CBMResolvedCall *dst,
+                                   const CBMResolvedCall *src, bool go) {
+    CBMResolvedCall copy = *src;
+    copy.caller_qn = cbm_arena_strdup(arena, src->caller_qn);
+    copy.callee_qn = cbm_arena_strdup(arena, src->callee_qn);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (go && pxc_go_copies_before_fail == 0)
+        copy.callee_qn = NULL;
+#endif
+    copy.strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
+    copy.reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
+    copy.callee_sig = dst->callee_sig;
+    if (go && (!copy.caller_qn || !copy.callee_qn || (src->strategy && !copy.strategy) ||
+               (src->reason && !copy.reason)))
+        return false;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (go && pxc_go_copies_before_fail > 0)
+        pxc_go_copies_before_fail--;
+#endif
+    *dst = copy;
+    return true;
+}
+
+static bool pxc_merge_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
+                              const CBMResolvedCallArray *src_out, bool go) {
     if (!dst_calls || !src_out)
-        return;
+        return false;
 
     CBMArena keys;
     pxc_scratch_take(PXC_SCRATCH_KEYS, &keys);
-    CBMHashTable *seen = cbm_ht_create((uint32_t)(dst_calls->count + src_out->count + 1));
+    CBMHashTable *seen = cbm_ht_create((uint32_t)dst_calls->count + (uint32_t)src_out->count + 1);
+
+    bool complete = false;
+    if (go && !seen)
+        goto done;
 
     /* Per-file Rust resolution may already have confidently matched the tail
      * of `member::call()` to a same-named local function. Once the cross pass
@@ -1875,7 +1793,7 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
      * preventing the stale local result from out-ranking manifest evidence.
      * PHP external-receiver evidence likewise supersedes a speculative local
      * row at that exact occurrence after complete typed import classification. */
-    for (int j = 0; j < src_out->count; j++) {
+    for (int j = 0; !go && j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
         if (!src->strategy ||
             (strcmp(src->strategy, "lsp_cross_crate") != 0 &&
@@ -1885,7 +1803,8 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         }
         pxc_supersede_occurrence(dst_arena, dst_calls, src);
     }
-    pxc_drop_superseded_kt_any(&keys, dst_calls, src_out);
+    if (!go)
+        pxc_drop_superseded_kt_any(&keys, dst_calls, src_out);
 
     for (int i = 0; i < dst_calls->count; i++) {
         const CBMResolvedCall *rc = &dst_calls->items[i];
@@ -1893,12 +1812,17 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
             char *k = cbm_arena_sprintf(&keys, "%u\x1f%s\x1f%s\x1f%u:%u\x1f%u", (unsigned)rc->kind,
                                         rc->caller_qn, rc->callee_qn, rc->site_start_byte,
                                         rc->site_end_byte, (unsigned)rc->source_origin);
+            if (go && !k)
+                goto done;
             if (k) {
                 void *prior = cbm_ht_get(seen, k);
                 if (!prior ||
                     rc->confidence > dst_calls->items[(int)(uintptr_t)prior - 1].confidence) {
                     const char *stored = cbm_ht_get_key(seen, k);
-                    cbm_ht_set(seen, stored ? stored : k, (void *)(uintptr_t)(i + 1));
+                    void *index = (void *)(uintptr_t)(i + 1);
+                    cbm_ht_set(seen, stored ? stored : k, index);
+                    if (go && cbm_ht_get(seen, k) != index)
+                        goto done;
                 }
             }
         }
@@ -1911,40 +1835,83 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         char *k = cbm_arena_sprintf(&keys, "%u\x1f%s\x1f%s\x1f%u:%u\x1f%u", (unsigned)src->kind,
                                     src->caller_qn, src->callee_qn, src->site_start_byte,
                                     src->site_end_byte, (unsigned)src->source_origin);
+        if (go && !k)
+            goto done;
         void *prior = k ? cbm_ht_get(seen, k) : NULL;
         if (prior) {
             CBMResolvedCall *dst = &dst_calls->items[(int)(uintptr_t)prior - 1];
-            if (src->confidence > dst->confidence) {
-                dst->caller_qn = cbm_arena_strdup(dst_arena, src->caller_qn);
-                dst->callee_qn = cbm_arena_strdup(dst_arena, src->callee_qn);
-                dst->strategy = src->strategy ? cbm_arena_strdup(dst_arena, src->strategy) : NULL;
-                dst->confidence = src->confidence;
-                dst->reason = src->reason ? cbm_arena_strdup(dst_arena, src->reason) : NULL;
-                dst->kind = src->kind;
-                dst->site_start_byte = src->site_start_byte;
-                dst->site_end_byte = src->site_end_byte;
-                dst->source_origin = src->source_origin;
-            }
+            if (src->confidence > dst->confidence &&
+                !pxc_copy_resolved_call(dst_arena, dst, src, go))
+                goto done;
             continue;
         }
         CBMResolvedCall dst = {0};
-        dst.caller_qn = cbm_arena_strdup(dst_arena, src->caller_qn);
-        dst.callee_qn = cbm_arena_strdup(dst_arena, src->callee_qn);
-        dst.strategy = src->strategy ? cbm_arena_strdup(dst_arena, src->strategy) : NULL;
-        dst.confidence = src->confidence;
-        dst.reason = src->reason ? cbm_arena_strdup(dst_arena, src->reason) : NULL;
-        dst.kind = src->kind;
-        dst.site_start_byte = src->site_start_byte;
-        dst.site_end_byte = src->site_end_byte;
-        dst.source_origin = src->source_origin;
+        if (!pxc_copy_resolved_call(dst_arena, &dst, src, go))
+            goto done;
+        int prior_count = dst_calls->count;
         cbm_resolvedcall_push(dst_calls, dst_arena, dst);
+        if (go && dst_calls->count == prior_count)
+            goto done;
         if (k) {
-            cbm_ht_set(seen, k, (void *)(uintptr_t)dst_calls->count);
+            void *index = (void *)(uintptr_t)dst_calls->count;
+            cbm_ht_set(seen, k, index);
+            if (go && cbm_ht_get(seen, k) != index)
+                goto done;
         }
     }
+    complete = true;
 
+done:
     cbm_ht_free(seen);
     pxc_scratch_give(PXC_SCRATCH_KEYS, &keys);
+    return complete;
+}
+
+static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
+                               const CBMResolvedCallArray *src_out) {
+    (void)pxc_merge_results(dst_arena, dst_calls, src_out, false);
+}
+
+/* Metadata may already own a private array. Otherwise detach before dedup,
+ * which can overwrite existing rows as well as append new ones. */
+static CBMGoResolveStatus pxc_stage_go_results(CBMFileResult *result,
+                                               CBMResolvedCallArray *staged,
+                                               const CBMResolvedCallArray *out,
+                                               const _Atomic int *cancelled) {
+    if (cancelled && atomic_load_explicit(cancelled, memory_order_relaxed))
+        return CBM_GO_RESOLVE_CANCELLED;
+    if (out->count) {
+        if (staged->count < 0 || out->count < 0 || out->count > INT_MAX - staged->count)
+            return CBM_GO_RESOLVE_FAILED;
+        int capacity = staged->count + out->count;
+        if (staged->items == result->resolved_calls.items || staged->cap < capacity) {
+            if ((size_t)capacity > SIZE_MAX / sizeof(*staged->items))
+                return CBM_GO_RESOLVE_FAILED;
+            CBMResolvedCall *rows =
+                cbm_arena_alloc(&result->arena, (size_t)capacity * sizeof(*rows));
+            if (!rows)
+                return CBM_GO_RESOLVE_FAILED;
+            if (staged->count)
+                memcpy(rows, staged->items, (size_t)staged->count * sizeof(*rows));
+            staged->items = rows;
+            staged->cap = capacity;
+        }
+        if (!pxc_merge_results(&result->arena, staged, out, true))
+            return CBM_GO_RESOLVE_FAILED;
+    }
+    if (cancelled && atomic_load_explicit(cancelled, memory_order_relaxed))
+        return CBM_GO_RESOLVE_CANCELLED;
+    return CBM_GO_RESOLVE_COMPLETE;
+}
+
+static void pxc_finish_go_results(CBMFileResult *result, CBMGoResolveStatus status,
+                                  CBMResolvedCallArray staged) {
+    if (status == CBM_GO_RESOLVE_COMPLETE) {
+        result->resolved_calls = staged;
+    } else if (status == CBM_GO_RESOLVE_FAILED) {
+        result->has_error = true;
+        result->error_msg = CBM_GO_RESOLVE_ERROR;
+    }
 }
 
 /* Merge exact synthetic call carriers produced by a cross-LSP resolver. The
@@ -2095,14 +2062,15 @@ void cbm_pxc_run_one(CBMLanguage lang, CBMFileResult *r, const char *source, int
                      const char *module_qn, CBMLSPDef *defs, int def_count, const char **imp_names,
                      const char **imp_qns, int imp_count) {
     cbm_pxc_run_one_with_php_bindings(lang, r, source, source_len, module_qn, NULL, defs, def_count,
-                                      imp_names, imp_qns, imp_count, NULL);
+                                      imp_names, imp_qns, imp_count, NULL, NULL);
 }
 
 void cbm_pxc_run_one_with_php_bindings(CBMLanguage lang, CBMFileResult *r, const char *source,
                                        int source_len, const char *module_qn, const char *rel_path,
                                        CBMLSPDef *defs, int def_count, const char **imp_names,
                                        const char **imp_qns, int imp_count,
-                                       const CBMPHPImportBindings *bindings) {
+                                       const CBMPHPImportBindings *bindings,
+                                       const _Atomic int *cancelled) {
     TSTree *tree = r->cached_tree; /* may be NULL — LSP re-parses then */
 
     CBMArena scratch;
@@ -2113,10 +2081,17 @@ void cbm_pxc_run_one_with_php_bindings(CBMLanguage lang, CBMFileResult *r, const
     memset(&synthetic_calls, 0, sizeof(synthetic_calls));
 
     switch (lang) {
-    case CBM_LANG_GO:
-        cbm_run_go_lsp_cross(&scratch, source, source_len, module_qn, rel_path, defs, def_count,
-                             imp_names, imp_qns, imp_count, tree, &out);
-        break;
+    case CBM_LANG_GO: {
+        CBMGoResolveStatus status = cbm_run_go_lsp_cross_status(
+            &scratch, source, source_len, module_qn, rel_path, defs, def_count, imp_names,
+            imp_qns, imp_count, tree, &out, cancelled);
+        CBMResolvedCallArray staged = r->resolved_calls;
+        if (status == CBM_GO_RESOLVE_COMPLETE)
+            status = pxc_stage_go_results(r, &staged, &out, cancelled);
+        pxc_finish_go_results(r, status, staged);
+        pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
+        return;
+    }
     case CBM_LANG_C:
     case CBM_LANG_CPP:
     case CBM_LANG_CUDA: {
@@ -2263,7 +2238,7 @@ void cbm_pxc_dispatch_file(CBMLanguage lang, CBMFileResult *result, const char *
     cbm_pxc_dispatch_file_with_php_bindings(lang, result, source, source_len, rel, def_module,
                                             cross_registries, module_def_index, all_defs,
                                             all_def_count, imp_keys, imp_vals, imp_count,
-                                            rust_shared_get, rust_shared_ctx, NULL);
+                                            rust_shared_get, rust_shared_ctx, NULL, NULL);
 }
 
 void cbm_pxc_dispatch_file_with_php_bindings(
@@ -2272,7 +2247,7 @@ void cbm_pxc_dispatch_file_with_php_bindings(
     const CBMModuleDefIndex *module_def_index, CBMLSPDef *all_defs, int all_def_count,
     const char **imp_keys, const char **imp_vals, int imp_count,
     CBMTypeRegistry *(*rust_shared_get)(void *), void *rust_shared_ctx,
-    const CBMPHPImportBindings *bindings) {
+    const CBMPHPImportBindings *bindings, const _Atomic int *cancelled) {
     if (result && result->lsp_skipped) {
         if (result->has_test_definition_owners) {
             cbm_pipeline_test_owner_error(result);
@@ -2304,16 +2279,26 @@ void cbm_pxc_dispatch_file_with_php_bindings(
         CBMResolvedCallArray out = {0};
         CBMCallArray synthetic_calls = {0};
         switch (lang) {
-        case CBM_LANG_GO:
-            /* Tier 3 (metadata-driven): pure lookup over the Tier-1
-             * lsp_unresolved entries -- no parse, no AST walk -- then the
-             * AST walk against the overlay (chained to the sealed base). */
-            cbm_go_fast_resolve_qualified_calls(result, prebuilt, imp_keys, imp_vals, imp_count);
-            cbm_run_go_lsp_cross_with_registry(&scratch, source, source_len, def_module, rel,
-                                               &overlay, imp_keys, imp_vals, imp_count,
-                                               result->cached_tree, &out);
-            used_prebuilt = true;
-            break;
+        case CBM_LANG_GO: {
+            CBMResolvedCallArray staged = {0};
+            CBMGoResolveStatus status = cbm_go_stage_cross_metadata(
+                result, prebuilt, imp_keys, imp_vals, imp_count, cancelled, &staged);
+            if (status == CBM_GO_RESOLVE_COMPLETE) {
+                status = cbm_run_go_lsp_cross_with_registry_status(
+                    &scratch, source, source_len, def_module, rel, &overlay, imp_keys, imp_vals,
+                    imp_count, result->cached_tree, &out, cancelled);
+#ifdef CBM_ENABLE_TEST_SEAMS
+                if (status == CBM_GO_RESOLVE_UNAVAILABLE && pxc_go_metadata_cancel_token) {
+                    atomic_store_explicit(pxc_go_metadata_cancel_token, 1, memory_order_relaxed);
+                }
+#endif
+                if (status == CBM_GO_RESOLVE_COMPLETE || status == CBM_GO_RESOLVE_UNAVAILABLE)
+                    status = pxc_stage_go_results(result, &staged, &out, cancelled);
+            }
+            pxc_finish_go_results(result, status, staged);
+            pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
+            return;
+        }
         case CBM_LANG_PYTHON: {
             CBMLSPStatus status = cbm_run_py_lsp_cross_with_registry_status(
                 &scratch, source, source_len, def_module, &overlay, imp_keys, imp_vals, imp_count,
@@ -2447,7 +2432,7 @@ void cbm_pxc_dispatch_file_with_php_bindings(
         } else {
             cbm_pxc_run_one_with_php_bindings(lang, result, source, source_len, def_module, rel,
                                               file_defs, file_def_count, imp_keys, imp_vals,
-                                              imp_count, bindings);
+                                              imp_count, bindings, cancelled);
         }
     } else if (lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX) {
         bool js;
@@ -2459,7 +2444,7 @@ void cbm_pxc_dispatch_file_with_php_bindings(
     } else {
         cbm_pxc_run_one_with_php_bindings(lang, result, source, source_len, def_module, rel,
                                           file_defs, file_def_count, imp_keys, imp_vals, imp_count,
-                                          bindings);
+                                          bindings, cancelled);
     }
     free(filtered);
 }
@@ -2618,6 +2603,8 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
     int per_lang_calls = 0;
 
     for (int i = 0; i < file_count; i++) {
+        if (ctx->cancelled && atomic_load_explicit(ctx->cancelled, memory_order_relaxed))
+            break;
         if (!cache[i])
             continue;
         if (!cbm_pipeline_test_result_ok(ctx, cache[i])) {
@@ -2678,7 +2665,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         cbm_pxc_dispatch_file_with_php_bindings(
             lang, cache[i], source, source_len, files[i].rel_path, def_modules[i],
             &cross_registries, module_def_index, all_defs, def_count, imp_keys, imp_vals, imp_count,
-            NULL, NULL, &php_bindings);
+            NULL, NULL, &php_bindings, ctx->cancelled);
         cbm_pipeline_php_vendor_names_free(&php_bindings);
         cbm_index_mark_done(files[i].rel_path);
         if (!had_error && cache[i]->has_error && ctx->pipeline)

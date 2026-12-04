@@ -701,6 +701,8 @@ export interface CoverageIndex {
     truncations: string[];
     /** All recorded root-scope rows were returned, not all repository files indexed. */
     listingComplete?: boolean;
+    /** The scope reading does not account for every path in a capped server list. */
+    inventoryCapped?: boolean;
     counts: {
         partial: number;
         skipped: number;
@@ -847,6 +849,7 @@ export function buildCoverageIndex(input: {
         }
     }
 
+    const inventoryCapped = truncations.length > 0;
     for (const scope of input.scopes ?? []) {
         for (const row of scope.entries) {
             const state = coverageStateForKind(row.kind);
@@ -869,7 +872,7 @@ export function buildCoverageIndex(input: {
         }
     }
 
-    return { records, truncations, counts, listingComplete };
+    return { records, truncations, counts, listingComplete, inventoryCapped };
 }
 
 /**

@@ -30,6 +30,7 @@
 
 #include "test_framework.h"
 #include "cbm.h"
+#include "lang_specs.h"
 #include "sql_values.h"        /* #1735 value-row scanner */
 #include "foundation/compat.h" /* cbm_setenv / cbm_unsetenv */
 #include <stdarg.h>
@@ -1861,6 +1862,270 @@ TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078) {
     PASS();
 }
 
+TEST(parser_reports_real_eof_byte_and_point) {
+    static const struct {
+        const char *source;
+        uint32_t row;
+        uint32_t column;
+    } cases[] = {
+        {"", 0, 0},
+        {"\n", 1, 0},
+        {"# caf\xc3\xa9\r\n\r\n## \xce\x94", 2, 5},
+        {"# caf\xc3\xa9\r\n\r\n## \xce\x94\n", 3, 0},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_MARKDOWN)));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint32_t length = (uint32_t)strlen(cases[i].source);
+        TSTree *tree = cbm_parse_source(parser, cases[i].source, length, (TSParseOptions){0});
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        TSPoint end = ts_node_end_point(root);
+        uint32_t end_byte = ts_node_end_byte(root);
+        bool has_error = ts_node_has_error(root);
+        ts_tree_delete(tree);
+        if (end_byte != length || end.row != cases[i].row || end.column != cases[i].column ||
+            has_error) {
+            fprintf(stderr, "  case %zu: byte %u, point %u:%u, error %d\n", i, end_byte,
+                    end.row, end.column, has_error);
+            ts_parser_delete(parser);
+            FAIL("expected the parser to report the real, clean end of the file");
+        }
+    }
+    ts_parser_delete(parser);
+    PASS();
+}
+
+static bool cancel_parse(TSParseState *state) {
+    bool *called = state->payload;
+    *called = true;
+    return true;
+}
+
+TEST(parser_preserves_progress_cancellation) {
+    static const char line[] = "int value;\n";
+    char source[512 * (sizeof(line) - 1)];
+    for (size_t offset = 0; offset < sizeof(source); offset += sizeof(line) - 1) {
+        memcpy(source + offset, line, sizeof(line) - 1);
+    }
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_C)));
+    bool called = false;
+    TSParseOptions options = {.payload = &called, .progress_callback = cancel_parse};
+    TSTree *tree = cbm_parse_source(parser, source, sizeof(source), options);
+    bool cancelled = called && !tree;
+    ts_tree_delete(tree);
+    ts_parser_reset(parser);
+    tree = cbm_parse_source(parser, source, sizeof(source), (TSParseOptions){0});
+    bool clean = tree && !ts_node_has_error(ts_tree_root_node(tree));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    ASSERT_TRUE(cancelled);
+    ASSERT_TRUE(clean);
+    PASS();
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
+                                    uint64_t wall, bool *tripped);
+
+TEST(parser_timeout_keeps_independent_strict_deadlines) {
+    static const struct {
+        uint64_t cpu;
+        uint64_t wall;
+        bool over;
+    } cases[] = {
+        {9, 99, false},
+        {10, 100, false},
+        {11, 99, true},
+        {9, 101, true},
+        {11, 101, true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool tripped = false;
+        bool over = cbm_parse_timeout_at_for_tests(10, 100, cases[i].cpu, cases[i].wall, &tripped);
+        ASSERT_TRUE(over == cases[i].over);
+        ASSERT_TRUE(tripped == cases[i].over);
+    }
+    bool tripped = true;
+    ASSERT_FALSE(cbm_parse_timeout_at_for_tests(10, 100, 9, 99, &tripped));
+    ASSERT_TRUE(tripped);
+    PASS();
+}
+#endif
+
+TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
+                                       TSParseOptions opts);
+
+static bool sql_parser_has_full_range(TSParser *parser) {
+    uint32_t count = 0;
+    const TSRange *ranges = ts_parser_included_ranges(parser, &count);
+    return count == 1 && ranges[0].start_byte == 0 && ranges[0].end_byte == UINT32_MAX;
+}
+
+typedef struct {
+    TSParser *parser;
+    bool ranged;
+} SqlRangeProbe;
+
+static bool cancel_ranged_sql_parse(TSParseState *state) {
+    SqlRangeProbe *probe = state->payload;
+    probe->ranged = !sql_parser_has_full_range(probe->parser);
+    return true;
+}
+
+TEST(sql_value_ranges_are_cleared_before_parser_reuse) {
+    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_SQL);
+    TSParser *parser = cbm_get_thread_parser(grammar, CBM_LANG_SQL);
+    ASSERT_NOT_NULL(parser);
+    char *dump = sql_dump(4, 60, false, true);
+    ASSERT_NOT_NULL(dump);
+    uint32_t length = (uint32_t)strlen(dump);
+
+    ts_parser_reset(parser);
+    TSTree *tree =
+        cbm_parse_sql_source(parser, dump, length, (TSParseOptions){0});
+    bool success_is_clean = tree && sql_parser_has_full_range(parser);
+    ts_tree_delete(tree);
+
+    ts_parser_reset(parser);
+    SqlRangeProbe probe = {.parser = parser};
+    TSParseOptions options = {.payload = &probe, .progress_callback = cancel_ranged_sql_parse};
+    tree = cbm_parse_sql_source(parser, dump, length, options);
+    bool cancel_is_clean = probe.ranged && !tree && sql_parser_has_full_range(parser);
+    ts_tree_delete(tree);
+    free(dump);
+
+    static const char next[] = "CREATE TABLE next_table (id int);";
+    TSParser *reused = cbm_get_thread_parser(grammar, CBM_LANG_SQL);
+    ts_parser_reset(reused);
+    tree = cbm_parse_source(reused, next, sizeof(next) - 1, (TSParseOptions){0});
+    bool reuse_is_clean = reused == parser && tree &&
+                          !ts_node_has_error(ts_tree_root_node(tree)) &&
+                          ts_node_end_byte(ts_tree_root_node(tree)) == sizeof(next) - 1;
+    ts_tree_delete(tree);
+    cbm_destroy_thread_parser();
+
+    ASSERT_TRUE(success_is_clean);
+    ASSERT_TRUE(cancel_is_clean);
+    ASSERT_TRUE(reuse_is_clean);
+    PASS();
+}
+
+TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
+                                      const char *expanded, uint32_t length);
+
+static TSTree *parse_after_cancelled_source(CBMLanguage language, const char *expanded,
+                                             uint32_t length) {
+    static const char line[] = "int old_value;\n";
+    char raw[512 * (sizeof(line) - 1)];
+    for (size_t offset = 0; offset < sizeof(raw); offset += sizeof(line) - 1) {
+        memcpy(raw + offset, line, sizeof(line) - 1);
+    }
+    const TSLanguage *grammar = cbm_ts_language(language);
+    TSParser *parser = cbm_get_thread_parser(grammar, language);
+    if (!parser) {
+        return NULL;
+    }
+    ts_parser_reset(parser);
+    bool called = false;
+    TSParseOptions options = {.payload = &called, .progress_callback = cancel_parse};
+    TSTree *raw_tree = cbm_parse_source(parser, raw, sizeof(raw), options);
+    bool cancelled = called && !raw_tree;
+    ts_tree_delete(raw_tree);
+    return cancelled ? cbm_parse_preprocessed_source(grammar, language, expanded, length) : NULL;
+}
+
+TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar) {
+    static const struct {
+        CBMLanguage language;
+        const char *expanded;
+    } cases[] = {
+        {CBM_LANG_C, "int run(void) { return call(); }"},
+        {CBM_LANG_CPP, "namespace N { int run() { return call(); } }"},
+        {CBM_LANG_CUDA, "__global__ void run() { call(); }"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint32_t length = (uint32_t)strlen(cases[i].expanded);
+        TSTree *tree = parse_after_cancelled_source(cases[i].language, cases[i].expanded, length);
+        bool valid = false;
+        if (tree) {
+            TSNode root = ts_tree_root_node(tree);
+            valid = !ts_node_has_error(root) && ts_node_start_byte(root) == 0 &&
+                    ts_node_end_byte(root) == length && ts_node_end_point(root).row == 0 &&
+                    ts_node_end_point(root).column == length;
+            ts_tree_delete(tree);
+        }
+        cbm_destroy_thread_parser();
+        ASSERT_TRUE(valid);
+    }
+    PASS();
+}
+
+TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
+                                           uint32_t length, const TSRange *range);
+
+TEST(embedded_parser_keeps_absolute_ranges_for_each_block) {
+    static const char source[] = "\xc3\xa9\r\nfirst();\r\nsecond();";
+    static const TSRange ranges[] = {
+        {{1, 0}, {1, 8}, 4, 12},
+        {{2, 0}, {2, 9}, 14, 23},
+    };
+    const TSLanguage *language = cbm_ts_language(CBM_LANG_JAVASCRIPT);
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        const TSRange *range = &ranges[i];
+        TSTree *tree =
+            cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, range);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        TSPoint start = ts_node_start_point(root);
+        TSPoint end = ts_node_end_point(root);
+        bool valid = !ts_node_has_error(root) && ts_node_named_child_count(root) == 1 &&
+                     ts_node_start_byte(root) == range->start_byte &&
+                     ts_node_end_byte(root) == range->end_byte &&
+                     start.row == range->start_point.row && start.column == range->start_point.column &&
+                     end.row == range->end_point.row && end.column == range->end_point.column;
+        ts_tree_delete(tree);
+        ASSERT_TRUE(valid);
+    }
+    TSRange invalid = ranges[1];
+    invalid.end_byte = sizeof(source);
+    ASSERT_NULL(cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, &invalid));
+    invalid.end_byte = invalid.start_byte;
+    ASSERT_NULL(cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, &invalid));
+    PASS();
+}
+#endif
+
+TEST(thread_parser_reuses_and_switches_language) {
+    const TSLanguage *c = cbm_ts_language(CBM_LANG_C);
+    const TSLanguage *python = cbm_ts_language(CBM_LANG_PYTHON);
+    cbm_destroy_thread_parser();
+    cbm_reset_thread_parser();
+    TSParser *first = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool first_c = first && ts_parser_language(first) == c;
+    cbm_reset_thread_parser();
+    TSParser *same = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool reuse = same && same == first;
+    TSParser *switched = cbm_get_thread_parser(python, CBM_LANG_PYTHON);
+    bool retargeted = switched && switched == first && ts_parser_language(switched) == python;
+    cbm_destroy_thread_parser();
+    cbm_destroy_thread_parser();
+    TSParser *next = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool restored = next && ts_parser_language(next) == c;
+    cbm_destroy_thread_parser();
+    ASSERT_TRUE(first_c);
+    ASSERT_TRUE(reuse);
+    ASSERT_TRUE(retargeted);
+    ASSERT_TRUE(restored);
+    PASS();
+}
+
 /* GUARD: the empty file and a file that is exactly "\n" get no virtual
  * newline (nothing is unterminated) and stay clean. */
 TEST(empty_and_newline_only_files_unchanged_issue2078) {
@@ -2735,6 +3000,15 @@ SUITE(parse_coverage) {
     RUN_TEST(markdown_terminated_last_line_controls_unchanged_issue2078);
     RUN_TEST(code_without_final_newline_extracts_identically_issue2078);
     RUN_TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078);
+    RUN_TEST(parser_reports_real_eof_byte_and_point);
+    RUN_TEST(parser_preserves_progress_cancellation);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(parser_timeout_keeps_independent_strict_deadlines);
+    RUN_TEST(sql_value_ranges_are_cleared_before_parser_reuse);
+    RUN_TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar);
+    RUN_TEST(embedded_parser_keeps_absolute_ranges_for_each_block);
+#endif
+    RUN_TEST(thread_parser_reuses_and_switches_language);
     RUN_TEST(empty_and_newline_only_files_unchanged_issue2078);
 
     RUN_TEST(pascal_cyrillic_member_calls_not_partial_issue2211);

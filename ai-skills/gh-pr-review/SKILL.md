@@ -150,6 +150,68 @@ Before finalizing, fact-check each reported issue. For every non-obvious claim,
 re-read the relevant code or ask a sub-agent to verify it as **valid**,
 **invalid**, or **needs rewording**. Drop invalid issues and reword unclear ones.
 
+## Severity
+
+For a demonstrated defect, rate the consequences and how hard they are to
+undo. Apply the highest severity whose criteria the defect meets.
+
+| Level | Meaning | Merge effect |
+|---|---|---|
+| **P0** | One-way harm or exposure: lost or wrong funds or balances, deleted data, an upgrade that breaks with no migration path, credentials that left the machine | Blocks. Notify the owner at once. |
+| **P1** | Breaks the project's core behavior in a change that reaches users before it can be reverted, or a one-way change with no rollout or recovery plan | Blocks. |
+| **P2** | A defect or meaningful coverage gap in a reversible change with limited impact | Doesn't block. Fix it in a follow-up. |
+| **P3** | Nice to have: a regression test for behavior already proven in use, naming, docs, refactors | Doesn't block. Batch it later. |
+
+These inputs move a finding's level:
+
+| Input | Effect on the level |
+|---|---|
+| One-way (can't be reverted) | Raises it |
+| Larger blast radius (users, funds, shared state) | Raises it |
+
+Tests and real use can establish that a defect exists, show its scope, or
+cover behavior that lacks a test. Rate the demonstrated harm the same way
+whether a test, live use, or code inspection revealed it.
+
+Rate missing coverage by the risk of the behavior that remains unverified.
+Missing coverage for an unverified one-way or funds-moving path is P1.
+A missing regression test is P3 when representative use has already
+demonstrated the behavior, including the failure or recovery path at issue.
+
+Rules for common cases:
+
+- A failing required CI check is not a finding severity. Required checks
+  already block the merge.
+- Rate allocation failures and fault-injection cases by their consequences.
+  Apply the P0 and P1 criteria first. A failure confined to a recoverable abort
+  can be P3. Link one shared issue for any separate policy question.
+- A secret shown in local output is P1. It is P0 once it leaves the machine:
+  committed, published, or sent to an outside service.
+- Rate regressions the PR introduces or materially worsens, even when they fall
+  outside its stated goal. File follow-up tickets for pre-existing defects the
+  PR leaves unchanged and for separate policy proposals.
+
+Examples:
+
+- **P0:** a payout uses the wrong terms. A migration with no recovery plan
+  permanently strands existing data, which meets P0 even though the missing
+  plan also meets P1.
+- **P1:** a valid order is refused; a shipped command fails on ordinary
+  input; a report prints a password to the terminal.
+- **P2:** a diagnostic command misses one install layout; an error path
+  returns a generic message.
+- **P3:** help text and usage line disagree; a test has no lower bound; a
+  recoverable abort that happens only when an allocation fails.
+
+For example, a one-way migration with a verified rollout and recovery plan
+already exercised on representative data may still need a regression test
+for its proven behavior. That coverage gap is P3. A successful migration
+alone leaves interrupted runs unverified. Missing coverage for interruption
+is P1 when it can leave the data in a one-way state.
+
+A project may add its own examples per level. Its repository instructions
+override the examples here, not the merge effect.
+
 ## Review Workflow
 
 ### Step 1: Understand Context
@@ -212,14 +274,14 @@ selective findings.
 
 ### Step 5: Final Recommendation
 
-Recommend one of:
-- **Approve** - No blocking issues.
-- **Request Changes** - Correctness, security, compatibility, data-loss,
-  production, or missing-test risks block merge.
-- **Needs Discussion** - The core issue is design, product intent, migration
-  strategy, or ownership and needs agreement before implementation changes.
+Use the first recommendation that applies.
 
-Missing tests for new behavior or bug fixes normally means **Request Changes**.
+- **Request Changes** - At least one unresolved finding is P0 or P1 under
+  [Severity](#severity). Include any open design questions in the review.
+- **Needs Discussion** - An unresolved decision about design, product intent,
+  migration strategy, or ownership needs agreement before the change proceeds.
+- **Approve** - The change can proceed. Record P2 and P3 findings in the review
+  and name them as follow-up tickets.
 
 ## Review Checklist
 

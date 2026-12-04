@@ -7,8 +7,10 @@
 #include "test_framework.h"
 #include "../src/foundation/compat.h"
 #include "../src/foundation/compat_thread.h"
+#include "../src/foundation/mem_core.h"
 #include <semantic/rotsq.h>
 #include <semantic/semantic.h>
+#include <semantic/semantic_admission.h>
 
 #include <math.h>
 #include <stdatomic.h>
@@ -89,6 +91,32 @@ TEST(sem_tokenize_abbrev_expansion) {
         free(tokens[i]);
     PASS();
 }
+
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+extern size_t mori_sem_test_tokenize_ctx(void *data, void (*push)(void *, const char *));
+
+typedef struct {
+    size_t count;
+    bool all_ctx;
+} sem_token_capture_t;
+
+static void sem_capture_ctx(void *data, const char *token) {
+    sem_token_capture_t *capture = data;
+    capture->count++;
+    capture->all_ctx = capture->all_ctx && strcmp(token, "ctx") == 0;
+}
+
+TEST(sem_rust_tokenize_skips_failed_expansion) {
+    sem_token_capture_t capture = {.all_ctx = true};
+    cbm_mem_test_fail_alloc_size(CBM_MEM_CLASS_SEMANTIC, sizeof("context"));
+    size_t count = mori_sem_test_tokenize_ctx(&capture, sem_capture_ctx);
+    ASSERT_TRUE(cbm_mem_test_reset_alloc_failure());
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(capture.count, 1);
+    ASSERT_TRUE(capture.all_ctx);
+    PASS();
+}
+#endif
 
 /* ── Cosine similarity ───────────────────────────────────────────── */
 
@@ -311,6 +339,47 @@ TEST(sem_corpus_add_one_doc) {
     PASS();
 }
 
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+TEST(sem_corpus_growth_failure_keeps_existing_docs) {
+    const char *single_tokens[] = {"single"};
+    char *batch_tokens[] = {"batch"};
+    const size_t offsets[] = {0};
+    const int counts[] = {1};
+    for (int batch = 0; batch <= 1; batch++) {
+        cbm_sem_corpus_t *c = cbm_sem_corpus_new();
+        ASSERT_NOT_NULL(c);
+        /* A single document starts with 64 slots. A batch reserves exactly
+         * its requested length. Fill the initial allocation before arming. */
+        const int before = batch ? 1 : 64;
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            for (int i = 0; i < before; i++) {
+                cbm_sem_corpus_add_doc(c, single_tokens, 1);
+            }
+        }
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before);
+        cbm_mem_test_fail_next_realloc(CBM_MEM_CLASS_SEMANTIC);
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            cbm_sem_corpus_add_doc(c, single_tokens, 1);
+        }
+        ASSERT_TRUE(cbm_mem_test_reset_realloc_failure());
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before);
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            cbm_sem_corpus_add_doc(c, single_tokens, 1);
+        }
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before + 1);
+        ASSERT_EQ(cbm_sem_corpus_token_count(c), 1);
+        cbm_sem_corpus_free(c);
+    }
+    PASS();
+}
+#endif
+
 TEST(sem_corpus_idf) {
     cbm_sem_corpus_t *c = cbm_sem_corpus_new();
     ASSERT_NOT_NULL(c);
@@ -466,13 +535,17 @@ TEST(sem_combine_weighs_signals) {
  * never admitted and takes no budget. */
 TEST(sem_admit_best_first_keeps_the_best) {
     /* function 0 has four partners in canonical order, budget 2 */
-    const float scores[] = {0.80F, 0.90F, 0.95F, 0.99F, 0.90F};
-    const int fa[] = {0, 0, 0, 0, 5};
-    const int fb[] = {1, 2, 3, 4, 6};
-    const bool eligible[] = {true, true, true, false, true};
+    const cbm_semantic_pair_t pairs[] = {
+        {.i = 0, .j = 1, .c = 0, .score = 0.80F},
+        {.i = 0, .j = 2, .c = 1, .score = 0.90F},
+        {.i = 0, .j = 3, .c = 2, .score = 0.95F},
+        {.i = 0, .j = 4, .c = 3, .score = 0.99F, .below = true},
+        {.i = 5, .j = 6, .c = 0, .score = 0.90F},
+    };
     int counts[7] = {0};
+    int order[5];
     bool admitted[5];
-    ASSERT_TRUE(cbm_sem_admit_best_first(scores, fa, fb, eligible, 5, 2, counts, admitted));
+    mori_semantic_admit_best_first(pairs, 5, 2, counts, 7, order, admitted);
     ASSERT_FALSE(admitted[0]); /* first-come would have kept 0.80 */
     ASSERT_TRUE(admitted[1]);
     ASSERT_TRUE(admitted[2]);
@@ -481,16 +554,18 @@ TEST(sem_admit_best_first_keeps_the_best) {
     ASSERT_EQ(counts[0], 2);
     ASSERT_EQ(counts[4], 0);
 
-    /* ties: the earlier pair in canonical order wins the last slot */
-    const float tied[] = {0.85F, 0.85F};
-    const int ta[] = {0, 0};
-    const int tb[] = {1, 2};
-    const bool all[] = {true, true};
+    /* The earlier pair wins the shared target's last slot. */
+    const cbm_semantic_pair_t tied[] = {
+        {.i = 0, .j = 2, .score = 0.85F},
+        {.i = 1, .j = 2, .score = 0.85F},
+    };
     int tcounts[3] = {0};
     bool tadmitted[2];
-    ASSERT_TRUE(cbm_sem_admit_best_first(tied, ta, tb, all, 2, 1, tcounts, tadmitted));
+    mori_semantic_admit_best_first(tied, 2, 1, tcounts, 3, order, tadmitted);
     ASSERT_TRUE(tadmitted[0]);
     ASSERT_FALSE(tadmitted[1]);
+    ASSERT_EQ(tcounts[1], 0);
+    ASSERT_EQ(tcounts[2], 1);
     PASS();
 }
 
@@ -892,6 +967,9 @@ SUITE(semantic) {
     RUN_TEST(sem_tokenize_null);
     RUN_TEST(sem_tokenize_max_out);
     RUN_TEST(sem_tokenize_abbrev_expansion);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(sem_rust_tokenize_skips_failed_expansion);
+#endif
     RUN_TEST(sem_cosine_identical);
     RUN_TEST(sem_cosine_orthogonal);
     RUN_TEST(sem_cosine_zero_vector);
@@ -914,6 +992,9 @@ SUITE(semantic) {
     RUN_TEST(sem_diffuse_single_neighbor);
     RUN_TEST(sem_corpus_new_free);
     RUN_TEST(sem_corpus_add_one_doc);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(sem_corpus_growth_failure_keeps_existing_docs);
+#endif
     RUN_TEST(sem_corpus_idf);
     RUN_TEST(sem_corpus_index_accessors_match_name_lookups);
     RUN_TEST(sem_tfidf_terms_compare_vocabulary_not_positions);

@@ -1780,6 +1780,7 @@ extern int tf_coverage_parent_failure_args(int *argc, char **argv);
 extern void tf_coverage_parent_failure_finish(void);
 #endif
 extern void suite_git_context(void);
+extern void suite_git_passes(void);
 extern void suite_discover(void);
 extern void suite_graph_buffer(void);
 extern void suite_registry(void);
@@ -1828,6 +1829,7 @@ extern void suite_store_pragmas(void);
 extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
+extern void suite_config_passes(void);
 extern void suite_doclinks(void);
 extern void suite_doc_mentions(void);
 extern void suite_doc_mentions_cost(void);
@@ -1844,6 +1846,7 @@ extern void suite_doc_mentions_ts(void);
 extern void suite_doc_mentions_php(void);
 extern void suite_doc_mentions_c(void);
 extern void suite_diagrams(void);
+extern void suite_enrichment(void);
 extern void suite_openapi(void);
 extern void suite_infrascan(void);
 extern void suite_cli(void);
@@ -2135,7 +2138,7 @@ static int tf_role_userns_secure_probe(int argc, char **argv) {
  * literal, and main hands over to the handler at the entry's phase. A handler
  * returns the process's exit code, or -1 to let main continue.
  *
- * The test-impact engine reads this table (src/mcp/test_impact_engine_reach.c):
+ * The test-impact engine reads this table (src/mcp/test_impact_engine_reach/scan.rs):
  * a change only a role reaches runs the tests that name the role's literal,
  * while one that reaches main itself runs every test. So every role main can
  * enter by its argv[1] belongs here, and each entry stays on one line (phase,
@@ -2487,6 +2490,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(coverage_parent_failure);
 #endif
     RUN_SELECTED_SUITE(git_context);
+    RUN_SELECTED_SUITE(git_passes);
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */
@@ -2567,6 +2571,7 @@ int main(int argc, char **argv) {
 
     /* Config link */
     RUN_SELECTED_SUITE(configlink);
+    RUN_SELECTED_SUITE(config_passes);
 
     /* Markdown file reference link */
     RUN_SELECTED_SUITE(doclinks);
@@ -2587,6 +2592,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(doc_mentions_php);
     RUN_SELECTED_SUITE(doc_mentions_c);
     RUN_SELECTED_SUITE(diagrams);
+    RUN_SELECTED_SUITE(enrichment);
     RUN_SELECTED_SUITE(openapi);
 
     /* Infrastructure scanning */
@@ -2705,7 +2711,7 @@ int main(int argc, char **argv) {
 #endif
     if (getenv("MORI_GRAPHQL_FIXTURE_WITNESS")) {
         /* Keep in sync with the callback bits in graphql_ffi.rs. */
-        const uint32_t required = 0x3f;
+        const uint32_t required = 0xff;
         uint32_t seen = mori_graphql_fixture_callbacks_seen();
         if ((seen & required) != required) {
             fprintf(stderr, "GraphQL Rust callbacks exercised: %#x, expected %#x\n", (unsigned)seen,

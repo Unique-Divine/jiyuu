@@ -1,10 +1,10 @@
-//! Runs `mori` and the C `codebase-memory-mcp` from the same build directory
-//! and checks that they behave the same. Needs feature `c-backend` and the
-//! C reference binary (`MORI_C_REFERENCE=1`, set by `just check-linked`), so
-//! a pure-Rust `cargo test` compiles this file to nothing.
+//! Compares the linked `mori` executable with the standalone C reference
+//! selected by `just check-linked`. The suite requires feature `c-backend`.
 #![cfg(feature = "c-backend")]
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -12,17 +12,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{Connection, OpenFlags};
 
+mod support;
+#[path = "support/test_impact.rs"]
+mod test_impact;
+
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
 fn c_binary() -> PathBuf {
-    // build.rs sets MORI_C_BUILD_DIR whenever c-backend is on.
-    let bin = Path::new(env!("MORI_C_BUILD_DIR")).join("codebase-memory-mcp");
-    assert!(
-        bin.is_file(),
-        "{} is missing; build with MORI_C_REFERENCE=1 (just check-linked)",
-        bin.display()
-    );
-    bin
+    support::c_reference_bin()
+        .expect("set MORI_C_REFERENCE_BIN or run just check-linked")
 }
 
 /// A short, mode-700 scratch directory: long runtime paths overflow the
@@ -102,21 +100,276 @@ fn assert_same(args: &[&str]) {
 /// `mori --version` names `mori`; the version and everything else match C.
 #[test]
 fn version_matches_c() {
-    let c = run(&c_binary(), "c", &["--version"]);
-    let rs = run(Path::new(MORI), "rs", &["--version"]);
-    assert!(c.status.success() && rs.status.success());
-    let c_out = String::from_utf8_lossy(&c.stdout);
-    let rs_out = String::from_utf8_lossy(&rs.stdout);
-    let version = c_out
-        .strip_prefix("codebase-memory-mcp ")
-        .unwrap_or_else(|| panic!("C --version printed {c_out:?}"));
-    assert_eq!(rs_out, format!("mori {version}"));
-    assert_eq!(c.stderr, rs.stderr);
+    let reference = c_binary();
+    for args in [
+        &["--version"][..],
+        &["--version", "--profile"],
+        &["--profile", "--version", "--help"],
+        &["daemon", "--version", "--help"],
+    ] {
+        let c = run(&reference, "c", args);
+        let rs = run(Path::new(MORI), "rs", args);
+        assert!(c.status.success() && rs.status.success(), "{args:?}");
+        let version = c
+            .stdout
+            .strip_prefix(b"codebase-memory-mcp ")
+            .unwrap_or_else(|| panic!("C {args:?} printed {:?}", c.stdout));
+        assert_eq!(rs.stdout, [b"mori ", version].concat(), "{args:?}");
+        assert_eq!(c.stderr, rs.stderr, "{args:?}");
+    }
+}
+
+#[test]
+fn top_level_command_precedence_matches_c() {
+    for args in [
+        &["--profile", "--help", "cli"][..],
+        &["--help", "--version"],
+        &["-h", "--profile"],
+        &["cli", "--help", "--version"],
+        &["cli", "list_projects", "--help"],
+        &["daemon", "--help"],
+        &["daemon", "cli", "--help"],
+        &["config", "--help"],
+        &["allow-root", "--help"],
+        &["cli", "--version"],
+        &["hook-augment", "--event", "invalid"],
+        &["--tool-profile=invalid"],
+    ] {
+        assert_same(args);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn informational_commands_match_c_when_stdout_fails() {
+    let reference = c_binary();
+    for name in ["--version", "--help"] {
+        let run = |bin: &Path| {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            command_in(bin, &Scratch::new("full-info"))
+                .arg(name)
+                .stdout(full)
+                .output()
+                .unwrap()
+        };
+        let c = run(&reference);
+        let rs = run(Path::new(MORI));
+        assert!(c.status.success() && rs.status.success(), "{name}");
+        assert_eq!(c.stderr, rs.stderr, "{name}");
+    }
+}
+
+#[test]
+fn config_cli_matches_c_with_isolated_settings() {
+    let c = c_binary();
+    let native = Scratch::new("c-config");
+    let rust = Scratch::new("rs-config");
+    for (args, status) in [
+        (&["config"][..], 0),
+        (&["config", "ls"], 0),
+        (&["config", "get", "auto_watch"], 0),
+        (&["config", "set", "auto_watch", "false"], 0),
+        (&["config", "get", "auto_watch"], 0),
+        (&["config", "reset", "auto_watch"], 0),
+        (&["config", "set", "ui_port", "08080"], 0),
+        (&["config", "get", "ui_port"], 0),
+        (&["config", "set", "ui_port", "0"], 1),
+        (&["config", "reset", "ui_port"], 0),
+        (&["config", "set", "index_max_files", "4321"], 0),
+        (&["config", "set", "index_max_files", "broken"], 1),
+        (&["config", "get", "index_max_files"], 0),
+        (&["config", "reset", "index_max_files"], 0),
+        (&["config", "get", "missing"], 1),
+        (&["config", "set", "auto_watch"], 1),
+        (&["config", "list"], 0),
+        (&["config", "unknown"], 1),
+    ] {
+        let run = |bin: &Path, scratch: &Scratch| {
+            command_in(bin, scratch)
+                .env("HOME", &scratch.0)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let reference = run(&c, &native);
+        let candidate = run(Path::new(MORI), &rust);
+        assert_eq!(
+            reference.status.code(),
+            Some(status),
+            "{args:?}: {reference:?}"
+        );
+        assert_eq!(
+            candidate.status.code(),
+            Some(status),
+            "{args:?}: {candidate:?}"
+        );
+        assert_eq!(reference.stdout, candidate.stdout, "stdout for {args:?}");
+        assert_eq!(reference.stderr, candidate.stderr, "stderr for {args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn config_cli_keeps_operation_status_when_stdout_fails() {
+    let reference = c_binary();
+    // A small result can fail while flushing. A value larger than the C
+    // stdio buffer can fail during the write itself.
+    let long_value = "x".repeat(32 * 1024);
+    for bin in [reference.as_path(), Path::new(MORI)] {
+        let scratch = Scratch::new("full-config");
+        for args in [
+            &["config", "--help"][..],
+            &["config", "get", "auto_watch"],
+            &["config", "set", "ui-lang", &long_value],
+            &["config", "get", "ui-lang"],
+        ] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let output = command_in(bin, &scratch)
+                .env("HOME", &scratch.0)
+                .args(args)
+                .stdout(full)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{bin:?}: {output:?}");
+        }
+        let db = Connection::open_with_flags(
+            scratch.0.join("cache/_config.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let saved: String = db
+            .query_row(
+                "SELECT value FROM config WHERE key = 'ui-lang'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(saved == long_value, "{bin:?}: config write did not persist");
+    }
+}
+
+#[test]
+fn malformed_internal_roles_are_rejected_before_dispatch() {
+    let fingerprint = "0123456789abcdef".repeat(4);
+    let worker = [
+        "cli",
+        "--index-worker",
+        "--index-worker-build",
+        &fingerprint,
+        "index_repository",
+        "{}",
+        "--response-out",
+        "response",
+    ];
+    let mut worker_with_daemon_marker = worker;
+    worker_with_daemon_marker[7] = "--cbm-daemon-internal";
+    let overflow = format!("{}0", usize::MAX);
+    let cases = [
+        vec!["--help", "--cbm-daemon-internal"],
+        vec!["--cbm-daemon-internal", "--cbm-daemon-permanent", "--help"],
+        vec!["--help", "--index-worker"],
+        worker_with_daemon_marker.to_vec(),
+        [&worker[..], &["--index-worker-memory-budget-bytes", "0"]].concat(),
+        [
+            &worker[..],
+            &["--index-worker-memory-budget-bytes", &overflow],
+        ]
+        .concat(),
+        [
+            &worker[..],
+            &[
+                "--index-worker-publish-fence",
+                "fence",
+                "--index-worker-quarantine",
+                "quarantine",
+            ],
+        ]
+        .concat(),
+    ];
+    for bin in [&c_binary(), Path::new(MORI)] {
+        for args in &cases {
+            let output = run(bin, "invalid-role", args);
+            assert_eq!(output.status.code(), Some(1), "{bin:?} {args:?}");
+            assert!(output.stdout.is_empty(), "{bin:?} {args:?}");
+            assert_eq!(
+                output.stderr, b"mori: invalid internal process arguments\n",
+                "{bin:?} {args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn top_level_selection_preserves_non_utf8_argv() {
+    for bin in [&c_binary(), Path::new(MORI)] {
+        let output = command_in(bin, &Scratch::new("argv"))
+            .args([
+                "cli".as_ref(),
+                OsStr::from_bytes(b"tool-\xff"),
+                "--help".as_ref(),
+            ])
+            .output()
+            .expect("run binary");
+        assert_eq!(output.status.code(), Some(1), "{bin:?}");
+        assert!(output.stdout.is_empty(), "{bin:?}");
+        assert_eq!(
+            output.stderr, b"error: unknown tool 'tool-\xff'\n",
+            "{bin:?}"
+        );
+    }
 }
 
 #[test]
 fn list_projects_matches_c() {
     assert_same(&["cli", "list_projects"]);
+}
+
+#[test]
+fn cli_and_stdio_route_project_listing_through_rust() {
+    let bin = Path::new(MORI);
+    let scratch = Scratch::new("project-dispatch");
+    let start = command_in(bin, &scratch)
+        .env("CBM_LOG_LEVEL", "debug")
+        .env("CBM_LOG_FORMAT", "text")
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+    let cli = run_in(bin, &scratch, &["cli", "--quiet", "list_projects"]);
+    let stdio = run_stdio_in(
+        bin,
+        &scratch,
+        &[],
+        concat!(
+            r#"{"jsonrpc":"2.0","id":"catalog","method":"tools/call","params":{"name":"list_projects","arguments":{"format":"json"}}}"#,
+            "\n"
+        ),
+    );
+    let stop = run_in(bin, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(cli.status.success(), "{cli:?}");
+    assert!(stdio.status.success(), "{stdio:?}");
+
+    let reply: serde_json::Value =
+        serde_json::from_slice(&stdio.stdout).unwrap();
+    assert_eq!(reply["id"], "catalog");
+    assert_eq!(reply["result"]["structuredContent"]["total"], 0);
+    let log =
+        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line
+                .contains("msg=list_projects.dispatch implementation=rust"))
+            .count(),
+        2,
+        "{bin:?}: {log}"
+    );
 }
 
 #[test]
@@ -437,18 +690,26 @@ fn unknown_tool_error_matches_c() {
 }
 
 fn run_stdio(bin: &Path, side: &str, args: &[&str], input: &str) -> String {
-    let scratch = Scratch::new(side);
+    let output = run_stdio_in(bin, &Scratch::new(side), args, input);
+    assert!(output.status.success(), "{side}: {output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8 response")
+}
+
+fn run_stdio_in(
+    bin: &Path,
+    scratch: &Scratch,
+    args: &[&str],
+    input: &str,
+) -> Output {
     let requests = scratch.0.join("requests");
     fs::write(&requests, input).expect("write MCP requests");
-    let output = command_in(bin, &scratch)
+    command_in(bin, scratch)
         .args(args)
         .stdin(Stdio::from(
             fs::File::open(requests).expect("open MCP requests"),
         ))
         .output()
-        .expect("run MCP server");
-    assert!(output.status.success(), "{side}: {output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8 response")
+        .expect("run MCP server")
 }
 
 #[test]
@@ -456,10 +717,14 @@ fn mcp_method_dispatch_matches_c() {
     let input = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":\"ping\",\"method\":\"ping\"}\n",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":\"resources\",\"method\":\"resources/list\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":\"templates\",\"method\":\"resources/templates/list\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":\"discover\",\"method\":\"server/discover\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":\"unknown\",\"method\":\"ping/extra\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"cancel-request\",\"method\":\"notifications/cancelled\"}\n",
+        "not-json\n",
     );
     let reference = run_stdio(&c_binary(), "c", &[], input);
     let linked = run_stdio(Path::new(MORI), "rs", &[], input);
@@ -468,40 +733,384 @@ fn mcp_method_dispatch_matches_c() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse response"))
         .collect();
-    assert_eq!(replies.len(), 5, "{linked}");
+    assert_eq!(replies.len(), 8, "{linked}");
+    assert_eq!(replies[0]["id"], "ping");
     assert_eq!(replies[0]["result"], serde_json::json!({}));
-    assert_eq!(replies[1]["result"]["resources"], serde_json::json!([]));
+    // The C envelope uses -1 for a present null ID. A missing ID is silent.
+    assert_eq!(replies[1]["id"], -1);
+    assert_eq!(replies[1]["result"], serde_json::json!({}));
+    assert_eq!(replies[2]["result"]["resources"], serde_json::json!([]));
     assert_eq!(
-        replies[2]["result"]["resourceTemplates"],
+        replies[3]["result"]["resourceTemplates"],
         serde_json::json!([])
     );
-    for (reply, id) in replies[3..].iter().zip(["discover", "unknown"]) {
+    for (reply, id) in
+        replies[4..7]
+            .iter()
+            .zip(["discover", "unknown", "cancel-request"])
+    {
         assert_eq!(reply["id"], id);
         assert_eq!(reply["error"]["code"], -32601);
+    }
+    assert_eq!(replies[7]["id"], 0);
+    assert_eq!(replies[7]["error"]["code"], -32700);
+}
+
+#[test]
+fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
+    // Keep the duplicate keys in the wire input so a JSON map cannot
+    // collapse them before the server sees the request.
+    let input = [
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize"}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":"missing","method":"tools/call"}"#,
+        r#"{"jsonrpc":"2.0","id":"null","method":"tools/call","params":null}"#,
+        r#"{"jsonrpc":"2.0","id":"array","method":"tools/call","params":[]}"#,
+        r#"{"jsonrpc":"2.0","id":"wrong-name","method":"tools/call","params":{"name":null,"name":"list_projects"}}"#,
+        r#"{"jsonrpc":"2.0","id":"no-args","method":"tools/call","params":{"name":"list_projects"}}"#,
+        r#"{"jsonrpc":"2.0","id":"null-args","method":"tools/call","params":{"name":"list_projects","arguments":null}}"#,
+        r#"{"jsonrpc":"2.0","id":"scalar-args","method":"tools/call","params":{"name":"list_projects","arguments":1}}"#,
+        r#"{"jsonrpc":"2.0","id":"duplicate-name","method":"tools/call","params":{"name":"list_projects","name":"unknown","arguments":{"format":"json"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_projects","arguments":{"format":"json","format":"tree"},"arguments":{"format":"tree"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_projects"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"9"}}"#,
+        r#"{"jsonrpc":"2.0","id":"end","method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":"tools","method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":"prompts","method":"prompts/list"}"#,
+        r#"{"jsonrpc":"2.0","id":"prompt","method":"prompts/get","params":{"name":"explore_codebase","arguments":{"project":"payments","question":"How are refunds routed?"}}}"#,
+        r#"{"jsonrpc":"2.0","id":"bad-prompt","method":"prompts/get","params":{"name":"explore_codebase","arguments":[]}}"#,
+        r#"{"jsonrpc":"2.0","id":"probe","method":"server/discover"}"#,
+        r#"{"jsonrpc":"2.0","id":"unknown","method":"unknown"}"#,
+        "",
+    ]
+    .join("\n");
+
+    let forwarded = |bin: &Path, side: &str, rust: bool| {
+        let scratch = Scratch::new(side);
+        let start = command_in(bin, &scratch)
+            .env("CBM_LOG_LEVEL", "debug")
+            .args(["daemon", "start"])
+            .output()
+            .unwrap();
+        assert!(start.status.success(), "{start:?}");
+        let output = run_stdio_in(bin, &scratch, &[], &input);
+        let stop = run_in(bin, &scratch, &["daemon", "stop"]);
+        assert!(stop.status.success(), "{stop:?}");
+        assert!(output.status.success(), "{output:?}");
+
+        let log =
+            fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log"))
+                .unwrap();
+        for (method, count) in [
+            ("initialize", 1),
+            ("tools/call", 9),
+            ("tools/list", 1),
+            ("prompts/list", 1),
+            ("prompts/get", 2),
+            ("server/discover", 1),
+            ("unknown", 1),
+            ("ping", 1),
+        ] {
+            let event = format!(
+                "msg=mcp.dispatch backend=rust method={method} has_id=true"
+            );
+            assert_eq!(
+                log.lines().filter(|line| line.contains(&event)).count(),
+                if rust { count } else { 0 },
+                "{side}: {method} dispatch count",
+            );
+        }
+        for (method, status) in [("server/discover", "ok"), ("unknown", "error")]
+        {
+            assert!(log.contains(&format!(
+                "msg=mcp.request protocol=jsonrpc method={method} status={status}"
+            )));
+        }
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains(
+                    "msg=mcp.request protocol=jsonrpc method=tools/call"
+                ))
+                .count(),
+            9,
+            "{side} daemon must handle each request with an ID exactly once",
+        );
+        assert_eq!(
+            log.lines()
+                .filter(|line| line
+                    .contains("msg=mcp.tools_call.decode backend=rust"))
+                .count(),
+            if rust { 9 } else { 0 },
+            "{side} decoder must handle each request with an ID exactly once",
+        );
+        output.stdout
+    };
+
+    let reference = forwarded(&c_binary(), "c", false);
+    let linked = forwarded(Path::new(MORI), "rs", true);
+    assert_eq!(linked, reference);
+    let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse response"))
+        .collect();
+    let ids: Vec<_> = replies.iter().map(|reply| reply["id"].clone()).collect();
+    assert_eq!(
+        ids,
+        &serde_json::json!([
+            0,
+            "missing",
+            "null",
+            "array",
+            "wrong-name",
+            "no-args",
+            "null-args",
+            "scalar-args",
+            "duplicate-name",
+            9,
+            "end",
+            "tools",
+            "prompts",
+            "prompt",
+            "bad-prompt",
+            "probe",
+            "unknown",
+        ])
+        .as_array()
+        .unwrap()[..],
+    );
+    for reply in &replies[1..5] {
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"],
+            "missing tool name"
+        );
+    }
+    for reply in &replies[5..8] {
+        assert_eq!(reply["result"]["isError"], false);
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("projects: 0")
+        );
+    }
+    for reply in &replies[8..10] {
+        assert_eq!(
+            reply["result"]["structuredContent"]["projects"],
+            serde_json::json!([])
+        );
+    }
+    assert!(replies[11]["result"]["tools"].is_array());
+    assert!(replies[12]["result"]["prompts"].is_array());
+    assert!(
+        replies[13]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("How are refunds routed?")
+    );
+    assert_eq!(replies[14]["error"]["code"], -32602);
+    assert_eq!(replies[15]["error"]["code"], -32601);
+    assert_eq!(replies[16]["error"]["code"], -32601);
+}
+
+#[test]
+#[ignore = "requires the opt-in C worker test seams"]
+fn mcp_queued_and_active_cancellation_match_c_through_daemon() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Child;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    struct Frontend(Child);
+    impl Drop for Frontend {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    assert_eq!(
+        option_env!("TEST_SEAMS"),
+        Some("1"),
+        "build both binaries with TEST_SEAMS=1 to enable the worker marker"
+    );
+    let c = c_binary();
+    for (id, queued_id) in [(json!(17), json!("17")), (json!("17"), json!(17))] {
+        let run = |bin: &Path, side: &str| {
+            let scratch = Scratch::new(side);
+            let repo = scratch.0.join("repo");
+            fs::create_dir(&repo).expect("create test repository");
+            fs::write(repo.join("hang_me.py"), "def smoke(): return 1\n")
+                .expect("write worker hang fixture");
+            let marker = scratch.0.join("worker-descendant.pid");
+
+            // An MCP frontend starts its own isolated daemon. Only the
+            // worker spawned for the held index run writes the marker.
+            let mut frontend = Frontend(
+                command_in(bin, &scratch)
+                    .env("CBM_TEST_HANG_ON", "hang_me")
+                    .env("CBM_TEST_WORKER_DESCENDANT_PID_FILE", &marker)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("start MCP frontend"),
+            );
+            let mut stdin = frontend.0.stdin.take().expect("MCP stdin");
+            let stdout = frontend.0.stdout.take().expect("MCP stdout");
+            let (send, receive) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    if send.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let mut request = |message: Value| {
+                writeln!(stdin, "{message}").expect("send MCP request");
+                stdin.flush().expect("flush MCP stdin");
+            };
+            let response = || -> Value {
+                let line = receive
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("wait for MCP response")
+                    .expect("read MCP response");
+                serde_json::from_str(&line).expect("parse MCP response")
+            };
+
+            request(json!({"jsonrpc":"2.0","id":"init","method":"initialize"}));
+            let initialized = response();
+            assert_eq!(initialized["id"], "init");
+            assert!(initialized.get("result").is_some(), "{initialized}");
+            request(
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            );
+            request(json!({
+                "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                "params":{"name":"index_repository", "arguments":{"repo_path":repo,"mode":"fast"}},
+            }));
+
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !marker.is_file() {
+                assert!(
+                    Instant::now() < deadline,
+                    "{side} worker did not start"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The first request is still running. Fill all eight queue
+            // slots, then send cancellations for the queued and active IDs.
+            request(json!({"jsonrpc":"2.0","id":queued_id,"method":"ping"}));
+            for filler in 100..107 {
+                request(json!({"jsonrpc":"2.0","id":filler,"method":"ping"}));
+            }
+            request(json!({
+                "jsonrpc":"2.0","method":"notifications/cancelled",
+                "params":{"requestId":queued_id},
+            }));
+            request(json!({
+                "jsonrpc":"2.0","method":"notifications/cancelled",
+                "params":{"requestId":id},
+            }));
+            request(json!({"jsonrpc":"2.0","id":"after","method":"ping"}));
+            let cancelled = response();
+            assert_eq!(cancelled["id"], id);
+            assert_eq!(cancelled["error"]["code"], -32800);
+            assert!(cancelled.get("result").is_none(), "{cancelled}");
+            let queued = response();
+            assert_eq!(queued["id"], queued_id);
+            assert_eq!(queued["error"]["code"], -32800);
+            assert!(queued.get("result").is_none(), "{queued}");
+            for filler in 100..107 {
+                assert_eq!(
+                    response(),
+                    json!({"jsonrpc":"2.0","id":filler,"result":{}})
+                );
+            }
+            assert_eq!(
+                response(),
+                json!({"jsonrpc":"2.0","id":"after","result":{}}),
+                "cancellation must leave the session open and have no reply of its own"
+            );
+
+            drop(stdin);
+            assert!(
+                matches!(
+                    receive.recv_timeout(Duration::from_secs(20)),
+                    Err(RecvTimeoutError::Disconnected)
+                ),
+                "expected EOF after the ping reply"
+            );
+            reader.join().expect("join MCP stdout reader");
+            assert!(frontend.0.wait().expect("wait for MCP frontend").success());
+            [cancelled, queued]
+        };
+
+        assert_eq!(run(&c, "c"), run(Path::new(MORI), "rs"));
     }
 }
 
 #[test]
 fn stdio_mixed_framing_matches_c_after_input_eof() {
+    use std::fmt::Write;
+
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"linked-test","version":"1"}}}"#;
     let initialized =
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
     let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#;
-    let input = format!(
+    let mut input = format!(
         "{initialize}\n{initialized}\nContent-Length: {}\r\n\r\n{call}",
         call.len()
     );
-    let reference = run_stdio(&c_binary(), "c", &[], &input);
-    let linked = run_stdio(Path::new(MORI), "rs", &[], &input);
-    assert_eq!(linked, reference);
+    for id in 3..15 {
+        writeln!(
+            input,
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}"
+        )
+        .unwrap();
+    }
+    let reference = run_stdio_in(&c_binary(), &Scratch::new("c"), &[], &input);
+    let linked = run_stdio_in(Path::new(MORI), &Scratch::new("rs"), &[], &input);
+    assert!(reference.status.success(), "{reference:?}");
+    assert!(linked.status.success(), "{linked:?}");
+    assert_eq!(linked.stdout, reference.stdout);
+    let linked = String::from_utf8(linked.stdout).unwrap();
     let (initialize_response, framed) =
         linked.split_once('\n').expect("newline response");
     assert!(initialize_response.contains("\"id\":1"));
     assert!(initialize_response.contains("\"protocolVersion\":\"2025-06-18\""));
-    let (header, body) = framed.split_once("\r\n\r\n").expect("framed response");
-    assert_eq!(header, format!("Content-Length: {}", body.len()));
+    let (header, bytes) =
+        framed.split_once("\r\n\r\n").expect("framed response");
+    let length = header
+        .strip_prefix("Content-Length: ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (body, tail) = bytes.split_at(length);
     assert!(body.contains("\"id\":2"));
     assert!(body.contains("projects: 0"));
+    let tail_ids: Vec<_> = tail
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(tail_ids, (3..15).collect::<Vec<_>>());
+}
+
+#[test]
+fn stdio_incomplete_frame_fails_through_frontend_loop() {
+    let input = "Content-Length: 20\r\n\r\n{}";
+    for bin in [c_binary(), PathBuf::from(MORI)] {
+        let output = run_stdio_in(&bin, &Scratch::new("truncated"), &[], input);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
 }
 
 #[test]
@@ -714,6 +1323,419 @@ fn index_fixture(
     result
 }
 
+struct Ui(std::process::Child);
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires an embedded UI build with MORI_WITH_UI=1"]
+fn standalone_ui_sigterm_with_full_stderr_pipe() {
+    use std::io::{ErrorKind, Read, Write, pipe};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    for level in ["none", "info"] {
+        let scratch = Scratch::new("ui-full-stderr");
+        let (stderr_reader, mut stderr_writer) = pipe().unwrap();
+        let fd = stderr_writer.as_raw_fd();
+        // SAFETY: the writer owns this private fd. Restore blocking mode
+        // before handing it to the child.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        assert_ne!(flags, -1);
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+            0
+        );
+        for bytes in [&[0; 4096][..], &[0][..]] {
+            loop {
+                match stderr_writer.write(bytes) {
+                    Ok(n) => assert!(n > 0),
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(err) => panic!("could not fill stderr pipe: {err}"),
+                }
+            }
+        }
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let mut ui = Ui(command_in(Path::new(MORI), &scratch)
+            .args(["ui", "--port", &addr.port().to_string()])
+            .env("CBM_LOG_LEVEL", level)
+            .stderr(Stdio::from(stderr_writer))
+            .spawn()
+            .unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut conn = loop {
+            if let Ok(conn) =
+                TcpStream::connect_timeout(&addr, Duration::from_millis(100))
+            {
+                break conn;
+            }
+            assert!(
+                Instant::now() < deadline && ui.0.try_wait().unwrap().is_none(),
+                "UI never listened with {level} logging"
+            );
+            sleep(Duration::from_millis(10));
+        };
+        // With request logging disabled, verify the worker serves the embedded
+        // page. At info level, test startup with no completed request to log.
+        if level == "none" {
+            conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            write!(
+                conn,
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            conn.read_to_string(&mut response).unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert!(
+                headers
+                    .contains("\r\nContent-Type: text/html; charset=utf-8\r\n")
+            );
+            assert!(
+                headers.contains(&format!(
+                    "\r\nContent-Length: {}\r\n",
+                    body.len()
+                ))
+            );
+            assert!(headers.ends_with("\r\nConnection: close"));
+
+            for (request, expected) in [
+                (
+                    "GET / HTTP/1.1\r\nHost: example.invalid\r\n\r\n".to_owned(),
+                    403,
+                ),
+                (
+                    format!(
+                        "GET / HTTP/1.1\r\nHost: {addr}\r\nOrigin: null\r\n\r\n"
+                    ),
+                    403,
+                ),
+                (
+                    format!(
+                        "POST /rpc HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 1048577\r\n\r\n"
+                    ),
+                    413,
+                ),
+                (
+                    format!(
+                        "POST /api/config HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\r\n"
+                    ),
+                    404,
+                ),
+            ] {
+                let mut conn =
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+                        .unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                conn.write_all(request.as_bytes()).unwrap();
+                let mut response = String::new();
+                conn.read_to_string(&mut response).unwrap();
+                assert!(
+                    response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                    "{response}"
+                );
+                assert!(!response.contains("Access-Control-Allow-Origin:"));
+            }
+        }
+
+        // SAFETY: the child owns this PID and is still running.
+        assert_eq!(
+            unsafe { libc::kill(ui.0.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = ui.0.try_wait().unwrap() {
+                assert!(status.success(), "UI exited with {status}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "UI stuck on full stderr with {level} logging"
+            );
+            sleep(Duration::from_millis(10));
+        }
+        assert!(
+            TcpStream::connect_timeout(&addr, Duration::from_millis(100))
+                .is_err()
+        );
+        drop(stderr_reader);
+    }
+}
+
+#[test]
+#[ignore = "requires an embedded UI build with MORI_WITH_UI=1"]
+fn standalone_ui_signals_cancel_active_reads() {
+    use std::io::Write;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    let bin = Path::new(MORI);
+    let writer = Scratch::new("ui-index");
+    let repo = writer.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("app.py"), "def main(): return 1\n").unwrap();
+    let index = index_fixture(bin, &writer, repo.to_str().unwrap());
+    let project = index["project"].as_str().unwrap();
+    let stopped = run_in(bin, &writer, &["daemon", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let db_file = format!("{project}.db");
+    let graph_db = writer.0.join("cache").join(&db_file);
+
+    let projects = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "list_projects", "arguments": {"format": "json"}}
+    })
+    .to_string();
+    let repo_info = format!("/api/repo-info?project={project}");
+    let impact = format!("/api/impact-analysis?project={project}&file=app.py");
+
+    for (signal, method, target, body) in [
+        (libc::SIGINT, "POST", "/rpc", projects.as_str()),
+        (libc::SIGTERM, "POST", "/rpc", projects.as_str()),
+        (libc::SIGTERM, "GET", repo_info.as_str(), ""),
+        (libc::SIGTERM, "GET", impact.as_str(), ""),
+    ] {
+        let scratch = Scratch::new("ui-signal");
+        fs::copy(&graph_db, scratch.0.join("cache").join(&db_file)).unwrap();
+        let fixture_bin = scratch.0.join("bin");
+        fs::create_dir(&fixture_bin).unwrap();
+        let git = fixture_bin.join("git");
+        fs::write(
+            &git,
+            r#"#!/bin/sh
+[ "$3" = rev-parse ] || [ "$1" = --no-optional-locks ] || exit 2
+printf '%s\n' "$$" > "$MORI_TEST_GIT_ENTERED"
+exec /bin/sleep 30
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+        let entered = scratch.0.join("git-entered");
+        let log = scratch.0.join("ui.log");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let mut ui = Ui(command_in(bin, &scratch)
+            .args(["ui", "--port", &addr.port().to_string()])
+            .env("PATH", &fixture_bin)
+            .env("CBM_LOG_LEVEL", "info")
+            .env("CBM_LOG_FORMAT", "text")
+            .env("TMPDIR", &scratch.0)
+            .env("MORI_TEST_GIT_ENTERED", &entered)
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap());
+
+        let log_text = || fs::read_to_string(&log).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut conn = loop {
+            if let Ok(conn) = TcpStream::connect(addr) {
+                break conn;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "UI did not start: {}",
+                log_text()
+            );
+            sleep(Duration::from_millis(10));
+        };
+        write!(
+            conn,
+            "{method} {target} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len(),
+        )
+        .unwrap();
+        let git_pid: libc::pid_t = loop {
+            if let Some(pid) = fs::read_to_string(&entered)
+                .ok()
+                .and_then(|marker| marker.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Git was not entered: {}",
+                log_text()
+            );
+            sleep(Duration::from_millis(10));
+        };
+
+        // SAFETY: the child is owned by ui and has not been reaped.
+        assert_eq!(unsafe { libc::kill(ui.0.id() as libc::pid_t, signal) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(status) = ui.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "UI did not cancel: {}",
+                log_text()
+            );
+            sleep(Duration::from_millis(10));
+        };
+        let logs = log_text();
+        assert!(status.success(), "{status}: {logs}");
+        if method == "POST" {
+            assert!(
+                logs.lines().any(|line| line.contains("tool=list_projects")
+                    && line.contains("cancelled=true")
+                    && line.contains("timed_out=false")),
+                "{logs}"
+            );
+        }
+        // SAFETY: signal 0 only probes the child PID recorded by our fixture.
+        assert_eq!(unsafe { libc::kill(git_pid, 0) }, -1, "{logs}");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        assert_eq!(fs::read_dir(scratch.0.join("rt")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn trace_ingestion_matches_native_replies_and_stored_observations() {
+    use serde_json::{Value, json};
+
+    let fixture = Scratch::new("trace-input");
+    let repo = fixture.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(
+        repo.join("app.py"),
+        "def caller():\n    return callee()\n\ndef callee():\n    return 1\n",
+    )
+    .unwrap();
+
+    let exercise = |bin: &Path, side: &str| {
+        let scratch = Scratch::new(side);
+        let index = index_fixture(bin, &scratch, repo.to_str().unwrap());
+        let project = index["project"].as_str().unwrap();
+        let db = Connection::open_with_flags(
+            scratch.0.join("cache").join(format!("{project}.db")),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let symbol_name = |name: &str| {
+            db.query_row(
+                "SELECT qualified_name FROM nodes WHERE label = 'Function' AND name = ?1",
+                [name],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let caller = symbol_name("caller");
+        let callee = symbol_name("callee");
+
+        let start = command_in(bin, &scratch)
+            .env("CBM_LOG_LEVEL", "debug")
+            .args(["daemon", "start"])
+            .output()
+            .unwrap();
+        assert!(start.status.success(), "{start:?}");
+
+        let arguments = json!({
+            "project": project,
+            "traces": [
+                {"path": [&caller, &callee, &caller], "count": 3},
+                {"caller": &caller, "callee": &callee, "count": -5},
+                {"caller": &caller, "callee": &callee, "count": "8", "path": null},
+                {"path": [&caller, "missing", &callee]},
+                {"path": [&caller], "caller": &caller, "callee": &callee},
+                {"path": [&caller, false]},
+                {"path": vec![&caller; 257]},
+            ],
+        });
+        let ingest = run_in(
+            bin,
+            &scratch,
+            &["cli", "--quiet", "ingest_traces", &arguments.to_string()],
+        );
+        let stop = run_in(bin, &scratch, &["daemon", "stop"]);
+        assert!(stop.status.success(), "{stop:?}");
+        assert!(ingest.status.success(), "{ingest:?}");
+
+        let reply: Value = serde_json::from_slice(&ingest.stdout).unwrap();
+        let rows = |sql: &str| {
+            let mut query = db.prepare(sql).unwrap();
+            query
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|row| serde_json::from_str::<Value>(&row.unwrap()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let pairs = rows(
+            "SELECT json_array(caller_qn, callee_qn, label, count) FROM observed_calls
+             ORDER BY caller_qn, callee_qn",
+        );
+        let paths = rows(
+            "SELECT json_array(json(path_json), label, count) FROM observed_paths
+             ORDER BY path_json",
+        );
+        let log =
+            fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log"))
+                .unwrap();
+        let used_rust = log.lines().any(|line| {
+            line.contains("ingest_traces.normalize")
+                && line.contains("backend=rust")
+        });
+        assert_eq!(
+            reply,
+            json!({
+                "status": "stored",
+                "label": "unlabeled",
+                "pairs_stored": 4,
+                "paths_stored": 2,
+                "pairs_unmatched": 2,
+                "unmatched_sample": ["missing"],
+                "malformed": 3,
+                "pair_total": 2,
+            })
+        );
+        assert_eq!(
+            pairs,
+            [
+                json!([&callee, &caller, "unlabeled", 3]),
+                json!([&caller, &callee, "unlabeled", 5]),
+            ],
+        );
+        assert_eq!(
+            paths,
+            [
+                json!([[&caller, &callee, &caller], "unlabeled", 3]),
+                json!([null, "unlabeled", 1]),
+            ],
+        );
+        (reply, pairs, paths, used_rust)
+    };
+
+    let (native_reply, native_pairs, native_paths, native_rust) =
+        exercise(&c_binary(), "trace-c");
+    let (rust_reply, rust_pairs, rust_paths, rust_used) =
+        exercise(Path::new(MORI), "trace-rust");
+    assert_eq!(
+        (native_reply, native_pairs, native_paths),
+        (rust_reply, rust_pairs, rust_paths),
+    );
+    assert!(!native_rust && rust_used);
+}
+
 #[test]
 fn scalar_read_flags_match_json_and_c_on_one_cache() {
     let scratch = Scratch::new("scalar-read");
@@ -877,8 +1899,10 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     let requests = ["json", "tree"].map(|format| {
         serde_json::json!({
             "project": project,
-            "paths": ["nested/partial.py", "nested/missing.py", "verified.py", "changed.py"],
-            "scopes": ["nested"], "scope_limit": 1, "format": format
+            "paths": ["./nested\\partial.py", "nested/missing.py", "verified.py", "changed.py",
+                      "nested/../partial.py", "C:relative.py", "nested/bad\n.py", ".", "", null],
+            "scopes": ["./nested//", ".", "/outside", "nested/../scope"],
+            "scope_limit": 1, "format": format
         })
         .to_string()
     });
@@ -894,7 +1918,14 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
         outputs
     };
     let reference = read(&c);
-    let linked = read(Path::new(MORI));
+    let rust = Path::new(MORI);
+    let start = command_in(rust, &scratch)
+        .env("CBM_LOG_LEVEL", "debug")
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+    let linked = read(rust);
     for (reference, linked) in reference.iter().zip(&linked) {
         assert!(reference.status.success() && linked.status.success());
         assert_eq!(reference.stdout, linked.stdout);
@@ -903,6 +1934,7 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     let json: serde_json::Value =
         serde_json::from_slice(&linked[0].stdout).unwrap();
     let paths = json["paths"].as_array().unwrap();
+    assert_eq!(paths[0]["path"], "nested/partial.py");
     assert_eq!(paths[0]["status"], "partial");
     assert_eq!(
         paths[0]["recommended_action"],
@@ -914,6 +1946,23 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     assert_eq!(paths[2]["content_verified"], true);
     assert_eq!(paths[3]["status"], "coverage_unavailable");
     assert_eq!(paths[3]["recommended_action"], "read_source_and_reindex");
+    assert_eq!(paths[4]["status"], "outside_project");
+    assert_eq!(paths[5]["status"], "outside_project");
+    assert_eq!(paths[6]["status"], "invalid_path");
+    assert_eq!(paths[7]["status"], "invalid_path");
+    assert_eq!(paths[8]["status"], "outside_project");
+    assert_eq!(paths[9]["status"], "invalid_path");
+    let scopes = json["scopes"].as_array().unwrap();
+    assert_eq!(scopes[0]["scope"], "nested");
+    assert_eq!(scopes[1]["scope"], ".");
+    assert_eq!(scopes[2]["status"], "outside_project");
+    assert_eq!(scopes[3]["status"], "outside_project");
+    let log =
+        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
+    assert!(log.lines().any(|line| {
+        line.contains("check_index_coverage.normalize")
+            && line.contains("backend=rust")
+    }));
 }
 
 #[test]
@@ -925,7 +1974,20 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
     let mut source = "class Big:\n    def first(self): return 1\n".to_owned();
     source.push_str(&"    # filler\n".repeat(600));
     source.push_str("    def last(self): return 2\n");
+    source.push_str("\ndef over_budget(): return \"");
+    source.push_str(&"x".repeat(700));
+    source.push_str("\"\n");
+    source.push_str("\ndef escaped(): return \"😀\t\x1b\\\\tail\"\n");
+    source.push_str("\ndef relay(): return escaped()\n");
     fs::write(&file, &source).unwrap();
+
+    for module in ["left", "right"] {
+        fs::write(
+            repo.join(format!("{module}.py")),
+            "def duplicate():\n    return 1\n",
+        )
+        .unwrap();
+    }
 
     let c = c_binary();
     let rust = Path::new(MORI);
@@ -952,6 +2014,8 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
     };
     let big = qualified_name("Big");
     let first = qualified_name("first");
+    let over_budget = qualified_name("over_budget");
+    let escaped = qualified_name("escaped");
     drop(graph);
 
     let requests = [
@@ -969,10 +2033,23 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
             "qualified_name": first, "start_line": 999,
         }),
         serde_json::json!({"qualified_name": "unknown_symbol"}),
+        serde_json::json!({
+            "qualified_name": over_budget, "max_output_tokens": 200,
+        }),
+        serde_json::json!({"qualified_name": escaped, "include_neighbors": true}),
+        serde_json::json!({"qualified_name": "duplicate"}),
+        serde_json::json!({
+            "qualified_name": escaped, "format": "tree",
+        }),
+        serde_json::json!({
+            "qualified_name": big, "member_limit": 1, "member_offset": 1,
+        }),
     ]
     .map(|mut args| {
         args["project"] = serde_json::json!(project);
-        args["format"] = serde_json::json!("json");
+        if args.get("format").is_none() {
+            args["format"] = serde_json::json!("json");
+        }
         args
     });
     let read = |bin: &Path, args: &serde_json::Value| {
@@ -1014,8 +2091,30 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
                 .contains("symbol not found")
     );
 
+    let omitted = json(&responses[6]);
+    assert_eq!(omitted["source_omitted"], true);
+    assert_eq!(omitted["source_lines_returned"], 0);
+    assert_eq!(omitted["continuation_requires_higher_budget"], true);
+    let escaped = json(&responses[7]);
+    assert_eq!(escaped["caller_names"], serde_json::json!(["relay"]));
+    let escaped_source = escaped["source"].as_str().unwrap();
+    assert!(escaped_source.contains("😀\t\x1b\\\\tail"));
+    assert!(
+        responses[7]
+            .stdout
+            .windows(6)
+            .any(|part| part == br"\u001B")
+    );
+    let ambiguous = json(&responses[8]);
+    assert_eq!(ambiguous["status"], "ambiguous");
+    assert_eq!(ambiguous["suggestions"].as_array().unwrap().len(), 2);
+    assert!(String::from_utf8_lossy(&responses[9].stdout).contains("source: |"));
+    let outline_page = json(&responses[10]);
+    assert_eq!(outline_page["members_returned"], 1);
+    assert_eq!(outline_page["members"][0]["label"], "Method");
+
     // Repeat a successful request through MCP stdio. The debug marker is
-    // written by the daemon only after the Rust callback returns.
+    // written by the daemon after Rust assembles the response.
     let startup = command_in(rust, &scratch)
         .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
@@ -1056,7 +2155,8 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
     let log =
         fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
     assert!(log.lines().any(|line| {
-        line.contains("get_code_snippet.window") && line.contains("backend=rust")
+        line.contains("get_code_snippet.response")
+            && line.contains("backend=rust")
     }));
 
     fs::write(&file, format!("# shifted\n{source}")).unwrap();
@@ -1087,6 +2187,429 @@ fn graphql_rows(scratch: &Scratch, project: &str) -> Vec<String> {
         .expect("query GraphQL rows")
         .collect::<rusqlite::Result<_>>()
         .expect("read GraphQL rows")
+}
+
+#[test]
+fn search_code_ranking_reads_call_degrees_in_rust() {
+    let scratch = Scratch::new("search-degrees");
+    let repo = scratch.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(
+        repo.join("app.py"),
+        "def alpha():\n    return 'mori_search_needle'\n\n\
+         def zeta():\n    return 'mori_search_needle'\n\n\
+         def zero():\n    return 'mori_search_needle'\n",
+    )
+    .unwrap();
+    let c = c_binary();
+    let rust = Path::new(MORI);
+    let index = index_fixture(&c, &scratch, repo.to_str().unwrap());
+    let project = index["project"].as_str().unwrap();
+    let stop = |bin: &Path| {
+        let output = run_in(bin, &scratch, &["daemon", "stop"]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    stop(&c);
+
+    let db =
+        Connection::open(scratch.0.join("cache").join(format!("{project}.db")))
+            .unwrap();
+    let id = |name: &str| -> i64 {
+        db.query_row(
+            "SELECT id FROM nodes WHERE project = ? AND label = 'Function' AND name = ?",
+            [project, name],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    for (source, target, kind) in
+        [("alpha", "zeta", "CALLS"), ("zeta", "zero", "USAGE")]
+    {
+        db.execute(
+            "INSERT INTO edges (project, source_id, target_id, type, properties) \
+             VALUES (?1, ?2, ?3, ?4, '{}')",
+            rusqlite::params![project, id(source), id(target), kind],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let read = |bin: &Path, limit: usize| {
+        let args = serde_json::json!({"project": project, "pattern": "mori_search_needle",
+                                     "format": "json", "result_limit": limit});
+        let output = run_in(
+            bin,
+            &scratch,
+            &["cli", "--quiet", "search_code", &args.to_string()],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let mut response: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap();
+        response.as_object_mut().unwrap().remove("elapsed_ms");
+        response
+    };
+    let reference = [read(&c, 8), read(&c, 1)];
+    stop(&c);
+    let start = command_in(rust, &scratch)
+        .env("CBM_LOG_LEVEL", "debug")
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+    let candidate = [read(rust, 8), read(rust, 1)];
+    stop(rust);
+    assert_eq!(candidate, reference);
+    let rows = candidate[0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, (name, inbound, outbound)) in
+        rows.iter()
+            .zip([("zeta", 1, 0), ("alpha", 0, 1), ("zero", 0, 0)])
+    {
+        assert!(
+            row[0].as_str().unwrap().ends_with(&format!(".{name}")),
+            "{row}"
+        );
+        assert_eq!(row[6], inbound, "{row}");
+        assert_eq!(row[7], outbound, "{row}");
+    }
+    assert_eq!(candidate[1]["rows"], serde_json::json!([rows[0]]));
+    let log =
+        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
+    assert!(log.lines().any(|line| {
+        line.contains("search_code.degrees") && line.contains("backend=rust")
+    }));
+}
+
+#[test]
+fn search_code_attributes_hits_like_native() {
+    let native_cache = Scratch::new("search-attribution-c");
+    let rust_runtime = Scratch::new("search-attribution-rust");
+    let repo = native_cache.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(
+        repo.join("app.py"),
+        "class Outer:
+    # attribution_needle
+    def inner(self):
+        value = 'attribution_needle'
+        return 'attribution_needle' + value
+
+def tail():
+    return 'attribution_needle'
+",
+    )
+    .unwrap();
+    fs::write(repo.join("raw.py"), "# attribution_needle\n").unwrap();
+
+    let c = c_binary();
+    let rust = Path::new(MORI);
+    let index = index_fixture(&c, &native_cache, repo.to_str().unwrap());
+    let project = index["project"].as_str().unwrap();
+    let command = |binary: &Path| {
+        let scratch = if binary == rust {
+            &rust_runtime
+        } else {
+            &native_cache
+        };
+        let mut command = command_in(binary, scratch);
+        command.env("CBM_CACHE_DIR", native_cache.0.join("cache"));
+        command
+    };
+    let stop = |binary: &Path| {
+        let output = command(binary).args(["daemon", "stop"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    stop(&c);
+    // Python emits a Module span even for a comment-only file. Keep the
+    // indexed path in the scan scope and remove its matchable spans.
+    let db = Connection::open(
+        native_cache.0.join("cache").join(format!("{project}.db")),
+    )
+    .unwrap();
+    assert!(
+        db.execute(
+            "UPDATE nodes SET start_line = 0, end_line = 0 WHERE project = ?1 AND file_path = 'raw.py'",
+            [project],
+        )
+        .unwrap()
+            > 0
+    );
+    drop(db);
+    let start = command(rust)
+        .env("CBM_LOG_LEVEL", "debug")
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+
+    let read = |binary, args: &serde_json::Value| {
+        command(binary)
+            .args(["cli", "--quiet", "search_code", &args.to_string()])
+            .output()
+            .unwrap()
+    };
+    let normalize = |bytes: &[u8], marker: &str| {
+        let mut text = String::from_utf8(bytes.to_vec()).unwrap();
+        let start = text.rfind(marker).unwrap() + marker.len();
+        let digits =
+            text[start..].bytes().take_while(u8::is_ascii_digit).count();
+        assert!(digits > 0, "{text}");
+        text.replace_range(start..start + digits, "0");
+        text
+    };
+    let cases = [
+        (
+            serde_json::json!({"format":"json","match_limit":1}),
+            Some("\"elapsed_ms\":"),
+        ),
+        (
+            serde_json::json!({"format":"json","mode":"full","result_offset":1,"raw_limit":0}),
+            Some("\"elapsed_ms\":"),
+        ),
+        (serde_json::json!({}), Some("elapsed_ms: ")),
+        (
+            serde_json::json!({"mode":"files","file_pattern":"*.py"}),
+            Some("elapsed_ms: "),
+        ),
+        (
+            serde_json::json!({"format":"json","path_filter":"^missing/"}),
+            Some("\"elapsed_ms\":"),
+        ),
+        (serde_json::json!({"pattern":"(", "regex":true}), None),
+    ];
+    let replies = cases.map(|(mut args, timing)| {
+        args["project"] = serde_json::json!(project);
+        if args.get("pattern").is_none() {
+            args["pattern"] = serde_json::json!("attribution_needle");
+        }
+        let reference = read(&c, &args);
+        let candidate = read(rust, &args);
+        (args, timing, reference, candidate)
+    });
+    stop(&c);
+    stop(rust);
+    for (case, (args, timing, reference, candidate)) in
+        replies.into_iter().enumerate()
+    {
+        assert_eq!(candidate.status, reference.status, "{args}");
+        assert_eq!(candidate.stderr, reference.stderr, "{args}");
+        if let Some(marker) = timing {
+            assert!(candidate.status.success(), "{args}: {candidate:?}");
+            assert_eq!(
+                normalize(&candidate.stdout, marker),
+                normalize(&reference.stdout, marker),
+                "{args}"
+            );
+        } else {
+            assert_eq!(candidate.stdout, reference.stdout, "{args}");
+            assert!(
+                String::from_utf8_lossy(&candidate.stdout)
+                    .contains("invalid regex")
+                    || String::from_utf8_lossy(&candidate.stderr)
+                        .contains("invalid regex")
+            );
+        }
+        if case == 0 {
+            let result: serde_json::Value =
+                serde_json::from_slice(&candidate.stdout).unwrap();
+            assert_eq!(result["total_grep_matches"], 5, "{result}");
+            assert_eq!(result["raw_match_count"], 1, "{result}");
+            let rows = result["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3, "{result}");
+            for (name, label, line, omitted) in [
+                ("Outer", "Class", 2, 0),
+                ("inner", "Method", 4, 1),
+                ("tail", "Function", 8, 0),
+            ] {
+                let row = rows
+                    .iter()
+                    .find(|row| {
+                        row[0].as_str().unwrap().ends_with(&format!(".{name}"))
+                    })
+                    .unwrap_or_else(|| panic!("missing {name}: {result}"));
+                assert_eq!(row[1], label, "{row}");
+                assert_eq!(row[4], serde_json::json!([line]), "{row}");
+                assert_eq!(row[5], omitted, "{row}");
+            }
+        }
+    }
+    let log =
+        fs::read_to_string(native_cache.0.join("cache/logs/cbm-daemon.log"))
+            .unwrap();
+    assert!(log.lines().any(|line| {
+        line.contains("search_code.attribution") && line.contains("backend=rust")
+    }));
+}
+
+#[test]
+fn trace_path_predecessors_match_native_on_ties_cycles_and_pages() {
+    let scratch = Scratch::new("trace-c");
+    let rust_runtime = Scratch::new("trace-rs");
+    let repo = scratch.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("seed.py"), "def seed():\n    return 1\n").unwrap();
+    let c = c_binary();
+    let rust = Path::new(MORI);
+    let index = index_fixture(&c, &scratch, repo.to_str().unwrap());
+    let project = index["project"].as_str().unwrap();
+    let command = |binary: &Path| {
+        let runtime = if binary == rust {
+            &rust_runtime
+        } else {
+            &scratch
+        };
+        let mut command = command_in(binary, runtime);
+        command.env("CBM_CACHE_DIR", scratch.0.join("cache"));
+        command
+    };
+    let stop = |binary: &Path| {
+        let output = command(binary).args(["daemon", "stop"]).output().unwrap();
+        assert!(output.status.success(), "{binary:?}: {output:?}");
+    };
+    stop(&c);
+
+    let db =
+        Connection::open(scratch.0.join("cache").join(format!("{project}.db")))
+            .unwrap();
+    db.execute(
+        "INSERT INTO projects (name, indexed_at, root_path) VALUES ('upstream', 'fixture', ?1)",
+        [repo.to_str().unwrap()],
+    )
+    .unwrap();
+    let node = |owner: &str, name: &str, file: &str| -> i64 {
+        db.query_row(
+            "INSERT INTO nodes (project, label, name, qualified_name, file_path, start_line, end_line)
+             VALUES (?1, 'Function', ?2, ?1 || '.' || ?2, ?3, 1, 2) RETURNING id",
+            [owner, name, file],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let root = node(project, "root", "src/root.py");
+    let left = node(project, "left", "src/left.py");
+    let right = node(project, "right", "src/right.py");
+    let remote = node("upstream", "remote", "src/remote.py");
+    let caller = node(project, "caller", "src/caller.py");
+    let hidden = node(project, "hidden", "tests/hidden.py");
+    let leaf = node(project, "leaf", "src/leaf.py");
+    for (from, to, kind, marker) in [
+        (root, left, "DATA_FLOWS", "type_loser"),
+        (root, left, "CALLS", "type_winner"),
+        (root, right, "CALLS", "right_arm"),
+        (right, remote, "CALLS", "id_loser"),
+        (left, remote, "CROSS_HTTP_CALLS", "cross_id_winner"),
+        (remote, root, "CALLS", "cycle"),
+        (caller, root, "CALLS", "direct_caller"),
+        (caller, right, "CALLS", "sideways"),
+        (root, hidden, "CALLS", "to_test"),
+        (hidden, leaf, "CALLS", "from_test"),
+    ] {
+        let properties = serde_json::json!({
+            "args": [{"e": marker}], "strategy": "lsp_fixture", "confidence": 0.9
+        });
+        db.execute(
+            "INSERT INTO edges (project, source_id, target_id, type, properties)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![project, from, to, kind, properties.to_string()],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let trace = |binary: &Path, args: &serde_json::Value| {
+        let output = command(binary)
+            .args(["cli", "--quiet", "trace_path", &args.to_string()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args}: {output:?}");
+        (output.stdout, output.stderr)
+    };
+    let replay = |binary: &Path| {
+        let start = command(binary)
+            .env("CBM_LOG_LEVEL", "debug")
+            .args(["daemon", "start"])
+            .output()
+            .unwrap();
+        assert!(start.status.success(), "{start:?}");
+        let mut request = serde_json::json!({
+            "project": project, "function_name": "root", "direction": "both",
+            "depth": 3, "mode": "data_flow", "include_evidence": true,
+            "edge_types": ["CALLS", "DATA_FLOWS", "CROSS_HTTP_CALLS"], "format": "json"
+        });
+        let mut replies = vec![trace(binary, &request)];
+        for (direction, mode) in
+            [("inbound", "data_flow"), ("outbound", "cross_service")]
+        {
+            let text = serde_json::json!({
+                "project": project, "function_name": "root", "direction": direction,
+                "depth": 3, "mode": mode, "include_evidence": true
+            });
+            replies.push(trace(binary, &text));
+        }
+        let mut tight = request.clone();
+        tight["max_output_tokens"] = serde_json::json!(128);
+        replies.push(trace(binary, &tight));
+        let mut plain = request.clone();
+        plain["mode"] = serde_json::json!("calls");
+        plain["include_evidence"] = serde_json::json!(false);
+        replies.push(trace(binary, &plain));
+        request["limit"] = serde_json::json!(2);
+        for _ in 0..10 {
+            let reply = trace(binary, &request);
+            let page: serde_json::Value =
+                serde_json::from_slice(&reply.0).unwrap();
+            replies.push(reply);
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                stop(binary);
+                return replies;
+            };
+            request["cursor"] = serde_json::json!(cursor);
+        }
+        stop(binary);
+        panic!("trace pages never drained");
+    };
+
+    let native = replay(&c);
+    let rust = replay(rust);
+    assert_eq!(rust, native);
+    assert!(rust.len() > 7);
+    assert!(String::from_utf8_lossy(&rust[6].0).contains("cross_id_winner"));
+    let full: serde_json::Value = serde_json::from_slice(&rust[0].0).unwrap();
+    let row = |leg: &str, name: &str| {
+        full[leg]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["rows"].as_array().unwrap())
+            .find(|row| row[0] == name)
+            .unwrap_or_else(|| panic!("missing {leg} row {name}: {full}"))
+    };
+    for (leg, name, hop, marker) in [
+        ("callees", "left", 1, "type_winner"),
+        ("callees", "remote", 2, "cross_id_winner"),
+        ("callees", "root", 3, "cycle"),
+        ("callers", "caller", 1, "direct_caller"),
+    ] {
+        let row = row(leg, name);
+        assert_eq!(row[1], hop, "{row}");
+        assert_eq!(row[2], "lsp", "{row}");
+        assert_eq!(row[4][0]["e"], marker, "{row}");
+    }
+    assert_eq!(row("callees", "leaf")[2], serde_json::Value::Null);
+    let log =
+        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
+    for backend in ["native", "rust"] {
+        for direction in ["inbound", "outbound"] {
+            assert!(
+                log.lines().any(|line| {
+                    line.contains("trace_path.predecessor")
+                        && line.contains(&format!("backend={backend}"))
+                        && line.contains(&format!("direction={direction}"))
+                }),
+                "missing {backend} {direction} projection"
+            );
+        }
+    }
 }
 
 #[test]

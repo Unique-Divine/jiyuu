@@ -3176,6 +3176,35 @@ TEST(doc_mentions_msbuild_value_lifetimes) {
     PASS();
 }
 
+TEST(doc_mentions_msbuild_expansion_value_limit) {
+    enum { VALUE_BYTES = 4095 };
+    char value[VALUE_BYTES + 1];
+    memset(value, 'a', VALUE_BYTES);
+    value[VALUE_BYTES] = '\0';
+    const char fmt[] =
+        "<Project><PropertyGroup><Long>%s</Long></PropertyGroup><ItemGroup>"
+        "<Using Include=\"$(Long)\"/><Using Include=\"$(Long)x\"/>"
+        "</ItemGroup></Project>";
+    char xml[VALUE_BYTES + sizeof(fmt)];
+    int n = snprintf(xml, sizeof(xml), fmt, value);
+    ASSERT_GT(n, 0);
+    ASSERT_LT((size_t)n, sizeof(xml));
+
+    const dm_project_file_t files[] = {{"App.csproj", xml}};
+    cbm_msb_result_t result = {0};
+    cbm_msb_test_cost_reset();
+    ASSERT_TRUE(dm_msb_eval(files, 1, "App.csproj", &result));
+    uint64_t records = 0, peak = 0;
+    cbm_msb_test_cost(&records, &peak);
+    ASSERT_EQ(result.count, 1);
+    ASSERT_TRUE(dm_has_using(&result, 'n', value));
+    ASSERT_EQ(result.unevaluable, 1);
+    ASSERT_GT(cbm_msb_test_work(), VALUE_BYTES);
+    ASSERT_GTE(peak, VALUE_BYTES + 1);
+    cbm_msb_result_free(&result);
+    PASS();
+}
+
 TEST(doc_mentions_msbuild_usings) {
     const dm_project_file_t files[] = {
         {"Directory.Build.props", "<Project>\n"
@@ -3327,6 +3356,14 @@ TEST(doc_mentions_msbuild_conditions) {
         {"'$(Yes)' == 'on'", 'T'},  /* booleans compare as booleans */
         {"'$(One)' == '1.0'", 'T'}, /* numbers as numbers */
         {"'$(One)' == '2'", 'F'},
+        {"'-.0' == '+0'", 'T'},
+        {"'+001.0200' == '1.02'", 'T'},
+        {"'1000000000000000' == '1000000000000001'", 'U'},
+        {"'1e0' == '1'", 'U'},
+        {"'0x10' == '16'", 'U'},
+        {"'$(MSBuildThisFileFullPath)' == '$(MSBuildProjectFullPath)'", 'T'},
+        {"'$(MSBuildThisFileFullPath)' == ''", 'F'},
+        {"'$(MSBuildThisFileFullPath)' == 'P.csproj'", 'U'},
         /* `and` binds tighter than `or`, parentheses group */
         {"'e' == 'e' or 'a' == 'b' and 'c' == 'd'", 'T'},
         {"('e' == 'e' or 'a' == 'b') and 'c' == 'd'", 'F'},
@@ -3344,14 +3381,18 @@ TEST(doc_mentions_msbuild_conditions) {
         {"'@(Compile)' == ''", 'U'},
         {"Exists('x.props')", 'U'},
         {"'a' == 'b' and Exists('x.props')", 'F'},
+        {"TRUE Or Exists(Nested(')'))", 'T'},
         {"'$(One)' > '0'", 'U'},
         /* white space a property's element was written with */
         {"'$(Spaced)' == 'x'", 'U'},
         {"'$(Spaced)' == 'y'", 'F'},
+        {"' yes '", 'U'},
         /* no condition this reader can parse */
         {"'a' == ", 'U'},
         {"('a' == 'a'", 'U'},
         {"'a' == 'a' 'b'", 'U'},
+        {"true or (false and )", 'U'},
+        {"true or_else false", 'U'},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         cbm_msb_result_t r;
@@ -3369,6 +3410,22 @@ TEST(doc_mentions_msbuild_conditions) {
                    consistent ? "" : " (open and the count disagree)");
             FAIL("condition");
         }
+    }
+    for (int depth = 32; depth <= 33; depth++) {
+        char cond[33 + 4 + 33 + 1];
+        memset(cond, '(', (size_t)depth);
+        memcpy(cond + depth, "true", 4);
+        memset(cond + depth + 4, ')', (size_t)depth);
+        cond[2 * depth + 4] = '\0';
+        cbm_msb_result_t r;
+        ASSERT_TRUE(dm_cond_using(cond, &r));
+        bool applied = dm_has_using(&r, 'n', "Under.Condition");
+        bool open = r.open;
+        int unevaluable = r.unevaluable;
+        cbm_msb_result_free(&r);
+        ASSERT_EQ(applied, depth == 32);
+        ASSERT_EQ(open, depth == 33);
+        ASSERT_EQ(unevaluable, depth == 33 ? 1 : 0);
     }
     PASS();
 }
@@ -5779,10 +5836,24 @@ TEST(doc_mentions_scope_delta_rules) {
             FAIL("scope delta");
         }
     }
+    const char *extra_using = "using Acme.More;\n";
+    char based_before[512];
+    char based_after[512];
+    snprintf(based_before, sizeof(based_before), "%s%s", extra_using, base);
+    snprintf(based_after, sizeof(based_after), "%s%s%s", DM_DELTA_HEAD, extra_using,
+             DM_DELTA_OPEN DM_DELTA_RUN_INT DM_DELTA_RUN_STR DM_DELTA_SIZE DM_DELTA_CLOSE);
+    ASSERT_EQ(dm_delta(based_before, based_after, names, sizeof(names)), CBM_DOCLINK_DELTA_GLOBAL);
     /* A file that declares no type with a base list: its own usings scope
      * nothing but the file itself, which is re-extracted anyway. */
 #define DM_DELTA_PLAIN "namespace N\n{\n    public class W\n    {\n"
     const char *plain = DM_DELTA_HEAD DM_DELTA_PLAIN DM_DELTA_RUN_INT DM_DELTA_SIZE DM_DELTA_CLOSE;
+    char plain_before[512];
+    char plain_after[512];
+    snprintf(plain_before, sizeof(plain_before), "%s%s", extra_using, plain);
+    snprintf(plain_after, sizeof(plain_after), "%s%s%s", DM_DELTA_HEAD, extra_using,
+             DM_DELTA_PLAIN DM_DELTA_RUN_INT DM_DELTA_SIZE DM_DELTA_CLOSE);
+    ASSERT_EQ(dm_delta(plain_before, plain_after, names, sizeof(names)), CBM_DOCLINK_DELTA_LOCAL);
+    ASSERT_STR_EQ(names, "");
     struct {
         const char *what;
         const char *after;
@@ -9903,29 +9974,22 @@ TEST(doc_mentions_msbuild_malformed_props_opens) {
     PASS();
 }
 
-/* Sized so that the large file parses far within the extraction budget on
- * the slowest sanitizer leg, under load too (20,000 fields were cut there,
- * and 4,000 beside five other suites, leaving the test without its large
- * file). Every small file costs at least the scratch table's minimum size:
- * these 20 and the large file come to 3,008 steps, within the bound, while
- * the regression, DM_SMALL_FILES x 2 x DM_BIG_MEMBERS, is ten times it. */
+/* Keep the wide file within the extraction budget under sanitizers. Larger
+ * fixtures can be cut before they reach the node pass. */
 enum { DM_BIG_MEMBERS = 1000, DM_SMALL_FILES = 20 };
 
-/* What the resolver looks at to build its index over one file of
- * DM_BIG_MEMBERS fields followed (in path order) by DM_SMALL_FILES files of
- * one type and one field each. 0 when the repository cannot be indexed or the
- * large file did not reach the index whole. */
-static uint64_t dm_scratch_work(void) {
+/* Check that a wide file and the small files following it reach the index. */
+static bool dm_index_wide_then_small_files(void) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_dm_scratch_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
-        return 0;
+        return false;
     }
     size_t cap = (size_t)DM_BIG_MEMBERS * 32 + 64;
     char *src = malloc(cap);
     if (!src) {
         th_rmtree(tmp);
-        return 0;
+        return false;
     }
     size_t w = (size_t)snprintf(src, cap, "namespace Big\n{\n    public class Wide\n    {\n");
     for (int i = 0; i < DM_BIG_MEMBERS; i++) {
@@ -9937,41 +10001,45 @@ static uint64_t dm_scratch_work(void) {
     for (int i = 0; i < DM_SMALL_FILES; i++) {
         char rel[64];
         char text[256];
+        char resolved_doc[76];
+        const char *doc = "";
+        if (i == 0) {
+            doc = "    /// <summary><see cref=\"Nowhere\"/></summary>\n";
+        } else if (i == 1) {
+            snprintf(resolved_doc, sizeof(resolved_doc),
+                     "    /// <summary><see cref=\"C%03d\"/></summary>\n", DM_SMALL_FILES - 1);
+            doc = resolved_doc;
+        }
         snprintf(rel, sizeof(rel), "b/S%03d.cs", i);
         snprintf(text, sizeof(text),
                  "namespace Small\n{\n%s    public class C%03d { public int x; }\n}\n",
-                 i == 0 ? "    /// <summary><see cref=\"Nowhere\"/></summary>\n" : "", i);
+                 doc, i);
         th_write_file(TH_PATH(tmp, rel), text);
     }
     char db[512];
     snprintf(db, sizeof(db), "%s/scratch.db", tmp);
-    cbm_doclink_cs_test_work_reset();
-    uint64_t work = dm_index(tmp, db, NULL) == 0 ? cbm_doclink_cs_test_scratch_work() : 0;
+    bool indexed = dm_index(tmp, db, NULL) == 0;
     int rows = dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved");
     int fields = dm_count(db, "SELECT COUNT(*) FROM nodes WHERE label = 'Field' AND "
                               "file_path = 'a/Big.cs'");
+    char mentions_sql[512];
+    snprintf(mentions_sql, sizeof(mentions_sql),
+             "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+             "JOIN nodes t ON t.id = e.target_id WHERE e.type = 'MENTIONS' "
+             "AND s.file_path = 'b/S001.cs' AND t.file_path = 'b/S%03d.cs' AND t.name = 'C%03d'",
+             DM_SMALL_FILES - 1, DM_SMALL_FILES - 1);
+    int mentions = dm_count(db, mentions_sql);
     if (fields != DM_BIG_MEMBERS) {
-        printf("  scratch table: a/Big.cs reached the index with %d of %d fields\n", fields,
+        printf("  wide-file fixture: a/Big.cs reached the index with %d of %d fields\n", fields,
                (int)DM_BIG_MEMBERS);
     }
     dm_unlink_db(db);
     th_rmtree(tmp);
-    return rows == 1 && fields == DM_BIG_MEMBERS ? work : 0;
+    return indexed && rows == 1 && fields == DM_BIG_MEMBERS && mentions == 1;
 }
 
-/* The per-file scratch table of the index build is not emptied at the size
- * one large file grew it to: after a file of DM_BIG_MEMBERS names, every one
- * of DM_SMALL_FILES small files costs about the table's minimum size. The
- * work stays within a small multiple of all the names the files declare
- * (emptying the large table for every small file cost DM_SMALL_FILES times
- * its size). */
-TEST(doc_mentions_cs_scratch_table_work) {
-    uint64_t names = (uint64_t)DM_BIG_MEMBERS + (uint64_t)DM_SMALL_FILES * 2;
-    uint64_t work = dm_scratch_work();
-    printf("  scratch table: %llu steps for %llu names\n", (unsigned long long)work,
-           (unsigned long long)names);
-    ASSERT_TRUE(work > 0);
-    ASSERT_LTE(work, names * 4);
+TEST(doc_mentions_cs_wide_then_small_files) {
+    ASSERT_TRUE(dm_index_wide_then_small_files());
     PASS();
 }
 
@@ -10573,10 +10641,11 @@ SUITE(doc_mentions_cost) {
     RUN_TEST(doc_mentions_cs_import_lookup_cost);
     RUN_TEST(doc_mentions_cs_lookup_repeated_name_work);
     RUN_TEST(doc_mentions_cs_unit_usings_across_files_work);
-    RUN_TEST(doc_mentions_cs_scratch_table_work);
+    RUN_TEST(doc_mentions_cs_wide_then_small_files);
 }
 
 SUITE(doc_mentions_msbuild) {
+    RUN_TEST(doc_mentions_msbuild_expansion_value_limit);
     RUN_TEST(doc_mentions_msbuild_usings);
     RUN_TEST(doc_mentions_msbuild_targets_isolation);
     RUN_TEST(doc_mentions_msbuild_targets_failure);

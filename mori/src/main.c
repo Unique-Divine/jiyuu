@@ -33,7 +33,6 @@
 #include "daemon/version_cohort.h"
 #include "mcp/mcp.h"
 #include "mcp/index_supervisor.h"
-#include "mcp/test_impact_engine.h"
 #include "cli/cli.h"
 #include "cli/runtime_settings.h"
 #include "foundation/platform.h"
@@ -1289,52 +1288,92 @@ static int main_run_allow_root(int argc, char **argv) {
     return 0;
 }
 
-static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
-                             main_local_maintenance_context_t *maintenance_context) {
-    /* First scan: global flags */
+/* Keep the values in sync with Subcommand in src/cli/startup.rs. */
+typedef enum {
+    MAIN_SUBCOMMAND_NONE = 0,
+    MAIN_SUBCOMMAND_VERSION,
+    MAIN_SUBCOMMAND_HELP,
+    MAIN_SUBCOMMAND_ALLOW_ROOT,
+    MAIN_SUBCOMMAND_CLI,
+    MAIN_SUBCOMMAND_HOOK_AUGMENT,
+    MAIN_SUBCOMMAND_TEST_IMPACT,
+    MAIN_SUBCOMMAND_INSTALL,
+    MAIN_SUBCOMMAND_UNINSTALL,
+    MAIN_SUBCOMMAND_UPDATE,
+    MAIN_SUBCOMMAND_CONFIG,
+} main_subcommand_t;
+
+extern main_subcommand_t cbm_rust_main_subcommand(int argc, char *const argv[], int *next_arg);
+
+static void main_init_diagnostics(bool quiet_by_default, bool worker) {
+    cbm_cli_set_version(CBM_VERSION);
+    cbm_profile_init();
+    cbm_log_init_for_process(quiet_by_default, worker);
+}
+
+static void main_enable_requested_profile(int argc, char **argv) {
+    /* Apply --profile even when it follows the selected command. */
     for (int i = SKIP_ONE; i < argc; i++) {
         if (strcmp(argv[i], "--profile") == 0) {
             cbm_profile_enable();
         }
     }
-    for (int i = SKIP_ONE; i < argc; i++) {
-        if (strcmp(argv[i], "--version") == 0) {
-            printf("%s %s\n", CBM_PROGRAM_NAME, CBM_VERSION);
-            return 0;
-        }
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            print_help();
-            return 0;
-        }
-        if (strcmp(argv[i], "allow-root") == 0) {
-            return main_run_allow_root(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "cli") == 0) {
-            cbm_mem_init_with_cap(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
-                                  cbm_index_worker_memory_budget_bytes());
-            return run_cli(argc - i - SKIP_ONE, argv + i + SKIP_ONE, project_locks,
-                           maintenance_context);
-        }
-        if (strcmp(argv[i], "hook-augment") == 0) {
-            cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
-            return cbm_cmd_hook_augment(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "test-impact") == 0) {
-            cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
-            return cbm_test_impact_cli(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "install") == 0) {
-            return cbm_cmd_install(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "uninstall") == 0) {
-            return cbm_cmd_uninstall(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "update") == 0) {
-            return cbm_cmd_update(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
-        if (strcmp(argv[i], "config") == 0) {
-            return cbm_cmd_config(argc - i - SKIP_ONE, argv + i + SKIP_ONE);
-        }
+}
+
+#ifdef CBM_AS_LIBRARY
+/* Called only for the informational role, before any database or parser use. */
+const char *cbm_linked_startup_prepare_info(int argc, char **argv);
+const char *cbm_linked_startup_prepare_info(int argc, char **argv) {
+    cbm_alloc_init();
+    main_init_diagnostics(true, false);
+    main_enable_requested_profile(argc, argv);
+    return CBM_VERSION;
+}
+
+void cbm_linked_startup_print_help(void);
+void cbm_linked_startup_print_help(void) {
+    print_help();
+}
+#endif
+
+extern int cbm_rust_test_impact_cli(int argc, char **argv, FILE *out, FILE *err);
+
+static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
+                             main_local_maintenance_context_t *maintenance_context) {
+    main_enable_requested_profile(argc, argv);
+    int next_arg;
+    main_subcommand_t subcommand = cbm_rust_main_subcommand(argc, argv, &next_arg);
+    argc -= next_arg;
+    argv += next_arg;
+    switch (subcommand) {
+    case MAIN_SUBCOMMAND_VERSION:
+        printf("%s %s\n", CBM_PROGRAM_NAME, CBM_VERSION);
+        return 0;
+    case MAIN_SUBCOMMAND_HELP:
+        print_help();
+        return 0;
+    case MAIN_SUBCOMMAND_ALLOW_ROOT:
+        return main_run_allow_root(argc, argv);
+    case MAIN_SUBCOMMAND_CLI:
+        cbm_mem_init_with_cap(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
+                              cbm_index_worker_memory_budget_bytes());
+        return run_cli(argc, argv, project_locks, maintenance_context);
+    case MAIN_SUBCOMMAND_HOOK_AUGMENT:
+        cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
+        return cbm_cmd_hook_augment(argc, argv);
+    case MAIN_SUBCOMMAND_TEST_IMPACT:
+        cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
+        return cbm_rust_test_impact_cli(argc, argv, stdout, stderr);
+    case MAIN_SUBCOMMAND_INSTALL:
+        return cbm_cmd_install(argc, argv);
+    case MAIN_SUBCOMMAND_UNINSTALL:
+        return cbm_cmd_uninstall(argc, argv);
+    case MAIN_SUBCOMMAND_UPDATE:
+        return cbm_cmd_update(argc, argv);
+    case MAIN_SUBCOMMAND_CONFIG:
+        return cbm_cmd_config(argc, argv);
+    case MAIN_SUBCOMMAND_NONE:
+        return CBM_NOT_FOUND;
     }
     return CBM_NOT_FOUND;
 }
@@ -2812,8 +2851,7 @@ static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpo
 }
 
 #ifdef CBM_AS_LIBRARY
-/* libmori-c (Makefile.cbm) builds this file for the Rust `mori` binary, whose
- * main forwards argv here. Only the name changes; the body is the same. */
+/* Rust main enters here for native process setup and command execution. */
 int cbm_c_main(int argc, char **argv);
 int cbm_c_main(int argc, char **argv) {
 #else
@@ -2868,8 +2906,6 @@ int main(int argc, char **argv) {
             return EXIT_FAILURE;
         }
     }
-    cbm_cli_set_version(CBM_VERSION);
-    cbm_profile_init();
     /* The library default stays INFO (embedders and the test runner observe
      * INFO records through the sink); the process policy is applied here, as
      * early as argv can be classified: thin frontends go quiet, detached
@@ -2877,7 +2913,7 @@ int main(int argc, char **argv) {
      * INFO because those records are their supervisor's quiet-timeout
      * heartbeat. */
     bool quiet_log_default = role != CBM_DAEMON_PROCESS_DAEMON && role != CBM_DAEMON_PROCESS_WORKER;
-    cbm_log_init_for_process(quiet_log_default, role == CBM_DAEMON_PROCESS_WORKER);
+    main_init_diagnostics(quiet_log_default, role == CBM_DAEMON_PROCESS_WORKER);
     if (role == CBM_DAEMON_PROCESS_LOCAL_CLI && main_cli_flag_present(argc, argv, "--quiet")) {
         /* Apply quiet before local coordination begins, not only once tool
          * dispatch is reached, so pre-dispatch WARN chatter is suppressed. */

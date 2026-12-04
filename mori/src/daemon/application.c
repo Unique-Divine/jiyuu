@@ -15,6 +15,7 @@
 #include "foundation/platform.h"
 #include "foundation/secure_random.h"
 #include "foundation/sha256.h"
+#include "foundation/str_util.h"
 #include "foundation/subprocess.h"
 #include "foundation/workspace.h"
 #include "git/git_context.h"
@@ -24,6 +25,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pass_cross_repo.h"
 #include "store/graph_mem.h"
+#include "store/store.h"
 #include "ui/config.h"
 #include "watcher/watcher.h"
 
@@ -59,6 +61,10 @@ enum {
     APPLICATION_PATH_CAP = 4096,
     APPLICATION_JOB_THREAD_STACK = 256 * 1024,
     APPLICATION_JOB_POLL_US = 10000,
+    APPLICATION_REPAIR_LEASE_RETRY_US = 200000,
+    APPLICATION_REPAIR_RECOVERY_RETRY_MS = 2000,
+    APPLICATION_REPAIR_RECOVERY_BATCH = 8,
+    APPLICATION_REPAIR_MAX_TARGETS = 4096,
     APPLICATION_COORDINATION_CLEANUP_MS = 500,
     APPLICATION_DEFAULT_PHYSICAL_JOB_LIMIT = 4,
     APPLICATION_DEFAULT_MAX_RESTARTS = 100,
@@ -172,6 +178,7 @@ struct cbm_daemon_application_job {
     bool cancelled;
     bool cancel_requested;
     bool supervision_failed;
+    bool repair_pending;
     /* #2144: an async index_repository holds one subscriber reference on
      * the application's behalf, released only at terminal publish, so the
      * job outlives the request and session that started it. */
@@ -247,6 +254,13 @@ struct cbm_daemon_application {
     bool update_thread_started;
     bool update_thread_done;
     bool update_thread_joining;
+    bool provider_repair_enabled;
+    bool observe_provider_repair;
+    bool repair_draining;
+    cbm_thread_t repair_recovery_thread;
+    bool repair_recovery_started;
+    bool repair_recovery_done;
+    bool repair_recovery_requested;
     atomic_int stopping; /* Also observed by post-publication link repair. */
     /* See cbm_daemon_application_set_permanent. */
     bool permanent;
@@ -1032,17 +1046,16 @@ static void application_index_record_cut_short_locked(cbm_daemon_application_job
     }
 }
 
-/* Reap completed job threads only after every logical demand subscription and
- * watcher callback storage waiter has released the job. Exactly one caller
- * removes a job under the mutex. */
+/* Reap completed jobs after their subscribers, watcher waiters and repair
+ * drain have released them. Exactly one caller removes a job under the mutex. */
 static void application_jobs_reap_completed(cbm_daemon_application_t *application) {
     for (;;) {
         cbm_daemon_application_job_t *reap = NULL;
         cbm_mutex_lock(&application->mutex);
         cbm_daemon_application_job_t **cursor = &application->jobs;
         while (*cursor) {
-            if ((*cursor)->thread_done && (*cursor)->subscribers == 0 &&
-                (*cursor)->watcher_waiters == 0) {
+            if ((*cursor)->thread_done && !(*cursor)->repair_pending &&
+                (*cursor)->subscribers == 0 && (*cursor)->watcher_waiters == 0) {
                 reap = *cursor;
                 *cursor = reap->next;
                 reap->next = NULL;
@@ -1905,55 +1918,119 @@ static void application_job_try_partial(cbm_daemon_application_job_t *job,
     }
 }
 
+typedef struct {
+    cbm_daemon_application_job_t *job;
+    application_job_execution_t *execution;
+    char marker_path[APPLICATION_PATH_CAP];
+    char quarantine_path[APPLICATION_PATH_CAP];
+    char **previous_suspects;
+    int previous_count;
+    int quarantined;
+    cbm_proc_outcome_t outcome;
+} application_job_recovery_t;
+
+/* Keep these outcomes and operations in sync with Rust job_recovery. */
+enum {
+    APPLICATION_JOB_RECOVERY_STOP = 0,
+    APPLICATION_JOB_RECOVERY_CANCELLED = 1,
+    APPLICATION_JOB_RECOVERY_RETRY = 2,
+};
+
+typedef struct {
+    bool has_response;
+    bool unsafe_terminal;
+    bool quarantined;
+} application_job_recovery_summary_t;
+
+static bool application_job_recovery_cancel_requested(application_job_recovery_t *run) {
+    return application_job_cancel_requested(run->job);
+}
+
+static void application_job_recovery_mark_cancelled(application_job_recovery_t *run) {
+    application_job_execution_cancel(run->execution);
+}
+
+static bool application_job_recovery_clear_marker(application_job_recovery_t *run) {
+    return application_truncate_file(run->marker_path);
+}
+
+static uint8_t application_job_recovery_attempt(application_job_recovery_t *run) {
+    application_attempt_t attempt;
+    application_attempt_status_t status =
+        application_job_run_attempt(run->job, run->marker_path, run->quarantine_path, &attempt);
+    if (status == APPLICATION_ATTEMPT_CANCELLED) {
+        return APPLICATION_JOB_RECOVERY_CANCELLED;
+    }
+    if (status != APPLICATION_ATTEMPT_TERMINAL) {
+        return APPLICATION_JOB_RECOVERY_STOP;
+    }
+    run->outcome = CBM_PROC_SPAWN_FAILED;
+    application_attempt_decision_t decision =
+        application_consume_attempt(run->job, &attempt, run->execution, &run->outcome);
+    return decision == APPLICATION_ATTEMPT_DECISION_RECOVERABLE
+               ? APPLICATION_JOB_RECOVERY_RETRY
+               : APPLICATION_JOB_RECOVERY_STOP;
+}
+
+static bool application_job_recovery_record(application_job_recovery_t *run, int recovery_index) {
+    return application_recovery_record_suspects(
+        run->job, run->marker_path, run->quarantine_path, run->outcome, recovery_index,
+        &run->previous_suspects, &run->previous_count, &run->quarantined, run->execution);
+}
+
+static application_job_recovery_summary_t
+application_job_recovery_finish_attempts(application_job_recovery_t *run) {
+    application_free_suspects(run->previous_suspects, run->previous_count);
+    run->previous_suspects = NULL;
+    run->previous_count = 0;
+    return (application_job_recovery_summary_t){
+        .has_response = run->execution->response != NULL,
+        .unsafe_terminal = run->execution->unsafe_terminal,
+        .quarantined = run->quarantined > 0,
+    };
+}
+
+static void application_job_recovery_try_partial(application_job_recovery_t *run) {
+    application_job_try_partial(run->job, run->quarantine_path, run->quarantined, run->execution);
+}
+
+typedef struct {
+    bool (*cancel_requested)(application_job_recovery_t *run);
+    void (*mark_cancelled)(application_job_recovery_t *run);
+    bool (*clear_marker)(application_job_recovery_t *run);
+    uint8_t (*attempt)(application_job_recovery_t *run);
+    bool (*record_suspects)(application_job_recovery_t *run, int index);
+    application_job_recovery_summary_t (*finish_attempts)(application_job_recovery_t *run);
+    void (*try_partial)(application_job_recovery_t *run);
+} application_job_recovery_ops_t;
+
+void mori_daemon_job_recover(application_job_recovery_t *run,
+                             const application_job_recovery_ops_t *ops, int max_attempts);
+
 static void application_job_recover(cbm_daemon_application_job_t *job,
                                     application_job_execution_t *execution) {
     if (application_job_cancel_requested(job)) {
         application_job_execution_cancel(execution);
         return;
     }
-    char marker_path[APPLICATION_PATH_CAP] = {0};
-    char quarantine_path[APPLICATION_PATH_CAP] = {0};
-    if (!application_recovery_files_create(marker_path, quarantine_path)) {
+    application_job_recovery_t run = {.job = job, .execution = execution};
+    if (!application_recovery_files_create(run.marker_path, run.quarantine_path)) {
         return;
     }
 
-    int quarantined = 0;
-    char **previous_suspects = NULL;
-    int previous_count = 0;
-    int recovery_cap = application_max_restarts();
-    for (int recovery_index = 0; recovery_index < recovery_cap; recovery_index++) {
-        if (application_job_cancel_requested(job)) {
-            application_job_execution_cancel(execution);
-            break;
-        }
-        if (!application_truncate_file(marker_path)) {
-            break;
-        }
-        application_attempt_t attempt;
-        application_attempt_status_t status =
-            application_job_run_attempt(job, marker_path, quarantine_path, &attempt);
-        if (status == APPLICATION_ATTEMPT_CANCELLED) {
-            application_job_execution_cancel(execution);
-            break;
-        }
-        if (status != APPLICATION_ATTEMPT_TERMINAL) {
-            break;
-        }
-        cbm_proc_outcome_t failure_outcome = CBM_PROC_SPAWN_FAILED;
-        application_attempt_decision_t decision =
-            application_consume_attempt(job, &attempt, execution, &failure_outcome);
-        if (decision != APPLICATION_ATTEMPT_DECISION_RECOVERABLE ||
-            !application_recovery_record_suspects(
-                job, marker_path, quarantine_path, failure_outcome, recovery_index,
-                &previous_suspects, &previous_count, &quarantined, execution)) {
-            break;
-        }
-    }
-    application_free_suspects(previous_suspects, previous_count);
-    if (!execution->response && !execution->unsafe_terminal && quarantined > 0) {
-        application_job_try_partial(job, quarantine_path, quarantined, execution);
-    }
-    application_recovery_files_remove(marker_path, quarantine_path);
+    int max_attempts = application_max_restarts();
+    static const application_job_recovery_ops_t ops = {
+        .cancel_requested = application_job_recovery_cancel_requested,
+        .mark_cancelled = application_job_recovery_mark_cancelled,
+        .clear_marker = application_job_recovery_clear_marker,
+        .attempt = application_job_recovery_attempt,
+        .record_suspects = application_job_recovery_record,
+        .finish_attempts = application_job_recovery_finish_attempts,
+        .try_partial = application_job_recovery_try_partial,
+    };
+    cbm_log_debug("daemon.index.recovery_driver", "implementation", "rust");
+    mori_daemon_job_recover(&run, &ops, max_attempts);
+    application_recovery_files_remove(run.marker_path, run.quarantine_path);
 }
 
 /* A capacity/cancellation conflict is resolved by the terminal publication
@@ -2020,8 +2097,24 @@ static void application_auto_index_retry_pending_locked(cbm_daemon_application_t
     }
 }
 
-static void application_job_publish(cbm_daemon_application_job_t *job,
-                                    application_job_execution_t *execution) {
+/* Caller holds the application mutex. One pending job per provider is enough:
+ * the drain reads the latest generation after acquiring the mutation lease. */
+static bool application_queue_repair_locked(cbm_daemon_application_job_t *job) {
+    cbm_daemon_application_t *application = job->application;
+    for (cbm_daemon_application_job_t *pending = application->jobs; pending;
+         pending = pending->next) {
+        if (pending->repair_pending && strcmp(pending->project_key, job->project_key) == 0) {
+            return false;
+        }
+    }
+    job->repair_pending = true;
+    bool start_drain = !application->repair_draining;
+    application->repair_draining = true;
+    return start_drain;
+}
+
+static bool application_job_publish(cbm_daemon_application_job_t *job,
+                                    application_job_execution_t *execution, bool repair_needed) {
     if (!execution->response) {
         execution->response = application_job_failure_response(
             execution->have_last_result ? &execution->last_result : NULL,
@@ -2045,6 +2138,8 @@ static void application_job_publish(cbm_daemon_application_job_t *job,
                               (execution->unsafe_terminal && execution->have_last_result &&
                                !execution->last_result.cancellation_requested);
     job->terminal = true;
+    bool drain_repairs = !application->stopping && application->permanent && repair_needed &&
+                         application_queue_repair_locked(job);
     application_index_watch_publish_locked(job);
     application_index_record_finish_locked(job);
     if (job->async_owned) {
@@ -2066,10 +2161,526 @@ static void application_job_publish(cbm_daemon_application_job_t *job,
     }
     application_auto_index_retry_pending_locked(application);
     cbm_mutex_unlock(&application->mutex);
+    return drain_repairs;
+}
+
+typedef struct {
+    cbm_daemon_application_t *application;
+    const char *provider;
+    yyjson_mut_doc *attempted;
+    bool retry;
+} application_repair_batch_t;
+
+static void application_request_repair_recovery(cbm_daemon_application_t *application);
+
+/* A publication is expected to have a graph. An unavailable snapshot must
+ * leave the reverse marker eligible for recovery. */
+static bool application_read_publication_snapshot(const char *project, char *generation,
+                                                  size_t capacity, bool *pending) {
+    const char *cache = cbm_resolve_cache_dir();
+    if (!cache) {
+        return false;
+    }
+    char path[APPLICATION_PATH_CAP];
+    int length = snprintf(path, sizeof(path), "%s/%s.db", cache, project);
+    if (length <= 0 || (size_t)length >= sizeof(path)) {
+        return false;
+    }
+    cbm_store_t *store = cbm_store_open_path_query_nowait(path);
+    cbm_store_read_scope_t *scope = NULL;
+    bool readable =
+        cbm_cross_repo_open_graph_snapshot(store, &scope) && scope &&
+        cbm_cross_repo_read_reverse_pending(store, project, pending) &&
+        (!generation || cbm_store_generation(store, generation, capacity) == CBM_STORE_OK);
+    readable = cbm_store_read_scope_close(scope) == CBM_STORE_OK && readable;
+    cbm_store_close(store);
+    return readable;
+}
+
+static void application_log_publication_snapshot_deferred(const char *project) {
+    cbm_log_info("cross_repo.repair_deferred", "provider", project, "reason", "own_snapshot");
+}
+
+static void application_log_provider_repair(void *context, const char *client,
+                                            const char *const *targets, int target_count) {
+    const char *provider = context;
+    char count[CBM_SZ_32];
+    (void)targets;
+    snprintf(count, sizeof(count), "%d", target_count);
+    cbm_log_info("cross_repo.repair_candidate", "provider", provider, "client", client, "targets",
+                 count);
+}
+
+/* Caller owns the wildcard mutation lease. Keep the staged publication's
+ * pending marker when the reconciliation reports failure. */
+static bool application_reconcile_reverse(cbm_daemon_application_t *application,
+                                          const char *project) {
+    bool complete = cbm_cross_repo_reconcile_published(project, &application->stopping);
+    if (!complete) {
+        cbm_log_info("cross_repo.reverse_pending", "project", project);
+    }
+    return complete;
+}
+
+static bool application_match_saved_targets(cbm_daemon_application_t *application,
+                                            const char *provider, const char *client,
+                                            int target_count) {
+    bool complete = cbm_cross_repo_repair_saved(client, &application->stopping);
+    char count[CBM_SZ_32];
+    snprintf(count, sizeof(count), "%d", target_count);
+    cbm_log_info("cross_repo.repair_result", "provider", provider, "client", client, "targets",
+                 count, "status", complete ? "repaired" : "pending");
+    return complete;
+}
+
+/* The scan reads the complete saved selection while the wildcard write
+ * lease is held. A repair never admits an index job or publishes a source. */
+static void application_repair_client(void *context, const char *client, const char *const *targets,
+                                      int target_count) {
+    application_repair_batch_t *batch = context;
+    yyjson_mut_val *attempted = yyjson_mut_doc_get_root(batch->attempted);
+    if (yyjson_mut_obj_get(attempted, client)) {
+        return;
+    }
+    yyjson_mut_val *key = yyjson_mut_strcpy(batch->attempted, client);
+    yyjson_mut_val *value = yyjson_mut_true(batch->attempted);
+    if (!yyjson_mut_obj_add(attempted, key, value)) {
+        batch->retry = true;
+        cbm_log_warn("cross_repo.repair_deferred", "client", client, "reason", "allocation");
+        return;
+    }
+    (void)targets;
+    if (!application_match_saved_targets(batch->application, batch->provider, client,
+                                         target_count)) {
+        batch->retry = true;
+    }
+}
+
+static bool application_repair_wait_for_lease(cbm_daemon_application_t *application,
+                                              const char *provider) {
+    if (cbm_daemon_application_project_mutation_try_begin(application, "*")) {
+        return true;
+    }
+    if (provider && !application->stopping) {
+        cbm_log_info("cross_repo.repair_deferred", "provider", provider, "reason", "lease");
+    }
+    while (!application->stopping) {
+        cbm_usleep(APPLICATION_REPAIR_LEASE_RETRY_US);
+        if (cbm_daemon_application_project_mutation_try_begin(application, "*")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* These are the last successful selection and its provider observations.
+ * Reverse work is queried separately through the matcher API. */
+static yyjson_doc *application_repair_read_meta(cbm_store_t *store, const char *prefix,
+                                                const char *project, bool *ok) {
+    char key[APPLICATION_PATH_CAP];
+    int length = snprintf(key, sizeof(key), "%s:%s", prefix, project);
+    if (length < 0 || (size_t)length >= sizeof(key)) {
+        *ok = false;
+        return NULL;
+    }
+    char *value = NULL;
+    int status = cbm_store_meta_get(store, key, &value);
+    yyjson_doc *doc = status == CBM_STORE_OK ? yyjson_read(value, strlen(value), 0) : NULL;
+    cbm_free(CBM_MEM_CLASS_STORE, value);
+    *ok = *ok && (status == CBM_STORE_NOT_FOUND || doc != NULL);
+    return doc;
+}
+
+static const char *application_recovery_next_peer(yyjson_obj_iter *iter, const char **observed) {
+    yyjson_val *key = yyjson_obj_iter_next(iter);
+    *observed = yyjson_get_str(yyjson_obj_iter_get_val(key));
+    return yyjson_get_str(key);
+}
+
+static void application_recovery_skip(const char *project, const char *reason) {
+    cbm_log_info("cross_repo.recovery_skipped", "project", project, "reason", reason);
+}
+
+/* Keep in sync with ProjectOps in job_recovery/provider_repair.rs. */
+typedef struct {
+    yyjson_val *(*target_at)(const yyjson_val *, size_t);
+    yyjson_val *(*lookup)(const yyjson_val *, const char *);
+    const char *(*string)(const yyjson_val *);
+    size_t (*length)(const yyjson_val *);
+    const char *(*next_peer)(yyjson_obj_iter *, const char **);
+    bool (*valid_name)(const char *);
+    bool (*read_generation)(const char *, char *, size_t);
+    bool (*match_saved)(cbm_daemon_application_t *, const char *, const char *, int);
+    bool (*reconcile)(cbm_daemon_application_t *, const char *);
+    void (*skip)(const char *, const char *);
+    size_t max_targets;
+} application_repair_decision_ops_t;
+
+bool mori_daemon_repair_recover(cbm_daemon_application_t *application, const char *project,
+                                const yyjson_val *targets, size_t count, const yyjson_val *peers,
+                                yyjson_obj_iter *iter, bool reverse_pending,
+                                const application_repair_decision_ops_t *ops);
+
+/* Called under the wildcard lease. Snapshot the saved selection and
+ * observations, then close the reader before any repair writes. */
+static bool application_recover_repair_project(cbm_daemon_application_t *application,
+                                               const char *project) {
+    const char *cache = cbm_resolve_cache_dir();
+    if (!cache) {
+        return false;
+    }
+    char path[APPLICATION_PATH_CAP];
+    int length = snprintf(path, sizeof(path), "%s/%s.db", cache, project);
+    if (length < 0 || (size_t)length >= sizeof(path)) {
+        return true;
+    }
+    cbm_path_info_t info;
+    int path_status = cbm_path_info_utf8(path, &info);
+    if (path_status == CBM_PATH_INFO_ABSENT ||
+        (path_status == CBM_PATH_INFO_OK && !info.is_regular)) {
+        return true;
+    }
+    cbm_store_t *store = cbm_store_open_path_query_nowait(path);
+    cbm_store_read_scope_t *scope = NULL;
+    bool readable = cbm_cross_repo_open_graph_snapshot(store, &scope);
+    if (!scope) {
+        cbm_store_close(store);
+        return readable;
+    }
+    bool ok = true;
+    yyjson_doc *selection = application_repair_read_meta(store, "cross_repo_targets", project, &ok);
+    yyjson_val *targets = yyjson_doc_get_root(selection);
+    if (ok && !selection) {
+        selection = application_repair_read_meta(store, "cross_repo_last_run", project, &ok);
+        yyjson_val *last_run = yyjson_doc_get_root(selection);
+        const char *outcome = yyjson_get_str(yyjson_obj_get(last_run, "outcome"));
+        if (outcome && strcmp(outcome, "complete") == 0) {
+            targets = yyjson_obj_get(last_run, "targets");
+        }
+    }
+    yyjson_doc *observations =
+        yyjson_arr_size(targets)
+            ? application_repair_read_meta(store, "cross_repo_peers", project, &ok)
+            : NULL;
+    bool reverse_pending = false;
+    ok = ok && cbm_cross_repo_read_reverse_pending(store, project, &reverse_pending);
+    ok = cbm_store_read_scope_close(scope) == CBM_STORE_OK && ok;
+    cbm_store_close(store);
+
+    if (ok) {
+        static const application_repair_decision_ops_t ops = {
+            .target_at = yyjson_arr_get,
+            .lookup = yyjson_obj_get,
+            .string = yyjson_get_str,
+            .length = yyjson_get_len,
+            .next_peer = application_recovery_next_peer,
+            .valid_name = cbm_validate_project_name,
+            .read_generation = cbm_cross_repo_read_generation,
+            .match_saved = application_match_saved_targets,
+            .reconcile = application_reconcile_reverse,
+            .skip = application_recovery_skip,
+            .max_targets = APPLICATION_REPAIR_MAX_TARGETS,
+        };
+        yyjson_val *peers = yyjson_doc_get_root(observations);
+        yyjson_obj_iter iter = yyjson_obj_iter_with(peers);
+        ok = mori_daemon_repair_recover(application, project, targets, yyjson_arr_size(targets),
+                                        peers, &iter, reverse_pending, &ops);
+    }
+    yyjson_doc_free(observations);
+    yyjson_doc_free(selection);
+    return ok;
+}
+
+static yyjson_mut_doc *application_recovery_projects(cbm_daemon_application_t *application) {
+    const char *cache = cbm_resolve_cache_dir();
+    cbm_dir_t *dir = cache ? cbm_opendir(cache) : NULL;
+    yyjson_mut_doc *doc = dir ? yyjson_mut_doc_new(NULL) : NULL;
+    yyjson_mut_val *projects = doc ? yyjson_mut_arr(doc) : NULL;
+    cbm_dirent_t *entry;
+    bool ok = projects != NULL;
+    while (ok && !application->stopping && (entry = cbm_readdir(dir)) != NULL) {
+        if (!cbm_is_project_index_db(entry->name)) {
+            continue;
+        }
+        size_t length = strlen(entry->name) - (sizeof(".db") - 1);
+        char project[CBM_DIRENT_NAME_MAX];
+        memcpy(project, entry->name, length);
+        project[length] = '\0';
+        if (cbm_validate_project_name(project)) {
+            ok = yyjson_mut_arr_append(projects, yyjson_mut_strcpy(doc, project));
+        }
+    }
+    if (dir) {
+        cbm_closedir(dir);
+    }
+    if (!ok) {
+        yyjson_mut_doc_free(doc);
+        return NULL;
+    }
+    yyjson_mut_doc_set_root(doc, projects);
+    return doc;
+}
+
+static void application_recover_repair_batch(cbm_daemon_application_t *application,
+                                             yyjson_mut_val *projects) {
+    yyjson_mut_arr_iter iter = yyjson_mut_arr_iter_with(projects);
+    while (yyjson_mut_arr_iter_has_next(&iter) &&
+           application_repair_wait_for_lease(application, NULL)) {
+        for (int i = 0; i < APPLICATION_REPAIR_RECOVERY_BATCH && !application->stopping; i++) {
+            const char *project = yyjson_mut_get_str(yyjson_mut_arr_iter_next(&iter));
+            if (!project) {
+                break;
+            }
+            if (application_recover_repair_project(application, project)) {
+                (void)yyjson_mut_arr_iter_remove(&iter);
+            }
+        }
+        cbm_daemon_application_project_mutation_end(application, "*");
+    }
+}
+
+typedef struct {
+    cbm_daemon_application_t *application;
+    yyjson_mut_doc *projects;
+} application_recovery_t;
+
+enum {
+    APPLICATION_RECOVERY_STOPPING = 1 << 0,
+    APPLICATION_RECOVERY_REQUESTED = 1 << 1,
+    APPLICATION_RECOVERY_SETTLED = 1 << 2,
+};
+
+static bool application_recovery_stopping(const application_recovery_t *run) {
+    return run->application->stopping;
+}
+
+static bool application_recovery_round(application_recovery_t *run, bool full_scan) {
+    if (full_scan) {
+        yyjson_mut_doc_free(run->projects);
+        run->projects = application_recovery_projects(run->application);
+    }
+    yyjson_mut_val *projects = yyjson_mut_doc_get_root(run->projects);
+    application_recover_repair_batch(run->application, projects);
+    if (full_scan && run->projects && !run->application->stopping) {
+        char pending[CBM_SZ_32];
+        snprintf(pending, sizeof(pending), "%zu", yyjson_mut_arr_size(projects));
+        cbm_log_info("cross_repo.recovery_scan_complete", "pending", pending);
+    }
+    return run->projects != NULL;
+}
+
+static uint64_t application_recovery_retry_deadline(void) {
+    return application_deadline_after(APPLICATION_REPAIR_RECOVERY_RETRY_MS);
+}
+
+/* Keep the mutex held until the driver commits its decision. If it is done,
+ * the next request must see a completed thread and start a new one. */
+static uint8_t application_recovery_begin_check(application_recovery_t *run) {
+    cbm_daemon_application_t *application = run->application;
+    cbm_mutex_lock(&application->mutex);
+    uint8_t flags = 0;
+    if (application->stopping) {
+        flags |= APPLICATION_RECOVERY_STOPPING;
+    }
+    if (application->repair_recovery_requested) {
+        flags |= APPLICATION_RECOVERY_REQUESTED;
+    }
+    if (run->projects && yyjson_mut_arr_size(yyjson_mut_doc_get_root(run->projects)) == 0) {
+        flags |= APPLICATION_RECOVERY_SETTLED;
+    }
+    application->repair_recovery_requested = false;
+    return flags;
+}
+
+static void application_recovery_free_projects(application_recovery_t *run) {
+    yyjson_mut_doc_free(run->projects);
+    run->projects = NULL;
+    cbm_mem_class_flush_thread();
+}
+
+static void application_recovery_end_check(application_recovery_t *run, bool done) {
+    if (done) {
+        application_recovery_free_projects(run);
+        run->application->repair_recovery_done = true;
+    }
+    cbm_mutex_unlock(&run->application->mutex);
+}
+
+static bool application_recovery_wait_tick(uint64_t retry_at) {
+    if (cbm_now_ms() >= retry_at) {
+        return true;
+    }
+    cbm_usleep(APPLICATION_REPAIR_LEASE_RETRY_US);
+    return false;
+}
+
+static void application_recovery_finish(application_recovery_t *run) {
+    application_recovery_free_projects(run);
+    cbm_mutex_lock(&run->application->mutex);
+    run->application->repair_recovery_done = true;
+    cbm_mutex_unlock(&run->application->mutex);
+}
+
+/* Keep in sync with RecoveryOps in the Rust binary. */
+typedef struct {
+    bool (*stopping)(const application_recovery_t *run);
+    bool (*run_batch)(application_recovery_t *run, bool full_scan);
+    uint64_t (*retry_deadline)(void);
+    uint8_t (*begin_check)(application_recovery_t *run);
+    void (*end_check)(application_recovery_t *run, bool done);
+    bool (*wait_tick)(uint64_t retry_at);
+    void (*finish)(application_recovery_t *run);
+} application_recovery_ops_t;
+
+typedef void (*application_recovery_driver_t)(application_recovery_t *run,
+                                              const application_recovery_ops_t *ops);
+
+static application_recovery_driver_t application_external_recovery;
+
+void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver);
+void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver) {
+    application_external_recovery = driver;
+}
+
+static void application_run_recovery_c(application_recovery_t *run) {
+    bool rescan = true;
+    while (!application_recovery_stopping(run)) {
+        application_recovery_round(run, rescan || !run->projects);
+        uint64_t retry_at = application_recovery_retry_deadline();
+        for (;;) {
+            uint8_t flags = application_recovery_begin_check(run);
+            rescan = (flags & APPLICATION_RECOVERY_REQUESTED) != 0;
+            bool done = (flags & APPLICATION_RECOVERY_STOPPING) != 0 ||
+                        (!rescan && (flags & APPLICATION_RECOVERY_SETTLED) != 0);
+            application_recovery_end_check(run, done);
+            if (done) {
+                return;
+            }
+            if (rescan || application_recovery_wait_tick(retry_at)) {
+                break;
+            }
+        }
+    }
+    application_recovery_finish(run);
+}
+
+static void *application_repair_recovery_thread(void *opaque) {
+    application_recovery_t run = {.application = opaque};
+    static const application_recovery_ops_t ops = {
+        .stopping = application_recovery_stopping,
+        .run_batch = application_recovery_round,
+        .retry_deadline = application_recovery_retry_deadline,
+        .begin_check = application_recovery_begin_check,
+        .end_check = application_recovery_end_check,
+        .wait_tick = application_recovery_wait_tick,
+        .finish = application_recovery_finish,
+    };
+    cbm_log_info("cross_repo.recovery_driver", "implementation",
+                 application_external_recovery ? "rust" : "c");
+    if (application_external_recovery) {
+        application_external_recovery(&run, &ops);
+    } else {
+        application_run_recovery_c(&run);
+    }
+    return NULL;
+}
+
+static void application_request_repair_recovery(cbm_daemon_application_t *application) {
+    cbm_mutex_lock(&application->mutex);
+    if (!application->provider_repair_enabled || !application->permanent || application->stopping) {
+        cbm_mutex_unlock(&application->mutex);
+        return;
+    }
+    if (application->repair_recovery_started) {
+        if (!application->repair_recovery_done) {
+            application->repair_recovery_requested = true;
+            cbm_mutex_unlock(&application->mutex);
+            return;
+        }
+        /* A done thread has released the mutex and has no remaining app work. */
+        (void)cbm_thread_join(&application->repair_recovery_thread);
+    }
+    application->repair_recovery_done = false;
+    application->repair_recovery_started =
+        cbm_thread_create(&application->repair_recovery_thread, APPLICATION_JOB_THREAD_STACK,
+                          application_repair_recovery_thread, application) == 0;
+    if (!application->repair_recovery_started) {
+        cbm_log_warn("cross_repo.repair_deferred", "reason", "recovery_thread_start");
+    }
+    cbm_mutex_unlock(&application->mutex);
+}
+
+/* The owner has published its index reply. Keep pending jobs linked across
+ * contention without reserving the wildcard lease between attempts. */
+static void application_drain_repairs(cbm_daemon_application_job_t *owner) {
+    cbm_daemon_application_t *application = owner->application;
+    bool leased = application_repair_wait_for_lease(application, owner->project_key);
+    yyjson_mut_doc *attempted = leased ? yyjson_mut_doc_new(NULL) : NULL;
+    if (attempted) {
+        yyjson_mut_doc_set_root(attempted, yyjson_mut_obj(attempted));
+    }
+    bool can_scan = yyjson_mut_doc_get_root(attempted) != NULL;
+    bool retry = false;
+    for (;;) {
+        cbm_mutex_lock(&application->mutex);
+        cbm_daemon_application_job_t *job = application->jobs;
+        while (job && !job->repair_pending) {
+            job = job->next;
+        }
+        if (!job) {
+            application->repair_draining = false;
+            cbm_mutex_unlock(&application->mutex);
+            break;
+        }
+        cbm_mutex_unlock(&application->mutex);
+
+        bool pending = false;
+        char generation[CBM_GRAPH_COMPARE_GENERATION_SIZE];
+        bool readable = leased && !application->stopping &&
+                        application_read_publication_snapshot(job->project_key, generation,
+                                                              sizeof(generation), &pending);
+        if (readable && pending) {
+            retry |= !application_reconcile_reverse(application, job->project_key);
+        }
+        if (can_scan && readable) {
+            application_repair_batch_t batch = {
+                .application = application, .provider = job->project_key, .attempted = attempted};
+            bool complete = cbm_cross_repo_visit_stale_clients(job->project_key, generation,
+                                                               application_repair_client, &batch,
+                                                               &application->stopping);
+            if (complete) {
+                cbm_log_info("cross_repo.repair_scan_complete", "provider", job->project_key);
+            } else if (!application->stopping) {
+                cbm_log_info("cross_repo.repair_deferred", "provider", job->project_key, "reason",
+                             "client_scan");
+            }
+            retry |= !complete || batch.retry;
+        } else if (!application->stopping) {
+            /* Recovery can retry using the saved selections and observations. */
+            if (!readable) {
+                application_log_publication_snapshot_deferred(job->project_key);
+            } else {
+                cbm_log_warn("cross_repo.repair_deferred", "provider", job->project_key, "reason",
+                             "allocation");
+            }
+            retry = true;
+        }
+        cbm_mutex_lock(&application->mutex);
+        job->repair_pending = false;
+        cbm_mutex_unlock(&application->mutex);
+    }
+    yyjson_mut_doc_free(attempted);
+    if (leased) {
+        cbm_daemon_application_project_mutation_end(application, "*");
+    }
+    if (retry) {
+        application_request_repair_recovery(application);
+    }
 }
 
 static void *application_job_thread(void *opaque) {
     cbm_daemon_application_job_t *job = opaque;
+    cbm_daemon_application_t *application = job->application;
     application_job_execution_t execution;
     application_job_execution_init(&execution);
     /* Deterministic-interleaving seam: a held gate parks this thread before
@@ -2086,9 +2697,19 @@ static void *application_job_thread(void *opaque) {
      * coalesces identical requests and blocks same-project daemon mutations.
      * The physical worker is the sole owner of the cross-process project lock,
      * so the daemon must not pre-acquire that same native lease here. */
+    cbm_mutex_lock(&application->mutex);
+    bool automatic_repair = application->provider_repair_enabled && application->permanent;
+    cbm_mutex_unlock(&application->mutex);
+    bool observe_repair = application->observe_provider_repair;
+    char prior_generation[CBM_GRAPH_COMPARE_GENERATION_SIZE];
+    bool have_prior_generation = false;
     if (!application_job_wait_for_mutations(job)) {
         application_job_execution_cancel(&execution);
     } else {
+        if (automatic_repair || observe_repair) {
+            have_prior_generation = cbm_cross_repo_read_generation(
+                job->project_key, prior_generation, sizeof(prior_generation));
+        }
         application_attempt_t attempt;
         application_attempt_status_t status =
             application_job_run_attempt(job, NULL, NULL, &attempt);
@@ -2103,18 +2724,41 @@ static void *application_job_thread(void *opaque) {
             }
         }
     }
-    application_job_publish(job, &execution);
-
-    /* The worker and its source lease are gone, and the published job is
-     * terminal. Multi-project writes take the same wildcard lease as an
-     * explicit wildcard relink. On contention, leave the pending marker. */
-    cbm_daemon_application_t *application = job->application;
-    if (execution.successful && cbm_cross_repo_reverse_pending(job->project_key) &&
-        cbm_daemon_application_project_mutation_try_begin(application, "*")) {
-        if (!cbm_cross_repo_reconcile_published(job->project_key, &application->stopping)) {
-            cbm_log_info("cross_repo.reverse_pending", "project", job->project_key);
+    char current[CBM_GRAPH_COMPARE_GENERATION_SIZE];
+    bool have_current = execution.successful &&
+                        (automatic_repair || (observe_repair && have_prior_generation)) &&
+                        cbm_cross_repo_read_generation(job->project_key, current, sizeof(current));
+    bool source_changed =
+        have_current && (!have_prior_generation || strcmp(prior_generation, current) != 0);
+    bool repair_needed = automatic_repair && source_changed;
+    bool retry = automatic_repair && execution.successful && !have_current;
+    if (application_job_publish(job, &execution, repair_needed)) {
+        application_drain_repairs(job);
+    } else if (!repair_needed && execution.successful && !application->stopping) {
+        bool pending = false;
+        bool readable = application_read_publication_snapshot(job->project_key, NULL, 0, &pending);
+        if (!readable && automatic_repair) {
+            application_log_publication_snapshot_deferred(job->project_key);
+            retry = true;
+        } else if (readable && pending) {
+            bool reversed = false;
+            if (cbm_daemon_application_project_mutation_try_begin(application, "*")) {
+                reversed = application_reconcile_reverse(application, job->project_key);
+                cbm_daemon_application_project_mutation_end(application, "*");
+            }
+            retry |= !reversed && automatic_repair;
         }
-        cbm_daemon_application_project_mutation_end(application, "*");
+    }
+    if (retry) {
+        application_request_repair_recovery(application);
+    }
+    if (observe_repair && source_changed) {
+        bool complete = cbm_cross_repo_visit_stale_clients(
+            job->project_key, current, application_log_provider_repair, job->project_key,
+            &application->stopping);
+        cbm_log_info(complete ? "cross_repo.repair_scan_complete"
+                              : "cross_repo.repair_scan_incomplete",
+                     "provider", job->project_key);
     }
     cbm_mem_class_flush_thread();
     cbm_mutex_lock(&application->mutex);
@@ -2391,7 +3035,9 @@ static void application_auto_index_cancel_join(cbm_daemon_application_t *applica
     uint64_t deadline = application_deadline_after(APPLICATION_BACKGROUND_REAP_MS);
     for (;;) {
         cbm_mutex_lock(&application->mutex);
-        bool terminal = job->terminal && job->thread_done;
+        /* A successful terminal result has already contained the source
+         * worker. Its thread can still be draining application-owned repairs. */
+        bool terminal = job->terminal && (job->thread_done || job->successful);
         if (terminal) {
             application_job_unsubscribe_locked(job);
         }
@@ -3138,6 +3784,22 @@ static char *application_index_execute(void *context, const char *root_path, con
                  : application_index_run_sync(session, root_path, args_json);
 }
 
+static bool application_index_named_owner(void *context, const char *root, char **owner) {
+    cbm_daemon_application_session_t *session = context;
+    cbm_daemon_application_t *application = session->application;
+    bool copied = true;
+    cbm_mutex_lock(&application->mutex);
+    for (cbm_daemon_application_watch_t *watch = application->watches; watch; watch = watch->next) {
+        if (watch->named && application_watch_root_matches(watch->root, root)) {
+            *owner = strdup(watch->project);
+            copied = *owner != NULL;
+            break;
+        }
+    }
+    cbm_mutex_unlock(&application->mutex);
+    return copied;
+}
+
 static void application_status_add_record(yyjson_mut_doc *doc, yyjson_mut_val *root,
                                           const cbm_daemon_application_index_record_t *record) {
     yyjson_mut_obj_add_bool(doc, root, "async", record->async);
@@ -3238,6 +3900,7 @@ static cbm_daemon_runtime_application_session_t *application_session_open(
     cbm_mcp_server_set_watch_status_provider(session->mcp, application_watch_status, session);
     cbm_mcp_server_set_index_executor(session->mcp, application_index_execute, session);
     cbm_mcp_server_set_index_status_provider(session->mcp, application_index_status, session);
+    cbm_mcp_server_set_index_named_owner(session->mcp, application_index_named_owner, session);
     cbm_mcp_server_set_project_mutation_guard(session->mcp, application_session_mutation_begin,
                                               application_session_mutation_end, session);
     cbm_mcp_server_set_project_mutation_try_guard(session->mcp,
@@ -3828,6 +4491,9 @@ void cbm_daemon_application_set_permanent(cbm_daemon_application_t *application,
     cbm_mutex_lock(&application->mutex);
     application->permanent = permanent;
     cbm_mutex_unlock(&application->mutex);
+    if (permanent) {
+        application_request_repair_recovery(application);
+    }
 }
 
 static bool application_named_watch_cache_matches(const char *project, const char *root) {
@@ -3910,15 +4576,132 @@ static void application_clear_named_watch_locked(cbm_daemon_application_t *appli
     }
 }
 
+typedef struct {
+    cbm_daemon_application_t *application;
+    cbm_daemon_named_watch_t *entries;
+    size_t count;
+    bool *pending;
+} application_named_watch_run_t;
+
+typedef struct {
+    bool present;
+    bool deferred;
+    cbm_daemon_application_watch_t *added;
+} application_named_watch_stage_t;
+
 static bool application_named_watch_list_contains(const cbm_daemon_named_watch_t *entries,
-                                                  const bool *deferred, size_t count,
-                                                  const char *project) {
+                                                  const application_named_watch_stage_t *stage,
+                                                  size_t count, const char *project) {
     for (size_t i = 0; i < count; i++) {
-        if (!deferred[i] && strcmp(entries[i].project, project) == 0) {
+        if (!stage[i].deferred && strcmp(entries[i].project, project) == 0) {
             return true;
         }
     }
     return false;
+}
+
+static bool application_named_watch_check(application_named_watch_run_t *run, size_t at,
+                                          bool *present, bool *was_pending) {
+    *was_pending = run->entries[at].pending;
+    return application_named_watch_valid(run->application, run->entries, at, present);
+}
+
+static bool application_named_watch_add(application_named_watch_run_t *run, size_t at,
+                                        application_named_watch_stage_t *entry) {
+    cbm_daemon_application_t *application = run->application;
+    const cbm_daemon_named_watch_t *requested = &run->entries[at];
+    cbm_daemon_application_watch_t *watch =
+        application_find_watch_locked(application, requested->project);
+    if (watch && watch->named) {
+        return true;
+    }
+    if (!entry->present && !watch) {
+        entry->deferred = true;
+        return true;
+    }
+    if (watch) {
+        if (!cbm_watcher_set_named(application->watcher, watch->project, true)) {
+            return false;
+        }
+        watch->named = true;
+    } else {
+        watch = application_create_watch_locked(application, requested->project, requested->root,
+                                                NULL, true);
+        if (!watch) {
+            return false;
+        }
+    }
+    entry->added = watch;
+    return true;
+}
+
+static void application_named_watch_undo(application_named_watch_run_t *run,
+                                         cbm_daemon_application_watch_t *added) {
+    application_clear_named_watch_locked(run->application, added);
+}
+
+static void application_named_watch_commit(application_named_watch_run_t *run,
+                                           const application_named_watch_stage_t *stage) {
+    cbm_daemon_application_t *application = run->application;
+    for (cbm_daemon_application_watch_t *watch = application->watches; watch;) {
+        cbm_daemon_application_watch_t *next = watch->next;
+        if (!application_named_watch_list_contains(run->entries, stage, run->count, watch->project)) {
+            application_clear_named_watch_locked(application, watch);
+        }
+        watch = next;
+    }
+    for (size_t i = 0; i < run->count; i++) {
+        run->entries[i].pending = stage[i].deferred;
+        if (run->pending && stage[i].deferred) {
+            *run->pending = true;
+        }
+    }
+}
+
+/* Keep in sync with NamedWatchStage and NamedWatchOps in the Rust binary. */
+typedef struct {
+    bool (*check)(application_named_watch_run_t *run, size_t at, bool *present, bool *was_pending);
+    bool (*add)(application_named_watch_run_t *run, size_t at, application_named_watch_stage_t *entry);
+    void (*undo)(application_named_watch_run_t *run, cbm_daemon_application_watch_t *added);
+    void (*commit)(application_named_watch_run_t *run, const application_named_watch_stage_t *stage);
+} application_named_watch_ops_t;
+
+typedef bool (*application_named_watch_driver_t)(application_named_watch_run_t *run,
+                                                 const application_named_watch_ops_t *ops,
+                                                 application_named_watch_stage_t *stage,
+                                                 size_t count);
+
+static application_named_watch_driver_t application_external_named_watch;
+
+void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver);
+void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver) {
+    application_external_named_watch = driver;
+}
+
+static bool application_run_named_watch_c(application_named_watch_run_t *run,
+                                          application_named_watch_stage_t *stage) {
+    for (size_t i = 0; i < run->count; i++) {
+        bool was_pending;
+        if (!application_named_watch_check(run, i, &stage[i].present, &was_pending)) {
+            if (!was_pending) {
+                return false;
+            }
+            stage[i].deferred = true;
+        }
+    }
+    for (size_t i = 0; i < run->count; i++) {
+        if (!stage[i].deferred && !application_named_watch_add(run, i, &stage[i])) {
+            while (i) {
+                cbm_daemon_application_watch_t *added = stage[--i].added;
+                if (added) {
+                    application_named_watch_undo(run, added);
+                }
+            }
+            return false;
+        }
+    }
+    application_named_watch_commit(run, stage);
+    return true;
 }
 
 bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *application,
@@ -3940,67 +4723,24 @@ bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *ap
         cbm_mutex_unlock(&application->mutex);
         return count == 0;
     }
-    bool present[CBM_DAEMON_NAMED_WATCH_LIMIT];
-    bool deferred[CBM_DAEMON_NAMED_WATCH_LIMIT] = {0};
-    for (size_t i = 0; i < count; i++) {
-        if (!application_named_watch_valid(application, entries, i, &present[i])) {
-            if (!entries[i].pending) {
-                cbm_mutex_unlock(&application->mutex);
-                return false;
-            }
-            deferred[i] = true;
-        }
-    }
 
-    cbm_daemon_application_watch_t *added[CBM_DAEMON_NAMED_WATCH_LIMIT];
-    size_t added_count = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (deferred[i]) {
-            continue;
-        }
-        cbm_daemon_application_watch_t *watch =
-            application_find_watch_locked(application, entries[i].project);
-        if (watch && watch->named) {
-            continue;
-        }
-        if (!present[i] && !watch) {
-            deferred[i] = true;
-            continue;
-        }
-        if (watch) {
-            if (cbm_watcher_set_named(application->watcher, watch->project, true)) {
-                watch->named = true;
-            } else {
-                watch = NULL;
-            }
-        } else {
-            watch = application_create_watch_locked(application, entries[i].project,
-                                                    entries[i].root, NULL, true);
-        }
-        if (!watch) {
-            while (added_count) {
-                application_clear_named_watch_locked(application, added[--added_count]);
-            }
-            cbm_mutex_unlock(&application->mutex);
-            return false;
-        }
-        added[added_count++] = watch;
-    }
-    for (cbm_daemon_application_watch_t *watch = application->watches; watch;) {
-        cbm_daemon_application_watch_t *next = watch->next;
-        if (!application_named_watch_list_contains(entries, deferred, count, watch->project)) {
-            application_clear_named_watch_locked(application, watch);
-        }
-        watch = next;
-    }
-    for (size_t i = 0; i < count; i++) {
-        entries[i].pending = deferred[i];
-        if (pending && deferred[i]) {
-            *pending = true;
-        }
-    }
+    application_named_watch_run_t run = {
+        .application = application, .entries = entries, .count = count, .pending = pending,
+    };
+    application_named_watch_stage_t stage[CBM_DAEMON_NAMED_WATCH_LIMIT] = {0};
+    static const application_named_watch_ops_t ops = {
+        .check = application_named_watch_check,
+        .add = application_named_watch_add,
+        .undo = application_named_watch_undo,
+        .commit = application_named_watch_commit,
+    };
+    cbm_log_debug("daemon.named_watch.reconcile", "implementation",
+                  application_external_named_watch ? "rust" : "c");
+    bool accepted = application_external_named_watch
+                        ? application_external_named_watch(&run, &ops, stage, count)
+                        : application_run_named_watch_c(&run, stage);
     cbm_mutex_unlock(&application->mutex);
-    return true;
+    return accepted;
 }
 
 bool cbm_daemon_application_named_watches_match(cbm_daemon_application_t *application,
@@ -4031,6 +4771,15 @@ cbm_daemon_application_t *cbm_daemon_application_new(
     }
     cbm_mutex_init(&application->mutex);
     atomic_init(&application->stopping, 0);
+    char repair_mode[CBM_SZ_32];
+    application->observe_provider_repair =
+        cbm_safe_getenv("MORI_OBSERVE_PROVIDER_REPAIR", repair_mode, sizeof(repair_mode), NULL) &&
+        strcmp(repair_mode, "1") == 0;
+    /* Observation remains read-only even if both selectors are set. */
+    application->provider_repair_enabled =
+        !application->observe_provider_repair &&
+        cbm_safe_getenv("MORI_PROVIDER_REPAIR", repair_mode, sizeof(repair_mode), NULL) &&
+        strcmp(repair_mode, "1") == 0;
     application->physical_job_limit = APPLICATION_DEFAULT_PHYSICAL_JOB_LIMIT;
     size_t aggregate_memory_budget_bytes = cbm_mem_budget();
     if (config) {
@@ -4144,6 +4893,9 @@ bool cbm_daemon_application_shutdown(cbm_daemon_application_t *application, uint
         if (application->update_thread_started && !application->update_thread_done) {
             all_done = false;
         }
+        if (application->repair_recovery_started && !application->repair_recovery_done) {
+            all_done = false;
+        }
         for (cbm_daemon_application_session_t *session = application->sessions; all_done && session;
              session = session->next) {
             if (session->request_active) {
@@ -4184,6 +4936,9 @@ bool cbm_daemon_application_free_with_timeout(cbm_daemon_application_t *applicat
          * resolved. */
         cbm_log_error("daemon.application.free_busy", "action", "retain");
         return false;
+    }
+    if (application->repair_recovery_started) {
+        (void)cbm_thread_join(&application->repair_recovery_thread);
     }
     if (application->watcher) {
         /* Waits for any in-flight prune callback before application storage is

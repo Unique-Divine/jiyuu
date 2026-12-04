@@ -351,7 +351,7 @@ def probe_future_generation_rendezvous(
 
 
 class McpClient:
-    def __init__(self, binary, env, stderr_path):
+    def __init__(self, binary, env, stderr_path, *, cwd=None):
         self.stderr_path = stderr_path
         self.stderr_stream = stderr_path.open("w", encoding="utf-8")
         self.process = subprocess.Popen(
@@ -362,6 +362,7 @@ class McpClient:
             text=True,
             bufsize=1,
             env=env,
+            cwd=cwd,
         )
         self.condition = threading.Condition()
         self.responses = {}

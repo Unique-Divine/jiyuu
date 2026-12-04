@@ -746,6 +746,7 @@ def log_and_format_error(
         "denied" if isinstance(error, ValidationError) else "error",
         "validation_error" if isinstance(error, ValidationError) else "tool_error",
     )
+
     # Generate a consistent error code
     if isinstance(prefix, str) and prefix == "VALIDATION-001":
         # Special case for validation errors

@@ -1,6 +1,6 @@
 # GraphQL Across Repos
 
-Requires Mori ([setup.md](setup.md)). An upstream Codebase Memory build names
+Requires Mori ([setup.md](../workflows/setup.md)). An upstream Codebase Memory build names
 client routes by operation only and has no server side, so it can't link a
 client query to a resolver.
 
@@ -37,7 +37,7 @@ perpResolver.Trades (gqlgen) or the schema Field
 
 ## Questions to Ask
 
-Run linking from each client with the server as target first ([setup.md](setup.md)).
+Run linking from each client with the server as target first ([setup.md](../workflows/setup.md)).
 
 **Impact of changing a field**: which client code reaches `Query.perp.trades`?
 

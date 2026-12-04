@@ -168,6 +168,52 @@ TEST(scope_assignment_updates_or_clears_nearest_callable_only) {
     PASS();
 }
 
+TEST(scope_callable_shadow_keeps_row_identity_after_index_promotion) {
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMScope *root = cbm_scope_push(&a, NULL);
+    CBMScope *child = cbm_scope_push(&a, root);
+    CBMScope *leaf = cbm_scope_push(&a, child);
+    const CBMType *callback_type = named_t(&a, "Callback");
+    const CBMType *unknown = cbm_type_unknown();
+    cbm_scope_bind_callable(root, "callback", callback_type, "pkg.parent");
+    cbm_scope_bind(child, "callback", unknown);
+    char callback_name[] = "callback";
+
+    const CBMVarBinding *shadow = cbm_scope_lookup_local(child, "callback");
+    ASSERT_NOT_NULL(shadow);
+    ASSERT_NULL(child->index.slots);
+    ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
+    ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
+
+    char names[CBM_SCOPE_CHUNK_BINDINGS - 1][16];
+    for (int i = 0; i < CBM_SCOPE_CHUNK_BINDINGS - 1; i++) {
+        snprintf(names[i], sizeof(names[i]), "filler%d", i);
+        ASSERT_TRUE(cbm_scope_bind_checked(child, names[i], unknown));
+    }
+    ASSERT_EQ(child->binding_count, CBM_SCOPE_CHUNK_BINDINGS);
+    ASSERT_NULL(child->index.slots);
+    ASSERT_TRUE(cbm_scope_bind_checked(child, "spill", unknown));
+    ASSERT_EQ(child->binding_count, CBM_SCOPE_CHUNK_BINDINGS + 1);
+    ASSERT_NOT_NULL(child->index.slots);
+    ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
+    ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
+
+    ASSERT_TRUE(cbm_scope_update_callable(leaf, callback_name, "pkg.child"));
+    ASSERT_STR_EQ(shadow->callable_qn, "pkg.child");
+    ASSERT_STR_EQ(cbm_scope_lookup_callable(leaf, callback_name), "pkg.child");
+    ASSERT_TRUE(cbm_scope_update_callable(leaf, callback_name, NULL));
+    ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
+    ASSERT_NULL(shadow->callable_qn);
+    ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
+    ASSERT(shadow->type == unknown);
+    ASSERT_NULL(cbm_scope_lookup_local(leaf, callback_name));
+    ASSERT_STR_EQ(cbm_scope_lookup_callable(root, "callback"), "pkg.parent");
+    ASSERT(cbm_scope_lookup(root, "callback") == callback_type);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
 TEST(scope_checked_bind_reports_child_oom_despite_parent_name) {
     CBMArena a;
     cbm_arena_init(&a);
@@ -281,6 +327,7 @@ SUITE(scope) {
     RUN_TEST(scope_callable_identity_follows_nearest_binding);
     RUN_TEST(scope_lookup_binding_returns_nearest_complete_record);
     RUN_TEST(scope_assignment_updates_or_clears_nearest_callable_only);
+    RUN_TEST(scope_callable_shadow_keeps_row_identity_after_index_promotion);
     RUN_TEST(scope_checked_bind_reports_child_oom_despite_parent_name);
     RUN_TEST(scope_dynamic_growth_300_bindings);
     RUN_TEST(scope_growth_chunk_boundary);

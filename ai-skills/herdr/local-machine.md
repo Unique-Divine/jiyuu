@@ -34,12 +34,11 @@ a Herdr-managed pane, as described in `SKILL.md`.
   `$DOTFILES/herdr/src/config/model.rs`
 - Commented default-config template:
   `$DOTFILES/herdr/src/main.rs`
-- Unreleased English documentation:
-  `$DOTFILES/herdr/docs/next/website/src/content/docs`
+- API protocol schema: `herdr api schema --json`. Run it with the client
+  whose API you want to inspect.
 
-For guided config documentation, begin with file `configuration.mdx`. For the
-generated key catalog, use file `config-reference.mdx` together with the config
-model and command `herdr --default-config`.
+For key bindings and defaults, read the managed config, then compare it
+with the installed client's help and default config.
 
 ## Configuration changes
 
@@ -96,11 +95,50 @@ bun test herdr-cfg/flatten.test.ts
 
 ## Installed fork and Codex
 
-The vendored v0.9.3 fork keeps zero-based tab shortcuts and labels. Build it
-with command `just herdr-install` from directory `$DOTFILES`. Command
-`herdr update` replaces the custom binary with an upstream release. Check
-command `herdr status server` separately from command `herdr --version`, since
-installing a binary does not replace a running server.
+Run `herdr build-info --json` to check the client's version, source, commit,
+upstream baseline, and update command. Run `herdr status server --json` to
+check the running server's version, protocol, and compatibility separately.
+If an older binary lacks `build-info`, use `herdr --version` and compare its
+SHA-256 with the executable from the verified fork release. On Windows, use
+`Get-FileHash -Algorithm SHA256` on the installed and extracted executables.
+
+On Herdr UD 0.9.9 and later, the in-app notice and release notes come from
+stable releases in `Unique-Divine/dotfiles`. Detach and run `herdr update`
+outside Herdr to verify and install the latest stable release on Unix or
+Windows. The Windows update includes the bundled ConPTY runtime. An old
+preview setting resolves to stable in `herdr channel show`. Run
+`herdr channel set stable` to save the setting without installing. The command
+`herdr channel set preview` fails and preserves the config. See [Dotfiles PR #309](https://github.com/Unique-Divine/dotfiles/pull/309).
+
+On Unix, a compatible server keeps running after the client changes. If a
+plain update needs to stop a server, it asks for confirmation in the terminal.
+Use `herdr update --handoff` to opt into live handoff where supported. On Windows, running servers stay
+active. Open a new terminal to use the updated client. Wait until sessions
+are idle before restarting a server for server-side changes.
+
+To move from 0.9.8 or earlier to a published build with the updater, run
+`just herdr-install --ver VERSION` from the Dotfiles checkout on Linux, WSL,
+or macOS. With no flags, `just herdr-install` builds and installs source.
+On Windows, verify the release's `herdr-windows-x86_64.zip` against its
+`checksums.txt` and extract it into a fresh directory. Run
+`herdr.exe build-info --json` to check the Dotfiles source and compare the
+version and commit with `release-metadata.json` before putting the new copy
+on `PATH`. Keep `herdr.exe` with its bundled ConPTY files. See the [Herdr UD release guide](https://github.com/Unique-Divine/dotfiles/blob/main/herdr-release/README.md).
+
+## Tab Controls
+
+- Press `Ctrl+b`, then uppercase `T`, to rename the active tab. From a shell,
+  use `herdr tab rename` with its stable tab ID.
+- When the managed `herdr-tmux` plugin's tab editor is installed and bound,
+  press `Ctrl+b`, then lowercase `t`, to open the workspace's tab order in
+  Neovim. Move entries with `J` and `K`. Use `:w` to apply the order or
+  `:wq` to apply it and close the editor.
+- For automation, use the `tab.move` API with a stable tab ID and a zero-based
+  destination index. Use `herdr pane move` to move a pane between tabs.
+- The fork's `goto_agents` binding opens the agent navigator. Read its binding
+  from the active config.
+
+## Codex Display and Session Hooks
 
 The managed Codex defaults set configuration key `tui.alternate_screen` to
 `"never"`. Codex reads this setting when its process starts and renders inline

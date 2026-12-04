@@ -52,6 +52,8 @@ from telethon import TelegramClient, errors, functions
 from telegram_mcp import call_history
 from telegram_mcp.call_history import record_failure
 
+from telegram_mcp.call_history import record_failure
+
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
 RPC_NAMES = {
     functions.messages.GetDialogsRequest: "messages.getDialogs",

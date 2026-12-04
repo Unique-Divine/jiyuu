@@ -248,6 +248,28 @@ bool cbm_pipeline_frozen_manifests_equal(cbm_pipeline_t *p, const cbm_file_hash_
                                          int left_count, const cbm_file_hash_t *right,
                                          int right_count);
 
+typedef struct {
+    int (*failure)(const void *);
+    bool (*cancelled)(const void *);
+    unsigned (*diagnostic_flags)(const void *);
+} cbm_frozen_outcome_ops_t;
+
+typedef struct {
+    int (*build)(void *);
+    bool (*equal)(void *);
+    void (*release)(void *);
+    bool (*cancelled)(const void *);
+} cbm_frozen_reconcile_ops_t;
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
+                                           const cbm_frozen_outcome_ops_t *ops);
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops);
+typedef void (*cbm_frozen_outcome_observer_fn)(void *, char phase);
+void cbm_pipeline_test_frozen_outcome_observe(cbm_frozen_outcome_observer_fn observe,
+                                              void *userdata);
+#endif
+
 /* Freeze Swift declaration/extension ownership after all definitions are registered. */
 void cbm_registry_build_swift_owners(cbm_registry_t *registry, const cbm_gbuf_t *graph,
                                      const char *repo_path, char **excluded_dirs,
@@ -323,7 +345,7 @@ void cbm_pxc_test_import_probe_fail_after(int successful_allocations);
  * "no incremental route; continue with a full index" sentinel. */
 #define CBM_PIPELINE_FORCE_FULL_REINDEX (-3)
 
-/* cbm_route_canon_path: cbm.h (route_path.c). */
+/* cbm_route_canon_path is declared in cbm.h and defined in route_path.rs. */
 
 /* A definition's decorator route (def->route_path, e.g. an ASP.NET [HttpGet("x")]
  * action): upsert its Route node and the definition -> Route HANDLES edge. Both
@@ -403,7 +425,7 @@ void cbm_pkg_entries_init(cbm_pkg_entries_t *e);
 void cbm_pkg_entries_free(cbm_pkg_entries_t *e);
 
 /* The env join's inputs held by the unchanged files of an incremental
- * repair (pass_envjoin.c), read from the store before the K8s pass; ids are
+ * repair (envjoin.rs), read from the store before the K8s pass; ids are
  * the stored rows, i.e. the repair buffer's proxies. */
 typedef struct {
     int64_t node;      /* a Dockerfile Module */
@@ -493,7 +515,7 @@ typedef struct {
     const cbm_stem_marks_t *stem_marks;
 
     /* An incremental repair: the env join's inputs held by the unchanged
-     * files (pass_envjoin.c). Borrowed; NULL in a full run. */
+     * files (envjoin.rs). Borrowed; NULL in a full run. */
     const cbm_envjoin_base_t *envjoin_base;
 
     /* Sequential cross-LSP registry arena. The lsp_cross pass builds its
@@ -740,14 +762,14 @@ static inline int cbm_pipeline_relpath_is_excluded(const char *rel_path, char *c
     return 0;
 }
 
-/* Diagrams (pass_diagrams.c). The DEFINES edge from a Diagram's or a
+/* Diagrams (pipeline/diagrams.rs). The DEFINES edge from a Diagram's or a
  * DiagramElement's container (the Section a diagram block sits in, the
  * Diagram of an element) to the definition's node; nothing for other
  * definitions. */
-void cbm_pipeline_diagram_parent_edge(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def,
-                                      int64_t node_id);
+void mori_pipeline_diagram_parent_edge(cbm_gbuf_t *gbuf, const char *label,
+                                       const char *parent_class, int64_t node_id);
 /* The DIAGRAM_ARROW edges of one file's diagrams. */
-void cbm_pipeline_diagram_arrows(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result);
+void mori_pipeline_diagram_arrows(cbm_gbuf_t *gbuf, const CBMDiagramArrow *arrows, int count);
 
 /* Get the current pipeline's package map (NULL if none). */
 CBMHashTable *cbm_pipeline_get_pkgmap(void);
@@ -1116,7 +1138,7 @@ const char *cbm_semantic_base_edge_type(const cbm_gbuf_node_t *base_node);
  * Returns edge count created. */
 int cbm_pipeline_override_explicit(cbm_pipeline_ctx_t *ctx);
 
-/* ── Git diff helpers (pass_gitdiff.c) ───────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ──────────────────────────────── */
 
 typedef struct {
     char status[CBM_SZ_4]; /* M/A/D/R */ /* "M", "A", "D", "R" */
@@ -1134,7 +1156,7 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
-/* ── Config helpers (pass_configures.c) ──────────────────────────── */
+/* ── Config helpers (configures.rs) ──────────────────────────── */
 
 /* Check if a string looks like an environment variable name
  * (uppercase + underscore + digits, at least 2 chars with uppercase). */
@@ -1142,24 +1164,13 @@ bool cbm_is_env_var_name(const char *s);
 
 /* Normalize a config key: split camelCase/snake/dots, lowercase.
  * Writes normalized form to norm_out (underscore-joined).
- * Returns token count. tokens_out[] receives borrowed pointers into norm_out. */
+ * Returns the token count before truncating the output. */
 int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
 bool cbm_has_config_extension(const char *path);
 
-/* ── Enrichment helpers (pass_enrichment.c) ──────────────────────── */
-
-/* Split camelCase string on lowercase→uppercase transitions.
- * Writes substrings to out[]. Returns count. Caller must free each out[i]. */
-int cbm_split_camel_case(const char *s, char **out, int max_out);
-
-/* Tokenize a decorator into lowercase words, filtering stopwords.
- * E.g. "@login_required" → ["login", "required"].
- * Writes words to out[]. Returns count. Caller must free each out[i]. */
-int cbm_tokenize_decorator(const char *dec, char **out, int max_out);
-
-/* ── Compile commands helpers (pass_compile_commands.c) ──────────── */
+/* ── Compile commands helpers (compile_commands.rs) ──────────────── */
 
 typedef struct {
     char **include_paths;
@@ -1246,6 +1257,68 @@ typedef struct {
 int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                             CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                             int worker_count, const cbm_parallel_extract_opts_t *opts);
+
+typedef struct cbm_extract_ctx cbm_extract_ctx_t;
+
+typedef struct {
+    size_t growth;
+    int64_t defs;
+    int64_t refs;
+} cbm_post_join_spill_growth_t;
+
+typedef struct {
+    size_t (*budget)(const cbm_extract_ctx_t *);
+    bool (*has_owner)(const cbm_extract_ctx_t *);
+    bool (*owner_allows)(const cbm_extract_ctx_t *);
+    bool (*env_allows)(const cbm_extract_ctx_t *);
+    bool (*active)(const cbm_extract_ctx_t *);
+    bool (*aborted)(const cbm_extract_ctx_t *);
+    void (*growth)(const cbm_extract_ctx_t *, cbm_post_join_spill_growth_t *);
+    size_t (*charged)(const cbm_extract_ctx_t *);
+    void (*report_projection)(const cbm_extract_ctx_t *, const cbm_post_join_spill_growth_t *,
+                              size_t charged, size_t line, bool spill);
+    void (*enter)(cbm_extract_ctx_t *);
+    void (*sweep)(cbm_extract_ctx_t *);
+    bool (*has_store)(const cbm_extract_ctx_t *);
+    void (*report_stats)(cbm_extract_ctx_t *);
+} cbm_post_join_spill_ops_t;
+
+void mori_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops);
+
+typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
+
+typedef struct {
+    int nodes;
+    int errors;
+} cbm_extract_totals_t;
+
+typedef struct {
+    int abort_preserve;
+    int abort_over_budget;
+    int not_found;
+    bool (*has_buffer)(cbm_extract_aggregate_t *, int worker);
+    int (*merge_buffer)(cbm_extract_aggregate_t *, int worker);
+    cbm_extract_totals_t (*release_buffer)(cbm_extract_aggregate_t *, int worker);
+    void (*finish_merge)(cbm_extract_aggregate_t *, int nodes);
+    int (*diagnostic_count)(cbm_extract_aggregate_t *, int worker);
+    void (*drain_diagnostic)(cbm_extract_aggregate_t *, int worker, int record);
+    void (*release_worker_diagnostics)(cbm_extract_aggregate_t *, int worker);
+    void (*release_diagnostics)(cbm_extract_aggregate_t *);
+    void (*merge_packages)(cbm_extract_aggregate_t *);
+    void (*release_workers)(cbm_extract_aggregate_t *);
+    bool (*declarations_failed)(cbm_extract_aggregate_t *);
+    bool (*over_budget)(cbm_extract_aggregate_t *);
+    bool (*cancelled)(cbm_extract_aggregate_t *);
+    void (*report_failure)(cbm_extract_aggregate_t *, bool declarations);
+    void (*report_success)(cbm_extract_aggregate_t *, int nodes, int errors);
+} cbm_extract_aggregate_ops_t;
+
+int mori_extract_aggregate(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
+                           const cbm_extract_aggregate_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending);
+#endif
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                          CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                          int worker_count);
@@ -1362,7 +1435,14 @@ int cbm_pipeline_pass_usages(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *fil
 int cbm_pipeline_pass_semantic(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                                int file_count);
 
-int cbm_pipeline_pass_tests(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count);
+/* TESTS and TESTS_FILE edges (test_edges.rs). Reads CALLS edges, so it runs
+ * after the calls pass. `project` names the File QNs it looks up. Returns 0.
+ * The test-path and test-name rules it exports (cbm_is_test_path,
+ * cbm_is_test_func_name, cbm_node_is_test, cbm_pipeline_caller_is_test)
+ * also live in Rust; test_edges.rs hardcodes CBM_LANG_PYTHON. */
+int mori_pipeline_pass_tests(cbm_gbuf_t *gb, const char *project);
+_Static_assert(sizeof(CBMLanguage) == sizeof(int) && CBM_LANG_PYTHON == 1,
+               "test_edges.rs language ABI");
 
 int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx);
 
@@ -1384,11 +1464,15 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
 /* Apply pre-computed couplings to the graph buffer (main thread only). */
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result);
 
-/* Pre-dump pass: decorator tags enrichment (operates on gbuf). */
-int cbm_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
+int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
+                                 const cbm_githistory_result_t *result);
+
+/* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
+ * pipeline/decorator_tags. Returns how many nodes it tagged. */
+int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
-int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_pass_configlink(cbm_gbuf_t *gb);
 
 /* Go Kubernetes operators (pass_operator.c): controller-runtime controllers
  * HANDLES the kinds they reconcile, CRDs -> their Go types, //go:embed files.
@@ -1511,11 +1595,6 @@ void cbm_pipeline_pass_ansible(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *f
  * The incremental planner's test for Ansible content. */
 bool cbm_ansible_is_sequence(const char *src);
 
-/* `v` (a path; "./" and "../" allowed) from repository directory `dir`, as a
- * repository path into out; false past the root or when it does not fit
- * (pass_terraform.c). */
-bool cbm_repo_rel_join(const char *dir, const char *v, char *out, size_t sz);
-
 /* The Image node of image reference `ref` (its repository as written, tag
  * and digest dropped; Docker Hub's host spellings as docker.io with library/
  * for an official image; registry "unknown" when the reference names no
@@ -1570,11 +1649,20 @@ int64_t cbm_pipeline_env_setter(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_node_t *
 void cbm_pipeline_pass_docker(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                               int file_count);
 
-/* The env join (pass_envjoin.c): a container's EnvVar CONFIGURES {strategy:
+/* The env join (envjoin.rs): a container's EnvVar CONFIGURES {strategy:
  * env_read} each reader of its name inside the files the container's image
  * is built from. Recomputes every such edge; after the Docker pass. Returns
  * how many. */
-int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_env_join(cbm_gbuf_t *gb, const cbm_envjoin_set_row_t *sets, int set_count,
+                           const cbm_envjoin_img_row_t *images, int image_count,
+                           const cbm_envjoin_reader_row_t *readers, int reader_count);
+
+static inline int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx) {
+    const cbm_envjoin_base_t *base = ctx->envjoin_base;
+    return base ? mori_pipeline_env_join(ctx->gbuf, base->sets, base->set_count, base->imgs,
+                                         base->img_count, base->readers, base->reader_count)
+                : mori_pipeline_env_join(ctx->gbuf, NULL, 0, NULL, 0, NULL, 0);
+}
 
 /* Whether a Dockerfile Module's properties (image_files) copy `path` into
  * the image, ignore patterns aside. */
@@ -1586,8 +1674,7 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
- * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
+/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
@@ -1605,7 +1692,7 @@ void cbm_pipeline_pass_complexity(cbm_pipeline_ctx_t *ctx);
  * earlier would see zero TESTS edges and num_refs = 0 everywhere. It is
  * therefore registered last in run_predump_passes and last in the incremental
  * post-pass sequence. */
-void cbm_pipeline_pass_importance(cbm_pipeline_ctx_t *ctx);
+void mori_pipeline_pass_importance(cbm_gbuf_t *gb);
 
 /* Gathered inputs for one symbol. Each scoring route fills this its own way
  * (gbuf lookups, or SQL aggregates) and then calls the ONE rule below. */
@@ -1617,8 +1704,7 @@ typedef struct {
     bool tests_target;       /* has an incoming TESTS edge */
 } cbm_importance_inputs_t;
 
-/* THE scoring rule — single definition, shared by every route, so the two
- * gathering strategies cannot drift apart in what a score means. */
+/* Both gathering routes use this one rule (importance.rs). */
 double cbm_pipeline_importance_score(const cbm_importance_inputs_t *in);
 
 /* Produce a copy of `json` with the numeric "importance" key set to `score`,
@@ -1645,7 +1731,7 @@ int cbm_pipeline_importance_recompute_store(cbm_store_t *store, const char *proj
  * Runs before the importance rescore. 0 on success. */
 int cbm_pipeline_complexity_recompute_store(cbm_store_t *store, const char *project);
 
-/* Work counters for the importance pass (pass_importance.c). Deltas are read
+/* Work counters for the importance pass (importance.rs). Deltas are read
  * by the complexity suite's linearity gate; never reset by the pass itself, so
  * nested/repeated runs compose. g_importance_name_visits counts same-name-group
  * member visits during distinct-file counting — the quantity that goes
@@ -1664,11 +1750,126 @@ extern _Atomic uint64_t g_k8s_candidates;
 extern _Atomic uint64_t g_op_candidates;
 extern _Atomic uint64_t g_sh_candidates;
 
+/* The full-build driver borrows this context and operation table for one
+ * synchronous call. C owns the stage, graph, per-pass state and lifetimes.
+ * Call structure first, workers after structure, then extract once. Stop on
+ * any nonzero status. Check the fence after predump and before stage_write. */
+typedef struct cbm_full_build cbm_full_build_t;
+typedef struct {
+    int (*structure)(cbm_full_build_t *);
+    int (*workers)(cbm_full_build_t *);
+    int (*extract)(cbm_full_build_t *, int workers, bool parallel);
+    int (*tests)(cbm_full_build_t *);
+    int (*history)(cbm_full_build_t *);
+    void (*predump)(cbm_full_build_t *);
+    int (*fence)(cbm_full_build_t *);
+    int (*stage_write)(cbm_full_build_t *);
+} cbm_full_build_ops_t;
+
+int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
+                        int file_count, int parallel_threshold);
+
+typedef struct {
+    int abort_preserve;
+    int not_found;
+    int (*extract)(cbm_full_build_t *, int workers, bool parallel);
+    int (*cancelled)(cbm_full_build_t *);
+    void (*prune_images)(cbm_full_build_t *);
+    void (*release_stems)(cbm_full_build_t *);
+} cbm_full_extract_ops_t;
+
+int cbm_rust_complete_full_extraction(cbm_full_build_t *run, int workers, bool parallel,
+                                      const cbm_full_extract_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_pipeline_test_full_extract_step_fn)(void *, char, cbm_gbuf_t *);
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+                                         cbm_pipeline_test_full_extract_step_fn observe,
+                                         void *userdata);
+#endif
+
+/* Source publication starts after the staged run and borrows native state.
+ * C owns cleanup and file operations. Commit prepares the destination and
+ * rolls back a failed rename; finish_noop discards the empty placeholder. */
+typedef struct cbm_source_publish cbm_source_publish_t;
+typedef struct {
+    int abort_preserve_db;
+    int persist_failed;
+    bool (*cancelled)(cbm_source_publish_t *);
+    int (*finish_noop)(cbm_source_publish_t *);
+    bool (*relink)(cbm_source_publish_t *);
+    bool (*seal)(cbm_source_publish_t *);
+    void (*before_publish)(cbm_source_publish_t *);
+    bool (*source_matches)(cbm_source_publish_t *);
+    bool (*claim_lease)(cbm_source_publish_t *);
+    int (*commit)(cbm_source_publish_t *);
+} cbm_source_publish_ops_t;
+
+int cbm_rust_source_publish(cbm_source_publish_t *run, const cbm_source_publish_ops_t *ops,
+                            int staged_rc, bool live_noop, bool final_existed);
+
+/* Full dumps and closure repairs use the same private-stage writer. These
+ * synchronous callbacks borrow the stage and its generation for one call. */
+typedef struct cbm_stage_write cbm_stage_write_t;
+typedef struct {
+    bool (*hashes)(cbm_stage_write_t *);
+    bool (*surfaces)(cbm_stage_write_t *);
+    bool (*doc_candidates)(cbm_stage_write_t *);
+    bool (*format)(cbm_stage_write_t *);
+    bool (*coverage)(cbm_stage_write_t *);
+    bool (*doc_links)(cbm_stage_write_t *);
+    bool (*fts)(cbm_stage_write_t *, bool full_build);
+    bool (*advance)(cbm_stage_write_t *);
+    bool (*integrity)(cbm_stage_write_t *);
+    bool (*seal)(cbm_stage_write_t *);
+    void (*mark)(cbm_stage_write_t *, const char *block);
+} cbm_stage_write_ops_t;
+
+bool cbm_rust_stage_write(cbm_stage_write_t *run, const cbm_stage_write_ops_t *ops,
+                          bool surfaces_in_place, bool doc_candidates_in_place, bool full_build);
+
+/* The store is closed before finalization. Preparing the destination may
+ * quarantine the old generation, so late cancellation and rename failure
+ * must roll back before discarding the stage. */
+typedef struct cbm_stage_finalize cbm_stage_finalize_t;
+bool cbm_stage_install_remove_sidecars(cbm_stage_finalize_t *run);
+bool cbm_stage_install_cancelled(cbm_stage_finalize_t *run);
+bool cbm_stage_install_clean_destination_sidecars(cbm_stage_finalize_t *run);
+bool cbm_stage_install_prepare_destination(cbm_stage_finalize_t *run);
+bool cbm_stage_install_rollback(cbm_stage_finalize_t *run);
+bool cbm_stage_install_rename(cbm_stage_finalize_t *run);
+void cbm_stage_install_release(cbm_stage_finalize_t *run);
+void cbm_stage_install_discard(cbm_stage_finalize_t *run);
+
+int cbm_rust_stage_finalize(cbm_stage_finalize_t *run, bool destination_known_healthy,
+                            int abort_preserve_db, int persist_failed);
+
 /* ── Incremental pipeline (pipeline_incremental.c) ───────────────── */
 
-/* Run incremental re-index on an existing disk DB.
- * Classifies files by mtime+size, deletes changed nodes, re-parses changed
- * files, merges into disk DB. Returns 0 on success. */
+typedef enum {
+    CBM_INDEX_PLAN_DECLINED,
+    CBM_INDEX_PLAN_READY,
+    CBM_INDEX_PLAN_FATAL,
+} cbm_index_plan_result_t;
+
+typedef enum {
+    CBM_INDEX_ROUTE_NOOP,
+    CBM_INDEX_ROUTE_CLOSURE,
+    CBM_INDEX_ROUTE_FULL_MODE,
+    CBM_INDEX_ROUTE_FULL_DECLINED,
+    CBM_INDEX_ROUTE_FATAL,
+} cbm_index_route_t;
+
+typedef bool (*cbm_index_exact_fn)(void *proof);
+typedef cbm_index_plan_result_t (*cbm_index_plan_fn)(void *proof);
+typedef int (*cbm_index_route_action_fn)(void *proof);
+/* C lends each proof and its callbacks for a synchronous Rust decision. */
+int cbm_rust_index_live_route(void *proof, bool live_pending, cbm_index_exact_fn exact,
+                              cbm_index_route_action_fn noop, cbm_index_route_action_fn staged);
+cbm_index_route_t cbm_rust_index_staged_route(void *proof, bool force_full_on_mismatch,
+                                              cbm_index_exact_fn exact, cbm_index_plan_fn plan);
+
+/* Route a stage with a loaded manifest, then execute a selected repair. */
 int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
                                  int file_count, const cbm_file_hash_t *baseline_manifest,
                                  int baseline_count, bool force_full_on_mismatch);
@@ -1676,6 +1877,32 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 /* The exact no-op test cbm_pipeline_run_incremental routes by, read-only on
  * an already opened generation: true when that generation is current for the
  * pipeline's mode and records exactly the baseline manifest. */
+typedef struct {
+    const char *mode;
+    int version;
+    bool hashes_complete;
+    bool unresolved_complete;
+} cbm_exact_coverage_t;
+
+typedef struct {
+    const cbm_doc_link_reason_count_t *reasons;
+    int count;
+    bool present;
+} cbm_exact_doc_summary_t;
+
+typedef struct {
+    int store_ok;
+    int coverage_version;
+    int (*read_coverage)(void *, cbm_exact_coverage_t *);
+    int (*read_docs)(void *, cbm_exact_doc_summary_t *);
+    void (*release_docs)(void *);
+    bool (*compare_manifests)(void *);
+    void (*release_coverage)(void *);
+} cbm_exact_generation_ops_t;
+
+bool mori_incremental_exact_generation(void *data, const cbm_exact_generation_ops_t *ops,
+                                       const char *mode, bool *metadata_current,
+                                       bool *doc_links_current);
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,
                                                const cbm_file_hash_t *baseline_manifest,
                                                int baseline_count);
@@ -1695,8 +1922,10 @@ int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *pr
                                          const cbm_userconfig_t *userconfig, cbm_file_hash_t **out,
                                          int *out_count);
 void cbm_pipeline_free_semantic_manifest(cbm_file_hash_t *manifest, int count);
+void cbm_pipeline_mark_semantic_manifest_written(const cbm_file_hash_t *manifest, size_t count);
 bool cbm_pipeline_semantic_manifests_equal(const cbm_file_hash_t *left, int left_count,
                                            const cbm_file_hash_t *right, int right_count);
+
 /* Re-run discovery and hash its exact semantic inputs. Used at the publication
  * boundary so late additions/deletions cannot escape a frozen file list. */
 int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *project,
@@ -1740,18 +1969,18 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      rebuilds once on upgrade.
  *   9: a container's variable reaches its program: the EnvVar a container
  *      sets CONFIGURES {strategy:env_read} the readers of its name inside the
- *      files the container's image is built from (pass_envjoin.c); a K8s
+ *      files the container's image is built from (envjoin.rs); a K8s
  *      image reference says its container (USAGE {ref:image, container}) and
  *      a Dockerfile's Module its image's files (image_context, image_files,
  *      image_ignore). A workload or compose service CONNECTS_TO the Service
- *      its environment addresses (extract_k8s.c, pass_docker.c). A script's
+ *      its environment addresses (extract_k8s.rs, pass_docker.c). A script's
  *      curl / wget HTTP_CALLS the Route of the URL it states (pass_shell.c).
  *      A kustomize patch OVERRIDEs the objects of its build it changes, its
  *      file an IMPORTS of the kustomization; a Resource keeps the version of
  *      its apiVersion and its labels; a kustomization DEPLOYS the charts it inflates
  *      (helmCharts); an object a namePrefix / nameSuffix renames has a
  *      variant Resource {ecosystem:kustomize} with its deployed name, which
- *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.c,
+ *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.rs,
  *      pass_k8s.c). A Terraform reference
  *      USAGEs {ref, via:terraform}, from its block, the block of its module
  *      (directory) declaring it (one in depends_on: DEPENDS_ON), instead of
@@ -1787,7 +2016,7 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      and diagram owners agree.
  *  13: a Next.js App Router route handler, the HTTP verb Function a route.ts
  *      / route.js under app/ or src/app/ exports, carries the route_path its
- *      directories name and HANDLES its Route (extract_nextjs.c). An index
+ *      directories name and HANDLES its Route. An index
  *      built before has none of these Routes for its unchanged route files,
  *      so it rebuilds once on upgrade.
  *  14: GraphQL schemas (.graphql, .gql, .graphqls) yield field-path Routes
@@ -1795,8 +2024,11 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      from the gqlgen resolver method or the schema Field
  *      (pass_route_nodes.c). An index built before has none of them for its
  *      unchanged schema files, so it rebuilds once on upgrade.
+ *   15: semantic vectors and SEMANTICALLY_RELATED edges use repository-local
+ *      qualified names. Existing indexes rebuild once to refresh saved vectors
+ *      and edges computed from checkout-dependent project names.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 14 };
+enum { CBM_SEMANTIC_INDEX_VERSION = 15 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;
@@ -1837,6 +2069,19 @@ typedef struct {
     bool doc_candidates_in_place;
 } cbm_pipeline_generation_t;
 
+typedef struct {
+    bool (*valid)(void *run);
+    bool (*cancelled)(void *run);
+    char *(*mint)(void *run);
+    bool (*dump)(void *run, const char *stage);
+    bool (*fault_after_dump)(void *run);
+    void (*discard)(void *run, char *stage);
+    int (*publish)(void *run, char *stage);
+} cbm_full_stage_admission_ops_t;
+
+int cbm_rust_full_stage_admission(void *run, const cbm_full_stage_admission_ops_t *ops,
+                                  int persist_failed, int abort_preserve_db);
+
 /* Serialize and fully populate a sibling staging database, then atomically
  * replace final_db_path. The old generation is untouched on every failure or
  * cancellation observed before the rename commit point. */
@@ -1849,10 +2094,10 @@ int cbm_pipeline_finalize_staged_generation(char *stage_path, const char *final_
                                             atomic_int *cancelled, bool destination_known_healthy);
 /* Metadata writes + FTS policy + integrity + seal + finalize for an
  * already-materialized staging DB. Takes ownership of stage_path. The dump
- * path passes fts_wholesale=true; the delta path passes false (its patch
- * wrote row-level FTS inserts). generation->gbuf is not read here. */
+ * path passes full_build=true; the closure path refreshes FTS in the stage
+ * after its last node mutation. generation->gbuf is unused here. */
 int cbm_pipeline_publish_staged(char *stage_path, const cbm_pipeline_generation_t *generation,
-                                bool fts_wholesale, bool destination_known_healthy);
+                                bool full_build, bool destination_known_healthy);
 
 /* mkstemp-minted staging sibling of final_path (exported for the delta
  * executor; the dump path uses it internally). malloc'd, caller frees. */
@@ -1903,7 +2148,7 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
 #define CBM_BUILD_EDGE_TYPE "DEPENDS_ON"
 #define CBM_BUILD_EDGE_SOURCE "Image"
 /* The env join's edges (EnvVar -CONFIGURES {strategy:env_read}-> reader,
- * pass_envjoin.c) likewise: no other producer draws CONFIGURES from an
+ * envjoin.rs) likewise: no other producer draws CONFIGURES from an
  * EnvVar, every run recomputes them whole. */
 #define CBM_ENVJOIN_EDGE_TYPE "CONFIGURES"
 #define CBM_ENVJOIN_EDGE_SOURCE "EnvVar"
@@ -2056,22 +2301,245 @@ void cbm_pipeline_lsp_reference_lookup_test_reset(void);
 uint64_t cbm_pipeline_lsp_reference_lookup_test_rows_examined(void);
 #endif
 
+typedef struct {
+    const CBMHashTable *stale;
+    cbm_coverage_row_t *old_rows;
+    int old_count;
+    cbm_file_error_t *errors;
+    int error_count;
+    cbm_coverage_row_t *unresolved;
+    int unresolved_count;
+    char **excluded;
+    int excluded_count;
+    cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool current_complete;
+    bool retained_complete;
+} cbm_closure_coverage_input_t;
+
+typedef struct {
+    const char *recording_status;
+    int count;
+    bool unresolved_complete;
+} cbm_closure_coverage_result_t;
+
+typedef struct {
+    const cbm_coverage_row_t *unresolved;
+    int unresolved_count;
+    const cbm_file_error_t *errors;
+    int error_count;
+    char *const *excluded;
+    int excluded_count;
+    const cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool capture_failed;
+} cbm_full_coverage_input_t;
+
+typedef struct {
+    const char *recording_status;
+    int count;
+    bool unresolved_complete;
+} cbm_full_coverage_result_t;
+
+typedef struct cbm_staged_run cbm_staged_run_t;
+
+typedef struct {
+    int force_full_reindex;
+    int (*prepare)(cbm_staged_run_t *);
+    int (*discover)(cbm_staged_run_t *);
+    int (*snapshot)(cbm_staged_run_t *);
+    int (*try_incremental)(cbm_staged_run_t *);
+    int (*rediscover)(cbm_staged_run_t *);
+    int (*build_full)(cbm_staged_run_t *);
+    void (*cleanup)(cbm_staged_run_t *);
+} cbm_staged_run_ops_t;
+
+int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
+
+typedef struct {
+    int not_found;
+    int abort_preserve;
+    int (*reset)(cbm_staged_run_t *);
+    int (*promote)(cbm_staged_run_t *);
+    void (*note_git)(cbm_staged_run_t *);
+    int (*refresh_git)(cbm_staged_run_t *);
+    void (*set_macros)(cbm_staged_run_t *, bool);
+    bool (*load_config)(cbm_staged_run_t *);
+    void (*install_override)(cbm_staged_run_t *);
+} cbm_staged_prepare_ops_t;
+
+int cbm_rust_staged_prepare(cbm_staged_run_t *run, bool frozen,
+                            const cbm_staged_prepare_ops_t *ops);
+typedef struct {
+    int force_full_reindex;
+    int (*try_incremental)(cbm_staged_run_t *);
+    void (*mark_incremental)(cbm_staged_run_t *);
+} cbm_staged_incremental_ops_t;
+
+int cbm_rust_staged_incremental(cbm_staged_run_t *run, bool frozen, bool has_base,
+                                const cbm_staged_incremental_ops_t *ops);
+
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int not_found;
+    int (*initial)(cbm_staged_run_t *);
+    void (*prepare_effective)(cbm_staged_run_t *);
+    int (*effective)(cbm_staged_run_t *);
+    int (*cancelled)(cbm_staged_run_t *);
+} cbm_staged_discovery_ops_t;
+
+int cbm_rust_promote_coverage_mode(int requested, const char *stored);
+
+int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                              const cbm_staged_discovery_ops_t *ops);
+
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
+    int (*frozen)(cbm_staged_run_t *);
+    int (*promoted)(cbm_staged_run_t *);
+    int (*ordinary)(cbm_staged_run_t *);
+} cbm_staged_snapshot_ops_t;
+
+int cbm_rust_staged_snapshot(cbm_staged_run_t *run, bool frozen, bool promoted,
+                             const cbm_staged_snapshot_ops_t *ops);
+
+typedef struct cbm_final_manifest_gate cbm_final_manifest_gate_t;
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
+    void (*before_manifest)(cbm_final_manifest_gate_t *);
+    int (*build)(cbm_final_manifest_gate_t *);
+    bool (*equal_ordinary)(cbm_final_manifest_gate_t *);
+    bool (*equal_frozen)(cbm_final_manifest_gate_t *);
+    void (*mark_frozen_mismatch)(cbm_final_manifest_gate_t *);
+    void (*report_build_error)(cbm_final_manifest_gate_t *);
+    void (*report_mismatch)(cbm_final_manifest_gate_t *);
+    void (*release)(cbm_final_manifest_gate_t *);
+} cbm_final_manifest_gate_ops_t;
+
+int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
+                             const cbm_final_manifest_gate_ops_t *ops);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
+                                                 const char *const **, int *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **paths;
+    int path_count;
+    int changed_count;
+    char **dependents;
+    int dependent_count;
+    const char *preseed;
+    bool fail_alloc;
+    bool fail_growth;
+    cbm_closure_variant_test_query_fn query;
+    void (*observe)(void *, char);
+    void *userdata;
+} cbm_closure_variant_test_input_t;
+
+typedef void (*cbm_closure_variant_test_report_fn)(void *, const char *, const CBMHashTable *);
+bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
+                                        cbm_closure_variant_test_report_fn report);
+
+typedef void (*cbm_closure_member_test_observer_fn)(void *, char, const char *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **changed_paths;
+    int changed_count;
+    int deleted_count;
+    char **dependents;
+    int dependent_count;
+    char **line_docs;
+    int line_doc_count;
+    cbm_doc_link_row_t *rows;
+    int row_count;
+    const char *preseed;
+    const char *removed_name;
+    const char *variant_path;
+    const char *variant_decline;
+    cbm_closure_member_test_observer_fn observe;
+    void *userdata;
+} cbm_closure_members_test_input_t;
+
+/* The membership table is borrowed during the report. */
+typedef void (*cbm_closure_members_test_report_fn)(void *, const char *decline,
+                                                   const CBMHashTable *members,
+                                                   int row_dependents);
+bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
+                                       cbm_closure_members_test_report_fn report);
+
+typedef void (*cbm_surface_partition_test_observer_fn)(void *, char, const cbm_lsp_surface_row_t *,
+                                                       const cbm_lsp_surface_row_t *);
+typedef struct {
+    char **paths;
+    int changed_count;
+    int deleted_count;
+    cbm_lsp_surface_row_t *stored;
+    int stored_count;
+    cbm_lsp_surface_row_t *fresh;
+    int fresh_count;
+    bool fail_target_alloc;
+    bool fail_name_check;
+    cbm_surface_partition_test_observer_fn observe;
+    void *userdata;
+} cbm_surface_partition_test_input_t;
+typedef struct {
+    const char *decline;
+    const char *const *dep_targets;
+    const char *const *body_targets;
+    const CBMHashTable *removed_names;
+    int dep_count;
+    int body_count;
+    int surface_changed;
+    bool deleted_scope_changed;
+} cbm_surface_partition_test_result_t;
+
+/* Target arrays and removed names are borrowed only during this callback. */
+typedef void (*cbm_surface_partition_test_result_fn)(void *,
+                                                     const cbm_surface_partition_test_result_t *);
+bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
+                                         cbm_surface_partition_test_result_fn result);
+typedef void (*cbm_surface_partition_decline_fn)(void *, const char *decline);
+void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+                                                      void *userdata);
+
+typedef void (*cbm_final_manifest_step_fn)(void *, char);
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+                                                   void *userdata);
+
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
     CBM_INCREMENTAL_ROUTE_NOOP,
     CBM_INCREMENTAL_ROUTE_FORCED_FULL,
-    CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL,
     CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
 } cbm_incremental_route_t;
 
 /* Deterministic one-shot fault injection for the incremental-parallel result
  * cache allocation. Reset explicitly so one test cannot affect another. */
 void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void);
-void cbm_pipeline_incremental_test_force_legacy_partial_once(void);
+void cbm_pipeline_incremental_test_fatal_plan_once(void);
+void cbm_pipeline_incremental_test_fail_purge_sql_once(void);
+bool cbm_pipeline_incremental_test_purge_sql_failed(void);
+bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
+/* Observe prepare, clone, writable open, snapshot, and finish on one closure.
+ * The optional clone path lets a fixture exercise the real copy failure. */
+typedef void (*cbm_pipeline_test_stage_step_fn)(void *userdata, char step, const char *stage);
+void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
+                                                   cbm_pipeline_test_stage_step_fn observe,
+                                                   void *userdata);
 typedef void (*cbm_pipeline_test_hook_fn)(void *userdata);
 void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_hook_fn hook,
                                                               void *userdata);
@@ -2086,6 +2554,69 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
                                                             void *userdata);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
+
+/* Build the ordered payload before the store can coalesce or sort it. */
+void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, bool rows_available,
+                                        cbm_closure_coverage_result_t *result);
+void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result);
+
+typedef enum {
+    CBM_TEST_ABSENT_NO_FAULT = 0,
+    CBM_TEST_ABSENT_INIT_DELETED,
+    CBM_TEST_ABSENT_INIT_SKIPPED,
+    CBM_TEST_ABSENT_GROW_DELETED,
+    CBM_TEST_ABSENT_GROW_SKIPPED,
+    CBM_TEST_ABSENT_COPY_SKIPPED_PATH,
+    CBM_TEST_ABSENT_COPY_SKIPPED_HASH,
+    CBM_TEST_ABSENT_COPY_DELETED_PATH,
+} cbm_test_absent_fault_t;
+
+typedef struct {
+    cbm_test_absent_fault_t fault;
+    int fail_after;
+    int (*probe_error)(void *, const char *);
+    void (*observe_probe)(void *, const char *, int);
+    void *userdata;
+} cbm_test_absent_files_t;
+
+bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                             int file_count, const cbm_file_hash_t *stored,
+                                             int stored_count, const cbm_test_absent_files_t *test,
+                                             char ***out_deleted, int *out_deleted_count,
+                                             cbm_file_hash_t **out_mode_skipped,
+                                             int *out_mode_skipped_count);
+void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after);
+bool cbm_pipeline_incremental_test_deleted_copy_failed(void);
+
+/* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
+ * the native transaction; uppercase 'A' reports its actual result. */
+typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int result,
+                                                cbm_store_t *staging);
+void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
+                                              void *userdata);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]);
+
+/* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
+typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);
+void cbm_pipeline_incremental_test_rebuild_once(char fault,
+                                                cbm_pipeline_test_rebuild_step_fn observe,
+                                                void *userdata);
+void cbm_pipeline_k8s_test_fail_prep_once(void);
+
+/* Observe one closure rehydration using a private staged fault when requested. */
+typedef void (*cbm_pipeline_test_rehydrate_step_fn)(void *userdata, char step, int result);
+void cbm_pipeline_incremental_test_rehydrate_schedule_once(
+    char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata);
+
+/* Observe the assembled definitions from the next rehydration. A negative
+ * worker index selects the control run with no injected failure. */
+typedef void (*cbm_pipeline_test_rehydrate_fn)(void *userdata, int failed_worker,
+                                               const CBMLSPDef *defs, int count);
+void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
+                                                  cbm_pipeline_test_rehydrate_fn observe,
+                                                  void *userdata);
 
 /* Shared persistence-hook plumbing. Tests use the incremental facade above so
  * one reset covers route, extraction, and publication faults. */

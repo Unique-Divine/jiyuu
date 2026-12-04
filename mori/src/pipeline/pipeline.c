@@ -14,7 +14,7 @@
 
 #include "foundation/constants.h"
 
-enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3, PL_SEQ_PASSES = 7 };
+enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #define PL_NSEC_PER_SEC 1000000000LL
 #include "pipeline/pipeline.h"
 #include "pipeline/artifact.h"
@@ -42,6 +42,7 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3, PL_SEQ_PASSES = 7 };
 #include "foundation/compat.h"
 #include "foundation/compat_thread.h"
 #include "foundation/profile.h"
+#include "foundation/sanitized.h"
 #include "foundation/mem.h"
 #include "foundation/mem_core.h"
 #include "result_spill.h"
@@ -97,6 +98,7 @@ int cbm_pipeline_worker_count_test_last(void) {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static atomic_bool g_persist_test_fail_after_stage_dump = false;
+static atomic_bool g_persist_test_cancel_after_stage_dump = false;
 static atomic_bool g_persist_test_cancel_after_predump = false;
 static atomic_bool g_persist_test_cancel_after_destination_prepare = false;
 static cbm_pipeline_test_hook_fn g_persist_test_before_final_manifest = NULL;
@@ -106,6 +108,10 @@ static void *g_persist_test_after_stage_created_userdata = NULL;
 
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, true);
+}
+
+void cbm_pipeline_incremental_test_cancel_after_stage_dump_once(void) {
+    atomic_store(&g_persist_test_cancel_after_stage_dump, true);
 }
 
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void) {
@@ -169,6 +175,7 @@ bool cbm_pipeline_persist_test_take_cancel_after_destination_prepare(void) {
 
 void cbm_pipeline_persist_test_reset_faults(void) {
     atomic_store(&g_persist_test_fail_after_stage_dump, false);
+    atomic_store(&g_persist_test_cancel_after_stage_dump, false);
     atomic_store(&g_persist_test_cancel_after_predump, false);
     atomic_store(&g_persist_test_cancel_after_destination_prepare, false);
     g_persist_test_before_final_manifest = NULL;
@@ -2456,7 +2463,7 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
 /* Run decorator_tags, configlink, and route matching passes. */
 typedef void (*predump_pass_fn)(cbm_pipeline_ctx_t *);
 static void predump_deco(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_decorator_tags(ctx->gbuf, ctx->project_name);
+    mori_pipeline_pass_decorator_tags(ctx->gbuf, ctx->project_name);
 }
 static void predump_route(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_create_route_nodes(ctx->gbuf);
@@ -2469,7 +2476,7 @@ static void predump_sem(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_pass_semantic_edges(ctx);
 }
 static void predump_cfg(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_configlink(ctx);
+    mori_pipeline_pass_configlink(ctx->gbuf);
 }
 static void predump_operator(cbm_pipeline_ctx_t *ctx) {
     (void)cbm_pipeline_pass_operator(ctx);
@@ -2484,7 +2491,7 @@ static void predump_ensemble(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_pass_ensemble_routing(ctx);
 }
 static void predump_importance(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_importance(ctx);
+    mori_pipeline_pass_importance(ctx->gbuf);
 }
 
 /* Phase boundary for memory attribution. Two instruments, both already in
@@ -2717,61 +2724,50 @@ static void log_result_arenas(const char *tag, CBMFileResult **cache, int file_c
     log_result_census(tag, cache, file_count);
 }
 
-/* Which modes run a predump pass. */
-typedef enum {
-    PREDUMP_EVERY_MODE,
-    PREDUMP_SKIP_FAST,
-    /* Fast mode runs it only for doc -> code candidates (doc_candidates
-     * explicitly on); the semantic pass then emits no edges (doc-only). */
-    PREDUMP_FAST_DOC_CANDIDATES,
-} predump_gate_t;
+typedef struct {
+    int (*cancelled)(const cbm_pipeline_t *);
+    bool (*doc_candidates_enabled)(const cbm_pipeline_t *);
+    void (*timed_pass)(cbm_pipeline_ctx_t *, predump_pass_fn, const char *);
+    predump_pass_fn decorator_tags;
+    predump_pass_fn configlink;
+    predump_pass_fn operator_pass;
+    predump_pass_fn doclinks;
+    predump_pass_fn route_match;
+    predump_pass_fn ensemble_routing;
+    predump_pass_fn similarity;
+    predump_pass_fn semantic_edges;
+    predump_pass_fn complexity;
+    predump_pass_fn importance;
+} cbm_predump_ops_t;
 
-static bool predump_pass_runs(const cbm_pipeline_t *p, predump_gate_t gate) {
-    /* Compare explicitly against FAST rather than `> MODERATE` so a heavier
-     * mode with a larger value is never mistaken for a lighter one. */
-    if (p->mode != CBM_MODE_FAST || gate == PREDUMP_EVERY_MODE) {
-        return true;
-    }
-    return gate == PREDUMP_FAST_DOC_CANDIDATES && cbm_pipeline_doc_candidates_enabled(p);
+void cbm_rust_run_predump(const cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, bool fast,
+                          const cbm_predump_ops_t *ops);
+
+static void timed_predump_pass(cbm_pipeline_ctx_t *ctx, predump_pass_fn pass, const char *name) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    pass(ctx);
+    cbm_log_info("pass.timing", "pass", name, "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    pipeline_phase_mark(name);
 }
 
-/* Results are gone after resolve; so is the store. Logs what spill did. */
 static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    static const struct {
-        predump_pass_fn fn;
-        const char *name;
-        predump_gate_t gate;
-    } passes[] = {
-        {predump_deco, "decorator_tags", PREDUMP_EVERY_MODE},
-        {predump_cfg, "configlink", PREDUMP_EVERY_MODE},
-        {predump_operator, "operator", PREDUMP_EVERY_MODE},
-        {predump_doclinks, "doclinks", PREDUMP_EVERY_MODE},
-        {predump_route, "route_match", PREDUMP_EVERY_MODE},
-        {predump_ensemble, "ensemble_routing", PREDUMP_EVERY_MODE},
-        {predump_sim, "similarity", PREDUMP_SKIP_FAST},
-        {predump_sem, "semantic_edges", PREDUMP_FAST_DOC_CANDIDATES},
-        {predump_complexity, "complexity", PREDUMP_EVERY_MODE},
-        /* Importance runs LAST: it reads CALLS/USAGE (extraction) and TESTS
-         * (pass_tests, which run_post_extraction runs before this loop), so
-         * every edge type its score depends on already exists here. */
-        {predump_importance, "importance", PREDUMP_EVERY_MODE},
+    static const cbm_predump_ops_t ops = {
+        .cancelled = check_cancel,
+        .doc_candidates_enabled = cbm_pipeline_doc_candidates_enabled,
+        .timed_pass = timed_predump_pass,
+        .decorator_tags = predump_deco,
+        .configlink = predump_cfg,
+        .operator_pass = predump_operator,
+        .doclinks = predump_doclinks,
+        .route_match = predump_route,
+        .ensemble_routing = predump_ensemble,
+        .similarity = predump_sim,
+        .semantic_edges = predump_sem,
+        .complexity = predump_complexity,
+        .importance = predump_importance,
     };
-    /* Derived from the table, never hand-written. A hand-written count that
-     * lags a newly appended entry silently skips the LAST pass while every
-     * test stays green — exactly the failure this expression makes
-     * impossible. */
-    enum { PREDUMP_PASS_COUNT = (int)(sizeof(passes) / sizeof(passes[0])) };
-    struct timespec t;
-    for (int i = 0; i < PREDUMP_PASS_COUNT && !check_cancel(p); i++) {
-        if (!predump_pass_runs(p, passes[i].gate)) {
-            continue;
-        }
-        cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-        passes[i].fn(ctx);
-        cbm_log_info("pass.timing", "pass", passes[i].name, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t)));
-        pipeline_phase_mark(passes[i].name);
-    }
+    cbm_rust_run_predump(p, ctx, p->mode == CBM_MODE_FAST, &ops);
 }
 
 /* Adapter that lets cbm_pipeline_pass_lsp_cross slot into the seq_passes
@@ -2854,9 +2850,30 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
     return mt;
 }
 
-static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                   const cbm_file_info_t *files, int file_count,
-                                   struct timespec *t) {
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    struct timespec *time;
+    CBMFileResult **cache;
+} cbm_sequential_run_t;
+
+typedef struct {
+    int abort_preserve_db;
+    int not_found;
+    void (*prepare)(cbm_sequential_run_t *);
+    int (*pass)(cbm_sequential_run_t *, int);
+    bool (*cancelled)(cbm_sequential_run_t *);
+    void (*finish)(cbm_sequential_run_t *, int);
+} cbm_sequential_ops_t;
+
+int cbm_rust_sequential_run(cbm_sequential_run_t *run, const cbm_sequential_ops_t *ops);
+
+static void sequential_prepare(cbm_sequential_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
     cbm_log_info("pipeline.mode", "mode", "sequential", "files", itoa_buf(file_count));
 
     /* Build package map from manifest files (sequential: read manifests directly).
@@ -2867,9 +2884,9 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
                                                        ctx->project_name, ctx->excluded_dirs,
                                                        ctx->excluded_count));
 
-    CBMFileResult **seq_cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
-    if (seq_cache) {
-        ctx->result_cache = seq_cache;
+    run->cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
+    if (run->cache) {
+        ctx->result_cache = run->cache;
     }
 
     /* ObjectScript: build the $$$macro table from .inc include files so that
@@ -2878,38 +2895,41 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     if (mt) {
         ctx->macro_table = mt;
     }
-    typedef int (*seq_pass_fn)(cbm_pipeline_ctx_t *, const cbm_file_info_t *, int);
+}
+
+static int sequential_pass(cbm_sequential_run_t *run, int phase) {
+    typedef int (*pass_fn)(cbm_pipeline_ctx_t *, const cbm_file_info_t *, int);
+    /* These indices match SequentialPass in sequential_driver.rs. */
     static const struct {
-        seq_pass_fn fn;
+        pass_fn fn;
         const char *name;
-        bool ignore_err;
-    } seq_passes[] = {
-        {cbm_pipeline_pass_definitions, "definitions", false},
-        {cbm_pipeline_pass_k8s, "k8s", true},
-        {seq_pass_lsp_cross_dispatch, "lsp_cross", true},
-        {cbm_pipeline_pass_calls, "calls", false},
-        {cbm_pipeline_pass_usages, "usages", false},
-        {cbm_pipeline_pass_semantic, "semantic", false},
-        /* doc-comment references: a failure is recorded for publication
-         * (doc_links.status), never a failed index */
-        {cbm_pipeline_pass_doc_links, "doc_links", true},
+    } passes[] = {
+        {cbm_pipeline_pass_definitions, "definitions"}, {cbm_pipeline_pass_k8s, "k8s"},
+        {seq_pass_lsp_cross_dispatch, "lsp_cross"},     {cbm_pipeline_pass_calls, "calls"},
+        {cbm_pipeline_pass_usages, "usages"},           {cbm_pipeline_pass_semantic, "semantic"},
+        {cbm_pipeline_pass_doc_links, "doc_links"},
     };
-    int rc = 0;
-    for (int si = 0; si < PL_SEQ_PASSES && rc == 0; si++) {
-        cbm_clock_gettime(CLOCK_MONOTONIC, t);
-        int pr = seq_passes[si].fn(ctx, files, file_count);
-        if (pr == CBM_PIPELINE_ABORT_PRESERVE_DB || atomic_load(&ctx->test_declarations_failed)) {
-            rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
-        } else if (pr != 0 && !seq_passes[si].ignore_err) {
-            rc = pr;
-        }
-        cbm_log_info("pass.timing", "pass", seq_passes[si].name, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(*t)));
-        pipeline_phase_mark(seq_passes[si].name);
-        if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB && check_cancel(p)) {
-            rc = CBM_NOT_FOUND;
-        }
+    cbm_clock_gettime(CLOCK_MONOTONIC, run->time);
+    int rc = passes[phase].fn(run->ctx, run->files, run->file_count);
+    if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB && atomic_load(&run->ctx->test_declarations_failed)) {
+        rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
     }
+    cbm_log_info("pass.timing", "pass", passes[phase].name, "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(*run->time)));
+    pipeline_phase_mark(passes[phase].name);
+    return rc;
+}
+
+static bool sequential_cancelled(cbm_sequential_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void sequential_finish(cbm_sequential_run_t *run, int rc) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    CBMFileResult **seq_cache = run->cache;
     /* Consume infra bindings (YAML/HCL topic/queue/scheduler → endpoint) so
      * INFRA_MAPS edges also form on the sequential path, not just the parallel
      * one. process_one_infra_binding self-creates the topic Route node when no
@@ -2963,40 +2983,95 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
         free((void *)ctx->return_type_table);
         ctx->return_type_table = NULL;
     }
-    return rc;
 }
 
-/* Run the parallel pipeline path: extract, registry, resolve, infra, k8s. */
-static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                 const cbm_file_info_t *files, int file_count, int worker_count,
-                                 struct timespec *t) {
+static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+                                   const cbm_file_info_t *files, int file_count,
+                                   struct timespec *t) {
+    static const cbm_sequential_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .prepare = sequential_prepare,
+        .pass = sequential_pass,
+        .cancelled = sequential_cancelled,
+        .finish = sequential_finish,
+    };
+    cbm_sequential_run_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .time = t,
+    };
+    return cbm_rust_sequential_run(&run, &ops);
+}
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    int worker_count;
+    struct timespec *time;
+    CBMFileResult **cache;
+    _Atomic int64_t shared_ids;
+} cbm_parallel_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*prepare)(cbm_parallel_run_t *);
+    int (*extract)(cbm_parallel_run_t *);
+    int (*registry)(cbm_parallel_run_t *);
+    int (*resolve)(cbm_parallel_run_t *);
+    bool (*cancelled)(cbm_parallel_run_t *);
+    void (*finish)(cbm_parallel_run_t *, int);
+    void (*k8s)(cbm_parallel_run_t *);
+} cbm_parallel_ops_t;
+
+int cbm_rust_parallel_run(cbm_parallel_run_t *run, const cbm_parallel_ops_t *ops);
+
+static bool parallel_run_prepare(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
     cbm_log_info("pipeline.mode", "mode", "parallel", "workers", itoa_buf(worker_count), "files",
                  itoa_buf(file_count));
-    _Atomic int64_t shared_ids;
-    atomic_init(&shared_ids, cbm_gbuf_next_id(p->gbuf));
-    CBMFileResult **cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
-    if (!cache) {
+    atomic_init(&run->shared_ids, cbm_gbuf_next_id(p->gbuf));
+    run->cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
+    if (!run->cache) {
         cbm_log_error("pipeline.err", "phase", "cache_alloc");
-        return CBM_NOT_FOUND;
+        return false;
     }
+    return true;
+}
+
+static int parallel_run_extract(cbm_parallel_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
     /* This driver is the spill owner: every consumer below reads the cache
      * through cbm_pipeline_result_acquire() and the store is closed here. */
     ctx->spill_allowed = true;
-    int rc = cbm_parallel_extract(ctx, files, file_count, cache, &shared_ids, worker_count);
+    int rc = cbm_parallel_extract(ctx, files, file_count, cache, &run->shared_ids, worker_count);
     cbm_log_info("pass.timing", "pass", "parallel_extract", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("parallel_extract");
     log_result_arenas("post_extract", cache, file_count);
-    if (rc != 0 || check_cancel(p)) {
-        for (int i = 0; i < file_count; i++) {
-            cbm_free_result(cache[i]);
-        }
-        free(cache);
-        cbm_pipeline_spill_close(ctx);
-        return rc != 0 ? rc : CBM_NOT_FOUND;
-    }
-    cbm_pipeline_sync_next_id(p->gbuf, &shared_ids);
+    return rc;
+}
+
+static int parallel_run_registry(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
+    cbm_pipeline_sync_next_id(p->gbuf, &run->shared_ids);
     /* extract -> registry handoff: return the extract phase's freed-but-retained
      * allocator pages to the OS before registry_build allocates. On a 2x Linux
      * index the extract peak holds ~13 GB of reclaimable pages (peak_mb 20.7 vs
@@ -3006,28 +3081,29 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     cbm_log_info("mem.collect", "phase", "post_extract", "rss_mb",
                  itoa_buf((int)(cbm_mem_rss() / (1024 * 1024))));
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
-    rc = cbm_build_registry_from_cache(ctx, files, file_count, cache);
+    int rc = cbm_build_registry_from_cache(ctx, files, file_count, cache);
     cbm_log_info("pass.timing", "pass", "registry_build", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("registry_build");
-    if (rc != 0 || check_cancel(p)) {
-        for (int i = 0; i < file_count; i++) {
-            if (cache[i]) {
-                cbm_free_result(cache[i]);
-            }
-        }
-        free(cache);
-        cbm_pipeline_spill_close(ctx);
-        return rc != 0 ? rc : CBM_NOT_FOUND;
-    }
+    return rc;
+}
+
+static int parallel_run_resolve(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
     /* Registry consumers may materialize serial nodes (Channel, EnvVar, and
      * future carrier-derived resources) after parallel extraction established
      * the shared allocator watermark. Advance the atomic allocator before
      * resolve workers resume; otherwise their IDs and the later next-id reset
      * can collide with those nodes and orphan freshly inserted edges. */
     int64_t registry_next_id = cbm_gbuf_next_id(p->gbuf);
-    if (registry_next_id > atomic_load(&shared_ids)) {
-        atomic_store(&shared_ids, registry_next_id);
+    if (registry_next_id > atomic_load(&run->shared_ids)) {
+        atomic_store(&run->shared_ids, registry_next_id);
     }
     /* Cross-file LSP precondition: build a project-wide CBMLSPDef[]
      * once. The fused resolve_worker invokes cbm_pxc_run_one(_ts) per
@@ -3154,8 +3230,9 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     cbm_log_info("pass.timing", "pass", "doc_links_prepare", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
-    rc = cbm_parallel_resolve(ctx, files, file_count, cache, &shared_ids, worker_count, all_defs,
-                              def_count, def_modules, module_def_index, &cross_registries);
+    int rc =
+        cbm_parallel_resolve(ctx, files, file_count, cache, &run->shared_ids, worker_count,
+                             all_defs, def_count, def_modules, module_def_index, &cross_registries);
     cbm_doclinks_end(ctx);
     cbm_log_info("pass.timing", "pass", "parallel_resolve", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
@@ -3170,9 +3247,24 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
         }
         free(def_modules);
     }
-    cbm_pipeline_sync_next_id(p->gbuf, &shared_ids);
-    cbm_pipeline_extract_infra_routes(ctx, p->gbuf, files, cache, file_count);
-    cbm_pipeline_process_infra_bindings(ctx, p->gbuf, files, cache, file_count);
+    cbm_pipeline_sync_next_id(p->gbuf, &run->shared_ids);
+    return rc;
+}
+
+static bool parallel_run_cancelled(cbm_parallel_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void parallel_run_finish(cbm_parallel_run_t *run, int rc) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    CBMFileResult **cache = run->cache;
+    if (rc == 0) {
+        cbm_pipeline_extract_infra_routes(ctx, p->gbuf, files, cache, file_count);
+        cbm_pipeline_process_infra_bindings(ctx, p->gbuf, files, cache, file_count);
+    }
     for (int i = 0; i < file_count; i++) {
         if (cache[i]) {
             cbm_free_result(cache[i]);
@@ -3180,14 +3272,41 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     }
     free(cache);
     cbm_pipeline_spill_close(ctx);
-    if (rc != 0) {
-        return rc;
-    }
+}
+
+static void parallel_run_k8s(cbm_parallel_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    struct timespec *t = run->time;
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
     cbm_pipeline_pass_k8s(ctx, files, file_count);
     cbm_log_info("pass.timing", "pass", "k8s", "elapsed_ms", itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("k8s");
-    return check_cancel(p) ? CBM_NOT_FOUND : 0;
+}
+
+static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+                                 const cbm_file_info_t *files, int file_count, int worker_count,
+                                 struct timespec *t) {
+    static const cbm_parallel_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .prepare = parallel_run_prepare,
+        .extract = parallel_run_extract,
+        .registry = parallel_run_registry,
+        .resolve = parallel_run_resolve,
+        .cancelled = parallel_run_cancelled,
+        .finish = parallel_run_finish,
+        .k8s = parallel_run_k8s,
+    };
+    cbm_parallel_run_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .worker_count = worker_count,
+        .time = t,
+    };
+    return cbm_rust_parallel_run(&run, &ops);
 }
 
 static size_t stage_root_length(const char *path);
@@ -3243,14 +3362,24 @@ static void materialize_stage_backup(cbm_pipeline_t *p) {
     p->existing_generation = p->backup_succeeded;
 }
 
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_file_info_t *files;
+    int file_count;
+    const cbm_file_hash_t *baseline;
+    int baseline_count;
+    bool force_full_on_mismatch;
+} existing_generation_route_t;
+
 /* The live generation is provably current: read-only, it passes the shallow
  * integrity and format checks the staged route applies to its copy, and the
  * exact semantic-manifest test the staged route would answer no-op with. A
  * copy of it would route to that no-op and publish the same database again,
  * so the run ends here with nothing copied, sealed or renamed. Any doubt
  * answers false and the run copies and routes exactly as before. */
-static bool live_generation_current(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
-                                    int baseline_count) {
+static bool live_generation_current(void *data) {
+    const existing_generation_route_t *route = data;
+    cbm_pipeline_t *p = route->pipeline;
     struct stat db_st;
     if (!p->live_db_path || stat(p->live_db_path, &db_st) != 0) {
         return false;
@@ -3263,109 +3392,138 @@ static bool live_generation_current(cbm_pipeline_t *p, const cbm_file_hash_t *ba
     bool current = cbm_store_check_integrity(store);
     if (current) {
         cbm_store_get_format_version(store, &fmt);
-        current =
-            fmt == CBM_INDEX_FORMAT_VERSION &&
-            cbm_pipeline_incremental_generation_exact(p, store, baseline_manifest, baseline_count);
+        current = fmt == CBM_INDEX_FORMAT_VERSION &&
+                  cbm_pipeline_incremental_generation_exact(p, store, route->baseline,
+                                                            route->baseline_count);
     }
     cbm_store_close(store);
     return current;
 }
 
-/* Route an existing generation. Full rebuilds never delete the live DB here:
- * publication owns the eventual atomic replacement after every pass and
- * metadata write has succeeded. */
-static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *files, int file_count,
-                                        const cbm_file_hash_t *baseline_manifest,
-                                        int baseline_count, bool force_full_on_mismatch) {
+static int finish_live_route(void *data) {
+    const existing_generation_route_t *route = data;
+    cbm_pipeline_t *p = route->pipeline;
+    cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "live",
+                 "outcome", "noop");
+    p->stage_backup_pending = false;
+    p->live_noop = true;
+    cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
+    cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal", "generation", "live");
+    return 0;
+}
+
+typedef struct {
+    const existing_generation_route_t *route;
+    char *db_path;
+} staged_generation_t;
+
+typedef struct {
+    int force_full_reindex;
+    int abort_preserve_db;
+    int current_format;
+    bool (*open_stage)(staged_generation_t *);
+    int (*read_format)(staged_generation_t *);
+    void (*mark_format_migration)(staged_generation_t *, int);
+    int (*run_incremental)(staged_generation_t *);
+    bool (*remove_for_rebuild)(staged_generation_t *);
+} staged_generation_ops_t;
+
+int cbm_rust_staged_generation(staged_generation_t *stage, const staged_generation_ops_t *ops);
+
+static bool staged_generation_open(staged_generation_t *stage) {
+    cbm_pipeline_t *p = stage->route->pipeline;
     if (p->stage_backup_pending) {
-        if (live_generation_current(p, baseline_manifest, baseline_count)) {
-            p->stage_backup_pending = false;
-            p->live_noop = true;
-            cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
-            cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal", "generation",
-                         "live");
-            return 0;
-        }
         materialize_stage_backup(p);
     }
     if (!p->existing_generation) {
-        /* Nothing to be incremental against: a first index, or a
-         * destination that could not be copied (already reported as
-         * backup_failed_full_rebuild). The stage is an empty placeholder,
-         * not a database, so it is not probed -- "invalid_existing_db"
-         * stays reserved for a real copy that fails its integrity check. */
+        /* An empty placeholder from a first index or failed backup is not a
+         * database. Reserve invalid_existing_db for a failed integrity check. */
         cbm_log_info("pipeline.route", "path", "full", "reason",
                      p->final_existed ? "existing_db_backup_failed" : "no_existing_db");
-        return CBM_PIPELINE_FORCE_FULL_REINDEX;
+        return false;
     }
-    char *db_path = resolve_db_path(p);
-    if (!db_path) {
-        return CBM_PIPELINE_FORCE_FULL_REINDEX;
-    }
+    stage->db_path = resolve_db_path(p);
     struct stat db_st;
-    if (stat(db_path, &db_st) != 0) {
-        free(db_path);
-        return CBM_PIPELINE_FORCE_FULL_REINDEX;
+    if (!stage->db_path || stat(stage->db_path, &db_st) != 0) {
+        return false;
     }
-    cbm_store_t *check_store = cbm_store_open_path_query(db_path);
-    bool valid = check_store && cbm_store_check_integrity(check_store);
-    if (check_store) {
-        cbm_store_close(check_store);
+    cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
+    bool valid = store && cbm_store_check_integrity(store);
+    if (store) {
+        cbm_store_close(store);
     }
     if (!valid) {
         cbm_log_warn("pipeline.route", "path", "full", "reason", "invalid_existing_db");
-        free(db_path);
-        return CBM_PIPELINE_FORCE_FULL_REINDEX;
     }
+    return valid;
+}
 
-    cbm_store_t *fmt_store = cbm_store_open_path_query(db_path);
-    int fmt = 0;
-    if (fmt_store) {
-        cbm_store_get_format_version(fmt_store, &fmt);
-        cbm_store_close(fmt_store);
+static int staged_generation_read_format(staged_generation_t *stage) {
+    cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
+    int format = 0;
+    if (store) {
+        cbm_store_get_format_version(store, &format);
+        cbm_store_close(store);
     }
-    if (fmt != CBM_INDEX_FORMAT_VERSION) {
-        cbm_log_info("pipeline.route", "path", "format_change_reindex", "stored_format",
-                     itoa_buf(fmt));
-        p->format_migration = true;
-        /* Carry a legacy ADR into the sidecar before deleting the old graph DB;
-         * preserve and abort if that fails, so the decision record is never lost
-         * to a rebuild. The sidecar itself is untouched by cbm_remove_db_sidecars
-         * (it strips only -wal/-shm/-journal). */
-        if (!adr_migrate_before_delete(db_path)) {
-            cbm_log_warn("pipeline.route", "reason", "adr_migrate_failed");
-            free(db_path);
-            return CBM_PIPELINE_ABORT_PRESERVE_DB;
-        }
-        (void)cbm_unlink(db_path);
-        (void)cbm_remove_db_sidecars(db_path);
-        free(db_path);
-        return CBM_PIPELINE_FORCE_FULL_REINDEX;
-    }
+    return format;
+}
 
+static void staged_generation_mark_format_migration(staged_generation_t *stage, int format) {
+    cbm_log_info("pipeline.route", "path", "format_change_reindex", "stored_format",
+                 itoa_buf(format));
+    stage->route->pipeline->format_migration = true;
+}
+
+static int staged_generation_run_incremental(staged_generation_t *stage) {
+    const existing_generation_route_t *route = stage->route;
     cbm_log_info("pipeline.route", "path", "incremental_manifest");
-    int rc = cbm_pipeline_run_incremental(p, db_path, files, file_count, baseline_manifest,
-                                          baseline_count, force_full_on_mismatch);
-    /* Delete the existing generation ONLY when we are about to rebuild it.
-     * On main this was guarded by an early `return rc` for the incremental
-     * path; this function has no such early return, so the delete must be
-     * conditional. Unconditionally removing it destroys the database on the
-     * no-op and successful-incremental routes -- the pipeline reports success
-     * while every later reader finds no store. */
-    if (rc == CBM_PIPELINE_FORCE_FULL_REINDEX) {
-        /* Carry a legacy ADR into the sidecar before deleting the old graph DB;
-         * preserve and abort if that fails. The sidecar survives the delete
-         * (cbm_remove_db_sidecars strips only -wal/-shm/-journal). */
-        if (!adr_migrate_before_delete(db_path)) {
-            cbm_log_warn("pipeline.route", "reason", "adr_migrate_failed");
-            free(db_path);
-            return CBM_PIPELINE_ABORT_PRESERVE_DB;
-        }
-        (void)cbm_unlink(db_path);
-        (void)cbm_remove_db_sidecars(db_path);
+    return cbm_pipeline_run_incremental(route->pipeline, stage->db_path, route->files,
+                                        route->file_count, route->baseline, route->baseline_count,
+                                        route->force_full_on_mismatch);
+}
+
+/* Publication still owns replacement of the live DB. Migrate the ADR before
+ * removing the staging copy because a rebuild must preserve that decision. */
+static bool staged_generation_remove_for_rebuild(staged_generation_t *stage) {
+    if (!adr_migrate_before_delete(stage->db_path)) {
+        cbm_log_warn("pipeline.route", "reason", "adr_migrate_failed");
+        return false;
     }
-    free(db_path);
+    (void)cbm_unlink(stage->db_path);
+    (void)cbm_remove_db_sidecars(stage->db_path);
+    return true;
+}
+
+static int route_existing_stage(void *data) {
+    static const staged_generation_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .open_stage = staged_generation_open,
+        .read_format = staged_generation_read_format,
+        .mark_format_migration = staged_generation_mark_format_migration,
+        .run_incremental = staged_generation_run_incremental,
+        .remove_for_rebuild = staged_generation_remove_for_rebuild,
+    };
+    staged_generation_t stage = {.route = data};
+    int rc = cbm_rust_staged_generation(&stage, &ops);
+    free(stage.db_path);
     return rc;
+}
+
+static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *files, int file_count,
+                                        const cbm_file_hash_t *baseline_manifest,
+                                        int baseline_count, bool force_full_on_mismatch) {
+    existing_generation_route_t route = {
+        .pipeline = p,
+        .files = files,
+        .file_count = file_count,
+        .baseline = baseline_manifest,
+        .baseline_count = baseline_count,
+        .force_full_on_mismatch = force_full_on_mismatch,
+    };
+    return cbm_rust_index_live_route(&route, p->stage_backup_pending, live_generation_current,
+                                     finish_live_route, route_existing_stage);
 }
 
 static const char *pipeline_mode_name(cbm_index_mode_t mode) {
@@ -3381,18 +3539,8 @@ static const char *pipeline_mode_name(cbm_index_mode_t mode) {
     }
 }
 
-static int pipeline_mode_coverage_rank(cbm_index_mode_t mode) {
-    switch (mode) {
-    case CBM_MODE_FULL:
-        return 3;
-    case CBM_MODE_MODERATE:
-        return 2;
-    case CBM_MODE_FAST:
-        return 1;
-    default:
-        return 0;
-    }
-}
+_Static_assert(CBM_MODE_FULL == 0 && CBM_MODE_MODERATE == 1 && CBM_MODE_FAST == 2,
+               "Rust coverage mode discriminants");
 
 /* Index modes are additive: a cheaper run may refresh a fuller graph, but it
  * must never erase files that the cheaper discovery intentionally skips. The
@@ -3418,18 +3566,12 @@ static bool promote_mode_to_existing_coverage(cbm_pipeline_t *p) {
     cbm_coverage_meta_t meta = {0};
     if (cbm_store_coverage_meta_get(store, p->project_name, &meta) == CBM_STORE_OK &&
         meta.index_mode) {
-        cbm_index_mode_t stored_mode = p->mode;
-        if (strcmp(meta.index_mode, "full") == 0) {
-            stored_mode = CBM_MODE_FULL;
-        } else if (strcmp(meta.index_mode, "moderate") == 0) {
-            stored_mode = CBM_MODE_MODERATE;
-        } else if (strcmp(meta.index_mode, "fast") == 0) {
-            stored_mode = CBM_MODE_FAST;
-        }
-        if (pipeline_mode_coverage_rank(stored_mode) > pipeline_mode_coverage_rank(p->mode)) {
+        cbm_index_mode_t effective = (cbm_index_mode_t)cbm_rust_promote_coverage_mode(
+            (int)p->mode, meta.index_mode);
+        if (effective != p->mode) {
             cbm_log_info("pipeline.mode", "requested", pipeline_mode_name(p->mode), "effective",
-                         pipeline_mode_name(stored_mode), "reason", "preserve_existing_coverage");
-            p->mode = stored_mode;
+                         pipeline_mode_name(effective), "reason", "preserve_existing_coverage");
+            p->mode = effective;
             promoted = true;
         }
     }
@@ -3442,7 +3584,7 @@ static bool promote_mode_to_existing_coverage(cbm_pipeline_t *p) {
 static char *create_staging_path(const char *final_path);
 static char *create_staging_path_impl(const char *final_path, cbm_pipeline_t *frozen);
 static int publish_staged_impl(char *path, const cbm_pipeline_generation_t *generation,
-                               bool fts_wholesale, bool healthy, cbm_pipeline_t *frozen);
+                               bool full_build, bool healthy, cbm_pipeline_t *frozen);
 static int finalize_staged_impl(char *path, const char *destination, atomic_int *cancelled,
                                 bool healthy, cbm_pipeline_t *frozen);
 
@@ -3766,55 +3908,74 @@ static int prepare_existing_generation_for_replace(const char *db_path,
     return 0;
 }
 
+typedef struct {
+    const cbm_pipeline_generation_t *generation;
+    cbm_pipeline_t *frozen;
+} cbm_full_stage_admission_t;
+
+static bool full_stage_valid(void *opaque) {
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    return generation && generation->gbuf && generation->final_db_path && generation->project &&
+           generation->manifest_count >= 0 &&
+           (generation->manifest_count == 0 || generation->manifest) &&
+           generation->coverage_count >= 0 &&
+           (generation->coverage_count == 0 || generation->coverage);
+}
+
+static bool full_stage_cancelled(void *opaque) {
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    return generation->cancelled && atomic_load(generation->cancelled);
+}
+
+static char *full_stage_mint(void *opaque) {
+    cbm_full_stage_admission_t *run = opaque;
+    /* Reserve a private stage before writing the graph or any of its sidecars. */
+    return create_staging_path_impl(run->generation->final_db_path, run->frozen);
+}
+
+static bool full_stage_dump(void *opaque, const char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    return cbm_gbuf_dump_to_sqlite_staged(run->generation->gbuf, stage) == 0;
+}
+
+static bool full_stage_fault_after_dump(void *opaque) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_pipeline_generation_t *generation = ((cbm_full_stage_admission_t *)opaque)->generation;
+    if (generation->cancelled && atomic_exchange(&g_persist_test_cancel_after_stage_dump, false)) {
+        atomic_store(generation->cancelled, 1);
+    }
+    return cbm_pipeline_persist_test_take_failure_after_stage_dump();
+#else
+    (void)opaque;
+    return false;
+#endif
+}
+
+static void full_stage_discard(void *opaque, char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    discard_generation_frozen(stage, run->frozen);
+    free(stage);
+}
+
+static int full_stage_publish(void *opaque, char *stage) {
+    cbm_full_stage_admission_t *run = opaque;
+    return publish_staged_impl(stage, run->generation, true, false, run->frozen);
+}
+
 static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
                                    cbm_pipeline_t *frozen) {
-    if (!generation || !generation->gbuf || !generation->final_db_path || !generation->project ||
-        generation->manifest_count < 0 ||
-        (generation->manifest_count > 0 && !generation->manifest) ||
-        generation->coverage_count < 0 ||
-        (generation->coverage_count > 0 && !generation->coverage)) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (generation->cancelled && atomic_load(generation->cancelled)) {
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    /* The staging name must be unpredictable and created exclusively. It used
-     * to be "<db>.stage.<pid>.<counter>", which any other process can compute
-     * in advance; this path is then unlinked and written, so in a
-     * world-writable database directory an attacker could land a symlink in
-     * the window between the two and have us clobber the target. Sharing the
-     * mkstemp-based helper the other staging site already uses closes that:
-     * O_EXCL creation means we only ever write a file we made ourselves.
-     *
-     * The old unlink-first step goes with it. It existed to clear a leftover
-     * file at a name we might reuse; a freshly minted name cannot collide,
-     * and its sidecars cannot pre-exist either. */
-    char *stage_path = create_staging_path_impl(generation->final_db_path, frozen);
-    if (!stage_path) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-
-    int dump_rc = cbm_gbuf_dump_to_sqlite(generation->gbuf, stage_path);
-    if (dump_rc != 0) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (cbm_pipeline_persist_test_take_failure_after_stage_dump()) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-#endif
-    if (generation->cancelled && atomic_load(generation->cancelled)) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    return publish_staged_impl(stage_path, generation, true, false, frozen);
+    static const cbm_full_stage_admission_ops_t ops = {
+        .valid = full_stage_valid,
+        .cancelled = full_stage_cancelled,
+        .mint = full_stage_mint,
+        .dump = full_stage_dump,
+        .fault_after_dump = full_stage_fault_after_dump,
+        .discard = full_stage_discard,
+        .publish = full_stage_publish,
+    };
+    cbm_full_stage_admission_t run = {.generation = generation, .frozen = frozen};
+    return cbm_rust_full_stage_admission(&run, &ops, CBM_PIPELINE_PERSIST_FAILED,
+                                         CBM_PIPELINE_ABORT_PRESERVE_DB);
 }
 
 /* Write the generation's doc_link_unresolved rows (plus the error marker when
@@ -3842,132 +4003,160 @@ static int publish_doc_links(cbm_store_t *store, const cbm_pipeline_generation_t
     return rc;
 }
 
-/* Complete and publish an already-materialized staging database: metadata
- * writes, FTS policy, integrity, seal, then the shared finalize leg. Takes
- * ownership of stage_path (frees it on every path). fts_wholesale selects
- * the dump path's delete-all-and-rebuild; the delta path passes false
- * because its patch step already wrote row-level FTS inserts for exactly
- * the nodes it created. */
-static int publish_staged_impl(char *stage_path, const cbm_pipeline_generation_t *generation,
-                               bool fts_wholesale, bool destination_known_healthy,
-                               cbm_pipeline_t *frozen) {
-    struct timespec t_pub;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    cbm_store_t *store = cbm_store_open_path(stage_path);
-    if (!store) {
-        discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    /* No synchronous=FULL for these writes (#1419): the stage is private until
-     * the atomic rename and a crash discards it, so an fsync per WAL commit
-     * protects nothing here. The store's NORMAL level is SQLite's
-     * corruption-safe setting under WAL, and cbm_store_seal_for_atomic_publish()
-     * raises this connection to FULL for the checkpoint that makes the
-     * published file durable. */
-    bool ok = cbm_store_delete_file_hashes(store, generation->project) == CBM_STORE_OK &&
-              cbm_store_upsert_file_hash_batch(store, generation->manifest,
-                                               generation->manifest_count) == CBM_STORE_OK;
-    /* LSP surfaces belong to the generation: written inside the same staging
-     * store, before the atomic rename, so graph and surface data can never
-     * publish separately. The delete guards the incremental path, whose
-     * staging DB starts as a copy of the previous generation. */
-    /* surfaces_in_place: the delta patch already upserted exactly the
-     * repaired files' rows and deleted the purged ones inside its own
-     * transaction; rewriting every row here would be the single largest
-     * block of a delta publish at scale. */
-    if (ok && !generation->surfaces_in_place) {
-        ok = cbm_store_delete_lsp_surfaces(store, generation->project) == CBM_STORE_OK &&
-             cbm_store_upsert_lsp_surface_batch(store, generation->surface_rows,
-                                                generation->surface_row_count) == CBM_STORE_OK;
-    }
-    /* ADRs are NOT written here: they live in the "<db>.adr.db" sidecar, which
-     * this rebuild never touches, so there is nothing to re-apply. */
-    /* Doc -> code candidates belong to the generation too: replaced inside
-     * the staging store (the table is created here), so a reader never sees
-     * candidates of another graph. */
-    if (ok && !generation->doc_candidates_in_place) {
-        ok =
-            cbm_store_doc_candidates_replace(store, generation->project, generation->doc_candidates,
-                                             generation->doc_candidate_count) == CBM_STORE_OK;
-    }
+struct cbm_stage_write {
+    cbm_store_t *store;
+    const cbm_pipeline_generation_t *generation;
+    struct timespec started;
+    bool cancelled;
+};
 
-    if (ok) {
-        ok = cbm_store_set_format_version(store, CBM_INDEX_FORMAT_VERSION) == CBM_STORE_OK;
+static bool stage_write_hashes(cbm_stage_write_t *run) {
+    const cbm_pipeline_generation_t *g = run->generation;
+    return cbm_store_delete_file_hashes(run->store, g->project) == CBM_STORE_OK &&
+           cbm_store_upsert_file_hash_batch(run->store, g->manifest, g->manifest_count) ==
+               CBM_STORE_OK;
+}
+
+static bool stage_write_surfaces(cbm_stage_write_t *run) {
+    const cbm_pipeline_generation_t *g = run->generation;
+    return cbm_store_delete_lsp_surfaces(run->store, g->project) == CBM_STORE_OK &&
+           cbm_store_upsert_lsp_surface_batch(run->store, g->surface_rows, g->surface_row_count) ==
+               CBM_STORE_OK;
+}
+
+static bool stage_write_doc_candidates(cbm_stage_write_t *run) {
+    const cbm_pipeline_generation_t *g = run->generation;
+    return cbm_store_doc_candidates_replace(run->store, g->project, g->doc_candidates,
+                                            g->doc_candidate_count) == CBM_STORE_OK;
+}
+
+static bool stage_write_format(cbm_stage_write_t *run) {
+    return cbm_store_set_format_version(run->store, CBM_INDEX_FORMAT_VERSION) == CBM_STORE_OK;
+}
+
+static void stage_write_mark(cbm_stage_write_t *run, const char *block) {
+    cbm_log_info("publish.timing", "block", block, "elapsed_ms", itoa_buf((int)elapsed_ms(run->started)));
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+}
+
+static bool stage_write_coverage(cbm_stage_write_t *run) {
+    const cbm_pipeline_generation_t *g = run->generation;
+    cbm_project_t info = {0};
+    bool found = cbm_store_get_project(run->store, g->project, &info) == CBM_STORE_OK;
+    stage_write_mark(run, "get_project");
+    if (!found) {
+        return false;
     }
-
-    cbm_log_info("publish.timing", "block", "writes", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-
-    cbm_project_t project_info = {0};
-    bool have_project_info =
-        cbm_store_get_project(store, generation->project, &project_info) == CBM_STORE_OK;
-    cbm_log_info("publish.timing", "block", "get_project", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    cbm_coverage_meta_t meta = generation->coverage_meta;
-    meta.generation = have_project_info ? project_info.indexed_at : NULL;
+    cbm_coverage_meta_t meta = g->coverage_meta;
+    meta.generation = info.indexed_at;
     meta.coverage_version = CBM_SEMANTIC_INDEX_VERSION;
     meta.hash_records_complete = true;
-    if (!have_project_info ||
-        cbm_store_coverage_replace_ex(store, generation->project, generation->coverage,
-                                      generation->coverage_count, &meta) != CBM_STORE_OK) {
-        ok = false;
+    bool ok = cbm_store_coverage_replace_ex(run->store, g->project, g->coverage, g->coverage_count,
+                                            &meta) == CBM_STORE_OK;
+    cbm_project_free_fields(&info);
+    return ok;
+}
+
+static bool stage_write_doc_links(cbm_stage_write_t *run) {
+    return publish_doc_links(run->store, run->generation) == CBM_STORE_OK;
+}
+
+static bool staged_generation_cancelled(void *opaque) {
+    atomic_int *cancelled = opaque;
+    return cancelled && atomic_load(cancelled);
+}
+
+static bool stage_write_fts(cbm_stage_write_t *run, bool full_build) {
+    cbm_store_t *store = run->store;
+    const cbm_pipeline_generation_t *generation = run->generation;
+    if (full_build) {
+        return cbm_store_fts_rebuild(store, NULL, 0) == CBM_STORE_OK;
     }
-    if (have_project_info) {
-        cbm_project_free_fields(&project_info);
+
+    int rc = cbm_store_begin(store);
+    bool began = rc == CBM_STORE_OK;
+    const char *phase = "begin";
+    if (began) {
+        phase = "refresh";
+        rc = cbm_store_fts_refresh_closure(store, staged_generation_cancelled,
+                                           generation->cancelled);
+        if (rc == CBM_STORE_NOT_FOUND) {
+            cbm_log_warn("delta.fts_insert_unavailable", "project", generation->project);
+            rc = CBM_STORE_OK;
+        }
+        if (rc == CBM_STORE_OK) {
+            phase = "commit";
+            rc = cbm_store_commit(store);
+        }
     }
-    cbm_log_info("publish.timing", "block", "coverage_replace", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    /* Unresolved doc-comment references belong to the generation, like its
-     * coverage rows. A failed doc-link layer is recorded as an error marker
-     * row (rel_path "", reason "error") so index_status can say so. */
-    if (ok && publish_doc_links(store, generation) != CBM_STORE_OK) {
-        ok = false;
+    if (rc == CBM_STORE_OK) {
+        return true;
     }
-    cbm_log_info("publish.timing", "block", "doc_links", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    /* The column list lives in cbm_store_fts_rebuild() alone — see the delta
-     * merge, which must index the SAME columns or prose goes missing on the
-     * warm path while a full reindex looks perfect. */
-    if (fts_wholesale && cbm_store_fts_rebuild(store, NULL, 0) != CBM_STORE_OK) {
-        ok = false;
+
+    run->cancelled = rc == CBM_STORE_CANCELLED;
+    if (!run->cancelled) {
+        cbm_log_error("publish.fts_failed", "project", generation->project, "phase", phase,
+                      "error", cbm_store_error(store));
     }
-    cbm_log_info("publish.timing", "block", "fts", "elapsed_ms", itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    /* This is the shared commit tail for complete rebuilds and isolated
-     * deltas. Stamp only after every graph/metadata/FTS mutation: a fresh
-     * staging file receives a new uid, while a cloned delta keeps its uid and
-     * advances the mutation counter. A failure discards the private stage. */
-    if (ok && cbm_store_generation_advance(store) != CBM_STORE_OK) {
-        ok = false;
+    if (began) {
+        cbm_store_rollback(store);
     }
-    cbm_log_info("publish.timing", "block", "generation", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    if (ok && !cbm_store_check_integrity(store)) {
-        ok = false;
+    return false;
+}
+
+static bool stage_write_advance(cbm_stage_write_t *run) {
+    return cbm_store_generation_advance(run->store) == CBM_STORE_OK;
+}
+
+static bool stage_write_integrity(cbm_stage_write_t *run) {
+    return cbm_store_check_integrity(run->store);
+}
+
+static bool stage_write_seal(cbm_stage_write_t *run) {
+    return cbm_store_seal_for_atomic_publish(run->store) == CBM_STORE_OK;
+}
+
+/* Own stage_path until finalization takes over the stage file and its lock.
+ * Closure repair refreshes FTS after all node mutations. */
+static int publish_staged_impl(char *stage_path, const cbm_pipeline_generation_t *generation,
+                               bool full_build, bool destination_known_healthy,
+                               cbm_pipeline_t *frozen) {
+    static const cbm_stage_write_ops_t ops = {
+        .hashes = stage_write_hashes,
+        .surfaces = stage_write_surfaces,
+        .doc_candidates = stage_write_doc_candidates,
+        .format = stage_write_format,
+        .coverage = stage_write_coverage,
+        .doc_links = stage_write_doc_links,
+        .fts = stage_write_fts,
+        .advance = stage_write_advance,
+        .integrity = stage_write_integrity,
+        .seal = stage_write_seal,
+        .mark = stage_write_mark,
+    };
+    cbm_stage_write_t run = {.generation = generation};
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run.started);
+    /* The private stage keeps WAL and the store's NORMAL sync level for the
+     * writes. Sealing raises it to FULL for the final checkpoint. */
+    run.store = cbm_store_open_path(stage_path);
+    bool ok = false;
+    if (run.store) {
+        cbm_log_info("pipeline.stage_publish", "implementation", "rust", "kind",
+                     full_build ? "dump" : "patched");
+        ok = cbm_rust_stage_write(&run, &ops, generation->surfaces_in_place,
+                                  generation->doc_candidates_in_place, full_build);
+        cbm_store_close(run.store);
     }
-    cbm_log_info("publish.timing", "block", "integrity", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_pub);
-    if (ok && cbm_store_seal_for_atomic_publish(store) != CBM_STORE_OK) {
-        ok = false;
-    }
-    cbm_log_info("publish.timing", "block", "seal", "elapsed_ms", itoa_buf((int)elapsed_ms(t_pub)));
-    cbm_store_close(store);
-    if (!ok) {
+    int rc;
+    if (ok) {
+        rc = finalize_staged_impl(stage_path, generation->final_db_path, generation->cancelled,
+                                  destination_known_healthy, frozen);
+    } else {
         discard_generation_frozen(stage_path, frozen);
-        free(stage_path);
-        return CBM_PIPELINE_PERSIST_FAILED;
+        rc = run.cancelled ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED;
     }
-    int fin_rc = finalize_staged_impl(stage_path, generation->final_db_path, generation->cancelled,
-                                      destination_known_healthy, frozen);
     free(stage_path);
-    return fin_rc;
+    return rc;
 }
 
 int cbm_pipeline_publish_generation(const cbm_pipeline_generation_t *generation) {
@@ -3975,8 +4164,8 @@ int cbm_pipeline_publish_generation(const cbm_pipeline_generation_t *generation)
 }
 
 int cbm_pipeline_publish_staged(char *path, const cbm_pipeline_generation_t *generation,
-                                bool fts_wholesale, bool healthy) {
-    return publish_staged_impl(path, generation, fts_wholesale, healthy, NULL);
+                                bool full_build, bool healthy) {
+    return publish_staged_impl(path, generation, full_build, healthy, NULL);
 }
 
 char *cbm_pipeline_create_staging_path(const char *final_path) {
@@ -3987,84 +4176,108 @@ void cbm_pipeline_discard_stage(const char *stage_path) {
     discard_generation_stage(stage_path);
 }
 
-/* Shared final leg of every publication, dump-built or delta-patched: the
- * staging file is complete and sealed; remove its sidecars, quarantine the
- * previous generation, and atomically rename. Owns discarding the stage on
- * every failure path. The store handle must already be CLOSED — sidecar
- * removal and rename act on the bare file. */
+struct cbm_stage_finalize {
+    const char *stage_path;
+    const char *destination;
+    atomic_int *cancelled;
+    cbm_pipeline_t *frozen;
+    cbm_replacement_prepare_t prepared;
+    struct timespec started;
+};
+
+bool cbm_stage_install_remove_sidecars(cbm_stage_finalize_t *run) {
+    if (cbm_remove_db_sidecars(run->stage_path) == 0) {
+        return true;
+    }
+    char errno_text[16];
+    (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
+    cbm_log_error("finalize.sidecar_removal_failed", "errno", errno_text, "stage", run->stage_path);
+    return false;
+}
+
+bool cbm_stage_install_cancelled(cbm_stage_finalize_t *run) {
+    return run->cancelled && atomic_load(run->cancelled);
+}
+
+static void stage_install_begin_prepare(cbm_stage_finalize_t *run) {
+    cbm_log_info("finalize.timing", "block", "stage_sidecars", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+}
+
+static void stage_install_prepared(cbm_stage_finalize_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (cbm_pipeline_persist_test_take_cancel_after_destination_prepare() && run->cancelled) {
+        atomic_store(run->cancelled, true);
+    }
+#else
+    (void)run;
+#endif
+}
+
+bool cbm_stage_install_clean_destination_sidecars(cbm_stage_finalize_t *run) {
+    stage_install_begin_prepare(run);
+    if (cbm_remove_db_sidecars(run->destination) != 0) {
+        char errno_text[16];
+        (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
+        cbm_log_error("finalize.prepare_failed", "reason", "healthy_sidecar_cleanup", "errno",
+                      errno_text, "path", run->destination);
+        return false;
+    }
+    stage_install_prepared(run);
+    return true;
+}
+
+bool cbm_stage_install_prepare_destination(cbm_stage_finalize_t *run) {
+    stage_install_begin_prepare(run);
+    if (prepare_existing_generation_for_replace(run->destination, &run->prepared, false) != 0) {
+        return false;
+    }
+    stage_install_prepared(run);
+    return true;
+}
+
+bool cbm_stage_install_rollback(cbm_stage_finalize_t *run) {
+    return rollback_quarantined_generation(run->destination, &run->prepared) == 0;
+}
+
+bool cbm_stage_install_rename(cbm_stage_finalize_t *run) {
+    cbm_log_info("finalize.timing", "block", "prepare_live", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+    if (cbm_rename_replace(run->stage_path, run->destination) == 0) {
+        return true;
+    }
+    char errno_text[16];
+    (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
+    cbm_log_error("finalize.rename_failed", "errno", errno_text, "stage", run->stage_path, "dest",
+                  run->destination);
+    return false;
+}
+
+void cbm_stage_install_release(cbm_stage_finalize_t *run) {
+    frozen_cleanup_note(run->frozen, stage_owner_release(run->stage_path));
+    cbm_log_info("finalize.timing", "block", "rename", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+}
+
+void cbm_stage_install_discard(cbm_stage_finalize_t *run) {
+    discard_generation_frozen(run->stage_path, run->frozen);
+}
+
+/* The caller has closed the store. This owns the stage's cleanup and lock
+ * release; the caller still owns the path string. */
 static int finalize_staged_impl(char *stage_path, const char *final_db_path, atomic_int *cancelled,
                                 bool destination_known_healthy, cbm_pipeline_t *frozen) {
-    struct timespec t_fin;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_fin);
-    if (cbm_remove_db_sidecars(stage_path) != 0) {
-        /* This returned PERSIST_FAILED with no log at all, which is how #1620
-         * presented: every pass succeeded, the worker exited 0, no error-level
-         * line was emitted anywhere, and the user was told "Pipeline failed.
-         * Check repo_path exists and contains source files" — pointed at their
-         * repository for a filesystem permission problem. A publish that fails
-         * must say so. */
-        char errno_text[16];
-        (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
-        cbm_log_error("finalize.sidecar_removal_failed", "errno", errno_text, "stage", stage_path);
-        discard_generation_frozen(stage_path, frozen);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (cancelled && atomic_load(cancelled)) {
-        discard_generation_frozen(stage_path, frozen);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    cbm_log_info("finalize.timing", "block", "stage_sidecars", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_fin)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_fin);
-    cbm_replacement_prepare_t prepared = {0};
-    /* destination_known_healthy: the delta route CLONED this same file and
-     * ran complete transactions against the clone minutes ago -- reaching
-     * this point is structural-health evidence, and the quick_check the
-     * prepare would run is a full-database page scan (measured 35.5s on a
-     * kernel-scale generation). A corrupt live DB can never take the delta
-     * route: every earlier step fails it into the dump path, whose
-     * finalize keeps the check and the quarantine semantics. Sidecars are
-     * still removed either way: a replaced DB must never inherit the old
-     * generation's WAL. */
-    if (destination_known_healthy) {
-        if (cbm_remove_db_sidecars(final_db_path) != 0) {
-            char errno_text[16];
-            (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
-            cbm_log_error("finalize.prepare_failed", "reason", "healthy_sidecar_cleanup", "errno",
-                          errno_text, "path", final_db_path);
-            discard_generation_frozen(stage_path, frozen);
-            return CBM_PIPELINE_PERSIST_FAILED;
-        }
-    } else if (prepare_existing_generation_for_replace(final_db_path, &prepared, false) != 0) {
-        discard_generation_frozen(stage_path, frozen);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (cbm_pipeline_persist_test_take_cancel_after_destination_prepare() && cancelled) {
-        atomic_store(cancelled, true);
-    }
-#endif
-    if (cancelled && atomic_load(cancelled)) {
-        int rollback_rc = rollback_quarantined_generation(final_db_path, &prepared);
-        discard_generation_frozen(stage_path, frozen);
-        return rollback_rc == 0 ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED;
-    }
-    cbm_log_info("finalize.timing", "block", "prepare_live", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_fin)));
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_fin);
-    if (cbm_rename_replace(stage_path, final_db_path) != 0) {
-        char errno_text[16];
-        (void)snprintf(errno_text, sizeof(errno_text), "%d", errno);
-        cbm_log_error("finalize.rename_failed", "errno", errno_text, "stage", stage_path, "dest",
-                      final_db_path);
-        (void)rollback_quarantined_generation(final_db_path, &prepared);
-        discard_generation_frozen(stage_path, frozen);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    frozen_cleanup_note(frozen, stage_owner_release(stage_path));
-    cbm_log_info("finalize.timing", "block", "rename", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_fin)));
-    return 0;
+    cbm_stage_finalize_t run = {
+        .stage_path = stage_path,
+        .destination = final_db_path,
+        .cancelled = cancelled,
+        .frozen = frozen,
+    };
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run.started);
+    return cbm_rust_stage_finalize(&run, destination_known_healthy, CBM_PIPELINE_ABORT_PRESERVE_DB,
+                                   CBM_PIPELINE_PERSIST_FAILED);
 }
 
 int cbm_pipeline_finalize_staged_generation(char *path, const char *destination,
@@ -4072,9 +4285,128 @@ int cbm_pipeline_finalize_staged_generation(char *path, const char *destination,
     return finalize_staged_impl(path, destination, cancelled, healthy, NULL);
 }
 
-static bool pipeline_unresolved_capture_complete(const cbm_pipeline_t *p,
-                                                 bool coverage_rows_available) {
-    return coverage_rows_available && !p->unresolved_capture_failed;
+static bool full_coverage_capacity(const cbm_full_coverage_input_t *input, size_t *capacity) {
+    const int counts[] = {
+        input->unresolved_count,
+        input->error_count,
+        input->excluded_count,
+        input->ignored_count,
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        if (counts[i] < 0 || (size_t)counts[i] > (size_t)INT_MAX - total) {
+            return false;
+        }
+        total += (size_t)counts[i];
+    }
+    if (total > (size_t)PTRDIFF_MAX / sizeof(cbm_coverage_row_t)) {
+        return false;
+    }
+    *capacity = total;
+    return true;
+}
+
+extern void mori_full_coverage_build(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result);
+
+static void full_coverage_build_rust(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result) {
+    mori_full_coverage_build(input, rows, capacity, available, result);
+    CBM_MSAN_WRITTEN(result, sizeof(*result));
+    if (rows && result->count > 0 && (size_t)result->count <= capacity) {
+        CBM_MSAN_WRITTEN(rows, (size_t)result->count * sizeof(*rows));
+    }
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result) {
+    size_t capacity = 0;
+    bool available = full_coverage_capacity(input, &capacity) && (capacity == 0 || rows != NULL);
+    full_coverage_build_rust(input, rows, capacity, available, result);
+}
+#endif
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    cbm_final_manifest_step_fn observe;
+    void *userdata;
+} final_manifest_observer_t;
+
+static CBM_TLS final_manifest_observer_t final_manifest_next_observer;
+
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+                                                   void *userdata) {
+    final_manifest_next_observer = (final_manifest_observer_t){observe, userdata};
+}
+#endif
+
+struct cbm_final_manifest_gate {
+    cbm_pipeline_t *pipeline;
+    const cbm_file_hash_t *baseline;
+    int baseline_count;
+    cbm_file_hash_t *manifest;
+    int manifest_count;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    final_manifest_observer_t test;
+#endif
+};
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void final_manifest_observe(cbm_final_manifest_gate_t *run, char step) {
+    if (run->test.observe) {
+        run->test.observe(run->test.userdata, step);
+    }
+}
+#else
+#define final_manifest_observe(run, step) ((void)(run))
+#endif
+
+static void final_manifest_before(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'H');
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    cbm_pipeline_persist_test_run_before_final_manifest();
+#endif
+}
+
+static int final_manifest_build(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'B');
+    return cbm_pipeline_build_fresh_semantic_manifest(run->pipeline, run->pipeline->project_name,
+                                                      &run->manifest, &run->manifest_count);
+}
+
+static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'O');
+    return cbm_pipeline_semantic_manifests_equal(run->baseline, run->baseline_count, run->manifest,
+                                                 run->manifest_count);
+}
+
+static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'F');
+    return cbm_pipeline_frozen_manifests_equal(run->pipeline, run->baseline, run->baseline_count,
+                                               run->manifest, run->manifest_count);
+}
+
+static void final_manifest_mark_frozen_mismatch(cbm_final_manifest_gate_t *run) {
+    run->pipeline->frozen->failure = CBM_PIPELINE_FROZEN_INPUT_CHANGED;
+    final_manifest_observe(run, 'M');
+}
+
+static void final_manifest_report_build_error(cbm_final_manifest_gate_t *run) {
+    cbm_log_error("pipeline.err", "phase", "semantic_manifest");
+    final_manifest_observe(run, 'E');
+}
+
+static void final_manifest_report_mismatch(cbm_final_manifest_gate_t *run) {
+    cbm_log_warn("pipeline.abort", "reason", "semantic_inputs_changed");
+    final_manifest_observe(run, 'L');
+}
+
+static void final_manifest_release(cbm_final_manifest_gate_t *run) {
+    cbm_pipeline_free_semantic_manifest(run->manifest, run->manifest_count);
+    final_manifest_observe(run, 'R');
 }
 
 /* Dump graph to SQLite and persist file hashes for incremental indexing. */
@@ -4102,67 +4434,55 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         cbm_mkdir_p_ex(db_dir, CBM_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
 
-    cbm_file_hash_t *manifest = NULL;
-    int manifest_count = 0;
+    static const cbm_final_manifest_gate_ops_t manifest_ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .before_manifest = final_manifest_before,
+        .build = final_manifest_build,
+        .equal_ordinary = final_manifest_equal_ordinary,
+        .equal_frozen = final_manifest_equal_frozen,
+        .mark_frozen_mismatch = final_manifest_mark_frozen_mismatch,
+        .report_build_error = final_manifest_report_build_error,
+        .report_mismatch = final_manifest_report_mismatch,
+        .release = final_manifest_release,
+    };
+    cbm_final_manifest_gate_t gate = {
+        .pipeline = p,
+        .baseline = baseline_manifest,
+        .baseline_count = baseline_count,
+    };
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    cbm_pipeline_persist_test_run_before_final_manifest();
+    gate.test = final_manifest_next_observer;
+    final_manifest_next_observer = (final_manifest_observer_t){0};
 #endif
-    int manifest_rc =
-        cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &manifest, &manifest_count);
-    if (manifest_rc != 0) {
-        cbm_log_error("pipeline.err", "phase", "semantic_manifest");
-        /* db_path and db_dir are this function's strdups; the success tail and
-         * the publish-failure return release them, and these two aborts must
-         * too -- LSan caught exactly these paths leaking both strings. */
+    int gate_rc = mori_final_manifest_gate(&gate, p->frozen != NULL, &manifest_ops);
+    if (gate_rc != 0) {
         free(db_dir);
         free(db_path);
-        return manifest_rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                                          : CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return gate_rc;
     }
-    bool manifests_equal =
-        p->frozen ? cbm_pipeline_frozen_manifests_equal(p, baseline_manifest, baseline_count,
-                                                        manifest, manifest_count)
-                  : cbm_pipeline_semantic_manifests_equal(baseline_manifest, baseline_count,
-                                                          manifest, manifest_count);
-    if (!manifests_equal) {
-        if (p->frozen)
-            p->frozen->failure = CBM_PIPELINE_FROZEN_INPUT_CHANGED;
-        cbm_log_warn("pipeline.abort", "reason", "semantic_inputs_changed");
-        cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
-        free(db_dir);
-        free(db_path);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
+    cbm_file_hash_t *manifest = gate.manifest;
+    int manifest_count = gate.manifest_count;
 
-    int cov_total =
-        p->file_errors_count + p->excluded_count + p->ignored_count + p->unresolved_count;
-    cbm_coverage_row_t *cov = NULL;
-    int cov_count = 0;
-    bool coverage_rows_available = cov_total == 0;
-    if (cov_total > 0) {
-        cov = malloc((size_t)cov_total * sizeof(*cov));
-        if (cov) {
-            coverage_rows_available = true;
-            for (int i = 0; i < p->unresolved_count; i++) {
-                cov[cov_count++] = p->unresolved_rows[i];
-            }
-            for (int i = 0; i < p->file_errors_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->file_errors[i].path,
-                                                        .kind = p->file_errors[i].phase,
-                                                        .detail = p->file_errors[i].reason};
-            }
-            for (int i = 0; i < p->excluded_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->excluded_dirs[i],
-                                                        .kind = "not_indexed_dir",
-                                                        .detail = "excluded subtree"};
-            }
-            for (int i = 0; i < p->ignored_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->ignored_files[i].rel_path,
-                                                        .kind = "not_indexed_file",
-                                                        .detail = p->ignored_files[i].reason};
-            }
-        }
-    }
+    cbm_full_coverage_input_t coverage_input = {
+        .unresolved = p->unresolved_rows,
+        .unresolved_count = p->unresolved_count,
+        .errors = p->file_errors,
+        .error_count = p->file_errors_count,
+        .excluded = p->excluded_dirs,
+        .excluded_count = p->excluded_count,
+        .ignored = p->ignored_files,
+        .ignored_count = p->ignored_count,
+        .ignored_total = p->ignored_total,
+    };
+    size_t capacity = 0;
+    bool valid = full_coverage_capacity(&coverage_input, &capacity);
+    cbm_coverage_row_t *cov = valid && capacity > 0 ? malloc(capacity * sizeof(*cov)) : NULL;
+    bool available = valid && (capacity == 0 || cov != NULL);
+    coverage_input.capture_failed = p->unresolved_capture_failed;
+    cbm_full_coverage_result_t coverage;
+    full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
     cbm_pipeline_generation_t generation = {
         .gbuf = p->gbuf,
         .final_db_path = db_path,
@@ -4171,20 +4491,16 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .manifest = manifest,
         .manifest_count = manifest_count,
         .coverage = cov,
-        .coverage_count = cov_count,
+        .coverage_count = coverage.count,
         .coverage_meta =
             {
                 .index_mode = pipeline_mode_name(p->mode),
-                .recording_status =
-                    !coverage_rows_available
-                        ? "unavailable"
-                        : (p->ignored_total > p->ignored_count ? "truncated" : "complete"),
+                .recording_status = coverage.recording_status,
                 .ignored_files_stored = p->ignored_count,
                 .ignored_files_total = p->ignored_total,
                 .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
                 .hash_records_complete = true,
-                .unresolved_calls_complete =
-                    pipeline_unresolved_capture_complete(p, coverage_rows_available),
+                .unresolved_calls_complete = coverage.unresolved_complete,
                 .indexed_checkout_sha = p->git_ctx.head_sha,
             },
         .surface_rows = p->surface_rows,
@@ -4202,11 +4518,13 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
      * release_gbuf_indexes(), which frees node_by_qn (graph_buffer.c), after
      * which cbm_gbuf_node_count() returns 0. Reading these post-dump left
      * committed_nodes at 0, so the #334 plausibility gate never fired. */
+    final_manifest_observe(&gate, 'D');
     if (p->before_dump_hook) {
         p->before_dump_hook(p->gbuf, p->before_dump_hook_ctx);
     }
     p->committed_nodes = cbm_gbuf_node_count(p->gbuf);
     p->committed_edges = cbm_gbuf_edge_count(p->gbuf);
+    final_manifest_observe(&gate, 'W');
     int rc = publish_generation_impl(&generation, p->frozen ? p : NULL);
     free(cov);
     cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
@@ -4229,208 +4547,424 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     return 0;
 }
 
-/* Run githistory pass. */
-static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    if (p->frozen) {
-        if (check_cancel(p))
-            return CBM_NOT_FOUND;
-        frozen_observe(p, 2, 0);
-        return 0;
-    }
-    struct timespec t_gh;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_gh);
+int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
+    return mori_pipeline_githistory_apply(ctx->gbuf, ctx->project_name, result);
+}
 
-    cbm_githistory_result_t gh_result = {0};
-    cbm_thread_t gh_thread;
-    bool gh_threaded = false;
-    gh_compute_arg_t gh_arg = {.repo_path = ctx->repo_path, .result = &gh_result};
+int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
+    cbm_log_info("pass.start", "pass", "githistory");
 
-    if (p->mode != CBM_MODE_FAST) {
-        if (cbm_pipeline_worker_count(p) > SKIP_ONE) {
-            if (cbm_thread_create(&gh_thread, 0, gh_compute_thread_fn, &gh_arg) == 0) {
-                gh_threaded = true;
-            }
-        }
-        if (!gh_threaded) {
-            cbm_pipeline_githistory_compute(ctx->repo_path, &gh_result);
-            cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                         itoa_buf((int)elapsed_ms(t_gh)));
-        }
-    } else {
-        cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
+    cbm_githistory_result_t result = {0};
+    cbm_pipeline_githistory_compute(ctx->repo_path, &result);
+    int edge_count = 0;
+    if (result.count > 0 || result.file_temporal_count > 0) {
+        edge_count = cbm_pipeline_githistory_apply(ctx, &result);
     }
-
-    if (gh_threaded) {
-        cbm_thread_join(&gh_thread);
-        cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t_gh)));
-    }
-
-    int gh_edges = 0;
-    if (gh_result.count > 0 || gh_result.file_temporal_count > 0) {
-        gh_edges = cbm_pipeline_githistory_apply(ctx, &gh_result);
-    }
-    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(gh_result.commit_count),
-                 "edges", itoa_buf(gh_edges));
-    free(gh_result.couplings);
-    free(gh_result.file_temporal);
+    free(result.couplings);
+    free(result.file_temporal);
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result.commit_count),
+                 "edges", itoa_buf(edge_count));
     return 0;
+}
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    struct timespec started;
+    cbm_githistory_result_t result;
+    cbm_thread_t thread;
+    gh_compute_arg_t thread_arg;
+} cbm_githistory_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*cancelled)(cbm_githistory_run_t *);
+    void (*observe_skip)(cbm_githistory_run_t *);
+    void (*start_timing)(cbm_githistory_run_t *);
+    int (*worker_count)(cbm_githistory_run_t *);
+    bool (*spawn)(cbm_githistory_run_t *);
+    void (*join)(cbm_githistory_run_t *);
+    void (*compute)(cbm_githistory_run_t *);
+    void (*log_timing)(cbm_githistory_run_t *);
+    void (*log_skip)(void);
+    void (*finish)(cbm_githistory_run_t *);
+} cbm_githistory_ops_t;
+
+int cbm_rust_githistory_run(cbm_githistory_run_t *run, const cbm_githistory_ops_t *ops, bool frozen,
+                           bool fast);
+
+static bool githistory_run_cancelled(cbm_githistory_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void githistory_run_observe_skip(cbm_githistory_run_t *run) {
+    frozen_observe(run->pipeline, 2, 0);
+}
+
+static void githistory_run_start_timing(cbm_githistory_run_t *run) {
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+}
+
+static int githistory_run_worker_count(cbm_githistory_run_t *run) {
+    return cbm_pipeline_worker_count(run->pipeline);
+}
+
+static bool githistory_run_spawn(cbm_githistory_run_t *run) {
+    run->thread_arg = (gh_compute_arg_t){.repo_path = run->ctx->repo_path, .result = &run->result};
+    return cbm_thread_create(&run->thread, 0, gh_compute_thread_fn, &run->thread_arg) == 0;
+}
+
+static void githistory_run_join(cbm_githistory_run_t *run) {
+    cbm_thread_join(&run->thread);
+}
+
+static void githistory_run_compute(cbm_githistory_run_t *run) {
+    cbm_pipeline_githistory_compute(run->ctx->repo_path, &run->result);
+}
+
+static void githistory_run_log_timing(cbm_githistory_run_t *run) {
+    cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+}
+
+static void githistory_run_log_skip(void) {
+    cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
+}
+
+static void githistory_run_finish(cbm_githistory_run_t *run) {
+    cbm_githistory_result_t *result = &run->result;
+    int edges = 0;
+    if (result->count > 0 || result->file_temporal_count > 0) {
+        edges = cbm_pipeline_githistory_apply(run->ctx, result);
+    }
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result->commit_count),
+                 "edges", itoa_buf(edges));
+    free(result->couplings);
+    free(result->file_temporal);
+}
+
+static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
+    static const cbm_githistory_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .cancelled = githistory_run_cancelled,
+        .observe_skip = githistory_run_observe_skip,
+        .start_timing = githistory_run_start_timing,
+        .worker_count = githistory_run_worker_count,
+        .spawn = githistory_run_spawn,
+        .join = githistory_run_join,
+        .compute = githistory_run_compute,
+        .log_timing = githistory_run_log_timing,
+        .log_skip = githistory_run_log_skip,
+        .finish = githistory_run_finish,
+    };
+    cbm_githistory_run_t run = {.pipeline = p, .ctx = ctx};
+    return cbm_rust_githistory_run(&run, &ops, p->frozen != NULL, p->mode == CBM_MODE_FAST);
 }
 
 /* ── Pipeline run ────────────────────────────────────────────────── */
 
-/* Run tests + git history. Returns 0 on success. */
-static int run_tests_and_history(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                 const cbm_file_info_t *files, int file_count) {
+#define MIN_FILES_FOR_PARALLEL 50
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    bool stop_after_structure;
+    cbm_pipeline_test_full_extract_step_fn observe;
+    void *userdata;
+} full_extract_test_t;
+
+static CBM_TLS full_extract_test_t full_extract_test_next;
+
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+                                         cbm_pipeline_test_full_extract_step_fn observe,
+                                         void *userdata) {
+    full_extract_test_next = (full_extract_test_t){stop_after_structure, observe, userdata};
+}
+#endif
+
+struct cbm_full_build {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    const cbm_file_hash_t *baseline;
+    int baseline_count;
+    cbm_stem_marks_t marks;
     struct timespec t;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    CBM_PROF_START(t_tests);
-    int rc = cbm_pipeline_pass_tests(ctx, files, file_count);
-    CBM_PROF_END_N("pipeline", "pass_tests", t_tests, file_count);
-    cbm_log_info("pass.timing", "pass", "tests", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-    pipeline_phase_mark("tests");
-    if (rc == 0 && !check_cancel(p)) {
-        CBM_PROF_START(t_gh);
-        rc = run_githistory(p, ctx);
-        CBM_PROF_END("pipeline", "pass_githistory", t_gh);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_test_t extract_test;
+#endif
+};
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void full_extract_observe(cbm_full_build_t *run, char step) {
+    if (run->extract_test.observe) {
+        run->extract_test.observe(run->extract_test.userdata, step, run->ctx->gbuf);
     }
-    if (check_cancel(p)) {
+}
+#endif
+
+static int full_structure(cbm_full_build_t *run) {
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->t);
+    CBM_PROF_START(t_struct);
+    pass_structure(run->pipeline, run->ctx->stem_marks, run->files, run->file_count);
+    CBM_PROF_END_N("pipeline", "pass_structure", t_struct, run->file_count);
+    cbm_log_info("pass.timing", "pass", "structure", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->t)));
+    pipeline_phase_mark("structure");
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'B');
+    if (run->extract_test.stop_after_structure) {
         return CBM_NOT_FOUND;
     }
+#endif
+    return check_cancel(run->pipeline);
+}
+
+static int full_workers(cbm_full_build_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    if (p->frozen) {
+        frozen_observe(p, 0, 1);
+        return 1;
+    }
+    return cbm_pipeline_worker_count(p);
+}
+
+static void full_release_stem_marks(cbm_full_build_t *run) {
+    if (run->ctx->stem_marks) {
+        run->ctx->stem_marks = NULL;
+        cbm_stem_marks_free(&run->marks);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        full_extract_observe(run, 'R');
+#endif
+    }
+}
+
+static int full_extract_passes(cbm_full_build_t *run, int workers, bool parallel) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, parallel ? 'P' : 'S');
+#endif
+    cbm_pipeline_t *p = run->pipeline;
+    CBM_PROF_START(t_extract_total);
+    int rc = parallel
+                 ? run_parallel_pipeline(p, run->ctx, run->files, run->file_count, workers, &run->t)
+                 : run_sequential_pipeline(p, run->ctx, run->files, run->file_count, &run->t);
+    CBM_PROF_END_N("pipeline", "2_extraction_total", t_extract_total, run->file_count);
     return rc;
 }
 
-/* Run tests, git history, predump passes, and dump+persist. */
-static int run_post_extraction(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                               const cbm_file_info_t *files, int file_count,
-                               const cbm_file_hash_t *baseline_manifest, int baseline_count) {
-    int rc = run_tests_and_history(p, ctx, files, file_count);
-    if (rc != 0) {
-        return rc;
+static int full_extract_cancelled(cbm_full_build_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'C');
+#endif
+    return check_cancel(run->pipeline);
+}
+
+static void full_extract_prune_images(cbm_full_build_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'I');
+#endif
+    /* Drop Images whose edges all went to their components (P4.2b). */
+    (void)cbm_gbuf_delete_unreferenced(run->pipeline->gbuf, "Image", DK_IMAGE_EDGES);
+}
+
+static int full_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    static const cbm_full_extract_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .extract = full_extract_passes,
+        .cancelled = full_extract_cancelled,
+        .prune_images = full_extract_prune_images,
+        .release_stems = full_release_stem_marks,
+    };
+    return cbm_rust_complete_full_extraction(run, workers, parallel, &ops);
+}
+
+static int full_tests(cbm_full_build_t *run) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    CBM_PROF_START(t_tests);
+    int rc = mori_pipeline_pass_tests(run->ctx->gbuf, run->ctx->project_name);
+    CBM_PROF_END_N("pipeline", "pass_tests", t_tests, run->file_count);
+    cbm_log_info("pass.timing", "pass", "tests", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    pipeline_phase_mark("tests");
+    return rc != 0 && check_cancel(run->pipeline) ? CBM_NOT_FOUND : rc;
+}
+
+static int full_history(cbm_full_build_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    int rc = 0;
+    if (!check_cancel(p)) {
+        CBM_PROF_START(t_gh);
+        rc = run_githistory(p, run->ctx);
+        CBM_PROF_END("pipeline", "pass_githistory", t_gh);
     }
+    return check_cancel(p) ? CBM_NOT_FOUND : rc;
+}
 
+static void full_predump(cbm_full_build_t *run) {
     CBM_PROF_START(t_predump);
-    run_predump_passes(p, ctx);
+    run_predump_passes(run->pipeline, run->ctx);
     CBM_PROF_END("pipeline", "3_predump_passes_total", t_predump);
+}
 
+static int full_fence(cbm_full_build_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (cbm_pipeline_persist_test_take_cancel_after_predump()) {
         atomic_store(p->cancelled, 1);
     }
 #endif
+    return check_cancel(p) ? CBM_PIPELINE_ABORT_PRESERVE_DB : 0;
+}
 
-    if (check_cancel(p)) {
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
+static int full_stage_write(cbm_full_build_t *run) {
     struct timespec t;
     CBM_PROF_START(t_dump);
-    rc = dump_and_persist_hashes(p, baseline_manifest, baseline_count, &t);
+    int rc = dump_and_persist_hashes(run->pipeline, run->baseline, run->baseline_count, &t);
     CBM_PROF_END("pipeline", "4_dump_and_persist", t_dump);
     return rc;
 }
 
-#define MIN_FILES_FOR_PARALLEL 50
-
-/* Run structure + extraction passes (parallel or sequential). */
-static int run_structure_and_extraction(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                        const cbm_file_info_t *files, int file_count) {
-    struct timespec t;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    CBM_PROF_START(t_struct);
-    pass_structure(p, ctx->stem_marks, files, file_count);
-    CBM_PROF_END_N("pipeline", "pass_structure", t_struct, file_count);
-    cbm_log_info("pass.timing", "pass", "structure", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-    pipeline_phase_mark("structure");
-    if (check_cancel(p)) {
-        return CBM_NOT_FOUND;
-    }
-
-    int worker_count = p->frozen ? 1 : cbm_pipeline_worker_count(p);
-    if (p->frozen)
-        frozen_observe(p, 0, 1);
-    CBM_PROF_START(t_extract_total);
-    int rc = (worker_count > SKIP_ONE && file_count > MIN_FILES_FOR_PARALLEL)
-                 ? run_parallel_pipeline(p, ctx, files, file_count, worker_count, &t)
-                 : run_sequential_pipeline(p, ctx, files, file_count, &t);
-    CBM_PROF_END_N("pipeline", "2_extraction_total", t_extract_total, file_count);
-    if (rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
-        return rc;
-    }
-    if (check_cancel(p)) {
-        return CBM_NOT_FOUND;
-    }
-    /* A repository Image whose edges all went to its components (pass_docker.c
-     * P4.2b) is left without any: it goes, as on the incremental routes. */
-    (void)cbm_gbuf_delete_unreferenced(p->gbuf, "Image", DK_IMAGE_EDGES);
+static int run_full_build(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
+                          int file_count, const cbm_file_hash_t *baseline, int baseline_count) {
+    static const cbm_full_build_ops_t ops = {
+        .structure = full_structure,
+        .workers = full_workers,
+        .extract = full_extract,
+        .tests = full_tests,
+        .history = full_history,
+        .predump = full_predump,
+        .fence = full_fence,
+        .stage_write = full_stage_write,
+    };
+    cbm_full_build_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .baseline = baseline,
+        .baseline_count = baseline_count,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run.extract_test = full_extract_test_next;
+    full_extract_test_next = (full_extract_test_t){0};
+#endif
+    /* Folder and Module QNs share the same stem collisions through extraction. */
+    cbm_stem_marks_init(&run.marks, p->project_name, files, file_count);
+    ctx->stem_marks = &run.marks;
+    cbm_log_info("pipeline.full_build_driver", "implementation", "rust", "files",
+                 itoa_buf(file_count));
+    int rc = cbm_rust_full_build(&run, &ops, file_count, MIN_FILES_FOR_PARALLEL);
+    full_release_stem_marks(&run); /* structure may have returned before extraction */
     return rc;
 }
 
-/* The stem collisions decide Folder QNs (structure) and Module QNs
- * (extraction); both phases read the one set. */
-static int run_extraction_phase(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                const cbm_file_info_t *files, int file_count) {
-    cbm_stem_marks_t marks;
-    cbm_stem_marks_init(&marks, p->project_name, files, file_count);
-    ctx->stem_marks = &marks;
-    int rc = run_structure_and_extraction(p, ctx, files, file_count);
-    ctx->stem_marks = NULL;
-    cbm_stem_marks_free(&marks);
-    return rc;
+static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts, const char *phase,
+                             cbm_file_info_t **files, int *file_count) {
+    const bool listed = cbm_pipeline_frozen_has_file_list(p);
+    cbm_log_debug("pipeline.discovery_backend", "phase", phase, "mode",
+                  pipeline_mode_name(opts->mode), "backend", listed ? "frozen_list" : "rust");
+    if (listed) {
+        return cbm_pipeline_frozen_listed_files(p, files, file_count);
+    }
+    return cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
+                            &p->excluded_count, &p->ignored_files, &p->ignored_count,
+                            &p->ignored_total);
 }
 
-static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
-    if (!p) {
-        return CBM_NOT_FOUND;
-    }
-
-    CBM_PROF_START(t_pipeline_total);
+struct cbm_staged_run {
+    cbm_pipeline_t *pipeline;
+    struct timespec t_pipeline_total;
     struct timespec t0;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
-    cbm_path_alias_collection_t *path_aliases = NULL;
-    cbm_file_hash_t *baseline_manifest = NULL;
-    int baseline_count = 0;
-    char **requested_excluded_dirs = NULL;
-    int requested_excluded_count = 0;
-    cbm_ignored_file_t *requested_ignored_files = NULL;
-    int requested_ignored_count = 0;
-    int requested_ignored_total = 0;
-    bool restore_requested_discovery = false;
+    struct timespec t_userconfig;
+    bool mode_promoted;
+    cbm_file_info_t *files;
+    int file_count;
+    cbm_file_hash_t *baseline_manifest;
+    int baseline_count;
+    cbm_path_alias_collection_t *path_aliases;
+    cbm_discover_opts_t opts;
+    char **requested_excluded_dirs;
+    int requested_excluded_count;
+    cbm_ignored_file_t *requested_ignored_files;
+    int requested_ignored_count;
+    int requested_ignored_total;
+    bool restore_requested_discovery;
+};
 
+static int staged_prepare_reset(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->t_pipeline_total);
+    }
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->t0);
     p->mode = p->requested_mode;
     pipeline_reset_doc_links(p);
     cbm_log_debug("pipeline.setup", "step", "coverage");
-    bool mode_promoted = p->frozen ? false : promote_mode_to_existing_coverage(p);
+    run->mode_promoted = false;
+    return p->mode;
+}
 
-    /* cbm_pipeline_new() may precede the actual run by an arbitrary interval.
-     * Refresh once here, then use this exact snapshot for both Branch graph
-     * construction and the baseline semantic manifest. */
+static int staged_prepare_promote(cbm_staged_run_t *run) {
+    run->mode_promoted = promote_mode_to_existing_coverage(run->pipeline);
+    return run->pipeline->mode;
+}
+
+static void staged_prepare_note_git(cbm_staged_run_t *run) {
+    (void)run;
     cbm_log_debug("pipeline.setup", "step", "git_context");
-    if (!p->frozen && pipeline_refresh_git_context(p) != 0) {
-        return CBM_NOT_FOUND;
-    }
+}
 
-    /* C/C++ #define Macro nodes (#375) dominate extraction on macro-dense repos
-     * (≈49% of nodes on the Linux kernel), so gate them to full mode — moderate
-     * and fast skip them entirely. Set before any extraction dispatch. */
-    cbm_set_macro_extraction(p->mode == CBM_MODE_FULL);
+static int staged_prepare_refresh_git(cbm_staged_run_t *run) {
+    /* Use the same snapshot for Branch nodes and the semantic manifest. */
+    return pipeline_refresh_git_context(run->pipeline);
+}
 
-    /* One project read supplies extensions, declarations and manifest digest.
-     * Snapshot ownership extends through the outer publication guard. */
+static void staged_prepare_set_macros(cbm_staged_run_t *run, bool enabled) {
+    /* Macro nodes dominate extraction on macro-dense repositories. */
+    cbm_set_macro_extraction(enabled);
     cbm_log_debug("pipeline.setup", "step", "test_config");
-    CBM_PROF_START(t_userconfig);
-    if (!p->frozen && !pipeline_load_test_config(p)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_config");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->t_userconfig);
     }
-    cbm_set_user_lang_config(p->userconfig);
-    CBM_PROF_END("pipeline", "0_userconfig_load", t_userconfig);
+}
 
+static bool staged_prepare_load_config(cbm_staged_run_t *run) {
+    if (!pipeline_load_test_config(run->pipeline)) {
+        cbm_log_error("pipeline.err", "phase", "test_declarations_config");
+        return false;
+    }
+    return true;
+}
+
+static void staged_prepare_install_override(cbm_staged_run_t *run) {
+    /* The config snapshot remains live through the outer publication guard. */
+    cbm_set_user_lang_config(run->pipeline->userconfig);
+    CBM_PROF_END("pipeline", "0_userconfig_load", run->t_userconfig);
+}
+
+static int staged_run_prepare(cbm_staged_run_t *run) {
+    static const cbm_staged_prepare_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .reset = staged_prepare_reset,
+        .promote = staged_prepare_promote,
+        .note_git = staged_prepare_note_git,
+        .refresh_git = staged_prepare_refresh_git,
+        .set_macros = staged_prepare_set_macros,
+        .load_config = staged_prepare_load_config,
+        .install_override = staged_prepare_install_override,
+    };
+    return cbm_rust_staged_prepare(run, run->pipeline->frozen != NULL, &ops);
+}
+
+static int staged_discovery_initial(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     /* Phase 1: Discover files */
     cbm_log_debug("pipeline.setup", "step", "discover");
     CBM_PROF_START(t_discover);
     p->resource_violation = (cbm_index_resource_violation_t){0};
-    cbm_discover_opts_t opts = {
+    run->opts = (cbm_discover_opts_t){
         .mode = p->requested_mode,
         .ignore_file = NULL,
         .max_file_size = 0,
@@ -4438,8 +4972,6 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
             cbm_index_policy_discovery_enabled(&p->resource_policy) ? &p->resource_policy : NULL,
         .resource_violation = &p->resource_violation,
     };
-    cbm_file_info_t *files = NULL;
-    int file_count = 0;
     /* Capture skipped subtrees on the pipeline so the MCP layer can report
      * which directories were excluded (#411), plus the individually-ignored
      * files (#963 "purposely not indexed"). Replace any prior lists (e.g. a
@@ -4451,93 +4983,131 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
     p->ignored_files = NULL;
     p->ignored_count = 0;
     p->ignored_total = 0;
-    /* A frozen build with a classified file list walks no directory. */
-    int rc = cbm_pipeline_frozen_has_file_list(p)
-                 ? cbm_pipeline_frozen_listed_files(p, &files, &file_count)
-                 : cbm_discover_ex2(p->repo_path, &opts, &files, &file_count, &p->excluded_dirs,
-                                    &p->excluded_count, &p->ignored_files, &p->ignored_count,
-                                    &p->ignored_total);
+    int rc = pipeline_discover(p, &run->opts, "initial", &run->files, &run->file_count);
     if (rc != 0) {
         cbm_log_error("pipeline.err", "phase", "discover", "rc", itoa_buf(rc));
     }
-    CBM_PROF_END_N("pipeline", "1_discover", t_discover, file_count);
-    cbm_log_info("pipeline.discover", "files", itoa_buf(file_count), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t0)));
-    if (rc != 0 || check_cancel(p)) {
-        rc = rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
-        goto cleanup;
-    }
+    CBM_PROF_END_N("pipeline", "1_discover", t_discover, run->file_count);
+    cbm_log_info("pipeline.discover", "files", itoa_buf(run->file_count), "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->t0)));
+    return rc;
+}
 
-    /* Snapshot every semantic input once before routing/extraction. The same
-     * bytes drive exact no-op comparison and are checked against a fresh
-     * rediscovery immediately before any replacement is published. */
-    rc = p->frozen ? cbm_pipeline_build_frozen_manifest(p, files, file_count, p->excluded_dirs,
-                                                        p->excluded_count, &baseline_manifest,
-                                                        &baseline_count)
-         : mode_promoted
-             ? cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &baseline_manifest,
-                                                          &baseline_count)
-             : cbm_pipeline_build_semantic_manifest(p, p->project_name, p->repo_path, files,
-                                                    file_count, p->excluded_dirs, p->excluded_count,
-                                                    &p->git_ctx, p->userconfig, &baseline_manifest,
-                                                    &baseline_count);
-    if (rc != 0) {
-        rc = rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                               : CBM_PIPELINE_ABORT_PRESERVE_DB;
-        goto cleanup;
-    }
+static int staged_snapshot_frozen(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_frozen_manifest(p, run->files, run->file_count, p->excluded_dirs,
+                                               p->excluded_count, &run->baseline_manifest,
+                                               &run->baseline_count);
+}
 
-    /* Check for existing DB → try incremental or delete for reindex */
-    rc = p->frozen && !p->frozen->base_db_path
-             ? CBM_PIPELINE_FORCE_FULL_REINDEX
-             : try_incremental_or_delete_db(p, files, file_count, baseline_manifest, baseline_count,
-                                            mode_promoted);
-    if (p->frozen && rc >= 0) {
-        p->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
-    }
-    if (rc == CBM_PIPELINE_ABORT_PRESERVE_DB || rc == CBM_PIPELINE_PERSIST_FAILED) {
-        goto cleanup;
-    }
-    if (rc >= 0) {
-        goto cleanup;
-    }
-    if (rc != CBM_PIPELINE_FORCE_FULL_REINDEX) {
-        goto cleanup;
-    }
+static int staged_snapshot_promoted(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_fresh_semantic_manifest(
+        p, p->project_name, &run->baseline_manifest, &run->baseline_count);
+}
 
-    /* A changed downgrade rebuilds the complete graph at the stored effective
-     * mode. Keep the requested discovery lists to report the caller's scope. */
-    if (mode_promoted) {
-        cbm_discover_free(files, file_count);
-        files = NULL;
-        file_count = 0;
+static int staged_snapshot_ordinary(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_semantic_manifest(
+        p, p->project_name, p->repo_path, run->files, run->file_count, p->excluded_dirs,
+        p->excluded_count, &p->git_ctx, p->userconfig, &run->baseline_manifest,
+        &run->baseline_count);
+}
 
-        requested_excluded_dirs = p->excluded_dirs;
-        requested_excluded_count = p->excluded_count;
-        requested_ignored_files = p->ignored_files;
-        requested_ignored_count = p->ignored_count;
-        requested_ignored_total = p->ignored_total;
-        restore_requested_discovery = true;
+static int staged_run_snapshot(cbm_staged_run_t *run) {
+    /* Snapshot once before routing. The same bytes drive exact no-op checks
+     * and are compared with fresh rediscovery before replacement. */
+    static const cbm_staged_snapshot_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .frozen = staged_snapshot_frozen,
+        .promoted = staged_snapshot_promoted,
+        .ordinary = staged_snapshot_ordinary,
+    };
+    bool frozen = run->pipeline->frozen != NULL;
+    return cbm_rust_staged_snapshot(run, frozen, run->mode_promoted, &ops);
+}
 
-        p->excluded_dirs = NULL;
-        p->excluded_count = 0;
-        p->ignored_files = NULL;
-        p->ignored_count = 0;
-        p->ignored_total = 0;
+static int staged_run_incremental_route(cbm_staged_run_t *run) {
+    return try_incremental_or_delete_db(run->pipeline, run->files, run->file_count,
+                                        run->baseline_manifest, run->baseline_count,
+                                        run->mode_promoted);
+}
 
-        opts.mode = p->mode;
-        rc = cbm_pipeline_frozen_has_file_list(p)
-                 ? cbm_pipeline_frozen_listed_files(p, &files, &file_count)
-                 : cbm_discover_ex2(p->repo_path, &opts, &files, &file_count, &p->excluded_dirs,
-                                    &p->excluded_count, &p->ignored_files, &p->ignored_count,
-                                    &p->ignored_total);
-        cbm_log_info("pipeline.rediscover", "requested_mode", pipeline_mode_name(p->requested_mode),
-                     "effective_mode", pipeline_mode_name(p->mode), "files", itoa_buf(file_count));
-        if (rc != 0 || check_cancel(p)) {
-            rc = rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
-            goto cleanup;
-        }
-    }
+static void staged_run_mark_incremental(cbm_staged_run_t *run) {
+    run->pipeline->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
+}
+
+static int staged_run_try_incremental(cbm_staged_run_t *run) {
+    static const cbm_staged_incremental_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .try_incremental = staged_run_incremental_route,
+        .mark_incremental = staged_run_mark_incremental,
+    };
+    cbm_pipeline_frozen_t *frozen = run->pipeline->frozen;
+    return cbm_rust_staged_incremental(run, frozen != NULL, frozen && frozen->base_db_path, &ops);
+}
+
+static void staged_discovery_prepare_effective(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    /* A changed downgrade rebuilds at the stored mode and saves the caller's
+     * reporting lists for staged_run_cleanup to restore. */
+    cbm_discover_free(run->files, run->file_count);
+    run->files = NULL;
+    run->file_count = 0;
+
+    run->requested_excluded_dirs = p->excluded_dirs;
+    run->requested_excluded_count = p->excluded_count;
+    run->requested_ignored_files = p->ignored_files;
+    run->requested_ignored_count = p->ignored_count;
+    run->requested_ignored_total = p->ignored_total;
+    run->restore_requested_discovery = true;
+
+    p->excluded_dirs = NULL;
+    p->excluded_count = 0;
+    p->ignored_files = NULL;
+    p->ignored_count = 0;
+    p->ignored_total = 0;
+
+    run->opts.mode = p->mode;
+}
+
+static int staged_discovery_effective(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    int rc = pipeline_discover(p, &run->opts, "rediscover", &run->files, &run->file_count);
+    cbm_log_info("pipeline.rediscover", "requested_mode", pipeline_mode_name(p->requested_mode),
+                 "effective_mode", pipeline_mode_name(p->mode), "files", itoa_buf(run->file_count));
+    return rc;
+}
+
+static int staged_discovery_cancelled(cbm_staged_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static int staged_discovery(cbm_staged_run_t *run, bool rediscover) {
+    static const cbm_staged_discovery_ops_t ops = {
+        .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+        .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+        .not_found = CBM_NOT_FOUND,
+        .initial = staged_discovery_initial,
+        .prepare_effective = staged_discovery_prepare_effective,
+        .effective = staged_discovery_effective,
+        .cancelled = staged_discovery_cancelled,
+    };
+    return cbm_rust_staged_discovery(run, rediscover, run->mode_promoted, &ops);
+}
+
+static int staged_run_discover(cbm_staged_run_t *run) {
+    return staged_discovery(run, false);
+}
+
+static int staged_run_rediscover(cbm_staged_run_t *run) {
+    return staged_discovery(run, true);
+}
+
+static int staged_run_build_full(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_log_info("pipeline.route", "path", "full");
 
     /* Phase 2: Create graph buffer and registry */
@@ -4545,13 +5115,12 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
     p->registry = cbm_registry_new();
     if (p->frozen && (!p->gbuf || !p->registry)) {
         p->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
-        rc = CBM_NOT_FOUND;
-        goto cleanup;
+        return CBM_NOT_FOUND;
     }
 
     /* Phase 2b: Load build-tool path aliases (tsconfig/jsconfig today). NULL
      * when no usable configs are found — non-TS projects pay nothing. */
-    path_aliases =
+    run->path_aliases =
         cbm_load_path_aliases_excluded(p->repo_path, p->excluded_dirs, p->excluded_count);
 
     /* Build shared context for pass functions */
@@ -4567,55 +5136,71 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
         .test_fault_mask = p->test_fault_mask,
 #endif
         .mode = (int)p->mode,
-        .path_aliases = path_aliases,
+        .path_aliases = run->path_aliases,
         .excluded_dirs = p->excluded_dirs,
         .excluded_count = p->excluded_count,
     };
 
-    rc = run_extraction_phase(p, &ctx, files, file_count);
+    int rc = run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
+                            run->baseline_count);
     if (rc != 0) {
-        goto cleanup;
-    }
-
-    rc = run_post_extraction(p, &ctx, files, file_count, baseline_manifest, baseline_count);
-    if (rc != 0) {
-        goto cleanup;
+        return rc;
     }
 
     cbm_log_info("pipeline.done", "nodes", itoa_buf(p->committed_nodes), "edges",
-                 itoa_buf(p->committed_edges), "elapsed_ms", itoa_buf((int)elapsed_ms(t0)));
-    CBM_PROF_END("pipeline", "TOTAL", t_pipeline_total);
+                 itoa_buf(p->committed_edges), "elapsed_ms", itoa_buf((int)elapsed_ms(run->t0)));
+    CBM_PROF_END("pipeline", "TOTAL", run->t_pipeline_total);
+    return 0;
+}
 
-cleanup:
+static void staged_run_cleanup(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
     cbm_pipeline_set_pkgmap(NULL);
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(NULL);
-    cbm_discover_free(files, file_count);
+    cbm_discover_free(run->files, run->file_count);
     if (p->frozen) {
-        p->frozen->baseline = baseline_manifest;
-        p->frozen->baseline_count = baseline_count;
+        p->frozen->baseline = run->baseline_manifest;
+        p->frozen->baseline_count = run->baseline_count;
     } else {
-        cbm_pipeline_free_semantic_manifest(baseline_manifest, baseline_count);
+        cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
     }
     cbm_gbuf_free(p->gbuf);
     p->gbuf = NULL;
     cbm_registry_free(p->registry);
     p->registry = NULL;
-    cbm_path_alias_collection_free(path_aliases);
-    if (restore_requested_discovery) {
+    cbm_path_alias_collection_free(run->path_aliases);
+    if (run->restore_requested_discovery) {
         cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
         cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
-        p->excluded_dirs = requested_excluded_dirs;
-        p->excluded_count = requested_excluded_count;
-        p->ignored_files = requested_ignored_files;
-        p->ignored_count = requested_ignored_count;
-        p->ignored_total = requested_ignored_total;
+        p->excluded_dirs = run->requested_excluded_dirs;
+        p->excluded_count = run->requested_excluded_count;
+        p->ignored_files = run->requested_ignored_files;
+        p->ignored_count = run->requested_ignored_count;
+        p->ignored_total = run->requested_ignored_total;
     }
     /* Workers have joined. Stop publishing the extension override, but keep
      * both immutable owners for the outer final source comparison. */
     cbm_set_user_lang_config(NULL);
-    return rc;
+}
+
+static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
+    if (!p) {
+        return CBM_NOT_FOUND;
+    }
+    static const cbm_staged_run_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .prepare = staged_run_prepare,
+        .discover = staged_run_discover,
+        .snapshot = staged_run_snapshot,
+        .try_incremental = staged_run_try_incremental,
+        .rediscover = staged_run_rediscover,
+        .build_full = staged_run_build_full,
+        .cleanup = staged_run_cleanup,
+    };
+    cbm_staged_run_t run = {.pipeline = p};
+    return cbm_rust_staged_run(&run, &ops);
 }
 
 static void cleanup_staging_db(const char *path) {
@@ -5133,180 +5718,209 @@ static int finish_live_noop(cbm_pipeline_t *p, const char *final_path) {
     return rc;
 }
 
-int cbm_pipeline_run(cbm_pipeline_t *p) {
-    /* Per-index attribution: peaks and phase totals are about THIS index, not
-     * the process history, so they start clean here. The first mark opens
-     * the labelled path; every pass.timing site below closes a phase. */
+struct cbm_source_publish {
+    cbm_pipeline_t *pipeline;
+    char *staging_path;
+    char *final_path;
+    bool final_existed;
+    bool backup_succeeded;
+    bool stage_consumed;
+};
+
+static bool source_publish_cancelled(cbm_source_publish_t *run) {
+    return check_cancel(run->pipeline) != 0;
+}
+
+static int source_publish_finish_noop(cbm_source_publish_t *run) {
+    cleanup_staging_db(run->staging_path);
+    run->stage_consumed = true;
+    return finish_live_noop(run->pipeline, run->final_path);
+}
+
+static bool source_publish_relink(cbm_source_publish_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_cross_repo_relink_stage(run->final_path, run->staging_path, p->project_name,
+                                       p->cancelled) == CBM_STORE_OK;
+}
+
+static bool source_publish_seal(cbm_source_publish_t *run) {
+    return seal_staging_db(run->staging_path) == 0;
+}
+
+static void source_publish_before_hook(cbm_source_publish_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    if (p->before_publish_hook) {
+        p->before_publish_hook(p, run->staging_path, p->before_publish_hook_ctx);
+    }
+}
+
+static bool source_publish_config_matches(cbm_source_publish_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_userconfig_t *fresh_config = cbm_userconfig_load_with_source(p->repo_path);
+    bool matches = cbm_pipeline_project_source_matches(p, fresh_config);
+    cbm_userconfig_free(fresh_config);
+    if (!matches) {
+        cbm_log_error("pipeline.err", "phase", "test_declarations_source_changed");
+    }
+    return matches;
+}
+
+static bool source_publish_claim_lease(cbm_source_publish_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    if (p->publish_gate && !p->publish_gate(p->publish_gate_ctx)) {
+        cbm_log_warn("pipeline.publish_refused", "path", run->final_path);
+        return false;
+    }
+    return true;
+}
+
+/* Keep destination preparation and recovery together. Once preparation moves
+ * the previous generation aside, a failed rename must restore it. */
+static int source_publish_commit(cbm_source_publish_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_replacement_prepare_t prepared = {0};
+    int rc = prepare_publish_destination(run->final_path, run->final_existed, run->backup_succeeded,
+                                         &prepared);
+    if (rc != 0) {
+        cbm_log_error("pipeline.err", "phase", "publish", "path", run->final_path);
+        return rc;
+    }
+    if ((p->rename_hook ? p->rename_hook(run->staging_path, run->final_path, p->rename_hook_ctx)
+                        : cbm_rename_replace(run->staging_path, run->final_path)) != 0) {
+        cbm_log_error("pipeline.err", "phase", "publish", "path", run->final_path);
+        (void)rollback_quarantined_generation(run->final_path, &prepared);
+        return CBM_PIPELINE_PERSIST_FAILED;
+    }
+
+    stage_owner_release(run->staging_path);
+    run->stage_consumed = true;
+    return export_after_publish(p, run->final_path);
+}
+
+static int run_source_publish(cbm_source_publish_t *run, int rc, bool live_noop) {
+    static const cbm_source_publish_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .cancelled = source_publish_cancelled,
+        .finish_noop = source_publish_finish_noop,
+        .relink = source_publish_relink,
+        .seal = source_publish_seal,
+        .before_publish = source_publish_before_hook,
+        .source_matches = source_publish_config_matches,
+        .claim_lease = source_publish_claim_lease,
+        .commit = source_publish_commit,
+    };
+    cbm_log_info("pipeline.source_publish", "implementation", "rust", "staged_rc", itoa_buf(rc));
+    return cbm_rust_source_publish(run, &ops, rc, live_noop, run->final_existed);
+}
+
+typedef struct {
+    cbm_source_publish_t publication;
+    char *configured_db_path;
+    bool live_noop;
+} cbm_source_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*prepare)(cbm_source_run_t *);
+    bool (*create_stage)(cbm_source_run_t *);
+    bool (*redirect)(cbm_source_run_t *);
+    int (*build)(cbm_source_run_t *);
+    int (*publish)(cbm_source_run_t *, int);
+    void (*discard_paths)(cbm_source_run_t *);
+    void (*release_test_config)(cbm_source_run_t *);
+} cbm_source_run_ops_t;
+
+int cbm_rust_source_run(cbm_source_run_t *run, const cbm_source_run_ops_t *ops);
+
+static bool source_run_prepare(cbm_source_run_t *run) {
+    /* Attribute memory peaks and phase totals to this index. */
     cbm_mem_class_reset_peaks();
     cbm_mem_phase_reset();
     cbm_mem_phase_mark("pipeline.begin");
+    cbm_pipeline_t *p = run->publication.pipeline;
     if (!p) {
-        return CBM_NOT_FOUND;
+        return false;
     }
-    /* Debug-level setup markers up to discovery, the first info line: a run
-     * that stops before it is named by the last step printed. */
     cbm_log_debug("pipeline.setup", "step", "stage");
     pipeline_release_test_config(p);
     p->export_error[0] = '\0';
-    char *final_path = resolve_db_path(p);
-    if (!final_path || !ensure_db_parent(final_path)) {
-        free(final_path);
-        return CBM_NOT_FOUND;
-    }
-    struct stat final_st;
-    bool final_existed = stat(final_path, &final_st) == 0;
-    sweep_orphan_stages(final_path);
-    char *staging_path = create_staging_path(final_path);
-    if (!staging_path) {
-        free(final_path);
-        return CBM_NOT_FOUND;
-    }
+    run->publication.final_path = resolve_db_path(p);
+    return run->publication.final_path && ensure_db_parent(run->publication.final_path);
+}
 
-    /* The existing generation is copied into the stage only when routing
-     * needs a copy (materialize_stage_backup): an exact no-op is proven on
-     * the live generation and copies nothing -- on a kernel-scale index the
-     * copy alone was a 19 GB write per unchanged re-index. */
-    p->final_existed = final_existed;
-    p->existing_generation = final_existed;
-    char *configured_db_path = p->db_path;
-    p->db_path = strdup(staging_path);
-    if (!p->db_path) {
-        p->db_path = configured_db_path;
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        return CBM_NOT_FOUND;
+static bool source_run_create_stage(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    struct stat final_st;
+    publication->final_existed = stat(publication->final_path, &final_st) == 0;
+    sweep_orphan_stages(publication->final_path);
+    publication->staging_path = create_staging_path(publication->final_path);
+    return publication->staging_path != NULL;
+}
+
+static bool source_run_redirect(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    cbm_pipeline_t *p = publication->pipeline;
+    /* Routing only copies the previous generation when it needs a backup. */
+    p->final_existed = publication->final_existed;
+    p->existing_generation = publication->final_existed;
+    char *staged_db_path = strdup(publication->staging_path);
+    if (!staged_db_path) {
+        return false;
     }
-    p->stage_backup_pending = final_existed;
+    run->configured_db_path = p->db_path;
+    p->db_path = staged_db_path;
+    p->stage_backup_pending = publication->final_existed;
     p->backup_succeeded = false;
     p->live_noop = false;
-    p->live_db_path = final_path;
+    p->live_db_path = publication->final_path;
+    return true;
+}
+
+static int source_run_build(cbm_source_run_t *run) {
+    cbm_pipeline_t *p = run->publication.pipeline;
     cbm_log_debug("pipeline.setup", "step", "staged");
     int rc = cbm_pipeline_run_staged(p);
     free(p->db_path);
-    p->db_path = configured_db_path;
-    bool backup_succeeded = p->backup_succeeded;
-    bool live_noop = p->live_noop;
+    p->db_path = run->configured_db_path;
+    run->publication.backup_succeeded = p->backup_succeeded;
+    run->live_noop = p->live_noop;
     p->stage_backup_pending = false;
     p->live_noop = false;
     p->live_db_path = NULL;
-
-    /* Report WHY the run stopped. Everything below happens before the final
-     * rename, so the live database is still the previous generation and an
-     * abort is genuinely non-destructive -- a caller that cannot tell an
-     * aborted run from a failed persist cannot tell whether its data survived.
-     * The staging file is discarded on every one of these paths. */
-    if (rc != 0) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return rc;
-    }
-    /* A cancelled run and a live no-op both end here without publishing:
-     * the stage placeholder is discarded, and only the no-op goes on to
-     * finish on the live generation. */
-    bool cancelled = check_cancel(p);
-    if (cancelled || live_noop) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        rc = cancelled ? CBM_PIPELINE_ABORT_PRESERVE_DB : finish_live_noop(p, final_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return rc;
-    }
-    if (final_existed && cbm_cross_repo_relink_stage(final_path, staging_path, p->project_name,
-                                                     p->cancelled) != CBM_STORE_OK) {
-        bool cancelled_during_relink = check_cancel(p);
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return cancelled_during_relink ? CBM_PIPELINE_ABORT_PRESERVE_DB
-                                       : CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (seal_staging_db(staging_path) != 0) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-
-    if (p->before_publish_hook) {
-        p->before_publish_hook(p, staging_path, p->before_publish_hook_ctx);
-    }
-    if (check_cancel(p)) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    /* A test hook may inspect the DB through SQLite and re-enable WAL mode;
-     * seal once more before installing the standalone main file. */
-    if (seal_staging_db(staging_path) != 0) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-
-    /* Check after the before-publish hook and the final seal, while the
-     * original bytes are still owned. ERROR and absent/present changes abort. */
-    cbm_userconfig_t *fresh_config = cbm_userconfig_load_with_source(p->repo_path);
-    bool source_matches = cbm_pipeline_project_source_matches(p, fresh_config);
-    cbm_userconfig_free(fresh_config);
-    bool publish_allowed = source_matches;
-    if (!source_matches) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_source_changed");
-    } else if (p->publish_gate && !p->publish_gate(p->publish_gate_ctx)) {
-        /* Last point at which the serving database is still untouched: the
-         * destination preparation below may already move it aside. */
-        cbm_log_warn("pipeline.publish_refused", "path", final_path);
-        publish_allowed = false;
-    }
-    if (!publish_allowed) {
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-
-    cbm_replacement_prepare_t prepared = {0};
-    int prepare_rc =
-        prepare_publish_destination(final_path, final_existed, backup_succeeded, &prepared);
-    if (prepare_rc != 0) {
-        cbm_log_error("pipeline.err", "phase", "publish", "path", final_path);
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return prepare_rc;
-    }
-    if ((p->rename_hook ? p->rename_hook(staging_path, final_path, p->rename_hook_ctx)
-                        : cbm_rename_replace(staging_path, final_path)) != 0) {
-        cbm_log_error("pipeline.err", "phase", "publish", "path", final_path);
-        /* Put a quarantined destination back: the publish did not happen, so
-         * leaving the previous generation parked under .corrupt would present
-         * the caller with no database at all. */
-        (void)rollback_quarantined_generation(final_path, &prepared);
-        cleanup_staging_db(staging_path);
-        free(staging_path);
-        free(final_path);
-        pipeline_release_test_config(p);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-
-    stage_owner_release(staging_path);
-    rc = export_after_publish(p, final_path);
-    free(staging_path);
-    free(final_path);
-    pipeline_release_test_config(p);
     return rc;
+}
+
+static int source_run_publish(cbm_source_run_t *run, int build_rc) {
+    return run_source_publish(&run->publication, build_rc, run->live_noop);
+}
+
+static void source_run_discard_paths(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    if (publication->staging_path && !publication->stage_consumed) {
+        cleanup_staging_db(publication->staging_path);
+    }
+    free(publication->staging_path);
+    free(publication->final_path);
+}
+
+static void source_run_release_test_config(cbm_source_run_t *run) {
+    pipeline_release_test_config(run->publication.pipeline);
+}
+
+int cbm_pipeline_run(cbm_pipeline_t *p) {
+    static const cbm_source_run_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .prepare = source_run_prepare,
+        .create_stage = source_run_create_stage,
+        .redirect = source_run_redirect,
+        .build = source_run_build,
+        .publish = source_run_publish,
+        .discard_paths = source_run_discard_paths,
+        .release_test_config = source_run_release_test_config,
+    };
+    cbm_source_run_t run = {.publication = {.pipeline = p}};
+    return cbm_rust_source_run(&run, &ops);
 }
 
 /* Frozen candidate publication: a private destination, never artifact export. */
@@ -5411,27 +6025,85 @@ static cbm_pipeline_frozen_status_t frozen_check_directories(cbm_pipeline_frozen
     return frozen_absent_destination(p->db_path);
 }
 
-static cbm_pipeline_frozen_status_t frozen_diagnostic_status(const cbm_pipeline_t *p) {
-    unsigned flags = p->frozen->diagnostic_flags;
-    if (flags & CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM)
-        return CBM_PIPELINE_FROZEN_OOM;
-    unsigned recorded = (unsigned)CBM_PIPELINE_FROZEN_PARSE_GAP |
-                        (unsigned)CBM_PIPELINE_FROZEN_TEST_DECLARATION_GAP;
-    return (flags & ~recorded) ? CBM_PIPELINE_FROZEN_PIPELINE_ERROR : CBM_PIPELINE_FROZEN_OK;
+typedef struct {
+    int ok;
+    int io;
+    int cancelled;
+    int limit;
+    int oom;
+    int pipeline_error;
+    int input_changed;
+    int raw_resource_limit;
+    int raw_over_budget;
+    int raw_persist_failed;
+    int raw_discover_limit;
+    unsigned diagnostic_oom;
+    unsigned diagnostic_recorded;
+} frozen_outcome_codes_t;
+
+static const frozen_outcome_codes_t frozen_outcome_codes = {
+    .ok = CBM_PIPELINE_FROZEN_OK,
+    .io = CBM_PIPELINE_FROZEN_IO,
+    .cancelled = CBM_PIPELINE_FROZEN_CANCELLED,
+    .limit = CBM_PIPELINE_FROZEN_LIMIT,
+    .oom = CBM_PIPELINE_FROZEN_OOM,
+    .pipeline_error = CBM_PIPELINE_FROZEN_PIPELINE_ERROR,
+    .input_changed = CBM_PIPELINE_FROZEN_INPUT_CHANGED,
+    .raw_resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+    .raw_over_budget = CBM_PIPELINE_ABORT_OVER_BUDGET,
+    .raw_persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+    .raw_discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+    .diagnostic_oom = CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM,
+    .diagnostic_recorded = CBM_PIPELINE_FROZEN_PARSE_GAP | CBM_PIPELINE_FROZEN_TEST_DECLARATION_GAP,
+};
+
+extern int mori_frozen_diagnostic_status(unsigned flags, const frozen_outcome_codes_t *codes);
+extern int mori_frozen_stage_outcome(const void *run, int rc, const cbm_frozen_outcome_ops_t *ops,
+                                     const frozen_outcome_codes_t *codes);
+extern int mori_frozen_reconcile_outcome(void *run, const cbm_frozen_reconcile_ops_t *ops,
+                                         const frozen_outcome_codes_t *codes);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    cbm_frozen_outcome_observer_fn observe;
+    void *userdata;
+} frozen_outcome_observer_t;
+
+static CBM_TLS frozen_outcome_observer_t frozen_outcome_observer;
+
+void cbm_pipeline_test_frozen_outcome_observe(cbm_frozen_outcome_observer_fn observe,
+                                              void *userdata) {
+    frozen_outcome_observer = (frozen_outcome_observer_t){observe, userdata};
+}
+#endif
+
+static int frozen_stored_failure(const void *run) {
+    const cbm_pipeline_t *p = run;
+    return p->frozen->failure;
+}
+
+static bool frozen_stage_cancelled(const void *run) {
+    return check_cancel(run) != 0;
+}
+
+static unsigned frozen_stored_diagnostic_flags(const void *run) {
+    const cbm_pipeline_t *p = run;
+    return p->frozen->diagnostic_flags;
 }
 
 static cbm_pipeline_frozen_status_t frozen_run_status(cbm_pipeline_t *p, int rc) {
-    if (p->frozen->failure == CBM_PIPELINE_FROZEN_IO)
-        return CBM_PIPELINE_FROZEN_IO;
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (p->frozen->failure != CBM_PIPELINE_FROZEN_OK)
-        return p->frozen->failure;
-    if (rc == CBM_PIPELINE_RESOURCE_LIMIT || rc == CBM_PIPELINE_ABORT_OVER_BUDGET)
-        return CBM_PIPELINE_FROZEN_LIMIT;
-    if (rc == CBM_PIPELINE_PERSIST_FAILED)
-        return CBM_PIPELINE_FROZEN_IO;
-    return rc == 0 ? frozen_diagnostic_status(p) : CBM_PIPELINE_FROZEN_PIPELINE_ERROR;
+    static const cbm_frozen_outcome_ops_t ops = {
+        .failure = frozen_stored_failure,
+        .cancelled = frozen_stage_cancelled,
+        .diagnostic_flags = frozen_stored_diagnostic_flags,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    frozen_outcome_observer_t observer = frozen_outcome_observer;
+    if (observer.observe) {
+        observer.observe(observer.userdata, 'S');
+    }
+#endif
+    return mori_frozen_stage_outcome(p, rc, &ops, &frozen_outcome_codes);
 }
 
 static cbm_pipeline_frozen_status_t frozen_run_stage(cbm_pipeline_t *p, const char *stage) {
@@ -5456,41 +6128,62 @@ static cbm_pipeline_frozen_status_t frozen_run_stage(cbm_pipeline_t *p, const ch
     return frozen_run_status(p, rc);
 }
 
-static cbm_pipeline_frozen_status_t frozen_reconcile(cbm_pipeline_t *p) {
-    cbm_file_hash_t *fresh = NULL;
-    int count = 0;
-    int rc = cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &fresh, &count);
-    bool equal = rc == 0 && cbm_pipeline_frozen_manifests_equal(
-                                p, p->frozen->baseline, p->frozen->baseline_count, fresh, count);
-    cbm_pipeline_free_semantic_manifest(fresh, count);
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (rc == CBM_DISCOVER_LIMIT_EXCEEDED)
-        return CBM_PIPELINE_FROZEN_LIMIT;
-    if (rc != 0)
-        return CBM_PIPELINE_FROZEN_IO;
-    return equal ? CBM_PIPELINE_FROZEN_OK : CBM_PIPELINE_FROZEN_INPUT_CHANGED;
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_file_hash_t *fresh;
+    int count;
+} frozen_reconcile_run_t;
+
+static int frozen_reconcile_build(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &run->fresh, &run->count);
 }
 
-static cbm_pipeline_frozen_status_t frozen_before_commit(cbm_pipeline_t *p, const char *stage) {
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (seal_staging_db(stage) != 0)
-        return CBM_PIPELINE_FROZEN_IO;
-    if (p->before_publish_hook)
-        p->before_publish_hook(p, stage, p->before_publish_hook_ctx);
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (seal_staging_db(stage) != 0)
-        return CBM_PIPELINE_FROZEN_IO;
-    cbm_pipeline_frozen_status_t status = frozen_reconcile(p);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    status = frozen_check_directories(p->frozen, false);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    return check_cancel(p) ? CBM_PIPELINE_FROZEN_CANCELLED : frozen_diagnostic_status(p);
+static bool frozen_reconcile_equal(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_frozen_manifests_equal(p, p->frozen->baseline, p->frozen->baseline_count,
+                                               run->fresh, run->count);
 }
+
+static void frozen_reconcile_release(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_free_semantic_manifest(run->fresh, run->count);
+}
+
+static bool frozen_reconcile_cancelled(const void *opaque) {
+    const frozen_reconcile_run_t *run = opaque;
+    return check_cancel(run->pipeline) != 0;
+}
+
+static cbm_pipeline_frozen_status_t frozen_reconcile(cbm_pipeline_t *p) {
+    static const cbm_frozen_reconcile_ops_t ops = {
+        .build = frozen_reconcile_build,
+        .equal = frozen_reconcile_equal,
+        .release = frozen_reconcile_release,
+        .cancelled = frozen_reconcile_cancelled,
+    };
+    frozen_reconcile_run_t run = {.pipeline = p};
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    frozen_outcome_observer_t observer = frozen_outcome_observer;
+    if (observer.observe) {
+        observer.observe(observer.userdata, 'R');
+    }
+#endif
+    return mori_frozen_reconcile_outcome(&run, &ops, &frozen_outcome_codes);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
+                                           const cbm_frozen_outcome_ops_t *ops) {
+    return mori_frozen_stage_outcome(run, rc, ops, &frozen_outcome_codes);
+}
+
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops) {
+    return mori_frozen_reconcile_outcome(run, ops, &frozen_outcome_codes);
+}
+#endif
 
 static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char *stage) {
     int rc = p->rename_hook ? p->rename_hook(stage, p->db_path, p->rename_hook_ctx)
@@ -5506,40 +6199,125 @@ static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char 
     return stage_owner_release(stage) == 0 ? CBM_PIPELINE_FROZEN_OK : CBM_PIPELINE_FROZEN_IO;
 }
 
-static cbm_pipeline_frozen_status_t frozen_build_locked(cbm_pipeline_frozen_t *owner) {
-    cbm_pipeline_t *p = owner->pipeline;
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    cbm_pipeline_frozen_status_t status = frozen_check_directories(owner, true);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    char *stage = create_staging_path_impl(p->db_path, p);
-    if (!stage)
-        return CBM_PIPELINE_FROZEN_IO;
-    if (owner->failure == CBM_PIPELINE_FROZEN_IO)
-        status = CBM_PIPELINE_FROZEN_IO;
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_run_stage(p, stage);
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_before_commit(p, stage);
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_commit(p, stage);
-    if (status != CBM_PIPELINE_FROZEN_OK && discard_generation_stage(stage) != 0)
-        status = CBM_PIPELINE_FROZEN_IO;
-    free(stage);
-    return status;
+typedef struct {
+    cbm_pipeline_frozen_t *owner;
+    const cbm_userconfig_t *previous;
+    char *stage;
+} cbm_frozen_run_t;
+
+typedef struct {
+    int invalid;
+    int busy;
+    int cancelled_status;
+    int io;
+    bool (*ready)(const cbm_frozen_run_t *);
+    bool (*try_lock)(void);
+    void (*enter)(cbm_frozen_run_t *);
+    bool (*cancelled)(const cbm_frozen_run_t *);
+    int (*directories)(const cbm_frozen_run_t *, bool);
+    bool (*create_stage)(cbm_frozen_run_t *);
+    bool (*stage_io_failed)(const cbm_frozen_run_t *);
+    int (*run_stage)(cbm_frozen_run_t *);
+    bool (*seal)(const cbm_frozen_run_t *);
+    void (*before_publish)(cbm_frozen_run_t *);
+    int (*reconcile)(cbm_frozen_run_t *);
+    int (*diagnostic)(const cbm_frozen_run_t *);
+    int (*commit)(cbm_frozen_run_t *);
+    bool (*release_stage)(cbm_frozen_run_t *, bool);
+    void (*leave)(cbm_frozen_run_t *, bool);
+} cbm_frozen_run_ops_t;
+
+int cbm_rust_frozen_run(cbm_frozen_run_t *run, const cbm_frozen_run_ops_t *ops);
+
+static bool frozen_lifecycle_ready(const cbm_frozen_run_t *run) {
+    return run->owner && run->owner->state == FROZEN_READY;
+}
+
+static void frozen_lifecycle_enter(cbm_frozen_run_t *run) {
+    run->owner->state = FROZEN_BUILDING;
+    run->previous = cbm_get_user_lang_config();
+}
+
+static bool frozen_lifecycle_cancelled(const cbm_frozen_run_t *run) {
+    return check_cancel(run->owner->pipeline);
+}
+
+static int frozen_lifecycle_directories(const cbm_frozen_run_t *run, bool initial) {
+    return frozen_check_directories(run->owner, initial);
+}
+
+static bool frozen_lifecycle_create_stage(cbm_frozen_run_t *run) {
+    cbm_pipeline_t *p = run->owner->pipeline;
+    run->stage = create_staging_path_impl(p->db_path, p);
+    return run->stage != NULL;
+}
+
+static bool frozen_lifecycle_stage_io_failed(const cbm_frozen_run_t *run) {
+    return run->owner->failure == CBM_PIPELINE_FROZEN_IO;
+}
+
+static int frozen_lifecycle_run_stage(cbm_frozen_run_t *run) {
+    return frozen_run_stage(run->owner->pipeline, run->stage);
+}
+
+static bool frozen_lifecycle_seal(const cbm_frozen_run_t *run) {
+    return seal_staging_db(run->stage) == 0;
+}
+
+static void frozen_lifecycle_before_publish(cbm_frozen_run_t *run) {
+    cbm_pipeline_t *p = run->owner->pipeline;
+    if (p->before_publish_hook) {
+        p->before_publish_hook(p, run->stage, p->before_publish_hook_ctx);
+    }
+}
+
+static int frozen_lifecycle_reconcile(cbm_frozen_run_t *run) {
+    return frozen_reconcile(run->owner->pipeline);
+}
+
+static int frozen_lifecycle_diagnostic(const cbm_frozen_run_t *run) {
+    return mori_frozen_diagnostic_status(run->owner->pipeline->frozen->diagnostic_flags,
+                                         &frozen_outcome_codes);
+}
+
+static int frozen_lifecycle_commit(cbm_frozen_run_t *run) {
+    return frozen_commit(run->owner->pipeline, run->stage);
+}
+
+static bool frozen_lifecycle_release_stage(cbm_frozen_run_t *run, bool discard) {
+    bool ok = !discard || discard_generation_stage(run->stage) == 0;
+    free(run->stage);
+    return ok;
+}
+
+static void frozen_lifecycle_leave(cbm_frozen_run_t *run, bool succeeded) {
+    cbm_set_user_lang_config(run->previous);
+    cbm_pipeline_unlock();
+    run->owner->state = succeeded ? FROZEN_CANDIDATE : FROZEN_FAILED;
 }
 
 cbm_pipeline_frozen_status_t cbm_pipeline_frozen_build(cbm_pipeline_frozen_t *owner) {
-    if (!owner || owner->state != FROZEN_READY)
-        return CBM_PIPELINE_FROZEN_INVALID;
-    if (!cbm_pipeline_try_lock())
-        return CBM_PIPELINE_FROZEN_BUSY;
-    owner->state = FROZEN_BUILDING;
-    const cbm_userconfig_t *previous = cbm_get_user_lang_config();
-    cbm_pipeline_frozen_status_t status = frozen_build_locked(owner);
-    cbm_set_user_lang_config(previous);
-    cbm_pipeline_unlock();
-    owner->state = status == CBM_PIPELINE_FROZEN_OK ? FROZEN_CANDIDATE : FROZEN_FAILED;
-    return status;
+    static const cbm_frozen_run_ops_t ops = {
+        .invalid = CBM_PIPELINE_FROZEN_INVALID,
+        .busy = CBM_PIPELINE_FROZEN_BUSY,
+        .cancelled_status = CBM_PIPELINE_FROZEN_CANCELLED,
+        .io = CBM_PIPELINE_FROZEN_IO,
+        .ready = frozen_lifecycle_ready,
+        .try_lock = cbm_pipeline_try_lock,
+        .enter = frozen_lifecycle_enter,
+        .cancelled = frozen_lifecycle_cancelled,
+        .directories = frozen_lifecycle_directories,
+        .create_stage = frozen_lifecycle_create_stage,
+        .stage_io_failed = frozen_lifecycle_stage_io_failed,
+        .run_stage = frozen_lifecycle_run_stage,
+        .seal = frozen_lifecycle_seal,
+        .before_publish = frozen_lifecycle_before_publish,
+        .reconcile = frozen_lifecycle_reconcile,
+        .diagnostic = frozen_lifecycle_diagnostic,
+        .commit = frozen_lifecycle_commit,
+        .release_stage = frozen_lifecycle_release_stage,
+        .leave = frozen_lifecycle_leave,
+    };
+    cbm_frozen_run_t run = {.owner = owner};
+    return (cbm_pipeline_frozen_status_t)cbm_rust_frozen_run(&run, &ops);
 }

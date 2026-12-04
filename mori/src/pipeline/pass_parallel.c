@@ -15,27 +15,13 @@
 enum {
     PP_RING = 4,
     PP_RING_MASK = 3,
-    PP_JSON_MARGIN = 10,
-    PP_ESC_MARGIN = 3,
     PP_ESC_SPACE = 2,
-    /* Fixed bytes around a serialized JSON field: ,"key":"value" / ,"key":[...]
-     * -> comma + 2 key quotes + colon + 2 value quotes (resp. brackets). */
-    PP_JSON_FIELD_OVERHEAD = 6,
-    PP_SWIFT_PROPS_MARGIN = 80,
     PP_ARGS_MARGIN = 20,
     /* ,"line":<int> -> comma + key (7) + colon + up to 10 digits + NUL. */
     PP_LINE_MARGIN = 24,
     PP_LOG_THRESH = 24,
     PP_LOG_INTERVAL = 10,
     PP_TIMER_THRESH = 1000,
-    /* Extraction memory back-pressure: when the process is over its RSS budget,
-     * a worker reclaims + naps before pulling another file so peers can finish
-     * and return pages. Bounded spins avoid deadlock when the resident graph
-     * itself is near budget: then ONE confirmation cycle decides — drained
-     * means continue, still over means the attempt fails whole (decision A,
-     * #1997 #832) instead of the former open-ended soft overshoot. */
-    PP_BACKPRESSURE_MAX_SPINS = 40,
-    PP_BACKPRESSURE_NAP_NS = 3000000, /* 3 ms */
 };
 #define PP_NSEC_PER_SEC 1000000000ULL
 #define PP_USEC_PER_MS 1000000ULL
@@ -71,6 +57,7 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
  * operator/caller choice). */
 #define PP_RETAIN_TOTAL_HARD_MAX_BYTES (1024ULL * 1024 * 1024)  /* 1 GiB default ceiling */
 #define PP_RETAIN_PER_FILE_HARD_MAX_BYTES (32ULL * 1024 * 1024) /* 32 MiB per file */
+#include "pipeline/definition_props.h"
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/doc_links.h" /* cbm_doclinks_resolve_file: MENTIONS beside CALLS */
@@ -102,8 +89,6 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
 #include "cbm.h"
 #include "arena.h"
 #include "macro_table.h"
-#include "simhash/minhash.h"
-#include "semantic/ast_profile.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -351,250 +336,6 @@ static const char *itoa_log(int val) {
     return bufs[i];
 }
 
-/* Append a JSON-escaped string value to buf at position *pos. */
-/* Escape one character for JSON. Returns bytes written (1 or 2). */
-static int json_escape_char(char *buf, size_t avail, char ch) {
-    char esc = 0;
-    switch (ch) {
-    case '"':
-        esc = '"';
-        break;
-    case '\\':
-        esc = '\\';
-        break;
-    case '\n':
-        esc = 'n';
-        break;
-    case '\r':
-        esc = 'r';
-        break;
-    case '\t':
-        esc = 't';
-        break;
-    default:
-        if (avail >= SKIP_ONE) {
-            /* Any other raw control byte (e.g. form feed) is invalid inside a
-             * JSON string — degrade to a space. */
-            buf[0] = ((unsigned char)ch < 0x20) ? ' ' : ch;
-        }
-        return SKIP_ONE;
-    }
-    if (avail >= PP_ESC_SPACE) {
-        buf[0] = '\\';
-        buf[SKIP_ONE] = esc;
-    }
-    return PP_ESC_SPACE;
-}
-
-/* Escaped length of a string under json_escape_char's rules: escaped
- * characters expand to 2 bytes, everything else stays 1. */
-static size_t pp_json_escaped_len(const char *s) {
-    size_t n = 0;
-    for (; *s; s++) {
-        switch (*s) {
-        case '"':
-        case '\\':
-        case '\n':
-        case '\r':
-        case '\t':
-            n += PP_ESC_SPACE;
-            break;
-        default:
-            n += SKIP_ONE;
-        }
-    }
-    return n;
-}
-
-/* Appends are ATOMIC: a field is emitted only if the WHOLE serialized form
- * fits (with PP_ESC_SPACE bytes reserved for the closing '}' + NUL). Cutting a
- * field mid-value produced unterminated strings/arrays — malformed properties
- * JSON that aborts every json_extract()-based consumer downstream (seen on the
- * Linux kernel: 50-param functions truncated at the 2 KB cap). Dropping an
- * oversized optional field whole keeps the JSON valid. Twin of
- * pass_definitions.c — keep both in sync. */
-static void append_json_string(char *buf, size_t bufsize, size_t *pos, const char *key,
-                               const char *val) {
-    if (!val || val[0] == '\0') {
-        return;
-    }
-    size_t required = strlen(key) + pp_json_escaped_len(val) + PP_JSON_FIELD_OVERHEAD;
-    if (*pos + required + PP_ESC_SPACE > bufsize) {
-        return; /* whole field would not fit — skip it atomically */
-    }
-    size_t p = *pos;
-    int w = snprintf(buf + p, bufsize - p, ",\"%s\":\"", key);
-    if (w <= 0 || (size_t)w >= bufsize - p) {
-        return;
-    }
-    p += (size_t)w;
-    for (const char *s = val; *s && p < bufsize - PP_ESC_MARGIN; s++) {
-        int n = json_escape_char(buf + p, bufsize - p - PP_ESC_SPACE, *s);
-        p += (size_t)n;
-    }
-    if (p < bufsize - SKIP_ONE) {
-        buf[p++] = '"';
-    }
-    buf[p] = '\0';
-    *pos = p;
-}
-
-/* Append a JSON array of strings: ,"key":["a","b","c"]. Atomic like
- * append_json_string: emitted only if the whole array fits. */
-static void append_json_str_array(char *buf, size_t bufsize, size_t *pos, const char *key,
-                                  const char **arr) {
-    if (!arr || !arr[0] || *pos >= bufsize - PP_JSON_MARGIN) {
-        return;
-    }
-    /* ,"key":[ + per item "<escaped>" + separating commas + ] */
-    size_t required = strlen(key) + PP_JSON_FIELD_OVERHEAD;
-    for (int i = 0; arr[i]; i++) {
-        required += pp_json_escaped_len(arr[i]) + PP_ESC_SPACE + (i > 0 ? SKIP_ONE : 0);
-    }
-    if (*pos + required + PP_ESC_SPACE > bufsize) {
-        return; /* whole array would not fit — skip it atomically */
-    }
-    size_t p = *pos;
-    int n = snprintf(buf + p, bufsize - p, ",\"%s\":[", key);
-    if (n <= 0 || p + (size_t)n >= bufsize - PP_ESC_SPACE) {
-        return;
-    }
-    p += (size_t)n;
-    for (int i = 0; arr[i]; i++) {
-        if (i > 0 && p < bufsize - SKIP_ONE) {
-            buf[p++] = ',';
-        }
-        if (p < bufsize - SKIP_ONE) {
-            buf[p++] = '"';
-        }
-        /* Full escaping (not just quote/backslash): items like C param types
-         * sliced from multi-line declarations carry raw \n/\t bytes, which are
-         * invalid inside JSON strings. */
-        for (const char *s = arr[i]; *s && p < bufsize - PP_ESC_SPACE; s++) {
-            p += (size_t)json_escape_char(buf + p, bufsize - p - PP_ESC_SPACE, *s);
-        }
-        if (p < bufsize - SKIP_ONE) {
-            buf[p++] = '"';
-        }
-    }
-    if (p < bufsize - SKIP_ONE) {
-        buf[p++] = ']';
-    }
-    buf[p] = '\0';
-    *pos = p;
-}
-
-/* Append an already-serialized JSON value verbatim: ,"key":<json>. Atomic like
- * append_json_string. For `variants`, which extraction builds as a JSON array
- * of objects (cbm.h). Twin of pass_definitions.c -- keep both in sync. */
-static void append_json_raw(char *buf, size_t bufsize, size_t *pos, const char *key,
-                            const char *json) {
-    if (!json || json[0] == '\0') {
-        return;
-    }
-    size_t required = strlen(key) + strlen(json) + PP_JSON_FIELD_OVERHEAD;
-    if (*pos + required + PP_ESC_SPACE > bufsize) {
-        return; /* whole field would not fit — skip it atomically */
-    }
-    int w = snprintf(buf + *pos, bufsize - *pos, ",\"%s\":%s", key, json);
-    if (w > 0 && (size_t)w < bufsize - *pos) {
-        *pos += (size_t)w;
-    }
-}
-
-static void build_def_props(char *buf, size_t bufsize, const CBMDefinition *def) {
-    /* Complexity/loop/recursion metrics are meaningful only for Function/Method.
-     * Gate the block so the millions of Macro/Field/Variable/Class/Enum nodes
-     * keep a lean properties blob (lossless — those fields are always zero for
-     * non-functions). Cuts RAM, gbuf-merge copy and dump volume. Mirrors
-     * pass_definitions.c::build_def_props — keep both in sync. */
-    const bool is_fn =
-        def->label && (strcmp(def->label, "Function") == 0 || strcmp(def->label, "Method") == 0);
-    const char *test_role = def->test_role == CBM_TEST_ROLE_CASE    ? ",\"test_role\":\"case\""
-                            : def->test_role == CBM_TEST_ROLE_SUITE ? ",\"test_role\":\"suite\""
-                                                                    : "";
-    int n;
-    if (is_fn) {
-        n = snprintf(buf, bufsize,
-                     "{\"complexity\":%d,\"cognitive\":%d,\"loop_count\":%d,\"loop_depth\":%d,"
-                     "\"self_recursive\":%s,\"param_count\":%d,\"max_access_depth\":%d,"
-                     "\"linear_scan_in_loop\":%d,\"alloc_in_loop\":%d,\"recursion_in_loop\":%s,"
-                     "\"unguarded_recursion\":%s,"
-                     "\"lines\":%d,\"is_exported\":%s,\"is_test\":%s,\"is_entry_point\":%s%s",
-                     def->complexity, def->cognitive, def->loop_count, def->loop_depth,
-                     def->is_recursive ? "true" : "false", def->param_count, def->max_access_depth,
-                     def->linear_scan_in_loop, def->alloc_in_loop,
-                     def->recursion_in_loop ? "true" : "false",
-                     def->unguarded_recursion ? "true" : "false", def->lines,
-                     def->is_exported ? "true" : "false", def->is_test ? "true" : "false",
-                     def->is_entry_point ? "true" : "false", test_role);
-    } else {
-        n = snprintf(buf, bufsize,
-                     "{\"complexity\":%d,\"lines\":%d,\"is_exported\":%s,\"is_test\":%s,"
-                     "\"is_entry_point\":%s%s",
-                     def->complexity, def->lines, def->is_exported ? "true" : "false",
-                     def->is_test ? "true" : "false", def->is_entry_point ? "true" : "false",
-                     test_role);
-    }
-    if (n <= 0 || (size_t)n >= bufsize) {
-        buf[0] = '\0';
-        return;
-    }
-    size_t pos = (size_t)n;
-    if (def->qn_sig_off && bufsize - pos > PP_SWIFT_PROPS_MARGIN) {
-        pos += (size_t)snprintf(buf + pos, bufsize - pos,
-                                ",\"param_default_mask\":\"%016llx\",\"selector_param_count\":%u",
-                                (unsigned long long)def->param_default_mask,
-                                (unsigned)def->selector_param_count);
-    }
-    append_json_string(buf, bufsize, &pos, "call_selector", def->call_selector);
-    append_json_string(buf, bufsize, &pos, "docstring", def->docstring);
-    /* The buffer is sized for every field below (pp_props_buf), so none can be
-     * squeezed out. */
-    append_json_raw(buf, bufsize, &pos, "variants", def->variants);
-    append_json_string(buf, bufsize, &pos, "variant_key", def->variant_key);
-    append_json_string(buf, bufsize, &pos, "signature", def->signature);
-    append_json_string(buf, bufsize, &pos, "return_type", def->return_type);
-    append_json_string(buf, bufsize, &pos, "parent_class", def->parent_class);
-    append_json_str_array(buf, bufsize, &pos, "decorators", def->decorators);
-    append_json_str_array(buf, bufsize, &pos, "base_classes", def->base_classes);
-    append_json_str_array(buf, bufsize, &pos, "param_names", def->param_names);
-    append_json_str_array(buf, bufsize, &pos, "param_types", def->param_types);
-    append_json_string(buf, bufsize, &pos, "route_path", def->route_path);
-    append_json_string(buf, bufsize, &pos, "route_method", def->route_method);
-    append_json_string(buf, bufsize, &pos, "client_route_path", def->client_route_path);
-    append_json_string(buf, bufsize, &pos, "http_client", def->http_client);
-    append_json_string(buf, bufsize, &pos, "http_base_url", def->http_base_url);
-    /* A document definition's facts (an ADR's id, status, date, ...): key, value pairs. */
-    for (const char **kv = def->extra_props; kv && kv[0] && kv[SKIP_ONE]; kv += PAIR_LEN) {
-        append_json_string(buf, bufsize, &pos, kv[0], kv[SKIP_ONE]);
-    }
-
-    /* MinHash fingerprint — append if present and buffer has room.
-     * Hex-encoded K=64 uint32 = 512 chars + key/quotes ≈ 520 chars. */
-    if (def->fingerprint && def->fingerprint_k > 0 &&
-        pos + CBM_MINHASH_HEX_LEN + CBM_MINHASH_JSON_OVERHEAD < bufsize) {
-        char fp_hex[CBM_MINHASH_HEX_BUF];
-        cbm_minhash_to_hex((const cbm_minhash_t *)def->fingerprint, fp_hex, sizeof(fp_hex));
-        append_json_string(buf, bufsize, &pos, "fp", fp_hex);
-    }
-
-    /* AST structural profile — append if present and buffer has room. */
-    if (def->structural_profile && pos + CBM_AST_PROFILE_BUF < bufsize) {
-        append_json_string(buf, bufsize, &pos, "sp", def->structural_profile);
-    }
-
-    /* Body tokens — raw identifiers from function body AST for semantic search. */
-    if (def->body_tokens && pos + CBM_SZ_512 < bufsize) {
-        append_json_string(buf, bufsize, &pos, "bt", def->body_tokens);
-    }
-
-    if (pos < bufsize - SKIP_ONE) {
-        buf[pos] = '}';
-        buf[pos + SKIP_ONE] = '\0';
-    }
-}
-
 /* True for languages whose module QN derives from the CONTAINING DIRECTORY
  * (Java/Go package). MUST match cbm_lang_module_is_dir() (internal/cbm/helpers.c)
  * and pxc_module_is_dir() (pass_lsp_cross.c) so same-module callee resolution
@@ -661,18 +402,6 @@ typedef struct {
     int64_t size;
 } file_sort_entry_t;
 
-static int compare_by_size_desc(const void *a, const void *b) {
-    const file_sort_entry_t *fa = a;
-    const file_sort_entry_t *fb = b;
-    if (fb->size > fa->size) {
-        return SKIP_ONE;
-    }
-    if (fb->size < fa->size) {
-        return CBM_NOT_FOUND;
-    }
-    return 0;
-}
-
 /* ── Phase 3A: Parallel Extract ──────────────────────────────────── */
 
 #define CBM_CACHE_LINE CBM_SZ_128
@@ -684,21 +413,18 @@ typedef struct __attribute__((aligned(CBM_CACHE_LINE))) {
     char _pad[CBM_CACHE_LINE - sizeof(cbm_gbuf_t *) - (PP_ESC_SPACE * sizeof(int))];
 } extract_worker_state_t;
 
-typedef struct {
+typedef struct cbm_extract_ctx {
     const cbm_file_info_t *files;
-    file_sort_entry_t *sorted;
     int file_count;
     const char *project_name;
     const char *repo_path;
 
     extract_worker_state_t *workers;
     int max_workers;
-    _Atomic int next_worker_id;
 
     CBMFileResult **result_cache;
     _Atomic int64_t *shared_ids;
     _Atomic int *cancelled;
-    _Atomic int next_file_idx;
     cbm_pipeline_ctx_t *pctx;         /* spill store + mode latch live here */
     _Atomic uint8_t *slot_state;      /* per file: 0 in progress, 1 cached, 2 parked */
     _Atomic int spill_sweeps_running; /* workers inside pp_spill_sweep right now */
@@ -719,12 +445,6 @@ typedef struct {
     pp_err_list_t *err_lists;
     _Atomic int oversized_warned; /* throttle for the index.file_oversized WARN */
 
-    /* Back-pressure futility latch: set when a full collect+nap cycle ended
-     * still over budget — the resident floor (graph + retained sources), not
-     * in-flight transients, holds the memory, so napping cannot reclaim it.
-     * While set, pulls skip the nap (the designed soft overshoot); the cheap
-     * over-budget probe re-arms the gate once RSS drains under budget. */
-    _Atomic int bp_futile;
     /* Decision A (#1997 #832): set once futility was CONFIRMED by a second
      * full cycle that still ended over budget. Every pull loop breaks on it
      * and extract returns CBM_PIPELINE_ABORT_OVER_BUDGET. Deliberately not
@@ -738,94 +458,46 @@ typedef struct {
     cbm_scale_probe_t scale;
 } extract_ctx_t;
 
+/* The Rust scheduler borrows this table and the native context until the
+ * worker pool has joined. A worker's callbacks stay on the same thread so
+ * the parser, working arena and slab keep their native TLS lifetimes. */
+typedef struct {
+    void (*dispatch)(int, cbm_parallel_fn, void *);
+    void (*start)(extract_ctx_t *, int);
+    void (*finish)(void);
+    void (*claimed)(extract_ctx_t *, int);
+    void (*extract_file)(extract_ctx_t *, int, int, int);
+    bool (*cancelled)(const extract_ctx_t *);
+    bool (*aborted)(const extract_ctx_t *);
+    size_t (*budget)(void);
+    size_t (*charged)(void);
+    bool (*over_budget)(void);
+    bool (*system_under_pressure)(void);
+    void (*charge_probe)(extract_ctx_t *, bool);
+    bool (*spill_active)(const extract_ctx_t *);
+    void (*spill_enter)(extract_ctx_t *, const char *);
+    int (*spill_sweep)(extract_ctx_t *, int);
+    bool (*spill_work_remains)(const extract_ctx_t *);
+    void (*begin_cycle)(void);
+    void (*nap)(uint32_t);
+    void (*confirm_futile)(void);
+    void (*fail_over_budget)(extract_ctx_t *);
+} extract_schedule_ops_t;
+
+extern void cbm_rust_extract_sort_tasks(file_sort_entry_t *tasks, int count);
+extern void cbm_rust_extract_dispatch(const file_sort_entry_t *tasks, int count, int workers,
+                                      extract_ctx_t *ctx, const extract_schedule_ops_t *ops);
+extern size_t cbm_rust_extract_spill_line(size_t budget);
+
 /* Cap on the number of index.file_oversized WARN lines (the full list still goes
  * to the response/logfile — this only throttles the stderr noise). */
 enum { PP_OVERSIZED_WARN_MAX = 32 };
-
-/* Upper bound of build_def_props' fixed prefix: the Function/Method metrics
- * literal (about 330 B) with nine ints and seven true/false/test_role strings at
- * their widest stays under 600 B. */
-enum { PP_PROPS_PREFIX_MAX = CBM_SZ_1K };
-
-/* Serialized size of one optional field as append_json_string emits it
- * (0 when the field is absent). */
-static size_t pp_str_field_len(const char *key, const char *val) {
-    return val && val[0] ? strlen(key) + pp_json_escaped_len(val) + PP_JSON_FIELD_OVERHEAD : 0;
-}
-
-/* Serialized size of a string array as append_json_str_array emits it. */
-static size_t pp_arr_field_len(const char *key, const char **arr) {
-    if (!arr || !arr[0]) {
-        return 0;
-    }
-    size_t n = strlen(key) + PP_JSON_FIELD_OVERHEAD;
-    for (int i = 0; arr[i]; i++) {
-        n += pp_json_escaped_len(arr[i]) + PP_ESC_SPACE + (i > 0 ? SKIP_ONE : 0);
-    }
-    return n;
-}
-
-/* A def's properties buffer, sized so EVERY field build_def_props appends fits:
- * the fixed metrics prefix (PP_PROPS_PREFIX_MAX) plus each optional field's
- * whole serialized form. A field that does not fit is dropped whole, so a buffer
- * sized for only some of them let a long signature, decorator list or parameter
- * list squeeze out the MinHash fingerprint ("fp"), structural profile ("sp") and
- * body tokens ("bt") behind them: no SIMILAR_TO edge and fewer
- * SEMANTICALLY_RELATED edges for exactly the widest definitions (jellyfin's
- * ImageController actions, 2026-10-18). fp/sp/bt are appended behind their own
- * room checks, so both the check's reserve and the field are counted. Returns
- * `stack` when everything fits it, or when the larger buffer cannot be
- * allocated. Twin of pass_definitions.c -- keep both in sync. */
-static char *pp_props_buf(const CBMDefinition *def, char *stack, size_t *size) {
-    size_t need = PP_PROPS_PREFIX_MAX + pp_str_field_len("docstring", def->docstring);
-    need += pp_str_field_len("call_selector", def->call_selector);
-    if (def->variants && def->variants[0]) {
-        need += strlen("variants") + strlen(def->variants) + PP_JSON_FIELD_OVERHEAD;
-    }
-    need += pp_str_field_len("variant_key", def->variant_key) +
-            pp_str_field_len("signature", def->signature) +
-            pp_str_field_len("return_type", def->return_type) +
-            pp_str_field_len("parent_class", def->parent_class) +
-            pp_arr_field_len("decorators", def->decorators) +
-            pp_arr_field_len("base_classes", def->base_classes) +
-            pp_arr_field_len("param_names", def->param_names) +
-            pp_arr_field_len("param_types", def->param_types) +
-            pp_str_field_len("route_path", def->route_path) +
-            pp_str_field_len("route_method", def->route_method) +
-            pp_str_field_len("client_route_path", def->client_route_path) +
-            pp_str_field_len("http_client", def->http_client) +
-            pp_str_field_len("http_base_url", def->http_base_url);
-    for (const char **kv = def->extra_props; kv && kv[0] && kv[SKIP_ONE]; kv += PAIR_LEN) {
-        need += pp_str_field_len(kv[0], kv[SKIP_ONE]);
-    }
-    if (def->fingerprint && def->fingerprint_k > 0) {
-        need += CBM_MINHASH_HEX_LEN + CBM_MINHASH_JSON_OVERHEAD + SKIP_ONE;
-    }
-    if (def->structural_profile) {
-        need += CBM_AST_PROFILE_BUF + pp_str_field_len("sp", def->structural_profile) + SKIP_ONE;
-    }
-    if (def->body_tokens) {
-        need += CBM_SZ_512 + pp_str_field_len("bt", def->body_tokens) + SKIP_ONE;
-    }
-    need += PP_ESC_SPACE; /* the closing '}' + NUL */
-    if (need <= *size) {
-        return stack;
-    }
-    char *buf = cbm_alloc(CBM_MEM_CLASS_GBUF_STRING, need);
-    if (!buf) {
-        return stack;
-    }
-    *size = need;
-    return buf;
-}
 
 /* Insert one definition node (and its route if present) into the local gbuf. */
 static void insert_def_into_gbuf(extract_worker_state_t *ws, const cbm_stem_marks_t *marks,
                                  const cbm_file_info_t *fi, CBMDefinition *def) {
     char stack[CBM_SZ_2K];
-    size_t props_size = sizeof(stack);
-    char *props = pp_props_buf(def, stack, &props_size);
-    build_def_props(props, props_size, def);
+    char *props = cbm_definition_props(def, stack, sizeof(stack));
     const char *rel = def->file_path ? def->file_path : fi->rel_path;
     char marked[CBM_SZ_4K];
     const char *qn = def->label && strcmp(def->label, "Module") == 0
@@ -856,22 +528,18 @@ static void log_extract_done(int pos, uint64_t ms, int defs, const char *path) {
     }
 }
 
-/* One back-pressure cycle: reclaim this thread's freed pages, then nap in
- * bounded 3 ms steps while the process stays over budget. Counted for test
- * observability. Returns true when the FULL cycle elapsed still over budget —
- * the resident floor, not in-flight transients, holds the memory. */
-static bool pp_backpressure_cycle_still_over(extract_ctx_t *ec) {
+static void pp_begin_backpressure_cycle(void) {
     cbm_mem_collect();
     atomic_fetch_add_explicit(&g_bp_nap_cycles, SKIP_ONE, memory_order_relaxed);
-    int bp = 0;
-    for (; bp < PP_BACKPRESSURE_MAX_SPINS && cbm_mem_over_budget() &&
-           !atomic_load_explicit(ec->cancelled, memory_order_relaxed) &&
-           !atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed);
-         bp++) {
-        struct timespec nap = {0, PP_BACKPRESSURE_NAP_NS};
-        cbm_nanosleep(&nap, NULL);
-    }
-    return bp == PP_BACKPRESSURE_MAX_SPINS && cbm_mem_over_budget();
+}
+
+static void pp_backpressure_nap(uint32_t nanoseconds) {
+    struct timespec nap = {0, (long)nanoseconds};
+    cbm_nanosleep(&nap, NULL);
+}
+
+static void pp_confirm_backpressure_futile(void) {
+    cbm_log_warn("mem.backpressure.futile", "action", "confirm");
 }
 
 /* Decision A (#1997 #832): back-pressure was futile and the confirmation
@@ -890,11 +558,6 @@ static void pp_fail_whole_over_budget(extract_ctx_t *ec) {
 }
 
 /* ── Spill / admission control ──────────────────────────────────────── */
-
-/* Spill mode is entered this fraction short of the budget: 1/16 = 6.25%,
- * ~940 MB at 15 GB, above the 4% the kernel's in-flight files were measured
- * to carry past the line. */
-enum { PP_SPILL_EARLY_DIV = 16 };
 
 /* CBM_MEM_SPILL=1 forces spill mode from the first file (tests, small
  * machines); CBM_MEM_SPILL=0 keeps results in memory even over budget. Read
@@ -1091,8 +754,7 @@ enum {
     PP_POST_BYTES_PER_FILE = 8192, /* per-file tables: modules, surfaces, imports */
 };
 
-static size_t pp_post_extract_growth(const extract_ctx_t *ec, int64_t *defs_out,
-                                     int64_t *refs_out) {
+static void pp_post_extract_growth(const extract_ctx_t *ec, cbm_post_join_spill_growth_t *out) {
     int64_t defs = 0;
     int64_t refs = 0;
     for (int i = 0; i < ec->file_count; i++) {
@@ -1102,43 +764,75 @@ static size_t pp_post_extract_growth(const extract_ctx_t *ec, int64_t *defs_out,
             refs += (int64_t)r->calls.count + r->usages.count;
         }
     }
-    *defs_out = defs;
-    *refs_out = refs;
-    return (size_t)defs * PP_POST_BYTES_PER_DEF + (size_t)refs * PP_POST_BYTES_PER_REF +
-           (size_t)ec->file_count * PP_POST_BYTES_PER_FILE;
+    *out = (cbm_post_join_spill_growth_t){
+        .growth = (size_t)defs * PP_POST_BYTES_PER_DEF + (size_t)refs * PP_POST_BYTES_PER_REF +
+                  (size_t)ec->file_count * PP_POST_BYTES_PER_FILE,
+        .defs = defs,
+        .refs = refs,
+    };
 }
 
-/* Enter spill mode at extraction end when the projected post-extraction growth
- * would carry the charge over the latch; the final sweep then parks every
- * cached result before registry build. No-op when spill is already on, not
- * allowed for this owner, or no budget is set. */
-static void pp_spill_if_projected_over(extract_ctx_t *ec) {
-    size_t budget = cbm_mem_budget();
-    if (budget == 0 || !ec->pctx || !ec->pctx->spill_allowed || !pp_spill_allowed(ec) ||
-        pp_spill_active(ec) || atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed)) {
-        return;
-    }
-    int64_t defs = 0;
-    int64_t refs = 0;
-    size_t growth = pp_post_extract_growth(ec, &defs, &refs);
-    size_t charged = cbm_mem_charged();
-    size_t line = budget - budget / PP_SPILL_EARLY_DIV;
-    bool spill = growth > line || charged > line - growth;
+static size_t pp_post_join_budget(const extract_ctx_t *ec) {
+    (void)ec;
+    return cbm_mem_budget();
+}
+
+static bool pp_post_join_has_owner(const extract_ctx_t *ec) {
+    return ec->pctx != NULL;
+}
+
+static bool pp_post_join_owner_allows(const extract_ctx_t *ec) {
+    return ec->pctx->spill_allowed;
+}
+
+static size_t pp_post_join_charged(const extract_ctx_t *ec) {
+    (void)ec;
+    return cbm_mem_charged();
+}
+
+static void pp_report_post_extract_projection(const extract_ctx_t *ec,
+                                              const cbm_post_join_spill_growth_t *sample,
+                                              size_t charged, size_t line, bool spill) {
     const size_t mb = (size_t)1024 * 1024;
     char v[6][CBM_SZ_32];
     snprintf(v[0], sizeof(v[0]), "%zu", charged / mb);
-    snprintf(v[1], sizeof(v[1]), "%zu", growth / mb);
+    snprintf(v[1], sizeof(v[1]), "%zu", sample->growth / mb);
     snprintf(v[2], sizeof(v[2]), "%zu", line / mb);
-    snprintf(v[3], sizeof(v[3]), "%lld", (long long)defs);
-    snprintf(v[4], sizeof(v[4]), "%lld", (long long)refs);
+    snprintf(v[3], sizeof(v[3]), "%lld", (long long)sample->defs);
+    snprintf(v[4], sizeof(v[4]), "%lld", (long long)sample->refs);
     snprintf(v[5], sizeof(v[5]), "%d", ec->file_count);
     cbm_log_info("mem.post_extract.projection", "charged_mb", v[0], "growth_mb", v[1], "line_mb",
                  v[2], "defs", v[3], "refs", v[4], "files", v[5], "decision",
                  spill ? "spill" : "keep");
-    if (spill) {
-        pp_spill_enter(ec, "post_extract_projection");
-    }
 }
+
+static void pp_post_join_enter(extract_ctx_t *ec) {
+    pp_spill_enter(ec, "post_extract_projection");
+}
+
+/* Park every result still cached before the phases that cannot park (registry
+ * build, resolve, semantic work) inherit them. Worker sweeps only run when
+ * they observe over-budget pressure, so even early spill may leave cached
+ * results here. */
+static void pp_post_join_sweep(extract_ctx_t *ec) {
+    int parked = pp_spill_sweep(ec, 0);
+    cbm_log_info("mem.spill.final_sweep", "parked", itoa_log(parked), "charged_mb",
+                 itoa_log((int)(cbm_mem_charged() / ((size_t)1024 * 1024))));
+}
+
+static bool pp_post_join_has_store(const extract_ctx_t *ec) {
+    return ec->pctx && ec->pctx->spill;
+}
+
+static void pp_post_join_report_stats(extract_ctx_t *ec) {
+    int64_t parked = 0;
+    int64_t bytes = 0;
+    cbm_result_spill_stats(ec->pctx->spill, &parked, &bytes, NULL);
+    cbm_log_info("mem.spill.extract_done", "parked", itoa_log((int)parked), "mb",
+                 itoa_log((int)(bytes / (1024 * 1024))));
+}
+
+static bool pp_extract_aborted(const extract_ctx_t *ec);
 
 /* Diagnostic (CBM_MEM_PHASES=1): where does the charge go between the
  * near-budget latch and the first over-budget observation? One line per
@@ -1170,397 +864,331 @@ static void pp_charge_probe(extract_ctx_t *ec, bool over) {
     cbm_mem_class_log(first_over ? "charge.first_over" : "charge.step");
 }
 
-static void extract_worker(int worker_id, void *ctx_ptr) {
-    extract_ctx_t *ec = ctx_ptr;
+static void pp_start_extract_worker(extract_ctx_t *ec, int worker_id) {
     extract_worker_state_t *ws = &ec->workers[worker_id];
-
-    /* Lazy gbuf creation */
     if (!ws->local_gbuf) {
         ws->local_gbuf = cbm_gbuf_new_worker(ec->project_name, ec->repo_path, ec->shared_ids);
     }
+}
 
-    /* Pull files from shared atomic counter */
-    while (SKIP_ONE) {
-        int sort_pos =
-            atomic_fetch_add_explicit(&ec->next_file_idx, SKIP_ONE, memory_order_relaxed);
-        if (sort_pos >= ec->file_count) {
-            break;
-        }
-        cbm_scale_tick(&ec->scale, sort_pos);
-        if (atomic_load_explicit(ec->cancelled, memory_order_relaxed) ||
-            atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed)) {
-            break;
-        }
+static void pp_finish_extract_worker(void) {
+    cbm_work_arena_release();
+    cbm_slab_destroy_thread();
+    cbm_kind_in_set_free_cache();
+}
 
-        /* Memory back-pressure (large repos): if the process is over its RSS
-         * budget, reclaim this thread's freed pages and nap so peer workers can
-         * finish their current file and return memory before this worker adds
-         * another parse working set. Caps the concurrent extraction transient
-         * near the budget instead of letting all workers parse their biggest
-         * files at once. Self-disabling when the budget is unset (tests) or RSS
-         * is under budget; bounded spins avoid deadlock when the resident graph
-         * is itself near budget.
-         *
-         * Futility latch: when a FULL nap cycle ends still over budget, the
-         * resident floor — not transients — holds the memory; napping again on
-         * the next pull cannot reclaim it and only idles workers (linux kernel:
-         * one full cycle per pull ≈ 390 s at 79% avg CPU). The worker that
-         * latches bp_futile (0→1) runs ONE confirmation cycle while its peers
-         * skip the nap. A confirmation that ends under budget re-arms the gate
-         * (RSS drained after all); one that still ends over budget fails the
-         * attempt whole (decision A, #1997 #832): every worker stops pulling,
-         * extract returns CBM_PIPELINE_ABORT_OVER_BUDGET, nothing is published
-         * and the previously serving index keeps answering. */
-        if (cbm_mem_budget() > 0) {
-            bool over = cbm_mem_over_budget();
-            pp_charge_probe(ec, over);
-            /* Anticipation: the gate sees the crossing per file pull, and the
-             * workers' in-flight files carry the charge past the line before
-             * the first sweep lands (kernel, 15 GB budget: high-water 15.65
-             * GB, 4% over, all of it set in that window). Spill mode is
-             * entered PP_SPILL_EARLY_DIV-th short of the budget, so results
-             * stop accumulating in memory while the headroom still covers the
-             * in-flight work. The nap / futility path still keys on the
-             * budget itself. */
-            if (!over && !pp_spill_active(ec)) {
-                size_t budget = cbm_mem_budget();
-                if (cbm_mem_charged() > budget - budget / PP_SPILL_EARLY_DIV) {
-                    pp_spill_enter(ec, "near_budget");
-                }
-            }
-            /* The MACHINE can be out of memory while our own charge sits well
-             * under the budget: measured 2026-09-18 on a 48 GB host, 22 GB
-             * charged against a 24 GB budget, and the OS killed the worker
-             * anyway because a VM held the rest. Spill on real scarcity too.
-             * RELIEF ONLY — `over` is deliberately NOT set from this, so the
-             * futility/abort path below stays keyed to OUR budget. Another
-             * process's allocation spike must never fail this run.
-             * The cheap charge comparison guards the syscall, so the pressure
-             * query costs nothing until we are already in the danger zone. */
-            if (!pp_spill_active(ec) && cbm_mem_charged() > cbm_mem_budget() / 2 &&
-                cbm_mem_system_under_pressure()) {
-                pp_spill_enter(ec, "system_pressure");
-                (void)pp_spill_sweep(ec, worker_id);
-            }
-            bool settling = false;
-            if (over) {
-                /* Admission control, first response: park what can be parked.
-                 * Only what is still over budget after that -- the floor --
-                 * reaches the nap / futility / abort path below, and only
-                 * once nothing is left to park anywhere. */
-                pp_spill_enter(ec, "over_budget");
-                int parked = pp_spill_sweep(ec, worker_id);
-                over = cbm_mem_over_budget();
-                if (over && pp_spill_active(ec) && (parked > 0 || pp_spill_work_remains(ec))) {
-                    over = false; /* memory is still on its way down */
-                    settling = true;
-                }
-            }
-            bool futile = atomic_load_explicit(&ec->bp_futile, memory_order_relaxed) != 0;
-            if (over && !futile) {
-                /* Act only on the 0→1 transition: all workers race into the
-                 * gate before anyone latches, so a plain store would confirm
-                 * (and WARN) once per worker. */
-                if (pp_backpressure_cycle_still_over(ec) &&
-                    atomic_exchange_explicit(&ec->bp_futile, 1, memory_order_relaxed) == 0) {
-                    cbm_log_warn("mem.backpressure.futile", "action", "confirm");
-                    if (pp_backpressure_cycle_still_over(ec)) {
-                        pp_fail_whole_over_budget(ec);
-                    } else {
-                        atomic_store_explicit(&ec->bp_futile, 0, memory_order_relaxed);
-                    }
-                }
-            } else if (!over && !settling && futile) {
-                /* Re-arm only on a genuine under-budget reading. A reading the
-                 * spill shortcut produced ("still on its way down") is not
-                 * one: re-arming on it made the next over-budget pull pay a
-                 * full nap cycle again -- the gate re-paid per pull that
-                 * pipeline_backpressure_futile_nap_disengages guards against
-                 * (TSan lane on PR #2202: 8 cycles against a bound of 7). */
-                atomic_store_explicit(&ec->bp_futile, 0, memory_order_relaxed);
-            }
-        }
-        if (atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed)) {
-            break;
-        }
+static void pp_profile_extract_claim(extract_ctx_t *ec, int sort_pos) {
+    cbm_scale_tick(&ec->scale, sort_pos);
+}
 
-        int file_idx = ec->sorted[sort_pos].idx;
-        const cbm_file_info_t *fi = &ec->files[file_idx];
-        pp_err_list_t *errs = ec->err_lists ? &ec->err_lists[worker_id] : NULL;
+static bool pp_extract_cancelled(const extract_ctx_t *ec) {
+    return atomic_load_explicit(ec->cancelled, memory_order_relaxed) != 0;
+}
 
-        /* Crash-quarantine skip (Stage 3c): a file the supervisor pinned as a
-         * crasher must never be extracted again. Record it as a phase="crash"
-         * skip in this worker's list (merged into the pipeline's file-error list
-         * later, surfacing in skipped[]) and move on — the good files still
-         * index and status stays "indexed". No-op unless the supervisor set
-         * CBM_INDEX_QUARANTINE_FILE. Covers the parallel path; the supervisor's
-         * single-threaded recovery run instead takes the sequential path
-         * (pass_definitions.c), and cbm_extract_file's hard guard backstops both. */
-        if (cbm_index_is_quarantined(fi->rel_path)) {
-            const char *phase = cbm_index_quarantine_phase(fi->rel_path);
-            if (!phase) {
-                phase = "crash";
+static bool pp_extract_aborted(const extract_ctx_t *ec) {
+    return atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed) != 0;
+}
+
+static void pp_extract_file(extract_ctx_t *ec, int worker_id, int file_idx, int sort_pos) {
+    extract_worker_state_t *ws = &ec->workers[worker_id];
+    const cbm_file_info_t *fi = &ec->files[file_idx];
+    pp_err_list_t *errs = ec->err_lists ? &ec->err_lists[worker_id] : NULL;
+
+    /* Crash-quarantine skip (Stage 3c): a file the supervisor pinned as a
+     * crasher must never be extracted again. Record it as a phase="crash"
+     * skip in this worker's list (merged into the pipeline's file-error list
+     * later, surfacing in skipped[]) and move on — the good files still
+     * index and status stays "indexed". No-op unless the supervisor set
+     * CBM_INDEX_QUARANTINE_FILE. Covers the parallel path; the supervisor's
+     * single-threaded recovery run instead takes the sequential path
+     * (pass_definitions.c), and cbm_extract_file's hard guard backstops both. */
+    if (cbm_index_is_quarantined(fi->rel_path)) {
+        const char *phase = cbm_index_quarantine_phase(fi->rel_path);
+        if (!phase) {
+            phase = "crash";
+        }
+        const char *reason = (strcmp(phase, "hang") == 0)    ? "quarantined after hang"
+                             : (strcmp(phase, "error") == 0) ? "quarantined after error"
+                                                             : "quarantined after crash";
+        pp_err_add(errs, fi->rel_path, reason, phase);
+        ws->errors++;
+        (void)cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, NULL);
+        return;
+    }
+
+    /* Read + extract */
+    int source_len = 0;
+    long file_size = 0;
+    cbm_read_status_t rst = CBM_READ_OK;
+    char *source = read_file(fi->path, &source_len, &file_size, &rst);
+    if (!source) {
+        ws->errors++;
+        if (rst == CBM_READ_OVERSIZED) {
+            /* Never a silent drop: record the oversized skip + a throttled
+             * WARN so the file surfaces in the response/logfile. */
+            long cap = cbm_max_file_bytes();
+            char reason[96];
+            snprintf(reason, sizeof(reason), "oversized (%lld MB > %lld MB)",
+                     (long long)(file_size / (CBM_SZ_1K * CBM_SZ_1K)),
+                     (long long)(cap / (CBM_SZ_1K * CBM_SZ_1K)));
+            pp_err_add(errs, fi->rel_path, reason, "oversized");
+            if (atomic_fetch_add_explicit(&ec->oversized_warned, SKIP_ONE,
+                                          memory_order_relaxed) < PP_OVERSIZED_WARN_MAX) {
+                cbm_log_warn("index.file_oversized", "path", fi->rel_path, "size_mb",
+                             itoa_log((int)(file_size / (CBM_SZ_1K * CBM_SZ_1K))), "cap_mb",
+                             itoa_log((int)(cap / (CBM_SZ_1K * CBM_SZ_1K))));
             }
-            const char *reason = (strcmp(phase, "hang") == 0)    ? "quarantined after hang"
-                                 : (strcmp(phase, "error") == 0) ? "quarantined after error"
-                                                                 : "quarantined after crash";
-            pp_err_add(errs, fi->rel_path, reason, phase);
-            ws->errors++;
+        } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
+            pp_err_add(errs, fi->rel_path, "read failed", "read");
+        }
+        if (rst != CBM_READ_EMPTY) {
             (void)cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, NULL);
-            continue;
         }
+        return;
+    }
 
-        /* Read + extract */
-        int source_len = 0;
-        long file_size = 0;
-        cbm_read_status_t rst = CBM_READ_OK;
-        char *source = read_file(fi->path, &source_len, &file_size, &rst);
-        if (!source) {
-            ws->errors++;
-            if (rst == CBM_READ_OVERSIZED) {
-                /* Never a silent drop: record the oversized skip + a throttled
-                 * WARN so the file surfaces in the response/logfile. */
-                long cap = cbm_max_file_bytes();
-                char reason[96];
-                snprintf(reason, sizeof(reason), "oversized (%lld MB > %lld MB)",
-                         (long long)(file_size / (CBM_SZ_1K * CBM_SZ_1K)),
-                         (long long)(cap / (CBM_SZ_1K * CBM_SZ_1K)));
-                pp_err_add(errs, fi->rel_path, reason, "oversized");
-                if (atomic_fetch_add_explicit(&ec->oversized_warned, SKIP_ONE,
-                                              memory_order_relaxed) < PP_OVERSIZED_WARN_MAX) {
-                    cbm_log_warn("index.file_oversized", "path", fi->rel_path, "size_mb",
-                                 itoa_log((int)(file_size / (CBM_SZ_1K * CBM_SZ_1K))), "cap_mb",
-                                 itoa_log((int)(cap / (CBM_SZ_1K * CBM_SZ_1K))));
-                }
-            } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
-                pp_err_add(errs, fi->rel_path, "read failed", "read");
-            }
-            if (rst != CBM_READ_EMPTY) {
-                (void)cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, NULL);
-            }
-            continue;
-        }
+    /* Per-file start log: shows which file each worker is processing.
+     * Critical for diagnosing stuck workers on large vendored files.
+     *
+     * Under a crash-durable log (i.e. a supervised worker) EVERY file gets
+     * its line, not just the first rounds. That log is the only evidence a
+     * contained crash or a kill leaves behind, and #1145/#1130 are
+     * unattributable precisely because it never named the file that was in
+     * flight — the run ends with the culprit still on the last lines. One
+     * line per file, never per node. */
+    if (sort_pos < PP_LOG_THRESH || /* first 2 rounds of workers = most interesting */
+        cbm_log_crash_durable()) {
+        cbm_log_info("parallel.extract.file.start", "pos", itoa_log(sort_pos), "size_kb",
+                     itoa_log(source_len / CBM_SZ_1K), "path", fi->rel_path);
+    }
 
-        /* Per-file start log: shows which file each worker is processing.
-         * Critical for diagnosing stuck workers on large vendored files.
-         *
-         * Under a crash-durable log (i.e. a supervised worker) EVERY file gets
-         * its line, not just the first rounds. That log is the only evidence a
-         * contained crash or a kill leaves behind, and #1145/#1130 are
-         * unattributable precisely because it never named the file that was in
-         * flight — the run ends with the culprit still on the last lines. One
-         * line per file, never per node. */
-        if (sort_pos < PP_LOG_THRESH || /* first 2 rounds of workers = most interesting */
-            cbm_log_crash_durable()) {
-            cbm_log_info("parallel.extract.file.start", "pos", itoa_log(sort_pos), "size_kb",
-                         itoa_log(source_len / CBM_SZ_1K), "path", fi->rel_path);
-        }
+    uint64_t file_t0 = extract_now_ns();
 
-        uint64_t file_t0 = extract_now_ns();
+    /* Export XML uses the same cache slot as every physical file, so its
+     * generated classes are composed before entering the common registry
+     * and resolution lifecycle. */
+    CBMFileResult *result =
+        cbm_pipeline_test_force_extract_null(ec->pctx, fi->language) ? NULL
+        : fi->language == CBM_LANG_OBJECTSCRIPT_EXPORT
+            ? cbm_pipeline_extract_objectscript_export(source, source_len, ec->project_name,
+                                                       fi->rel_path, ec->macro_table,
+                                                       ec->return_type_table)
+            : cbm_extract_file_ex_with_tests_cancellable(
+                  source, source_len, fi->language, ec->project_name, fi->rel_path,
+                  CBM_EXTRACT_BUDGET, NULL, NULL, ec->macro_table, ec->return_type_table,
+                  ec->pctx->test_declarations, ec->cancelled);
 
-        /* Export XML uses the same cache slot as every physical file, so its
-         * generated classes are composed before entering the common registry
-         * and resolution lifecycle. */
-        CBMFileResult *result =
-            cbm_pipeline_test_force_extract_null(ec->pctx, fi->language) ? NULL
-            : fi->language == CBM_LANG_OBJECTSCRIPT_EXPORT
-                ? cbm_pipeline_extract_objectscript_export(source, source_len, ec->project_name,
-                                                           fi->rel_path, ec->macro_table,
-                                                           ec->return_type_table)
-                : cbm_extract_file_ex_with_tests(source, source_len, fi->language, ec->project_name,
-                                                 fi->rel_path, CBM_EXTRACT_BUDGET, NULL, NULL,
-                                                 ec->macro_table, ec->return_type_table,
-                                                 ec->pctx->test_declarations);
+    uint64_t file_elapsed_ms = (extract_now_ns() - file_t0) / PP_USEC_PER_MS;
 
-        uint64_t file_elapsed_ms = (extract_now_ns() - file_t0) / PP_USEC_PER_MS;
-
-        if (!cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, result)) {
-            cbm_free_result(result);
-            free_source(source);
-            cbm_destroy_thread_parser();
-            cbm_slab_reclaim();
-            cbm_mem_collect();
-            continue;
-        }
-        if (!result) {
-            log_extract_fail(sort_pos, file_elapsed_ms, fi->rel_path);
-            free_source(source);
-            ws->errors++;
-            pp_err_add(errs, fi->rel_path, "extract failed", "extract");
-            continue;
-        }
-        if (result->has_test_definition_owners && result->lsp_skipped) {
-            cbm_pipeline_test_owner_error(result);
-        }
-        if (!cbm_pipeline_test_result_ok(ec->pctx, result)) {
-            cbm_free_result(result);
-            free_source(source);
-            cbm_destroy_thread_parser();
-            cbm_slab_reclaim();
-            cbm_mem_collect();
-            continue;
-        }
-        log_extract_done(sort_pos, file_elapsed_ms, result->defs.count, fi->rel_path);
-
-        /* Consume the previously-ignored has_error flag: a parse timeout / parse
-         * failure / unsupported-grammar result carries no defs but must still be
-         * reported (phase "extract", reason = the extractor's message). The empty
-         * result flows through unchanged below (the defs loop is a no-op). */
-        if (result->has_error) {
-            pp_err_add(errs, fi->rel_path, result->error_msg ? result->error_msg : "extract failed",
-                       "extract");
-            ws->errors++;
-        } else if (result->parse_incomplete) {
-            /* Best-effort parse-coverage signal (#963): the file WAS indexed,
-             * but its tree contains ERROR/MISSING regions whose constructs are
-             * silently absent from the graph. Neither phase is a skip — both
-             * are recorded separately from skipped[] by the MCP layer.
-             * "parse_unusable" means one range covers so much of the file that
-             * naming the lines helps nobody; see parse_unusable in cbm.h. */
-            pp_err_add(errs, fi->rel_path, result->error_ranges ? result->error_ranges : "unknown",
-                       result->parse_unusable ? "parse_unusable" : "parse_partial");
-        }
-        if (result->test_declarations_degraded) {
-            /* Degraded per file, not the index; see pass_definitions.c. */
-            pp_err_add(errs, fi->rel_path,
-                       cbm_test_extract_status_message(result->test_declarations_degraded_status),
-                       "test_declarations");
-        }
-        /* A truncated walk is a coverage gap like a partial parse, and until now
-         * it was the only one we kept to ourselves: result->walk_truncated was
-         * set and never read by anything, so a file the walk abandoned halfway
-         * was reported as fully indexed. Say how far it got — "walked 812k of
-         * 3.4M nodes" is the difference between a graph with a known hole and a
-         * graph that quietly lies about its coverage. Independent of the
-         * branches above: a truncated walk is not a parse error. */
-        if (result->walk_truncated) {
-            char how_far[CBM_SZ_64];
-            snprintf(how_far, sizeof(how_far), "%u/%u nodes walked", result->walk_nodes_visited,
-                     result->tree_nodes);
-            pp_err_add(errs, fi->rel_path, how_far, "walk_truncated");
-        } else if (result->lsp_skipped && !result->has_error) {
-            /* has_error already recorded its precise cause above. Indexed, but without the per-file
-             * and cross-file LSP refinement: the same kind of hole from the other direction.
-             * Nothing in production sets this any more except a truncated walk (handled above) and
-             * the test seam — it is reported anyway, so that if something sets it again the gap
-             * arrives named, not silent. */
-            char size_text[CBM_SZ_64];
-            snprintf(size_text, sizeof(size_text), "%u nodes", result->tree_nodes);
-            pp_err_add(errs, fi->rel_path, size_text, "lsp_skipped");
-        }
-
-        /* Create definition nodes in local gbuf */
-        for (int d = 0; d < result->defs.count; d++) {
-            CBMDefinition *def = &result->defs.items[d];
-            if (def->qualified_name && def->name) {
-                insert_def_into_gbuf(ws, ec->pctx ? ec->pctx->stem_marks : NULL, fi, def);
-            }
-        }
-
-        /* Free TSTree immediately — arena strings survive for registry+resolve.
-         * This makes slab reset safe: tree-sitter's internal nodes (in slab)
-         * are released before the slab is bulk-reclaimed. */
-        cbm_free_tree(result);
-
-        /* Detect and parse manifest files for package map */
-        {
-            const char *bn = strrchr(fi->rel_path, '/');
-            cbm_pkgmap_try_parse(bn ? bn + SKIP_ONE : fi->rel_path, fi->rel_path, source,
-                                 source_len, &ec->pkg_entries[worker_id]);
-        }
-
-        /* Retain source bytes in result->arena so the fused cross-file LSP
-         * step in resolve_worker can re-parse without re-reading from disk.
-         * Bounded per-file (retain_per_file_max_bytes) and by a project-wide
-         * budget (retain_total_budget_bytes) to bound peak RSS — see the
-         * retention-cap comment at the top of this file. A file DROPPED here
-         * is NOT lost to cross-file resolution: resolve_worker re-reads it on
-         * demand (bounded, freed immediately). WARN once per run so the
-         * operator knows retention was capped (index.retain_capped). */
-        if (ec->retain_sources && source_len > 0) {
-            bool dropped = false;
-            if ((size_t)source_len > ec->retain_per_file_max_bytes) {
-                dropped = true; /* over the per-file cap */
-            } else {
-                int64_t prior = atomic_fetch_add_explicit(&ec->retained_bytes, (int64_t)source_len,
-                                                          memory_order_relaxed);
-                if ((size_t)(prior + (int64_t)source_len) <= ec->retain_total_budget_bytes) {
-                    char *copy = (char *)cbm_arena_alloc(&result->arena, (size_t)source_len + 1);
-                    if (copy) {
-                        memcpy(copy, source, (size_t)source_len);
-                        copy[source_len] = '\0';
-                        result->source = copy;
-                        result->source_len = source_len;
-                    } else {
-                        /* Arena OOM — not a cap drop; re-read still covers
-                         * cross-file resolution, so don't emit the WARN. */
-                        atomic_fetch_sub_explicit(&ec->retained_bytes, (int64_t)source_len,
-                                                  memory_order_relaxed);
-                    }
-                } else {
-                    atomic_fetch_sub_explicit(&ec->retained_bytes, (int64_t)source_len,
-                                              memory_order_relaxed);
-                    dropped = true; /* project-wide budget exhausted */
-                }
-            }
-            if (dropped &&
-                atomic_exchange_explicit(&ec->retain_cap_warned, 1, memory_order_relaxed) == 0) {
-                cbm_log_warn("index.retain_capped", "path", fi->rel_path ? fi->rel_path : "?",
-                             "bytes", itoa_log((int)source_len));
-            }
-        }
-
-        /* Free source buffer — extraction captured everything needed,
-         * and the retention copy (if any) lives in result->arena. */
+    if (!cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, result)) {
+        cbm_free_result(result);
         free_source(source);
-
-        /* Everything this file will ever contribute has been written; drop
-         * the working arena (node-text copies, abandoned array generations)
-         * and keep only the reachable result. See cbm_result_compact. */
-        cbm_result_compact(result);
-
-        /* Cache result (arena + extracted data, no tree) for Phase 3B and
-         * Phase 4 -- or park it straight to disk in spill mode. */
-        if (pp_spill_active(ec) &&
-            cbm_result_spill_park(ec->pctx->spill, worker_id, file_idx, result)) {
-            if (ec->slot_state) {
-                atomic_store_explicit(&ec->slot_state[file_idx], (uint8_t)2, memory_order_release);
-            }
-        } else {
-            ec->result_cache[file_idx] = result;
-            if (ec->slot_state) {
-                atomic_store_explicit(&ec->slot_state[file_idx], (uint8_t)1, memory_order_release);
-            }
-        }
-
-        /* Progress logging: log every 10 files (atomic read, no contention) */
-        if ((sort_pos + SKIP_ONE) % PP_LOG_INTERVAL == 0 || sort_pos + SKIP_ONE == ec->file_count) {
-            cbm_log_info("parallel.extract.progress", "done", itoa_log(sort_pos + SKIP_ONE),
-                         "total", itoa_log(ec->file_count));
-        }
-
-        /* Reclaim all slab + tier2 memory between files.
-         *
-         * After cbm_free_tree(result), all tree nodes are on free lists.
-         * We then destroy the parser (frees its internal allocations too),
-         * leaving ZERO live slab/tier2 pointers. At that point, we can
-         * safely munmap/free every page, bounding peak memory per-file
-         * instead of accumulating across all 644 files.
-         *
-         * get_thread_parser() in cbm_extract_file will create a fresh
-         * parser for the next file — cost is microseconds vs seconds
-         * for parsing. This prevents unbounded memory accumulation and works
-         * identically on macOS, Linux, and Windows. */
         cbm_destroy_thread_parser();
         cbm_slab_reclaim();
         cbm_mem_collect();
+        return;
+    }
+    if (!result) {
+        log_extract_fail(sort_pos, file_elapsed_ms, fi->rel_path);
+        free_source(source);
+        ws->errors++;
+        pp_err_add(errs, fi->rel_path, "extract failed", "extract");
+        return;
+    }
+    if (result->has_test_definition_owners && result->lsp_skipped) {
+        cbm_pipeline_test_owner_error(result);
+    }
+    if (!cbm_pipeline_test_result_ok(ec->pctx, result)) {
+        cbm_free_result(result);
+        free_source(source);
+        cbm_destroy_thread_parser();
+        cbm_slab_reclaim();
+        cbm_mem_collect();
+        return;
+    }
+    log_extract_done(sort_pos, file_elapsed_ms, result->defs.count, fi->rel_path);
+
+    /* Consume the previously-ignored has_error flag: a parse timeout / parse
+     * failure / unsupported-grammar result carries no defs but must still be
+     * reported (phase "extract", reason = the extractor's message). The empty
+     * result flows through unchanged below (the defs loop is a no-op). */
+    if (result->has_error) {
+        pp_err_add(errs, fi->rel_path, result->error_msg ? result->error_msg : "extract failed",
+                   "extract");
+        ws->errors++;
+    } else if (result->parse_incomplete) {
+        /* Best-effort parse-coverage signal (#963): the file WAS indexed,
+         * but its tree contains ERROR/MISSING regions whose constructs are
+         * silently absent from the graph. Neither phase is a skip — both
+         * are recorded separately from skipped[] by the MCP layer.
+         * "parse_unusable" means one range covers so much of the file that
+         * naming the lines helps nobody; see parse_unusable in cbm.h. */
+        pp_err_add(errs, fi->rel_path, result->error_ranges ? result->error_ranges : "unknown",
+                   result->parse_unusable ? "parse_unusable" : "parse_partial");
+    }
+    if (result->test_declarations_degraded) {
+        /* Degraded per file, not the index; see pass_definitions.c. */
+        pp_err_add(errs, fi->rel_path,
+                   cbm_test_extract_status_message(result->test_declarations_degraded_status),
+                   "test_declarations");
+    }
+    /* A truncated walk is a coverage gap like a partial parse, and until now
+     * it was the only one we kept to ourselves: result->walk_truncated was
+     * set and never read by anything, so a file the walk abandoned halfway
+     * was reported as fully indexed. Say how far it got — "walked 812k of
+     * 3.4M nodes" is the difference between a graph with a known hole and a
+     * graph that quietly lies about its coverage. Independent of the
+     * branches above: a truncated walk is not a parse error. */
+    if (result->walk_truncated) {
+        char how_far[CBM_SZ_64];
+        snprintf(how_far, sizeof(how_far), "%u/%u nodes walked", result->walk_nodes_visited,
+                 result->tree_nodes);
+        pp_err_add(errs, fi->rel_path, how_far, "walk_truncated");
+    } else if (result->lsp_skipped && !result->has_error) {
+        /* has_error already recorded its precise cause above. Indexed, but without the per-file
+         * and cross-file LSP refinement: the same kind of hole from the other direction.
+         * Nothing in production sets this any more except a truncated walk (handled above) and
+         * the test seam — it is reported anyway, so that if something sets it again the gap
+         * arrives named, not silent. */
+        char size_text[CBM_SZ_64];
+        snprintf(size_text, sizeof(size_text), "%u nodes", result->tree_nodes);
+        pp_err_add(errs, fi->rel_path, size_text, "lsp_skipped");
     }
 
-    /* Final cleanup (parser already destroyed in loop, just slab state) */
-    cbm_work_arena_release(); /* the working arena kept between files */
-    cbm_slab_destroy_thread();
-    cbm_kind_in_set_free_cache(); /* free this worker thread's node-type bitset cache */
+    /* Create definition nodes in local gbuf */
+    for (int d = 0; d < result->defs.count; d++) {
+        CBMDefinition *def = &result->defs.items[d];
+        if (def->qualified_name && def->name) {
+            insert_def_into_gbuf(ws, ec->pctx ? ec->pctx->stem_marks : NULL, fi, def);
+        }
+    }
+
+    /* Free TSTree immediately — arena strings survive for registry+resolve.
+     * This makes slab reset safe: tree-sitter's internal nodes (in slab)
+     * are released before the slab is bulk-reclaimed. */
+    cbm_free_tree(result);
+
+    /* Detect and parse manifest files for package map */
+    {
+        const char *bn = strrchr(fi->rel_path, '/');
+        cbm_pkgmap_try_parse(bn ? bn + SKIP_ONE : fi->rel_path, fi->rel_path, source,
+                             source_len, &ec->pkg_entries[worker_id]);
+    }
+
+    /* Retain source bytes in result->arena so the fused cross-file LSP
+     * step in resolve_worker can re-parse without re-reading from disk.
+     * Bounded per-file (retain_per_file_max_bytes) and by a project-wide
+     * budget (retain_total_budget_bytes) to bound peak RSS — see the
+     * retention-cap comment at the top of this file. A file DROPPED here
+     * is NOT lost to cross-file resolution: resolve_worker re-reads it on
+     * demand (bounded, freed immediately). WARN once per run so the
+     * operator knows retention was capped (index.retain_capped). */
+    if (ec->retain_sources && source_len > 0) {
+        bool dropped = false;
+        if ((size_t)source_len > ec->retain_per_file_max_bytes) {
+            dropped = true; /* over the per-file cap */
+        } else {
+            int64_t prior = atomic_fetch_add_explicit(&ec->retained_bytes, (int64_t)source_len,
+                                                      memory_order_relaxed);
+            if ((size_t)(prior + (int64_t)source_len) <= ec->retain_total_budget_bytes) {
+                char *copy = (char *)cbm_arena_alloc(&result->arena, (size_t)source_len + 1);
+                if (copy) {
+                    memcpy(copy, source, (size_t)source_len);
+                    copy[source_len] = '\0';
+                    result->source = copy;
+                    result->source_len = source_len;
+                } else {
+                    /* Arena OOM — not a cap drop; re-read still covers
+                     * cross-file resolution, so don't emit the WARN. */
+                    atomic_fetch_sub_explicit(&ec->retained_bytes, (int64_t)source_len,
+                                              memory_order_relaxed);
+                }
+            } else {
+                atomic_fetch_sub_explicit(&ec->retained_bytes, (int64_t)source_len,
+                                          memory_order_relaxed);
+                dropped = true; /* project-wide budget exhausted */
+            }
+        }
+        if (dropped &&
+            atomic_exchange_explicit(&ec->retain_cap_warned, 1, memory_order_relaxed) == 0) {
+            cbm_log_warn("index.retain_capped", "path", fi->rel_path ? fi->rel_path : "?",
+                         "bytes", itoa_log((int)source_len));
+        }
+    }
+
+    /* Free source buffer — extraction captured everything needed,
+     * and the retention copy (if any) lives in result->arena. */
+    free_source(source);
+
+    /* Everything this file will ever contribute has been written; drop
+     * the working arena (node-text copies, abandoned array generations)
+     * and keep only the reachable result. See cbm_result_compact. */
+    cbm_result_compact(result);
+
+    /* Cache result (arena + extracted data, no tree) for Phase 3B and
+     * Phase 4 -- or park it straight to disk in spill mode. */
+    if (pp_spill_active(ec) &&
+        cbm_result_spill_park(ec->pctx->spill, worker_id, file_idx, result)) {
+        if (ec->slot_state) {
+            atomic_store_explicit(&ec->slot_state[file_idx], (uint8_t)2, memory_order_release);
+        }
+    } else {
+        ec->result_cache[file_idx] = result;
+        if (ec->slot_state) {
+            atomic_store_explicit(&ec->slot_state[file_idx], (uint8_t)1, memory_order_release);
+        }
+    }
+
+    /* Progress logging: log every 10 files (atomic read, no contention) */
+    if ((sort_pos + SKIP_ONE) % PP_LOG_INTERVAL == 0 || sort_pos + SKIP_ONE == ec->file_count) {
+        cbm_log_info("parallel.extract.progress", "done", itoa_log(sort_pos + SKIP_ONE),
+                     "total", itoa_log(ec->file_count));
+    }
+
+    /* Reclaim all slab + tier2 memory between files.
+     *
+     * After cbm_free_tree(result), all tree nodes are on free lists.
+     * We then destroy the parser (frees its internal allocations too),
+     * leaving ZERO live slab/tier2 pointers. At that point, we can
+     * safely munmap/free every page, bounding peak memory per-file
+     * instead of accumulating across all 644 files.
+     *
+     * get_thread_parser() in cbm_extract_file will create a fresh
+     * parser for the next file — cost is microseconds vs seconds
+     * for parsing. This prevents unbounded memory accumulation and works
+     * identically on macOS, Linux, and Windows. */
+    cbm_destroy_thread_parser();
+    cbm_slab_reclaim();
+    cbm_mem_collect();
 }
+
+static void pp_dispatch_extract_workers(int worker_count, cbm_parallel_fn fn, void *schedule) {
+    const cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
+    cbm_parallel_for(worker_count, fn, schedule, opts);
+}
+
+static const extract_schedule_ops_t extract_schedule_ops = {
+    .dispatch = pp_dispatch_extract_workers,
+    .start = pp_start_extract_worker,
+    .finish = pp_finish_extract_worker,
+    .claimed = pp_profile_extract_claim,
+    .extract_file = pp_extract_file,
+    .cancelled = pp_extract_cancelled,
+    .aborted = pp_extract_aborted,
+    .budget = cbm_mem_budget,
+    .charged = cbm_mem_charged,
+    .over_budget = cbm_mem_over_budget,
+    .system_under_pressure = cbm_mem_system_under_pressure,
+    .charge_probe = pp_charge_probe,
+    .spill_active = pp_spill_active,
+    .spill_enter = pp_spill_enter,
+    .spill_sweep = pp_spill_sweep,
+    .spill_work_remains = pp_spill_work_remains,
+    .begin_cycle = pp_begin_backpressure_cycle,
+    .nap = pp_backpressure_nap,
+    .confirm_futile = pp_confirm_backpressure_futile,
+    .fail_over_budget = pp_fail_whole_over_budget,
+};
 
 static void merge_pkg_entries(cbm_pipeline_ctx_t *ctx, cbm_pkg_entries_t *pkg_entries,
                               int worker_count) {
@@ -1587,6 +1215,101 @@ static void log_extract_mem_stats(int worker_count) {
                      itoa_log((int)(cbm_mem_budget() / mb)), "per_worker_mb",
                      itoa_log((int)(cbm_mem_worker_budget(worker_count) / mb)));
     }
+}
+
+struct cbm_extract_aggregate {
+    extract_ctx_t *extract;
+    file_sort_entry_t *sorted;
+    CBMMacroTable *macro_table;
+    struct timespec merge_started;
+};
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static CBM_TLS bool extract_merge_fault;
+
+bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending) {
+    bool previous = extract_merge_fault;
+    extract_merge_fault = pending;
+    return previous;
+}
+#endif
+
+static bool extract_has_buffer(cbm_extract_aggregate_t *run, int worker) {
+    return run->extract->workers[worker].local_gbuf != NULL;
+}
+
+static int extract_merge_buffer(cbm_extract_aggregate_t *run, int worker) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (cbm_pipeline_test_parallel_extract_merge_fault_once(false)) {
+        return CBM_NOT_FOUND;
+    }
+#endif
+    return cbm_gbuf_merge(run->extract->pctx->gbuf, run->extract->workers[worker].local_gbuf);
+}
+
+static cbm_extract_totals_t extract_release_buffer(cbm_extract_aggregate_t *run, int worker) {
+    extract_worker_state_t *state = &run->extract->workers[worker];
+    cbm_extract_totals_t totals = {.nodes = state->nodes_created, .errors = state->errors};
+    cbm_gbuf_free(state->local_gbuf);
+    return totals;
+}
+
+static void extract_finish_merge(cbm_extract_aggregate_t *run, int nodes) {
+    CBM_PROF_END_N("parallel_extract", "4_merge_gbufs_seq", run->merge_started, nodes);
+}
+
+static int extract_diagnostic_count(cbm_extract_aggregate_t *run, int worker) {
+    return run->extract->err_lists[worker].count;
+}
+
+static void extract_drain_diagnostic(cbm_extract_aggregate_t *run, int worker, int record) {
+    cbm_file_error_t *error = &run->extract->err_lists[worker].items[record];
+    cbm_pipeline_add_file_error(run->extract->pctx->pipeline, error->path, error->reason,
+                                error->phase);
+    free(error->path);
+    free(error->reason);
+    free(error->phase);
+}
+
+static void extract_release_worker_diagnostics(cbm_extract_aggregate_t *run, int worker) {
+    free(run->extract->err_lists[worker].items);
+}
+
+static void extract_release_diagnostics(cbm_extract_aggregate_t *run) {
+    free(run->extract->err_lists);
+}
+
+static void extract_merge_packages(cbm_extract_aggregate_t *run) {
+    merge_pkg_entries(run->extract->pctx, run->extract->pkg_entries, run->extract->max_workers);
+}
+
+static void extract_release_workers(cbm_extract_aggregate_t *run) {
+    cbm_aligned_free(run->extract->workers);
+    free(run->sorted);
+    cbm_macro_table_free(run->macro_table);
+}
+
+static bool extract_declarations_failed(cbm_extract_aggregate_t *run) {
+    return atomic_load(&run->extract->pctx->test_declarations_failed) != 0;
+}
+
+static bool extract_over_budget(cbm_extract_aggregate_t *run) {
+    return atomic_load(&run->extract->over_budget_abort) != 0;
+}
+
+static bool extract_aggregate_cancelled(cbm_extract_aggregate_t *run) {
+    return atomic_load(run->extract->cancelled) != 0;
+}
+
+static void extract_report_failure(cbm_extract_aggregate_t *run, bool declarations) {
+    (void)run;
+    cbm_log_error("pipeline.err", "phase",
+                  declarations ? "test_declarations_extract" : "extract_merge");
+}
+
+static void extract_report_success(cbm_extract_aggregate_t *run, int nodes, int errors) {
+    log_extract_mem_stats(run->extract->max_workers);
+    cbm_log_info("parallel.extract.done", "nodes", itoa_log(nodes), "errors", itoa_log(errors));
 }
 
 /* Forward declaration: macro table builder lives in pipeline.c (shared path). */
@@ -1645,7 +1368,7 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
         sorted[i].idx = i;
         sorted[i].size = files[i].size;
     }
-    qsort(sorted, file_count, sizeof(file_sort_entry_t), compare_by_size_desc);
+    cbm_rust_extract_sort_tasks(sorted, file_count);
     CBM_PROF_END_N("parallel_extract", "2_sort_files", t_sort, file_count);
 
     /* Allocate per-worker state (cache-line aligned via posix_memalign) */
@@ -1675,7 +1398,6 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
 
     extract_ctx_t ec = {
         .files = files,
-        .sorted = sorted,
         .file_count = file_count,
         .project_name = ctx->project_name,
         .repo_path = ctx->repo_path,
@@ -1694,12 +1416,9 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
         .macro_table = pp_macro_table,
         .return_type_table = ctx->return_type_table,
     };
-    atomic_init(&ec.next_worker_id, 0);
-    atomic_init(&ec.next_file_idx, 0);
     atomic_init(&ec.retained_bytes, 0);
     atomic_init(&ec.retain_cap_warned, 0);
     atomic_init(&ec.oversized_warned, 0);
-    atomic_init(&ec.bp_futile, 0);
     atomic_init(&ec.over_budget_abort, 0);
     atomic_init(&ec.spill_sweeps_running, 0);
     atomic_init(&ec.spill_unavailable, 0);
@@ -1712,95 +1431,61 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
 
     /* Sub-phase: Dispatch workers (parse + extract per file, PARALLEL) */
     CBM_PROF_START(t_dispatch);
-    cbm_parallel_for_opts_t parallel_opts = {.max_workers = worker_count, .force_pthreads = false};
     cbm_scale_begin(&ec.scale, "parallel_extract", (long)file_count);
-    cbm_parallel_for(worker_count, extract_worker, &ec, parallel_opts);
-    pp_spill_if_projected_over(&ec);
-    if (pp_spill_active(&ec) &&
-        !atomic_load_explicit(&ec.over_budget_abort, memory_order_relaxed)) {
-        /* Spill mode was entered, so results belong on disk: park every
-         * result still cached before the phases that cannot park (registry
-         * build, resolve, the semantic pass) inherit them. The sweeps above
-         * run only on an over-budget observation; a run that latched early
-         * and then stayed under budget through extraction (kernel, 15 GB,
-         * 2026-09-14: 14,949 MB at this point, 44,797 results = 8 GB still
-         * cached) reached resolve with no headroom and aborted there.
-         * The projection above enters spill mode here too when the phases
-         * after extraction would carry the charge over the latch (#2184). */
-        int parked = pp_spill_sweep(&ec, 0);
-        cbm_log_info("mem.spill.final_sweep", "parked", itoa_log(parked), "charged_mb",
-                     itoa_log((int)(cbm_mem_charged() / ((size_t)1024 * 1024))));
-    }
-    if (ctx->spill) {
-        int64_t parked = 0;
-        int64_t bytes = 0;
-        cbm_result_spill_stats(ctx->spill, &parked, &bytes, NULL);
-        cbm_log_info("mem.spill.extract_done", "parked", itoa_log((int)parked), "mb",
-                     itoa_log((int)(bytes / (1024 * 1024))));
-    }
+    /* Join every worker before the final spill sweep and worker-index merges. */
+    cbm_rust_extract_dispatch(sorted, file_count, worker_count, &ec, &extract_schedule_ops);
+    static const cbm_post_join_spill_ops_t post_join_spill_ops = {
+        .budget = pp_post_join_budget,
+        .has_owner = pp_post_join_has_owner,
+        .owner_allows = pp_post_join_owner_allows,
+        .env_allows = pp_spill_allowed,
+        .active = pp_spill_active,
+        .aborted = pp_extract_aborted,
+        .growth = pp_post_extract_growth,
+        .charged = pp_post_join_charged,
+        .report_projection = pp_report_post_extract_projection,
+        .enter = pp_post_join_enter,
+        .sweep = pp_post_join_sweep,
+        .has_store = pp_post_join_has_store,
+        .report_stats = pp_post_join_report_stats,
+    };
+    mori_post_join_spill(&ec, &post_join_spill_ops);
     cbm_mutex_destroy(&ec.spill_mu);
     cbm_free(CBM_MEM_CLASS_OTHER, ec.slot_state);
     ec.slot_state = NULL;
     cbm_scale_end(&ec.scale);
     CBM_PROF_END_N("parallel_extract", "3_dispatch_workers_parallel", t_dispatch, file_count);
 
-    /* Sub-phase: Merge all local gbufs into main gbuf (SEQUENTIAL, gbuf not thread-safe) */
-    CBM_PROF_START(t_merge);
-    int total_nodes = 0;
-    int total_errors = 0;
-    for (int i = 0; i < worker_count; i++) {
-        if (workers[i].local_gbuf) {
-            cbm_gbuf_merge(ctx->gbuf, workers[i].local_gbuf);
-            total_nodes += workers[i].nodes_created;
-            total_errors += workers[i].errors;
-            cbm_gbuf_free(workers[i].local_gbuf);
-        }
+    /* Native workers and spill are settled before graph aggregation starts. */
+    static const cbm_extract_aggregate_ops_t aggregate_ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .abort_over_budget = CBM_PIPELINE_ABORT_OVER_BUDGET,
+        .not_found = CBM_NOT_FOUND,
+        .has_buffer = extract_has_buffer,
+        .merge_buffer = extract_merge_buffer,
+        .release_buffer = extract_release_buffer,
+        .finish_merge = extract_finish_merge,
+        .diagnostic_count = extract_diagnostic_count,
+        .drain_diagnostic = extract_drain_diagnostic,
+        .release_worker_diagnostics = extract_release_worker_diagnostics,
+        .release_diagnostics = extract_release_diagnostics,
+        .merge_packages = extract_merge_packages,
+        .release_workers = extract_release_workers,
+        .declarations_failed = extract_declarations_failed,
+        .over_budget = extract_over_budget,
+        .cancelled = extract_aggregate_cancelled,
+        .report_failure = extract_report_failure,
+        .report_success = extract_report_success,
+    };
+    cbm_extract_aggregate_t aggregate = {
+        .extract = &ec,
+        .sorted = sorted,
+        .macro_table = pp_macro_table,
+    };
+    if (cbm_profile_active) {
+        cbm_profile_now(&aggregate.merge_started);
     }
-    CBM_PROF_END_N("parallel_extract", "4_merge_gbufs_seq", t_merge, total_nodes);
-
-    /* Merge per-worker skip lists into the pipeline (SEQUENTIAL — no lock).
-     * Runs unconditionally (not gated on local_gbuf) so a worker whose files all
-     * failed still surfaces its skips. */
-    if (err_lists) {
-        for (int i = 0; i < worker_count; i++) {
-            for (int j = 0; j < err_lists[i].count; j++) {
-                cbm_pipeline_add_file_error(ctx->pipeline, err_lists[i].items[j].path,
-                                            err_lists[i].items[j].reason,
-                                            err_lists[i].items[j].phase);
-                free(err_lists[i].items[j].path);
-                free(err_lists[i].items[j].reason);
-                free(err_lists[i].items[j].phase);
-            }
-            free(err_lists[i].items);
-        }
-        free(err_lists);
-    }
-
-    merge_pkg_entries(ctx, pkg_entries, worker_count);
-
-    cbm_aligned_free(workers);
-    free(sorted);
-    cbm_macro_table_free(pp_macro_table); /* ObjectScript macro table (NULL-safe) */
-
-    /* The over-budget verdict outranks the cancel sentinel: a caller must be
-     * able to name the cause, and the orchestrator discards the staging DB on
-     * every non-zero code alike (the live generation is never touched). */
-    if (atomic_load(&ctx->test_declarations_failed)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_extract");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    if (atomic_load(&ec.over_budget_abort)) {
-        return CBM_PIPELINE_ABORT_OVER_BUDGET;
-    }
-    if (atomic_load(ctx->cancelled)) {
-        return CBM_NOT_FOUND;
-    }
-
-    log_extract_mem_stats(worker_count);
-
-    cbm_log_info("parallel.extract.done", "nodes", itoa_log(total_nodes), "errors",
-                 itoa_log(total_errors));
-    return 0;
+    return mori_extract_aggregate(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
 }
 
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
@@ -1862,40 +1547,9 @@ static int register_and_link_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *d
         }
     }
     if (def_node) {
-        cbm_pipeline_diagram_parent_edge(ctx, def, def_node->id);
+        mori_pipeline_diagram_parent_edge(ctx->gbuf, def->label, def->parent_class, def_node->id);
     }
     return edges;
-}
-
-/* Add a file's own doc (Go package comment, Rust inner docs) to its File
- * node as "docstring". Twin of pass_definitions.c -- keep both in sync. */
-static void pp_add_file_doc(const cbm_gbuf_node_t *file_node, const char *doc) {
-    if (!file_node || !doc || !doc[0]) {
-        return;
-    }
-    const char *old = file_node->properties_json ? file_node->properties_json : "{}";
-    size_t olen = strlen(old);
-    if (olen < PAIR_LEN || old[olen - SKIP_ONE] != '}') {
-        return; /* not a JSON object -- leave it untouched */
-    }
-    size_t cap = olen + strlen("docstring") + pp_json_escaped_len(doc) + PP_JSON_FIELD_OVERHEAD +
-                 PP_ESC_SPACE + SKIP_ONE;
-    char *neu = cbm_alloc(CBM_MEM_CLASS_GBUF_STRING, cap);
-    if (!neu) {
-        return;
-    }
-    size_t pos = olen - SKIP_ONE; /* without the closing brace */
-    memcpy(neu, old, pos);
-    neu[pos] = '\0';
-    append_json_string(neu, cap, &pos, "docstring", doc);
-    if (olen == PAIR_LEN && pos > PAIR_LEN) { /* "{}": drop the leading comma */
-        memmove(neu + SKIP_ONE, neu + PAIR_LEN, pos - SKIP_ONE);
-        pos--;
-    }
-    neu[pos++] = '}';
-    neu[pos] = '\0';
-    (void)cbm_gbuf_node_set_properties_json((cbm_gbuf_node_t *)file_node, neu);
-    cbm_free(CBM_MEM_CLASS_GBUF_STRING, neu);
 }
 
 /* Create IMPORTS edges for one file's imports (parallel path). */
@@ -2048,7 +1702,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             const cbm_gbuf_node_t *file_node = cbm_gbuf_find_by_qn(ctx->gbuf, file_qn);
             int64_t file_node_id = file_node ? file_node->id : 0;
             free(file_qn);
-            pp_add_file_doc(file_node, result->module_doc);
+            cbm_add_file_doc(file_node, result->module_doc);
             /* Bounds the function-local detection to this file (pass_definitions.c). */
             size_t py_prefix_len = files[i].language == CBM_LANG_PYTHON
                                        ? cbm_pipeline_fqn_symbol_prefix_len(ctx->project_name, rel)
@@ -2062,7 +1716,8 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
 
         imports_edges += create_imports_edges(ctx, result, rel, namespace_map);
         create_channel_edges(ctx, result, rel);
-        cbm_pipeline_diagram_arrows(ctx, result);
+        mori_pipeline_diagram_arrows(ctx->gbuf, result->diagram_arrows.items,
+                                     result->diagram_arrows.count);
         cbm_pipeline_create_env_configures_for_file(ctx, result, rel);
         if (loaded) {
             cbm_free_result(result);
@@ -4616,13 +4271,14 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
                     rc->module_def_index, rc->all_defs, rc->def_count,
                     own_lsp_map ? lsp_keys : imp_keys, own_lsp_map ? lsp_vals : imp_vals,
                     own_lsp_map ? lsp_count : imp_count, pp_rust_shared_registry_get, rc,
-                    &php_vendor);
+                    &php_vendor, rc->cancelled);
                 if (own_lsp_map) {
                     cbm_pxc_free_import_map(lsp_keys, lsp_vals, lsp_count);
                 }
                 cbm_index_mark_done(rel);
                 if (!had_error && result->has_error && result->error_msg &&
-                    (strcmp(result->error_msg, CBM_C_LSP_MEMO_ERROR) == 0 ||
+                    (strcmp(result->error_msg, CBM_GO_RESOLVE_ERROR) == 0 ||
+                     strcmp(result->error_msg, CBM_C_LSP_MEMO_ERROR) == 0 ||
                      strcmp(result->error_msg, CBM_PY_LSP_MEMO_ERROR) == 0 ||
                      strcmp(result->error_msg, CBM_C_LSP_DEPTH_ERROR) == 0 ||
                      strcmp(result->error_msg, CBM_PY_LSP_DEPTH_ERROR) == 0 ||
@@ -4734,7 +4390,7 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
     }
 
     /* Tear down this worker's thread-local parser + slab state, mirroring
-     * extract_worker. Without this, resolve-worker pages keep an owner pointer
+     * parallel extraction workers. Without this, resolve-worker pages keep an owner pointer
      * into dead TLS and are never retired, so a later cross-thread free can
      * never bring their refcount to zero (leak). Retiring them here releases
      * each page as its final chunk returns. */
@@ -4750,43 +4406,80 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
     file_node_cache_clear();
 }
 
-int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
-                         CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
-                         int worker_count, CBMLSPDef *all_defs, int def_count,
-                         char *const *def_modules, struct CBMModuleDefIndex *module_def_index,
-                         void *cross_registries_v) {
-    /* See header: typed as void* across the TU boundary; cast back here. */
-    CBMCrossLspRegistries *cross_registries = (CBMCrossLspRegistries *)cross_registries_v;
-    if (file_count == 0) {
-        return 0;
-    }
+typedef struct {
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    CBMFileResult **result_cache;
+    _Atomic int64_t *shared_ids;
+    int worker_count;
+    CBMLSPDef *all_defs;
+    int def_count;
+    char *const *def_modules;
+    struct CBMModuleDefIndex *module_def_index;
+    CBMCrossLspRegistries *cross_registries;
+    resolve_ctx_t native;
+    CBMArena rust_manifest_arena;
+    CBMCargoManifest rust_manifest;
+    bool rust_manifest_arena_live;
+    struct timespec merge_started;
+    int total_calls;
+    int total_usages;
+    int total_semantic;
+    int total_lsp_overrides;
+    int go_impl;
+} cbm_resolver_run_t;
 
-    /* Preparation or an opt-out cannot erase owners already found by
-     * extraction, including results currently parked in the spill store. */
+typedef struct {
+    int not_found;
+    int abort_preserve_db;
+    bool (*missing_required_definitions)(cbm_resolver_run_t *);
+    bool (*prepare)(cbm_resolver_run_t *);
+    void (*dispatch)(cbm_resolver_run_t *);
+    void (*begin_merge)(cbm_resolver_run_t *);
+    bool (*merge_worker)(cbm_resolver_run_t *, int, bool);
+    void (*finish_merge)(cbm_resolver_run_t *);
+    bool (*declarations_failed)(const cbm_resolver_run_t *);
+    void (*log_failure)(bool);
+    void (*serial_overrides)(cbm_resolver_run_t *);
+    bool (*cancelled)(const cbm_resolver_run_t *);
+    void (*summarize)(const cbm_resolver_run_t *);
+} cbm_resolver_run_ops_t;
+
+int cbm_rust_resolver_run(cbm_resolver_run_t *run, const cbm_resolver_run_ops_t *ops,
+                          int file_count, int worker_count);
+
+static bool resolver_missing_required_definitions(cbm_resolver_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    /* Preparation or an opt-out cannot erase owners already found by extraction. */
     if (atomic_load(&ctx->test_declarations_failed) ||
-        (atomic_load(&ctx->test_definition_owners_seen) && (!all_defs || def_count <= 0))) {
+        (atomic_load(&ctx->test_definition_owners_seen) && (!run->all_defs || run->def_count <= 0))) {
         atomic_store(&ctx->test_declarations_failed, 1);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return true;
     }
+    return false;
+}
 
-    if (file_count < 0 || (size_t)file_count > SIZE_MAX / sizeof(const char *)) {
-        return CBM_NOT_FOUND;
-    }
-
+static bool resolver_prepare(cbm_resolver_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    CBMFileResult **result_cache = run->result_cache;
     cbm_log_info("parallel.resolve.start", "files", itoa_log(file_count), "workers",
                  itoa_log(worker_count));
 
     resolve_worker_state_t *workers = NULL;
     if (cbm_aligned_alloc((void **)&workers, CBM_CACHE_LINE,
                           (size_t)worker_count * sizeof(resolve_worker_state_t)) != 0) {
-        return CBM_NOT_FOUND;
+        return false;
     }
     memset(workers, 0, (size_t)worker_count * sizeof(resolve_worker_state_t));
     const char **lsp_failures =
         cbm_calloc(CBM_MEM_CLASS_OTHER, (size_t)file_count * sizeof(*lsp_failures));
     if (!lsp_failures) {
         cbm_aligned_free(workers);
-        return CBM_NOT_FOUND;
+        return false;
     }
 
     bool have_rust = false;
@@ -4797,19 +4490,16 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
             break;
         }
     }
-    CBMArena rust_manifest_arena;
-    CBMCargoManifest rust_manifest;
-    bool rust_manifest_arena_live = false;
     const CBMCargoManifest *rust_manifest_ptr = NULL;
     if (have_rust) {
-        cbm_arena_init(&rust_manifest_arena);
-        rust_manifest_arena_live = true;
-        if (cbm_pxc_build_rust_manifest(ctx, &rust_manifest_arena, &rust_manifest)) {
-            rust_manifest_ptr = &rust_manifest;
+        cbm_arena_init(&run->rust_manifest_arena);
+        run->rust_manifest_arena_live = true;
+        if (cbm_pxc_build_rust_manifest(ctx, &run->rust_manifest_arena, &run->rust_manifest)) {
+            rust_manifest_ptr = &run->rust_manifest;
         }
     }
 
-    resolve_ctx_t rc = {
+    run->native = (resolve_ctx_t){
         .pctx = ctx,
         .files = files,
         .file_count = file_count,
@@ -4820,96 +4510,115 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
         .result_cache = result_cache,
         .main_gbuf = ctx->gbuf,
         .registry = ctx->registry,
-        .shared_ids = shared_ids,
+        .shared_ids = run->shared_ids,
         .cancelled = ctx->cancelled,
-        .all_defs = all_defs,
-        .def_count = def_count,
-        .def_modules = def_modules,
-        .module_def_index = module_def_index,
-        .cross_registries = cross_registries,
+        .all_defs = run->all_defs,
+        .def_count = run->def_count,
+        .def_modules = run->def_modules,
+        .module_def_index = run->module_def_index,
+        .cross_registries = run->cross_registries,
         .rust_manifest = rust_manifest_ptr,
         .lsp_failures = lsp_failures,
     };
-    atomic_init(&rc.next_file_idx, 0);
-    atomic_init(&rc.lsp_cross_processed, 0);
-    atomic_init(&rc.lsp_cross_skipped_no_source, 0);
+    atomic_init(&run->native.next_file_idx, 0);
+    atomic_init(&run->native.lsp_cross_processed, 0);
+    atomic_init(&run->native.lsp_cross_skipped_no_source, 0);
     /* F4 lazy shared Rust registry: mutex up before workers spawn. */
-    atomic_init(&rc.rust_shared_reg, NULL);
-    cbm_mutex_init(&rc.rust_shared_mu);
-    rc.rust_shared_arena_live = false;
+    atomic_init(&run->native.rust_shared_reg, NULL);
+    cbm_mutex_init(&run->native.rust_shared_mu);
+    run->native.rust_shared_arena_live = false;
+    return true;
+}
 
+static void resolver_dispatch(cbm_resolver_run_t *run) {
+    resolve_ctx_t *rc = &run->native;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int worker_count = run->worker_count;
+    int file_count = run->file_count;
     /* Sub-phase: Dispatch resolve workers (per-file call/usage resolution, PARALLEL) */
     CBM_PROF_START(t_resolve_dispatch);
     cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
-    cbm_scale_begin(&rc.scale, "parallel_resolve", (long)file_count);
-    cbm_parallel_for(worker_count, resolve_worker, &rc, opts);
-    cbm_scale_end(&rc.scale);
+    cbm_scale_begin(&rc->scale, "parallel_resolve", (long)file_count);
+    cbm_parallel_for(worker_count, resolve_worker, rc, opts);
+    cbm_scale_end(&rc->scale);
     CBM_PROF_END_N("parallel_resolve", "1_dispatch_workers_parallel", t_resolve_dispatch,
                    file_count);
     for (int i = 0; i < file_count; i++) {
-        if (lsp_failures[i] && ctx->pipeline)
-            cbm_pipeline_add_file_error(ctx->pipeline, files[i].rel_path, lsp_failures[i],
+        if (rc->lsp_failures[i] && ctx->pipeline)
+            cbm_pipeline_add_file_error(ctx->pipeline, files[i].rel_path, rc->lsp_failures[i],
                                         "lsp_skipped");
     }
-    cbm_free(CBM_MEM_CLASS_OTHER, lsp_failures);
+    cbm_free(CBM_MEM_CLASS_OTHER, rc->lsp_failures);
     /* Workers joined: the shared Rust registry (if built) is no longer read.
      * Free its dedicated arena + the lock (registry was self-contained: it strdup'd
      * all QNs, so freeing all_defs afterward is safe). */
-    if (rc.rust_shared_arena_live) {
-        cbm_arena_destroy(&rc.rust_shared_arena);
-        rc.rust_shared_arena_live = false;
+    if (rc->rust_shared_arena_live) {
+        cbm_arena_destroy(&rc->rust_shared_arena);
+        rc->rust_shared_arena_live = false;
     }
-    cbm_mutex_destroy(&rc.rust_shared_mu);
-    if (rust_manifest_arena_live) {
-        cbm_arena_destroy(&rust_manifest_arena);
+    cbm_mutex_destroy(&rc->rust_shared_mu);
+    if (run->rust_manifest_arena_live) {
+        cbm_arena_destroy(&run->rust_manifest_arena);
     }
+}
 
-    /* Sub-phase: Merge all local edge bufs into main gbuf (SEQUENTIAL) */
-    CBM_PROF_START(t_resolve_merge);
-    int total_calls = 0;
-    int total_usages = 0;
-    int total_semantic = 0;
-    int total_lsp_overrides = 0;
-    for (int i = 0; i < worker_count; i++) {
-        if (workers[i].local_edge_buf) {
-            cbm_gbuf_merge(ctx->gbuf, workers[i].local_edge_buf);
-            total_calls += workers[i].calls_resolved;
-            total_usages += workers[i].usages_resolved;
-            total_semantic += workers[i].semantic_resolved;
-            total_lsp_overrides += workers[i].lsp_overrides;
-            cbm_gbuf_free(workers[i].local_edge_buf);
-        }
+static void resolver_begin_merge(cbm_resolver_run_t *run) {
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->merge_started);
     }
-    CBM_PROF_END_N("parallel_resolve", "2_merge_edge_bufs_seq", t_resolve_merge,
-                   total_calls + total_usages);
+}
 
-    cbm_aligned_free(workers);
-
-    if (atomic_load(&ctx->test_declarations_failed)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_resolve");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+static bool resolver_merge_worker(cbm_resolver_run_t *run, int index, bool can_merge) {
+    resolve_worker_state_t *worker = &run->native.workers[index];
+    if (!worker->local_edge_buf) {
+        return true;
     }
+    bool ok = !can_merge || cbm_gbuf_merge(run->ctx->gbuf, worker->local_edge_buf) == 0;
+    run->total_calls += worker->calls_resolved;
+    run->total_usages += worker->usages_resolved;
+    run->total_semantic += worker->semantic_resolved;
+    run->total_lsp_overrides += worker->lsp_overrides;
+    cbm_gbuf_free(worker->local_edge_buf);
+    return ok;
+}
 
-    /* Go-style implicit interface satisfaction (needs full graph, serial) */
-    int go_impl = cbm_pipeline_implements_go(ctx);
+static void resolver_finish_merge(cbm_resolver_run_t *run) {
+    CBM_PROF_END_N("parallel_resolve", "2_merge_edge_bufs_seq", run->merge_started,
+                   run->total_calls + run->total_usages);
+    cbm_aligned_free(run->native.workers);
+}
 
-    /* Explicit-language override detection (same serial full-graph tail the
-     * sequential pipeline runs — the two venues must emit identical graphs). */
-    total_lsp_overrides += cbm_pipeline_override_explicit(ctx);
+static bool resolver_declarations_failed(const cbm_resolver_run_t *run) {
+    return atomic_load(&run->ctx->test_declarations_failed) != 0;
+}
 
-    if (atomic_load(ctx->cancelled)) {
-        return CBM_NOT_FOUND;
-    }
+static void resolver_log_failure(bool declarations_failed) {
+    cbm_log_error("pipeline.err", "phase",
+                  declarations_failed ? "test_declarations_resolve" : "resolve_merge");
+}
 
+static void resolver_serial_overrides(cbm_resolver_run_t *run) {
+    run->go_impl = cbm_pipeline_implements_go(run->ctx);
+    run->total_lsp_overrides += cbm_pipeline_override_explicit(run->ctx);
+}
+
+static bool resolver_cancelled(const cbm_resolver_run_t *run) {
+    return atomic_load(run->ctx->cancelled) != 0;
+}
+
+static void resolver_summarize(const cbm_resolver_run_t *run) {
+    const resolve_ctx_t *rc = &run->native;
+    int def_count = run->def_count;
     /* Summary metric that replaces the removed `pass.timing pass=lsp_cross`
      * log line — surfaces how many files the fused cross-file LSP step
      * actually processed vs skipped (e.g. because their source bytes
      * were not retained at extract time due to the per-file/total cap). */
     cbm_log_info(
         "parallel.resolve.lsp_cross_done", "files_processed",
-        itoa_log(atomic_load_explicit(&rc.lsp_cross_processed, memory_order_relaxed)),
+        itoa_log(atomic_load_explicit(&rc->lsp_cross_processed, memory_order_relaxed)),
         "files_skipped_no_source",
-        itoa_log(atomic_load_explicit(&rc.lsp_cross_skipped_no_source, memory_order_relaxed)),
+        itoa_log(atomic_load_explicit(&rc->lsp_cross_skipped_no_source, memory_order_relaxed)),
         "defs_total", itoa_log(def_count));
 
     /* Cross-LSP cost, NORMALISED (#1669). Wall time alone cannot distinguish
@@ -4921,8 +4630,8 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
      * cost a 6x java regression and took an 11-corpus two-binary A/B to find.
      * Emitted next to defs_total so one grep on two differently sized repos
      * answers it. */
-    int cross_files = atomic_load_explicit(&rc.lsp_cross_processed, memory_order_relaxed);
-    uint64_t cross_us = atomic_load_explicit(&rc.time_ns_cross_lsp, memory_order_relaxed) / 1000ULL;
+    int cross_files = atomic_load_explicit(&rc->lsp_cross_processed, memory_order_relaxed);
+    uint64_t cross_us = atomic_load_explicit(&rc->time_ns_cross_lsp, memory_order_relaxed) / 1000ULL;
     if (cross_files > 0) {
         char cf_buf[CBM_SZ_32];
         char nf_buf[CBM_SZ_32];
@@ -4962,9 +4671,9 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
         }
     }
 
-    cbm_log_info("parallel.resolve.done", "calls", itoa_log(total_calls), "usages",
-                 itoa_log(total_usages), "semantic", itoa_log(total_semantic + go_impl),
-                 "lsp_overrides", itoa_log(total_lsp_overrides));
+    cbm_log_info("parallel.resolve.done", "calls", itoa_log(run->total_calls), "usages",
+                 itoa_log(run->total_usages), "semantic", itoa_log(run->total_semantic + run->go_impl),
+                 "lsp_overrides", itoa_log(run->total_lsp_overrides));
 
     /* Per-sub-phase breakdown so we stop guessing about hot paths.
      * Numbers are summed across workers (total CPU-ms, not wall-time).
@@ -4974,40 +4683,40 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
     char loop_buf[32], visits_buf[32];
     snprintf(
         loop_buf, sizeof(loop_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_total_loop, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_total_loop, memory_order_relaxed) /
                              1000000ULL));
     snprintf(visits_buf, sizeof(visits_buf), "%d",
-             atomic_load_explicit(&rc.total_files_visited, memory_order_relaxed));
+             atomic_load_explicit(&rc->total_files_visited, memory_order_relaxed));
     cbm_log_info("parallel.resolve.phase_summary", "total_loop_cpu_ms", loop_buf, "files_visited",
                  visits_buf);
 
     char imp_buf[32], xls_buf[32], cal_buf[32];
     snprintf(
         imp_buf, sizeof(imp_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_import_map, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_import_map, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         xls_buf, sizeof(xls_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_cross_lsp, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_cross_lsp, memory_order_relaxed) /
                              1000000ULL));
     snprintf(cal_buf, sizeof(cal_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_calls, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_calls, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.phase_ms_a", "import_map", imp_buf, "cross_lsp", xls_buf,
                  "resolve_calls", cal_buf);
 
     char use_buf[32], thr_buf[32], rw_buf[32], sem_buf[32];
     snprintf(use_buf, sizeof(use_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_usages, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_usages, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(thr_buf, sizeof(thr_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_throws, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_throws, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(rw_buf, sizeof(rw_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rw, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rw, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(sem_buf, sizeof(sem_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_semantic, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_semantic, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.phase_ms_b", "resolve_usages", use_buf, "resolve_throws",
                  thr_buf, "resolve_rw", rw_buf, "resolve_semantic", sem_buf);
@@ -5015,25 +4724,25 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
     char src_buf[32], lsp_buf[32], rsv_buf[32], hnt_buf[32], tgt_buf[32], emt_buf[32];
     snprintf(
         src_buf, sizeof(src_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_source, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_source, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         lsp_buf, sizeof(lsp_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_lsp_lookup, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_lsp_lookup, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         rsv_buf, sizeof(rsv_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_resolve, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_resolve, memory_order_relaxed) /
                              1000000ULL));
     snprintf(hnt_buf, sizeof(hnt_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_hint, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_hint, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(
         tgt_buf, sizeof(tgt_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_target, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_target, memory_order_relaxed) /
                              1000000ULL));
     snprintf(emt_buf, sizeof(emt_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_emit, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_emit, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.calls_breakdown", "find_source", src_buf, "lsp_lookup", lsp_buf,
                  "resolve", rsv_buf);
@@ -5061,5 +4770,40 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
                                                       memory_order_relaxed));
     cbm_log_info("parallel.resolve.scan_cost", "tail_lookups", tl_buf, "tail_candidates", tc_buf,
                  "per_lookup", tp_buf, "fallback_rows", fb_buf);
-    return 0;
+}
+
+int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
+                         CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
+                         int worker_count, CBMLSPDef *all_defs, int def_count,
+                         char *const *def_modules, struct CBMModuleDefIndex *module_def_index,
+                         void *cross_registries_v) {
+    static const cbm_resolver_run_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .missing_required_definitions = resolver_missing_required_definitions,
+        .prepare = resolver_prepare,
+        .dispatch = resolver_dispatch,
+        .begin_merge = resolver_begin_merge,
+        .merge_worker = resolver_merge_worker,
+        .finish_merge = resolver_finish_merge,
+        .declarations_failed = resolver_declarations_failed,
+        .log_failure = resolver_log_failure,
+        .serial_overrides = resolver_serial_overrides,
+        .cancelled = resolver_cancelled,
+        .summarize = resolver_summarize,
+    };
+    cbm_resolver_run_t run = {
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .result_cache = result_cache,
+        .shared_ids = shared_ids,
+        .worker_count = worker_count,
+        .all_defs = all_defs,
+        .def_count = def_count,
+        .def_modules = def_modules,
+        .module_def_index = module_def_index,
+        .cross_registries = cross_registries_v,
+    };
+    return cbm_rust_resolver_run(&run, &ops, file_count, worker_count);
 }

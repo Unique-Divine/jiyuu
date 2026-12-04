@@ -55,12 +55,11 @@ typedef struct {
     /* Output: resolved calls accumulate here. */
     CBMResolvedCallArray *resolved_calls;
 
-    /* @phpstan-type alias map (per-file, populated from class docblocks).
-     * Used by resolve_phpdoc_type before generic name resolution so user
-     * type aliases like `@phpstan-type UserId int|string` and references
-     * to `UserId` in @var/@param/@return all resolve to the aliased type.
+    /* @phpstan-type aliases collected from class docblocks in this file.
+     * PHPDoc resolves these aliases before class names and imports. A tag
+     * such as @var, @param, or @return can refer to an alias by name.
      */
-    const char **phpstan_alias_names;  /* arena-allocated, NULL-terminated */
+    const char **phpstan_alias_names;  /* arena-allocated, indexed by count */
     const CBMType **phpstan_alias_types;
     int phpstan_alias_count;
     int phpstan_alias_cap;
@@ -68,7 +67,7 @@ typedef struct {
     /* Recursion guard for php_eval_expr_type. */
     int eval_depth;
 
-    /* AST-walk recursion depth for php_resolve_calls_in_node (guards stack
+    /* AST-walk recursion depth for PHP body traversal (guards stack
      * overflow on deeply-nested/cyclic files; see cbm_lsp_max_walk_depth).
      * Zero via memset. */
     int walk_depth;
@@ -91,6 +90,14 @@ void php_lsp_init(PHPLSPContext *ctx, CBMArena *arena, const char *source, int s
 void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
                      int use_kind);
 
+/* Collect a namespace name or use declaration into the file context. */
+void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl);
+
+/* Seed the use table and vendor evidence from the pipeline's import bindings. */
+bool php_lsp_bind_pipeline_imports(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                   const CBMLSPDef *defs, int def_count);
+void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings);
+
 /* Process a file's AST: walk top-level decls, then function/method bodies. */
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root);
 
@@ -104,12 +111,42 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node);
 /* Parse a PHP type-AST node (named_type, primitive_type, union_type, ...) to CBMType. */
 const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node);
 
-/* Resolve a class name (bare or qualified) using current namespace + use map. */
-const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);
+/* Resolve a PHPDoc type spelling. */
+const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text);
 
-/* Look up a method on a class, walking parent chain (registry-based). */
+/* Read PHPDoc comments and bind @param or @var tags in the current scope. */
+char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw);
+char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node);
+void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters);
+
+/* Resolve a class name using class-relative names and the class-use map.
+ * Prefix unmatched relative names with the file module when present. The
+ * extractor keys same-file classes by module, independent of the PHP namespace. */
+const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);
+char *cbm_php_ns_to_dot(CBMArena *arena, const char *name);
+const char *cbm_php_short_name(const char *name);
+bool cbm_php_is_builtin_type_name(const char *name);
+
+/* Materialize signature types and ordered lists from PHP definition text. */
+const CBMType *cbm_php_parse_return_type_text(CBMArena *arena, const char *text,
+                                              const char *module_qn, const char *namespace_qn,
+                                              const char **use_local_names,
+                                              const char **use_target_qns, int use_count);
+const char **cbm_php_split_pipe(CBMArena *arena, const char *text);
+
+/* Look up a method on a class, walking parent chain (registry-based).
+ * Implemented in Rust (php_resolver/native.rs). */
 const CBMRegisteredFunc *php_lookup_method(PHPLSPContext *ctx, const char *class_qn,
                                             const char *method_name);
+
+/* Resolve a class QN to its registered type: exact key, module-prefixed key,
+ * then the closest same-short-name type. NULL under an unresolved vendor
+ * `use`. Implemented in Rust (php_resolver/native.rs). */
+const CBMRegisteredType *cbm_php_lookup_type(const PHPLSPContext *ctx, const char *qn);
+
+/* True when `qn` is, or lies under, the target of a class `use` the pipeline
+ * left unresolved. Implemented in Rust (php_resolver/native.rs). */
+bool cbm_php_external_qn(const PHPLSPContext *ctx, const char *qn);
 
 /* Entry point: build registry from file defs + stdlib + composer (if present),
  * then run resolution. Called from cbm_extract_file(). */
@@ -147,27 +184,5 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
                                          TSTree *cached_tree, /* NULL = parse internally */
                                          CBMResolvedCallArray *out,
                                          const CBMPHPImportBindings *bindings);
-
-/* --- Batch cross-file LSP --- */
-
-/* Per-file input for batch PHP LSP processing. */
-typedef struct {
-    const char *source;
-    int source_len;
-    const char *module_qn;
-    TSTree *cached_tree;            /* NULL = parse internally */
-    CBMLSPDef *defs;                /* combined file-local + cross-file defs */
-    int def_count;
-    const char **import_names;      /* parallel arrays, import_count long */
-    const char **import_qns;
-    int import_count;
-} CBMBatchPHPLSPFile;
-
-/* Process multiple PHP files' cross-file LSP in one call. out must point to
- * file_count pre-zeroed CBMResolvedCallArray structs. */
-void cbm_batch_php_lsp_cross(
-    CBMArena *arena,
-    CBMBatchPHPLSPFile *files, int file_count,
-    CBMResolvedCallArray *out);
 
 #endif /* CBM_LSP_PHP_LSP_H */

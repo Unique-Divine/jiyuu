@@ -3239,6 +3239,66 @@ TEST(tool_search_graph_grouped_dotless_qn_round_trips) {
     PASS();
 }
 
+TEST(tool_search_graph_orders_tied_groups_before_paging) {
+    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
+    ASSERT_NOT_NULL(srv);
+    cbm_store_t *store = cbm_mcp_server_store(srv);
+    ASSERT_NOT_NULL(store);
+    const char *project = "search-group-order";
+    cbm_mcp_server_set_project(srv, project);
+    ASSERT_EQ(cbm_store_upsert_project(store, project, "/tmp/search-group-order"), CBM_STORE_OK);
+
+    const char *const files[] = {"a/app/app.go", "a/app/app.go", "z/app/app.go"};
+    const char *const names[] = {"p.z.BeginBlocker", "p.zz.BeginBlocker", "p.a.BeginBlocker"};
+    const char *const prefixes[] = {"p.z", "p.zz", "p.a"};
+    enum { GROUPS = sizeof(files) / sizeof(files[0]) };
+    /* Assign row IDs in reverse so the former tie-break returns the last group first. */
+    for (int i = GROUPS - 1; i >= 0; i--) {
+        cbm_node_t node = {.project = project,
+                           .label = "Function",
+                           .name = "BeginBlocker",
+                           .qualified_name = names[i],
+                           .file_path = files[i]};
+        ASSERT_GT(cbm_store_upsert_node(store, &node), 0);
+    }
+
+    // An anchored pattern uses name ranges. A degree filter uses the plain query.
+    const char *const filters[] = {"", ",\"min_degree\":0"};
+    for (size_t filter = 0; filter < sizeof(filters) / sizeof(filters[0]); filter++) {
+        for (int offset = 0; offset < GROUPS; offset++) {
+            char args[256];
+            snprintf(args, sizeof(args),
+                     "{\"project\":\"%s\",\"name_pattern\":\"^BeginBlocker$\","
+                     "\"file_pattern\":\"app/app.go\",\"format\":\"json\","
+                     "\"limit\":1,\"offset\":%d%s}",
+                     project, offset, filters[filter]);
+            char *response = cbm_mcp_handle_tool(srv, "search_graph", args);
+            ASSERT_NOT_NULL(response);
+            char *json = extract_text_content(response);
+            ASSERT_NOT_NULL(json);
+            yyjson_doc *doc = yyjson_read(json, strlen(json), 0);
+            ASSERT_NOT_NULL(doc);
+            yyjson_val *root = yyjson_doc_get_root(doc);
+            yyjson_val *groups = yyjson_obj_get(root, "groups");
+            ASSERT_EQ(yyjson_arr_size(groups), 1);
+            yyjson_val *group = yyjson_arr_get_first(groups);
+            ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(group, "file")), files[offset]);
+            ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(group, "qn_prefix")), prefixes[offset]);
+            ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "total")), GROUPS);
+            bool has_more = offset + 1 < GROUPS;
+            ASSERT_EQ(yyjson_get_bool(yyjson_obj_get(root, "has_more")), has_more);
+            if (has_more) {
+                ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "next_offset")), offset + 1);
+            }
+            yyjson_doc_free(doc);
+            free(json);
+            free(response);
+        }
+    }
+    cbm_mcp_server_free(srv);
+    PASS();
+}
+
 static yyjson_val *trace_grouped_row_named(yyjson_val *leg, const char *name,
                                            const char **prefix_out) {
     if (prefix_out) {
@@ -14213,6 +14273,25 @@ TEST(search_code_match_locations_are_explicitly_bounded_and_expandable) {
     row = yyjson_arr_get(yyjson_obj_get(root, "rows"), 0);
     ASSERT_EQ((int)yyjson_arr_size(yyjson_arr_get(row, 4)), 500);
     ASSERT_EQ((int)yyjson_get_int(yyjson_arr_get(row, 5)), 101);
+    yyjson_doc_free(doc);
+    free(inner);
+    free(response);
+
+    response = cbm_mcp_handle_tool(
+        srv, "search_code",
+        "{\"pattern\":\"MATCH_LOCATION\",\"project\":\"search-match-locations\","
+        "\"context\":1,\"max_output_tokens\":10000,\"format\":\"json\"}");
+    inner = extract_text_content(response);
+    ASSERT_NOT_NULL(inner);
+    doc = yyjson_read(inner, strlen(inner), 0);
+    ASSERT_NOT_NULL(doc);
+    root = yyjson_doc_get_root(doc);
+    row = yyjson_arr_get(yyjson_obj_get(root, "rows"), 0);
+    yyjson_val *context = yyjson_arr_get(row, 8);
+    const char *context_text = yyjson_get_str(yyjson_obj_get(context, "context"));
+    ASSERT_NOT_NULL(context_text);
+    ASSERT_NOT_NULL(strstr(context_text, "MATCH_LOCATION_601"));
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(context, "context_start")), 1);
     yyjson_doc_free(doc);
     free(inner);
     free(response);
@@ -28794,6 +28873,7 @@ SUITE(mcp) {
     RUN_TEST(tool_search_graph_empty_hint_describes_combined_filters_issue1366);
     RUN_TEST(tool_search_graph_semantic_only_skips_structural_results_issue1295);
     RUN_TEST(tool_search_graph_grouped_dotless_qn_round_trips);
+    RUN_TEST(tool_search_graph_orders_tied_groups_before_paging);
     RUN_TEST(tool_swift_overload_presentation_issue2061);
     RUN_TEST(tool_trace_totals_respect_test_filter);
     RUN_TEST(tool_trace_totals_respect_test_filter_tests_root_subtree_issue1294);

@@ -68,7 +68,6 @@ enum {
     SQL_PARAM_1 = 1,   /* sqlite3_bind parameter index 1 */
     SQL_PARAM_2 = 2,
     SEMVER_PARTS = 3, /* major.minor.patch */
-    MIN_ARGC_CMD = 3,
     /* minimum argc for subcommand with arg */ /* sqlite3_bind parameter index 2 */ /* 10 MB cap
                                                                                        factor */
     CLI_MB_FACTOR = CLI_BUF_1K * CLI_BUF_1K,
@@ -76,7 +75,6 @@ enum {
     NUM_DIRS = 4,
     DECOMP_FACTOR = 10,
     GROWTH_FACTOR = 2,
-    MIN_ARGC_GET = 2,
     AUTO_YES = 1,
     AUTO_NO = -1,
     OCTAL_BASE = 8,
@@ -8087,13 +8085,7 @@ bool cbm_config_load_index_policy(cbm_config_t *cfg, cbm_index_resource_policy_t
  * key, at exit 0) "got" an empty string, indistinguishable from a real value
  * (#1522). The defaults here mirror the runtime readers' fallbacks
  * (cbm_config_get_bool/int call sites); keep them in sync. */
-typedef struct {
-    const char *key;
-    const char *default_value;
-    const char *help;
-} config_key_def_t;
-
-static const config_key_def_t CONFIG_KEYS[] = {
+static const cbm_config_cli_key_t CONFIG_KEYS[] = {
     {CBM_CONFIG_AUTO_INDEX, "false", "Enable auto-indexing on MCP session start"},
     {CBM_CONFIG_AUTO_INDEX_LIMIT, "50000", "Max files for auto-indexing new projects"},
     {CBM_CONFIG_AUTO_WATCH, "true", "Register background git watcher on session connect"},
@@ -8203,146 +8195,50 @@ static int config_ui_write(const char *key, const char *value) {
     return CLI_OK;
 }
 
-static const config_key_def_t *config_key_lookup(const char *key) {
-    for (size_t i = 0; key && i < sizeof(CONFIG_KEYS) / sizeof(CONFIG_KEYS[0]); i++) {
-        if (strcmp(CONFIG_KEYS[i].key, key) == 0) {
-            return &CONFIG_KEYS[i];
-        }
-    }
-    return NULL;
+const cbm_config_cli_key_t *cbm_config_cli_keys(size_t *count) {
+    *count = sizeof(CONFIG_KEYS) / sizeof(CONFIG_KEYS[0]);
+    return CONFIG_KEYS;
 }
 
-static void config_print_unknown_key(const char *key) {
-    (void)fprintf(stderr, "error: unknown config key: %s\nKnown keys:", key ? key : "");
-    for (size_t i = 0; i < sizeof(CONFIG_KEYS) / sizeof(CONFIG_KEYS[0]); i++) {
-        (void)fprintf(stderr, " %s", CONFIG_KEYS[i].key);
-    }
-    (void)fprintf(stderr, "\n");
-}
-
-int cbm_cmd_config(int argc, char **argv) {
-    /* NULL argv with a nonzero argc previously slipped past this guard (the
-     * inner `argv &&` shielded only the help comparison) and dereferenced
-     * argv[0] below -- caught by the clang-analyzer lane. */
-    if (argc == 0 || !argv || strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0) {
-        printf("Usage: mori config <command> [args]\n\n");
-        printf("Commands:\n");
-        printf("  list             Show all config values\n");
-        printf("  get <key>        Get a config value\n");
-        printf("  set <key> <val>  Set a config value\n");
-        printf("  reset <key>      Reset a key to default\n\n");
-        printf("Config keys:\n");
-        for (size_t i = 0; i < sizeof(CONFIG_KEYS) / sizeof(CONFIG_KEYS[0]); i++) {
-            printf("  %-25s  default=%-10s  %s\n", CONFIG_KEYS[i].key, CONFIG_KEYS[i].default_value,
-                   CONFIG_KEYS[i].help);
-        }
-        return 0;
-    }
-
-    const char *home = cbm_get_home_dir();
-    if (!home) {
-        (void)fprintf(stderr, "error: HOME not set (use USERPROFILE on Windows)\n");
-        return CLI_TRUE;
-    }
-
+cbm_config_t *cbm_config_cli_open(void) {
     char cache_dir[CLI_BUF_1K];
     snprintf(cache_dir, sizeof(cache_dir), "%s", cbm_resolve_cache_dir());
+    return cbm_config_open(cache_dir);
+}
 
-    cbm_config_t *cfg = cbm_config_open(cache_dir);
-    if (!cfg) {
-        (void)fprintf(stderr, "error: cannot open config database\n");
-        return CLI_TRUE;
+const char *cbm_config_cli_read(cbm_config_t *cfg, const cbm_config_cli_key_t *key,
+                                char *ui_value, size_t ui_value_size) {
+    if (config_key_is_ui(key->key)) {
+        config_ui_read(key->key, ui_value, ui_value_size);
+        return ui_value;
     }
+    return cbm_config_get(cfg, key->key, key->default_value);
+}
 
-    int rc = 0;
-    if (strcmp(argv[0], "list") == 0 || strcmp(argv[0], "ls") == 0) {
-        printf("Configuration:\n");
-        for (size_t i = 0; i < sizeof(CONFIG_KEYS) / sizeof(CONFIG_KEYS[0]); i++) {
-            char ui_value[CLI_BUF_1K];
-            const char *shown;
-            if (config_key_is_ui(CONFIG_KEYS[i].key)) {
-                config_ui_read(CONFIG_KEYS[i].key, ui_value, sizeof(ui_value));
-                shown = ui_value;
-            } else {
-                shown = cbm_config_get(cfg, CONFIG_KEYS[i].key, CONFIG_KEYS[i].default_value);
-            }
-            printf("  %-25s = %-10s\n", CONFIG_KEYS[i].key, shown);
-        }
-    } else if (strcmp(argv[0], "get") == 0) {
-        if (argc < MIN_ARGC_GET) {
-            (void)fprintf(stderr, "Usage: config get <key>\n");
-            rc = CLI_TRUE;
-        } else {
-            const config_key_def_t *def = config_key_lookup(argv[CLI_SKIP_ONE]);
-            if (!def) {
-                config_print_unknown_key(argv[CLI_SKIP_ONE]);
-                rc = CLI_TRUE;
-            } else {
-                /* Stored value or the key's real default — the same fallback
-                 * the runtime readers use. `""` here was #1522's bug 2: every
-                 * unset key read as empty with exit 0. */
-                if (config_key_is_ui(def->key)) {
-                    char ui_value[CLI_BUF_1K];
-                    config_ui_read(def->key, ui_value, sizeof(ui_value));
-                    printf("%s\n", ui_value);
-                } else {
-                    printf("%s\n", cbm_config_get(cfg, def->key, def->default_value));
-                }
-            }
-        }
-    } else if (strcmp(argv[0], "set") == 0) {
-        if (argc < MIN_ARGC_CMD) {
-            (void)fprintf(stderr, "Usage: config set <key> <value>\n");
-            rc = CLI_TRUE;
-        } else if (!config_key_lookup(argv[CLI_SKIP_ONE])) {
-            config_print_unknown_key(argv[CLI_SKIP_ONE]);
-            rc = CLI_TRUE;
-        } else if (config_key_is_ui(argv[CLI_SKIP_ONE])) {
-            if (config_ui_write(argv[CLI_SKIP_ONE], argv[CLI_PAIR_LEN]) == CLI_OK) {
-                printf("%s = %s\n", argv[CLI_SKIP_ONE], argv[CLI_PAIR_LEN]);
-                printf("  (restart the daemon for this to take effect)\n");
-            } else {
-                rc = CLI_TRUE;
-            }
-        } else {
-            int set_rc =
-                config_key_is_index_policy(argv[CLI_SKIP_ONE])
-                    ? config_index_policy_write(cfg, argv[CLI_SKIP_ONE], argv[CLI_PAIR_LEN])
-                    : cbm_config_set(cfg, argv[CLI_SKIP_ONE], argv[CLI_PAIR_LEN]);
-            if (set_rc == 0) {
-                printf("%s = %s\n", argv[CLI_SKIP_ONE], argv[CLI_PAIR_LEN]);
-            } else {
-                if (!config_key_is_index_policy(argv[CLI_SKIP_ONE])) {
-                    (void)fprintf(stderr, "error: failed to set %s\n", argv[CLI_SKIP_ONE]);
-                }
-                rc = CLI_TRUE;
-            }
-        }
-    } else if (strcmp(argv[0], "reset") == 0) {
-        if (argc < MIN_ARGC_GET) {
-            (void)fprintf(stderr, "Usage: config reset <key>\n");
-            rc = CLI_TRUE;
-        } else if (!config_key_lookup(argv[CLI_SKIP_ONE])) {
-            config_print_unknown_key(argv[CLI_SKIP_ONE]);
-            rc = CLI_TRUE;
-        } else if (config_key_is_ui(argv[CLI_SKIP_ONE])) {
-            const config_key_def_t *def = config_key_lookup(argv[CLI_SKIP_ONE]);
-            if (config_ui_write(argv[CLI_SKIP_ONE], def->default_value) == CLI_OK) {
-                printf("%s reset to default\n", argv[CLI_SKIP_ONE]);
-            } else {
-                rc = CLI_TRUE;
-            }
-        } else {
-            cbm_config_delete(cfg, argv[CLI_SKIP_ONE]);
-            printf("%s reset to default\n", argv[CLI_SKIP_ONE]);
-        }
-    } else {
-        (void)fprintf(stderr, "Unknown config command: %s\n", argv[0]);
-        rc = CLI_TRUE;
+int cbm_config_cli_write(cbm_config_t *cfg, const cbm_config_cli_key_t *key, const char *value) {
+    if (config_key_is_ui(key->key)) {
+        return config_ui_write(key->key, value ? value : key->default_value) == CLI_OK ? 1 : -1;
     }
+    if (!value) {
+        /* Preserve the standalone command's reset behavior. */
+        cbm_config_delete(cfg, key->key);
+        return 0;
+    }
+    if (config_key_is_index_policy(key->key)) {
+        return config_index_policy_write(cfg, key->key, value) == 0 ? 0 : -1;
+    }
+    if (cbm_config_set(cfg, key->key, value) != 0) {
+        (void)fprintf(stderr, "error: failed to set %s\n", key->key);
+        return -1;
+    }
+    return 0;
+}
+size_t cbm_config_cli_output(bool error_stream, const unsigned char *bytes, size_t len) {
+    return fwrite(bytes, 1, len, error_stream ? stderr : stdout);
+}
 
-    cbm_config_close(cfg);
-    return rc;
+int cbm_config_cli_flush(bool error_stream) {
+    return fflush(error_stream ? stderr : stdout);
 }
 
 /* ── Interactive prompt ───────────────────────────────────────── */
@@ -8877,6 +8773,16 @@ static bool prepare_config_parent(const char *path) {
     return cbm_mkdir_p_ex(parent, CLI_OCTAL_PERM, CBM_MKDIR_FOLLOW_OWNED);
 }
 
+/* Keep this ABI in sync with tiered_profiles/native.rs. The installer owns the
+ * plan and error counters used by these callbacks. */
+_Static_assert(CBM_GRAPH_TIER_SCOUT == 0 && CBM_GRAPH_TIER_VERIFY == 1 &&
+                   CBM_GRAPH_TIER_AUDIT == 2 && CBM_GRAPH_TIER_COUNT == 3,
+               "Rust tiered profile tier values");
+_Static_assert(CBM_GRAPH_ACCESS_DIRECT == 0 && CBM_GRAPH_ACCESS_HANDOFF == 1,
+               "Rust tiered profile access values");
+_Static_assert(CBM_GRAPH_DIALECT_CODEX == 1 && CBM_GRAPH_DIALECT_OPENCODE == 5,
+               "Rust tiered profile dialect values");
+
 typedef struct {
     const char *label;
     const char *verify_path;
@@ -8886,14 +8792,79 @@ typedef struct {
     bool force_handoff;
 } cbm_tiered_profile_set_t;
 
-static void install_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run);
-static void uninstall_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run);
+typedef enum {
+    TIERED_PROFILE_PLAN,
+    TIERED_PROFILE_PREVIEW_INSTALL,
+    TIERED_PROFILE_INSTALL,
+    TIERED_PROFILE_PREVIEW_UNINSTALL,
+    TIERED_PROFILE_UNINSTALL,
+} tiered_profile_action_t;
+
+typedef struct {
+    void (*record_plan)(const char *agent, const char *kind, const char *path);
+    void (*record_error)(bool uninstalling, const char *agent, const char *operation,
+                         const char *path);
+    bool (*prepare_parent)(const char *path);
+    void (*free_rendered)(void *content);
+} tiered_profile_services_t;
+
+extern void cbm_rust_tiered_profiles(const cbm_tiered_profile_set_t *profiles,
+                                    const tiered_profile_services_t *services,
+                                    tiered_profile_action_t action, bool prompts, FILE *out);
+
+static void free_rendered_profile(void *content) {
+    free(content);
+}
+
+static const tiered_profile_services_t tiered_profile_services = {
+    .record_plan = plan_record,
+    .record_error = record_agent_config_error,
+    .prepare_parent = prepare_config_parent,
+    .free_rendered = free_rendered_profile,
+};
+
+static tiered_profile_action_t tiered_profile_install_action(bool dry_run) {
+    return g_install_plan ? TIERED_PROFILE_PLAN
+                          : (dry_run ? TIERED_PROFILE_PREVIEW_INSTALL : TIERED_PROFILE_INSTALL);
+}
+
+static void install_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run) {
+    cbm_rust_tiered_profiles(&profiles, &tiered_profile_services,
+                            tiered_profile_install_action(dry_run), false, stdout);
+}
+
+static void uninstall_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run) {
+    cbm_rust_tiered_profiles(&profiles, &tiered_profile_services,
+                            dry_run ? TIERED_PROFILE_PREVIEW_UNINSTALL : TIERED_PROFILE_UNINSTALL,
+                            false, stdout);
+}
+
 static void install_tiered_profile_prompts(const char *label, const char *verify_path,
                                            cbm_graph_profile_dialect_t dialect,
-                                           const char *legacy_verify_content, bool dry_run);
+                                           const char *legacy_verify_content, bool dry_run) {
+    cbm_tiered_profile_set_t profiles = {
+        .label = label,
+        .verify_path = verify_path,
+        .legacy_verify_content = legacy_verify_content,
+        .dialect = dialect,
+    };
+    cbm_rust_tiered_profiles(&profiles, &tiered_profile_services,
+                            tiered_profile_install_action(dry_run), true, stdout);
+}
+
 static void uninstall_tiered_profile_prompts(const char *label, const char *verify_path,
                                              cbm_graph_profile_dialect_t dialect,
-                                             const char *legacy_verify_content, bool dry_run);
+                                             const char *legacy_verify_content, bool dry_run) {
+    cbm_tiered_profile_set_t profiles = {
+        .label = label,
+        .verify_path = verify_path,
+        .legacy_verify_content = legacy_verify_content,
+        .dialect = dialect,
+    };
+    cbm_rust_tiered_profiles(&profiles, &tiered_profile_services,
+                            dry_run ? TIERED_PROFILE_PREVIEW_UNINSTALL : TIERED_PROFILE_UNINSTALL,
+                            true, stdout);
+}
 
 static int remove_claude_owned_hook_scripts(const char *config_dir, const char *binary_path,
                                             bool uninstall) {
@@ -9567,277 +9538,6 @@ static void install_codex_skill(const char *home, const char *config_dir, bool f
     if (remove_legacy && cbm_remove_codex_managed_skill(paths.legacy_dir, paths.legacy_file, false,
                                                         false, "legacy_skill_cleanup")) {
         printf("  legacy Codex skill: %s (removed)\n", paths.legacy_file);
-    }
-}
-
-/* Derive tier siblings only from the exact shipped Verify basename. This keeps
- * vendor-specific suffixes such as .agent.md, .toml, and .json intact. */
-static int cbm_tiered_profile_path(const char *verify_path, cbm_graph_tier_t tier, char *output,
-                                   size_t output_size) {
-    static const char verify_basename[] = "codebase-memory";
-    if (!verify_path || !verify_path[0] || !output || output_size == 0U) {
-        return CLI_ERR;
-    }
-    const char *basename = strrchr(verify_path, '/');
-    const char *backslash = strrchr(verify_path, '\\');
-    if (backslash && (!basename || backslash > basename)) {
-        basename = backslash;
-    }
-    basename = basename ? basename + 1U : verify_path;
-    size_t verify_len = strlen(verify_basename);
-    if (strncmp(basename, verify_basename, verify_len) != 0 || basename[verify_len] != '.') {
-        return CLI_ERR;
-    }
-    const char *slug = cbm_graph_tier_slug(tier);
-    if (!slug) {
-        return CLI_ERR;
-    }
-    const char *suffix = basename + verify_len;
-    size_t directory_len = (size_t)(basename - verify_path);
-    size_t slug_len = strlen(slug);
-    size_t suffix_len = strlen(suffix);
-    if (directory_len >= output_size || slug_len > output_size - directory_len - 1U ||
-        suffix_len > output_size - directory_len - slug_len - 1U) {
-        return CLI_ERR;
-    }
-    memcpy(output, verify_path, directory_len);
-    memcpy(output + directory_len, slug, slug_len);
-    memcpy(output + directory_len + slug_len, suffix, suffix_len + 1U);
-    return CLI_OK;
-}
-
-static cbm_graph_access_t cbm_tiered_profile_access(cbm_graph_profile_dialect_t dialect) {
-    return cbm_graph_dialect_direct_capable(dialect) ? CBM_GRAPH_ACCESS_DIRECT
-                                                     : CBM_GRAPH_ACCESS_HANDOFF;
-}
-
-static cbm_graph_access_t cbm_tiered_profile_set_access(cbm_tiered_profile_set_t profiles) {
-    return !profiles.force_handoff && cbm_graph_dialect_direct_capable(profiles.dialect)
-               ? CBM_GRAPH_ACCESS_DIRECT
-               : CBM_GRAPH_ACCESS_HANDOFF;
-}
-
-/* Every earlier rendering of one tier's profile that install/uninstall must
- * still recognise as ours: the other access mode, both access modes under the
- * names used before the Mori rename, the v0.9.1-rc.1 Codex shape, the
- * pre-tier Verify file, and the v0.10.8 OpenCode shape (#2264). */
-typedef struct {
-    char *owned[6];
-    size_t owned_count;
-    const char *content[7];
-    size_t count;
-} tiered_released_profiles_t;
-
-static void tiered_released_profiles_keep(tiered_released_profiles_t *released, char *rendered) {
-    if (rendered) {
-        released->owned[released->owned_count++] = rendered;
-        released->content[released->count++] = rendered;
-    }
-}
-
-static void tiered_released_profiles_collect(cbm_tiered_profile_set_t profiles,
-                                             cbm_graph_tier_t tier, cbm_graph_access_t access,
-                                             tiered_released_profiles_t *released) {
-    memset(released, 0, sizeof(*released));
-    cbm_graph_access_t alternate_access =
-        access == CBM_GRAPH_ACCESS_DIRECT ? CBM_GRAPH_ACCESS_HANDOFF : CBM_GRAPH_ACCESS_DIRECT;
-    tiered_released_profiles_keep(
-        released,
-        cbm_render_graph_profile(profiles.dialect, tier, alternate_access, profiles.binary_path));
-    tiered_released_profiles_keep(
-        released,
-        cbm_render_graph_profile_legacy(profiles.dialect, tier, access, profiles.binary_path));
-    tiered_released_profiles_keep(released, cbm_render_graph_profile_legacy(profiles.dialect, tier,
-                                                                            alternate_access,
-                                                                            profiles.binary_path));
-    if (profiles.dialect == CBM_GRAPH_DIALECT_CODEX && access == CBM_GRAPH_ACCESS_DIRECT) {
-        tiered_released_profiles_keep(released, cbm_render_graph_profile_codex_rc1(tier));
-    }
-    if (profiles.dialect == CBM_GRAPH_DIALECT_OPENCODE) {
-        tiered_released_profiles_keep(released,
-                                      cbm_render_graph_profile_opencode_v0108(tier, access));
-        tiered_released_profiles_keep(
-            released, cbm_render_graph_profile_opencode_v0108(tier, alternate_access));
-    }
-    if (tier == CBM_GRAPH_TIER_VERIFY && profiles.legacy_verify_content) {
-        released->content[released->count++] = profiles.legacy_verify_content;
-    }
-}
-
-static void tiered_released_profiles_free(tiered_released_profiles_t *released) {
-    for (size_t i = 0U; i < released->owned_count; i++) {
-        free(released->owned[i]);
-    }
-    released->owned_count = 0U;
-    released->count = 0U;
-}
-
-static void install_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run) {
-    cbm_graph_access_t access = cbm_tiered_profile_set_access(profiles);
-    for (int value = 0; value < (int)CBM_GRAPH_TIER_COUNT; value++) {
-        cbm_graph_tier_t tier = (cbm_graph_tier_t)value;
-        char path[CLI_BUF_1K];
-        if (cbm_tiered_profile_path(profiles.verify_path, tier, path, sizeof(path)) != CLI_OK) {
-            record_agent_config_error(false, profiles.label, "agent_path", profiles.verify_path);
-            continue;
-        }
-        if (g_install_plan) {
-            plan_record(profiles.label, "agent", path);
-            continue;
-        }
-        if (dry_run) {
-            printf("  agent: %s\n", path);
-            continue;
-        }
-        char *current =
-            cbm_render_graph_profile(profiles.dialect, tier, access, profiles.binary_path);
-        if (!current) {
-            record_agent_config_error(false, profiles.label, "agent_render", path);
-            continue;
-        }
-        tiered_released_profiles_t released;
-        tiered_released_profiles_collect(profiles, tier, access, &released);
-        int result =
-            prepare_config_parent(path)
-                ? cbm_text_migrate_owned_document(path, current, released.content, released.count)
-                : CLI_ERR;
-        tiered_released_profiles_free(&released);
-        free(current);
-        if (result != CLI_OK) {
-            if (result > CLI_OK) {
-                printf("  agent: preserved modified profile %s\n", path);
-            }
-            record_agent_config_error(false, profiles.label, "agent_install", path);
-            continue;
-        }
-        printf("  agent: %s\n", path);
-    }
-}
-
-static void uninstall_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run) {
-    cbm_graph_access_t access = cbm_tiered_profile_set_access(profiles);
-    for (int value = 0; value < (int)CBM_GRAPH_TIER_COUNT; value++) {
-        cbm_graph_tier_t tier = (cbm_graph_tier_t)value;
-        char path[CLI_BUF_1K];
-        if (cbm_tiered_profile_path(profiles.verify_path, tier, path, sizeof(path)) != CLI_OK) {
-            record_agent_config_error(true, profiles.label, "agent_path", profiles.verify_path);
-            continue;
-        }
-        if (dry_run) {
-            printf("  %s agent: would remove owned profile %s\n", profiles.label, path);
-            continue;
-        }
-        char *current =
-            cbm_render_graph_profile(profiles.dialect, tier, access, profiles.binary_path);
-        if (!current) {
-            record_agent_config_error(true, profiles.label, "agent_render", path);
-            continue;
-        }
-        tiered_released_profiles_t released;
-        tiered_released_profiles_collect(profiles, tier, access, &released);
-        int result =
-            cbm_text_remove_owned_document_any(path, current, released.content, released.count);
-        tiered_released_profiles_free(&released);
-        free(current);
-        if (result < CLI_OK) {
-            record_agent_config_error(true, profiles.label, "agent_uninstall", path);
-        } else if (result > CLI_OK) {
-            printf("  %s agent: preserved modified profile %s\n", profiles.label, path);
-        } else {
-            printf("  %s agent: removed owned profile %s\n", profiles.label, path);
-        }
-    }
-}
-
-static void install_tiered_profile_prompts(const char *label, const char *verify_path,
-                                           cbm_graph_profile_dialect_t dialect,
-                                           const char *legacy_verify_content, bool dry_run) {
-    cbm_graph_access_t access = cbm_tiered_profile_access(dialect);
-    for (int value = 0; value < (int)CBM_GRAPH_TIER_COUNT; value++) {
-        cbm_graph_tier_t tier = (cbm_graph_tier_t)value;
-        char path[CLI_BUF_1K];
-        if (cbm_tiered_profile_path(verify_path, tier, path, sizeof(path)) != CLI_OK) {
-            record_agent_config_error(false, label, "prompt_path", verify_path);
-            continue;
-        }
-        if (g_install_plan) {
-            plan_record(label, "prompt", path);
-            continue;
-        }
-        if (dry_run) {
-            printf("  prompt: %s\n", path);
-            continue;
-        }
-        char *current = cbm_render_graph_prompt(tier, access);
-        if (!current) {
-            record_agent_config_error(false, label, "prompt_render", path);
-            continue;
-        }
-        /* The prompt as releases before the Mori rename wrote it is ours too. */
-        char *legacy = cbm_render_graph_prompt_legacy(tier, access);
-        const char *released[2];
-        size_t released_count = 0U;
-        if (legacy) {
-            released[released_count++] = legacy;
-        }
-        if (tier == CBM_GRAPH_TIER_VERIFY && legacy_verify_content) {
-            released[released_count++] = legacy_verify_content;
-        }
-        int result = prepare_config_parent(path)
-                         ? cbm_text_migrate_owned_document(path, current, released, released_count)
-                         : CLI_ERR;
-        free(legacy);
-        free(current);
-        if (result != CLI_OK) {
-            if (result > CLI_OK) {
-                printf("  prompt: preserved modified profile %s\n", path);
-            }
-            record_agent_config_error(false, label, "prompt_install", path);
-            continue;
-        }
-        printf("  prompt: %s\n", path);
-    }
-}
-
-static void uninstall_tiered_profile_prompts(const char *label, const char *verify_path,
-                                             cbm_graph_profile_dialect_t dialect,
-                                             const char *legacy_verify_content, bool dry_run) {
-    cbm_graph_access_t access = cbm_tiered_profile_access(dialect);
-    for (int value = 0; value < (int)CBM_GRAPH_TIER_COUNT; value++) {
-        cbm_graph_tier_t tier = (cbm_graph_tier_t)value;
-        char path[CLI_BUF_1K];
-        if (cbm_tiered_profile_path(verify_path, tier, path, sizeof(path)) != CLI_OK) {
-            record_agent_config_error(true, label, "prompt_path", verify_path);
-            continue;
-        }
-        if (dry_run) {
-            printf("  %s prompt: would remove owned profile %s\n", label, path);
-            continue;
-        }
-        char *current = cbm_render_graph_prompt(tier, access);
-        if (!current) {
-            record_agent_config_error(true, label, "prompt_render", path);
-            continue;
-        }
-        char *legacy = cbm_render_graph_prompt_legacy(tier, access);
-        const char *released[2];
-        size_t released_count = 0U;
-        if (legacy) {
-            released[released_count++] = legacy;
-        }
-        if (tier == CBM_GRAPH_TIER_VERIFY && legacy_verify_content) {
-            released[released_count++] = legacy_verify_content;
-        }
-        int result = cbm_text_remove_owned_document_any(path, current, released, released_count);
-        free(legacy);
-        free(current);
-        if (result < CLI_OK) {
-            record_agent_config_error(true, label, "prompt_uninstall", path);
-        } else if (result > CLI_OK) {
-            printf("  %s prompt: preserved modified profile %s\n", label, path);
-        } else {
-            printf("  %s prompt: removed owned profile %s\n", label, path);
-        }
     }
 }
 
@@ -13909,7 +13609,8 @@ char *cbm_cli_build_args_json(const char *tool_name, int argc, char **argv, char
     if (schema_str && cli_query_args_builder &&
         (strcmp(tool_name, "query_graph") == 0 || strcmp(tool_name, "list_projects") == 0 ||
          strcmp(tool_name, "index_status") == 0 || strcmp(tool_name, "get_graph_schema") == 0 ||
-         strcmp(tool_name, "get_code_snippet") == 0 || strcmp(tool_name, "search_code") == 0)) {
+         strcmp(tool_name, "get_code_snippet") == 0 || strcmp(tool_name, "search_code") == 0 ||
+         strcmp(tool_name, "trace_path") == 0 || strcmp(tool_name, "check_index_coverage") == 0)) {
         char *rust_json = cli_query_args_builder(schema_str, argc, argv);
         if (rust_json) {
             return rust_json;

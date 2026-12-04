@@ -10,7 +10,7 @@
 #ifndef CBM_UI_HTTP_SERVER_H
 #define CBM_UI_HTTP_SERVER_H
 
-#include "ui/httpd.h"
+#include "ui/http_transport.h"
 #include "foundation/sha256.h"
 
 #include <stdbool.h>
@@ -35,6 +35,12 @@
 typedef struct cbm_http_server cbm_http_server_t;
 struct cbm_watcher;
 
+/* Dispatch a parsed request on the server's single run thread. A non-empty
+ * request body must be NUL-terminated in addition to carrying its byte length.
+ * A stopped server or a cancelled request may return without replying. */
+void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
+                              cbm_ui_http_reply_fn reply, void *context);
+
 /* Daemon-owned index boundary. The callback blocks until the coordinated
  * operation finishes; the HTTP server runs it on a tracked, joinable thread. */
 typedef int (*cbm_http_index_executor_fn)(void *context, const char *root_path,
@@ -46,6 +52,9 @@ typedef void (*cbm_http_project_mutation_end_fn)(void *context, const char *proj
  * Creates its own cbm_mcp_server_t with a separate read-only SQLite connection.
  * Returns NULL on failure (e.g. port in use). */
 cbm_http_server_t *cbm_http_server_new(int port);
+
+/* Standalone UI: serve assets, graph reads and read-only RPC on loopback. */
+cbm_http_server_t *cbm_http_server_new_read_only(int port);
 
 /* Free a quiescent HTTP server. Returns false without freeing if the run loop
  * or an index callback can still access it; callers must fail-stop rather than

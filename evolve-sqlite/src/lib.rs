@@ -27,6 +27,7 @@ pub mod backup;
 mod derived;
 pub use derived::{DerivedSql, PlannedDerived};
 pub mod schema;
+pub mod testing;
 
 use std::{
     path::{Path, PathBuf},

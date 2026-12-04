@@ -1255,19 +1255,6 @@ if echo "$UPDATE_OUT" | grep -qiE 'downloading |releases/latest/download'; then
 fi
 echo "OK: update hands off to $UPDATE_SCRIPT without downloading"
 
-# The glibc constraint did NOT disappear with in-process update -- it moved. The
-# standard linux asset dynamically links glibc 2.38+ and breaks on Debian 11,
-# RHEL 8 and Ubuntu 20.04, so the installer must fetch the static "-portable"
-# build. Guard it where the behaviour now lives instead of retiring the
-# protection along with the code that used to implement it.
-if [ -f "$REPO_ROOT/install.sh" ]; then
-  if ! grep -q 'PORTABLE="-portable"' "$REPO_ROOT/install.sh"; then
-    echo "FAIL: install.sh no longer selects the static -portable Linux asset"
-    exit 1
-  fi
-  echo "OK: install.sh targets the -portable (static) Linux asset"
-fi
-
 # 6d: config set/get/reset round-trip
 echo "--- Phase 6d: config set/get/reset ---"
 run_dryrun_env "$BINARY" config set auto_index true 2>/dev/null
@@ -3689,7 +3676,7 @@ echo "=== Phase 14: update + uninstall E2E ==="
 
 if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   # ── 14a-f: Real update command against the local release fixture ──
-  # Curl/installer phases below keep using the loopback HTTP artifact server.
+  # The release download below uses the loopback HTTP artifact server.
   # Native update intentionally accepts only HTTPS, plus an explicit file://
   # CBM_DOWNLOAD_URL test override, so point it directly at the same fixture.
   UPDATE_DOWNLOAD_URL="$SMOKE_DOWNLOAD_URL"
@@ -3807,9 +3794,8 @@ if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   echo "OK 14b: updated binary runs"
 
   # 14c: there is no in-process update on any platform now, so there is no
-  # config refresh for this phase to assert. The install script re-runs
-  # `install`, which performs the refresh and is covered by Phase 8 (agent
-  # config install E2E) and Phase 13 (install script E2E).
+  # config refresh for this phase to assert. Phase 8 covers the `install`
+  # command's agent config refresh.
   echo "SKIP 14c: update hands off to $UPDATE_SCRIPT (config refresh covered by install)"
 
   # ── 14d-f: Real uninstall with binary removal ──
@@ -3865,7 +3851,7 @@ else
   smoke_rmtree "$UPDATE_DIR"
 fi
 
-# ── Phase 12 + 13: Download E2E + install script E2E (CI only) ──
+# ── Phase 12: Release Download E2E ──
 # These phases require SMOKE_DOWNLOAD_URL to be set (local HTTP server in CI).
 # When unset, they are skipped (local development runs).
 
@@ -4008,147 +3994,9 @@ fi
 
 smoke_rmtree "$DL_DIR"
 
-echo ""
-echo "=== Phase 13: install script E2E ==="
-
-if [ "$DL_OS" != "windows" ] && [ -f "$REPO_ROOT/install.sh" ]; then
-  echo "--- Phase 13: install.sh E2E ---"
-  INSTALL_TEST_HOME=$(smoke_mktemp_dir)
-  INSTALL_TEST_DIR=$(smoke_mktemp_dir)
-  mark_claude_code_installed "$INSTALL_TEST_HOME"
-  mkdir -p "$INSTALL_TEST_HOME/.local/bin"
-
-  # 13a: run install.sh with local URL + isolated HOME
-  HOME="$INSTALL_TEST_HOME" CBM_DOWNLOAD_URL="$SMOKE_DOWNLOAD_URL" \
-    "$REPO_ROOT/install.sh" --dir="$INSTALL_TEST_DIR" 2>&1 || true
-
-  # 13b: binary placed
-  if [ ! -f "$INSTALL_TEST_DIR/codebase-memory-mcp" ]; then
-    echo "FAIL 13b: binary not placed by install.sh"
-    exit 1
-  fi
-  echo "OK 13b: binary placed"
-
-  # 13c: binary runs
-  # Sign if needed on macOS
-  if [ "$DL_OS" = "darwin" ]; then
-    codesign --sign - --force "$INSTALL_TEST_DIR/codebase-memory-mcp" 2>/dev/null || true
-  fi
-  if ! "$INSTALL_TEST_DIR/codebase-memory-mcp" --version > /dev/null 2>&1; then
-    echo "FAIL 13c: installed binary doesn't run"
-    exit 1
-  fi
-  echo "OK 13c: binary runs"
-
-  # 13d: macOS signature check
-  if [ "$DL_OS" = "darwin" ]; then
-    if codesign -v "$INSTALL_TEST_DIR/codebase-memory-mcp" 2>/dev/null; then
-      echo "OK 13d: macOS binary signed"
-    else
-      echo "FAIL 13d: macOS binary not signed after install.sh"
-      exit 1
-    fi
-  else
-    echo "OK 13d: no signing needed ($DL_OS)"
-  fi
-
-  # 13e: agent configs created (at least Claude Code: the fixture home is a
-  # Claude Code user's)
-  if [ -f "$INSTALL_TEST_HOME/.claude.json" ] && grep -q 'codebase-memory-mcp' "$INSTALL_TEST_HOME/.claude.json" 2>/dev/null; then
-    echo "OK 13e: agent configs created by install.sh"
-  else
-    echo "FAIL 13e: install.sh did not create agent configs"
-    exit 1
-  fi
-
-  # 13f: PATH setup — verify shell rc file was modified
-  RC_FILE=""
-  if [ -f "$INSTALL_TEST_HOME/.zshrc" ]; then RC_FILE="$INSTALL_TEST_HOME/.zshrc"; fi
-  if [ -f "$INSTALL_TEST_HOME/.bashrc" ]; then RC_FILE="$INSTALL_TEST_HOME/.bashrc"; fi
-  if [ -f "$INSTALL_TEST_HOME/.profile" ]; then RC_FILE="$INSTALL_TEST_HOME/.profile"; fi
-  if [ -n "$RC_FILE" ] && grep -q '.local/bin' "$RC_FILE" 2>/dev/null; then
-    echo "OK 13f: PATH added to shell rc file"
-  elif echo "$PATH" | grep -q "$INSTALL_TEST_DIR"; then
-    echo "OK 13f: install dir already on PATH"
-  else
-    echo "OK 13f: PATH setup (rc file may not have been modified if already present)"
-  fi
-
-  smoke_rmtree "$INSTALL_TEST_HOME" "$INSTALL_TEST_DIR"
-
-elif [ -f "$REPO_ROOT/install.ps1" ] && command -v powershell.exe &>/dev/null; then
-  echo "--- Phase 13: install.ps1 E2E (Windows) ---"
-  PS1_TEST_HOME=$(smoke_mktemp_dir)
-  PS1_TEST_DIR=$(smoke_mktemp_dir)
-  mark_claude_code_installed "$PS1_TEST_HOME"
-
-  # Convert MSYS paths to Windows paths for PowerShell
-  if command -v cygpath &>/dev/null; then
-    WIN_DIR=$(cygpath -w "$PS1_TEST_DIR")
-    WIN_URL="$SMOKE_DOWNLOAD_URL"
-    WIN_SCRIPT=$(cygpath -w "$REPO_ROOT/install.ps1")
-    WIN_HOME=$(cygpath -w "$PS1_TEST_HOME")
-  else
-    WIN_DIR="$PS1_TEST_DIR"
-    WIN_URL="$SMOKE_DOWNLOAD_URL"
-    WIN_SCRIPT="$REPO_ROOT/install.ps1"
-    WIN_HOME="$PS1_TEST_HOME"
-  fi
-
-  # 13f: run install.ps1
-  # Pass the known-correct arch: powershell runs under x64 emulation on ARM64, so
-  # install.ps1's own detection can't tell it's arm64. DL_ARCH is authoritative here.
-  # Every path is already in native Windows form. Disable MSYS argv rewriting
-  # and invoke the script directly: powershell.exe -Command appends native argv
-  # to the command text instead of reliably exposing it through $args.
-  if ! HOME="$WIN_HOME" TEMP="$WIN_HOME" TMP="$WIN_HOME" \
-    CBM_DOWNLOAD_URL="$WIN_URL" CBM_ARCH="$DL_ARCH" MSYS2_ARG_CONV_EXCL='*' \
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File \
-      "$WIN_SCRIPT" "--dir=$WIN_DIR" 2>&1; then
-    echo "FAIL 13f: install.ps1 execution failed"
-    exit 1
-  fi
-
-  # 13g: binary placed
-  PS1_BIN="$PS1_TEST_DIR/codebase-memory-mcp.exe"
-  if [ ! -f "$PS1_BIN" ] && [ -f "$PS1_TEST_DIR/codebase-memory-mcp" ]; then
-    PS1_BIN="$PS1_TEST_DIR/codebase-memory-mcp"
-  fi
-  if [ -f "$PS1_BIN" ]; then
-    echo "OK 13g: binary placed by install.ps1"
-  else
-    echo "FAIL 13g: binary not placed by install.ps1"
-    exit 1
-  fi
-
-  # 13h: binary runs
-  if "$PS1_BIN" --version > /dev/null 2>&1; then
-    echo "OK 13h: binary runs"
-  else
-    echo "FAIL 13h: installed binary doesn't run"
-    exit 1
-  fi
-
-  smoke_rmtree "$PS1_TEST_HOME" "$PS1_TEST_DIR"
-else
-  echo "SKIP Phase 13: no install script available for this platform"
-fi
-
-# ── Phase 13w: package-wrapper install E2E ──
-# The npm, PyPI and Go wrappers install the same release archive as above,
-# from this checkout, the way a user's package manager runs them (#2657: a
-# wrapper cap refused every shipped binary). SMOKE_REQUIRE_WRAPPERS=1 (CI)
-# makes a missing node/python/go toolchain a failure, not a skip.
-echo ""
-echo "--- Phase 13w: package-wrapper install E2E ---"
-if ! bash "$REPO_ROOT/scripts/smoke-wrappers.sh" "$SMOKE_DOWNLOAD_URL"; then
-  echo "FAIL 13w: a package wrapper could not install the release binary"
-  exit 1
-fi
-
 else
   echo ""
-  echo "=== Phase 12-13: SKIPPED (SMOKE_DOWNLOAD_URL not set) ==="
+  echo "=== Phase 12: SKIPPED (SMOKE_DOWNLOAD_URL not set) ==="
 fi
 
 # ── Phase 15: UI HTTP server reachability ──

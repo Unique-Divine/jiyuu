@@ -10,6 +10,7 @@
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "foundation/constants.h"
 #include "foundation/arena.h"
@@ -88,6 +89,7 @@ enum {
 
 #define SLEN(s) (sizeof(s) - 1)
 #include "store/store.h"
+#include "store/fts_writer_internal.h"
 #include "store/graph_mem.h"
 
 #include <stdatomic.h>
@@ -99,6 +101,7 @@ enum {
 #include "foundation/compat_regex.h"
 #include "callable_sig.h"        /* cbm_qn_callable_base_len: base-match tier */
 #include "foundation/mem_core.h" /* cbm_alloc: pattern buffers */
+#include "foundation/sanitized.h"
 #include "foundation/str_util.h"
 
 #define XXH_INLINE_ALL
@@ -601,111 +604,23 @@ static int init_schema(cbm_store_t *s) {
     return CBM_STORE_OK;
 }
 
-/* ── FTS backfill ───────────────────────────────────────────────── */
-
-/* Prose source for nodes_fts.body: the docstring each node already carries in
- * its properties JSON.  Deriving it costs no new column on `nodes` and no new
- * table, which is exactly why CBM_INDEX_FORMAT_VERSION does not move and no
- * user is forced to reindex.
- *   - the LIKE prefilter keeps the JSON parse off the large majority of nodes
- *     that have no docstring at all;
- *   - json_valid() guards the parse because json_extract() RAISES on malformed
- *     properties, and pre-fix databases contain such rows (see the reverted
- *     is_entry_point expression index in create_user_indexes) — unguarded, one
- *     bad row would abort the entire backfill. */
-#define FTS_BODY_EXPR                                                         \
-    "CASE WHEN properties LIKE '%\"docstring\"%' AND json_valid(properties) " \
-    "THEN json_extract(properties, '$.docstring') END"
-
-/* nodes_fts.qualified_name: the QN without the C-macro fence. A macro's QN is
- * `<module>.NAME#macro` (CBM_MACRO_QN_SUFFIX in internal/cbm/cbm.h), and `#`
- * separates tokens, so the fence would add the word "macro" to every macro
- * node a second time (the label column already says Macro). On a C repository
- * that is thousands of rows outscoring the few nodes that carry the word in
- * their NAME, enough to push those out of the BM25 candidate window. */
-#define FTS_QN_EXPR                                                        \
-    "CASE WHEN label = 'Macro' AND substr(qualified_name, -6) = '#macro' " \
-    "THEN substr(qualified_name, 1, length(qualified_name) - 6) "          \
-    "ELSE qualified_name END"
-
-enum { FTS_SQL_BUF = 768 };
-
-/* Does nodes_fts carry the `body` column?  A database created by an older
- * build has only the four identifier columns, and CREATE VIRTUAL TABLE IF NOT
- * EXISTS does not widen it.  Probe rather than assume: naming a column that
- * is not there would fail the backfill outright, and the contract for a legacy
- * database is "still searchable, just without prose". */
-static bool fts_has_body_column(cbm_store_t *s) {
-    sqlite3_stmt *probe = NULL;
-    if (sqlite3_prepare_v2(s->db, "SELECT body FROM nodes_fts LIMIT 0;", CBM_NOT_FOUND, &probe,
-                           NULL) != SQLITE_OK) {
-        return false;
-    }
-    sqlite3_finalize(probe);
-    return true;
+/* Format diagnostics on the store while the caller still owns its transaction. */
+static void fts_report_error(cbm_store_t *s, const char *context, const char *message) {
+    snprintf(s->errbuf, sizeof(s->errbuf), "%s: %s", context, message ? message : "unknown");
 }
 
-/* One backfill attempt.  CBM_STORE_NOT_FOUND means the statement would not
- * even prepare (missing table, column or SQL function) so the caller may retry
- * with a narrower shape; CBM_STORE_ERR means the write itself failed. */
-static int fts_backfill_try(cbm_store_t *s, const char *project, int64_t after_id, bool with_body,
-                            bool camel) {
-    char sql[FTS_SQL_BUF];
-    int n = snprintf(sql, sizeof(sql),
-                     "INSERT INTO nodes_fts (rowid, name, qualified_name, label, file_path%s)"
-                     " SELECT id, %s, " FTS_QN_EXPR ", label, file_path%s FROM nodes%s;",
-                     with_body ? ", body" : "", camel ? "cbm_camel_split(name)" : "name",
-                     with_body ? ", " FTS_BODY_EXPR : "",
-                     project ? " WHERE project = ?1 AND id > ?2" : "");
-    if (n <= 0 || (size_t)n >= sizeof(sql)) {
-        return CBM_STORE_ERR;
-    }
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        return CBM_STORE_NOT_FOUND;
-    }
-    if (project) {
-        sqlite3_bind_text(stmt, ST_COL_1, project, CBM_NOT_FOUND, BIND_TRANSIENT);
-        sqlite3_bind_int64(stmt, ST_COL_2, after_id);
-    }
-    int rc = sqlite3_step(stmt) == SQLITE_DONE ? CBM_STORE_OK : CBM_STORE_ERR;
-    if (rc != CBM_STORE_OK) {
-        store_set_error_sqlite(s, "fts_backfill");
-    }
-    sqlite3_finalize(stmt);
-    return rc;
-}
-
-int cbm_store_fts_rebuild(cbm_store_t *s, const char *project, int64_t after_id) {
+static int store_fts_rebuild(cbm_store_t *s, const char *project, int64_t after_id,
+                             bool closure_refresh) {
     if (!s || !s->db) {
         return CBM_STORE_ERR;
     }
-    /* Wholesale only: the incremental caller adds rows to a live index. */
-    if (!project &&
-        exec_sql(s, "INSERT INTO nodes_fts(nodes_fts) VALUES('delete-all');") != CBM_STORE_OK) {
-        return CBM_STORE_ERR;
-    }
-    /* Degrade one capability at a time, widest first.  Dropping `body` covers a
-     * legacy four-column table or a build without JSON1; dropping
-     * cbm_camel_split covers a connection where the function is not registered
-     * (the pre-existing fallback).  Each attempt is a single statement, so a
-     * failed one rolls itself back before the next runs. */
-    const bool with_body = fts_has_body_column(s);
-    const struct {
-        bool body;
-        bool camel;
-    } ladder[] = {{true, true}, {true, false}, {false, true}, {false, false}};
-    int rc = CBM_STORE_NOT_FOUND;
-    for (size_t i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++) {
-        if (ladder[i].body && !with_body) {
-            continue;
-        }
-        rc = fts_backfill_try(s, project, after_id, ladder[i].body, ladder[i].camel);
-        if (rc == CBM_STORE_OK) {
-            return rc;
-        }
-    }
-    return rc;
+    cbm_log_info("store.fts_rebuild", "implementation", "rust", "mode",
+                 closure_refresh || project ? "closure" : "full");
+    return mori_fts_write(s, s->db, project, after_id, closure_refresh, fts_report_error);
+}
+
+int cbm_store_fts_rebuild(cbm_store_t *s, const char *project, int64_t after_id) {
+    return store_fts_rebuild(s, project, after_id, false);
 }
 
 static int create_user_indexes(cbm_store_t *s) {
@@ -1639,6 +1554,33 @@ static bool store_progress_release(cbm_store_t *s, const void *owner) {
     sqlite3_progress_handler(s->db, 0, NULL, NULL);
     s->progress_owner = NULL;
     return true;
+}
+
+struct fts_refresh_cancel {
+    cbm_store_cancel_fn check;
+    void *context;
+};
+
+static int fts_refresh_progress(void *opaque) {
+    struct fts_refresh_cancel *cancel = opaque;
+    return cancel->check(cancel->context);
+}
+
+int cbm_store_fts_refresh_closure(cbm_store_t *s, cbm_store_cancel_fn cancel,
+                                  void *context) {
+    if (!cancel) {
+        return store_fts_rebuild(s, NULL, 0, true);
+    }
+    if (cancel(context)) {
+        return CBM_STORE_CANCELLED;
+    }
+    struct fts_refresh_cancel progress = {cancel, context};
+    if (!store_progress_acquire(s, &progress, 1000, fts_refresh_progress, &progress)) {
+        return CBM_STORE_ERR;
+    }
+    int rc = store_fts_rebuild(s, NULL, 0, true);
+    (void)store_progress_release(s, &progress);
+    return cancel(context) ? CBM_STORE_CANCELLED : rc;
 }
 
 struct cbm_store_read_scope {
@@ -3756,67 +3698,13 @@ typedef struct {
     void *context;
 } file_outline_cancel_guard_t;
 
-static bool file_outline_cancelled(const file_outline_cancel_guard_t *guard) {
-    return guard && guard->cancel && guard->cancel(guard->context);
+static bool file_outline_cancelled(void *context) {
+    const file_outline_cancel_guard_t *guard = context;
+    return guard->cancel && guard->cancel(guard->context);
 }
 
 static int file_outline_progress_cancel(void *context) {
-    return file_outline_cancelled((const file_outline_cancel_guard_t *)context) ? 1 : 0;
-}
-
-static bool file_outline_build_sql(char *sql, size_t sql_size, bool count_only, int label_count) {
-    int written =
-        snprintf(sql, sql_size,
-                 count_only ? "SELECT COUNT(*) FROM nodes WHERE project = ?1 AND file_path = ?2 "
-                              "AND label NOT IN ('Module','Package','File','Folder','Project')"
-                            : "SELECT name, label, qualified_name, start_line, end_line FROM nodes "
-                              "WHERE project = ?1 AND file_path = ?2 "
-                              "AND label NOT IN ('Module','Package','File','Folder','Project')");
-    if (written < 0 || (size_t)written >= sql_size) {
-        return false;
-    }
-    size_t used = (size_t)written;
-    if (label_count > 0) {
-        written = snprintf(sql + used, sql_size - used, " AND label IN (");
-        if (written < 0 || (size_t)written >= sql_size - used) {
-            return false;
-        }
-        used += (size_t)written;
-        for (int i = 0; i < label_count; i++) {
-            written = snprintf(sql + used, sql_size - used, "%s?%d", i > 0 ? "," : "", i + 3);
-            if (written < 0 || (size_t)written >= sql_size - used) {
-                return false;
-            }
-            used += (size_t)written;
-        }
-        written = snprintf(sql + used, sql_size - used, ")");
-        if (written < 0 || (size_t)written >= sql_size - used) {
-            return false;
-        }
-        used += (size_t)written;
-    }
-    if (!count_only) {
-        int limit_bind = label_count + 3;
-        int offset_bind = limit_bind + 1;
-        written = snprintf(sql + used, sql_size - used,
-                           " ORDER BY start_line, end_line, label COLLATE BINARY, "
-                           "name COLLATE BINARY, qualified_name COLLATE BINARY, id "
-                           "LIMIT ?%d OFFSET ?%d",
-                           limit_bind, offset_bind);
-        if (written < 0 || (size_t)written >= sql_size - used) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static void file_outline_bind_common(sqlite3_stmt *stmt, const char *project, const char *file_path,
-                                     const char *const *labels, int label_count) {
-    bind_text(stmt, ST_COL_1, project);
-    bind_text(stmt, ST_COL_2, file_path);
-    for (int i = 0; i < label_count; i++) {
-        bind_text(stmt, i + 3, labels[i]);
-    }
+    return file_outline_cancelled(context) ? 1 : 0;
 }
 
 void cbm_store_free_file_outline(cbm_file_outline_row_t *rows, int count) {
@@ -3824,63 +3712,18 @@ void cbm_store_free_file_outline(cbm_file_outline_row_t *rows, int count) {
         return;
     }
     for (int i = 0; i < count; i++) {
-        free((char *)rows[i].name);
-        free((char *)rows[i].label);
-        free((char *)rows[i].qualified_name);
+        sqlite3_free((char *)rows[i].name);
+        sqlite3_free((char *)rows[i].label);
+        sqlite3_free((char *)rows[i].qualified_name);
     }
-    free(rows);
+    sqlite3_free(rows);
 }
 
-static cbm_file_outline_reader_fn file_outline_reader;
-
-void cbm_store_set_file_outline_reader(cbm_file_outline_reader_fn reader) {
-    file_outline_reader = reader;
-}
-
-typedef struct {
-    const file_outline_cancel_guard_t *guard;
-    cbm_file_outline_row_t *rows;
-    int count;
-    int limit;
-    size_t text_bytes;
-} file_outline_page_t;
-
-static char *file_outline_copy_text(const char *bytes, size_t length) {
-    const char *nul = memchr(bytes, '\0', length);
-    if (nul) {
-        length = (size_t)(nul - bytes);
-    }
-    char *copy = malloc(length + 1U);
-    if (copy) {
-        memcpy(copy, bytes, length);
-        copy[length] = '\0';
-    }
-    return copy;
-}
-
-static int file_outline_emit(void *context, const cbm_file_outline_row_t *row,
-                             const size_t lengths[3]) {
-    file_outline_page_t *page = context;
-    if (file_outline_cancelled(page->guard)) {
-        return CBM_STORE_CANCELLED;
-    }
-    size_t text_bytes = lengths[0] + lengths[1] + lengths[2] + 3U;
-    if (page->count == page->limit ||
-        text_bytes > CBM_STORE_FILE_OUTLINE_MAX_TEXT_BYTES - page->text_bytes) {
-        return CBM_STORE_SCAN_LIMIT;
-    }
-    cbm_file_outline_row_t *copy = &page->rows[page->count++];
-    *copy = (cbm_file_outline_row_t){.name = file_outline_copy_text(row->name, lengths[0]),
-                                      .label = file_outline_copy_text(row->label, lengths[1]),
-                                      .qualified_name = file_outline_copy_text(row->qualified_name, lengths[2]),
-                                      .start_line = row->start_line,
-                                      .end_line = row->end_line};
-    if (!copy->name || !copy->label || !copy->qualified_name) {
-        return CBM_STORE_ERR;
-    }
-    page->text_bytes += text_bytes;
-    return CBM_STORE_OK;
-}
+/* Rust borrows this store's connection while the native progress guard is live. */
+extern int mori_read_file_outline(sqlite3 *db, const char *project, const char *file_path,
+                                  const char *const *labels, int label_count, int limit, int offset,
+                                  size_t text_budget, cbm_store_cancel_fn cancel, void *context,
+                                  cbm_file_outline_row_t **out, int *count, int *total);
 
 int cbm_store_get_file_outline(cbm_store_t *s, const char *project, const char *file_path,
                                const char *const *labels, int label_count, int limit, int offset,
@@ -3917,139 +3760,20 @@ int cbm_store_get_file_outline(cbm_store_t *s, const char *project, const char *
         return CBM_STORE_ERR;
     }
 
-    if (file_outline_reader) {
-        file_outline_page_t page = {.guard = &guard, .limit = limit};
-        page.rows = calloc((size_t)limit, sizeof(*page.rows));
-        int status = page.rows ? file_outline_reader(s->db, project, file_path, labels,
-                                                     label_count, limit, offset, total,
-                                                     file_outline_emit, &page)
-                               : CBM_STORE_ERR;
-        if (file_outline_cancelled(&guard)) {
-            status = CBM_STORE_CANCELLED;
-        }
-        store_progress_release(s, &guard);
-        if (status != CBM_STORE_OK) {
-            cbm_store_free_file_outline(page.rows, page.count);
-            *total = 0;
-            return status;
-        }
-        *out = page.rows;
-        *count = page.count;
-        return CBM_STORE_OK;
+    int status = mori_read_file_outline(s->db, project, file_path, labels, label_count, limit,
+                                        offset, CBM_STORE_FILE_OUTLINE_MAX_TEXT_BYTES,
+                                        file_outline_cancelled, &guard, out, count, total);
+    if (file_outline_cancelled(&guard)) {
+        status = CBM_STORE_CANCELLED;
     }
-
-    char sql[ST_SQL_BUF];
-    if (!file_outline_build_sql(sql, sizeof(sql), true, label_count)) {
-        store_progress_release(s, &guard);
-        return CBM_STORE_ERR;
-    }
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        store_set_error_sqlite(s, "file outline count prepare");
-        store_progress_release(s, &guard);
-        return CBM_STORE_ERR;
-    }
-    file_outline_bind_common(stmt, project, file_path, labels, label_count);
-    rc = sqlite3_step(stmt);
-    if (rc == SQLITE_ROW) {
-        *total = sqlite3_column_int(stmt, 0);
-    }
-    sqlite3_finalize(stmt);
-    if (rc == SQLITE_INTERRUPT || file_outline_cancelled(&guard)) {
-        store_progress_release(s, &guard);
-        *total = 0;
-        return CBM_STORE_CANCELLED;
-    }
-    if (rc != SQLITE_ROW) {
-        store_set_error_sqlite(s, "file outline count");
-        store_progress_release(s, &guard);
-        *total = 0;
-        return CBM_STORE_ERR;
-    }
-
-    if (!file_outline_build_sql(sql, sizeof(sql), false, label_count)) {
-        store_progress_release(s, &guard);
-        *total = 0;
-        return CBM_STORE_ERR;
-    }
-    stmt = NULL;
-    rc = sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        store_set_error_sqlite(s, "file outline prepare");
-        store_progress_release(s, &guard);
-        *total = 0;
-        return CBM_STORE_ERR;
-    }
-    file_outline_bind_common(stmt, project, file_path, labels, label_count);
-    sqlite3_bind_int(stmt, label_count + 3, limit);
-    sqlite3_bind_int(stmt, label_count + 4, offset);
-
-    cbm_file_outline_row_t *rows = calloc((size_t)limit, sizeof(*rows));
-    if (!rows) {
-        sqlite3_finalize(stmt);
-        store_progress_release(s, &guard);
-        *total = 0;
-        return CBM_STORE_ERR;
-    }
-    size_t text_bytes = 0U;
-    int n = 0;
-    bool was_cancelled = false;
-    for (;;) {
-        if (file_outline_cancelled(&guard)) {
-            was_cancelled = true;
-            break;
-        }
-        rc = sqlite3_step(stmt);
-        if (rc != SQLITE_ROW) {
-            break;
-        }
-        const char *name = (const char *)sqlite3_column_text(stmt, 0);
-        const char *label = (const char *)sqlite3_column_text(stmt, 1);
-        const char *qn = (const char *)sqlite3_column_text(stmt, 2);
-        size_t row_bytes = (size_t)sqlite3_column_bytes(stmt, 0) +
-                           (size_t)sqlite3_column_bytes(stmt, 1) +
-                           (size_t)sqlite3_column_bytes(stmt, 2) + 3U;
-        if (row_bytes > CBM_STORE_FILE_OUTLINE_MAX_TEXT_BYTES - text_bytes) {
-            sqlite3_finalize(stmt);
-            store_progress_release(s, &guard);
-            cbm_store_free_file_outline(rows, n);
-            *total = 0;
-            return CBM_STORE_SCAN_LIMIT;
-        }
-        rows[n].name = heap_strdup(name ? name : "");
-        rows[n].label = heap_strdup(label ? label : "");
-        rows[n].qualified_name = heap_strdup(qn ? qn : "");
-        rows[n].start_line = sqlite3_column_int(stmt, 3);
-        rows[n].end_line = sqlite3_column_int(stmt, 4);
-        if (!rows[n].name || !rows[n].label || !rows[n].qualified_name) {
-            sqlite3_finalize(stmt);
-            store_progress_release(s, &guard);
-            cbm_store_free_file_outline(rows, n + 1);
-            *total = 0;
-            return CBM_STORE_ERR;
-        }
-        text_bytes += row_bytes;
-        n++;
-    }
-    was_cancelled = was_cancelled || rc == SQLITE_INTERRUPT || file_outline_cancelled(&guard);
-    sqlite3_finalize(stmt);
     store_progress_release(s, &guard);
-    if (was_cancelled) {
-        cbm_store_free_file_outline(rows, n);
+    if (status != CBM_STORE_OK) {
+        cbm_store_free_file_outline(*out, *count);
+        *out = NULL;
+        *count = 0;
         *total = 0;
-        return CBM_STORE_CANCELLED;
     }
-    if (rc != SQLITE_DONE) {
-        store_set_error_sqlite(s, "file outline rows");
-        cbm_store_free_file_outline(rows, n);
-        *total = 0;
-        return CBM_STORE_ERR;
-    }
-
-    *out = rows;
-    *count = n;
-    return CBM_STORE_OK;
+    return status;
 }
 
 int cbm_store_count_nodes(cbm_store_t *s, const char *project) {
@@ -5527,26 +5251,26 @@ static const char DOC_LINKS_DDL[] = "CREATE TABLE IF NOT EXISTS doc_link_unresol
                                     "CREATE INDEX IF NOT EXISTS idx_doc_link_unresolved_path "
                                     "ON doc_link_unresolved(project, rel_path);";
 
-/* 1 = the table exists, 0 = it does not, -1 = the probe failed. */
+typedef void (*doc_links_error_fn)(void *, const char *, bool);
+typedef char *(*doc_links_copy_fn)(const void *, size_t);
+
+extern int mori_doc_links_table_state(sqlite3 *db, void *context, doc_links_error_fn report);
+extern int mori_doc_links_preview(sqlite3 *db, const char *project,
+                                  cbm_doc_link_preview_row_t **out, int *count,
+                                  bool *table_present, doc_links_copy_fn copy,
+                                  void *context, doc_links_error_fn report);
+
+static void doc_links_read_error(void *context, const char *message, bool with_sqlite_error) {
+    cbm_store_t *s = context;
+    if (with_sqlite_error) {
+        store_set_error_sqlite(s, message);
+    } else {
+        store_set_error(s, message);
+    }
+}
+
 static int doc_links_table_state(cbm_store_t *s) {
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(s->db,
-                           "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                           "AND name = 'doc_link_unresolved';",
-                           CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        store_set_error_sqlite(s, "doc_links probe prepare");
-        return CBM_NOT_FOUND;
-    }
-    int rc = sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
-    if (rc == SQLITE_ROW) {
-        return SKIP_ONE;
-    }
-    if (rc == SQLITE_DONE) {
-        return 0;
-    }
-    store_set_error_sqlite(s, "doc_links probe");
-    return CBM_NOT_FOUND;
+    return mori_doc_links_table_state(s->db, s, doc_links_read_error);
 }
 
 int cbm_store_doc_links_replace(cbm_store_t *s, const char *project, const cbm_doc_link_row_t *rows,
@@ -5861,134 +5585,45 @@ int cbm_store_doc_links_summary(cbm_store_t *s, const char *project,
     return CBM_STORE_OK;
 }
 
-/* Both substr and length operate on bytes; ORDER BY retains the original
- * columns, so projection cannot change which fifty source rows are sampled. */
-static bool doc_links_preview_field(sqlite3_stmt *stmt, int column, size_t cap,
-                                    cbm_doc_link_preview_text_t *out) {
-    /* SQLite's BLOB substr returns SQL NULL for a zero-byte BLOB. Its
-     * separately computed integer length distinguishes that from a NULL
-     * source or a failed nonempty projection. */
-    if (sqlite3_column_type(stmt, column + SKIP_ONE) != SQLITE_INTEGER) {
-        return false;
-    }
-    sqlite3_int64 original = sqlite3_column_int64(stmt, column + SKIP_ONE);
-    int projection_type = sqlite3_column_type(stmt, column);
-    if (original < 0 ||
-        (projection_type != SQLITE_BLOB && (projection_type != SQLITE_NULL || original != 0))) {
-        return false;
-    }
-    const void *source = sqlite3_column_blob(stmt, column);
-    int bytes = sqlite3_column_bytes(stmt, column);
-    if (bytes < 0 || (size_t)bytes > cap || (bytes && !source)) {
-        return false;
-    }
-    uint64_t expected = (uint64_t)original < cap ? (uint64_t)original : cap;
-    if ((uint64_t)bytes != expected) {
-        return false;
-    }
-    out->text = doc_links_sample_copy(source, (size_t)bytes);
-    if (!out->text) {
-        return false;
-    }
-    out->length = (size_t)bytes;
-    out->original_bytes = (uint64_t)original;
-    return true;
-}
+/* The Rust preview uses these budgets and allocates results in STORE. */
+_Static_assert(CBM_MEM_CLASS_STORE == 10, "Rust doc-link preview allocator class");
+_Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTES == 1024 &&
+                   CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
+               "Rust doc-link preview limits");
+
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
 
 int cbm_store_doc_links_preview(cbm_store_t *s, const char *project,
                                 cbm_doc_link_preview_row_t **out, int *count, bool *table_present) {
-    if (!out || !count) {
-        return CBM_STORE_ERR;
-    }
-    *out = NULL;
-    *count = 0;
-    if (table_present) {
-        *table_present = false;
-    }
-    if (!s || !s->db || !project) {
-        return CBM_STORE_ERR;
-    }
-    int state = doc_links_table_state(s);
-    if (state < 0) {
-        return CBM_STORE_ERR;
-    }
-    if (!state) {
-        return CBM_STORE_OK;
-    }
-    if (table_present) {
-        *table_present = true;
-    }
-    sqlite3_stmt *stmt = NULL;
-    static const char sql[] =
-        "SELECT substr(CAST(d.rel_path AS BLOB),1,?2),length(CAST(d.rel_path AS BLOB)),"
-        "d.line,substr(CAST(d.syntax AS BLOB),1,?3),length(CAST(d.syntax AS BLOB)),"
-        "substr(CAST(d.raw AS BLOB),1,?2),length(CAST(d.raw AS BLOB)),"
-        "substr(CAST(d.reason AS BLOB),1,?3),length(CAST(d.reason AS BLOB)) "
-        "FROM doc_link_unresolved AS d WHERE d.project=?1 "
-        "ORDER BY d.reason,d.rel_path,d.line,d.raw LIMIT ?4;";
-    if (sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        store_set_error_sqlite(s, "doc_links preview prepare");
-        return CBM_STORE_ERR;
-    }
-    const int long_cap = CBM_DOC_LINK_PREVIEW_LONG_BYTES + CBM_DOC_LINK_PREVIEW_LOOKAHEAD;
-    const int short_cap = CBM_DOC_LINK_PREVIEW_SHORT_BYTES + CBM_DOC_LINK_PREVIEW_LOOKAHEAD;
-    if (bind_text(stmt, SKIP_ONE, project) != SQLITE_OK ||
-        sqlite3_bind_int(stmt, ST_COL_2, long_cap) != SQLITE_OK ||
-        sqlite3_bind_int(stmt, ST_COL_3, short_cap) != SQLITE_OK ||
-        sqlite3_bind_int(stmt, ST_COL_4, CBM_DOC_LINK_PREVIEW_ROWS) != SQLITE_OK) {
-        store_set_error_sqlite(s, "doc_links preview bind");
-        sqlite3_finalize(stmt);
-        return CBM_STORE_ERR;
-    }
-    cbm_doc_link_preview_row_t *rows =
-        cbm_calloc(CBM_MEM_CLASS_STORE, CBM_DOC_LINK_PREVIEW_ROWS * sizeof(*rows));
-    if (!rows) {
-        sqlite3_finalize(stmt);
-        return CBM_STORE_ERR;
-    }
-    int n = 0;
-    int rc;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (n == CBM_DOC_LINK_PREVIEW_ROWS) {
-            store_set_error(s, "doc_links preview row limit");
-            sqlite3_finalize(stmt);
-            cbm_store_free_doc_link_previews(rows, n);
-            return CBM_STORE_ERR;
+    int rc = mori_doc_links_preview(s ? s->db : NULL, project, out, count, table_present,
+                                    doc_links_sample_copy, s, doc_links_read_error);
+    if (out && count) {
+        CBM_MSAN_WRITTEN(out, sizeof(*out));
+        CBM_MSAN_WRITTEN(count, sizeof(*count));
+        if (table_present) {
+            CBM_MSAN_WRITTEN(table_present, sizeof(*table_present));
         }
-        cbm_doc_link_preview_row_t *row = &rows[n++];
-        row->line = sqlite3_column_int(stmt, ST_COL_2);
-        if (!doc_links_preview_field(stmt, 0, (size_t)long_cap, &row->rel_path) ||
-            !doc_links_preview_field(stmt, ST_COL_3, (size_t)short_cap, &row->syntax) ||
-            !doc_links_preview_field(stmt, ST_COL_5, (size_t)long_cap, &row->raw) ||
-            !doc_links_preview_field(stmt, ST_COL_7, (size_t)short_cap, &row->reason)) {
-            store_set_error(s, "doc_links preview copy failed");
-            sqlite3_finalize(stmt);
-            cbm_store_free_doc_link_previews(rows, n);
-            return CBM_STORE_ERR;
+        if (rc == CBM_STORE_OK && *out) {
+            CBM_MSAN_WRITTEN(*out, (size_t)*count * sizeof(**out));
         }
     }
-    sqlite3_finalize(stmt);
-    if (rc != SQLITE_DONE) {
-        store_set_error_sqlite(s, "doc_links preview scan");
-        cbm_store_free_doc_link_previews(rows, n);
-        return CBM_STORE_ERR;
-    }
-    *out = rows;
-    *count = n;
-    return CBM_STORE_OK;
-}
-
-void cbm_store_free_doc_link_previews(cbm_doc_link_preview_row_t *rows, int count) {
-    if (!rows) {
-        return;
-    }
-    for (int i = 0; i < count; i++) {
-        cbm_free(CBM_MEM_CLASS_STORE, (char *)rows[i].rel_path.text);
-        cbm_free(CBM_MEM_CLASS_STORE, (char *)rows[i].syntax.text);
-        cbm_free(CBM_MEM_CLASS_STORE, (char *)rows[i].raw.text);
-        cbm_free(CBM_MEM_CLASS_STORE, (char *)rows[i].reason.text);
-    }
-    cbm_free(CBM_MEM_CLASS_STORE, rows);
+    return rc;
 }
 
 void cbm_store_free_doc_links(cbm_doc_link_row_t *rows, int count) {
@@ -7640,12 +7275,16 @@ static int search_name_ranges(const cbm_search_params_t *p, search_name_ranges_t
     return variants;
 }
 
+/* (project, qualified_name) is unique across the store. Break name ties
+ * before paging with stable identities because row IDs change on reindex.
+ * With a fixed project, SQLite can still use idx_nodes_name for the first key. */
+static const char search_page_order[] = " ORDER BY name, project, file_path, qualified_name";
+
 /* Main and count SQL over the name ranges: one UNION ALL arm per range, each
- * the plain WHERE plus its range, so every arm seeks idx_nodes_name. The arms
- * are disjoint and each yields (name, id) order, so ORDER BY 4, 1 (n.name,
- * n.id) merges them without a sort and the per-row degree subqueries run only
- * for rows the page emits; the count sums the per-range counts. On false
- * (allocation, bind slots) nothing is bound and the plain query runs. */
+ * the plain WHERE plus its range, so every arm seeks idx_nodes_name. The
+ * disjoint arms merge by name, sorting ties within each arm. The count sums
+ * the per-range counts. On false (allocation, bind slots) nothing is bound
+ * and the plain query runs. */
 /* Append to buf[0..cap) at *len; false (nothing written past cap) when it
  * does not fit. */
 static bool search_sql_append(char *buf, size_t cap, size_t *len, const char *fmt, ...) {
@@ -7690,7 +7329,8 @@ static bool search_build_ranged_sql(const char *select_cols, const char *where,
                                "n.name < ?%d)",
                                i > 0 ? " + " : "", where, lo, lo + SKIP_ONE);
     }
-    ok = ok && search_sql_append(sql, cap, &sl, " ORDER BY 4, 1 LIMIT %d OFFSET %d", limit, offset);
+    ok = ok && search_sql_append(sql, cap, &sl, "%s LIMIT %d OFFSET %d", search_page_order, limit,
+                                 offset);
     if (!ok) {
         /* Nothing is bound: the caller runs the plain query. */
         *bind_idx = first_bind;
@@ -7795,13 +7435,9 @@ static int store_search(cbm_store_t *s, const cbm_search_params_t *params, cbm_s
     /* Add ORDER BY + LIMIT */
     int limit = params->limit > 0 ? params->limit : CBM_DEFAULT_SEARCH_LIMIT;
     int offset = params->offset;
-    const char *name_col = has_degree_filter ? "name" : "n.name";
-    const char *id_col = has_degree_filter ? "id" : "n.id";
     char order_limit[CBM_SZ_128];
-    /* (name, id) is a unique total order — names are non-unique, and without
-     * the tie-break offset pages are not contractually stable across calls. */
-    snprintf(order_limit, sizeof(order_limit), " ORDER BY %s, %s LIMIT %d OFFSET %d", name_col,
-             id_col, limit, offset);
+    snprintf(order_limit, sizeof(order_limit), "%s LIMIT %d OFFSET %d", search_page_order, limit,
+             offset);
     strncat(sql, order_limit, sizeof(sql) - strlen(sql) - 1);
 
     /* Anchored name pattern: the same rows through idx_nodes_name seeks. */
@@ -10351,456 +9987,11 @@ static int arch_file_tree(cbm_store_t *s, const char *project, const char *path,
     return CBM_STORE_OK;
 }
 
-/* ── Louvain community detection ───────────────────────────────── */
+/* ── Leiden community detection ─────────────────────────────────── */
 
-/* Build deduplicated, normalized edge weight arrays from raw edges.
- * Returns total number of unique edges in *out_wn. */
-/* Find the index of a node ID in the nodes array, or -1. */
-static int louvain_node_index(const int64_t *nodes, int n, int64_t id) {
-    for (int i = 0; i < n; i++) {
-        if (nodes[i] == id) {
-            return i;
-        }
-    }
-    return CBM_NOT_FOUND;
-}
-
-static void louvain_build_weights(const int64_t *nodes, int n, const cbm_louvain_edge_t *edges,
-                                  int edge_count, int **out_wsi, int **out_wdi, double **out_ww,
-                                  int *out_wn) {
-    int wcap = edge_count > 0 ? edge_count : SKIP_ONE;
-    int wn = 0;
-    int *wsi = malloc(wcap * sizeof(int));
-    int *wdi = malloc(wcap * sizeof(int));
-    double *ww = malloc(wcap * sizeof(double));
-
-    for (int e = 0; e < edge_count; e++) {
-        int si = louvain_node_index(nodes, n, edges[e].src);
-        int di = louvain_node_index(nodes, n, edges[e].dst);
-        if (si < 0 || di < 0 || si == di) {
-            continue;
-        }
-        if (si > di) {
-            int tmp = si;
-            si = di;
-            di = tmp;
-        }
-        int found = ST_FOUND;
-        for (int i = 0; i < wn; i++) {
-            if (wsi[i] == si && wdi[i] == di) {
-                found = i;
-                break;
-            }
-        }
-        if (found >= 0) {
-            ww[found] += (double)SKIP_ONE;
-        } else {
-            if (wn >= wcap) {
-                wcap *= ST_GROWTH;
-                wsi = safe_realloc(wsi, wcap * sizeof(int));
-                wdi = safe_realloc(wdi, wcap * sizeof(int));
-                ww = safe_realloc(ww, wcap * sizeof(double));
-            }
-            wsi[wn] = si;
-            wdi[wn] = di;
-            ww[wn] = (double)SKIP_ONE;
-            wn++;
-        }
-    }
-    *out_wsi = wsi;
-    *out_wdi = wdi;
-    *out_ww = ww;
-    *out_wn = wn;
-}
-
-enum { LEIDEN_MAX_LEVELS = 64, LEIDEN_MOVE_PASS_CAP = 100 };
-
-/* Weighted undirected graph in CSR form. Each undirected edge is stored as
- * two directed entries; k[i] is the weighted degree of node i. Self-loops are
- * never materialised — an aggregate node's intra-community weight is folded
- * into k[i] (which is preserved across levels), while nbr/w hold only
- * inter-community edges. The modularity gain therefore uses k[] for the
- * null-model term and nbr/w for connectivity, so intra weight affects the
- * degree but is never mistaken for an edge to another community. */
-typedef struct {
-    int n;
-    int *off;  /* CSR offsets, length n + 1 */
-    int *nbr;  /* neighbour indices, length off[n] */
-    double *w; /* edge weights aligned with nbr */
-    double *k; /* weighted degree per node */
-} cbm_lg_t;
-
-static void lg_free(cbm_lg_t *g) {
-    free(g->off);
-    free(g->nbr);
-    free(g->w);
-    free(g->k);
-    g->off = NULL;
-    g->nbr = NULL;
-    g->w = NULL;
-    g->k = NULL;
-}
-
-/* Build a CSR graph from a deduplicated undirected edge list. */
-static int lg_build(int n, const int *wsi, const int *wdi, const double *ww, int wn,
-                    cbm_lg_t *out) {
-    int *off = calloc((size_t)n + 1, sizeof(int));
-    double *k = calloc((size_t)n, sizeof(double));
-    int *fill = malloc((size_t)n * sizeof(int));
-    if (!off || !k || !fill) {
-        free(off);
-        free(k);
-        free(fill);
-        return CBM_NOT_FOUND;
-    }
-    for (int e = 0; e < wn; e++) {
-        off[wsi[e] + 1]++;
-        off[wdi[e] + 1]++;
-    }
-    for (int i = 0; i < n; i++) {
-        off[i + 1] += off[i];
-    }
-    int total = off[n];
-    /* calloc, not malloc: every slot IS written (off[n] equals the summed
-     * degrees, two writes per edge), but that invariant is invisible to
-     * path-sensitive analysis, and zero-filled backing turns any future
-     * degree-miscount bug into a benign self-loop instead of UB. */
-    int *nbr = calloc((size_t)(total > 0 ? total : 1), sizeof(int));
-    double *w = calloc((size_t)(total > 0 ? total : 1), sizeof(double));
-    if (!nbr || !w) {
-        free(off);
-        free(k);
-        free(fill);
-        free(nbr);
-        free(w);
-        return CBM_NOT_FOUND;
-    }
-    memcpy(fill, off, (size_t)n * sizeof(int));
-    for (int e = 0; e < wn; e++) {
-        int a = wsi[e];
-        int b = wdi[e];
-        double we = ww[e];
-        nbr[fill[a]] = b;
-        w[fill[a]] = we;
-        fill[a]++;
-        nbr[fill[b]] = a;
-        w[fill[b]] = we;
-        fill[b]++;
-        k[a] += we;
-        k[b] += we;
-    }
-    free(fill);
-    out->n = n;
-    out->off = off;
-    out->nbr = nbr;
-    out->w = w;
-    out->k = k;
-    return CBM_STORE_OK;
-}
-
-/* Local-moving phase: greedily move each node to the neighbouring community
- * with the highest modularity gain, using a work queue seeded with every node
- * and re-queueing only the neighbours of a node that actually moved. Mutates
- * comm[] in place. */
-static void leiden_move(const cbm_lg_t *g, int *comm, double gamma, double twom) {
-    int n = g->n;
-    double *stot = calloc((size_t)n, sizeof(double));
-    double *acc = calloc((size_t)n, sizeof(double));
-    int *queue = malloc((size_t)n * sizeof(int));
-    int *dirty = malloc((size_t)n * sizeof(int));
-    bool *inq = calloc((size_t)n, sizeof(bool));
-    if (!stot || !acc || !queue || !dirty || !inq) {
-        free(stot);
-        free(acc);
-        free(queue);
-        free(dirty);
-        free(inq);
-        return;
-    }
-    for (int i = 0; i < n; i++) {
-        stot[comm[i]] += g->k[i];
-        queue[i] = i;
-        inq[i] = true;
-    }
-    int qhead = 0;
-    int qcount = n;
-    long cap = (long)n * LEIDEN_MOVE_PASS_CAP + LEIDEN_MAX_LEVELS;
-    while (qcount > 0 && cap-- > 0) {
-        int v = queue[qhead];
-        qhead = (qhead + 1) % n;
-        qcount--;
-        inq[v] = false;
-        int cv = comm[v];
-        int ndirty = 0;
-        for (int e = g->off[v]; e < g->off[v + 1]; e++) {
-            int u = g->nbr[e];
-            if (u == v) {
-                continue;
-            }
-            int cu = comm[u];
-            if (acc[cu] == 0.0) {
-                dirty[ndirty++] = cu;
-            }
-            acc[cu] += g->w[e];
-        }
-        stot[cv] -= g->k[v];
-        double kv = g->k[v];
-        int best_c = cv;
-        double best_gain = acc[cv] - gamma * kv * stot[cv] / twom;
-        for (int d = 0; d < ndirty; d++) {
-            int c = dirty[d];
-            double gain = acc[c] - gamma * kv * stot[c] / twom;
-            if (gain > best_gain) {
-                best_gain = gain;
-                best_c = c;
-            }
-        }
-        stot[best_c] += kv;
-        comm[v] = best_c;
-        if (best_c != cv) {
-            for (int e = g->off[v]; e < g->off[v + 1]; e++) {
-                int u = g->nbr[e];
-                if (comm[u] != best_c && !inq[u] && qcount < n) {
-                    queue[(qhead + qcount) % n] = u;
-                    qcount++;
-                    inq[u] = true;
-                }
-            }
-        }
-        for (int d = 0; d < ndirty; d++) {
-            acc[dirty[d]] = 0.0;
-        }
-    }
-    free(stot);
-    free(acc);
-    free(queue);
-    free(dirty);
-    free(inq);
-}
-
-/* Compact community labels in comm[] to the dense range [0, returned count). */
-static int leiden_relabel(int *comm, int n) {
-    int *map = malloc((size_t)n * sizeof(int));
-    if (!map) {
-        return n;
-    }
-    for (int i = 0; i < n; i++) {
-        map[i] = CBM_NOT_FOUND;
-    }
-    int next = 0;
-    for (int i = 0; i < n; i++) {
-        int c = comm[i];
-        if (map[c] == CBM_NOT_FOUND) {
-            map[c] = next++;
-        }
-        comm[i] = map[c];
-    }
-    free(map);
-    return next;
-}
-
-/* Refinement phase: within each move-phase community, merge singleton nodes
- * into the best connected sub-community (positive modularity gain, edge must
- * exist). This re-derives communities bottom-up so each one is guaranteed
- * internally connected — the defect single-level Louvain suffers from, which
- * fragments the graph into hundreds of tiny noisy clusters. Writes
- * sub-community labels into refined[] and returns their count. */
-static int leiden_refine(const cbm_lg_t *g, const int *comm, double gamma, double twom,
-                         int *refined) {
-    int n = g->n;
-    double *stot = calloc((size_t)n, sizeof(double));
-    double *acc = calloc((size_t)n, sizeof(double));
-    int *rsize = malloc((size_t)n * sizeof(int));
-    int *dirty = malloc((size_t)n * sizeof(int));
-    if (!stot || !acc || !rsize || !dirty) {
-        free(stot);
-        free(acc);
-        free(rsize);
-        free(dirty);
-        for (int i = 0; i < n; i++) {
-            refined[i] = i;
-        }
-        return leiden_relabel(refined, n);
-    }
-    for (int i = 0; i < n; i++) {
-        refined[i] = i;
-        stot[i] = g->k[i];
-        rsize[i] = 1;
-    }
-    for (int v = 0; v < n; v++) {
-        if (rsize[refined[v]] != 1) {
-            continue; /* only singletons merge, per the refinement rule */
-        }
-        int cv = comm[v];
-        int ndirty = 0;
-        for (int e = g->off[v]; e < g->off[v + 1]; e++) {
-            int u = g->nbr[e];
-            if (u == v || comm[u] != cv) {
-                continue; /* stay within the move-phase community */
-            }
-            int ru = refined[u];
-            if (acc[ru] == 0.0) {
-                dirty[ndirty++] = ru;
-            }
-            acc[ru] += g->w[e];
-        }
-        int rv = refined[v];
-        double kv = g->k[v];
-        stot[rv] -= kv;
-        int best_r = rv;
-        double best_gain = 0.0;
-        for (int d = 0; d < ndirty; d++) {
-            int r = dirty[d];
-            if (r == rv) {
-                continue;
-            }
-            double gain = acc[r] - gamma * kv * stot[r] / twom;
-            if (gain > best_gain) {
-                best_gain = gain;
-                best_r = r;
-            }
-        }
-        if (best_r != rv) {
-            refined[v] = best_r;
-            stot[best_r] += kv;
-            rsize[best_r]++;
-            rsize[rv]--;
-        } else {
-            stot[rv] += kv;
-        }
-        for (int d = 0; d < ndirty; d++) {
-            acc[dirty[d]] = 0.0;
-        }
-    }
-    free(stot);
-    free(acc);
-    free(rsize);
-    free(dirty);
-    return leiden_relabel(refined, n);
-}
-
-/* Aggregation phase: collapse each refined sub-community into a single node.
- * Builds the coarser graph in *out and records, for each aggregate node, the
- * move-phase community it belonged to in seed[] so the next level starts from
- * the coarse structure rather than from singletons. */
-static int leiden_aggregate(const cbm_lg_t *g, const int *refined, int r_count, const int *comm,
-                            cbm_lg_t *out, int *seed) {
-    int n = g->n;
-    double *k2 = calloc((size_t)r_count, sizeof(double));
-    int *gcount = calloc((size_t)r_count, sizeof(int));
-    /* calloc: the fill-cursor pattern writes every slot (same degree-sum
-     * invariant as the CSR builds), invisible to path-sensitive analysis. */
-    int *gstart = calloc((size_t)r_count + 1, sizeof(int));
-    int *members = calloc((size_t)n, sizeof(int));
-    int *fill = calloc((size_t)r_count, sizeof(int));
-    double *acc = calloc((size_t)r_count, sizeof(double));
-    int *dirty = malloc((size_t)r_count * sizeof(int));
-    int *off2 = malloc(((size_t)r_count + 1) * sizeof(int));
-    if (!k2 || !gcount || !gstart || !members || !fill || !acc || !dirty || !off2) {
-        free(k2);
-        free(gcount);
-        free(gstart);
-        free(members);
-        free(fill);
-        free(acc);
-        free(dirty);
-        free(off2);
-        return CBM_NOT_FOUND;
-    }
-    for (int r = 0; r < r_count; r++) {
-        seed[r] = CBM_NOT_FOUND;
-    }
-    for (int i = 0; i < n; i++) {
-        int r = refined[i];
-        k2[r] += g->k[i];
-        gcount[r]++;
-        if (seed[r] == CBM_NOT_FOUND) {
-            seed[r] = comm[i];
-        }
-    }
-    gstart[0] = 0;
-    for (int r = 0; r < r_count; r++) {
-        gstart[r + 1] = gstart[r] + gcount[r];
-        fill[r] = gstart[r];
-    }
-    for (int i = 0; i < n; i++) {
-        members[fill[refined[i]]++] = i;
-    }
-    /* Pass 1: count distinct inter-community neighbours per aggregate node. */
-    off2[0] = 0;
-    for (int r = 0; r < r_count; r++) {
-        int nd = 0;
-        for (int m = gstart[r]; m < gstart[r + 1]; m++) {
-            int i = members[m];
-            for (int e = g->off[i]; e < g->off[i + 1]; e++) {
-                int rb = refined[g->nbr[e]];
-                if (rb == r || acc[rb] != 0.0) {
-                    continue;
-                }
-                acc[rb] = 1.0;
-                dirty[nd++] = rb;
-            }
-        }
-        off2[r + 1] = off2[r] + nd;
-        for (int d = 0; d < nd; d++) {
-            acc[dirty[d]] = 0.0;
-        }
-    }
-    int total = off2[r_count];
-    /* calloc for the same reason as the base CSR build: full-fill holds by
-     * the degree-sum invariant, invisible to path-sensitive analysis; zeroed
-     * backing degrades a future miscount into a self-loop, not UB. */
-    int *nbr2 = calloc((size_t)(total > 0 ? total : 1), sizeof(int));
-    double *w2 = calloc((size_t)(total > 0 ? total : 1), sizeof(double));
-    if (!nbr2 || !w2) {
-        free(k2);
-        free(gcount);
-        free(gstart);
-        free(members);
-        free(fill);
-        free(acc);
-        free(dirty);
-        free(off2);
-        free(nbr2);
-        free(w2);
-        return CBM_NOT_FOUND;
-    }
-    /* Pass 2: accumulate inter-community edge weights. */
-    for (int r = 0; r < r_count; r++) {
-        int nd = 0;
-        for (int m = gstart[r]; m < gstart[r + 1]; m++) {
-            int i = members[m];
-            for (int e = g->off[i]; e < g->off[i + 1]; e++) {
-                int rb = refined[g->nbr[e]];
-                if (rb == r) {
-                    continue;
-                }
-                if (acc[rb] == 0.0) {
-                    dirty[nd++] = rb;
-                }
-                acc[rb] += g->w[e];
-            }
-        }
-        int base = off2[r];
-        for (int d = 0; d < nd; d++) {
-            nbr2[base + d] = dirty[d];
-            w2[base + d] = acc[dirty[d]];
-            acc[dirty[d]] = 0.0;
-        }
-    }
-    free(gcount);
-    free(gstart);
-    free(members);
-    free(fill);
-    free(acc);
-    free(dirty);
-    out->n = r_count;
-    out->off = off2;
-    out->nbr = nbr2;
-    out->w = w2;
-    out->k = k2;
-    return CBM_STORE_OK;
-}
+extern void cbm_rust_leiden_partition(const int64_t *nodes, int count,
+                                     const cbm_louvain_edge_t *edges, int edge_count,
+                                     double resolution, cbm_louvain_result_t *rows);
 
 int cbm_leiden(const int64_t *nodes, int node_count, const cbm_louvain_edge_t *edges,
                int edge_count, double resolution, cbm_louvain_result_t **out, int *out_count) {
@@ -10809,96 +10000,22 @@ int cbm_leiden(const int64_t *nodes, int node_count, const cbm_louvain_edge_t *e
         *out_count = 0;
         return CBM_STORE_OK;
     }
-    int n = node_count;
-    double gamma = resolution > 0.0 ? resolution : 1.0;
-
-    cbm_louvain_result_t *result = cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)n * sizeof(*result));
+    cbm_louvain_result_t *result;
+    if ((size_t)node_count > SIZE_MAX / sizeof(*result)) {
+        return CBM_NOT_FOUND;
+    }
+    result = cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)node_count * sizeof(*result));
     if (!result) {
         return CBM_NOT_FOUND;
     }
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < node_count; i++) {
         result[i].node_id = nodes[i];
         result[i].community = i;
     }
 
-    /* Build deduplicated undirected edge weights, then a CSR graph. */
-    int *wsi;
-    int *wdi;
-    double *ww;
-    int wn;
-    louvain_build_weights(nodes, n, edges, edge_count, &wsi, &wdi, &ww, &wn);
-    cbm_lg_t g;
-    int built = (wn > 0) ? lg_build(n, wsi, wdi, ww, wn, &g) : CBM_NOT_FOUND;
-    free(wsi);
-    free(wdi);
-    free(ww);
-    if (built != CBM_STORE_OK) {
-        /* No edges (or allocation failure): every node is its own community. */
-        *out = result;
-        *out_count = n;
-        return CBM_STORE_OK;
-    }
-
-    double twom = 0.0;
-    for (int i = 0; i < n; i++) {
-        twom += g.k[i];
-    }
-
-    int *orig = malloc((size_t)n * sizeof(int)); /* original node -> current graph node */
-    int *comm = malloc((size_t)n * sizeof(int));
-    if (twom <= 0.0 || !orig || !comm) {
-        free(orig);
-        free(comm);
-        lg_free(&g);
-        *out = result;
-        *out_count = n;
-        return CBM_STORE_OK;
-    }
-    for (int i = 0; i < n; i++) {
-        orig[i] = i;
-        comm[i] = i;
-    }
-
-    for (int level = 0; level < LEIDEN_MAX_LEVELS; level++) {
-        leiden_move(&g, comm, gamma, twom);
-        int c_count = leiden_relabel(comm, g.n);
-        if (c_count >= g.n) {
-            break; /* every node already isolated — nothing to coarsen */
-        }
-        int *refined = malloc((size_t)g.n * sizeof(int));
-        if (!refined) {
-            break;
-        }
-        int r_count = leiden_refine(&g, comm, gamma, twom, refined);
-        if (r_count >= g.n) {
-            free(refined);
-            break; /* refinement cannot reduce the graph further */
-        }
-        for (int i = 0; i < n; i++) {
-            orig[i] = refined[orig[i]];
-        }
-        cbm_lg_t g2;
-        int *seed = malloc((size_t)r_count * sizeof(int));
-        if (!seed || leiden_aggregate(&g, refined, r_count, comm, &g2, seed) != CBM_STORE_OK) {
-            free(seed);
-            free(refined);
-            break;
-        }
-        free(refined);
-        lg_free(&g);
-        g = g2;
-        free(comm);
-        comm = seed;
-    }
-
-    for (int i = 0; i < n; i++) {
-        result[i].community = comm[orig[i]];
-    }
-    free(comm);
-    free(orig);
-    lg_free(&g);
+    cbm_rust_leiden_partition(nodes, node_count, edges, edge_count, resolution, result);
     *out = result;
-    *out_count = n;
+    *out_count = node_count;
     return CBM_STORE_OK;
 }
 

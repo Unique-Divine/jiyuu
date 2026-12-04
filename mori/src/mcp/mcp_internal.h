@@ -9,7 +9,163 @@
 
 #include <yyjson/yyjson.h>
 
-/* Shared compact transport for the C and Rust project response writers. */
+/* The Rust request opens the native directory, pulls one owned row at a
+ * time, and hydrates only selected rows before releasing them. A failed
+ * open returns an owned MCP error through error. */
+typedef struct cbm_mcp_project_catalog cbm_mcp_project_catalog_t;
+typedef enum {
+    CBM_MCP_CATALOG_END = 0,
+    CBM_MCP_CATALOG_RECORD = 1,
+    CBM_MCP_CATALOG_FAILED = 2,
+    CBM_MCP_CATALOG_CANCELLED = 3,
+} cbm_mcp_project_catalog_result_t;
+
+cbm_mcp_project_catalog_t *cbm_mcp_project_catalog_open(cbm_mcp_server_t *server, char **error);
+cbm_mcp_project_catalog_result_t cbm_mcp_project_catalog_next(
+    cbm_mcp_project_catalog_t *catalog, cbm_mcp_project_record_t *record);
+cbm_mcp_project_catalog_result_t cbm_mcp_project_catalog_hydrate(
+    cbm_mcp_project_catalog_t *catalog, cbm_mcp_project_record_t *record, bool include_stats);
+void cbm_mcp_project_catalog_release_record(cbm_mcp_project_record_t *record);
+void cbm_mcp_project_catalog_close(cbm_mcp_project_catalog_t *catalog);
+
+char *cbm_rust_mcp_list_projects(cbm_mcp_server_t *server, const char *args_json);
+
+/* The native dispatcher owns the request scope and ends the read batch. */
+char *cbm_rust_mcp_get_file_outline(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_mcp_resolve_project_arg(const char *args_json);
+cbm_store_t *cbm_mcp_resolve_read_store(cbm_mcp_server_t *server, const char *project, char **error);
+bool cbm_mcp_read_request_cancelled(void *context);
+bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
+
+typedef struct {
+    const char *fts_query;
+    const char *project;
+    const char *file_like;
+    const char *label;
+    const char *kind;
+    const char *ns;
+    double label_weight;
+} cbm_rank_search_filters_t;
+typedef struct {
+    const cbm_rank_search_filters_t *filters;
+    const char *exact_query;
+    int limit;
+    int offset;
+    int candidate_limit;
+} cbm_rank_search_request_t;
+typedef void (*cbm_rank_search_row_fn)(void *context, struct sqlite3_stmt *row);
+/* False means FTS is unavailable and the caller can use the pattern path. */
+bool mori_rank_search(struct sqlite3 *db, const cbm_rank_search_request_t *request, int *total,
+                      bool *window_saturated, void *context, cbm_rank_search_row_fn emit);
+
+/* The trace pager borrows the request strings and reads the filtered legs
+ * through a row accessor. Rows are in (hop, node ID) order. */
+typedef struct {
+    const char *project;
+    const char *function_name;
+    const char *direction;
+    const char *mode;
+    const char *parameter_name;
+    int depth;
+    int limit;
+    bool include_tests;
+    bool risk_labels;
+    bool include_evidence;
+    bool include_overrides;
+} cbm_trace_params_t;
+
+typedef struct {
+    uint64_t hash;
+    int64_t node_id;
+    int hop;
+    char leg;
+} cbm_trace_pagination_t;
+
+typedef struct {
+    const void *rows;
+    int count;
+} cbm_trace_leg_t;
+
+typedef struct {
+    int outbound;
+    int inbound;
+} cbm_trace_page_start_t;
+
+typedef struct {
+    int outbound;
+    int inbound;
+    bool has_more;
+    char next[192];
+} cbm_trace_page_t;
+
+typedef struct {
+    int64_t node_id;
+    int hop;
+} cbm_trace_watermark_t;
+
+typedef const char *(*cbm_trace_next_edge_fn)(void *context);
+typedef cbm_trace_watermark_t (*cbm_trace_read_row_fn)(const void *rows, int index);
+
+const char *mori_trace_cursor(const cbm_trace_params_t *params, const char *generation,
+                              const char *token, cbm_trace_next_edge_fn next_edge, void *edges,
+                              cbm_trace_pagination_t *state);
+const char *mori_trace_page_start(const cbm_trace_pagination_t *state, const cbm_trace_leg_t *out,
+                                  const cbm_trace_leg_t *in, cbm_trace_read_row_fn read,
+                                  cbm_trace_page_start_t *start);
+void mori_trace_page(const cbm_trace_pagination_t *state, const char *generation,
+                     const cbm_trace_leg_t *out, const cbm_trace_leg_t *in,
+                     cbm_trace_read_row_fn read, const cbm_trace_page_start_t *start, int budget,
+                     cbm_trace_page_t *page);
+
+/* Snippet inputs are borrowed until Rust returns a C-owned MCP result. */
+typedef struct {
+    const cbm_node_t *node;
+    const cbm_mcp_snippet_window_t *window;
+    cbm_store_t *store;
+    const char *display_path;
+    const char *generation;
+    const char *source;
+    const char *freshness;
+    const char *match_method;
+    const cbm_node_t *members;
+    const cbm_coverage_row_t *coverage;
+    char **caller_names;
+    char **callee_names;
+    int member_count;
+    int coverage_count;
+    int caller_count;
+    int callee_count;
+    int member_offset;
+    int member_limit;
+    int callers;
+    int callees;
+    bool content_verified;
+    bool source_drift;
+    bool json_format;
+} cbm_mcp_snippet_input_t;
+
+typedef struct {
+    const cbm_node_t *node;
+    double probability;
+    const char *kind;
+    const char *position;
+    int shared_terms;
+    int name_tokens;
+    bool has_shared_terms;
+    bool has_name_tokens;
+} cbm_mcp_snippet_candidate_t;
+
+typedef void (*cbm_mcp_snippet_candidate_sink_fn)(void *context,
+                                                  const cbm_mcp_snippet_candidate_t *candidate);
+void cbm_mcp_snippet_visit_candidates(cbm_store_t *store, const cbm_node_t *node, bool by_section,
+                                      cbm_mcp_snippet_candidate_sink_fn emit, void *context);
+void cbm_mcp_visit_path_candidates(cbm_store_t *store, const char *project, const char *path,
+                                   cbm_mcp_snippet_candidate_sink_fn emit, void *context);
+void cbm_mcp_snippet_free_tree(char *tree);
+char *mori_snippet_response(const cbm_mcp_snippet_input_t *input);
+char *mori_snippet_suggestions(const char *input, const cbm_node_t *nodes, int count);
+
+/* Compact table rendering retains the C emitter's escaping and column profiles. */
 void cbm_mcp_render_project_table(cbm_sb_t *sb, const cbm_mcp_project_record_t *records,
                                    int page_count, bool metadata_only, bool include_stats);
 

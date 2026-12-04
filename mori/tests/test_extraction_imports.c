@@ -44,12 +44,10 @@
  * Language   Extraction expected   Reasoning
  * ---------  --------------------  ------------------------------------------
  * Go         GREEN (all)           dedicated parse_go_imports; stress test passes
- * Python     GREEN (all)           process_py_import_stmt/from; existing tests pass
- * TypeScript GREEN (all)           process_es_import_statement; existing tests pass
+ * Python     GREEN (all)           mori_python_extract_imports (Rust); tests pass
+ * TypeScript GREEN (all)           mori_ts_extract_static_import handles static imports
  * JavaScript GREEN (all)           walk_es_imports + CommonJS; existing tests pass
- * Rust       GREEN (basic)         parse_rust_imports strips "use "/";" text-based;
- *                                  grouped/aliased forms may RED (whole-node text
- *                                  including braces is used as module_path)
+ * Rust       GREEN                 mori_rust_extract_use_imports walks use trees
  * Java       GREEN (basic)         parse_java_imports scoped_identifier; existing
  *                                  test asserts java.util.List → GREEN; static-
  *                                  import and wildcard may differ in format
@@ -110,6 +108,642 @@ static CBMFileResult *do_extract(const char *src, CBMLanguage lang,
                                   const char *path) {
     return cbm_extract_file(src, (int)strlen(src), lang, "testproj", path,
                              0, NULL, NULL);
+}
+
+static bool same_import_string(const char *left, const char *right) {
+    return left == right || (left && right && strcmp(left, right) == 0);
+}
+
+static bool check_import_rows(const char *file, const char *reference, const CBMFileResult *result,
+                              const CBMImport *expected, int count) {
+    if (!result || result->imports.count != count) {
+        printf("  %s: Rust emitted %d rows, %s expected %d\n", file,
+               result ? result->imports.count : -1, reference, count);
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        const CBMImport *rust = &result->imports.items[i];
+        const CBMImport *want = &expected[i];
+        if (!same_import_string(rust->module_path, want->module_path) ||
+            !same_import_string(rust->local_name, want->local_name) ||
+            !same_import_string(rust->member, want->member) ||
+            rust->is_default != want->is_default ||
+            rust->local_name_synthesized != want->local_name_synthesized ||
+            rust->type_checking_only != want->type_checking_only || rust->kind != want->kind) {
+            printf("  %s row %d (%s comparison, path/local/member/default/synthesized/type-only/kind)\n"
+                   "    Rust: %s / %s / %s / %d / %d / %d / %d\n"
+                   "    Want: %s / %s / %s / %d / %d / %d / %d\n",
+                   file, i, reference,
+                   rust->module_path ? rust->module_path : "(null)",
+                   rust->local_name ? rust->local_name : "(null)",
+                   rust->member ? rust->member : "(null)", rust->is_default,
+                   rust->local_name_synthesized, rust->type_checking_only, (int)rust->kind,
+                   want->module_path ? want->module_path : "(null)",
+                   want->local_name ? want->local_name : "(null)",
+                   want->member ? want->member : "(null)", want->is_default,
+                   want->local_name_synthesized, want->type_checking_only, (int)want->kind);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool c_include_rows(const char *source, CBMLanguage language, const char *file,
+                           const CBMImport *expected, int count) {
+    CBMFileResult *rust = do_extract(source, language, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(c_include_ordered_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "sys/types.h", .local_name = "h"},
+        {.module_path = "headers/日本語", .local_name = "日本語"},
+        {.module_path = "one.h", .local_name = "h"},
+        {.module_path = "two.h", .local_name = "h"},
+        {.module_path = "three.h", .local_name = "h"},
+        {.module_path = "one.h", .local_name = "h"},
+        {.module_path = "HEADER", .local_name = "HEADER"},
+    };
+    ASSERT_TRUE(c_include_rows("#include <sys/types.h>\n"
+                               "#ifndef PROJECT_H\n#define PROJECT_H\n"
+                               "#include \"headers/日本語\"\n"
+                               "#if ONE\n#include \"one.h\"\n"
+                               "#elif TWO\n#include \"two.h\"\n"
+                               "#else\n#include \"three.h\"\n#endif\n"
+                               "#include \"one.h\"\n#endif\n"
+                               "#include \"\"\n#include HEADER",
+                               CBM_LANG_C, "include_rows.h", expected, 7));
+    PASS();
+}
+
+TEST(c_include_cpp_linkage_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "cstddef", .local_name = "cstddef"},
+        {.module_path = "ffi/api.h", .local_name = "h"},
+        {.module_path = "tail.hpp", .local_name = "hpp"},
+    };
+    ASSERT_TRUE(c_include_rows("#include <cstddef>\n"
+                               "extern \"C\" {\n#include \"ffi/api.h\"\n}\n"
+                               "void helper() {\n#include \"function_scope.h\"\n}\n"
+                               "#include \"tail.hpp\"\n",
+                               CBM_LANG_CPP, "include_rows.cpp", expected, 3));
+    PASS();
+}
+
+TEST(c_include_objc_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "Foundation/Foundation.h", .local_name = "h"},
+        {.module_path = "AppModel.h", .local_name = "h"},
+    };
+    ASSERT_TRUE(c_include_rows("#import <Foundation/Foundation.h>\n#import \"AppModel.h\"\n",
+                               CBM_LANG_OBJC, "include_rows.m", expected, 2));
+    PASS();
+}
+
+TEST(c_include_nesting_limit_rows) {
+    char source[1200] = "";
+    for (int depth = 0; depth < 64; depth++) {
+        strcat(source, "#if FLAG\n");
+    }
+    strcat(source, "#include \"at_limit.h\"\n#if FLAG\n#include \"past_limit.h\"\n#endif\n");
+    for (int depth = 0; depth < 64; depth++) {
+        strcat(source, "#endif\n");
+    }
+    strcat(source, "#include \"tail.h\"\n");
+    static const CBMImport expected[] = {
+        {.module_path = "at_limit.h", .local_name = "h"},
+        {.module_path = "tail.h", .local_name = "h"},
+    };
+    ASSERT_TRUE(c_include_rows(source, CBM_LANG_C, "nesting.h", expected, 2));
+    PASS();
+}
+
+TEST(c_include_empty_rows) {
+    ASSERT_TRUE(c_include_rows("", CBM_LANG_C, "empty.c", NULL, 0));
+    PASS();
+}
+
+static bool ruby_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.rb";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_RUBY, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(ruby_import_require_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "json", .local_name = "json"},
+        {.module_path = "./lib/config.rb", .local_name = "rb"},
+        {.module_path = "kernel/helper", .local_name = "helper"},
+        {.module_path = "json", .local_name = "json"},
+        {.module_path = "(path)", .local_name = "(path)"},
+        {.module_path = "module/日本語", .local_name = "日本語"},
+    };
+    ASSERT_TRUE(ruby_import_rows("require 'json'\n"
+                                 "require_relative('./lib/config.rb')\n"
+                                 "Kernel.require(\"kernel/helper\")\n"
+                                 "require(flag, 'json')\n"
+                                 "require(path)\n"
+                                 "require \"module/日本語\"\n"
+                                 "require('')\n"
+                                 "load 'other'\n"
+                                 "def nested\n  require 'ignored'\nend\n",
+                                 expected, 6));
+    PASS();
+}
+
+TEST(ruby_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("require_relative('')")];
+    snprintf(source, sizeof(source), "require_relative('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(ruby_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(ruby_import_empty_rows) {
+    ASSERT_TRUE(ruby_import_rows("", NULL, 0));
+    PASS();
+}
+
+static bool lua_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.lua";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_LUA, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(lua_import_text_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "comment/module", .local_name = "module"},
+        {.module_path = "pkg.name", .local_name = "name"},
+        {.module_path = "fallback", .local_name = "fallback"},
+        {.module_path = "first/日本語", .local_name = "日本語"},
+        {.module_path = "", .local_name = ""},
+        {.module_path = "pkg\\", .local_name = ""},
+        {.module_path = "pkg.name", .local_name = "name"},
+    };
+    ASSERT_TRUE(lua_import_rows("-- require(\"comment/module\")\n"
+                                "local a = require(\"pkg.name\")\n"
+                                "local b, c = require 'earlier', \"fallback\"\n"
+                                "do\n  require 'first/日本語'\n  require 'ignored'\nend\n"
+                                "require('')\n"
+                                "require('pkg\\'tail')\n"
+                                "local d = prerequire(\"pkg.name\")\n"
+                                "require(path)\n",
+                                expected, 7));
+    PASS();
+}
+
+TEST(lua_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("require('')")];
+    snprintf(source, sizeof(source), "require('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(lua_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(lua_import_empty_rows) {
+    ASSERT_TRUE(lua_import_rows("", NULL, 0));
+    PASS();
+}
+
+static bool r_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.R";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_R, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(r_import_call_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "shiny", .local_name = "shiny"},
+        {.module_path = "app/logic/validation", .local_name = "validation"},
+        {.module_path = "modules/日本語", .local_name = "日本語"},
+        {.module_path = "dplyr", .local_name = "dplyr"},
+        {.module_path = "helpers/boot.R", .local_name = "R"},
+        {.module_path = "stats", .local_name = "stats"},
+        {.module_path = "utils", .local_name = "utils"},
+        {.module_path = "require(nested)", .local_name = "require(nested)"},
+        {.module_path = "nested", .local_name = "nested"},
+        {.module_path = "dplyr", .local_name = "dplyr"},
+        {.module_path = "stats", .local_name = "stats"},
+    };
+    ASSERT_TRUE(r_import_rows("box::use(shiny [NS], app/logic/validation[validate_input],\n"
+                              "  alias = \"modules/日本語\")\n"
+                              "library(package = dplyr, ignored)\n"
+                              "source(\"helpers/boot.R \")\n"
+                              "requireNamespace('stats')\n"
+                              "loadNamespace('utils')\n"
+                              "if (ready) library(require(nested))\n"
+                              "require(dplyr)\n"
+                              "library('')\n"
+                              "library('', skipped_library)\n"
+                              "box::use('', stats)\n"
+                              "other::use(ignored)\n",
+                              expected, (int)(sizeof(expected) / sizeof(*expected))));
+    PASS();
+}
+
+TEST(r_import_deep_call_rows) {
+    char source[512] = "";
+    for (int depth = 0; depth < 80; depth++) {
+        strcat(source, "f(");
+    }
+    strcat(source, "require(deep)");
+    for (int depth = 0; depth < 80; depth++) {
+        strcat(source, ")");
+    }
+    const CBMImport expected = {.module_path = "deep", .local_name = "deep"};
+    ASSERT_TRUE(r_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(r_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("source('')")];
+    snprintf(source, sizeof(source), "source('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(r_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(r_import_empty_rows) {
+    ASSERT_TRUE(r_import_rows("", NULL, 0));
+    PASS();
+}
+
+static bool es_import_rows(const char *source, CBMLanguage language, const char *file,
+                           const CBMImport *expected, int count) {
+    CBMFileResult *rust = do_extract(source, language, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(es_import_static_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./ui", .local_name = "App", .is_default = true},
+        {.module_path = "./ui", .local_name = "render", .member = "render"},
+        {.module_path = "./ui", .local_name = "v", .member = "view"},
+        {.module_path = "node:fs", .local_name = "fs"},
+        {.module_path = "./empty", .local_name = "empty", .local_name_synthesized = true},
+        {.module_path = "./setup", .local_name = "setup", .local_name_synthesized = true},
+        {.module_path = "./setup", .local_name = "setup", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import App, { render, view as v } from './ui';\n"
+                               "import * as fs from \"node:fs\";\n"
+                               "import {} from './empty';\n"
+                               "import './setup';\n"
+                               "import '';\n"
+                               "import './setup';\n",
+                               CBM_LANG_JAVASCRIPT, "static.js", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_reexport_and_dynamic_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./one", .local_name = "one", .local_name_synthesized = true},
+        {.module_path = "./two", .local_name = "two", .local_name_synthesized = true},
+        {.module_path = "./three", .local_name = "loader"},
+    };
+    ASSERT_TRUE(es_import_rows("export { view as screen } from './one';\n"
+                               "export * from './two';\n"
+                               "export * from '';\n"
+                               "export async function load() { return import('./dynamic'); }\n"
+                               "export const loader = require('./three');\n"
+                               "export { loader };\n",
+                               CBM_LANG_JAVASCRIPT, "reexports.js", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_commonjs_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./first", .local_name = "direct"},
+        {.module_path = "node:path", .local_name = "path", .local_name_synthesized = true},
+        {.module_path = "./lazy", .local_name = "lazy"},
+        {.module_path = "./other", .local_name = "other", .local_name_synthesized = true},
+        {.module_path = "dns", .local_name = "dns"},
+        {.module_path = "net", .local_name = "net", .local_name_synthesized = true},
+        {.module_path = "`templates`", .local_name = "`templates`", .local_name_synthesized = true},
+        {.module_path = "nested", .local_name = "nested", .local_name_synthesized = true},
+        {.module_path = "outer", .local_name = "outer", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("const direct = require('./first');\n"
+                               "const { join } = require('node:path');\n"
+                               "let lazy, alias; lazy = require('./lazy'); alias = require('./other');\n"
+                               "const dns = require('dns').promises;\n"
+                               "const connect = require('net').connect;\n"
+                               "require(`templates`);\n"
+                               "wrap(require('nested'));\n"
+                               "require(require('pruned'), 'outer');\n"
+                               "loader.require('ignored'); require(name); require('');\n",
+                               CBM_LANG_JAVASCRIPT, "commonjs.cjs", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_ts_and_tsx_ordered_rows) {
+    static const CBMImport ts[] = {
+        {.module_path = "./config", .local_name = "config", .member = "config"},
+        {.module_path = "./public", .local_name = "public", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import { config } from './config';\n"
+                               "export { setup } from './public';\n",
+                               CBM_LANG_TYPESCRIPT, "entry.ts", ts,
+                               (int)(sizeof(ts) / sizeof(ts[0]))));
+
+    static const CBMImport tsx[] = {
+        {.module_path = "react", .local_name = "React", .is_default = true},
+        {.module_path = "./Button", .local_name = "Button", .is_default = true},
+        {.module_path = "./theme", .local_name = "theme", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import React from 'react';\n"
+                               "import Button from './Button';\n"
+                               "export const App = () => <Button />;\n"
+                               "export { theme } from './theme';\n",
+                               CBM_LANG_TSX, "App.tsx", tsx,
+                               (int)(sizeof(tsx) / sizeof(tsx[0]))));
+    PASS();
+}
+
+TEST(es_import_arkts_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./事例", .local_name = "Thing", .is_default = true},
+        {.module_path = "./事例", .local_name = "local", .member = "value"},
+        {.module_path = "./legacy", .local_name = "legacy"},
+    };
+    ASSERT_TRUE(es_import_rows("// 中文\r\nimport Thing, { value as local } from './事例';\r\n"
+                               "const legacy = require('./legacy');",
+                               CBM_LANG_ARKTS, "entry.ets", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_embedded_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./départ", .local_name = "local", .member = "value"},
+        {.module_path = "./legacy", .local_name = "legacy"},
+        {.module_path = "./ui", .local_name = "ui", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("<p>中文</p>\r\n"
+                               "<script type=\"module\">\r\n"
+                               "import { value as local } from './départ';\r\n"
+                               "const legacy = require('./legacy');\r\n"
+                               "</script>\r\n"
+                               "<script>export * from './ui';</script>",
+                               CBM_LANG_HTML, "embedded.html", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_empty_rows) {
+    ASSERT_TRUE(es_import_rows("", CBM_LANG_JAVASCRIPT, "empty.js", NULL, 0));
+    PASS();
+}
+
+TEST(es_import_wide_root_rows) {
+    enum { count = 520 };
+    static const char line[] = "require('./dup');\n";
+    static const char end[] = "require('./last');";
+    char source[count * (sizeof(line) - 1) + sizeof(end)];
+    CBMImport expected[count + 1];
+    size_t offset = 0;
+    for (int i = 0; i < count; i++) {
+        memcpy(source + offset, line, sizeof(line) - 1);
+        offset += sizeof(line) - 1;
+        expected[i] = (CBMImport){
+            .module_path = "./dup", .local_name = "dup", .local_name_synthesized = true,
+        };
+    }
+    memcpy(source + offset, end, sizeof(end));
+    expected[count] = (CBMImport){
+        .module_path = "./last", .local_name = "last", .local_name_synthesized = true,
+    };
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_JAVASCRIPT, "wide.js", expected, count + 1));
+    PASS();
+}
+
+static bool java_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "Imports.java";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_JAVA, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(java_import_declaration_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "java.util.List", .local_name = "List"},
+        {.module_path = "java.util.Collections.emptyList", .local_name = "emptyList"},
+        {.module_path = "java.io", .local_name = "io"},
+        {.module_path = "java.lang.Math", .local_name = "Math"},
+        {.module_path = "java.util.List", .local_name = "List"},
+        {.module_path = "demo.映像", .local_name = "映像"},
+        {.module_path = "Marker", .local_name = "Marker"},
+    };
+    ASSERT_TRUE(java_import_rows("// 中文\r\npackage demo;\r\n"
+                                 "import java.util.List;\r\n"
+                                 "import static java.util.Collections.emptyList;\r\n"
+                                 "import java.io.*;\r\n"
+                                 "import static java.lang.Math.*;\r\n"
+                                 "import java.util.List;\r\n"
+                                 "import demo.映像;\r\n"
+                                 "import Marker;\r\n"
+                                 "class Imports {}\r\n",
+                                 expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(java_import_empty_rows) {
+    ASSERT_TRUE(java_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(java_import_long_path_rows) {
+    char name[701];
+    memset(name, 'A', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    char path[sizeof(name) + sizeof("demo.")];
+    snprintf(path, sizeof(path), "demo.%s", name);
+    char source[sizeof(path) + sizeof("import ;")];
+    snprintf(source, sizeof(source), "import %s;", path);
+    const CBMImport expected = {.module_path = path, .local_name = name};
+    ASSERT_TRUE(java_import_rows(source, &expected, 1));
+    PASS();
+}
+
+static bool kotlin_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "Imports.kt";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_KOTLIN, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(kotlin_import_header_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "kotlin.collections.List", .local_name = "List"},
+        {.module_path = "kotlin.collections.HashMap as Table", .local_name = "HashMap as Table"},
+        {.module_path = "kotlin.io.*", .local_name = "*"},
+        {.module_path = "kotlin.collections.List", .local_name = "List"},
+    };
+    ASSERT_TRUE(kotlin_import_rows("// 中文\r\npackage demo\r\n"
+                                   "import kotlin.collections.List\r\n"
+                                   "import kotlin.collections.HashMap as Table\r\n"
+                                   "import kotlin.io.*\r\n"
+                                   "import kotlin.collections.List\r\n"
+                                   "class Imports\r\n",
+                                   expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(kotlin_import_empty_rows) {
+    ASSERT_TRUE(kotlin_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(kotlin_import_long_path_rows) {
+    char name[701];
+    memset(name, 'A', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    char path[sizeof(name) + sizeof("demo.")];
+    snprintf(path, sizeof(path), "demo.%s", name);
+    char source[sizeof(path) + sizeof("import \n")];
+    snprintf(source, sizeof(source), "import %s\n", path);
+    const CBMImport expected = {.module_path = path, .local_name = name};
+    ASSERT_TRUE(kotlin_import_rows(source, &expected, 1));
+    PASS();
+}
+
+static bool csharp_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "Imports.cs";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_CSHARP, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(csharp_import_using_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "System.Threading.Tasks", .local_name = "Tasks"},
+        {.module_path = "System", .local_name = "System"},
+        {.module_path = "System.Math", .local_name = "Math"},
+        {.module_path = "System.IO.File", .local_name = "File"},
+        {.module_path = "System", .local_name = "System"},
+    };
+    ASSERT_TRUE(csharp_import_rows("// 中文\r\n"
+                                   "global using System.Threading.Tasks;\r\n"
+                                   "using System;\r\n"
+                                   "using static System.Math;\r\n"
+                                   "using Handle = System.IO.File;\r\n"
+                                   "using System;\r\n"
+                                   "namespace Demo { using Test.Nested; class Imports {} }\r\n",
+                                   expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(csharp_import_global_qualified_rows) {
+    const CBMImport expected = {.module_path = "global::System", .local_name = "System"};
+    ASSERT_TRUE(csharp_import_rows("using global::System;\n", &expected, 1));
+    PASS();
+}
+
+TEST(csharp_import_empty_rows) {
+    ASSERT_TRUE(csharp_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(csharp_import_long_path_rows) {
+    char name[701];
+    memset(name, 'A', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    char path[sizeof(name) + sizeof("Demo.")];
+    snprintf(path, sizeof(path), "Demo.%s", name);
+    char source[sizeof(path) + sizeof("using ;")];
+    snprintf(source, sizeof(source), "using %s;", path);
+    const CBMImport expected = {.module_path = path, .local_name = name};
+    ASSERT_TRUE(csharp_import_rows(source, &expected, 1));
+    PASS();
+}
+
+static bool php_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.php";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_PHP, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(php_import_namespace_use_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "App\\Plain", .local_name = "Plain"},
+        {.module_path = "App\\Alias", .local_name = "Renamed"},
+        {.module_path = "Lib\\read", .local_name = "fetch", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.module_path = "Lib\\ONE", .local_name = "PRIMARY", .kind = CBM_IMPORT_KIND_CONST},
+        {.module_path = "App\\Pkg\\A", .local_name = "Local"},
+        {.module_path = "App\\Pkg\\f", .local_name = "f", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.module_path = "App\\Pkg\\C", .local_name = "C", .kind = CBM_IMPORT_KIND_CONST},
+        {.module_path = "App\\Plain", .local_name = "Plain"},
+    };
+    ASSERT_TRUE(php_import_rows("<?php\r\n// 中文\r\nnamespace Demo;\r\n"
+                                "use App\\Plain, App\\Alias as Renamed;\r\n"
+                                "use function Lib\\read as fetch;\r\n"
+                                "use const Lib\\ONE as PRIMARY;\r\n"
+                                "use App\\Pkg\\{A as Local, function f, const C};\r\n"
+                                "use App\\Plain;\r\n",
+                                expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(php_import_expression_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./legacy.php", .local_name = "php"},
+        {.module_path = "vendor/setup.php", .local_name = "php"},
+        {.module_path = "require('./parenthesized.php')", .local_name = "php')"},
+        {.module_path = "__DIR__ . '/boot.php'", .local_name = "php'"},
+        {.module_path = "ping()", .local_name = "ping()"},
+    };
+    ASSERT_TRUE(php_import_rows("<?php\n"
+                                "require './legacy.php';\n"
+                                "include_once \"vendor/setup.php\";\n"
+                                "require('./parenthesized.php');\n"
+                                "require_once __DIR__ . '/boot.php';\n"
+                                "ping();\n",
+                                expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(php_import_empty_rows) {
+    ASSERT_TRUE(php_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(php_import_long_group_rows) {
+    char prefix[701];
+    memset(prefix, 'A', sizeof(prefix) - 1);
+    prefix[sizeof(prefix) - 1] = '\0';
+    char path[sizeof(prefix) + sizeof("\\Thing")];
+    snprintf(path, sizeof(path), "%s\\Thing", prefix);
+    char source[sizeof(prefix) + sizeof("<?php\nuse \\{Thing};")];
+    snprintf(source, sizeof(source), "<?php\nuse %s\\{Thing};", prefix);
+    const CBMImport expected = {.module_path = path, .local_name = "Thing"};
+    ASSERT_TRUE(php_import_rows(source, &expected, 1));
+    PASS();
 }
 
 /*
@@ -245,7 +879,7 @@ TEST(go_import_table) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Python — process_py_import_stmt + process_py_import_from, expected GREEN
+ * Python — mori_python_extract_imports (Rust), expected GREEN
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 static const import_case_t python_cases[] = {
@@ -495,15 +1129,7 @@ TEST(javascript_import_table) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Rust — parse_rust_imports (text-based: strips "use "/";" from whole node).
- *
- * EXPECTED: basic and namespaced forms GREEN; grouped/braced forms may be RED
- * because the whole `use std::io::{self, Write};` text becomes the module_path,
- * so has_import("std::io") would still match as a substring — likely GREEN even
- * for grouped. The alias form `use X as Y;` leaves "std::collections::HashMap as H"
- * as module_path — has_import("std::collections::HashMap") would still match.
- * So most forms should be GREEN at extraction.  Graph-level zero edges are
- * downstream.
+ * Rust use declarations through mori_rust_extract_use_imports.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 static const import_case_t rust_cases[] = {
@@ -1433,6 +2059,21 @@ TEST(js_amd_dependency_receiver_flag) {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 SUITE(extraction_imports) {
+    RUN_TEST(c_include_ordered_rows);
+    RUN_TEST(c_include_cpp_linkage_rows);
+    RUN_TEST(c_include_objc_rows);
+    RUN_TEST(c_include_nesting_limit_rows);
+    RUN_TEST(c_include_empty_rows);
+    RUN_TEST(ruby_import_require_rows);
+    RUN_TEST(ruby_import_long_path_rows);
+    RUN_TEST(ruby_import_empty_rows);
+    RUN_TEST(lua_import_text_rows);
+    RUN_TEST(lua_import_long_path_rows);
+    RUN_TEST(lua_import_empty_rows);
+    RUN_TEST(r_import_call_rows);
+    RUN_TEST(r_import_deep_call_rows);
+    RUN_TEST(r_import_long_path_rows);
+    RUN_TEST(r_import_empty_rows);
     cbm_init();
 
     /* Working languages — all expected GREEN (regression guards) */
@@ -1440,13 +2081,35 @@ SUITE(extraction_imports) {
     RUN_TEST(python_import_table);
     RUN_TEST(typescript_import_table);
     RUN_TEST(javascript_import_table);
+    RUN_TEST(es_import_static_rows);
+    RUN_TEST(es_import_reexport_and_dynamic_rows);
+    RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_ts_and_tsx_ordered_rows);
+    RUN_TEST(es_import_arkts_rows);
+    RUN_TEST(es_import_embedded_rows);
+    RUN_TEST(es_import_empty_rows);
+    RUN_TEST(es_import_wide_root_rows);
 
     /* Extraction-level spot-checks for languages with graph-level zero-edges */
     RUN_TEST(rust_import_table);         /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(java_import_table);         /* extraction likely GREEN; graph edges RED downstream */
+    RUN_TEST(java_import_declaration_rows);
+    RUN_TEST(java_import_empty_rows);
+    RUN_TEST(java_import_long_path_rows);
     RUN_TEST(kotlin_import_table);       /* extraction likely GREEN; graph edges RED downstream */
+    RUN_TEST(kotlin_import_header_rows);
+    RUN_TEST(kotlin_import_empty_rows);
+    RUN_TEST(kotlin_import_long_path_rows);
     RUN_TEST(csharp_import_table);       /* extraction likely GREEN; graph edges RED downstream */
+    RUN_TEST(csharp_import_using_rows);
+    RUN_TEST(csharp_import_global_qualified_rows);
+    RUN_TEST(csharp_import_empty_rows);
+    RUN_TEST(csharp_import_long_path_rows);
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */
+    RUN_TEST(php_import_namespace_use_rows);
+    RUN_TEST(php_import_expression_rows);
+    RUN_TEST(php_import_empty_rows);
+    RUN_TEST(php_import_long_group_rows);
 
     /* Zero-import guards */
     RUN_TEST(zero_imports_guard);

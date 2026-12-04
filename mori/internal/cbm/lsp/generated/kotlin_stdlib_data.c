@@ -491,9 +491,9 @@ void cbm_kotlin_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
     KT_FUNC0("kotlin.comparisons.naturalOrder", "naturalOrder", "java.util.Comparator");
     KT_FUNC0("kotlin.comparisons.reverseOrder", "reverseOrder", "java.util.Comparator");
 
-    /* kotlin.text — useful builders on String companion */
+    /* kotlin.text */
     KT_FUNC0("kotlin.text.buildString", "buildString", "kotlin.String");
-    KT_FUNC0("kotlin.text.toRegex", "toRegex", "kotlin.text.Regex");
+    KT_METHOD("kotlin.String", "kotlin.text.toRegex", "toRegex");
 
     /* kotlin scope-functions are registered as extension functions
      * (receiver_type = "kotlin.Any") so that resolver finds them on every

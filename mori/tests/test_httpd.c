@@ -2,7 +2,7 @@
  * test_httpd.c — Tests for the first-party graph-UI HTTP server.
  *
  * Two layers:
- *   1. Parser/helper unit tests against httpd.h's pure functions
+ *   1. Request framing and helper tests against the Rust transport and UI router
  *      (no sockets): request-line parsing, strict CRLF, Content-Length
  *      edge cases, chunked rejection, NUL/percent-decode rules,
  *      query-param decoding, route pattern matching.
@@ -26,10 +26,13 @@
 #include "../src/ui/http_server.h"
 #include "test_framework.h"
 #include "test_helpers.h"
-#include "ui/httpd.h"
+#include "ui/http_query.h"
+#include "ui/http_routes.h"
 #include "ui/activity.h"
 #include "ui/atlas.h"
 #include "ui/layout3d.h"
+#include "pipeline/pass_cross_repo.h"
+#include <sqlite3/sqlite3.h>
 #include <yyjson/yyjson.h>
 #include "ui/http_server.h"
 #include <store/store.h>
@@ -220,7 +223,7 @@ TEST(httpd_parse_simple_get) {
                       "\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 99;
-    int rc = cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen);
+    int rc = mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen);
     ASSERT_EQ(rc, 0);
     ASSERT_STR_EQ(req.method, "GET");
     ASSERT_STR_EQ(req.path, "/api/logs");
@@ -240,7 +243,8 @@ TEST(httpd_parse_security_headers_and_rejects_duplicates) {
                       "Content-Length: 0\r\n\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, content_length = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &content_length), 0);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &content_length),
+              0);
     ASSERT_STR_EQ(req.host, "127.0.0.1:9749");
     ASSERT_STR_EQ(req.content_type, "application/json");
 
@@ -251,8 +255,8 @@ TEST(httpd_parse_security_headers_and_rejects_duplicates) {
          "application/json\r\n\r\n"),
     };
     for (size_t i = 0; i < sizeof(duplicates) / sizeof(duplicates[0]); i++) {
-        ASSERT_EQ(cbm_http_parse_head(duplicates[i], strlen(duplicates[i]), &req, &body_off,
-                                      &content_length),
+        ASSERT_EQ(mori_ui_http_parse_head_for_test(duplicates[i], strlen(duplicates[i]), &req,
+                                                   &body_off, &content_length),
                   400);
     }
     PASS();
@@ -266,7 +270,7 @@ TEST(httpd_parse_post_with_body_offset) {
                       "{\"a\":1}";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    int rc = cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen);
+    int rc = mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen);
     ASSERT_EQ(rc, 0);
     ASSERT_STR_EQ(req.method, "POST");
     ASSERT_STR_EQ(req.path, "/rpc");
@@ -282,7 +286,7 @@ TEST(httpd_parse_origin_case_insensitive) {
                       "\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 0);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 0);
     ASSERT_STR_EQ(req.origin, "http://127.0.0.1:9749");
     PASS();
 }
@@ -291,7 +295,7 @@ TEST(httpd_parse_rejects_bare_lf) {
     const char *raw = "GET / HTTP/1.1\nHost: x\n\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 400);
     PASS();
 }
 
@@ -301,7 +305,7 @@ TEST(httpd_parse_rejects_chunked) {
                       "\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 411);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 411);
     PASS();
 }
 
@@ -311,7 +315,7 @@ TEST(httpd_parse_rejects_oversized_content_length) {
              CBM_HTTP_MAX_BODY + 1);
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 413);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 413);
     PASS();
 }
 
@@ -319,10 +323,10 @@ TEST(httpd_parse_rejects_garbage_content_length) {
     const char *raw = "POST /rpc HTTP/1.1\r\nContent-Length: abc\r\n\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 400);
 
     const char *neg = "POST /rpc HTTP/1.1\r\nContent-Length: -5\r\n\r\n";
-    ASSERT_EQ(cbm_http_parse_head(neg, strlen(neg), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(neg, strlen(neg), &req, &body_off, &clen), 400);
     PASS();
 }
 
@@ -330,11 +334,11 @@ TEST(httpd_parse_rejects_percent00_in_target) {
     const char *raw = "GET /a%00b HTTP/1.1\r\n\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 400);
 
     /* %00 hidden in the query string is rejected too */
     const char *q = "GET /ok?x=%00 HTTP/1.1\r\n\r\n";
-    ASSERT_EQ(cbm_http_parse_head(q, strlen(q), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(q, strlen(q), &req, &body_off, &clen), 400);
     PASS();
 }
 
@@ -346,7 +350,7 @@ TEST(httpd_parse_rejects_raw_nul_in_head) {
     len += 13;
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, len, &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, len, &req, &body_off, &clen), 400);
     PASS();
 }
 
@@ -354,7 +358,8 @@ TEST(httpd_parse_incomplete_head_needs_more) {
     const char *raw = "GET /api/logs HTTP/1.1\r\nHost: x\r\n"; /* no CRLFCRLF yet */
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), CBM_HTTP_NEED_MORE);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen),
+              CBM_HTTP_NEED_MORE);
     PASS();
 }
 
@@ -362,10 +367,10 @@ TEST(httpd_parse_rejects_missing_version) {
     const char *raw = "GET /\r\n\r\n";
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    ASSERT_EQ(cbm_http_parse_head(raw, strlen(raw), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(raw, strlen(raw), &req, &body_off, &clen), 400);
 
     const char *v2 = "GET / HTTP/2\r\n\r\n";
-    ASSERT_EQ(cbm_http_parse_head(v2, strlen(v2), &req, &body_off, &clen), 400);
+    ASSERT_EQ(mori_ui_http_parse_head_for_test(v2, strlen(v2), &req, &body_off, &clen), 400);
     PASS();
 }
 
@@ -378,7 +383,7 @@ TEST(httpd_parse_rejects_oversized_head) {
     memset(raw + 24, 'A', big - 24);
     cbm_http_req_t req;
     size_t body_off = 0, clen = 0;
-    int rc = cbm_http_parse_head(raw, big, &req, &body_off, &clen);
+    int rc = mori_ui_http_parse_head_for_test(raw, big, &req, &body_off, &clen);
     free(raw);
     ASSERT_EQ(rc, 431);
     PASS();
@@ -386,12 +391,12 @@ TEST(httpd_parse_rejects_oversized_head) {
 
 TEST(httpd_query_param_decode) {
     char buf[64];
-    ASSERT_TRUE(cbm_http_query_param("a=hello+world&b=%2Ffoo%2F", "a", buf, (int)sizeof(buf)));
+    ASSERT_TRUE(cbm_ui_http_query_param("a=hello+world&b=%2Ffoo%2F", "a", buf, (int)sizeof(buf)));
     ASSERT_STR_EQ(buf, "hello world");
-    ASSERT_TRUE(cbm_http_query_param("a=hello+world&b=%2Ffoo%2F", "b", buf, (int)sizeof(buf)));
+    ASSERT_TRUE(cbm_ui_http_query_param("a=hello+world&b=%2Ffoo%2F", "b", buf, (int)sizeof(buf)));
     ASSERT_STR_EQ(buf, "/foo/");
     /* uppercase + lowercase hex */
-    ASSERT_TRUE(cbm_http_query_param("p=%2fTmp%2F", "p", buf, (int)sizeof(buf)));
+    ASSERT_TRUE(cbm_ui_http_query_param("p=%2fTmp%2F", "p", buf, (int)sizeof(buf)));
     ASSERT_STR_EQ(buf, "/Tmp/");
     PASS();
 }
@@ -399,40 +404,33 @@ TEST(httpd_query_param_decode) {
 TEST(httpd_query_param_edge_cases) {
     char buf[8];
     /* missing param */
-    ASSERT_FALSE(cbm_http_query_param("a=1", "b", buf, (int)sizeof(buf)));
+    ASSERT_FALSE(cbm_ui_http_query_param("a=1", "b", buf, (int)sizeof(buf)));
     /* empty value (current server treats it as absent) */
-    ASSERT_FALSE(cbm_http_query_param("a=&b=2", "a", buf, (int)sizeof(buf)));
+    ASSERT_FALSE(cbm_ui_http_query_param("a=&b=2", "a", buf, (int)sizeof(buf)));
     /* value too large for buf */
-    ASSERT_FALSE(cbm_http_query_param("a=123456789", "a", buf, (int)sizeof(buf)));
+    ASSERT_FALSE(cbm_ui_http_query_param("a=123456789", "a", buf, (int)sizeof(buf)));
     /* decoded NUL rejected */
     char big[32];
-    ASSERT_FALSE(cbm_http_query_param("a=x%00y", "a", big, (int)sizeof(big)));
+    ASSERT_FALSE(cbm_ui_http_query_param("a=x%00y", "a", big, (int)sizeof(big)));
     /* name is a prefix of another name — must not match */
-    ASSERT_FALSE(cbm_http_query_param("abc=1", "ab", buf, (int)sizeof(buf)));
+    ASSERT_FALSE(cbm_ui_http_query_param("abc=1", "ab", buf, (int)sizeof(buf)));
     /* truncated percent escape */
-    ASSERT_FALSE(cbm_http_query_param("a=%2", "a", buf, (int)sizeof(buf)));
+    ASSERT_FALSE(cbm_ui_http_query_param("a=%2", "a", buf, (int)sizeof(buf)));
     PASS();
 }
 
 TEST(httpd_path_match_matrix) {
-    /* exact */
-    ASSERT_TRUE(cbm_http_path_match("/", "/"));
-    ASSERT_FALSE(cbm_http_path_match("/x", "/"));
-    ASSERT_TRUE(cbm_http_path_match("/rpc", "/rpc"));
-    ASSERT_FALSE(cbm_http_path_match("/rpc2", "/rpc"));
-    /* trailing-* prefix */
-    ASSERT_TRUE(cbm_http_path_match("/api/layout", "/api/layout*"));
-    ASSERT_TRUE(cbm_http_path_match("/assets/index-abc.js", "/assets/*"));
-    ASSERT_FALSE(cbm_http_path_match("/api/browse", "/api/layout*"));
-    /* raw path is matched — percent-encoded slash must NOT route */
-    ASSERT_FALSE(cbm_http_path_match("/api%2Fbrowse", "/api/browse*"));
-    ASSERT_FALSE(cbm_http_path_match("/api%2fbrowse", "/api/browse*"));
-    /* CORS origin patterns */
-    ASSERT_TRUE(cbm_http_path_match("http://localhost:5173", "http://localhost:*"));
-    ASSERT_TRUE(cbm_http_path_match("http://127.0.0.1:9749", "http://127.0.0.1:*"));
-    ASSERT_FALSE(cbm_http_path_match("http://evil.com", "http://localhost:*"));
-    ASSERT_FALSE(cbm_http_path_match("https://localhost:5173", "http://localhost:*"));
-    ASSERT_FALSE(cbm_http_path_match("http://localhost.evil.com:80", "http://localhost:*"));
+    ASSERT_EQ(cbm_ui_route_select("GET", "/", false), UI_ROUTE_HOME);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/x", false), UI_ROUTE_ASSET);
+    ASSERT_EQ(cbm_ui_route_select("POST", "/rpc", false), UI_ROUTE_RPC);
+    ASSERT_EQ(cbm_ui_route_select("POST", "/rpc2", false), UI_ROUTE_ASSET);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout", false), UI_ROUTE_LAYOUT);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout/legacy", false), UI_ROUTE_LAYOUT);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout/legacy", true), UI_ROUTE_ASSET);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/assets/index-abc.js", false), UI_ROUTE_ASSET);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api/browse", false), UI_ROUTE_BROWSE);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api%2Fbrowse", false), UI_ROUTE_ASSET);
+    ASSERT_EQ(cbm_ui_route_select("GET", "/api%2fbrowse", false), UI_ROUTE_ASSET);
     PASS();
 }
 
@@ -554,38 +552,31 @@ TEST(httpd_deleted_self_spawn_path_follows_platform_ruling) {
 /* ── Transport integration (listener only) ────────────────────── */
 
 TEST(httpd_listen_ephemeral_port) {
-    cbm_httpd_t *d = cbm_httpd_listen(0);
+    mori_ui_http_transport_t *d = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(d);
-    int port = cbm_httpd_port(d);
+    int port = mori_ui_http_port(d);
     ASSERT_GT(port, 0);
-    /* accept with a short timeout and no client → NULL, promptly */
-    cbm_http_conn_t *c = cbm_httpd_accept(d, 50);
-    ASSERT_NULL(c);
-    ASSERT_TRUE(cbm_httpd_close(d));
+    ASSERT_TRUE(mori_ui_http_free(d));
     PASS();
 }
 
 TEST(httpd_listen_port_collision_returns_null) {
-    cbm_httpd_t *d1 = cbm_httpd_listen(0);
+    mori_ui_http_transport_t *d1 = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(d1);
-    cbm_httpd_t *d2 = cbm_httpd_listen(cbm_httpd_port(d1));
+    mori_ui_http_transport_t *d2 = mori_ui_http_bind(mori_ui_http_port(d1));
     ASSERT_NULL(d2);
-    ASSERT_TRUE(cbm_httpd_close(d1));
+    ASSERT_TRUE(mori_ui_http_free(d1));
     PASS();
 }
 
-TEST(httpd_close_refuses_while_connection_owns_listener) {
-    cbm_httpd_t *listener = cbm_httpd_listen(0);
+TEST(httpd_releases_unstarted_port) {
+    mori_ui_http_transport_t *listener = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(listener);
-    th_sock_t client = th_connect(cbm_httpd_port(listener));
-    ASSERT_TRUE(client != TH_SOCK_BAD);
-    cbm_http_conn_t *connection = cbm_httpd_accept(listener, 1000);
-    ASSERT_NOT_NULL(connection);
-
-    ASSERT_FALSE(cbm_httpd_close(listener));
-    cbm_httpd_conn_close(connection);
-    th_sock_close(client);
-    ASSERT_TRUE(cbm_httpd_close(listener));
+    int port = mori_ui_http_port(listener);
+    ASSERT_TRUE(mori_ui_http_free(listener));
+    mori_ui_http_transport_t *replacement = mori_ui_http_bind(port);
+    ASSERT_NOT_NULL(replacement);
+    ASSERT_TRUE(mori_ui_http_free(replacement));
     PASS();
 }
 
@@ -686,15 +677,15 @@ static bool th_wait_http_server_activity(cbm_http_server_t *server, cbm_httpd_ac
     return cbm_http_server_activity_for_test(server) == expected;
 }
 
-static bool th_wait_httpd_activity(cbm_httpd_t *listener, cbm_httpd_activity_t expected,
-                                   uint32_t timeout_ms) {
+static bool th_wait_httpd_activity(mori_ui_http_transport_t *listener,
+                                   cbm_httpd_activity_t expected, uint32_t timeout_ms) {
     uint64_t deadline = cbm_now_ms() + timeout_ms;
     while (cbm_now_ms() < deadline) {
-        if (cbm_httpd_activity_for_test(listener) == expected)
+        if (mori_ui_http_activity(listener) == expected)
             return true;
         cbm_usleep(1000);
     }
-    return cbm_httpd_activity_for_test(listener) == expected;
+    return mori_ui_http_activity(listener) == expected;
 }
 
 typedef struct {
@@ -741,10 +732,467 @@ static int th_server_start_with_mutation_guard(th_server_t *ts, cbm_watcher_t *w
     return 0;
 }
 
+static bool th_server_wait_free(cbm_http_server_t *server) {
+    uint64_t deadline = cbm_now_ms() + 2000;
+    while (!cbm_http_server_free(server)) {
+        if (cbm_now_ms() >= deadline)
+            return false;
+        cbm_usleep(1000);
+    }
+    return true;
+}
+
 static void th_server_stop(th_server_t *ts) {
     cbm_http_server_stop(ts->srv);
-    (void)cbm_thread_join(&ts->tid);
-    (void)cbm_http_server_free(ts->srv);
+    /* The listener can stop while the index worker is still finishing.
+     * A timed-out worker may still hold the test's stack-backed context. */
+    if (cbm_thread_join(&ts->tid) != 0 || !th_server_wait_free(ts->srv)) {
+        fprintf(stderr, "HTTP test server failed to stop and free\n");
+        abort();
+    }
+}
+
+/* Run each request through both listener configurations and compare the body.
+ * Headers differ in the advertised CORS methods. */
+static yyjson_doc *xrepo_request(const char *dir, const char *target, int status) {
+    char request[4096], response[8192], daemon_body[8192], status_line[32];
+    const char *previous = getenv("CBM_CACHE_DIR");
+    char *saved = previous ? strdup(previous) : NULL;
+    yyjson_doc *doc = NULL;
+    snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\n\r\n", target);
+    snprintf(status_line, sizeof(status_line), "HTTP/1.1 %d ", status);
+    cbm_setenv("CBM_CACHE_DIR", dir, 1);
+    for (int read_only = 0; read_only < 2; read_only++) {
+        th_server_t server = {
+            .srv = read_only ? cbm_http_server_new_read_only(0) : cbm_http_server_new(0),
+        };
+        if (!server.srv)
+            break;
+        if (th_server_thread_start(&server.tid, server.srv) != 0) {
+            (void)cbm_http_server_free(server.srv);
+            break;
+        }
+        int length = th_http(cbm_http_server_port(server.srv), request, response, sizeof(response));
+        th_server_stop(&server);
+        const char *body = length > 0 ? strstr(response, "\r\n\r\n") : NULL;
+        if (!body || strncmp(response, status_line, strlen(status_line)) != 0 ||
+            !strstr(response, "\r\nContent-Type: application/json\r\n")) {
+            fprintf(stderr, "Expected HTTP %d for %s, got %.*s\n", status, target, length, response);
+            break;
+        }
+        body += 4;
+        if (!read_only)
+            snprintf(daemon_body, sizeof(daemon_body), "%s", body);
+        else if (strcmp(body, daemon_body) == 0)
+            doc = yyjson_read(body, strlen(body), 0);
+    }
+    if (saved)
+        cbm_setenv("CBM_CACHE_DIR", saved, 1);
+    else
+        cbm_unsetenv("CBM_CACHE_DIR");
+    free(saved);
+    return doc;
+}
+
+/* ── Cross-repo views (Rust listener) ───────────────────────────────── */
+
+/* One project index in dir with a caller (or listener) node, a local target
+ * node and one CROSS_* edge carrying props. Returns false on failure. */
+static bool xrepo_seed(const char *dir, const char *project, const char *type, const char *props,
+                       const char *second_type) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s.db", dir, project);
+    cbm_store_t *s = cbm_store_open_path(path);
+    if (!s)
+        return false;
+    cbm_store_upsert_project(s, project, "/tmp/xrepo");
+    char qn_a[128], qn_b[128];
+    snprintf(qn_a, sizeof(qn_a), "%s.client.fetchOrders", project);
+    snprintf(qn_b, sizeof(qn_b), "%s.__route__orders", project);
+    cbm_node_t a = {.project = project, .label = "Function", .name = "fetchOrders",
+                    .qualified_name = qn_a, .file_path = "src/client.ts", .start_line = 12,
+                    .end_line = 20};
+    cbm_node_t b = {.project = project, .label = "Route", .name = "orders",
+                    .qualified_name = qn_b, .file_path = "", .start_line = 0, .end_line = 0};
+    int64_t ia = cbm_store_upsert_node(s, &a), ib = cbm_store_upsert_node(s, &b);
+    bool ok = ia > 0 && ib > 0;
+    if (ok && type) {
+        cbm_edge_t e = {.project = project, .source_id = ia, .target_id = ib, .type = type,
+                        .properties_json = props};
+        ok = cbm_store_insert_edge(s, &e) > 0;
+    }
+    if (ok && second_type) {
+        cbm_edge_t e = {.project = project, .source_id = ia, .target_id = ib,
+                        .type = second_type};
+        ok = cbm_store_insert_edge(s, &e) > 0;
+    }
+    cbm_store_close(s);
+    return ok;
+}
+
+TEST(xrepo_summary_counts_caller_side_links_once) {
+    char tmpl[256] = "/tmp/cbm_xrepo_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    /* web calls api over GraphQL; api holds the provider-side copy with a
+     * "callers" object, which must not count a second time. */
+    ASSERT_TRUE(xrepo_seed(dir, "web", "CROSS_GRAPHQL_CALLS",
+                           "{\"target_project\":\"api\",\"target_function\":\"orders\","
+                           "\"target_file\":\"graph/orders.go\",\"operation\":\"Orders\"}",
+                           NULL));
+    ASSERT_TRUE(xrepo_seed(dir, "api", "CROSS_GRAPHQL_CALLS",
+                           "{\"target_project\":\"web\",\"target_function\":\"fetchOrders\","
+                           "\"callers\":{\"web:x\":{\"project\":\"web\"}}}",
+                           NULL));
+    /* bus emits on a channel its listener in api hears; api's copy is the
+     * listener's (no EMITS), so only bus's counts. */
+    ASSERT_TRUE(xrepo_seed(dir, "bus", "CROSS_CHANNEL",
+                           "{\"target_project\":\"api\",\"channel_name\":\"orders\"}", "EMITS"));
+    ASSERT_TRUE(xrepo_seed(dir, "lone", NULL, NULL, NULL));
+    /* Another store in the cache directory: not a repository. */
+    char other[1024];
+    snprintf(other, sizeof(other), "%s/activity.db", dir);
+    sqlite3 *odb = NULL;
+    ASSERT_EQ(sqlite3_open(other, &odb), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(odb, "CREATE TABLE agent_events (id INTEGER)", NULL, NULL, NULL),
+              SQLITE_OK);
+    sqlite3_close(odb);
+
+    yyjson_doc *doc = xrepo_request(dir, "/api/xrepo/summary", 200);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "total_links")), 2);
+    yyjson_val *links = yyjson_obj_get(root, "links");
+    ASSERT_EQ((int)yyjson_arr_size(links), 2);
+    bool graphql = false, channel = false;
+    size_t idx, max;
+    yyjson_val *link;
+    yyjson_arr_foreach(links, idx, max, link) {
+        const char *from = yyjson_get_str(yyjson_obj_get(link, "from"));
+        const char *type = yyjson_get_str(yyjson_obj_get(link, "type"));
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(link, "to")), "api");
+        graphql |= strcmp(from, "web") == 0 && strcmp(type, "CROSS_GRAPHQL_CALLS") == 0;
+        channel |= strcmp(from, "bus") == 0 && strcmp(type, "CROSS_CHANNEL") == 0;
+    }
+    ASSERT_TRUE(graphql);
+    ASSERT_TRUE(channel);
+    yyjson_val *repos = yyjson_obj_get(root, "repos");
+    ASSERT_EQ((int)yyjson_arr_size(repos), 4);
+    ASSERT_EQ((int)yyjson_arr_size(yyjson_obj_get(root, "skipped")), 0);
+    yyjson_val *repo;
+    yyjson_arr_foreach(repos, idx, max, repo) {
+        const char *name = yyjson_get_str(yyjson_obj_get(repo, "name"));
+        ASSERT_TRUE(yyjson_get_bool(yyjson_obj_get(repo, "indexed")));
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(repo, "nodes")), 2);
+        if (strcmp(name, "api") == 0)
+            ASSERT_EQ(yyjson_get_int(yyjson_obj_get(repo, "links_in")), 2);
+        if (strcmp(name, "lone") == 0)
+            ASSERT_EQ(yyjson_get_int(yyjson_obj_get(repo, "links_out")), 0);
+    }
+    yyjson_doc_free(doc);
+
+    doc = xrepo_request(dir, "/api/xrepo/links?from=web&to=api&type=CROSS_GRAPHQL_CALLS"
+                             "&limit=10&offset=0", 200);
+    ASSERT_NOT_NULL(doc);
+    root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "total")), 1);
+    link = yyjson_arr_get_first(yyjson_obj_get(root, "links"));
+    ASSERT_NOT_NULL(link);
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(link, "via")), "Orders");
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(link, "target_file")), "graph/orders.go");
+    yyjson_val *source = yyjson_obj_get(link, "source");
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(source, "file_path")), "src/client.ts");
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(source, "line")), 12);
+    yyjson_doc_free(doc);
+
+    /* The provider side lists nothing: its copy is the reverse edge. */
+    doc = xrepo_request(dir, "/api/xrepo/links?from=api", 200);
+    ASSERT_NOT_NULL(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(yyjson_doc_get_root(doc), "total")), 0);
+    yyjson_doc_free(doc);
+
+    const struct {
+        const char *target;
+        int status;
+        const char *message;
+    } errors[] = {
+        {"/api/xrepo/links", 400, "missing from parameter"},
+        {"/api/xrepo/links?from=../web", 400, "invalid from, to or type"},
+        {"/api/xrepo/links?from=web&type=CALLS", 400, "invalid from, to or type"},
+        {"/api/xrepo/links?from=web&to=%zz", 400, "invalid to or type"},
+        {"/api/xrepo/links?from=missing", 404, "project not found"},
+    };
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+        doc = xrepo_request(dir, errors[i].target, errors[i].status);
+        ASSERT_NOT_NULL(doc);
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "error")),
+                      errors[i].message);
+        yyjson_doc_free(doc);
+    }
+    (void)th_rmtree(dir);
+    PASS();
+}
+
+/* Seed `count` HTTP calls from client to server (caller -> local Route with
+ * HTTP_CALLS in the client, handler -HANDLES-> Route in the server), the
+ * shape the cross-repo pass matches. */
+static bool xrepo_seed_http(const char *dir, const char *client, const char *server, int count) {
+    char cpath[1024], spath[1024];
+    snprintf(cpath, sizeof(cpath), "%s/%s.db", dir, client);
+    snprintf(spath, sizeof(spath), "%s/%s.db", dir, server);
+    cbm_store_t *c = cbm_store_open_path(cpath), *sv = cbm_store_open_path(spath);
+    bool ok = c && sv && cbm_store_upsert_project(c, client, dir) == CBM_STORE_OK &&
+              cbm_store_upsert_project(sv, server, dir) == CBM_STORE_OK;
+    for (int i = 0; ok && i < count; i++) {
+        char qn[256], route_qn[256], name[64], props[128], handler_qn[256];
+        snprintf(qn, sizeof(qn), "%s.call%d", client, i);
+        snprintf(route_qn, sizeof(route_qn), "%s.local-route%d", client, i);
+        snprintf(name, sizeof(name), "GET /orders/%d", i);
+        snprintf(props, sizeof(props), "{\"url_path\":\"/orders/%d\",\"method\":\"GET\"}", i);
+        cbm_node_t caller = {.project = client, .label = "Function", .name = "fetchOrders",
+                             .qualified_name = qn, .file_path = "src/client.ts",
+                             .start_line = 10 + i};
+        cbm_node_t local = {.project = client, .label = "Route", .name = name,
+                            .qualified_name = route_qn, .file_path = "src/client.ts"};
+        int64_t caller_id = cbm_store_upsert_node(c, &caller);
+        int64_t local_id = cbm_store_upsert_node(c, &local);
+        cbm_edge_t call = {.project = client, .source_id = caller_id, .target_id = local_id,
+                           .type = "HTTP_CALLS", .properties_json = props};
+        ok = caller_id > 0 && local_id > 0 && cbm_store_insert_edge(c, &call) > 0;
+        snprintf(route_qn, sizeof(route_qn), "__route__GET__/orders/%d", i);
+        snprintf(handler_qn, sizeof(handler_qn), "%s.handle%d", server, i);
+        cbm_node_t route = {.project = server, .label = "Route", .name = name,
+                            .qualified_name = route_qn, .file_path = "server.go"};
+        cbm_node_t handler = {.project = server, .label = "Function", .name = "handleOrders",
+                              .qualified_name = handler_qn, .file_path = "server.go"};
+        int64_t route_id = ok ? cbm_store_upsert_node(sv, &route) : 0;
+        int64_t handler_id = ok ? cbm_store_upsert_node(sv, &handler) : 0;
+        cbm_edge_t handles = {.project = server, .source_id = handler_id, .target_id = route_id,
+                              .type = "HANDLES"};
+        ok = ok && route_id > 0 && handler_id > 0 && cbm_store_insert_edge(sv, &handles) > 0;
+    }
+    cbm_store_close(c);
+    cbm_store_close(sv);
+    return ok;
+}
+
+/* Seed a channel `orders` that emitter_project EMITS on and
+ * listener_project LISTENS_ON. */
+static bool xrepo_seed_channel(const char *dir, const char *emitter_project,
+                               const char *listener_project) {
+    const char *projects[2] = {emitter_project, listener_project};
+    const char *edge_types[2] = {"EMITS", "LISTENS_ON"};
+    bool ok = true;
+    for (int i = 0; ok && i < 2; i++) {
+        char path[1024], fn_qn[256], ch_qn[256];
+        snprintf(path, sizeof(path), "%s/%s.db", dir, projects[i]);
+        snprintf(fn_qn, sizeof(fn_qn), "%s.%s", projects[i], i ? "onOrder" : "publishOrder");
+        snprintf(ch_qn, sizeof(ch_qn), "%s.channel.orders", projects[i]);
+        cbm_store_t *s = cbm_store_open_path(path);
+        ok = s && cbm_store_upsert_project(s, projects[i], dir) == CBM_STORE_OK;
+        cbm_node_t fn = {.project = projects[i], .label = "Function",
+                         .name = i ? "onOrder" : "publishOrder", .qualified_name = fn_qn,
+                         .file_path = "bus.ts", .start_line = 3};
+        cbm_node_t ch = {.project = projects[i], .label = "Channel", .name = "orders",
+                         .qualified_name = ch_qn, .properties_json = "{\"transport\":\"kafka\"}"};
+        int64_t fn_id = ok ? cbm_store_upsert_node(s, &fn) : 0;
+        int64_t ch_id = ok ? cbm_store_upsert_node(s, &ch) : 0;
+        cbm_edge_t e = {.project = projects[i], .source_id = fn_id, .target_id = ch_id,
+                        .type = edge_types[i]};
+        ok = ok && fn_id > 0 && ch_id > 0 && cbm_store_insert_edge(s, &e) > 0;
+        cbm_store_close(s);
+    }
+    return ok;
+}
+
+/* Count of the aggregate from -> to of `type` in a summary, or -1. */
+static int64_t xrepo_arc(yyjson_val *root, const char *from, const char *to, const char *type) {
+    size_t idx, max;
+    yyjson_val *link;
+    yyjson_arr_foreach(yyjson_obj_get(root, "links"), idx, max, link) {
+        if (strcmp(yyjson_get_str(yyjson_obj_get(link, "from")), from) == 0 &&
+            strcmp(yyjson_get_str(yyjson_obj_get(link, "to")), to) == 0 &&
+            strcmp(yyjson_get_str(yyjson_obj_get(link, "type")), type) == 0)
+            return yyjson_get_int(yyjson_obj_get(link, "count"));
+    }
+    return -1;
+}
+
+/* Run the pass with CBM_CACHE_DIR pointed at dir; restore it afterwards. */
+static bool xrepo_run_pass(const char *dir, const char *project, const char *target) {
+    const char *saved_env = getenv("CBM_CACHE_DIR");
+    char *saved = saved_env ? strdup(saved_env) : NULL;
+    bool ok = cbm_setenv("CBM_CACHE_DIR", dir, 1) == 0;
+    const char *targets[1] = {target};
+    if (ok) {
+        cbm_cross_repo_result_t r = cbm_cross_repo_match(project, targets, 1);
+        ok = r.http_edges + r.channel_edges > 0;
+        cbm_cross_repo_result_free(&r);
+    }
+    if (saved)
+        (void)cbm_setenv("CBM_CACHE_DIR", saved, 1);
+    else
+        (void)cbm_unsetenv("CBM_CACHE_DIR");
+    free(saved);
+    return ok;
+}
+
+TEST(xrepo_summary_skips_provider_and_listener_copies_from_the_pass) {
+    char tmpl[256] = "/tmp/cbm_xrepo_pass_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    ASSERT_TRUE(xrepo_seed_http(dir, "web", "api", 3));
+    ASSERT_TRUE(xrepo_seed_channel(dir, "bus", "api"));
+    ASSERT_TRUE(xrepo_run_pass(dir, "web", "api"));
+    ASSERT_TRUE(xrepo_run_pass(dir, "bus", "api"));
+
+    /* The pass wrote reverse copies into api: 3 HTTP (handler -> Route) and
+     * one channel (listener -> Channel). */
+    char api_path[1024];
+    snprintf(api_path, sizeof(api_path), "%s/api.db", dir);
+    sqlite3 *api = NULL;
+    ASSERT_EQ(sqlite3_open(api_path, &api), SQLITE_OK);
+    sqlite3_stmt *st = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(api, "SELECT count(*) FROM edges WHERE type LIKE 'CROSS_%'", -1,
+                                 &st, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(st), SQLITE_ROW);
+    ASSERT_EQ(sqlite3_column_int(st, 0), 4);
+    sqlite3_finalize(st);
+
+    for (int pass = 0; pass < 2; pass++) {
+        yyjson_doc *doc = xrepo_request(dir, "/api/xrepo/summary", 200);
+        ASSERT_NOT_NULL(doc);
+        yyjson_val *root = yyjson_doc_get_root(doc);
+        ASSERT_EQ(xrepo_arc(root, "web", "api", "CROSS_HTTP_CALLS"), 3);
+        ASSERT_EQ(xrepo_arc(root, "bus", "api", "CROSS_CHANNEL"), 1);
+        ASSERT_EQ(xrepo_arc(root, "api", "web", "CROSS_HTTP_CALLS"), -1);
+        ASSERT_EQ(xrepo_arc(root, "api", "bus", "CROSS_CHANNEL"), -1);
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "total_links")), 4);
+        yyjson_doc_free(doc);
+        /* Second round: provider copies as written before 2026-11-18, without
+         * the "callers" object. They must still be skipped. */
+        ASSERT_EQ(sqlite3_exec(api,
+                               "UPDATE edges SET properties = json_remove(properties, "
+                               "'$.callers') WHERE type LIKE 'CROSS_%'",
+                               NULL, NULL, NULL),
+                  SQLITE_OK);
+    }
+    sqlite3_close(api);
+    (void)th_rmtree(dir);
+    PASS();
+}
+
+TEST(xrepo_links_page_cap_and_not_found) {
+    char tmpl[256] = "/tmp/cbm_xrepo_page_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    ASSERT_TRUE(xrepo_seed_http(dir, "web", "api", 3));
+    ASSERT_TRUE(xrepo_run_pass(dir, "web", "api"));
+
+    /* Both readers should see the committed page while a WAL writer has
+     * removed its edges in an uncommitted transaction. */
+    char web_path[1024];
+    snprintf(web_path, sizeof(web_path), "%s/web.db", dir);
+    sqlite3 *writer = NULL;
+    ASSERT_EQ(sqlite3_open(web_path, &writer), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(writer, "BEGIN IMMEDIATE; DELETE FROM edges", NULL, NULL, NULL),
+              SQLITE_OK);
+    yyjson_doc *doc = xrepo_request(dir, "/api/xrepo/links?from=web&to=api&limit=2&offset=2", 200);
+    ASSERT_EQ(sqlite3_exec(writer, "ROLLBACK", NULL, NULL, NULL), SQLITE_OK);
+    ASSERT_EQ(sqlite3_close(writer), SQLITE_OK);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "total")), 3);
+    ASSERT_EQ((int)yyjson_arr_size(yyjson_obj_get(root, "links")), 1);
+    yyjson_val *source = yyjson_obj_get(yyjson_arr_get_first(yyjson_obj_get(root, "links")),
+                                        "source");
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(source, "line")), 12);
+    yyjson_doc_free(doc);
+
+    doc = xrepo_request(dir, "/api/xrepo/links?from=web&limit=5000&offset=-4", 200);
+    ASSERT_NOT_NULL(doc);
+    root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "limit")), 1000);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "offset")), 0);
+    yyjson_doc_free(doc);
+
+    /* An ADR sidecar is not a project index, even though the file exists. */
+    char adr[1024];
+    snprintf(adr, sizeof(adr), "%s/web.adr.db", dir);
+    FILE *fp = cbm_fopen(adr, "wb");
+    ASSERT_NOT_NULL(fp);
+    fclose(fp);
+    doc = xrepo_request(dir, "/api/xrepo/links?from=web.adr", 404);
+    ASSERT_NOT_NULL(doc);
+    yyjson_doc_free(doc);
+    (void)th_rmtree(dir);
+    PASS();
+}
+
+TEST(xrepo_summary_names_unreadable_project_databases) {
+    char tmpl[256] = "/tmp/cbm_xrepo_bad_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    ASSERT_TRUE(xrepo_seed(dir, "web", NULL, NULL, NULL));
+    char bad[1024];
+    snprintf(bad, sizeof(bad), "%s/broken.db", dir);
+    FILE *fp = cbm_fopen(bad, "wb");
+    ASSERT_NOT_NULL(fp);
+    for (int i = 0; i < 256; i++)
+        fputs("not a sqlite database ", fp);
+    fclose(fp);
+    yyjson_doc *doc = xrepo_request(dir, "/api/xrepo/summary", 200);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *skipped = yyjson_obj_get(root, "skipped");
+    ASSERT_EQ((int)yyjson_arr_size(skipped), 1);
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_arr_get_first(skipped)), "broken");
+    ASSERT_EQ((int)yyjson_arr_size(yyjson_obj_get(root, "repos")), 1);
+    ASSERT_FALSE(yyjson_get_bool(yyjson_obj_get(root, "truncated")));
+    yyjson_doc_free(doc);
+    doc = xrepo_request(dir, "/api/xrepo/links?from=broken", 500);
+    ASSERT_NOT_NULL(doc);
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "error")),
+                  "cannot read links");
+    yyjson_doc_free(doc);
+    char missing[1024];
+    snprintf(missing, sizeof(missing), "%s/nonexistent", dir);
+    doc = xrepo_request(missing, "/api/xrepo/summary", 500);
+    ASSERT_NOT_NULL(doc);
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "error")),
+                  "cannot read the project cache");
+    yyjson_doc_free(doc);
+    (void)th_rmtree(dir);
+    PASS();
+}
+
+TEST(xrepo_summary_caps_projects_after_sorting) {
+    char tmpl[256] = "/tmp/cbm_xrepo_cap_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    /* Insert the last project first so directory order is insufficient. The
+     * 511 empty databases fill the candidate list but contribute no repos. */
+    ASSERT_TRUE(xrepo_seed(dir, "z-excluded", NULL, NULL, NULL));
+    for (int i = 0; i < 511; i++) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/m%03d.db", dir, i);
+        FILE *file = cbm_fopen(path, "wb");
+        ASSERT_NOT_NULL(file);
+        fclose(file);
+    }
+    ASSERT_TRUE(xrepo_seed(dir, "a-kept", NULL, NULL, NULL));
+
+    yyjson_doc *doc = xrepo_request(dir, "/api/xrepo/summary", 200);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *repos = yyjson_obj_get(root, "repos");
+    ASSERT_TRUE(yyjson_get_bool(yyjson_obj_get(root, "truncated")));
+    ASSERT_EQ(yyjson_arr_size(repos), 1);
+    ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(yyjson_arr_get_first(repos), "name")), "a-kept");
+    yyjson_doc_free(doc);
+    (void)th_rmtree(dir);
+    PASS();
 }
 
 typedef struct {
@@ -870,6 +1318,139 @@ static bool ui_adr_equals(const ui_delete_fixture_t *fx, const char *project,
         cbm_store_adr_free(&adr);
     cbm_store_close(store);
     return equal;
+}
+
+TEST(ui_server_standalone_rejects_writes) {
+    ui_delete_fixture_t fx;
+    ASSERT_EQ(ui_delete_fixture_init(&fx), 0);
+    ASSERT_EQ(ui_adr_seed(&fx, "standalone", "original ADR"), CBM_STORE_OK);
+
+    th_server_t server = {.srv = cbm_http_server_new_read_only(0)};
+    ASSERT_NOT_NULL(server.srv);
+    ASSERT_EQ(th_server_thread_start(&server.tid, server.srv), 0);
+    int port = cbm_http_server_port(server.srv);
+    char response[8192];
+    char request[1024];
+    ASSERT_GT(
+        ui_delete_request(&server, "/api/project?name=standalone", response, sizeof(response)), 0);
+    ASSERT_EQ(th_status(response), 404);
+    ASSERT_GT(
+        ui_adr_post_request(&server, "standalone", "replacement ADR", response, sizeof(response)),
+        0);
+    ASSERT_EQ(th_status(response), 404);
+
+    static const struct {
+        const char *path;
+        const char *body;
+        int status;
+    } cases[] = {
+        {"/api/config", "{}", 404},
+        {"/api/index", "{}", 404},
+        {"/api/repository-map?project=standalone", "{}", 404},
+        {"/api/agent-events", "{}", 404},
+        {"/api/ui-log", "{}", 404},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"manage_adr\",\"arguments\":{\"mode\":\"update\"}}}",
+         403},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"detect_changes\",\"arguments\":{\"scope\":\"tests\"}}}",
+         403},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"detect_changes\",\"arguments\":{\"scope\":\"files\"}}}",
+         403},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"detect_changes\",\"arguments\":{\"scope\":\"impact\"}}}",
+         403},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"detect_changes\"}}",
+         403},
+        {"/rpc",
+         "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\","
+         "\"params\":{\"name\":\"list_projects\"}}",
+         200},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        snprintf(request, sizeof(request),
+                 "POST %s HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: "
+                 "%zu\r\n\r\n%s",
+                 cases[i].path, strlen(cases[i].body), cases[i].body);
+        ASSERT_GT(th_http(port, request, response, sizeof(response)), 0);
+        ASSERT_EQ(th_status(response), cases[i].status);
+    }
+
+    th_server_stop(&server);
+    ASSERT_TRUE(ui_adr_equals(&fx, "standalone", "original ADR"));
+    char config_path[1024];
+    snprintf(config_path, sizeof(config_path), "%s/_config.db", fx.cache_dir);
+    ASSERT_FALSE(cbm_file_exists(config_path));
+    ui_delete_fixture_cleanup(&fx);
+    PASS();
+}
+
+TEST(ui_server_standalone_serves_project_readers) {
+    const char *project = "standalone";
+    ui_delete_fixture_t fx;
+    ASSERT_EQ(ui_delete_fixture_init(&fx), 0);
+    ASSERT_EQ(ui_adr_seed(&fx, project, "original ADR"), CBM_STORE_OK);
+    char path[1024];
+    ui_delete_db_path(&fx, project, path, sizeof(path));
+    cbm_store_t *store = cbm_store_open_path(path);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_upsert_project(store, project, fx.root_dir), CBM_STORE_OK);
+    cbm_node_t node = {.project = project,
+                       .label = "Function",
+                       .name = "entry",
+                       .qualified_name = "standalone.reader.entry",
+                       .file_path = "reader.c",
+                       .start_line = 1,
+                       .end_line = 3,
+                       .properties_json = "{}"};
+    ASSERT_GT(cbm_store_upsert_node(store, &node), 0);
+    cbm_store_close(store);
+
+    th_server_t server = {.srv = cbm_http_server_new_read_only(0)};
+    ASSERT_NOT_NULL(server.srv);
+    ASSERT_EQ(th_server_thread_start(&server.tid, server.srv), 0);
+    int port = cbm_http_server_port(server.srv);
+    static const struct {
+        const char *target;
+        int status;
+        const char *text;
+    } reads[] = {
+        {"/api/repository-map?project=standalone", 200, "standalone.reader.entry"},
+        {"/api/adr?project=standalone", 200, "original ADR"},
+        {"/api/impact-analysis?project=standalone", 200,
+         "A relative indexed file path is required"},
+        {"/api/layout?project=standalone", 200, "\"nodes\""},
+        {"/api/repo-info?project=standalone", 200, "\"root_path\""},
+        {"/api/trace?project=standalone", 400, "missing from/to parameter"},
+        {"/api/flows?project=standalone", 200, "\"flows\""},
+        {"/api/flow?project=standalone&id=999", 404, "unknown flow"},
+        {"/api/project-health?name=standalone", 200, "\"status\":\"healthy\""},
+        {"/api/index-status", 200, "\r\n\r\n[]"},
+        {"/api/repository-map-extra?project=standalone", 404, "not found"},
+        {"/api/config", 404, "not found"},
+        {"/api/logs", 404, "not found"},
+    };
+    char request[512], response[16384];
+    for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+        snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\n\r\n", reads[i].target);
+        ASSERT_GT(th_http(port, request, response, sizeof(response)), 0);
+        ASSERT_EQ(th_status(response), reads[i].status);
+        ASSERT_NOT_NULL(strstr(response, reads[i].text));
+    }
+    th_server_stop(&server);
+    snprintf(path, sizeof(path), "%s/_config.db", fx.cache_dir);
+    ASSERT_FALSE(cbm_file_exists(path));
+    snprintf(path, sizeof(path), "%s/activity.db", fx.cache_dir);
+    ASSERT_FALSE(cbm_file_exists(path));
+    ui_delete_fixture_cleanup(&fx);
+    PASS();
 }
 
 TEST(ui_server_readiness_proof_is_exact_and_generation_bound) {
@@ -1071,14 +1652,7 @@ TEST(ui_server_free_never_joins_active_index_worker) {
     ASSERT_LT(cbm_now_ms() - started, 1000);
 
     atomic_store(&executor.release, 1);
-    bool freed = false;
-    uint64_t deadline = cbm_now_ms() + 2000;
-    while (!freed && cbm_now_ms() < deadline) {
-        freed = cbm_http_server_free(ts.srv);
-        if (!freed)
-            cbm_usleep(1000);
-    }
-    ASSERT_TRUE(freed);
+    ASSERT_TRUE(th_server_wait_free(ts.srv));
     th_cleanup(root);
     PASS();
 }
@@ -3125,52 +3699,69 @@ static void *th_http_stop_watchdog(void *opaque) {
 }
 
 typedef struct {
-    cbm_httpd_t *listener;
+    mori_ui_http_transport_t *listener;
     atomic_int accepted;
     atomic_int finished;
     int send_deadline_ms;
 } th_httpd_large_reply_t;
 
-static void *th_httpd_large_reply(void *opaque) {
-    th_httpd_large_reply_t *reply = opaque;
-    cbm_http_conn_t *connection = cbm_httpd_accept(reply->listener, 3000);
-    if (!connection) {
-        atomic_store(&reply->finished, 1);
-        return NULL;
-    }
+/* Keep the fixture above the repository-map response size threshold. */
+enum { TH_HTTPD_LARGE_REPLY_SIZE = 12U * 1024U * 1024U };
+
+static void th_httpd_dispatch_large_reply(void *context, const cbm_http_req_t *request,
+                                          cbm_ui_http_reply_fn send, void *reply_context) {
+    (void)request;
+    th_httpd_large_reply_t *reply = context;
     atomic_store(&reply->accepted, 1);
-    if (reply->send_deadline_ms)
-        cbm_http_conn_set_send_deadline_ms(connection, reply->send_deadline_ms);
-    size_t response_size = 8U * 1024U * 1024U;
+    size_t response_size = TH_HTTPD_LARGE_REPLY_SIZE;
     char *response = malloc(response_size);
     if (response) {
         memset(response, 'R', response_size);
-        cbm_http_reply_buf(connection, 200, "Content-Type: application/octet-stream\r\n", response,
-                           response_size);
+        send(reply_context, 200, "Content-Type: application/octet-stream\r\n", response,
+             response_size, reply->send_deadline_ms);
         free(response);
     }
-    cbm_httpd_conn_close(connection);
+}
+
+static void th_httpd_finish_large_reply(void *context, const cbm_http_req_t *request, int status,
+                                        int64_t elapsed_ms, size_t response_bytes) {
+    (void)request;
+    (void)status;
+    (void)elapsed_ms;
+    (void)response_bytes;
+    th_httpd_large_reply_t *reply = context;
     atomic_store(&reply->finished, 1);
+}
+
+static void *th_httpd_large_reply(void *opaque) {
+    th_httpd_large_reply_t *reply = opaque;
+    mori_ui_http_run(reply->listener, reply, th_httpd_dispatch_large_reply,
+                     th_httpd_finish_large_reply);
     return NULL;
 }
 
+static int th_httpd_send_large_reply_request(th_sock_t socket) {
+    const char request[] = "GET / HTTP/1.0\r\n\r\n";
+    return th_send_all(socket, request, sizeof(request) - 1);
+}
+
 TEST(httpd_interrupt_unblocks_nonreading_large_response_within_one_second) {
-    cbm_httpd_t *listener = cbm_httpd_listen(0);
+    mori_ui_http_transport_t *listener = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(listener);
-    cbm_httpd_set_send_buffer_for_test(listener, 64 * 1024);
     /* Deadline pinned far out of reach: the only remaining way the blocked
-     * 8 MB send can end is the interrupt, so the join itself proves
+     * large send can end is the interrupt, so the join itself proves
      * interrupt causality — no wall-clock discrimination needed (the old
      * elapsed<500ms check was a lottery under sanitizer slowdown). */
-    cbm_httpd_set_send_deadline_for_test(listener, 60 * 1000);
+    mori_ui_http_set_send_options_for_test(listener, 64 * 1024, 60 * 1000);
     th_httpd_large_reply_t reply = {.listener = listener};
     atomic_init(&reply.accepted, 0);
     atomic_init(&reply.finished, 0);
 
-    th_sock_t socket = th_connect_with_recv_buffer(cbm_httpd_port(listener), 1024);
+    th_sock_t socket = th_connect_with_recv_buffer(mori_ui_http_port(listener), 1024);
     ASSERT_TRUE(socket != TH_SOCK_BAD);
     cbm_thread_t reply_thread;
     ASSERT_EQ(cbm_thread_create(&reply_thread, 0, th_httpd_large_reply, &reply), 0);
+    ASSERT_EQ(th_httpd_send_large_reply_request(socket), 0);
 
     ASSERT_TRUE(th_wait_httpd_activity(listener, CBM_HTTPD_ACTIVITY_RESPONDING, 1000));
     ASSERT_EQ(atomic_load(&reply.accepted), 1);
@@ -3185,13 +3776,13 @@ TEST(httpd_interrupt_unblocks_nonreading_large_response_within_one_second) {
     cbm_thread_t watchdog_thread;
     ASSERT_EQ(cbm_thread_create(&watchdog_thread, 0, th_http_stop_watchdog, &watchdog), 0);
 
-    cbm_httpd_interrupt(listener);
+    mori_ui_http_stop(listener);
     ASSERT_EQ(cbm_thread_join(&reply_thread), 0);
     atomic_store(&watchdog.stop_finished, 1);
     ASSERT_EQ(cbm_thread_join(&watchdog_thread), 0);
     (void)th_sock_shutdown(socket);
     th_sock_close(socket);
-    ASSERT_TRUE(cbm_httpd_close(listener));
+    ASSERT_TRUE(mori_ui_http_free(listener));
 
     /* The 60 s deadline cannot have fired, so the join above is the proof
      * of interrupt delivery; the watchdog is purely a hang detector. */
@@ -3200,28 +3791,29 @@ TEST(httpd_interrupt_unblocks_nonreading_large_response_within_one_second) {
 }
 
 TEST(httpd_large_response_opt_in_survives_a_busy_reader_without_changing_default) {
-    cbm_httpd_t *listener = cbm_httpd_listen(0);
+    mori_ui_http_transport_t *listener = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(listener);
-    cbm_httpd_set_send_buffer_for_test(listener, 64 * 1024);
-    cbm_httpd_set_send_deadline_for_test(listener, 100);
+    mori_ui_http_set_send_options_for_test(listener, 64 * 1024, 100);
     th_httpd_large_reply_t reply = {.listener = listener, .send_deadline_ms = 5000};
     atomic_init(&reply.accepted, 0);
     atomic_init(&reply.finished, 0);
-    th_sock_t socket = th_connect_with_recv_buffer(cbm_httpd_port(listener), 64 * 1024);
+    th_sock_t socket = th_connect_with_recv_buffer(mori_ui_http_port(listener), 64 * 1024);
     ASSERT_TRUE(socket != TH_SOCK_BAD);
     cbm_thread_t reply_thread;
     ASSERT_EQ(cbm_thread_create(&reply_thread, 0, th_httpd_large_reply, &reply), 0);
+    ASSERT_EQ(th_httpd_send_large_reply_request(socket), 0);
     ASSERT_TRUE(th_wait_httpd_activity(listener, CBM_HTTPD_ACTIVITY_RESPONDING, 1000));
     /* Deterministic backpressure spans the ordinary test deadline. The new
      * per-response opt-in must preserve the complete promised Content-Length. */
     cbm_usleep(300 * 1000);
-    size_t size = 8U * 1024U * 1024U;
+    size_t size = TH_HTTPD_LARGE_REPLY_SIZE;
     char *response = malloc(size + 1024);
     ASSERT_NOT_NULL(response);
     int got = th_recv_until_close(socket, response, size + 1024);
+    mori_ui_http_stop(listener);
     ASSERT_EQ(cbm_thread_join(&reply_thread), 0);
     th_sock_close(socket);
-    ASSERT_TRUE(cbm_httpd_close(listener));
+    ASSERT_TRUE(mori_ui_http_free(listener));
     ASSERT_GT(got, (int)size);
     char *body = strstr(response, "\r\n\r\n");
     ASSERT_NOT_NULL(body);
@@ -3232,17 +3824,18 @@ TEST(httpd_large_response_opt_in_survives_a_busy_reader_without_changing_default
 }
 
 TEST(httpd_nonreading_large_response_hits_send_deadline_without_interrupt) {
-    cbm_httpd_t *listener = cbm_httpd_listen(0);
+    mori_ui_http_transport_t *listener = mori_ui_http_bind(0);
     ASSERT_NOT_NULL(listener);
-    cbm_httpd_set_send_buffer_for_test(listener, 64 * 1024);
+    mori_ui_http_set_send_options_for_test(listener, 64 * 1024, 0);
     th_httpd_large_reply_t reply = {.listener = listener};
     atomic_init(&reply.accepted, 0);
     atomic_init(&reply.finished, 0);
 
-    th_sock_t socket = th_connect_with_recv_buffer(cbm_httpd_port(listener), 1024);
+    th_sock_t socket = th_connect_with_recv_buffer(mori_ui_http_port(listener), 1024);
     ASSERT_TRUE(socket != TH_SOCK_BAD);
     cbm_thread_t reply_thread;
     ASSERT_EQ(cbm_thread_create(&reply_thread, 0, th_httpd_large_reply, &reply), 0);
+    ASSERT_EQ(th_httpd_send_large_reply_request(socket), 0);
     ASSERT_TRUE(th_wait_httpd_activity(listener, CBM_HTTPD_ACTIVITY_RESPONDING, 1000));
     ASSERT_EQ(atomic_load(&reply.accepted), 1);
     ASSERT_EQ(atomic_load(&reply.finished), 0);
@@ -3257,12 +3850,15 @@ TEST(httpd_nonreading_large_response_hits_send_deadline_without_interrupt) {
     cbm_thread_t watchdog_thread;
     ASSERT_EQ(cbm_thread_create(&watchdog_thread, 0, th_http_stop_watchdog, &watchdog), 0);
 
-    ASSERT_EQ(cbm_thread_join(&reply_thread), 0);
+    while (!atomic_load(&reply.finished) && !atomic_load(&watchdog.watchdog_fired))
+        cbm_usleep(10 * 1000);
     uint64_t elapsed = cbm_now_ms() - started;
+    mori_ui_http_stop(listener);
+    ASSERT_EQ(cbm_thread_join(&reply_thread), 0);
     atomic_store(&watchdog.stop_finished, 1);
     ASSERT_EQ(cbm_thread_join(&watchdog_thread), 0);
     th_sock_close(socket);
-    ASSERT_TRUE(cbm_httpd_close(listener));
+    ASSERT_TRUE(mori_ui_http_free(listener));
 
     ASSERT_GTE(elapsed, 500);
     ASSERT_EQ(atomic_load(&watchdog.watchdog_fired), 0);
@@ -4051,6 +4647,11 @@ TEST(ui_server_index_status_long_roots_render_whole) {
 /* ── Suite ────────────────────────────────────────────────────── */
 
 SUITE(httpd) {
+    RUN_TEST(xrepo_summary_counts_caller_side_links_once);
+    RUN_TEST(xrepo_summary_skips_provider_and_listener_copies_from_the_pass);
+    RUN_TEST(xrepo_links_page_cap_and_not_found);
+    RUN_TEST(xrepo_summary_names_unreadable_project_databases);
+    RUN_TEST(xrepo_summary_caps_projects_after_sorting);
     RUN_TEST(ui_server_configuration_is_atomic_and_origin_protected);
     RUN_TEST(ui_server_browse_non_ascii_directory);
     RUN_TEST(ui_server_browse_wide_dir_no_overflow);
@@ -4082,7 +4683,7 @@ SUITE(httpd) {
     /* Transport */
     RUN_TEST(httpd_listen_ephemeral_port);
     RUN_TEST(httpd_listen_port_collision_returns_null);
-    RUN_TEST(httpd_close_refuses_while_connection_owns_listener);
+    RUN_TEST(httpd_releases_unstarted_port);
 
     /* Full UI server */
     RUN_TEST(ui_server_readiness_proof_is_exact_and_generation_bound);
@@ -4119,6 +4720,8 @@ SUITE(httpd) {
     RUN_TEST(ui_server_mutations_require_json_content_type);
     RUN_TEST(ui_server_rpc_rejects_duplicate_adr_arguments);
     RUN_TEST(ui_server_rpc_allows_only_ui_read_tools);
+    RUN_TEST(ui_server_standalone_rejects_writes);
+    RUN_TEST(ui_server_standalone_serves_project_readers);
     RUN_TEST(ui_server_atlas_routes_are_wired);
     RUN_TEST(ui_server_retained_cache_memory_is_flushed_before_thread_exit);
     RUN_TEST(ui_server_oversized_body_rejected);

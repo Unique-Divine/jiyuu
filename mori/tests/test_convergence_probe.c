@@ -368,7 +368,7 @@ TEST(cp_configures_go_getenv) {
      * env_accesses to emit CONFIGURES.  The only CONFIGURES paths are (a) the
      * service-pattern call resolver (pass_calls.c emit_classified_edge), which
      * needs the env-accessor call to resolve to an in-graph node — os.Getenv is
-     * stdlib, never indexed, so it never resolves; and (b) pass_configlink.c
+     * stdlib, never indexed, so it never resolves; and (b) configlink.rs
      * key_symbol, which needs a config-file ConfigVariable target.  Stdlib
      * env-accessor calls therefore produce 0 CONFIGURES. [KNOWN class 14] */
     ASSERT_TRUE(cfg >= 1);

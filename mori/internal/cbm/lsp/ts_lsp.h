@@ -89,14 +89,49 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override);
+TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count);
+void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
+                                        CBMFileResult *result, const char *module_qn);
+void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                         int count);
+void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count);
+void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, const char *module);
+void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
+const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node);
+int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
+                                             const CBMType **types, int count, int cap);
+void cbm_ts_lsp_test_apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
+void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
+void cbm_ts_lsp_test_rebuild_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
+void cbm_ts_lsp_test_convert_signature_type_parameters(TSLSPContext *ctx, TSNode root,
+                                                       CBMTypeRegistry *reg);
+const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSNode method,
+                                                          int *out_min_params);
+const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type);
+void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site);
+const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type);
+void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root);
+// Exercise the Rust type-text parser through the resolver's budget wrapper.
+const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
+                                              const char *module_qn);
+void cbm_ts_lsp_test_set_type_budget(long budget);
+bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b);
 // Complexity-regression seam: remaining expression-eval budget / warned flag
 // for the calling thread, valid after a cbm_run_ts_lsp on the same thread.
 long cbm_ts_lsp_test_budget_remaining(void);
 bool cbm_ts_lsp_test_budget_warned(void);
+const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType *object,
+                                               const CBMType *key, bool keyof);
+const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType *type, int depth);
 // Registry entries/probes visited by the two AST signature passes in the last run.
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void);
 // Inspect signature-index selection and checked walker addition without huge ASTs.
 int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn);
+int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
+                                         bool force_scan, unsigned long *work);
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count);
 // Maximum recursive calls in one member/method lookup during the last TS LSP run,
 // including attempts rejected by the depth or visited-type guard.
@@ -169,29 +204,5 @@ void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 // shared-registry dispatch eliminates; must stay 0 on the shared path).
 long cbm_ts_full_registry_builds(void);
 void cbm_ts_full_registry_builds_reset(void);
-
-// --- Batch cross-file LSP ---
-
-// Per-file input for batch TS LSP processing.
-typedef struct {
-    const char *source;
-    int source_len;
-    const char *module_qn;
-    bool js_mode;
-    bool jsx_mode;
-    bool dts_mode;
-    TSTree *cached_tree; // from TSTree caching (NULL = parse internally)
-    CBMLSPDef *defs;     // combined file-local + cross-file defs
-    int def_count;
-    const char **import_names; // parallel arrays, import_count long
-    const char **import_qns;
-    int import_count;
-} CBMBatchTSLSPFile;
-
-// Process multiple TS/JS files' cross-file LSP in one CGo call.
-// out must point to file_count pre-zeroed CBMResolvedCallArray structs.
-// Project-scope declaration merging happens here (per plan §17 finding #4).
-void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
-                            CBMResolvedCallArray *out);
 
 #endif // CBM_LSP_TS_LSP_H

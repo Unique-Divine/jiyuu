@@ -4853,7 +4853,271 @@ TEST(routes_express_get_survives_xlang_guard_parallel) {
  *  SUITE
  * ══════════════════════════════════════════════════════════════════ */
 
+
+TEST(service_pattern_classification) {
+    static const struct {
+        const char *qn;
+        const char *name;
+        const char *project;
+        cbm_svc_kind_t kind;
+    } cases[] = {
+        {NULL, NULL, NULL, CBM_SVC_NONE},
+        {"", "", "", CBM_SVC_NONE},
+        {"proj.plugin.loader", "loader", "proj", CBM_SVC_NONE},
+        {"proj.myrequests.requests.get", "get", "proj", CBM_SVC_HTTP},
+        {"proj.requests.gin.RouterGroup.GET", "GET", "proj", CBM_SVC_ROUTE_REG},
+        {"proj.HttpClient.GetAsync", "GetAsync", "proj", CBM_SVC_HTTP},
+        {"proj.urllib2.urlopen", "urlopen", "proj", CBM_SVC_HTTP},
+        {"proj.worker.run(_:Alamofire)", "run", "proj", CBM_SVC_NONE},
+        {"Dio.src.nav.navigateTo", "navigateTo", "Dio", CBM_SVC_NONE},
+        {"proj.KafkaProducer.send", "send", "proj", CBM_SVC_ASYNC},
+        {"proj.axios.get", "get", "proj", CBM_SVC_HTTP},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    cbm_service_pattern_cache_begin();
+    for (size_t i = 0; i < count; i++) {
+        const char *qn = cases[i].qn;
+        const char *name = cases[i].name;
+        const char *project = cases[i].project;
+        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
+        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
+    }
+    ASSERT_STR_EQ(cbm_service_pattern_broker("proj.KafkaProducer.send"), "kafka");
+    cbm_service_pattern_cache_end();
+    PASS();
+}
+
+TEST(service_pattern_route_and_mux) {
+    static const struct {
+        const char *callee;
+        const char *literal;
+        bool route;
+    } cases[] = {
+        {NULL, NULL, false},
+        {"", "", false},
+        {"requests.get", " '/api/orders' ", true},
+        {"Route.add", "/v2/openapi.json?raw=1", true},
+        {"Route.add", "/store/catalog.json", false},
+        {"Route.add", "// a comment", false},
+        {"Route.add", "/* comment */", false},
+        {"Route.add", "/*", true},
+        {"path.join", "/store/items", false},
+        {"this.$router.push", "/dashboard", true},
+        {"this.history.replace", "/dashboard", false},
+        {"window.location.assign", "/dashboard", true},
+        {"HttpClient.SendAsync", "https://orders.example/api/orders", true},
+        {"mux.HandleFunc", "GET example.net/v1/item", false},
+        {"mux.Handle", "POST /v1/item", false},
+        {"mux.Handle", "example.net/v1/item", false},
+        {"mux.Handle", "/v1/item", true},
+        {"mux.Handle", "https://example.net/v1/item", true},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *callee = cases[i].callee;
+        const char *literal = cases[i].literal;
+        ASSERT_EQ(cbm_service_pattern_is_http_route_literal(literal, callee), cases[i].route);
+    }
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.history.replace"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "window.location.assign"));
+    ASSERT_FALSE(cbm_service_pattern_is_client_navigation(false, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_global_fetch("fetch"));
+    ASSERT_FALSE(cbm_service_pattern_is_global_fetch("client.fetch"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("// a comment"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("/* comment */"));
+    ASSERT_FALSE(cbm_service_pattern_is_comment_text("/*"));
+    ASSERT_STR_EQ(cbm_service_pattern_http_method("requests.get"), "GET");
+    ASSERT_NULL(cbm_service_pattern_http_method("HttpClient.SendAsync"));
+    ASSERT_STR_EQ(cbm_service_pattern_route_method("router::get"), "GET");
+
+    const char *pattern = "GET example.net/v1/item";
+    char method[8];
+    ASSERT_TRUE(cbm_service_pattern_mux_split(pattern, method, sizeof(method)) == strchr(pattern, '/'));
+    ASSERT_STR_EQ(method, "GET");
+    ASSERT_TRUE(cbm_service_pattern_mux_route_path("mux.HandleFunc", pattern) == strchr(pattern, '/'));
+    ASSERT_NULL(cbm_service_pattern_mux_route_path("mux.Handle", "https://example.net/v1/item"));
+    ASSERT_NULL(cbm_service_pattern_mux_split("/v1/item", method, sizeof(method)));
+    char small[3];
+    ASSERT_NULL(cbm_service_pattern_mux_split("GET /v1/item", small, sizeof(small)));
+    ASSERT_STR_EQ(small, "");
+
+    char route[1025];
+    memset(route, 'x', sizeof(route));
+    route[0] = '/';
+    route[1023] = '\0';
+    ASSERT_TRUE(cbm_service_pattern_is_http_route_literal(route, NULL));
+    route[1023] = 'x';
+    route[1024] = '\0';
+    ASSERT_FALSE(cbm_service_pattern_is_http_route_literal(route, NULL));
+
+    PASS();
+}
+
+
+TEST(route_canon_buffer_regression) {
+    static const struct {
+        const char *input;
+        const char *expected;
+    } cases[] = {
+        {NULL, ""},
+        {"", ""},
+        {"/", "/"},
+        {"/api/static/ready", "/api/static/ready"},
+        {"/clients/:clientId/items/:id", "/clients/{}/items/{}"},
+        {"/clients/{clientId}/items/{id}", "/clients/{}/items/{}"},
+        {"/clients/<int:clientId>/items/<id>", "/clients/{}/items/{}"},
+        {"/clients/${clientId}/items/${id}", "/clients/{}/items/{}"},
+        {"/prefix:id/:/_:id/:9_id.json", "/prefix:id/:/_:id/{}.json"},
+        {"/api/{missing/then/<still/unclosed", "/api/{}/then/{}/unclosed"},
+        {"/api/${a/b}/tail", "/api/{}/b}/tail"},
+        {"/api/v{:name}.json/<int:id>/", "/api/v{}.json/{}/"},
+        {"/x/{}/<>/{", "/x/{}/{}/{}"},
+        {"/café/:id/查", "/café/{}/查"},
+        {"<", "{}"},
+        {":id", "{}"},
+        {"/repeat/:id/:id", "/repeat/{}/{}"},
+        {"/literal/$cash//{id}", "/literal/$cash//{}"},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *input = cases[i].input;
+        const char *expected = cases[i].expected;
+        const size_t expected_len = strlen(expected);
+        ASSERT_NULL(cbm_route_canon_path(input, NULL, 64));
+        for (size_t capacity = 0; capacity <= 48; capacity++) {
+            char rust[49];
+            memset(rust, '!', sizeof(rust));
+            ASSERT_TRUE(cbm_route_canon_path(input, rust, capacity) == rust);
+            size_t written = 0;
+            if (capacity) {
+                const size_t room = capacity - 1;
+                size_t prefix = expected_len < room ? expected_len : room;
+                if (prefix && prefix < expected_len && expected[prefix - 1] == '{') {
+                    prefix--;
+                }
+                ASSERT_EQ(memcmp(rust, expected, prefix), 0);
+                ASSERT_EQ(rust[prefix], '\0');
+                written = prefix + 1;
+            }
+            for (size_t j = written; j < sizeof(rust); j++) {
+                ASSERT_EQ(rust[j], '!');
+            }
+        }
+    }
+    char rust[] = "/users/:id/pets/{pet}";
+    char expected[] = "/users/:id/pets/{pet}";
+    static const char normalized[] = "/users/{}/pets/{}";
+    memcpy(expected, normalized, sizeof(normalized));
+    ASSERT_TRUE(cbm_route_canon_path(rust, rust, sizeof(rust)) == rust);
+    ASSERT_EQ(0, memcmp(rust, expected, sizeof(rust)));
+    PASS();
+}
+
+TEST(service_pattern_graphql_signature_abi) {
+    const char *doc = "query Q { viewer { id id } } mutation M { add { id } }";
+    bool shorthand = true;
+    char *signature = cbm_service_pattern_graphql_signature_alloc(doc, true, &shorthand);
+    ASSERT_NOT_NULL(signature);
+    ASSERT_STR_EQ(signature, "query|Q|viewer,viewer.id\nmutation|M|add,add.id");
+    ASSERT_FALSE(shorthand);
+
+    const char *kind = NULL;
+    char name[3];
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_parts(signature, &kind, name, sizeof(name)) ==
+                signature + 8);
+    ASSERT_STR_EQ(kind, "query");
+    ASSERT_STR_EQ(name, "Q");
+    ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_NULL(cbm_service_pattern_graphql_sig_parts("query|Q\nmutation|M|add", &kind,
+                                                     name, sizeof(name)));
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
+
+    char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
+    ASSERT_STR_EQ(selected, "mutation|M|add,add.id");
+    free(selected);
+    free(signature);
+
+    static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested, strlen(nested)), "tail");
+    const char *bounded = "${abc}tail";
+    ASSERT_TRUE(cbm_service_pattern_js_interpolation_end(bounded, 4) == bounded + 4);
+    PASS();
+}
+
+
+/* Reduced Kubernetes complexity fixture, with a second HelmRelease for the
+ * inline chart form. Compare persisted rows after the extractor arenas are gone. */
+TEST(k8s_resource_edges_match_release_1251) {
+    static const EtFile files[] = {
+        {"app.yaml",
+         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+         "spec:\n  template:\n    spec:\n      volumes:\n        - name: config\n"
+         "          configMap:\n            name: web-config\n"
+         "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-config\n"
+         "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\n"
+         "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n"
+         "spec:\n  rules:\n    - host: web.example.com\n      http:\n        paths:\n"
+         "          - path: /api\n            pathType: Prefix\n            backend:\n"
+         "              service:\n                name: web\n                port:\n"
+         "                  number: 80\n"},
+        {"ocirepository.yaml",
+         "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n"
+         "  name: web-chart\nspec:\n  url: oci://ghcr.io/acme/charts/web-app\n"},
+        {"helmrelease.yaml",
+         "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: web\n"
+         "spec:\n  chartRef:\n    kind: OCIRepository\n    name: web-chart\n"
+         "---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n"
+         "  name: web-template\nspec:\n  chart:\n    spec:\n      chart: web-template\n"
+         "      sourceRef:\n        kind: HelmRepository\n        name: web-repo\n"},
+        {"helmrepository.yaml",
+         "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata:\n"
+         "  name: web-repo\nspec:\n  url: https://charts.example.com\n"},
+    };
+    static const char expected[] =
+        "USAGE|Deployment/web|Resource|ConfigMap/web-config|ref=volume\n"
+        "USAGE|HelmRelease/web|Resource|OCIRepository/web-chart|ref=chartRef\n"
+        "DEPLOYS|HelmRelease/web|Chart|web-app|via=helmrelease\n"
+        "USAGE|HelmRelease/web-template|Resource|HelmRepository/web-repo|ref=sourceRef\n"
+        "DEPLOYS|HelmRelease/web-template|Chart|web-template|via=helmrelease\n"
+        "INFRA_MAPS|Ingress/web|Resource|Service/web|kind=ingress";
+    static const char sql[] =
+        "SELECT coalesce(group_concat(row, char(10)), '') FROM ("
+        "SELECT coalesce(e.type, '<null>') || '|' || s.name || '|' || t.label || '|' || t.name ||"
+        " '|' || CASE e.type"
+        " WHEN 'USAGE' THEN 'ref=' || coalesce(json_extract(e.properties, '$.ref'), '<missing>')"
+        " WHEN 'INFRA_MAPS' THEN 'kind=' || coalesce(json_extract(e.properties, '$.kind'), '<missing>')"
+        " WHEN 'DEPLOYS' THEN 'via=' || coalesce(json_extract(e.properties, '$.via'), '<missing>')"
+        " ELSE '<unexpected edge>' END AS row"
+        " FROM edges e JOIN nodes s ON s.id=e.source_id JOIN nodes t ON t.id=e.target_id"
+        " WHERE e.project=?1 AND s.label='Resource' AND t.label IN ('Resource','Chart')"
+        " ORDER BY s.name, t.name, e.type)";
+    EtProj lp;
+    cbm_store_t *store = et_index_files(&lp, files, ET_NWANT(files));
+    sqlite3_stmt *stmt = NULL;
+    const char *actual = NULL;
+    if (store && sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(stmt, 1, lp.project, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        actual = (const char *)sqlite3_column_text(stmt, 0);
+    }
+    bool matches = actual && strcmp(actual, expected) == 0;
+    if (!matches) {
+        fprintf(stderr, "Kubernetes edges:\n%s\nexpected:\n%s\n", actual ? actual : "(no rows)",
+                expected);
+    }
+    sqlite3_finalize(stmt);
+    et_cleanup(&lp, store);
+    ASSERT_TRUE(matches);
+    PASS();
+}
+
 SUITE(edge_types_probe) {
+    RUN_TEST(k8s_resource_edges_match_release_1251);
+    RUN_TEST(service_pattern_classification);
+    RUN_TEST(service_pattern_route_and_mux);
+    RUN_TEST(route_canon_buffer_regression);
+    RUN_TEST(service_pattern_graphql_signature_abi);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);
     RUN_TEST(graphql_route_keyed_by_operation_name_issue598);
