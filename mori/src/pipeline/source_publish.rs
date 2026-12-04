@@ -107,6 +107,32 @@ unsafe extern "C" fn cbm_rust_source_publish(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct LiveNoopOps {
+    abort_preserve_db: c_int,
+    discard_placeholder: unsafe extern "C" fn(*mut Publish),
+    source_matches: Check,
+    probe_destination: Check,
+    export_artifact: Action,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_finish_live_noop(
+    run: *mut Publish,
+    ops: &LiveNoopOps,
+) -> c_int {
+    // SAFETY: Native callbacks own the placeholder, config and live path.
+    unsafe {
+        (ops.discard_placeholder)(run);
+        if !(ops.source_matches)(run) || !(ops.probe_destination)(run) {
+            return ops.abort_preserve_db;
+        }
+        (ops.export_artifact)(run)
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct SourceCommit {
     _opaque: [u8; 0],
 }

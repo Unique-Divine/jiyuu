@@ -1812,6 +1812,20 @@ typedef struct {
 int cbm_rust_source_publish(cbm_source_publish_t *run, const cbm_source_publish_ops_t *ops,
                             int staged_rc, bool live_noop, bool final_existed);
 
+typedef struct {
+    int abort_preserve_db;
+    void (*discard_placeholder)(cbm_source_publish_t *);
+    bool (*source_matches)(cbm_source_publish_t *);
+    bool (*probe_destination)(cbm_source_publish_t *);
+    int (*export_artifact)(cbm_source_publish_t *);
+} cbm_live_noop_ops_t;
+
+int cbm_rust_finish_live_noop(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
+#endif
+
 typedef struct cbm_source_commit cbm_source_commit_t;
 typedef struct {
     int persist_failed;

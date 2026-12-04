@@ -12658,6 +12658,86 @@ TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage) {
     PASS();
 }
 
+typedef struct {
+    bool source_matches;
+    bool destination_present;
+    int export_status;
+    int expected;
+    const char *steps;
+} live_noop_case_t;
+
+typedef struct {
+    const live_noop_case_t *input;
+    char steps[8];
+    size_t count;
+    bool consumed;
+    bool consumed_before_checks;
+} live_noop_trace_t;
+
+static live_noop_trace_t *live_noop_trace_step(cbm_source_publish_t *run, char step) {
+    live_noop_trace_t *trace = (live_noop_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static void live_noop_trace_discard(cbm_source_publish_t *run) {
+    live_noop_trace_step(run, 'D')->consumed = true;
+}
+
+static bool live_noop_trace_match(cbm_source_publish_t *run) {
+    live_noop_trace_t *trace = live_noop_trace_step(run, 'C');
+    trace->consumed_before_checks &= trace->consumed;
+    return trace->input->source_matches;
+}
+
+static bool live_noop_trace_destination(cbm_source_publish_t *run) {
+    live_noop_trace_t *trace = live_noop_trace_step(run, 'P');
+    trace->consumed_before_checks &= trace->consumed;
+    return trace->input->destination_present;
+}
+
+static int live_noop_trace_export(cbm_source_publish_t *run) {
+    live_noop_trace_t *trace = live_noop_trace_step(run, 'E');
+    trace->consumed_before_checks &= trace->consumed;
+    return trace->input->export_status;
+}
+
+TEST(pipeline_finish_live_noop_order) {
+    static const cbm_live_noop_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .discard_placeholder = live_noop_trace_discard,
+        .source_matches = live_noop_trace_match,
+        .probe_destination = live_noop_trace_destination,
+        .export_artifact = live_noop_trace_export,
+    };
+    static const live_noop_case_t cases[] = {
+        {false, false, 17, CBM_PIPELINE_ABORT_PRESERVE_DB, "DC"},
+        {false, true, 17, CBM_PIPELINE_ABORT_PRESERVE_DB, "DC"},
+        {true, false, -19, CBM_PIPELINE_ABORT_PRESERVE_DB, "DCP"},
+        {true, true, 0, 0, "DCPE"},
+        {true, true, -19, -19, "DCPE"},
+        {true, true, 19, 19, "DCPE"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        live_noop_trace_t native = {.input = &cases[i], .consumed_before_checks = true};
+        live_noop_trace_t rust = native;
+        int native_rc = cbm_pipeline_test_finish_live_noop_c((cbm_source_publish_t *)&native, &ops);
+        int rust_rc = cbm_rust_finish_live_noop((cbm_source_publish_t *)&rust, &ops);
+        ASSERT_EQ(native_rc, cases[i].expected);
+        ASSERT_EQ(rust_rc, native_rc);
+        ASSERT_EQ(native.count, strlen(cases[i].steps));
+        ASSERT_EQ(rust.count, native.count);
+        ASSERT_STR_EQ(native.steps, cases[i].steps);
+        ASSERT_STR_EQ(rust.steps, native.steps);
+        ASSERT_TRUE(native.consumed && native.consumed_before_checks);
+        ASSERT_TRUE(rust.consumed && rust.consumed_before_checks);
+    }
+    PASS();
+}
+
 static int live_noop_run(const char *repo, const char *db_path, cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
     *route = CBM_INCREMENTAL_ROUTE_NONE;
@@ -40496,6 +40576,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_sweep_removes_dead_writer_stage_keeps_locked_stage);
     RUN_TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage);
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
+    RUN_TEST(pipeline_finish_live_noop_order);
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
     RUN_TEST(pipeline_closure_snapshot_purge_callback_order);
