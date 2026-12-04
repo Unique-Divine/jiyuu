@@ -2055,9 +2055,6 @@ typedef struct {
 
 int cbm_rust_full_stage_admission(void *run, const cbm_full_stage_admission_ops_t *ops,
                                   int persist_failed, int abort_preserve_db);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_test_full_stage_admission_c(void *run, const cbm_full_stage_admission_ops_t *ops);
-#endif
 
 /* Serialize and fully populate a sibling staging database, then atomically
  * replace final_db_path. The old generation is untouched on every failure or

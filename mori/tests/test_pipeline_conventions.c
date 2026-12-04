@@ -1035,19 +1035,14 @@ TEST(pipeline_full_stage_admission_order_and_ownership) {
          .publish_status = 17, .expected = 17},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        full_stage_trace_t c = {.input = &cases[i]};
-        full_stage_trace_t rust = {.input = &cases[i]};
-        int c_status = cbm_test_full_stage_admission_c(&c, &ops);
-        int rust_status = cbm_rust_full_stage_admission(&rust, &ops, CBM_PIPELINE_PERSIST_FAILED,
-                                                       CBM_PIPELINE_ABORT_PRESERVE_DB);
-        ASSERT_EQ(c_status, cases[i].expected);
-        ASSERT_EQ(rust_status, c_status);
-        ASSERT_STR_EQ(c.events, cases[i].events);
-        ASSERT_STR_EQ(rust.events, c.events);
-        ASSERT_FALSE(c.bad_stage || rust.bad_stage);
+        full_stage_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_full_stage_admission(&trace, &ops, CBM_PIPELINE_PERSIST_FAILED,
+                                               CBM_PIPELINE_ABORT_PRESERVE_DB);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_STR_EQ(trace.events, cases[i].events);
+        ASSERT_FALSE(trace.bad_stage);
         size_t consumed = strchr(cases[i].events, 'D') ? 1u : 0u;
-        ASSERT_EQ(c.consumed, consumed);
-        ASSERT_EQ(rust.consumed, consumed);
+        ASSERT_EQ(trace.consumed, consumed);
     }
     PASS();
 }
