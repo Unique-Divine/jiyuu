@@ -10642,6 +10642,57 @@ static void full_extract_trace_release(cbm_full_build_t *run) {
     full_extract_trace_step((full_extract_trace_t *)run, 'R');
 }
 
+typedef struct {
+    int result;
+    unsigned int trace;
+} staged_incremental_trace_t;
+
+static int staged_incremental_trace_route(cbm_staged_run_t *run) {
+    staged_incremental_trace_t *state = (staged_incremental_trace_t *)run;
+    state->trace = state->trace * 10 + 1;
+    return state->result;
+}
+
+static void staged_incremental_trace_mark(cbm_staged_run_t *run) {
+    staged_incremental_trace_t *state = (staged_incremental_trace_t *)run;
+    state->trace = state->trace * 10 + 2;
+}
+
+TEST(pipeline_staged_incremental_admission) {
+    static const cbm_staged_incremental_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .try_incremental = staged_incremental_trace_route,
+        .mark_incremental = staged_incremental_trace_mark,
+    };
+    static const int results[] = {0, 23, CBM_PIPELINE_FORCE_FULL_REINDEX,
+                                  CBM_PIPELINE_ABORT_PRESERVE_DB, -41};
+    static const struct {
+        bool frozen;
+        bool has_base;
+        bool runs_route;
+    } owners[] = {{false, false, true}, {true, false, false}, {true, true, true}};
+
+    for (size_t owner = 0; owner < sizeof(owners) / sizeof(owners[0]); owner++) {
+        for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+            staged_incremental_trace_t rust = {.result = results[i]};
+            bool frozen = owners[owner].frozen;
+            bool has_base = owners[owner].has_base;
+            bool runs_route = owners[owner].runs_route;
+            int expected_result = runs_route ? results[i] : ops.force_full_reindex;
+            // Trace digits encode the order: 1 runs the route, 2 records it.
+            unsigned int expected_trace = runs_route ? 1 : 0;
+            if (runs_route && frozen && results[i] >= 0) {
+                expected_trace = 12;
+            }
+            int result =
+                cbm_rust_staged_incremental((cbm_staged_run_t *)&rust, frozen, has_base, &ops);
+            ASSERT_EQ(result, expected_result);
+            ASSERT_EQ(rust.trace, expected_trace);
+        }
+    }
+    PASS();
+}
+
 TEST(pipeline_full_extract_completion_order) {
     static const cbm_full_extract_ops_t ops = {
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
@@ -39636,6 +39687,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
+    RUN_TEST(pipeline_staged_incremental_admission);
     RUN_TEST(pipeline_full_extract_completion_order);
     RUN_TEST(pipeline_full_extract_completion_real_routes);
     RUN_TEST(pipeline_parallel_extract_aggregation_order);

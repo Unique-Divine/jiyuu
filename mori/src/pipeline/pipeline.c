@@ -5000,18 +5000,24 @@ static int staged_run_snapshot(cbm_staged_run_t *run) {
     return cbm_rust_staged_snapshot(run, frozen, run->mode_promoted, &ops);
 }
 
+static int staged_run_incremental_route(cbm_staged_run_t *run) {
+    return try_incremental_or_delete_db(run->pipeline, run->files, run->file_count,
+                                        run->baseline_manifest, run->baseline_count,
+                                        run->mode_promoted);
+}
+
+static void staged_run_mark_incremental(cbm_staged_run_t *run) {
+    run->pipeline->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
+}
+
 static int staged_run_try_incremental(cbm_staged_run_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
-    /* Check for existing DB → try incremental or delete for reindex */
-    int rc =
-        p->frozen && !p->frozen->base_db_path
-            ? CBM_PIPELINE_FORCE_FULL_REINDEX
-            : try_incremental_or_delete_db(p, run->files, run->file_count, run->baseline_manifest,
-                                           run->baseline_count, run->mode_promoted);
-    if (p->frozen && rc >= 0) {
-        p->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
-    }
-    return rc;
+    static const cbm_staged_incremental_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .try_incremental = staged_run_incremental_route,
+        .mark_incremental = staged_run_mark_incremental,
+    };
+    cbm_pipeline_frozen_t *frozen = run->pipeline->frozen;
+    return cbm_rust_staged_incremental(run, frozen != NULL, frozen && frozen->base_db_path, &ops);
 }
 
 static void staged_discovery_prepare_effective(cbm_staged_run_t *run) {
