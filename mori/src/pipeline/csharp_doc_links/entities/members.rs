@@ -369,15 +369,14 @@ unsafe fn member_range(
     builder: *const Builder,
     members: *const MemberRef,
     member_count: c_int,
-    query: *const MemberQuery,
-    end: *mut c_int,
-) -> c_int {
-    // SAFETY: The member table is sorted and both query strings live through the lookup.
-    let (builder, query, rows) =
-        unsafe { (&*builder, &*query, initialized(members, member_count)) };
+    query: &MemberQuery,
+) -> (c_int, c_int) {
+    // SAFETY: The builder and sorted member table live through the lookup.
+    let (builder, rows) =
+        unsafe { (&*builder, initialized(members, member_count)) };
     let written = name(query.name);
     let written_signature = (query.group >= 0).then(|| name(query.signature));
-    let (low, high) = range(rows, |row| {
+    range(rows, |row| {
         row.entity.cmp(&query.entity).then_with(|| {
             let member = builder.member(row);
             name(member.name).cmp(written).then_with(|| {
@@ -388,7 +387,5 @@ unsafe fn member_range(
                 })
             })
         })
-    });
-    unsafe { ffi_output::write(end, high) };
-    low
+    })
 }

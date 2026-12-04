@@ -1,6 +1,6 @@
 //! Resolve Rust fields, methods, and one step of receiver dereferencing.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::ptr::null;
 
 use crate::ffi_output;
@@ -9,18 +9,20 @@ use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry,
     cbm_registry_lookup_type,
 };
+use crate::rust_local_defs::{ABSTRACT, TRAIT_IMPL};
+use crate::rust_statement::{NAMED, TEMPLATE, cbm_rust_type_view};
 use crate::ts_relater::terminated;
 
 const MAX_LOOKUP_DEPTH: c_int = 16;
 
 #[repr(C)]
-struct RegisteredView {
+pub(super) struct RegisteredView {
     name: *const c_char,
     alias: *const c_char,
     fields: *const *const c_char,
     field_types: *const Type,
     embedded: *const *const c_char,
-    is_trait: bool,
+    pub(super) is_trait: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -29,11 +31,19 @@ struct Method {
     row: *const RegisteredFunc,
     trait_name: *const c_char,
     index: c_int,
-    is_trait_impl: bool,
-    is_abstract: bool,
+    flags: c_uint,
 }
 
-#[repr(C)]
+impl Method {
+    fn is_trait_impl(self) -> bool {
+        self.flags & TRAIT_IMPL != 0
+    }
+
+    fn is_abstract(self) -> bool {
+        self.flags & ABSTRACT != 0
+    }
+}
+
 struct DerefView {
     name: *const c_char,
     first_argument: Type,
@@ -45,8 +55,9 @@ type ImplementerVisitor =
     unsafe extern "C" fn(*mut c_void, *const RegisteredType) -> bool;
 
 unsafe extern "C" {
-    fn cbm_rust_dispatch_type(row: *const RegisteredType) -> RegisteredView;
-    fn cbm_rust_dispatch_deref(ty: Type) -> DerefView;
+    pub(super) fn cbm_rust_dispatch_type(
+        row: *const RegisteredType,
+    ) -> RegisteredView;
     fn cbm_rust_dispatch_fallback(
         registry: *const TypeRegistry,
     ) -> *const TypeRegistry;
@@ -71,6 +82,29 @@ unsafe extern "C" {
     ) -> u64;
     fn cbm_rust_dispatch_memo_contains(ctx: *mut c_void, key: u64) -> bool;
     fn cbm_rust_dispatch_memo_insert(ctx: *mut c_void, key: u64);
+}
+
+unsafe fn deref_view(ty: Type) -> DerefView {
+    // SAFETY: The type and its initialized template argument list remain live.
+    unsafe {
+        let view = cbm_rust_type_view(ty);
+        DerefView {
+            name: if matches!(view.kind, NAMED | TEMPLATE) {
+                view.name
+            } else {
+                null()
+            },
+            first_argument: if view.kind == TEMPLATE
+                && view.count > 0
+                && !view.children.is_null()
+            {
+                *view.children
+            } else {
+                null()
+            },
+            is_template: view.kind == TEMPLATE,
+        }
+    }
 }
 
 /// # Safety
@@ -172,7 +206,7 @@ impl Dispatch {
             // SAFETY: The native loop borrows the registry and strings.
             unsafe {
                 methods(registry, receiver, name, |method| {
-                    if !method.is_trait_impl {
+                    if !method.is_trait_impl() {
                         keep_first(&mut first, method);
                     }
                     true
@@ -233,7 +267,7 @@ impl Dispatch {
                 let mut matched = None;
                 let mut ambiguous = false;
                 methods(registry, receiver, name, |method| {
-                    if !method.is_trait_impl || method.trait_name.is_null() {
+                    if !method.is_trait_impl() || method.trait_name.is_null() {
                         return true;
                     }
                     let provenance = CStr::from_ptr(method.trait_name);
@@ -277,9 +311,9 @@ impl Dispatch {
                 let mut default = None;
                 let mut any = None;
                 methods(registry, trait_name, name, |method| {
-                    if !method.is_trait_impl {
+                    if !method.is_trait_impl() {
                         keep_first(&mut any, method);
-                        if !method.is_abstract {
+                        if !method.is_abstract() {
                             keep_first(&mut default, method);
                         }
                     }
@@ -542,14 +576,14 @@ pub(super) unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
 /// # Safety
 /// The arena, registry, and type remain live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_deref_step(
+pub(super) unsafe extern "C" fn cbm_rust_deref_step(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     ty: Type,
 ) -> Type {
     // SAFETY: The input type and every registered target belong to the live caller.
     unsafe {
-        let view = cbm_rust_dispatch_deref(ty);
+        let view = deref_view(ty);
         if view.name.is_null() {
             return null();
         }
@@ -682,7 +716,7 @@ pub(super) unsafe extern "C" fn cbm_rust_resolve_trait_method(
 /// The context, registry, and query strings stay live. A non-null count must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
+pub(super) unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     trait_name: *const c_char,

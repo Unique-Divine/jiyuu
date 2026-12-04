@@ -1,6 +1,6 @@
 //! Resolve Rust operator calls through the receiver's method registry.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
 use crate::ffi_output;
@@ -20,7 +20,9 @@ const POINTER: u32 = 2;
 /// # Safety
 /// The non-null operator must be a NUL-terminated name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_binop_trait_method(operator: Name) -> Name {
+pub(super) unsafe extern "C" fn cbm_rust_binop_trait_method(
+    operator: Name,
+) -> Name {
     if operator.is_null() {
         return null();
     }
@@ -44,13 +46,12 @@ unsafe extern "C" fn cbm_rust_binop_trait_method(operator: Name) -> Name {
 /// # Safety
 /// The context, registry, receiver, method, and source node stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_operator(
+pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     receiver: Type,
     method: Name,
     site: &RawNode,
-    inject_calls: c_int,
 ) {
     if ctx.is_null() || receiver.is_null() || method.is_null() {
         return;
@@ -97,6 +98,6 @@ unsafe extern "C" fn cbm_rust_emit_operator(
             )
         };
         let range = mapped.then_some((start, end));
-        emit_operator(ctx, CStr::from_ptr(callee), range, inject_calls);
+        emit_operator(ctx, CStr::from_ptr(callee), range);
     }
 }

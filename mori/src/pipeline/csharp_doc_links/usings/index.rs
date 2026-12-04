@@ -1,5 +1,6 @@
 //! Build the indexes that narrow which C# using directives can supply a name.
 
+use super::super::scope::AliasId;
 use super::{NameScope, UsingId};
 use crate::ffi_output;
 use std::cmp::Ordering;
@@ -22,12 +23,6 @@ struct Names {
     rows: *mut NameScope,
     count: usize,
     comparisons: u64,
-}
-
-#[repr(C)]
-struct AliasId {
-    name: *const c_char,
-    directive: c_int,
 }
 
 #[repr(C)]

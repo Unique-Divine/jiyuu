@@ -35,7 +35,7 @@ fn initializer(property: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 /// The caller lends the live context and its arena. A non-null declaration
 /// is a node from the context's source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_register_property_declaration(
+pub(crate) unsafe extern "C" fn cbm_kotlin_register_property_declaration(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,

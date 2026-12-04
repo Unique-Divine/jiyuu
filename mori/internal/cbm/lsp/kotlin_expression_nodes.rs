@@ -7,26 +7,20 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
+use crate::native_scope::{
+    cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
+};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     RegisteredFunc, TypeRegistry, cbm_registry_lookup_type,
 };
 
 unsafe extern "C" {
-    pub(crate) fn cbm_scope_contains(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> bool;
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_lookup_callable(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> *const c_char;
     pub(crate) fn kt_type_qn_of(ty: Type) -> *const c_char;
     pub(crate) fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
-    fn kt_materialized_constructor_qn(
+    pub(crate) fn kt_materialized_constructor_qn(
         ctx: *mut KotlinContext,
         class: *const c_char,
     ) -> *const c_char;
@@ -41,7 +35,7 @@ unsafe extern "C" {
     ) -> *const c_char;
 }
 
-fn direct_token(node: BorrowedNode<'_>, token: &CStr) -> bool {
+pub(super) fn direct_token(node: BorrowedNode<'_>, token: &CStr) -> bool {
     node.indexed_children()
         .any(|child| !child.is_named() && child.kind() == token)
 }
@@ -62,7 +56,7 @@ unsafe extern "C" fn cbm_kotlin_direct_unnamed_token(
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_binary_operator_method(
+pub(super) unsafe extern "C" fn cbm_kotlin_binary_operator_method(
     node: &RawNode,
 ) -> *const c_char {
     // SAFETY: The caller keeps the node and tree alive.
@@ -94,7 +88,7 @@ unsafe extern "C" fn cbm_kotlin_binary_operator_method(
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_unary_operator_method(
+pub(super) unsafe extern "C" fn cbm_kotlin_unary_operator_method(
     node: &RawNode,
 ) -> *const c_char {
     // SAFETY: The caller keeps the node and tree alive.
@@ -126,7 +120,9 @@ fn contains_node(outer: BorrowedNode<'_>, inner: BorrowedNode<'_>) -> bool {
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_index_is_write_lhs(index: &RawNode) -> bool {
+pub(super) unsafe extern "C" fn cbm_kotlin_index_is_write_lhs(
+    index: &RawNode,
+) -> bool {
     // SAFETY: The caller keeps the node and tree alive.
     let index = unsafe { BorrowedNode::from_root(index) };
     let mut ancestor = index.parent();
@@ -192,7 +188,7 @@ fn literal_name(node: BorrowedNode<'_>, source: &[u8]) -> Option<&'static CStr> 
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_callable_reference_has_ambiguous_parent(
+pub(super) unsafe extern "C" fn cbm_kotlin_callable_reference_has_ambiguous_parent(
     node: &RawNode,
 ) -> bool {
     // SAFETY: Every ancestor is borrowed from the same live tree.
@@ -224,7 +220,7 @@ unsafe extern "C" fn cbm_kotlin_callable_reference_has_ambiguous_parent(
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
+pub(crate) unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
     node: &RawNode,
 ) -> bool {
     // SAFETY: The caller keeps the node and its ancestors live.
@@ -246,12 +242,12 @@ unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
         | b"callable_reference"
         | b"function_body" => false,
         b"navigation_expression" => parent
-            .named_children()
-            .next()
+            .indexed_children()
+            .find(|child| child.is_named())
             .is_some_and(|child| child.same_as(node)),
         b"call_expression" => parent
-            .named_children()
-            .next()
+            .indexed_children()
+            .find(|child| child.is_named())
             .is_none_or(|child| !child.same_as(node)),
         _ => true,
     }
@@ -261,7 +257,7 @@ unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_identifier_is_direct_argument(
+pub(super) unsafe extern "C" fn cbm_kotlin_identifier_is_direct_argument(
     node: &RawNode,
 ) -> bool {
     // SAFETY: The caller keeps the node and its ancestors live.
@@ -352,8 +348,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
             if receiver.is_null() || *receiver == 0 {
                 return ptr::null();
             }
-            let class = if cbm_scope_contains(scope, receiver) {
-                kt_type_qn_of(cbm_scope_lookup(scope, receiver))
+            let class = if cbm_scope_contains(scope.cast(), receiver) {
+                kt_type_qn_of(cbm_scope_lookup(scope.cast(), receiver))
             } else {
                 let candidate = kotlin_resolve_class_name(ctx, receiver);
                 if cbm_registry_lookup_type(registry, candidate).is_null() {
@@ -370,8 +366,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
             }
             return cbm_kotlin_registered_func_qn(target);
         }
-        if cbm_scope_contains(scope, member) {
-            return cbm_scope_lookup_callable(scope, member);
+        if cbm_scope_contains(scope.cast(), member) {
+            return cbm_scope_lookup_callable(scope.cast(), member);
         }
         let class = kotlin_resolve_class_name(ctx, member);
         if !cbm_registry_lookup_type(registry, class).is_null() {
@@ -386,7 +382,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
 /// The caller lends a live arena and a node in the supplied source. A
 /// non-null source points to at least the given number of readable bytes.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_eval_literal_type(
+pub(super) unsafe extern "C" fn cbm_kotlin_eval_literal_type(
     arena: *mut c_void,
     source: *const u8,
     len: c_int,

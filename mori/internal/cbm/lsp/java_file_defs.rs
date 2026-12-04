@@ -3,13 +3,11 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
-use crate::go_eval::native::Type;
-use crate::java_type_name::cbm_arena_strdup;
-use crate::java_type_node::{
-    cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
-};
+use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::java_type_node::cbm_ffi_mark_written;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+    cbm_arena_strndup, cbm_registry_lookup_type,
 };
 
 type Names = *const *const c_char;
@@ -50,14 +48,6 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         qualified: *const c_char,
     ) -> OwnType;
-    pub(crate) fn cbm_java_file_signature_params(
-        arena: *mut Arena,
-        texts: Names,
-        count: c_int,
-        parent: *const c_char,
-        module: *const c_char,
-        registry: *const TypeRegistry,
-    ) -> Types;
     pub(crate) fn cbm_java_add_file_func(
         registry: *mut TypeRegistry,
         arena: *mut Arena,
@@ -154,6 +144,53 @@ pub(crate) unsafe fn arena_list<T>(
     }
 }
 
+/// # Safety
+///
+/// The arena and optional registry stay live. A non-null `texts` lends
+/// `count` entries when the count is positive. All non-null strings are
+/// NUL-terminated and stay live through parsing.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_java_file_signature_params(
+    arena: *mut Arena,
+    texts: Names,
+    count: c_int,
+    parent: *const c_char,
+    module: *const c_char,
+    registry: *const TypeRegistry,
+) -> Types {
+    if count <= 0 {
+        return null();
+    }
+    // SAFETY: The native list has this many readable entries, or is absent.
+    // The arena owns the resulting list, including its terminator.
+    unsafe {
+        arena_list(
+            arena,
+            count as usize,
+            (0..count as usize).map(|i| {
+                let text = if texts.is_null() {
+                    null()
+                } else {
+                    *texts.add(i)
+                };
+                if !nonempty(text)
+                    || (*text == b'?' as c_char && *text.add(1) == 0)
+                {
+                    return cbm_type_unknown();
+                }
+                let parsed = java_parse_signature_text(
+                    arena, text, parent, module, registry,
+                );
+                if parsed.is_null() {
+                    cbm_type_unknown()
+                } else {
+                    parsed
+                }
+            }),
+        )
+    }
+}
+
 impl Registrar {
     // Each input belongs to the file definitions or this registry's arena.
     unsafe fn parent_of(&self, name: *const c_char) -> *const c_char {
@@ -194,11 +231,14 @@ impl Registrar {
                 if terminated(self.java_lang)
                     .any(|name| CStr::from_ptr(name).to_bytes() == spelling)
                 {
-                    return cbm_arena_sprintf(
-                        self.arena.cast(),
+                    let qualified = cbm_arena_sprintf(
+                        self.arena,
                         c"java.lang.%s".as_ptr(),
                         base,
                     );
+                    if !qualified.is_null() {
+                        return qualified;
+                    }
                 }
 
                 // Class definitions usually omit parent_class.
@@ -209,7 +249,7 @@ impl Registrar {
                 };
                 while !parent.is_null() {
                     let candidate = cbm_arena_sprintf(
-                        self.arena.cast(),
+                        self.arena,
                         c"%s.%s".as_ptr(),
                         parent,
                         base,
@@ -223,7 +263,7 @@ impl Registrar {
                 }
                 if nonempty(self.module) {
                     let candidate = cbm_arena_sprintf(
-                        self.arena.cast(),
+                        self.arena,
                         c"%s.%s".as_ptr(),
                         self.module,
                         base,

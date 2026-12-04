@@ -4,31 +4,41 @@ use std::ffi::{CStr, c_int};
 use std::ptr::null;
 
 use crate::go_eval::native::Type;
-use crate::java_access::{cbm_scope_lookup, cbm_type_is_unknown};
+use crate::java_access::cbm_type_is_unknown;
 use crate::java_call::{
     CallSink, DispatchView, INVOCATION, cbm_java_dispatch_func,
     cbm_java_resolve_invocation,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_bind_lambda_args;
-use crate::java_member_lookup::cbm_registry_lookup_method_by_args;
-use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
+use crate::java_method::{java_lookup_method, method_receiver};
 use crate::java_reference::{
     cbm_java_bind_method_ref_args, cbm_java_resolve_method_reference,
 };
-use crate::java_statement::{Scope, cbm_scope_push};
+use crate::java_statement::{Scope, cbm_scope_push, java_process_statement};
 use crate::java_type_node::{
     JavaContext, cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, cbm_registry_lookup_method,
+    cbm_registry_lookup_method_by_args,
 };
+
+const MAX_WALK_DEPTH: c_int = 512;
+
+#[repr(C)]
+struct CallWalkState {
+    arena: *mut Arena,
+    scope: *mut Scope,
+    depth: *mut c_int,
+}
 
 unsafe extern "C" {
     fn cbm_java_call_sink(ctx: *const JavaContext) -> CallSink;
     fn cbm_java_dispatch_view(ctx: *mut JavaContext) -> DispatchView;
-    fn cbm_java_process_walk_statement(ctx: *mut JavaContext, node: &RawNode);
+    fn cbm_java_call_walk_state(ctx: *mut JavaContext) -> CallWalkState;
 }
 
 fn arity(node: BorrowedNode<'_>) -> c_int {
@@ -70,7 +80,8 @@ unsafe fn lookup_for_arguments(
                 let spelling = cbm_java_type_node_text(ctx, object.as_raw());
                 if !spelling.is_null()
                     && cbm_type_is_unknown(cbm_scope_lookup(
-                        view.scope, spelling,
+                        view.scope.cast(),
+                        spelling,
                     ))
                 {
                     let method = lookup(java_resolve_type_name(ctx, spelling));
@@ -86,7 +97,7 @@ unsafe fn lookup_for_arguments(
             object.as_raw(),
             Action::Evaluate as c_int,
         );
-        (lookup(cbm_java_method_receiver(receiver).qn), receiver)
+        (lookup(method_receiver(receiver).qn), receiver)
     }
 }
 
@@ -106,7 +117,7 @@ unsafe fn constructor(
             ty.as_raw(),
             Action::ParseType as c_int,
         );
-        let owner = cbm_java_method_receiver(ty).qn;
+        let owner = method_receiver(ty).qn;
         if owner.is_null() {
             return;
         }
@@ -143,16 +154,15 @@ unsafe fn walk(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: All frames share the same live depth slot.
     unsafe {
-        if *depth >= limit {
+        if *depth >= MAX_WALK_DEPTH {
             return;
         }
         *depth += 1;
-        walk_node(ctx, arena, scope, depth, limit, node);
+        walk_node(ctx, arena, scope, depth, node);
         *depth -= 1;
     }
 }
@@ -163,13 +173,12 @@ unsafe fn walk_node(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: The context and tree outlive resolution, and the scope slot
     // stays raw while nested callbacks may mutate it.
     unsafe {
-        let child = move |node| walk(ctx, arena, scope, depth, limit, node);
+        let child = move |node| walk(ctx, arena, scope, depth, node);
         let kind = node.kind();
         match kind.to_bytes() {
             b"method_reference" => {
@@ -233,14 +242,14 @@ unsafe fn walk_node(
             b"catch_clause" => {
                 let saved = *scope;
                 *scope = cbm_scope_push(arena, saved);
-                cbm_java_process_walk_statement(ctx, node.as_raw());
+                java_process_statement(ctx, *node.as_raw());
                 node.named_children().for_each(child);
                 *scope = saved;
                 return;
             }
             _ => {}
         }
-        cbm_java_process_walk_statement(ctx, node.as_raw());
+        java_process_statement(ctx, *node.as_raw());
         if kind != c"block" {
             node.named_children().for_each(child);
         }
@@ -249,26 +258,25 @@ unsafe fn walk_node(
 
 /// # Safety
 ///
-/// C lends a live context, its arena and mutable slots, and a non-null node
-/// from its source tree. Recursive callbacks use the same depth counter.
+/// The caller lends a live context and a node from its current tree,
+/// or a null Tree-sitter node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_walk_calls(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_calls_in_node(
     ctx: *mut JavaContext,
-    arena: *mut Arena,
-    scope: *mut Scope,
-    depth: *mut c_int,
-    limit: c_int,
     node: &RawNode,
 ) {
-    // SAFETY: The slots and tree stay live across nested calls.
+    if node.is_null() {
+        return;
+    }
+    // SAFETY: The context owns the arena and slots used by recursive calls.
     unsafe {
+        let state = cbm_java_call_walk_state(ctx);
         walk(
             ctx,
-            arena,
-            scope,
-            depth,
-            limit,
+            state.arena,
+            state.scope,
+            state.depth,
             BorrowedNode::from_root(node),
-        )
-    };
+        );
+    }
 }

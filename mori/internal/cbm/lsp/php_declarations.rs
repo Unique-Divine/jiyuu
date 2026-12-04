@@ -4,9 +4,8 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_names::{
-    cbm_arena_sprintf, cbm_php_scope_view, cbm_php_short_name, dotted,
-};
+use crate::native_type_registry::cbm_arena_sprintf;
+use crate::php_names::{cbm_php_scope_view, cbm_php_short_name, dotted};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_use_table::php_lsp_add_use;
 
@@ -155,8 +154,9 @@ fn collect_use_declaration(ctx: *mut PhpContext, declaration: Node<'_>) {
 
 /// # Safety
 ///
-/// C supplies a live PHP context and source. The declaration is null or
-/// belongs to the tree parsed from that source.
+/// C supplies a live PHP context and source, and a non-null pointer to an
+/// initialized `TSNode`. The value may be Tree-sitter's null-node sentinel or
+/// a node borrowed from the live tree parsed from that source.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_php_collect_declaration(
     ctx: *mut PhpContext,

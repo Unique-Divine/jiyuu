@@ -6,7 +6,7 @@ use std::ptr;
 use crate::go_eval::native::{Type, TypeView, cbm_type_named, view_type};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    RegisteredType, TypeRegistry, cbm_arena_alloc,
+    RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
 };
 use crate::php_doc_class::cbm_php_own_type;
 use crate::php_doc_comments::cbm_php_fetch_leading_doc;
@@ -19,11 +19,6 @@ use crate::php_trait_flatten::{
 use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn php_resolve_phpdoc_type(
         ctx: *mut PhpContext,
         text: *const c_char,
@@ -89,38 +84,29 @@ impl MethodReturn {
         if matches!(unsafe { view_type(ty) }, TypeView::Unknown) {
             return;
         }
-        let first =
+        let index =
             unsafe { cbm_php_method_start(self.reg, self.class, self.name) };
         let end = unsafe { cbm_php_registry_func_count(self.reg) };
-        let class = unsafe { CStr::from_ptr(self.class) };
-        let name = unsafe { CStr::from_ptr(self.name) };
-        for i in first..end {
-            let row = unsafe { cbm_php_registry_func_row(self.reg, i) };
-            let method = unsafe { cbm_php_method_view(row) };
-            if method.receiver.is_null()
-                || method.name.is_null()
-                || unsafe { CStr::from_ptr(method.receiver) } != class
-                || unsafe { CStr::from_ptr(method.name) } != name
-            {
-                continue;
+        if index >= end {
+            return;
+        }
+        let row = unsafe { cbm_php_registry_func_row(self.reg, index) };
+        let method = unsafe { cbm_php_method_view(row) };
+        let bytes = 2 * size_of::<Type>();
+        let returns =
+            unsafe { cbm_arena_alloc(self.view.arena, bytes) }.cast::<Type>();
+        if !returns.is_null() {
+            unsafe {
+                returns.write(ty);
+                returns.add(1).write(ptr::null());
+                cbm_ffi_mark_written(returns.cast(), bytes);
+                let signature = cbm_type_func_replace_returns(
+                    self.view.arena.cast(),
+                    method.signature,
+                    returns,
+                );
+                cbm_php_set_method_signature(self.reg, index, signature);
             }
-            let bytes = 2 * size_of::<Type>();
-            let returns = unsafe { cbm_arena_alloc(self.view.arena, bytes) }
-                .cast::<Type>();
-            if !returns.is_null() {
-                unsafe {
-                    returns.write(ty);
-                    returns.add(1).write(ptr::null());
-                    cbm_ffi_mark_written(returns.cast(), bytes);
-                    let signature = cbm_type_func_replace_returns(
-                        self.view.arena.cast(),
-                        method.signature,
-                        returns,
-                    );
-                    cbm_php_set_method_signature(self.reg, i, signature);
-                }
-            }
-            break;
         }
     }
 

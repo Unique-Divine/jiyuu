@@ -7,6 +7,7 @@
 #include "test_framework.h"
 #include "../src/foundation/compat.h"
 #include "../src/foundation/compat_thread.h"
+#include "../src/foundation/mem_core.h"
 #include <semantic/rotsq.h>
 #include <semantic/semantic.h>
 #include <semantic/semantic_admission.h>
@@ -90,6 +91,32 @@ TEST(sem_tokenize_abbrev_expansion) {
         free(tokens[i]);
     PASS();
 }
+
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+extern size_t mori_sem_test_tokenize_ctx(void *data, void (*push)(void *, const char *));
+
+typedef struct {
+    size_t count;
+    bool all_ctx;
+} sem_token_capture_t;
+
+static void sem_capture_ctx(void *data, const char *token) {
+    sem_token_capture_t *capture = data;
+    capture->count++;
+    capture->all_ctx = capture->all_ctx && strcmp(token, "ctx") == 0;
+}
+
+TEST(sem_rust_tokenize_skips_failed_expansion) {
+    sem_token_capture_t capture = {.all_ctx = true};
+    cbm_mem_test_fail_alloc_size(CBM_MEM_CLASS_SEMANTIC, sizeof("context"));
+    size_t count = mori_sem_test_tokenize_ctx(&capture, sem_capture_ctx);
+    ASSERT_TRUE(cbm_mem_test_reset_alloc_failure());
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(capture.count, 1);
+    ASSERT_TRUE(capture.all_ctx);
+    PASS();
+}
+#endif
 
 /* ── Cosine similarity ───────────────────────────────────────────── */
 
@@ -311,6 +338,47 @@ TEST(sem_corpus_add_one_doc) {
     cbm_sem_corpus_free(c);
     PASS();
 }
+
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+TEST(sem_corpus_growth_failure_keeps_existing_docs) {
+    const char *single_tokens[] = {"single"};
+    char *batch_tokens[] = {"batch"};
+    const size_t offsets[] = {0};
+    const int counts[] = {1};
+    for (int batch = 0; batch <= 1; batch++) {
+        cbm_sem_corpus_t *c = cbm_sem_corpus_new();
+        ASSERT_NOT_NULL(c);
+        /* A single document starts with 64 slots. A batch reserves exactly
+         * its requested length. Fill the initial allocation before arming. */
+        const int before = batch ? 1 : 64;
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            for (int i = 0; i < before; i++) {
+                cbm_sem_corpus_add_doc(c, single_tokens, 1);
+            }
+        }
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before);
+        cbm_mem_test_fail_next_realloc(CBM_MEM_CLASS_SEMANTIC);
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            cbm_sem_corpus_add_doc(c, single_tokens, 1);
+        }
+        ASSERT_TRUE(cbm_mem_test_reset_realloc_failure());
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before);
+        if (batch) {
+            cbm_sem_corpus_add_docs_batch(c, batch_tokens, offsets, counts, 1);
+        } else {
+            cbm_sem_corpus_add_doc(c, single_tokens, 1);
+        }
+        ASSERT_EQ(cbm_sem_corpus_doc_count(c), before + 1);
+        ASSERT_EQ(cbm_sem_corpus_token_count(c), 1);
+        cbm_sem_corpus_free(c);
+    }
+    PASS();
+}
+#endif
 
 TEST(sem_corpus_idf) {
     cbm_sem_corpus_t *c = cbm_sem_corpus_new();
@@ -899,6 +967,9 @@ SUITE(semantic) {
     RUN_TEST(sem_tokenize_null);
     RUN_TEST(sem_tokenize_max_out);
     RUN_TEST(sem_tokenize_abbrev_expansion);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(sem_rust_tokenize_skips_failed_expansion);
+#endif
     RUN_TEST(sem_cosine_identical);
     RUN_TEST(sem_cosine_orthogonal);
     RUN_TEST(sem_cosine_zero_vector);
@@ -921,6 +992,9 @@ SUITE(semantic) {
     RUN_TEST(sem_diffuse_single_neighbor);
     RUN_TEST(sem_corpus_new_free);
     RUN_TEST(sem_corpus_add_one_doc);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(sem_corpus_growth_failure_keeps_existing_docs);
+#endif
     RUN_TEST(sem_corpus_idf);
     RUN_TEST(sem_corpus_index_accessors_match_name_lookups);
     RUN_TEST(sem_tfidf_terms_compare_vocabulary_not_positions);

@@ -4,27 +4,27 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_unknown};
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_sprintf, cbm_arena_strndup};
 use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_doc_comments::{
     cbm_php_bind_doc_tags, cbm_php_fetch_leading_doc,
 };
-use crate::php_names::{
-    cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
-};
+use crate::php_names::{cbm_php_scope_view, php_resolve_class_name};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
-    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
+    pub(super) fn cbm_scope_push(
+        arena: *mut Arena,
+        parent: *mut c_void,
+    ) -> *mut c_void;
+    pub(super) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_php_set_function_scope(
         ctx: *mut PhpContext,
         scope: *mut c_void,
@@ -129,7 +129,7 @@ fn bind_captures(
             if name.is_null() {
                 continue;
             }
-            let ty = unsafe { cbm_scope_lookup(outer, name) };
+            let ty = unsafe { cbm_scope_lookup(outer.cast(), name) };
             if !ty.is_null() {
                 unsafe { cbm_scope_bind(scope, name, ty) };
             }
@@ -216,16 +216,8 @@ pub(crate) unsafe extern "C" fn cbm_php_process_function_scope(
 }
 
 /// # Safety
-/// C lends a live PHP LSP context and a node parsed from its source.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_process_class_scope(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if node.is_null() {
-        return;
-    }
-    let node = unsafe { Node::from_root(node) };
+/// The PHP resolver context must stay live for the walk of its class node.
+pub(crate) unsafe fn process_class_scope(ctx: *mut PhpContext, node: Node<'_>) {
     let Some(name) = node.field(c"name") else {
         return;
     };

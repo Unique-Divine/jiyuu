@@ -241,7 +241,7 @@ fn collect_delegation_insertions(
 /// The caller lends a live arena and a source buffer of at least `len`
 /// bytes with a terminating NUL. A non-null `out_len` is writable.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_repair_source(
+pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
     arena: *mut Arena,
     source_ptr: *const c_char,
     len: c_int,
@@ -268,9 +268,12 @@ unsafe extern "C" fn cbm_kotlin_repair_source(
     let cuts = collect_receiver_cuts(source);
     collect_delegation_insertions(source, &mut insertions, |back| {
         // SAFETY: The caller's source buffer ends in a NUL. The C class
-        // and object checks read from this offset to the next NUL.
-        let tail = unsafe { CStr::from_ptr(source_ptr.add(back)).to_bytes() };
-        contains(tail, b"class ") || contains(tail, b"object ")
+        // and object checks can read beyond the logical source span.
+        unsafe {
+            let tail = source_ptr.add(back);
+            !libc::strstr(tail, c"class ".as_ptr()).is_null()
+                || !libc::strstr(tail, c"object ".as_ptr()).is_null()
+        }
     });
     if insertions.is_empty() && cuts.is_empty() {
         return ptr::null_mut();

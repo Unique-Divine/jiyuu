@@ -1,4 +1,4 @@
-//! Lookup through the Java registry's first superclass chain.
+//! Follow each Java registry row's first base type, which can be a class or an interface.
 
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr::null;
@@ -6,24 +6,30 @@ use std::ptr::null;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_type_registry::{
     RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_method,
-    cbm_registry_lookup_type,
+    cbm_registry_lookup_method_by_args, cbm_registry_lookup_type,
 };
 
 #[repr(C)]
 struct TypeMembers {
     field_names: *const *const c_char,
     field_types: *const Type,
-    super_qn: *const c_char,
+    embedded: *const *const c_char,
+}
+
+impl TypeMembers {
+    // The parent list is borrowed from the live native registry row.
+    unsafe fn superclass(&self) -> *const c_char {
+        if self.embedded.is_null() {
+            null()
+        } else {
+            // SAFETY: The registry lends a null-terminated parent list.
+            unsafe { *self.embedded }
+        }
+    }
 }
 
 unsafe extern "C" {
     fn cbm_java_type_members(row: *const RegisteredType) -> TypeMembers;
-    pub(crate) fn cbm_registry_lookup_method_by_args(
-        registry: *const TypeRegistry,
-        qn: *const c_char,
-        method: *const c_char,
-        arg_count: c_int,
-    ) -> *const RegisteredFunc;
 }
 
 /// # Safety
@@ -59,7 +65,7 @@ unsafe extern "C" fn cbm_java_lookup_field_type(
                     index += 1;
                 }
             }
-            class = members.super_qn;
+            class = members.superclass();
         }
         cbm_type_unknown()
     }
@@ -97,7 +103,7 @@ unsafe extern "C" fn cbm_java_lookup_method(
             if row.is_null() {
                 break;
             }
-            class = cbm_java_type_members(row).super_qn;
+            class = cbm_java_type_members(row).superclass();
         }
         fallback
     }

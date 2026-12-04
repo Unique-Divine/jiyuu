@@ -4,20 +4,24 @@ use std::ffi::{c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::{self, null, null_mut};
 
-use crate::go_cross::rows::{self, NativeCall};
+use crate::ffi_output;
+use crate::go_cross::rows;
 use crate::go_eval::native::{
     self as eval, Type, cbm_go_eval_copy_name, cbm_type_builtin, cbm_type_named,
     cbm_type_pointer, cbm_type_slice, cbm_type_unknown,
 };
 use crate::go_identity::{mori_go_init_qn, mori_go_receiver_type_name};
 use crate::go_types_native::{self, Bytes, Kind};
+use crate::native_calls::{CallArray, NativeCall};
 use crate::native_parser::{
     RawParser, RawTree, ts_parser_delete, ts_parser_new, ts_parser_set_language,
     ts_tree_delete,
 };
+use crate::native_scope::cbm_scope_lookup_callable;
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_func,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    cbm_registry_lookup_func,
 };
 use crate::resolver::ResolveStatus;
 
@@ -101,12 +105,16 @@ impl Imports {
                 }
                 if count != 0 {
                     ptr::copy_nonoverlapping(self.names, names, count);
+                    ffi_output::written(names, count);
                     ptr::copy_nonoverlapping(self.qns, qns, count);
                 }
                 self.names = names;
                 self.qns = qns;
             }
-            self.names.add(count).write(cbm_arena_strdup(arena, name));
+            ffi_output::write(
+                self.names.add(count),
+                cbm_arena_strdup(arena, name),
+            );
             self.qns.add(count).write(cbm_arena_strdup(arena, qn));
             self.count += 1;
         }
@@ -123,12 +131,6 @@ impl Imports {
         // SAFETY: Both tables have count live slots. C indexes only the
         // initialized slots, in order, and stores the first index per name.
         unsafe {
-            if self.count > 0 {
-                cbm_ffi_mark_written(
-                    self.names.cast(),
-                    self.count as usize * size_of::<*const c_char>(),
-                );
-            }
             cbm_ffi_mark_written(
                 self.index.as_ptr().cast(),
                 size_of_val(&self.index),
@@ -157,7 +159,7 @@ struct File {
     imports: Imports,
     scope: *mut Scope,
     caller: *const c_char,
-    staged: *mut Calls,
+    staged: *mut CallArray,
     cancelled: Cancel,
 }
 
@@ -219,7 +221,7 @@ impl File {
         root: RawNode,
         path: *const c_char,
         reg: *const TypeRegistry,
-        out: *mut Calls,
+        out: *mut CallArray,
     ) -> Status {
         static OPS: eval::Operations = eval::Operations {
             scope_lookup,
@@ -248,6 +250,8 @@ impl File {
                 return Status::Failed;
             }
             let mut staged = *out;
+            // Force the first append to detach from the published array.
+            staged.cap = staged.count;
             self.staged = &mut staged;
             let input = eval::Input {
                 root,
@@ -266,9 +270,10 @@ impl File {
             };
             let status = eval::mori_go_walk_file(&input);
             self.staged = null_mut();
-            if status == ResolveStatus::Complete {
+            if status == ResolveStatus::Complete && staged.count != (*out).count
+            {
                 out.write(staged);
-                cbm_ffi_mark_written(out.cast(), size_of::<Calls>());
+                cbm_ffi_mark_written(out.cast(), size_of::<CallArray>());
             }
             status.into()
         }
@@ -444,7 +449,9 @@ unsafe extern "C" fn scope_callable(
     name: *const c_char,
 ) -> *const c_char {
     // SAFETY: The walker lends a live name and scope.
-    unsafe { cbm_scope_lookup_callable((*context.cast::<File>()).scope, name) }
+    unsafe {
+        cbm_scope_lookup_callable((*context.cast::<File>()).scope.cast(), name)
+    }
 }
 
 unsafe extern "C" fn clear_callable(context: *mut c_void, name: *const c_char) {
@@ -695,7 +702,7 @@ unsafe fn walk_cross(
     path: *const c_char,
     reg: *const TypeRegistry,
     imports: Imports,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The importer lends two parallel lists of count live slots.
@@ -727,7 +734,7 @@ unsafe extern "C" fn cbm_run_go_lsp_cross_status(
     qns: Names,
     import_count: c_int,
     cached: *mut RawTree,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The cross-file caller lends source, input rows, and output storage.
@@ -802,7 +809,7 @@ unsafe extern "C" fn cbm_run_go_lsp_cross_with_registry_status(
     qns: Names,
     import_count: c_int,
     cached: *mut RawTree,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The caller lends a sealed registry. Only per-file state mutates.
@@ -833,7 +840,7 @@ struct Metadata {
     arena: *mut Arena,
     registry: *const TypeRegistry,
     cancelled: Cancel,
-    staged: Calls,
+    staged: CallArray,
 }
 
 unsafe extern "C" fn metadata_lookup(
@@ -909,23 +916,25 @@ unsafe extern "C" fn metadata_stage(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_go_resolve_cross_metadata(
+unsafe extern "C" fn cbm_go_stage_cross_metadata(
     result: *mut FileResult,
     reg: *const TypeRegistry,
     names: Names,
     qns: Names,
     import_count: c_int,
     cancelled: Cancel,
+    output: *mut CallArray,
 ) -> Status {
     if result.is_null()
         || reg.is_null()
+        || output.is_null()
         || import_count < 0
         || (import_count != 0 && (names.is_null() || qns.is_null()))
     {
         return Status::Failed;
     }
     // SAFETY: The result owns the original array and new arena allocations.
-    // Keep its public count and storage pointer until the pass completes.
+    // Cap the staging view at its count so the first append detaches it.
     unsafe {
         let parts = file_parts(result);
         let original = *parts.out;
@@ -938,7 +947,10 @@ unsafe extern "C" fn cbm_go_resolve_cross_metadata(
             arena: parts.arena,
             registry: reg,
             cancelled,
-            staged: original,
+            staged: CallArray {
+                cap: original.count,
+                ..original
+            },
         };
         let status = rows::mori_go_resolve_metadata(
             original.items,
@@ -953,8 +965,13 @@ unsafe extern "C" fn cbm_go_resolve_cross_metadata(
             metadata_stage,
         );
         if status == ResolveStatus::Complete {
-            parts.out.write(context.staged);
-            cbm_ffi_mark_written(parts.out.cast(), size_of::<Calls>());
+            let staged = if context.staged.count == original.count {
+                original
+            } else {
+                context.staged
+            };
+            output.write(staged);
+            cbm_ffi_mark_written(output.cast(), size_of::<CallArray>());
         }
         status.into()
     }

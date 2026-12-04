@@ -1,5 +1,6 @@
 //! Resolve Kotlin methods and properties through the native type registry.
 
+use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
@@ -10,11 +11,11 @@ use crate::native_type_registry::{
 };
 
 #[repr(C)]
-struct TypeMembers {
-    field_names: *const *const c_char,
-    field_types: *const Type,
+pub(crate) struct TypeMembers {
+    pub(crate) field_names: *const *const c_char,
+    pub(crate) field_types: *const Type,
     method_names: *const *const c_char,
-    embedded_types: *const *const c_char,
+    pub(crate) embedded_types: *const *const c_char,
     alias_of: *const c_char,
 }
 
@@ -24,7 +25,9 @@ unsafe extern "C" {
         receiver: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn cbm_kotlin_type_members(ty: *const RegisteredType) -> TypeMembers;
+    pub(crate) fn cbm_kotlin_type_members(
+        ty: *const RegisteredType,
+    ) -> TypeMembers;
     fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
@@ -143,7 +146,7 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
 /// The caller lends the live registry. Non-null names are live C strings.
 /// The returned type is static or borrowed from the registry.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_lookup_property_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_lookup_property_type(
     registry: *const TypeRegistry,
     class_qn: *const c_char,
     prop_name: *const c_char,
@@ -153,27 +156,37 @@ unsafe extern "C" fn cbm_kotlin_lookup_property_type(
     }
     // SAFETY: The caller lends the registry and the names for this lookup.
     unsafe {
-        let ty = cbm_registry_lookup_type(registry, class_qn);
-        if ty.is_null() {
-            return cbm_type_unknown();
-        }
-        let ty = cbm_kotlin_type_members(ty);
-        if !ty.field_types.is_null() {
-            let prop = CStr::from_ptr(prop_name);
-            if let Some(row) =
-                names(ty.field_names).position(|name| name == prop)
-            {
-                return *ty.field_types.add(row);
+        let class = CStr::from_ptr(class_qn);
+        let prop = CStr::from_ptr(prop_name);
+        let mut root = Some(class);
+        let mut pending = Vec::new();
+        let mut visited = HashSet::new();
+        while let Some(owner) = root.take().or_else(|| pending.pop()) {
+            if visited.contains(owner) {
+                continue;
             }
-        }
-        for base in names(ty.embedded_types) {
-            let found = cbm_kotlin_lookup_property_type(
-                registry,
-                base.as_ptr(),
-                prop_name,
-            );
-            if !cbm_type_is_unknown(found) {
-                return found;
+            let ty = cbm_registry_lookup_type(registry, owner.as_ptr());
+            if ty.is_null() {
+                continue;
+            }
+            let ty = cbm_kotlin_type_members(ty);
+            if !ty.field_types.is_null()
+                && let Some(row) =
+                    names(ty.field_names).position(|name| name == prop)
+            {
+                let found = *ty.field_types.add(row);
+                if owner == class || !cbm_type_is_unknown(found) {
+                    return found;
+                }
+                continue;
+            }
+            let mut parents = names(ty.embedded_types).peekable();
+            if parents.peek().is_some() {
+                visited.insert(owner);
+                // Pop the first declared parent first, preserving depth-first lookup.
+                let first_parent = pending.len();
+                pending.extend(parents);
+                pending[first_parent..].reverse();
             }
         }
         cbm_type_unknown()

@@ -3,9 +3,10 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
+use crate::ffi_output;
 use crate::java_type_node::JavaContext;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_strdup, cbm_registry_lookup_type,
 };
 
 const NAME_CAPACITY: usize = 1024;
@@ -46,11 +47,6 @@ unsafe extern "C" {
         visitor: ShortTypeVisitor,
         data: *mut c_void,
     );
-    pub(crate) fn cbm_arena_strdup(
-        arena: *mut Arena,
-        name: *const c_char,
-    ) -> *mut c_char;
-    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
 struct ShortNameMatch<'a> {
@@ -101,10 +97,10 @@ impl TypeNameView {
         qualified[prefix.len()] = b'.';
         qualified[prefix.len() + 1..end].copy_from_slice(name);
         let result = qualified.as_ptr().cast();
+        ffi_output::bytes(&qualified[..=end]);
         // SAFETY: The buffer holds a terminated name and both native calls
         // borrow it only until returning. The arena owns the result.
         unsafe {
-            cbm_ffi_mark_written(qualified.as_ptr().cast(), end + 1);
             if require_registered
                 && cbm_registry_lookup_type(self.registry, result).is_null()
             {

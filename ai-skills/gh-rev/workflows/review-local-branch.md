@@ -1,9 +1,9 @@
-# Review a local branch
+# Review a Local Branch
 
 Use this workflow when the review target is an exact local branch, whether or
 not a pull request exists yet.
 
-## Example: draft branch without a PR
+## Draft Branch Without a PR
 
 For a request such as "Use gh-rev to review my `feature/cache` worktree":
 
@@ -45,12 +45,22 @@ If `next` refuses because the base or head moved after `open`, do not force the
 old analysis into a new snapshot. Re-open the branch, inspect the new diff, and
 adjust the review before allocating.
 
-## Example: local work beyond a published PR
+## Local Work Beyond a Published PR
 
-When a branch has a PR but the user specifically wants unpublished local work
-reviewed, use branch mode and explicit local authority. Mention the divergence
-in `## Scope`. Use PR mode instead if the user wants the code currently visible
-to GitHub reviewers.
+From the intended checkout, select `--head local` to review unpublished
+commits. When the request also includes staged, unstaged, or untracked changes,
+use `--head worktree` for both commands:
+
+```bash
+gh-rev open --head worktree
+gh-rev next --head worktree --label initial
+```
+
+Inspect the committed range, then use `git diff --cached`, `git diff`, and the
+untracked manifest to review the working changes before allocating. Reopen and
+review again if allocation reports changed evidence. Record the local authority
+and any divergence in `## Scope`. Use the explicit `--pr` selector when the
+user wants the code currently visible to GitHub reviewers.
 
 Do not create a PR merely to use the ledger. Branch histories are intentionally
 useful for draft and private work and can be adopted by `gh-rev sync` later.

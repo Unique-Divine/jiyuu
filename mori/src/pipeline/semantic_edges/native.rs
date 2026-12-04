@@ -1,5 +1,6 @@
 //! The linked C semantic engine and the pass's native graph access.
 
+use crate::ffi_output;
 use crate::native_graph_buffer::{
     Edge, Node, cbm_gbuf_find_by_id, cbm_gbuf_find_by_label,
     cbm_gbuf_find_edges_by_source_type, cbm_gbuf_find_edges_by_target_type,
@@ -118,6 +119,7 @@ impl<'graph> Function<'graph> {
         let Some(mut terms) = TermsBuffer::new(tokens.len()) else {
             return;
         };
+        ffi_output::rows(indices);
         let len = corpus.fill_terms(tokens, indices.as_ptr(), &mut terms);
         self.indices = terms.indices.into_raw();
         self.weights = terms.weights.into_raw();
@@ -274,6 +276,7 @@ unsafe extern "C" {
         len: c_int,
         idf: f32,
     ) -> c_int;
+    pub fn cbm_pipeline_project_name(pipeline: *const c_void) -> *const c_char;
     pub fn cbm_pipeline_doc_candidates_enabled(pipeline: *const c_void) -> bool;
     pub fn cbm_pipeline_set_doc_candidates(
         pipeline: *mut c_void,
@@ -378,10 +381,10 @@ unsafe extern "C" {
 }
 
 pub(super) fn c_pointer(value: Option<&CStr>) -> *const c_char {
-    value.map_or(ptr::null(), CStr::as_ptr)
+    value.map_or(ptr::null(), ffi_output::c_str)
 }
 
-unsafe fn c_string<'a>(value: *const c_char) -> Option<&'a CStr> {
+pub(super) unsafe fn c_string<'a>(value: *const c_char) -> Option<&'a CStr> {
     // SAFETY: callers supply a null pointer or a string valid for the returned borrow.
     (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
 }
@@ -442,6 +445,19 @@ impl<'a> NodeRef<'a> {
     }
     pub fn qn(self) -> Option<&'a CStr> {
         unsafe { c_string(self.0.qualified_name) }
+    }
+    pub fn relative_qn(self, project: Option<&CStr>) -> Option<&'a CStr> {
+        let qn = self.qn()?;
+        let Some(relative) = project
+            .and_then(|project| {
+                qn.to_bytes_with_nul().strip_prefix(project.to_bytes())
+            })
+            .and_then(|suffix| suffix.strip_prefix(b"."))
+        else {
+            return Some(qn);
+        };
+        // SAFETY: the suffix retains the qualified name's original NUL terminator.
+        Some(unsafe { CStr::from_bytes_with_nul_unchecked(relative) })
     }
     pub fn label(self) -> Option<&'a CStr> {
         unsafe { c_string(self.0.label) }
@@ -665,7 +681,7 @@ pub(super) fn tokenize(
     available: usize,
     mut push: impl FnMut(OwnedToken),
 ) -> usize {
-    let mut items = [MaybeUninit::uninit(); 1024];
+    let mut items = [MaybeUninit::<*mut c_char>::uninit(); 1024];
     if available == 0 || text.is_none() {
         return 0;
     }
@@ -678,10 +694,28 @@ pub(super) fn tokenize(
             cap as c_int,
         )
     } as usize;
+    let mut pushed = 0;
     for item in &items[..len] {
-        push(OwnedToken(TokenPtr(unsafe { item.assume_init() })));
+        // SAFETY: Native tokenization initialized the reported prefix.
+        let token = unsafe { item.assume_init() };
+        if !token.is_null() {
+            push(OwnedToken(TokenPtr(token)));
+            pushed += 1;
+        }
     }
-    len
+    pushed
+}
+
+#[cfg(feature = "native-engine-test-seams")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_sem_test_tokenize_ctx(
+    data: *mut c_void,
+    push: unsafe extern "C" fn(*mut c_void, *const c_char),
+) -> usize {
+    tokenize(Some(c"ctx"), 2, |token| {
+        // SAFETY: The test owns data, and the token lives through the callback.
+        unsafe { push(data, token.ptr().0) }
+    })
 }
 
 pub(super) fn duplicate_token(text: &CStr) -> Option<OwnedToken> {
@@ -690,7 +724,10 @@ pub(super) fn duplicate_token(text: &CStr) -> Option<OwnedToken> {
     if ptr.is_null() {
         return None;
     }
-    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), ptr, bytes.len()) };
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr(), ptr, bytes.len());
+        ffi_output::written(ptr, bytes.len());
+    }
     Some(OwnedToken(TokenPtr(ptr)))
 }
 
@@ -710,6 +747,9 @@ impl Corpus {
         offsets: &[usize],
         counts: &[c_int],
     ) {
+        ffi_output::rows(tokens);
+        ffi_output::rows(offsets);
+        ffi_output::rows(counts);
         unsafe {
             cbm_sem_corpus_add_docs_batch(
                 self.0,
@@ -757,6 +797,7 @@ impl Corpus {
         out: &mut TermsBuffer,
     ) -> usize {
         debug_assert!(out.indices.len() >= tokens.len());
+        ffi_output::rows(tokens);
         unsafe {
             cbm_sem_tfidf_terms(
                 self.0,

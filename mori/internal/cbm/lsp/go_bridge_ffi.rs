@@ -1,10 +1,12 @@
 //! C storage operations used by the Go resolver bridge.
 
+pub(super) use crate::native_type_registry::cbm_registry_finalize;
+
 use std::ffi::{c_char, c_int, c_void};
 
-use crate::go_cross::rows::NativeCall;
 use crate::go_eval::native::Type;
 use crate::go_registry_defs::Definition;
+use crate::native_calls::{CallArray, NativeCall};
 use crate::native_parser::{RawLanguage, RawParser, RawTree};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, RegisteredFunc, TypeRegistry};
@@ -20,21 +22,13 @@ pub(super) struct FileResult {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Calls {
-    pub items: *const NativeCall,
-    pub count: c_int,
-    pub cap: c_int,
-}
-
-#[repr(C)]
 pub(super) struct FileParts {
     pub arena: *mut Arena,
     pub module: *const c_char,
     pub defs: *const c_void,
     pub def_count: c_int,
     pub import_count: c_int,
-    pub out: *mut Calls,
+    pub out: *mut CallArray,
 }
 
 #[repr(C)]
@@ -45,13 +39,8 @@ pub(super) struct ParseState {
 }
 
 unsafe extern "C" {
-    pub(super) fn cbm_arena_strdup(
-        arena: *mut Arena,
-        name: *const c_char,
-    ) -> *mut c_char;
     pub(super) fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     pub(super) fn cbm_registry_init(reg: *mut TypeRegistry, arena: *mut Arena);
-    pub(super) fn cbm_registry_finalize(reg: *mut TypeRegistry);
     pub(super) fn cbm_go_stdlib_register(
         reg: *mut TypeRegistry,
         arena: *mut Arena,
@@ -93,10 +82,6 @@ unsafe extern "C" {
         ty: Type,
         callable: *const c_char,
     ) -> bool;
-    pub(super) fn cbm_scope_lookup_callable(
-        scope: *const Scope,
-        name: *const c_char,
-    ) -> *const c_char;
     pub(super) fn cbm_scope_update_callable(
         scope: *mut Scope,
         name: *const c_char,
@@ -222,7 +207,7 @@ unsafe extern "C" {
     pub(super) fn mori_go_bridge_depth() -> c_int;
     pub(super) fn mori_go_bridge_cancelled(cancelled: Cancel) -> bool;
     pub(super) fn mori_go_bridge_push_call(
-        out: *mut Calls,
+        out: *mut CallArray,
         arena: *mut Arena,
         row: *const NativeCall,
     ) -> bool;

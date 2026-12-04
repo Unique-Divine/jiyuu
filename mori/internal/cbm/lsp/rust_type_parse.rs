@@ -9,8 +9,8 @@ use crate::go_eval::native::{
     cbm_type_slice, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_type_registry::cbm_arena_sprintf;
 use crate::node_helpers::cbm_node_text;
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_builtins::is_primitive;
 use crate::rust_path::cbm_rust_path_normalize;
 use crate::rust_rustdoc::cbm_type_reference;
@@ -423,7 +423,7 @@ impl TextParser {
 /// The caller lends a live arena, nullable C strings, and a nullable,
 /// null-terminated array of type parameter names.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_parse_type_text(
+pub(super) unsafe extern "C" fn cbm_rust_parse_type_text(
     arena: *mut c_void,
     text: *const c_char,
     module: *const c_char,

@@ -5,18 +5,67 @@ use std::ptr::null;
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
 use crate::java_access::cbm_type_is_unknown;
+use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_method::cbm_java_method_receiver;
+use crate::java_method::method_receiver;
 use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 pub(crate) type Scope = *mut c_void;
+const MAX_STATEMENT_DEPTH: c_int = 256;
+
+#[repr(C)]
+struct StatementState {
+    arena: *mut Arena,
+    scope: *mut Scope,
+    depth: *mut c_int,
+}
 
 unsafe extern "C" {
     pub(crate) fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
     pub(crate) fn cbm_scope_bind(scope: Scope, name: *const c_char, ty: Type);
-    fn cbm_java_process_block_child(ctx: *mut JavaContext, node: &RawNode);
+    fn cbm_java_statement_state(ctx: *mut JavaContext) -> StatementState;
+}
+
+/// # Safety
+///
+/// C lends a live context and a node from its current tree, or a null
+/// Tree-sitter node.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn java_process_statement(
+    ctx: *mut JavaContext,
+    node: RawNode,
+) {
+    if node.is_null() {
+        return;
+    }
+    // SAFETY: The context's arena and slots stay live through nested calls.
+    unsafe {
+        let state = cbm_java_statement_state(ctx);
+        process_statement_guarded(
+            ctx,
+            state.arena,
+            state.scope,
+            &node,
+            state.depth,
+        );
+    }
+}
+
+/// # Safety
+///
+/// The context and child's source tree stay live during statement and call processing.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_process_block_child(
+    ctx: *mut JavaContext,
+    node: &RawNode,
+) {
+    // SAFETY: Both operations borrow the same live context and tree.
+    unsafe {
+        java_process_statement(ctx, *node);
+        cbm_java_resolve_calls_in_node(ctx, node);
+    }
 }
 
 /// # Safety
@@ -33,7 +82,10 @@ pub(crate) unsafe fn process_block(
     unsafe {
         let saved = *scope;
         *scope = cbm_scope_push(arena, saved);
-        for child in BorrowedNode::from_root(node).named_children() {
+        for child in BorrowedNode::from_root(node)
+            .indexed_children()
+            .filter(|child| child.is_named())
+        {
             cbm_java_process_block_child(ctx, child.as_raw());
         }
         *scope = saved;
@@ -42,10 +94,31 @@ pub(crate) unsafe fn process_block(
 
 /// # Safety
 ///
-/// C lends a live context, arena, and scope slot. The node belongs to its
-/// live tree, and C has already applied the statement depth guard.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_statement(
+/// The caller lends a live context, arena, scope and depth slots, and a non-null
+/// node from the current tree.
+unsafe fn process_statement_guarded(
+    ctx: *mut JavaContext,
+    arena: *mut Arena,
+    scope: *mut Scope,
+    node: &RawNode,
+    depth: *mut c_int,
+) {
+    // SAFETY: A nested block can reenter through C and change these slots.
+    unsafe {
+        if *depth >= MAX_STATEMENT_DEPTH {
+            return;
+        }
+        *depth += 1;
+        process_statement(ctx, arena, scope, node);
+        *depth -= 1;
+    }
+}
+
+/// # Safety
+///
+/// The caller lends a live context, arena, and scope slot. The node belongs to its
+/// live tree, and the caller has already applied the statement depth guard.
+unsafe fn process_statement(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
@@ -118,7 +191,7 @@ unsafe extern "C" fn cbm_java_process_statement(
                     if let TypeView::Slice(item) = view_type(iterable) {
                         element = item;
                     } else {
-                        let receiver = cbm_java_method_receiver(iterable);
+                        let receiver = method_receiver(iterable);
                         if receiver.arg_count > 0
                             && !receiver.args.is_null()
                             && !(*receiver.args).is_null()

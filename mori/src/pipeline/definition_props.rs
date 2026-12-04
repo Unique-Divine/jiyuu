@@ -490,6 +490,69 @@ mod tests {
         assert!(!json.contains("docstring"));
     }
 
+    thread_local! {
+        static ALLOCATED_PROPS: std::cell::RefCell<Vec<u8>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    unsafe extern "C" fn allocate(size: usize) -> *mut c_char {
+        ALLOCATED_PROPS.with_borrow_mut(|bytes| {
+            bytes.resize(size, 0);
+            bytes.as_mut_ptr().cast()
+        })
+    }
+
+    #[test]
+    fn allocated_definition_and_file_properties_match_native_json() {
+        let fingerprint = [0x1234_abcd; FINGERPRINT_COUNT];
+        let mut def: Definition = unsafe { std::mem::zeroed() };
+        def.label = c"Method".as_ptr();
+        def.complexity = 3;
+        def.cognitive = 2;
+        def.loop_count = 1;
+        def.param_count = 4;
+        def.is_recursive = true;
+        def.lines = 9;
+        def.test_role = 1;
+        def.is_test = true;
+        def.fingerprint = &fingerprint;
+        let mut stack = [MaybeUninit::<c_char>::uninit(); 64];
+        let output = unsafe {
+            cbm_rust_definition_props(
+                &def,
+                stack.as_mut_ptr().cast(),
+                stack.len(),
+                allocate,
+            )
+        };
+        assert_ne!(output, stack.as_mut_ptr().cast());
+        let expected = [
+            r#"{"complexity":3,"cognitive":2,"loop_count":1,"loop_depth":0,"self_recursive":true"#,
+            r#","param_count":4,"max_access_depth":0,"linear_scan_in_loop":0,"alloc_in_loop":0"#,
+            r#","recursion_in_loop":false,"unguarded_recursion":false,"lines":9,"is_exported":false"#,
+            r#","is_test":true,"is_entry_point":false,"test_role":"case","fp":""#,
+            &"1234abcd".repeat(FINGERPRINT_COUNT),
+            r#""}"#,
+        ].concat();
+        assert_eq!(
+            unsafe { CStr::from_ptr(output) }.to_bytes(),
+            expected.as_bytes()
+        );
+
+        let output = unsafe {
+            cbm_rust_file_doc_props(
+                c"{\"kind\":\"test\"}".as_ptr(),
+                c"a \"quote\"".as_ptr(),
+                allocate,
+            )
+        };
+        assert_eq!(
+            unsafe { CStr::from_ptr(output) }.to_bytes(),
+            br#"{"kind":"test","docstring":"a \"quote\""}"#,
+        );
+    }
+
     #[test]
     fn plain_definition_keeps_the_smaller_property_set() {
         let mut def: Definition = unsafe { std::mem::zeroed() };

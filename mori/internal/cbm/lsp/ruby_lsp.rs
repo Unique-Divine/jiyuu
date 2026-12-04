@@ -1,14 +1,14 @@
 //! Ruby's file-local resolver. Collect declarations, infer instance-variable
 //! types, then resolve calls in AST order.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::{mem, ptr, slice};
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, RegisteredType, TypeRegistry,
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_strdup,
     cbm_registry_finalize_into, cbm_registry_lookup_func,
     cbm_registry_lookup_method, cbm_registry_lookup_symbol,
     cbm_registry_lookup_type,
@@ -155,6 +155,11 @@ struct Frame {
     block_depth: u32,
 }
 
+struct Caller<'file> {
+    qn: CString,
+    output_qn: OnceCell<Option<&'file CStr>>,
+}
+
 struct Resolver<'file> {
     native: &'file Native,
     source: &'file [u8],
@@ -164,7 +169,7 @@ struct Resolver<'file> {
     ivars: HashMap<CString, HashMap<Vec<u8>, Option<CString>>>,
     scopes: Vec<HashMap<Vec<u8>, ExprType>>,
     scope_base: usize,
-    caller: Option<CString>,
+    caller: Option<Caller<'file>>,
     lookup_steps: Cell<u64>,
 }
 
@@ -638,8 +643,13 @@ impl<'file> Resolver<'file> {
         let previous_self = self.frame.self_unknown;
         self.frame.singleton |= node.kind() == c"singleton_method";
         self.frame.self_unknown |= self.frame.block_depth > 0;
-        let caller = self.name(node, c"name").map(|name| self.member_qn(name));
-        let saved_caller = caller.map(|qn| self.caller.replace(qn));
+        let saved_caller = self.name(node, c"name").map(|name| {
+            let caller = Caller {
+                qn: self.member_qn(name),
+                output_qn: OnceCell::new(),
+            };
+            self.caller.replace(caller)
+        });
         self.with_scope(true, |this| {
             if let Some(params) = node.field(c"parameters") {
                 this.bind_params(params);
@@ -953,6 +963,7 @@ impl<'file> Resolver<'file> {
                     if emit {
                         self.emit(
                             class,
+                            true,
                             c"ruby_constructor",
                             HIGH_CONFIDENCE,
                             call,
@@ -1025,7 +1036,7 @@ impl<'file> Resolver<'file> {
         // SAFETY: The target and its strings belong to the live registry.
         let view = unsafe { cbm_ruby_lsp_method_view(target) };
         if emit && let Some(qn) = unsafe { optional_string(view.qn) } {
-            self.emit(qn, strategy, confidence, site);
+            self.emit(qn, false, strategy, confidence, site);
         }
         if let Some(qn) = unsafe { optional_string(view.return_qn) } {
             ExprType::Named(qn.into())
@@ -1041,10 +1052,11 @@ impl<'file> Resolver<'file> {
             return;
         }
         if let (Some(class), Some(caller)) =
-            (self.frame.class.as_deref(), self.caller.as_deref())
+            (self.frame.class.as_deref(), self.caller.as_ref())
         {
             let name = c_string(
                 caller
+                    .qn
                     .to_bytes()
                     .rsplit(|&byte| byte == b'.')
                     .next()
@@ -1069,12 +1081,13 @@ impl<'file> Resolver<'file> {
     fn emit(
         &self,
         callee: &CStr,
+        copy_callee: bool,
         strategy: &'static CStr,
         confidence: f32,
         site: Node<'_>,
     ) {
         if let (Some(caller), Some(module)) =
-            (self.caller.as_deref(), self.module_qn)
+            (self.caller.as_ref(), self.module_qn)
             && !module.is_empty()
             && let Some(project) =
                 module.to_bytes().split(|&byte| byte == b'.').next()
@@ -1083,14 +1096,33 @@ impl<'file> Resolver<'file> {
                 .strip_prefix(project)
                 .is_some_and(|suffix| suffix.starts_with(b"."))
         {
+            let caller_qn = caller.output_qn.get_or_init(|| {
+                // SAFETY: The output arena keeps the copy through result use.
+                unsafe {
+                    optional_string(cbm_arena_strdup(
+                        self.native.arena,
+                        native_string(&caller.qn),
+                    ))
+                }
+            });
+            let Some(caller_qn) = caller_qn else {
+                return;
+            };
             let range = site.range();
-            // SAFETY: The native writer copies both QNs before this call returns.
+            // SAFETY: Caller and registry QNs outlive the emitted row.
+            // Constructor QNs borrow the Rust ancestry and must be copied.
             unsafe {
+                let callee = if copy_callee {
+                    cbm_arena_strdup(self.native.arena, native_string(callee))
+                        .cast_const()
+                } else {
+                    callee.as_ptr()
+                };
                 cbm_ruby_lsp_emit(
                     self.native,
-                    native_string(caller),
-                    native_string(callee),
-                    native_string(strategy),
+                    caller_qn.as_ptr(),
+                    callee,
+                    strategy.as_ptr(),
                     confidence,
                     range.start as u32,
                     range.end as u32,

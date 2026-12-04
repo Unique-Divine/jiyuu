@@ -15,7 +15,7 @@ use crate::native_type_registry::Arena;
 /// A non-null declaration borrows the live context's tree. The prefix is
 /// null or a live C string and the result is allocated in the live arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_type_declaration_qn(
+pub(crate) unsafe extern "C" fn cbm_kotlin_type_declaration_qn(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,
@@ -65,7 +65,7 @@ fn contains_interface_keyword(text: &[u8]) -> bool {
 ///
 /// A non-null declaration borrows the live context's tree and source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_type_declaration_is_interface(
+pub(crate) unsafe extern "C" fn cbm_kotlin_type_declaration_is_interface(
     ctx: *mut KotlinContext,
     declaration: &RawNode,
 ) -> bool {

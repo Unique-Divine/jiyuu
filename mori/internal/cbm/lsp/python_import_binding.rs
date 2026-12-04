@@ -4,15 +4,15 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::ffi_output;
-use crate::go_eval::native::Type;
+use crate::go_eval::native::{TYPE_NAMED, Type, cbm_type_named};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 use crate::node_helpers::cbm_arena_strndup;
+use crate::python_module_lookup::canonical_import;
 
 type Name = *const c_char;
 type Context = *mut c_void;
 type Qualify = unsafe extern "C" fn(*mut Arena, Name, Name) -> Name;
-type BindPrefix = unsafe extern "C" fn(Context, Name, Name);
 
 const UNKNOWN: c_int = 0;
 const DIRECT: c_int = 1;
@@ -197,45 +197,16 @@ impl File<'_> {
     }
 }
 
-/// # Safety
-/// C supplies the source for both nodes, their live tree, and an initialized
-/// match record. The local name and qualified path are live C strings.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_import_match_item(
-    source: *const Source,
-    statement: *const RawNode,
-    item: *const RawNode,
-    from_import: bool,
-    local: Name,
-    qn: Name,
-    result: *mut Match,
-    qualify: Qualify,
-) {
-    // SAFETY: The host owns the nodes, the result slot, the source and arena.
-    unsafe {
-        let source = &*source;
-        let bytes = source_bytes(source);
-        File {
-            arena: source.arena,
-            source: bytes,
-            qualify,
-        }
-        .match_item(
-            Node::from_root(&*statement),
-            Node::from_root(&*item),
-            from_import,
-            CStr::from_ptr(local),
-            CStr::from_ptr(qn),
-            &mut *result,
-        );
-    }
+unsafe extern "C" {
+    fn cbm_type_is_unknown(ty: Type) -> bool;
+    fn cbm_type_module(arena: *mut Arena, name: Name) -> Type;
 }
 
 fn bind_dotted_prefixes(
     arena: *mut Arena,
     context: Context,
     qn: &CStr,
-    bind: BindPrefix,
+    native: &BindNative,
 ) {
     let name = qn.to_bytes();
     let mut short = 0;
@@ -247,19 +218,23 @@ fn bind_dotted_prefixes(
         if prefix.is_null() {
             return;
         }
-        // SAFETY: The leaf begins within the copied prefix or at its NUL.
-        unsafe { bind(context, prefix.add(short), prefix) };
+        // SAFETY: The leaf begins within the arena-owned prefix or at its NUL.
+        unsafe {
+            let local = prefix.add(short);
+            if cbm_type_is_unknown((native.scope_type)(context, local)) {
+                let module = cbm_type_module(arena, prefix);
+                (native.bind)(context, local, module, ptr::null());
+            }
+        }
         short = i + 1;
     }
 }
 
 #[repr(C)]
 struct BindNative {
-    make_type: unsafe extern "C" fn(Context, Name, bool) -> Type,
-    canonical: unsafe extern "C" fn(Context, c_int, *mut Name, Type) -> Type,
     exact_callable: unsafe extern "C" fn(Context, Name) -> Name,
     bind: unsafe extern "C" fn(Context, Name, Type, Name),
-    prefix: BindPrefix,
+    scope_type: unsafe extern "C" fn(Context, Name) -> Type,
 }
 
 /// # Safety
@@ -269,24 +244,24 @@ struct BindNative {
 unsafe extern "C" fn mori_py_bind_import(
     context: Context,
     arena: *mut Arena,
-    index: c_int,
+    registry: *const TypeRegistry,
     local: Name,
-    qn: Name,
+    canonical: &mut Name,
     kind: c_int,
     synthetic_fallback: bool,
     native: *const BindNative,
 ) {
-    if local.is_null() || qn.is_null() {
+    if local.is_null() || canonical.is_null() {
         return;
     }
-    // SAFETY: The host keeps the row and both names alive.
+    // SAFETY: The host lends this row and keeps both names alive.
     unsafe {
         let native = &*native;
         let local = CStr::from_ptr(local);
         if local == c"*" {
             return;
         }
-        let qn = CStr::from_ptr(qn);
+        let qn = CStr::from_ptr(*canonical);
         let from_style =
             kind == FROM || (kind == UNKNOWN && inferred_from_style(local, qn));
         let (name, named) = match kind {
@@ -294,10 +269,23 @@ unsafe extern "C" fn mori_py_bind_import(
             ALIASED => (qn, false),
             _ => (qn, from_style || qn.to_bytes().contains(&b'.')),
         };
-        let ty = (native.make_type)(context, name.as_ptr(), named);
+        let mut ty = if named {
+            cbm_type_named(arena.cast(), name.as_ptr())
+        } else {
+            cbm_type_module(arena, name.as_ptr())
+        };
         let mut target = qn.as_ptr();
-        ffi_output::written(&target, 1);
-        let ty = (native.canonical)(context, index, &mut target, ty);
+        if (*ty).kind == TYPE_NAMED {
+            ffi_output::written(target, qn.to_bytes_with_nul().len());
+            let binding = canonical_import(arena, registry, target);
+            if !binding.target.is_null() {
+                target = binding.target;
+                ffi_output::write(canonical, target);
+                ty = cbm_type_named(arena.cast(), target);
+            } else if binding.module {
+                ty = cbm_type_module(arena, target);
+            }
+        }
         let callable = if from_style {
             (native.exact_callable)(context, target)
         } else {
@@ -305,12 +293,7 @@ unsafe extern "C" fn mori_py_bind_import(
         };
         (native.bind)(context, local.as_ptr(), ty, callable);
         if kind == DIRECT || synthetic_fallback {
-            bind_dotted_prefixes(
-                arena,
-                context,
-                CStr::from_ptr(target),
-                native.prefix,
-            );
+            bind_dotted_prefixes(arena, context, CStr::from_ptr(target), native);
         }
     }
 }
@@ -380,36 +363,6 @@ impl File<'_> {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_import_scan_statement(
-    source: &Source,
-    statement: &RawNode,
-    local: Name,
-    qn: Name,
-    result: &mut Match,
-    qualify: Qualify,
-    work: Work,
-) {
-    if statement.is_null() || local.is_null() || qn.is_null() {
-        return;
-    }
-    // SAFETY: The native resolver lends its source, tree, and strings.
-    unsafe {
-        let file = File {
-            arena: source.arena,
-            source: source_bytes(source),
-            qualify,
-        };
-        file.visit_statement(
-            Node::from_root(statement),
-            CStr::from_ptr(local),
-            CStr::from_ptr(qn),
-            result,
-            work,
-        );
-    }
-}
-
 unsafe fn source_bytes(source: &Source) -> &[u8] {
     if source.bytes.is_null() || source.len <= 0 {
         &[]
@@ -432,7 +385,18 @@ unsafe extern "C" fn mori_py_import_join_items(
     let (statement, bytes) =
         unsafe { (Node::from_root(statement), source_bytes(source)) };
     let module = if from { module(statement) } else { None };
-    for item in statement.named_children() {
+    let narrow = statement.named_child_count() < 64;
+    let indexed = narrow.then(|| {
+        statement
+            .indexed_children()
+            .filter(|child| child.is_named())
+    });
+    let wide = (!narrow).then(|| statement.named_children());
+    for item in indexed
+        .into_iter()
+        .flatten()
+        .chain(wide.into_iter().flatten())
+    {
         if module.is_some_and(|module| item.same_as(module)) {
             continue;
         }
@@ -500,12 +464,108 @@ unsafe extern "C" fn mori_py_import_join_items(
 }
 
 #[repr(C)]
+struct JoinItem {
+    statement: RawNode,
+    item: RawNode,
+    from_import: bool,
+}
+
+#[repr(C)]
 struct ClassifyNative {
-    join_statement: unsafe extern "C" fn(Context, *const RawNode, bool) -> bool,
-    join_match:
-        unsafe extern "C" fn(Context, *const c_void, Name, Name, *mut Match),
+    join_state: unsafe extern "C" fn(Context, *const c_void) -> c_int,
+    join_file: unsafe extern "C" fn(Context, *const RawNode, bool, bool) -> bool,
+    join_first: unsafe extern "C" fn(Context, *const c_void, Name) -> c_int,
+    join_next: unsafe extern "C" fn(Context, c_int) -> c_int,
+    join_item: unsafe extern "C" fn(Context, c_int) -> *const JoinItem,
     work: Work,
     qualify: Qualify,
+}
+
+impl ClassifyNative {
+    unsafe fn cache_statement(
+        &self,
+        context: Context,
+        raw: &RawNode,
+        module_list: bool,
+    ) -> bool {
+        // SAFETY: The native index and the statement both borrow the live file walk.
+        unsafe {
+            match (self.join_state)(context, raw.identity()) {
+                -1 => false,
+                0 => from_import(Node::from_root(raw)).is_some_and(|from| {
+                    ffi_output::written(raw, 1);
+                    (self.join_file)(context, raw, from, module_list)
+                }),
+                _ => true,
+            }
+        }
+    }
+
+    unsafe fn match_join(
+        &self,
+        file: &File<'_>,
+        context: Context,
+        scope: *const c_void,
+        local: &CStr,
+        qn: &CStr,
+        result: &mut Match,
+    ) {
+        // SAFETY: The native index borrows this file's tree and owns all item rows.
+        unsafe {
+            (self.work)();
+            let mut row = (self.join_first)(context, scope, local.as_ptr());
+            while row >= 0 && result.count < 2 {
+                (self.work)();
+                let item = &*(self.join_item)(context, row);
+                file.match_item(
+                    Node::from_root(&item.statement),
+                    Node::from_root(&item.item),
+                    item.from_import,
+                    local,
+                    qn,
+                    result,
+                );
+                row = (self.join_next)(context, row);
+            }
+        }
+    }
+
+    unsafe fn classify_statement(
+        &self,
+        file: &File<'_>,
+        context: Context,
+        statement: &RawNode,
+        local: &CStr,
+        qn: &mut Name,
+    ) -> c_int {
+        if statement.is_null() || qn.is_null() {
+            return UNKNOWN;
+        }
+        let mut result = Match::EMPTY;
+        // SAFETY: The statement and strings are live in this file's tree and arena.
+        unsafe {
+            let path = CStr::from_ptr(*qn);
+            if self.cache_statement(context, statement, false) {
+                self.match_join(
+                    file,
+                    context,
+                    statement.identity(),
+                    local,
+                    path,
+                    &mut result,
+                );
+            } else {
+                file.visit_statement(
+                    Node::from_root(statement),
+                    local,
+                    path,
+                    &mut result,
+                    self.work,
+                );
+            }
+        }
+        result.classification(qn)
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -550,7 +610,7 @@ unsafe extern "C" fn mori_py_classify_imports(
         let joined = have_root
             && join_available
             && statements.iter().all(|statement| {
-                (native.join_statement)(context, statement, true)
+                native.cache_statement(context, statement, true)
             });
         let file = File {
             arena: source.arena,
@@ -567,18 +627,18 @@ unsafe extern "C" fn mori_py_classify_imports(
                 UNKNOWN
             } else {
                 let mut result = Match::EMPTY;
+                let spelling = CStr::from_ptr(local);
+                let path = CStr::from_ptr(qn);
                 if joined {
-                    ffi_output::written(&result, 1);
-                    (native.join_match)(
+                    native.match_join(
+                        &file,
                         context,
                         ptr::null(),
-                        local,
-                        qn,
+                        spelling,
+                        path,
                         &mut result,
                     );
                 } else {
-                    let spelling = CStr::from_ptr(local);
-                    let path = CStr::from_ptr(qn);
                     for statement in statements {
                         file.visit_statement(
                             Node::from_root(statement),
@@ -607,12 +667,29 @@ struct ImportRows {
     count: c_int,
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_bind_imports_for_root(
+    context: Context,
+    source: &Source,
+    root: &RawNode,
+    rows: &ImportRows,
+    joined: bool,
+    native: &ClassifyNative,
+    bind_index: unsafe extern "C" fn(Context, c_int, bool),
+) {
+    // SAFETY: C owns the tree, source, context, and row arrays until this walk returns.
+    unsafe {
+        mori_py_classify_imports(context, source, root, rows, joined, native);
+        for row in 0..rows.count {
+            bind_index(context, row, root.is_null());
+        }
+    }
+}
+
 #[repr(C)]
 struct ReplayNative {
     first: unsafe extern "C" fn(Context, Name) -> c_int,
     next: unsafe extern "C" fn(*const c_void, Name, c_int) -> c_int,
-    kind:
-        unsafe extern "C" fn(Context, *const RawNode, Name, *mut Name) -> c_int,
     bind_unknown: unsafe extern "C" fn(Context, Name),
     bind_index: unsafe extern "C" fn(Context, c_int, bool),
 }
@@ -620,10 +697,12 @@ struct ReplayNative {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_py_replay_import_local(
     context: Context,
+    source: &Source,
     statement: &RawNode,
     local: Name,
     consumed: *mut u8,
     rows: &ImportRows,
+    classify: &ClassifyNative,
     native: &ReplayNative,
 ) {
     if context.is_null() || local.is_null() {
@@ -640,6 +719,11 @@ unsafe extern "C" fn mori_py_replay_import_local(
             return;
         }
 
+        let file = File {
+            arena: source.arena,
+            source: source_bytes(source),
+            qualify: classify.qualify,
+        };
         let mut selected = None;
         let mut conflicting = false;
         let mut previous = None;
@@ -666,8 +750,13 @@ unsafe extern "C" fn mori_py_replay_import_local(
             {
                 continue;
             }
-            ffi_output::written(&canonical, 1);
-            let kind = (native.kind)(context, statement, local, &mut canonical);
+            let kind = classify.classify_statement(
+                &file,
+                context,
+                statement,
+                spelling,
+                &mut canonical,
+            );
             if !matches!(kind, DIRECT | ALIASED | FROM) {
                 continue;
             }
@@ -727,17 +816,6 @@ unsafe extern "C" fn mori_py_import_local_name(
         }
         name
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_classify_import_match(
-    result: &Match,
-    qn: &mut Name,
-) -> c_int {
-    let kind = result.classification(qn);
-    // SAFETY: The canonical-name slot is initialized on return.
-    unsafe { ffi_output::written(qn, 1) };
-    kind
 }
 
 #[repr(C)]

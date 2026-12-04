@@ -60,7 +60,7 @@ unsafe fn method_qn(
 /// The property borrows the live context's tree. The context owns the
 /// enclosing-class slot, and a non-null explicit owner is a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_register_property_delegate(
+pub(crate) unsafe extern "C" fn cbm_kotlin_register_property_delegate(
     ctx: *mut KotlinContext,
     enclosing_class: *const *const c_char,
     explicit_owner: *const c_char,
@@ -76,7 +76,9 @@ unsafe extern "C" fn cbm_kotlin_register_property_delegate(
     else {
         return;
     };
-    let Some(expression) = delegate.named_children().next() else {
+    let Some(expression) =
+        delegate.indexed_children().find(|child| child.is_named())
+    else {
         return;
     };
     // SAFETY: All callbacks use the borrowed context, registry, and tree.
@@ -91,13 +93,15 @@ unsafe extern "C" fn cbm_kotlin_register_property_delegate(
             return;
         }
         let getter = method_qn(ctx, class, c"getValue");
-        let text = cbm_kotlin_type_node_text(ctx, property.as_raw());
-        let setter = if !text.is_null()
-            && CStr::from_ptr(text)
-                .to_bytes()
-                .windows(4)
-                .any(|s| s == b"var ")
-        {
+        let mutable = property
+            .indexed_children()
+            .find(|child| child.kind() == c"binding_pattern_kind")
+            .is_some_and(|binding| {
+                binding
+                    .indexed_children()
+                    .any(|child| child.kind() == c"var")
+            });
+        let setter = if mutable {
             method_qn(ctx, class, c"setValue")
         } else {
             ptr::null()

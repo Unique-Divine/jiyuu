@@ -2714,7 +2714,7 @@ static void k8s_prep_worker(int worker_id, void *arg) {
         }
         k8s_prep_file(job, i, &job->prep[i - job->begin]);
     }
-    /* Per-thread extraction state, torn down like extract_worker's. */
+    /* Per-thread extraction state, torn down like pp_finish_extract_worker. */
     cbm_destroy_thread_parser();
     cbm_work_arena_release();
     cbm_slab_destroy_thread();
@@ -5493,6 +5493,14 @@ static void k8s_report(uint64_t candidates, int selectors, int refs, int ref_edg
     }
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static _Thread_local bool test_fail_k8s_prep;
+
+void cbm_pipeline_k8s_test_fail_prep_once(void) {
+    test_fail_k8s_prep = true;
+}
+#endif
+
 int cbm_pipeline_pass_k8s(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count) {
     static const k8s_ops_t ops = {
         .cancelled = k8s_cancelled,
@@ -5522,8 +5530,15 @@ int cbm_pipeline_pass_k8s(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
         .files = files,
         .file_count = file_count,
         .bundles = {.charts = cbm_ht_create(0)},
-        .prep = cbm_calloc(CBM_MEM_CLASS_OTHER, K8S_CHUNK * sizeof(*r.prep)),
     };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (test_fail_k8s_prep) {
+        test_fail_k8s_prep = false;
+    } else
+#endif
+    {
+        r.prep = cbm_calloc(CBM_MEM_CLASS_OTHER, K8S_CHUNK * sizeof(*r.prep));
+    }
     if (r.prep) {
         r.workers = cbm_default_worker_count(false);
         if (cbm_rust_k8s_run(&r, ctx, ctx->gbuf, file_count, K8S_CHUNK, &ops)) {

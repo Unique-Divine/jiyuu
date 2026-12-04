@@ -2,7 +2,10 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
+use crate::go_eval::native::{
+    TYPE_NAMED, TYPE_TEMPLATE, Type, TypeView, cbm_type_unknown, view_type,
+};
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::BorrowedNode as Node;
 use crate::php_expr::{cbm_php_eval_expression, first_return, template_value};
 use crate::php_names::{ScopeView, cbm_php_scope_view};
@@ -12,16 +15,21 @@ use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_php_is_receiver_type(ty: Type) -> bool;
 }
 
-struct Bindings {
+pub(crate) struct Bindings {
     ctx: *mut PhpContext,
     view: ScopeView,
 }
 
 impl Bindings {
+    /// # Safety
+    /// The resolver context and scope must stay live through the binding.
+    pub(crate) unsafe fn new(ctx: *mut PhpContext) -> Self {
+        let view = unsafe { cbm_php_scope_view(ctx) };
+        Self { ctx, view }
+    }
+
     fn name(&self, node: Node<'_>) -> *const c_char {
         unsafe { variable_name(self.ctx, node) }
     }
@@ -36,7 +44,7 @@ impl Bindings {
         unsafe { cbm_php_eval_expression(self.ctx, node.as_raw()) }
     }
 
-    fn assignment(&self, node: Node<'_>) {
+    pub(crate) fn assignment(&self, node: Node<'_>) {
         let (Some(left), Some(right)) =
             (node.field(c"left"), node.field(c"right"))
         else {
@@ -54,9 +62,14 @@ impl Bindings {
             TypeView::Unknown => return,
             TypeView::Builtin(builtin) if builtin == c"null" => {
                 let previous =
-                    unsafe { cbm_scope_lookup(self.view.scope, name) };
+                    unsafe { cbm_scope_lookup(self.view.scope.cast(), name) };
                 // Preserve the existing PHPDoc type when the variable is initialized to null.
-                if unsafe { cbm_php_is_receiver_type(previous) } {
+                if !previous.is_null()
+                    && matches!(
+                        unsafe { (*previous).kind },
+                        TYPE_NAMED | TYPE_TEMPLATE
+                    )
+                {
                     return;
                 }
             }
@@ -86,7 +99,7 @@ impl Bindings {
         unsafe { cbm_type_unknown() }
     }
 
-    fn foreach(&self, node: Node<'_>) {
+    pub(crate) fn foreach(&self, node: Node<'_>) {
         let mut children = node.named_children().take_while(|child| {
             !matches!(
                 child.kind().to_bytes(),
@@ -122,7 +135,7 @@ impl Bindings {
         }
     }
 
-    fn catch(&self, node: Node<'_>) {
+    pub(crate) fn catch(&self, node: Node<'_>) {
         let mut caught_type = None;
         let mut variable = None;
         for child in node.named_children() {
@@ -152,18 +165,5 @@ impl Bindings {
                 },
             );
         self.bind(name, ty);
-    }
-}
-
-/// # Safety
-/// The context and its parsed statement must stay live through this binding.
-pub(crate) unsafe fn bind_statement(ctx: *mut PhpContext, node: Node<'_>) {
-    let view = unsafe { cbm_php_scope_view(ctx) };
-    let pass = Bindings { ctx, view };
-    match node.kind().to_bytes() {
-        b"assignment_expression" => pass.assignment(node),
-        b"foreach_statement" => pass.foreach(node),
-        b"catch_clause" => pass.catch(node),
-        _ => {}
     }
 }

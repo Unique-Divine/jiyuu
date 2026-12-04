@@ -221,8 +221,9 @@ a file this import modifies.
   the asset names to Mori's releases.
 - Effect here: [jiyuu#163](https://github.com/Unique-Divine/jiyuu/pull/163)
   dropped the installer from the release archives. `scripts/smoke-local.sh`
-  still expects it; no Jiyuu recipe runs that script. The binary's `update`
-  command handles an archive with no installer beside the binary.
+  stages the same archive members as `scripts/package-release.sh`.
+  The smoke suite exercises release download and checksum verification alongside
+  the binary's agent setup and update commands.
 
 ### `scripts/setup.sh` and `scripts/setup-windows.ps1`
 
@@ -444,10 +445,8 @@ past upstream PRs, replayed by Step 0z2 without opening the files).
 
 ## Follow-Ups
 
-- [ ] Rewrite or remove the upstream scripts that still fetch or run the
-  excluded installers: `scripts/smoke-local.sh` and
-  `scripts/smoke-wrappers.sh` (stage `install.sh` in the release fixture),
-  and Phase 13 of `scripts/smoke-test.sh` (skips without `install.sh`).
-  `scripts/setup.sh` and `scripts/setup-windows.ps1` are removed.
-  - Why: no Jiyuu recipe or Step 0 check runs them, so they fail only when
-    called by hand; the removed Steps 0h and 0y3 were their only checks.
+- [x] Align the local smoke fixture with Mori's release archive and retire
+  the upstream installer and wrapper smoke phases. To inspect or restore
+  their upstream versions, use the upstream commit listed at the start of this file
+  and extract `scripts/smoke-wrappers.sh`, `scripts/smoke-test.sh` or
+  `scripts/smoke-local.sh` with `git archive`.

@@ -4,15 +4,11 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
 
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::cbm_arena_strndup;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
-    fn kotlin_lsp_add_import(
+    pub(crate) fn kotlin_lsp_add_import(
         ctx: *mut c_void,
         local: *const c_char,
         target: *const c_char,
@@ -20,7 +16,7 @@ unsafe extern "C" {
     );
 }
 
-const UNKNOWN: c_int = 0;
+pub(crate) const UNKNOWN: c_int = 0;
 const WILDCARD: c_int = 4;
 
 fn source_text<'a>(
@@ -68,7 +64,7 @@ fn alias(text: &[u8]) -> Option<&[u8]> {
 /// The caller supplies a live arena, a node from the matching live tree,
 /// and a source buffer that covers the node's byte range.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_parse_package_header(
+pub(crate) unsafe extern "C" fn cbm_kotlin_parse_package_header(
     arena: *mut c_void,
     source: *const u8,
     len: usize,
@@ -85,8 +81,11 @@ unsafe extern "C" fn cbm_kotlin_parse_package_header(
             return c"".as_ptr();
         };
         cbm_ffi_mark_written(name.as_ptr().cast(), name.len());
-        let copied =
-            cbm_arena_strndup(arena, name.as_ptr().cast(), name.len() - 1);
+        let copied = cbm_arena_strndup(
+            arena.cast(),
+            name.as_ptr().cast(),
+            name.len() - 1,
+        );
         if copied.is_null() {
             c"".as_ptr()
         } else {
@@ -100,7 +99,7 @@ unsafe extern "C" fn cbm_kotlin_parse_package_header(
 /// The caller lends a live Kotlin context, its source buffer, and a node
 /// in the corresponding live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_parse_import_directive(
+pub(crate) unsafe extern "C" fn cbm_kotlin_parse_import_directive(
     ctx: *mut c_void,
     source: *const u8,
     len: usize,

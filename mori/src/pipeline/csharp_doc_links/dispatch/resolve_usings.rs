@@ -1,10 +1,10 @@
 //! Resolve using targets and publish outer scope indexes before their children.
 
-use super::super::scope::{Region, Using, UsingIndex};
+use super::super::scope::{Using, UsingIndex};
 use super::super::{MAX_SEGMENTS, Segment, path as parse_path};
 use super::{
-    AMBIGUOUS, Context, Lookup, NONE, PATH_NAMESPACE, PATH_RESULT, PATH_TYPE,
-    UNRESOLVED, borrowed,
+    AMBIGUOUS, Context, File, Lookup, NONE, PATH_NAMESPACE, PATH_RESULT,
+    PATH_TYPE, UNRESOLVED, Unit, borrowed,
 };
 use crate::ffi_output;
 use std::ffi::{CStr, c_int, c_void};
@@ -14,26 +14,7 @@ use std::{ptr, slice};
 const AMBIGUOUS_ENTITY: c_int = -2;
 
 #[repr(C)]
-struct UnitScope {
-    group: c_int,
-    usings: *mut Using,
-    count: c_int,
-    open: *mut bool,
-    index: *mut UsingIndex,
-}
-
-#[repr(C)]
-struct FileScope {
-    regions: *mut Region,
-    count: c_int,
-    usings: *mut Using,
-}
-
-#[repr(C)]
 struct UsingApi {
-    unit: unsafe extern "C" fn(*mut c_void, c_int) -> UnitScope,
-    file: unsafe extern "C" fn(*mut c_void, c_int) -> FileScope,
-    context: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut Context),
     open_namespace: unsafe extern "C" fn(*const c_void, c_int) -> bool,
     index_scope: unsafe extern "C" fn(
         *mut c_void,
@@ -48,9 +29,11 @@ struct UsingApi {
 #[repr(C)]
 struct Inputs {
     index: *mut c_void,
-    work: *mut c_void,
+    memo: *mut c_void,
     files: c_int,
     units: c_int,
+    file_rows: *const File,
+    unit_rows: *mut Unit,
 }
 
 struct Resolver<'a> {
@@ -123,7 +106,10 @@ impl Resolver<'_> {
     }
 
     fn unit(&self, id: c_int) -> bool {
-        let unit = unsafe { (self.api.unit)(self.input.index, id) };
+        // SAFETY: The build owns each live unit row and its directive index.
+        let unit = unsafe { self.input.unit_rows.add(id as usize) };
+        let (group, usings, count) =
+            unsafe { ((*unit).group, (*unit).usings, (*unit).using_count) };
         let context = Context {
             index: self.input.index,
             file_index: 0,
@@ -132,56 +118,69 @@ impl Resolver<'_> {
             member: NONE,
             region: 0,
             unit: id,
-            group: unit.group,
+            group,
             product: false,
             global: true,
             skip_region: NONE,
             passed_over: ptr::null_mut(),
             memo: ptr::null_mut(),
         };
-        borrowed(&context);
-        for i in 0..unit.count as usize {
+        for i in 0..count as usize {
             // SAFETY: Unit directives and their open flag live in the index.
             unsafe {
-                let directive = unit.usings.add(i);
+                let directive = usings.add(i);
                 self.target(directive, &context);
-                *unit.open = *unit.open || self.opens(&*directive);
+                (*unit).open = (*unit).open || self.opens(&*directive);
             }
         }
         unsafe {
-            ffi_output::written(unit.usings, unit.count as usize);
+            ffi_output::written(usings, count as usize);
             (self.api.index_scope)(
                 self.input.index,
-                unit.usings,
-                unit.count,
-                unit.index,
+                usings,
+                count,
+                &raw mut (*unit).using_index,
             )
         }
     }
 
+    fn file_context(&self, id: c_int, region: c_int) -> Context {
+        let input = self.input;
+        // SAFETY: The file and its unit belong to the live using index build.
+        let mut context = unsafe {
+            Context::at(
+                input.index,
+                input.file_rows.add(id as usize),
+                input.unit_rows,
+                id,
+                region,
+                NONE,
+            )
+        };
+        context.product = false;
+        context.global = region == 0;
+        context.skip_region = region;
+        context.memo = input.memo;
+        context
+    }
+
     fn file(&self, id: c_int) -> bool {
-        let file = unsafe { (self.api.file)(self.input.index, id) };
-        for i in 0..file.count as usize {
+        // SAFETY: The build provides the live file row for this ID.
+        let (regions, count, directives) = unsafe {
+            let file = &*self.input.file_rows.add(id as usize);
+            (file.regions, file.region_count, file.usings)
+        };
+        for i in 0..count as usize {
             // SAFETY: The file stores initialized regions in ancestor order.
-            let region = unsafe { file.regions.add(i) };
+            let region = unsafe { regions.add(i) };
             let (lo, hi) =
                 unsafe { ((*region).using_start, (*region).using_end) };
             for j in lo..hi {
-                let mut context = MaybeUninit::uninit();
-                unsafe {
-                    (self.api.context)(
-                        self.input.work,
-                        id,
-                        i as c_int,
-                        context.as_mut_ptr(),
-                    )
-                };
-                // SAFETY: The context builder fills every field for this file and region.
-                let context = unsafe { context.assume_init() };
-                self.target(unsafe { file.usings.add(j as usize) }, &context);
+                let context = self.file_context(id, i as c_int);
+                self.target(unsafe { directives.add(j as usize) }, &context);
             }
             let usings = if lo < hi {
-                unsafe { file.usings.add(lo as usize) }
+                unsafe { directives.add(lo as usize) }
             } else {
                 ptr::null()
             };
@@ -200,20 +199,20 @@ impl Resolver<'_> {
                 return false;
             }
         }
-        for i in 0..file.count as usize {
-            let region = unsafe { file.regions.add(i) };
+        for i in 0..count as usize {
+            let region = unsafe { regions.add(i) };
             let (parent, lo, hi) = unsafe {
                 ((*region).parent, (*region).using_start, (*region).using_end)
             };
             let inherited =
-                i > 0 && unsafe { (*file.regions.add(parent as usize)).open };
+                i > 0 && unsafe { (*regions.add(parent as usize)).open };
             let open = inherited
                 || (lo..hi).any(|j| unsafe {
-                    self.opens(&*file.usings.add(j as usize))
+                    self.opens(&*directives.add(j as usize))
                 });
             unsafe { (*region).open = open };
         }
-        unsafe { ffi_output::written(file.regions, file.count as usize) };
+        unsafe { ffi_output::written(regions, count as usize) };
         true
     }
 }
@@ -230,35 +229,32 @@ unsafe extern "C" fn mori_cs_doclink_resolve_usings(
     if !(0..input.units).all(|id| resolver.unit(id)) {
         return false;
     }
-    unsafe { (api.memo_start)(input.work) };
+    unsafe { (api.memo_start)(input.memo) };
     let ok = (0..input.files).all(|id| resolver.file(id));
-    unsafe { (api.memo_finish)(input.work) };
+    unsafe { (api.memo_finish)(input.memo) };
     ok
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_base(
-    lookup: *const Lookup,
-    context: *const Context,
-    written: *const u8,
-    length: usize,
-) -> c_int {
-    // SAFETY: The caller keeps the lookup context and base-name span live for the call.
-    let (lookup, context, name) =
-        unsafe { (&*lookup, &*context, slice::from_raw_parts(written, length)) };
-    let mut segments =
-        [const { MaybeUninit::<Segment>::uninit() }; MAX_SEGMENTS];
-    let Some((count, global)) = written_name(name, &mut segments) else {
-        return NONE;
-    };
-    let segments =
-        unsafe { slice::from_raw_parts(segments.as_ptr().cast(), count) };
-    let at = Context { global, ..*context };
-    borrowed(&at);
-    let target = lookup.resolve_path(&at, segments, false);
-    if target.status == PATH_TYPE {
-        target.entity
-    } else {
-        NONE
+impl Lookup {
+    pub(in crate::csharp_doc_links) fn resolve_base(
+        &self,
+        context: &Context,
+        name: &[u8],
+    ) -> c_int {
+        let mut segments =
+            [const { MaybeUninit::<Segment>::uninit() }; MAX_SEGMENTS];
+        let Some((count, global)) = written_name(name, &mut segments) else {
+            return NONE;
+        };
+        let segments =
+            unsafe { slice::from_raw_parts(segments.as_ptr().cast(), count) };
+        let at = Context { global, ..*context };
+        borrowed(&at);
+        let target = self.resolve_path(&at, segments, false);
+        if target.status == PATH_TYPE {
+            target.entity
+        } else {
+            NONE
+        }
     }
 }

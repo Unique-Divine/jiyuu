@@ -13,7 +13,7 @@ mod unit_memo;
 mod using_memo;
 mod using_scan;
 
-use super::{Reference, Segment};
+use super::{Reference, Segment, scope::files::File, units::Unit};
 use crate::{ffi_output, native_graph_buffer::Node};
 use outcomes::OutcomeApi;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -82,7 +82,41 @@ pub(super) struct Context {
     global: bool,
     skip_region: c_int,
     pub(super) passed_over: *mut bool,
-    memo: *mut c_void,
+    pub(super) memo: *mut c_void,
+}
+
+impl Context {
+    pub(super) unsafe fn at(
+        index: *const c_void,
+        file: *const File,
+        units: *const Unit,
+        file_index: c_int,
+        region: c_int,
+        enclosing_type: c_int,
+    ) -> Self {
+        // SAFETY: The file and any unit it names belong to the live lookup index.
+        let (unit, product) = unsafe { ((*file).unit, !(*file).test) };
+        let group = if unit >= 0 {
+            unsafe { (*units.add(unit as usize)).group }
+        } else {
+            NONE
+        };
+        Self {
+            index,
+            file_index,
+            file: file.cast(),
+            enclosing_type,
+            member: NONE,
+            region,
+            unit,
+            group,
+            product,
+            global: false,
+            skip_region: NONE,
+            passed_over: ptr::null_mut(),
+            memo: ptr::null_mut(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -169,7 +203,7 @@ struct EntityName {
 }
 
 #[repr(C)]
-struct Lookup {
+pub(super) struct Lookup {
     add_types: unsafe extern "C" fn(
         *const Context,
         bool,

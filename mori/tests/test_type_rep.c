@@ -99,6 +99,110 @@ TEST(typerep_optional_is_union_with_none) {
     PASS();
 }
 
+/* ── Equality and alias resolution ──────────────────────────── */
+
+TEST(typerep_alias_equality_uses_qualified_name) {
+    const CBMType integer = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    const CBMType string = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "str"};
+    const char qualified_name[] = "pkg.Value";
+    const char equal_qualified_name[] = "pkg.Value";
+    const CBMType alias = {.kind = CBM_TYPE_ALIAS, .data.alias = {qualified_name, &integer}};
+    const CBMType same_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {equal_qualified_name, &string}};
+    const CBMType different_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {"alt.Value", &integer}};
+
+    ASSERT(cbm_type_equal(&alias, &same_name));
+    ASSERT(!cbm_type_equal(&alias, &different_name));
+    PASS();
+}
+
+TEST(typerep_alias_resolution_stops_after_sixteen_hops) {
+    const CBMType leaf = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    enum { expected_hops = 16 };
+    CBMType aliases[expected_hops + 1];
+    const CBMType *underlying = &leaf;
+    for (int i = 0; i <= expected_hops; i++) {
+        aliases[i] = (CBMType){.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", underlying}};
+        underlying = &aliases[i];
+    }
+
+    ASSERT(cbm_type_resolve_alias(&aliases[expected_hops - 1]) == &leaf);
+    ASSERT(cbm_type_resolve_alias(&aliases[expected_hops]) == &aliases[0]);
+    PASS();
+}
+
+TEST(typerep_union_and_intersection_equality_ignore_order) {
+    const CBMType integer = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    const CBMType string = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "str"};
+    const CBMType *forward[] = {&integer, &string, NULL};
+    const CBMType *reverse[] = {&string, &integer, NULL};
+    CBMType first = {.kind = CBM_TYPE_UNION, .data.union_type = {forward, 2}};
+    CBMType second = {.kind = CBM_TYPE_UNION, .data.union_type = {reverse, 2}};
+
+    ASSERT(cbm_type_equal(&first, &second));
+    first.kind = CBM_TYPE_INTERSECTION;
+    second.kind = CBM_TYPE_INTERSECTION;
+    ASSERT(cbm_type_equal(&first, &second));
+    PASS();
+}
+
+TEST(typerep_structural_kinds_use_identity) {
+    const CBMTypeKind kinds[] = {
+        CBM_TYPE_FUNC, CBM_TYPE_INTERFACE, CBM_TYPE_STRUCT,
+        CBM_TYPE_OBJECT_LIT, CBM_TYPE_MAPPED,
+    };
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        const CBMType left = {.kind = kinds[i]};
+        const CBMType right = left;
+        ASSERT(cbm_type_equal(&left, &left));
+        ASSERT(!cbm_type_equal(&left, &right));
+    }
+    PASS();
+}
+
+TEST(typerep_tuple_equality_is_recursive_and_positional) {
+    const CBMType first = {.kind = CBM_TYPE_NAMED, .data.named = {"pkg.A"}};
+    const CBMType same = first;
+    const CBMType second = {.kind = CBM_TYPE_NAMED, .data.named = {"pkg.B"}};
+    const CBMType reference = {.kind = CBM_TYPE_REFERENCE, .data.reference = {&first}};
+    const CBMType same_reference = {.kind = CBM_TYPE_REFERENCE, .data.reference = {&same}};
+    const CBMType rvalue = {.kind = CBM_TYPE_RVALUE_REF, .data.reference = {&first}};
+    const CBMType *left_values[] = {&reference, &second, NULL};
+    const CBMType *right_values[] = {&same_reference, &second, NULL};
+    const CBMType *reordered_values[] = {&second, &same_reference, NULL};
+    const CBMType left = {.kind = CBM_TYPE_TUPLE, .data.tuple = {left_values, 2}};
+    const CBMType right = {.kind = CBM_TYPE_TUPLE, .data.tuple = {right_values, 2}};
+    const CBMType reordered = {.kind = CBM_TYPE_TUPLE, .data.tuple = {reordered_values, 2}};
+    ASSERT(!cbm_type_equal(&reference, &rvalue));
+    ASSERT(cbm_type_equal(&left, &right));
+    ASSERT(!cbm_type_equal(&left, &reordered));
+    PASS();
+}
+
+TEST(typerep_intersection_membership_allows_reusing_matches) {
+    const CBMType first = {.kind = CBM_TYPE_NAMED, .data.named = {"pkg.A"}};
+    const CBMType second = {.kind = CBM_TYPE_NAMED, .data.named = {"pkg.B"}};
+    const CBMType *duplicates[] = {&first, &first, NULL};
+    const CBMType *distinct[] = {&first, &second, NULL};
+    const CBMType left = {.kind = CBM_TYPE_INTERSECTION, .data.union_type = {duplicates, 2}};
+    const CBMType right = {.kind = CBM_TYPE_INTERSECTION, .data.union_type = {distinct, 2}};
+    ASSERT(cbm_type_equal(&left, &right));
+    ASSERT(!cbm_type_equal(&right, &left));
+    PASS();
+}
+
+TEST(typerep_alias_resolution_handles_null_and_cycles) {
+    const CBMType missing = {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Missing", NULL}};
+    CBMType cycle[3] = {
+        {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.A", &cycle[1]}},
+        {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.B", &cycle[2]}},
+        {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.C", &cycle[0]}},
+    };
+    ASSERT_NULL(cbm_type_resolve_alias(NULL));
+    ASSERT(cbm_type_resolve_alias(&missing) == &missing);
+    ASSERT(cbm_type_resolve_alias(&cycle[0]) == &cycle[1]);
+    PASS();
+}
+
 /* ── LITERAL ───────────────────────────────────────────────────── */
 
 TEST(typerep_literal_int_3) {
@@ -301,6 +405,14 @@ SUITE(type_rep) {
     RUN_TEST(typerep_union_single_member_collapses);
     RUN_TEST(typerep_union_empty_is_unknown);
     RUN_TEST(typerep_optional_is_union_with_none);
+    /* EQUALITY AND ALIAS RESOLUTION */
+    RUN_TEST(typerep_alias_equality_uses_qualified_name);
+    RUN_TEST(typerep_alias_resolution_stops_after_sixteen_hops);
+    RUN_TEST(typerep_union_and_intersection_equality_ignore_order);
+    RUN_TEST(typerep_structural_kinds_use_identity);
+    RUN_TEST(typerep_tuple_equality_is_recursive_and_positional);
+    RUN_TEST(typerep_intersection_membership_allows_reusing_matches);
+    RUN_TEST(typerep_alias_resolution_handles_null_and_cycles);
     /* LITERAL */
     RUN_TEST(typerep_literal_int_3);
     RUN_TEST(typerep_literal_equality_distinguishes_text);

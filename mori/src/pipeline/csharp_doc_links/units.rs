@@ -1,6 +1,7 @@
 //! Group C# files into project directories and project-less source trees.
 
 mod global_usings;
+
 mod projects;
 
 use super::scope::{Using, UsingIndex};
@@ -13,15 +14,22 @@ const NONE: c_int = -1;
 const INITIAL_CAPACITY: c_int = 64;
 
 #[repr(C)]
-struct Unit {
+#[derive(Default)]
+pub(super) struct MsbuildTotals {
+    pub(super) unevaluable: c_int,
+    pub(super) outside: c_int,
+}
+
+#[repr(C)]
+pub(super) struct Unit {
     directory: *const c_char,
-    group: c_int,
+    pub(super) group: c_int,
     reference: bool,
-    usings: *mut Using,
-    using_count: c_int,
+    pub(super) usings: *mut Using,
+    pub(super) using_count: c_int,
     using_capacity: c_int,
-    using_index: UsingIndex,
-    open: bool,
+    pub(super) using_index: UsingIndex,
+    pub(super) open: bool,
 }
 
 #[repr(C)]

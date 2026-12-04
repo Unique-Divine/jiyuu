@@ -22,17 +22,13 @@ child zone.
 
 ## Code Checks
 
-Code checks live in [the shared test workflow](.github/workflows/test.yaml).
+Code checks live in [the shared test workflow](.github/workflows/ci-test.yaml).
 Its `changes` job detects affected projects once. Downstream jobs use those
-outputs in step-level `if` conditions, including checkout and tool setup.
-Unaffected jobs print a reason and succeed. Keep the `test` and `mdtoc-test`
-check names because branch protection requires them.
-
-Add a project's paths and shared dependencies to that job's filters when adding
-checks. Changes to the workflow or root Just recipes run every code check;
-manual dispatch also runs everything. Pull requests and pushes to main or release
-branches use the path filters. Keep workflow-level path restrictions out of this
-workflow so every check reports a result.
+outputs to select checks. Most unaffected jobs print a reason and succeed.
+Keep the `test` and `mdtoc-test` check names because branch protection requires
+them. Add a project's paths and shared dependencies to its filters when adding
+checks. Workflow and root Just changes match the shared path filters. Keep
+workflow-level path restrictions out of Tests so PRs get the required checks.
 
 Python type errors and warnings fail CI, with native diagnostics and summaries
 uploaded as artifacts even when findings fail the check. The report recipes use
@@ -40,6 +36,70 @@ explicit `enforce` mode in CI; their default `report` mode remains available for
 investigation. Environment setup, configuration errors, and checker failures
 fail in both modes. Label validation and privileged issue/label
 automation have separate workflows.
+
+### Mori CI and Stack Landings
+
+A ready PR runs the affected Mori C and linked Rust suites on Ubuntu arm64.
+Routine pushes to `main` omit those two jobs. The daily Tests run at 04:53 UTC
+runs both suites on Ubuntu x64 against `main`. Release branch pushes retain both
+architectures. Tagged releases use the separate Mori release workflow.
+
+Use one PR for a small batch of related changes. Use focused local tests while
+editing and push once after the review round is ready. Use a forward stack when
+its parts need separate review or can be understood more easily as separate PRs.
+
+1. For a stack landing together, put `ci:stack-member` on **every** member,
+   including the tip, while the PRs are drafts. The next ready or synchronize
+   event skips just the heavy Mori C and linked Rust jobs. Label edits alone
+   do not start Tests. If a member will land independently, remove the label
+   and trigger a fresh PR run by moving it from draft to ready.
+2. Record the PRs' reviewed heads, the target base SHA, and the landing tip
+   SHA. Check that the tip contains the target base and each reviewed head.
+   Record the dispatch against the branch at that tip, never against `main`.
+3. Dispatch full Tests once on the landing tip. The default is arm64. When the
+   change touches an ABI, architecture-dependent native flags, platform code,
+   packaging, or a known platform-only failure, record why in the PR and
+   pass `-f mori_both_arches=true`. Require both architectures for that run.
+
+   ```sh
+   gh workflow run ci-test.yaml --ref "$tip_branch"
+   ```
+
+4. Record the full run URL and verify that it succeeded on the exact tip.
+   The latest attempt must show success for `Run candidate grammar and
+   extraction suites` in `Mori C / arm64` and `Check linked` in
+   `jiyuu-mori linked / arm64`. When both architectures were selected, check
+   the same jobs and steps for x64. Require successful job and step results.
+   A skipped job or an unaffected-project result provides no test evidence.
+   Check the base and the member heads again at landing. If they moved,
+   update the candidate and its validation. Follow the usual review and
+   branch protection rules for the merge.
+
+These commands check the latest run attempt. Set `tip_sha` and `run` from
+the landing receipt. Include `"x64"` in `arches` when the PR selects both.
+
+```sh
+arches='["arm64"]'
+gh run view "$run" --repo Unique-Divine/jiyuu \
+  --json event,headSha,status,conclusion,workflowDatabaseId,jobs,url |
+  jq -er --arg tip "$tip_sha" --argjson arches "$arches" '
+    . as $run |
+    select(.workflowDatabaseId == 420922014 and .event == "workflow_dispatch"
+      and .headSha == $tip and .status == "completed" and .conclusion == "success") |
+    select(all($arches[]; . as $arch |
+      all(
+        {job: ("Mori C / " + $arch), step: "Run candidate grammar and extraction suites"},
+        {job: ("jiyuu-mori linked / " + $arch), step: "Check linked"};
+        . as $suite |
+        any($run.jobs[]; .name == $suite.job and .conclusion == "success"
+          and any(.steps[]; .name == $suite.step and .conclusion == "success"))
+      )
+    )) | .url
+  '
+```
+
+The command prints the run URL on success and exits nonzero if the receipt
+is missing a passing suite or the run metadata differs.
 
 ## Path-Managed Labels
 

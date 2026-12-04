@@ -13,6 +13,7 @@ use super::{
         cbm_store_doc_candidates_free, json_string, run_chunks, tokenize,
     },
 };
+use crate::ffi_output;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -171,6 +172,7 @@ fn gated_body<'a>(
 }
 
 fn norm(weights: &[f32]) -> f32 {
+    ffi_output::rows(weights);
     // SAFETY: both pointers have weights.len() readable floats.
     unsafe {
         cbm_semantic_dense_dot(weights.as_ptr(), weights.as_ptr(), weights.len())
@@ -179,39 +181,41 @@ fn norm(weights: &[f32]) -> f32 {
 }
 
 struct Postings {
-    offsets: Vec<usize>,
-    items: Vec<usize>,
+    offsets: Buffer<u32>,
+    items: Buffer<u32>,
 }
 
 impl Postings {
     fn new<'a>(
         count: usize,
         terms: impl Iterator<Item = Terms<'a>> + Clone,
-    ) -> Self {
-        let mut offsets = vec![0; count + 1];
+    ) -> Option<Self> {
+        let mut offsets = Buffer::filled(count.checked_add(1)?, 0_u32)?;
         for terms in terms.clone() {
             for &term in terms.indices {
-                offsets[term as usize + 1] += 1;
+                let offset = &mut offsets[term as usize + 1];
+                *offset = offset.checked_add(1)?;
             }
         }
         for i in 0..count {
-            offsets[i + 1] += offsets[i];
+            offsets[i + 1] = offsets[i + 1].checked_add(offsets[i])?;
         }
-        let mut items = vec![0; offsets[count]];
-        let mut cursor = offsets[..count].to_vec();
+        let mut items = Buffer::filled(offsets[count] as usize, 0)?;
+        let mut cursor = Buffer::from_fn(count, |i| offsets[i])?;
         for (file, terms) in terms.enumerate() {
+            let file = u32::try_from(file).ok()?;
             for &term in terms.indices {
                 let cursor = &mut cursor[term as usize];
-                items[*cursor] = file;
+                items[*cursor as usize] = file;
                 *cursor += 1;
             }
         }
-        Self { offsets, items }
+        Some(Self { offsets, items })
     }
 
-    fn for_term(&self, term: c_int) -> &[usize] {
+    fn for_term(&self, term: c_int) -> &[u32] {
         let t = term as usize;
-        &self.items[self.offsets[t]..self.offsets[t + 1]]
+        &self.items[self.offsets[t] as usize..self.offsets[t + 1] as usize]
     }
 }
 
@@ -341,6 +345,7 @@ fn build_files<'a>(
                 reduce_file_terms(&mut scratch);
                 let (indices, weights): (Vec<_>, Vec<_>) =
                     scratch.iter().map(|term| (term.index, term.weight)).unzip();
+                ffi_output::rows(&indices);
                 let norm = norm(&weights);
                 File {
                     node,
@@ -573,12 +578,16 @@ struct SectionScratch {
 
 impl SectionScratch {
     fn new(functions: usize, files: usize, terms: usize) -> Option<Self> {
+        let weights = Buffer::filled(terms, 0.0)?;
+        let marks = Buffer::filled(terms, -1)?;
+        ffi_output::rows(&weights);
+        ffi_output::rows(&marks);
         Some(Self {
             functions: CandidateScratch::new(functions)?,
             files: CandidateScratch::new(files)?,
             vector: SectionVector {
-                weights: Buffer::filled(terms, 0.0)?,
-                marks: Buffer::filled(terms, -1)?,
+                weights,
+                marks,
                 stamp: -1,
                 norm: 0.0,
             },
@@ -607,6 +616,7 @@ impl<'a, F: Fn(usize) -> (Terms<'a>, f32)> Scores<'_, F> {
                     continue;
                 }
                 for &index in postings {
+                    let index = index as usize;
                     if scratch.visited[index] == section.stamp
                         || !eligible(index)
                     {
@@ -830,13 +840,17 @@ impl Rows {
                 rank: hit.rank,
                 score: f64::from(hit.score),
                 p: cbm_sem_p_2dp(p),
-                evidence: cbm_semantic_doc_strdup(evidence.as_ptr()),
+                evidence: cbm_semantic_doc_strdup(ffi_output::c_str(&evidence)),
             }
         };
         let complete = !(row.section.is_null()
             || row.target.is_null()
             || row.evidence.is_null());
-        unsafe { self.pointer.add(self.len as usize).write(row) };
+        unsafe {
+            let destination = self.pointer.add(self.len as usize);
+            destination.write(row);
+            ffi_output::written(destination, 1);
+        }
         self.initialized += 1;
         self.len += c_int::from(complete);
         complete
@@ -997,6 +1011,16 @@ pub(super) fn publish(
     };
     let mut sections = sections(graph, docs, &files);
     let count = corpus.count() as usize;
+    let Some(function_postings) =
+        Postings::new(count, functions.iter().map(Function::terms))
+    else {
+        return;
+    };
+    let Some(file_postings) =
+        Postings::new(count, files.iter().map(File::terms))
+    else {
+        return;
+    };
     let index = DocIndex {
         corpus,
         files: &files,
@@ -1008,11 +1032,8 @@ pub(super) fn publish(
             .map(|&node| collect_names(corpus, node))
             .collect(),
         norms: functions.iter().map(|f| norm(f.terms().weights)).collect(),
-        function_postings: Postings::new(
-            count,
-            functions.iter().map(Function::terms),
-        ),
-        file_postings: Postings::new(count, files.iter().map(File::terms)),
+        function_postings,
+        file_postings,
     };
     run_chunks(
         workers,

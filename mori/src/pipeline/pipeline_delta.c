@@ -213,6 +213,12 @@ int cbm_delta_purge(cbm_store_t *store, const char *project, const char *const *
     if (!db) {
         return CBM_NOT_FOUND;
     }
+    enum { DELTA_PURGE_PROGRESS_STEPS = 20 };
+    const int chunks = (path_count - 1) / DELTA_IN_CHUNK + 1;
+    const int progress_stride = (chunks - 1) / DELTA_PURGE_PROGRESS_STEPS + 1;
+    char total_buf[CBM_SZ_32];
+    snprintf(total_buf, sizeof(total_buf), "%d", path_count);
+    cbm_log_info("delta.purge.start", "files_total", total_buf);
     for (int off = 0; off < path_count; off += DELTA_IN_CHUNK) {
         int chunk = path_count - off;
         if (chunk > DELTA_IN_CHUNK) {
@@ -239,7 +245,15 @@ int cbm_delta_purge(cbm_store_t *store, const char *project, const char *const *
         if (rc != SQLITE_DONE) {
             return CBM_NOT_FOUND;
         }
+        int chunks_done = off / DELTA_IN_CHUNK + 1;
+        int files_done = off + chunk;
+        if (chunks_done % progress_stride == 0 || files_done == path_count) {
+            char done_buf[CBM_SZ_32];
+            snprintf(done_buf, sizeof(done_buf), "%d", files_done);
+            cbm_log_info("delta.purge.progress", "files_done", done_buf, "files_total", total_buf);
+        }
     }
+    cbm_log_info("delta.purge.done", "files_total", total_buf);
     return 0;
 }
 
@@ -741,8 +755,8 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
         const char *fp = (const char *)sqlite3_column_text(stmt, 4);
         const char *client_props = (const char *)sqlite3_column_text(stmt, 5);
         /* Lines too: a document reference that names a line range binds the
-         * definition holding it (doc_links_md.c), in a re-resolved document as
-         * in a full build. */
+         * definition holding it (markdown_doc_links.rs) during both
+         * document re-resolution and a full build. */
         int start_line = sqlite3_column_int(stmt, 6);
         int end_line = sqlite3_column_int(stmt, 7);
         const char *parent = (const char *)sqlite3_column_text(stmt, 8);

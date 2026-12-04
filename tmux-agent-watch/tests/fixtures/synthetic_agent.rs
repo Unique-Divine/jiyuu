@@ -19,10 +19,13 @@ fn main() {
             }
         }
         "child" => {
-            let status = Command::new("sleep")
+            let mut child = Command::new("sleep")
                 .arg("30")
-                .status()
+                .spawn()
                 .expect("child should start");
+            println!("child ready");
+            io::stdout().flush().expect("stdout should flush");
+            let status = child.wait().expect("child should exit");
             std::process::exit(status.code().unwrap_or(1));
         }
         _ => panic!("unknown synthetic agent mode: {}", mode),

@@ -10,6 +10,7 @@
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "foundation/constants.h"
 #include "foundation/arena.h"
@@ -5590,6 +5591,24 @@ _Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTE
                    CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
                "Rust doc-link preview limits");
 
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
+
 int cbm_store_doc_links_preview(cbm_store_t *s, const char *project,
                                 cbm_doc_link_preview_row_t **out, int *count, bool *table_present) {
     int rc = mori_doc_links_preview(s ? s->db : NULL, project, out, count, table_present,
@@ -7256,12 +7275,16 @@ static int search_name_ranges(const cbm_search_params_t *p, search_name_ranges_t
     return variants;
 }
 
+/* (project, qualified_name) is unique across the store. Break name ties
+ * before paging with stable identities because row IDs change on reindex.
+ * With a fixed project, SQLite can still use idx_nodes_name for the first key. */
+static const char search_page_order[] = " ORDER BY name, project, file_path, qualified_name";
+
 /* Main and count SQL over the name ranges: one UNION ALL arm per range, each
- * the plain WHERE plus its range, so every arm seeks idx_nodes_name. The arms
- * are disjoint and each yields (name, id) order, so ORDER BY 4, 1 (n.name,
- * n.id) merges them without a sort and the per-row degree subqueries run only
- * for rows the page emits; the count sums the per-range counts. On false
- * (allocation, bind slots) nothing is bound and the plain query runs. */
+ * the plain WHERE plus its range, so every arm seeks idx_nodes_name. The
+ * disjoint arms merge by name, sorting ties within each arm. The count sums
+ * the per-range counts. On false (allocation, bind slots) nothing is bound
+ * and the plain query runs. */
 /* Append to buf[0..cap) at *len; false (nothing written past cap) when it
  * does not fit. */
 static bool search_sql_append(char *buf, size_t cap, size_t *len, const char *fmt, ...) {
@@ -7306,7 +7329,8 @@ static bool search_build_ranged_sql(const char *select_cols, const char *where,
                                "n.name < ?%d)",
                                i > 0 ? " + " : "", where, lo, lo + SKIP_ONE);
     }
-    ok = ok && search_sql_append(sql, cap, &sl, " ORDER BY 4, 1 LIMIT %d OFFSET %d", limit, offset);
+    ok = ok && search_sql_append(sql, cap, &sl, "%s LIMIT %d OFFSET %d", search_page_order, limit,
+                                 offset);
     if (!ok) {
         /* Nothing is bound: the caller runs the plain query. */
         *bind_idx = first_bind;
@@ -7411,13 +7435,9 @@ static int store_search(cbm_store_t *s, const cbm_search_params_t *params, cbm_s
     /* Add ORDER BY + LIMIT */
     int limit = params->limit > 0 ? params->limit : CBM_DEFAULT_SEARCH_LIMIT;
     int offset = params->offset;
-    const char *name_col = has_degree_filter ? "name" : "n.name";
-    const char *id_col = has_degree_filter ? "id" : "n.id";
     char order_limit[CBM_SZ_128];
-    /* (name, id) is a unique total order — names are non-unique, and without
-     * the tie-break offset pages are not contractually stable across calls. */
-    snprintf(order_limit, sizeof(order_limit), " ORDER BY %s, %s LIMIT %d OFFSET %d", name_col,
-             id_col, limit, offset);
+    snprintf(order_limit, sizeof(order_limit), "%s LIMIT %d OFFSET %d", search_page_order, limit,
+             offset);
     strncat(sql, order_limit, sizeof(sql) - strlen(sql) - 1);
 
     /* Anchored name pattern: the same rows through idx_nodes_name seeks. */

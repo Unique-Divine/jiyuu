@@ -248,6 +248,28 @@ bool cbm_pipeline_frozen_manifests_equal(cbm_pipeline_t *p, const cbm_file_hash_
                                          int left_count, const cbm_file_hash_t *right,
                                          int right_count);
 
+typedef struct {
+    int (*failure)(const void *);
+    bool (*cancelled)(const void *);
+    unsigned (*diagnostic_flags)(const void *);
+} cbm_frozen_outcome_ops_t;
+
+typedef struct {
+    int (*build)(void *);
+    bool (*equal)(void *);
+    void (*release)(void *);
+    bool (*cancelled)(const void *);
+} cbm_frozen_reconcile_ops_t;
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
+                                           const cbm_frozen_outcome_ops_t *ops);
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops);
+typedef void (*cbm_frozen_outcome_observer_fn)(void *, char phase);
+void cbm_pipeline_test_frozen_outcome_observe(cbm_frozen_outcome_observer_fn observe,
+                                              void *userdata);
+#endif
+
 /* Freeze Swift declaration/extension ownership after all definitions are registered. */
 void cbm_registry_build_swift_owners(cbm_registry_t *registry, const cbm_gbuf_t *graph,
                                      const char *repo_path, char **excluded_dirs,
@@ -323,7 +345,7 @@ void cbm_pxc_test_import_probe_fail_after(int successful_allocations);
  * "no incremental route; continue with a full index" sentinel. */
 #define CBM_PIPELINE_FORCE_FULL_REINDEX (-3)
 
-/* cbm_route_canon_path: cbm.h (route_path.c). */
+/* cbm_route_canon_path is declared in cbm.h and defined in route_path.rs. */
 
 /* A definition's decorator route (def->route_path, e.g. an ASP.NET [HttpGet("x")]
  * action): upsert its Route node and the definition -> Route HANDLES edge. Both
@@ -1235,6 +1257,41 @@ typedef struct {
 int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                             CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                             int worker_count, const cbm_parallel_extract_opts_t *opts);
+
+typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
+
+typedef struct {
+    int nodes;
+    int errors;
+} cbm_extract_totals_t;
+
+typedef struct {
+    int abort_preserve;
+    int abort_over_budget;
+    int not_found;
+    bool (*has_buffer)(cbm_extract_aggregate_t *, int worker);
+    int (*merge_buffer)(cbm_extract_aggregate_t *, int worker);
+    cbm_extract_totals_t (*release_buffer)(cbm_extract_aggregate_t *, int worker);
+    void (*finish_merge)(cbm_extract_aggregate_t *, int nodes);
+    int (*diagnostic_count)(cbm_extract_aggregate_t *, int worker);
+    void (*drain_diagnostic)(cbm_extract_aggregate_t *, int worker, int record);
+    void (*release_worker_diagnostics)(cbm_extract_aggregate_t *, int worker);
+    void (*release_diagnostics)(cbm_extract_aggregate_t *);
+    void (*merge_packages)(cbm_extract_aggregate_t *);
+    void (*release_workers)(cbm_extract_aggregate_t *);
+    bool (*declarations_failed)(cbm_extract_aggregate_t *);
+    bool (*over_budget)(cbm_extract_aggregate_t *);
+    bool (*cancelled)(cbm_extract_aggregate_t *);
+    void (*report_failure)(cbm_extract_aggregate_t *, bool declarations);
+    void (*report_success)(cbm_extract_aggregate_t *, int nodes, int errors);
+} cbm_extract_aggregate_ops_t;
+
+int mori_extract_aggregate(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
+                           const cbm_extract_aggregate_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending);
+#endif
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
                          CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                          int worker_count);
@@ -1685,6 +1742,25 @@ typedef struct {
 int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
                         int file_count, int parallel_threshold);
 
+typedef struct {
+    int abort_preserve;
+    int not_found;
+    int (*extract)(cbm_full_build_t *, int workers, bool parallel);
+    int (*cancelled)(cbm_full_build_t *);
+    void (*prune_images)(cbm_full_build_t *);
+    void (*release_stems)(cbm_full_build_t *);
+} cbm_full_extract_ops_t;
+
+int cbm_rust_complete_full_extraction(cbm_full_build_t *run, int workers, bool parallel,
+                                      const cbm_full_extract_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_pipeline_test_full_extract_step_fn)(void *, char, cbm_gbuf_t *);
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+                                         cbm_pipeline_test_full_extract_step_fn observe,
+                                         void *userdata);
+#endif
+
 /* Source publication starts after the staged run and borrows native state.
  * C owns cleanup and file operations. Commit prepares the destination and
  * rolls back a failed rename; finish_noop discards the empty placeholder. */
@@ -1760,25 +1836,16 @@ typedef enum {
 typedef bool (*cbm_index_exact_fn)(void *proof);
 typedef cbm_index_plan_result_t (*cbm_index_plan_fn)(void *proof);
 typedef int (*cbm_index_route_action_fn)(void *proof);
-typedef int (*cbm_index_live_route_fn)(void *proof, bool live_pending, cbm_index_exact_fn exact,
-                                       cbm_index_route_action_fn noop,
-                                       cbm_index_route_action_fn staged);
-typedef cbm_index_route_t (*cbm_index_staged_route_fn)(void *proof, bool force_full_on_mismatch,
-                                                       cbm_index_exact_fn exact,
-                                                       cbm_index_plan_fn plan);
-
-/* Install both callbacks before indexing threads start. C lends each proof
- * context for the synchronous call. For live routing, call exact only when
- * live_pending, then return the selected action's result verbatim. For staged
- * routing, call exact once and call plan at most once, only on a mismatch
- * eligible for closure. C owns all handles and executes the staged decision. */
-void cbm_pipeline_set_index_route(cbm_index_live_route_fn live, cbm_index_staged_route_fn staged);
+/* C lends each proof and its callbacks for a synchronous Rust decision. */
+int cbm_rust_index_live_route(void *proof, bool live_pending, cbm_index_exact_fn exact,
+                              cbm_index_route_action_fn noop, cbm_index_route_action_fn staged);
+cbm_index_route_t cbm_rust_index_staged_route(void *proof, bool force_full_on_mismatch,
+                                              cbm_index_exact_fn exact, cbm_index_plan_fn plan);
 
 /* Route a stage with a loaded manifest, then execute a selected repair. */
 int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
                                  int file_count, const cbm_file_hash_t *baseline_manifest,
-                                 int baseline_count, bool force_full_on_mismatch,
-                                 cbm_index_staged_route_fn choose_route);
+                                 int baseline_count, bool force_full_on_mismatch);
 
 /* The exact no-op test cbm_pipeline_run_incremental routes by, read-only on
  * an already opened generation: true when that generation is current for the
@@ -1896,7 +1963,7 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      and diagram owners agree.
  *  13: a Next.js App Router route handler, the HTTP verb Function a route.ts
  *      / route.js under app/ or src/app/ exports, carries the route_path its
- *      directories name and HANDLES its Route (extract_nextjs.c). An index
+ *      directories name and HANDLES its Route. An index
  *      built before has none of these Routes for its unchanged route files,
  *      so it rebuilds once on upgrade.
  *  14: GraphQL schemas (.graphql, .gql, .graphqls) yield field-path Routes
@@ -1904,8 +1971,11 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      from the gqlgen resolver method or the schema Field
  *      (pass_route_nodes.c). An index built before has none of them for its
  *      unchanged schema files, so it rebuilds once on upgrade.
+ *   15: semantic vectors and SEMANTICALLY_RELATED edges use repository-local
+ *      qualified names. Existing indexes rebuild once to refresh saved vectors
+ *      and edges computed from checkout-dependent project names.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 14 };
+enum { CBM_SEMANTIC_INDEX_VERSION = 15 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;
@@ -2165,22 +2235,206 @@ void cbm_pipeline_lsp_reference_lookup_test_reset(void);
 uint64_t cbm_pipeline_lsp_reference_lookup_test_rows_examined(void);
 #endif
 
+typedef struct {
+    const CBMHashTable *stale;
+    cbm_coverage_row_t *old_rows;
+    int old_count;
+    cbm_file_error_t *errors;
+    int error_count;
+    cbm_coverage_row_t *unresolved;
+    int unresolved_count;
+    char **excluded;
+    int excluded_count;
+    cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool current_complete;
+    bool retained_complete;
+} cbm_closure_coverage_input_t;
+
+typedef struct {
+    const char *recording_status;
+    int count;
+    bool unresolved_complete;
+} cbm_closure_coverage_result_t;
+
+typedef struct {
+    const cbm_coverage_row_t *unresolved;
+    int unresolved_count;
+    const cbm_file_error_t *errors;
+    int error_count;
+    char *const *excluded;
+    int excluded_count;
+    const cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool capture_failed;
+} cbm_full_coverage_input_t;
+
+typedef struct {
+    const char *recording_status;
+    int count;
+    bool unresolved_complete;
+} cbm_full_coverage_result_t;
+
+typedef struct cbm_staged_run cbm_staged_run_t;
+
+typedef struct {
+    int force_full_reindex;
+    int (*prepare)(cbm_staged_run_t *);
+    int (*discover)(cbm_staged_run_t *);
+    int (*snapshot)(cbm_staged_run_t *);
+    int (*try_incremental)(cbm_staged_run_t *);
+    int (*rediscover)(cbm_staged_run_t *);
+    int (*build_full)(cbm_staged_run_t *);
+    void (*cleanup)(cbm_staged_run_t *);
+} cbm_staged_run_ops_t;
+
+int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
+
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
+    int (*frozen)(cbm_staged_run_t *);
+    int (*promoted)(cbm_staged_run_t *);
+    int (*ordinary)(cbm_staged_run_t *);
+} cbm_staged_snapshot_ops_t;
+
+int cbm_rust_staged_snapshot(cbm_staged_run_t *run, bool frozen, bool promoted,
+                             const cbm_staged_snapshot_ops_t *ops);
+
+typedef struct cbm_final_manifest_gate cbm_final_manifest_gate_t;
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
+    void (*before_manifest)(cbm_final_manifest_gate_t *);
+    int (*build)(cbm_final_manifest_gate_t *);
+    bool (*equal_ordinary)(cbm_final_manifest_gate_t *);
+    bool (*equal_frozen)(cbm_final_manifest_gate_t *);
+    void (*mark_frozen_mismatch)(cbm_final_manifest_gate_t *);
+    void (*report_build_error)(cbm_final_manifest_gate_t *);
+    void (*report_mismatch)(cbm_final_manifest_gate_t *);
+    void (*release)(cbm_final_manifest_gate_t *);
+} cbm_final_manifest_gate_ops_t;
+
+int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
+                             const cbm_final_manifest_gate_ops_t *ops);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
+                                                 const char *const **, int *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **paths;
+    int path_count;
+    int changed_count;
+    char **dependents;
+    int dependent_count;
+    const char *preseed;
+    bool fail_alloc;
+    bool fail_growth;
+    cbm_closure_variant_test_query_fn query;
+    void (*observe)(void *, char);
+    void *userdata;
+} cbm_closure_variant_test_input_t;
+
+typedef void (*cbm_closure_variant_test_report_fn)(void *, const char *, const CBMHashTable *);
+bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
+                                        cbm_closure_variant_test_report_fn report);
+
+typedef void (*cbm_closure_member_test_observer_fn)(void *, char, const char *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **changed_paths;
+    int changed_count;
+    int deleted_count;
+    char **dependents;
+    int dependent_count;
+    char **line_docs;
+    int line_doc_count;
+    cbm_doc_link_row_t *rows;
+    int row_count;
+    const char *preseed;
+    const char *removed_name;
+    const char *variant_path;
+    const char *variant_decline;
+    cbm_closure_member_test_observer_fn observe;
+    void *userdata;
+} cbm_closure_members_test_input_t;
+
+/* The membership table is borrowed during the report. */
+typedef void (*cbm_closure_members_test_report_fn)(void *, const char *decline,
+                                                   const CBMHashTable *members,
+                                                   int row_dependents);
+bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
+                                       cbm_closure_members_test_report_fn report);
+
+typedef void (*cbm_surface_partition_test_observer_fn)(void *, char, const cbm_lsp_surface_row_t *,
+                                                       const cbm_lsp_surface_row_t *);
+typedef struct {
+    char **paths;
+    int changed_count;
+    int deleted_count;
+    cbm_lsp_surface_row_t *stored;
+    int stored_count;
+    cbm_lsp_surface_row_t *fresh;
+    int fresh_count;
+    bool fail_target_alloc;
+    bool fail_name_check;
+    cbm_surface_partition_test_observer_fn observe;
+    void *userdata;
+} cbm_surface_partition_test_input_t;
+typedef struct {
+    const char *decline;
+    const char *const *dep_targets;
+    const char *const *body_targets;
+    const CBMHashTable *removed_names;
+    int dep_count;
+    int body_count;
+    int surface_changed;
+    bool deleted_scope_changed;
+} cbm_surface_partition_test_result_t;
+
+/* Target arrays and removed names are borrowed only during this callback. */
+typedef void (*cbm_surface_partition_test_result_fn)(void *,
+                                                     const cbm_surface_partition_test_result_t *);
+bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
+                                         cbm_surface_partition_test_result_fn result);
+typedef void (*cbm_surface_partition_decline_fn)(void *, const char *decline);
+void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+                                                      void *userdata);
+
+typedef void (*cbm_final_manifest_step_fn)(void *, char);
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+                                                   void *userdata);
+
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
     CBM_INCREMENTAL_ROUTE_NOOP,
     CBM_INCREMENTAL_ROUTE_FORCED_FULL,
-    CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL,
     CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
 } cbm_incremental_route_t;
 
 /* Deterministic one-shot fault injection for the incremental-parallel result
  * cache allocation. Reset explicitly so one test cannot affect another. */
 void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void);
-void cbm_pipeline_incremental_test_force_legacy_partial_once(void);
+void cbm_pipeline_incremental_test_fatal_plan_once(void);
+void cbm_pipeline_incremental_test_fail_purge_sql_once(void);
+bool cbm_pipeline_incremental_test_purge_sql_failed(void);
+bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
+/* Observe prepare, clone, writable open, snapshot, and finish on one closure.
+ * The optional clone path lets a fixture exercise the real copy failure. */
+typedef void (*cbm_pipeline_test_stage_step_fn)(void *userdata, char step, const char *stage);
+void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
+                                                   cbm_pipeline_test_stage_step_fn observe,
+                                                   void *userdata);
 typedef void (*cbm_pipeline_test_hook_fn)(void *userdata);
 void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_hook_fn hook,
                                                               void *userdata);
@@ -2195,6 +2449,69 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
                                                             void *userdata);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
+
+/* Build the ordered payload before the store can coalesce or sort it. */
+void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, bool rows_available,
+                                        cbm_closure_coverage_result_t *result);
+void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result);
+
+typedef enum {
+    CBM_TEST_ABSENT_NO_FAULT = 0,
+    CBM_TEST_ABSENT_INIT_DELETED,
+    CBM_TEST_ABSENT_INIT_SKIPPED,
+    CBM_TEST_ABSENT_GROW_DELETED,
+    CBM_TEST_ABSENT_GROW_SKIPPED,
+    CBM_TEST_ABSENT_COPY_SKIPPED_PATH,
+    CBM_TEST_ABSENT_COPY_SKIPPED_HASH,
+    CBM_TEST_ABSENT_COPY_DELETED_PATH,
+} cbm_test_absent_fault_t;
+
+typedef struct {
+    cbm_test_absent_fault_t fault;
+    int fail_after;
+    int (*probe_error)(void *, const char *);
+    void (*observe_probe)(void *, const char *, int);
+    void *userdata;
+} cbm_test_absent_files_t;
+
+bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                             int file_count, const cbm_file_hash_t *stored,
+                                             int stored_count, const cbm_test_absent_files_t *test,
+                                             char ***out_deleted, int *out_deleted_count,
+                                             cbm_file_hash_t **out_mode_skipped,
+                                             int *out_mode_skipped_count);
+void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after);
+bool cbm_pipeline_incremental_test_deleted_copy_failed(void);
+
+/* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
+ * the native transaction; uppercase 'A' reports its actual result. */
+typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int result,
+                                                cbm_store_t *staging);
+void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
+                                              void *userdata);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]);
+
+/* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
+typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);
+void cbm_pipeline_incremental_test_rebuild_once(char fault,
+                                                cbm_pipeline_test_rebuild_step_fn observe,
+                                                void *userdata);
+void cbm_pipeline_k8s_test_fail_prep_once(void);
+
+/* Observe one closure rehydration using a private staged fault when requested. */
+typedef void (*cbm_pipeline_test_rehydrate_step_fn)(void *userdata, char step, int result);
+void cbm_pipeline_incremental_test_rehydrate_schedule_once(
+    char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata);
+
+/* Observe the assembled definitions from the next rehydration. A negative
+ * worker index selects the control run with no injected failure. */
+typedef void (*cbm_pipeline_test_rehydrate_fn)(void *userdata, int failed_worker,
+                                               const CBMLSPDef *defs, int count);
+void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
+                                                  cbm_pipeline_test_rehydrate_fn observe,
+                                                  void *userdata);
 
 /* Shared persistence-hook plumbing. Tests use the incremental facade above so
  * one reset covers route, extraction, and publication faults. */

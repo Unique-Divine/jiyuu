@@ -5,20 +5,16 @@ use std::ptr::null;
 
 use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
-use crate::native_type_registry::cbm_arena_strndup;
 use crate::native_type_registry::{RegisteredFunc, TypeRegistry};
+use crate::native_type_registry::{
+    cbm_arena_strndup, cbm_registry_lookup_method_by_args,
+};
 use crate::ts_type_text::ffi::mark_written;
 
 type Target = *const RegisteredFunc;
 
 unsafe extern "C" {
     fn ts_eval_expr_type(ctx: *mut c_void, node: RawNode) -> Type;
-    fn cbm_registry_lookup_method_by_args(
-        registry: *const TypeRegistry,
-        receiver: *const c_char,
-        name: *const c_char,
-        count: c_int,
-    ) -> Target;
     fn cbm_registry_lookup_method_by_types(
         registry: *const TypeRegistry,
         receiver: *const c_char,
@@ -59,9 +55,9 @@ impl Arguments {
         };
         if Self::uses_types(count) {
             // SAFETY: The argument node and context stay live through expression evaluation.
-            for (slot, child) in
-                types.iter_mut().zip(unsafe { args.named_children() })
-            {
+            let children = (0..count as u32)
+                .filter_map(|index| unsafe { args.named_child(index) });
+            for (slot, child) in types.iter_mut().zip(children) {
                 *slot = unsafe { ts_eval_expr_type(ctx, child) };
             }
         }

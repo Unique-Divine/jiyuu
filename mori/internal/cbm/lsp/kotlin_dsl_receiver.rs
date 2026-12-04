@@ -20,7 +20,7 @@ unsafe extern "C" {
 /// A non-null method borrows the live context's tree. The caller lends its
 /// arena, which owns the returned null-terminated decorator list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_method_dsl_receiver(
+pub(crate) unsafe extern "C" fn cbm_kotlin_method_dsl_receiver(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     method: &RawNode,

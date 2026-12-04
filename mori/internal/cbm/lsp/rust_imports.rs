@@ -22,6 +22,28 @@ struct ImportTable {
 
 unsafe extern "C" {
     fn cbm_rust_import_table(ctx: *mut c_void) -> ImportTable;
+    fn cbm_rust_use_first_row(ctx: *mut c_void, name: *const c_char) -> c_int;
+}
+
+/// # Safety
+/// A non-null context lends its ordered import table and a live alias string.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn cbm_rust_resolve_use(
+    ctx: *mut c_void,
+    alias: *const c_char,
+) -> *const c_char {
+    if ctx.is_null() || alias.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: A nonnegative native index names the first matching table row.
+    unsafe {
+        let row = cbm_rust_use_first_row(ctx, alias);
+        if row < 0 {
+            return ptr::null();
+        }
+        let table = cbm_rust_import_table(ctx);
+        *(*table.module_paths).add(row as usize)
+    }
 }
 
 /// # Safety
@@ -54,7 +76,7 @@ unsafe fn grow_names(
 /// A non-null context is live and extends its table exclusively. Non-null
 /// names are NUL-terminated and stay live through the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_lsp_add_use(
+pub(super) unsafe extern "C" fn rust_lsp_add_use(
     ctx: *mut c_void,
     local: *const c_char,
     path: *const c_char,
@@ -217,7 +239,7 @@ unsafe fn collect_declaration(
 /// The caller lends a live resolver context, its arena and source buffer,
 /// and a root node borrowed from the matching live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_collect_uses(
+pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
     ctx: *mut c_void,
     arena: *mut c_void,
     source: *const u8,

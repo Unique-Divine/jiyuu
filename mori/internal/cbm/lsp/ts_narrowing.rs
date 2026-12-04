@@ -4,16 +4,14 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_builtin};
+use crate::native_scope::{Scope, cbm_scope_lookup};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     RegisteredType, TypeRegistry, cbm_registry_lookup_type,
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_member_lookup::{Fields, matching_rows};
-use crate::ts_relater::{NAMED, UNION, ViewType};
-use crate::ts_symbols::{Scope, cbm_scope_lookup};
-
-const LITERAL: u32 = 22;
+use crate::ts_relater::{LITERAL, NAMED, UNION, ViewType};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -184,7 +182,7 @@ impl Context {
             let property = CStr::from_ptr(property);
             let literal = CStr::from_ptr(literal).to_bytes();
             let literal = unquote(literal).unwrap_or(literal);
-            let union = cbm_scope_lookup(self.scope.cast(), name);
+            let union = cbm_scope_lookup(self.scope, name);
             let ty = self.union_member(union, property, literal);
             if ty.is_null() {
                 Narrowing::NONE
@@ -363,7 +361,7 @@ impl Flow<'_> {
                 return None;
             }
             let scope = (self.ops.current_scope)(self.types.native);
-            let type_ = cbm_scope_lookup(scope.cast(), name);
+            let type_ = cbm_scope_lookup(scope, name);
             let shape = (self.types.view_type)(type_);
             (shape.kind == UNION).then_some((name, property, type_))
         }

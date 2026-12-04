@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { adminDeleteEnabled, handleAdminDeleteMessage } from "../lib/admin-delete.js";
+import { handleAdminDeleteMessage } from "../lib/admin-delete.js";
 import { createHttpToolHandlers } from "../lib/http-tools.js";
 import { callTool } from "../src/server.js";
 import { stubSlackApi } from "./helpers/slack-api-stub.js";
 
-const envKey = "SLACK_MCP_ENABLE_ADMIN_DELETE";
-const savedOptIn = process.env[envKey];
 const self = "U0SELF0001";
 const workspace = "T0123456789";
 const text = "Covered source text";
@@ -16,19 +14,18 @@ const preview = {
   timestamp: "1796146493.514739",
   expected_author: "U0OTHER002",
 };
-const sha256 = createHash("sha256").update(text).digest("hex");
+const sha256 = createHash("sha256").update(JSON.stringify({
+  attachments: [], blocks: [], files: [], text,
+})).digest("hex");
 const apply = { ...preview, expected_sha256: sha256, apply: true };
 let stub;
 
 afterEach(() => {
   stub?.restore();
   stub = undefined;
-  if (savedOptIn === undefined) delete process.env[envKey];
-  else process.env[envKey] = savedOptIn;
 });
 
 function mock(overrides = {}, message = {}) {
-  process.env[envKey] = "true";
   let deleted = false;
   stub = stubSlackApi({
     "auth.test": { ok: true, team_id: workspace, user_id: self },
@@ -53,14 +50,8 @@ async function payload(args) {
   return JSON.parse((await handleAdminDeleteMessage(args)).content[0].text);
 }
 
-test("admin deletion is off by default and never exposed over HTTP", async () => {
-  delete process.env[envKey];
-  expect(adminDeleteEnabled()).toBe(false);
-  expect((await payload(apply)).code).toBe("admin_delete_disabled");
+test("HTTP does not expose admin deletion", async () => {
   const request = { params: { name: "slack_admin_delete_message", arguments: apply } };
-  const notifier = { getCurrentNotice: () => null };
-  expect(JSON.parse((await callTool(request, { notifier })).content[0].text).code).toBe("unknown_tool");
-  process.env[envKey] = "true";
   const http = createHttpToolHandlers({ ...process.env, SLACK_MCP_ENABLE_UNSAFE_TOOLS: "true" });
   expect((await http.listTools()).tools.some((tool) => tool.name === request.params.name)).toBe(false);
   expect(JSON.parse((await http.callTool(request)).content[0].text).code).toBe("unknown_tool");
@@ -68,7 +59,10 @@ test("admin deletion is off by default and never exposed over HTTP", async () =>
 
 test("admin previews the fingerprint, then deletes and verifies exact absence", async () => {
   mock();
-  expect(await payload(preview)).toMatchObject({ status: "preview", sha256 });
+  const request = { params: { name: "slack_admin_delete_message", arguments: preview } };
+  const notifier = { getCurrentNotice: () => null, takeNotice: () => null };
+  const reply = await callTool(request, { notifier });
+  expect(JSON.parse(reply.content[0].text)).toMatchObject({ status: "preview", content: { text }, sha256 });
   expect(deletes()).toHaveLength(0);
   expect((await payload({ ...preview, apply: true })).code).toBe("invalid_argument");
   expect(deletes()).toHaveLength(0);
@@ -82,12 +76,22 @@ test.each([
   ["non-admin", { "users.info": { ok: true, user: { id: self, is_bot: false } } }, {}, "admin_required"],
   ["different workspace", { "auth.test": { ok: true, team_id: "T9999999999", user_id: self } }, {}, "workspace_mismatch"],
   ["different author", {}, { user: self }, "author_mismatch"],
-  ["changed message", {}, { text: text + " updated" }, "text_mismatch"],
+  ["changed text", {}, { text: text + " updated" }, "content_mismatch"],
   ["parent with replies", {}, { reply_count: 1 }, "thread_has_replies"],
   ["reply", {}, { thread_ts: "1796146430.000001" }, "thread_has_replies"],
 ])("refuses %s before sending chat.delete", async (_scenario, overrides, message, code) => {
   mock(overrides, message);
   expect((await payload(apply)).code).toBe(code);
+  expect(deletes()).toHaveLength(0);
+});
+
+test.each(["blocks", "attachments", "files"])("refuses changed %s after preview", async (field) => {
+  const message = { [field]: [{ id: "before" }] };
+  mock({}, message);
+  const reviewed = await payload(preview);
+  expect(reviewed.content[field]).toEqual([{ id: "before" }]);
+  message[field] = [{ id: "after" }];
+  expect((await payload({ ...apply, expected_sha256: reviewed.sha256 })).code).toBe("content_mismatch");
   expect(deletes()).toHaveLength(0);
 });
 

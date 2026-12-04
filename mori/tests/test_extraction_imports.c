@@ -337,6 +337,7 @@ TEST(r_import_call_rows) {
         {.module_path = "require(nested)", .local_name = "require(nested)"},
         {.module_path = "nested", .local_name = "nested"},
         {.module_path = "dplyr", .local_name = "dplyr"},
+        {.module_path = "stats", .local_name = "stats"},
     };
     ASSERT_TRUE(r_import_rows("box::use(shiny [NS], app/logic/validation[validate_input],\n"
                               "  alias = \"modules/日本語\")\n"
@@ -347,8 +348,10 @@ TEST(r_import_call_rows) {
                               "if (ready) library(require(nested))\n"
                               "require(dplyr)\n"
                               "library('')\n"
+                              "library('', skipped_library)\n"
+                              "box::use('', stats)\n"
                               "other::use(ignored)\n",
-                              expected, 10));
+                              expected, (int)(sizeof(expected) / sizeof(*expected))));
     PASS();
 }
 
@@ -451,6 +454,30 @@ TEST(es_import_commonjs_rows) {
                                "loader.require('ignored'); require(name); require('');\n",
                                CBM_LANG_JAVASCRIPT, "commonjs.cjs", expected,
                                (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_ts_and_tsx_ordered_rows) {
+    static const CBMImport ts[] = {
+        {.module_path = "./config", .local_name = "config", .member = "config"},
+        {.module_path = "./public", .local_name = "public", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import { config } from './config';\n"
+                               "export { setup } from './public';\n",
+                               CBM_LANG_TYPESCRIPT, "entry.ts", ts,
+                               (int)(sizeof(ts) / sizeof(ts[0]))));
+
+    static const CBMImport tsx[] = {
+        {.module_path = "react", .local_name = "React", .is_default = true},
+        {.module_path = "./Button", .local_name = "Button", .is_default = true},
+        {.module_path = "./theme", .local_name = "theme", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import React from 'react';\n"
+                               "import Button from './Button';\n"
+                               "export const App = () => <Button />;\n"
+                               "export { theme } from './theme';\n",
+                               CBM_LANG_TSX, "App.tsx", tsx,
+                               (int)(sizeof(tsx) / sizeof(tsx[0]))));
     PASS();
 }
 
@@ -627,6 +654,12 @@ TEST(csharp_import_using_rows) {
                                    "using System;\r\n"
                                    "namespace Demo { using Test.Nested; class Imports {} }\r\n",
                                    expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(csharp_import_global_qualified_rows) {
+    const CBMImport expected = {.module_path = "global::System", .local_name = "System"};
+    ASSERT_TRUE(csharp_import_rows("using global::System;\n", &expected, 1));
     PASS();
 }
 
@@ -2051,6 +2084,7 @@ SUITE(extraction_imports) {
     RUN_TEST(es_import_static_rows);
     RUN_TEST(es_import_reexport_and_dynamic_rows);
     RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_ts_and_tsx_ordered_rows);
     RUN_TEST(es_import_arkts_rows);
     RUN_TEST(es_import_embedded_rows);
     RUN_TEST(es_import_empty_rows);
@@ -2068,6 +2102,7 @@ SUITE(extraction_imports) {
     RUN_TEST(kotlin_import_long_path_rows);
     RUN_TEST(csharp_import_table);       /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(csharp_import_using_rows);
+    RUN_TEST(csharp_import_global_qualified_rows);
     RUN_TEST(csharp_import_empty_rows);
     RUN_TEST(csharp_import_long_path_rows);
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */

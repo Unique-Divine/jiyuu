@@ -25,6 +25,7 @@
  * the emitted QN string.
  */
 #include "test_framework.h"
+#include "test_resolver_occurrences.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include <stdio.h>
@@ -32,10 +33,6 @@
 #include <string.h>
 
 /* ── Helpers (mirror test_php_lsp.c) ───────────────────────────── */
-
-static bool perl_str_eq(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
 
 static CBMFileResult *extract_perl_at(const char *source, const char *path) {
     return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", path, 0, NULL,
@@ -575,15 +572,6 @@ TEST(perllsp_repeated_inherited_method_calls_join_by_exact_site) {
 
 /* ── Package lookup (Rust package index) ───────────────────────── */
 
-static void perl_print_resolved(const char *side, const CBMFileResult *r) {
-    for (int i = 0; i < r->resolved_calls.count; i++) {
-        const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-        printf("    %s %s -> %s [%s %.2f] %u:%u\n", side, rc->caller_qn ? rc->caller_qn : "(null)",
-               rc->callee_qn ? rc->callee_qn : "(null)", rc->strategy ? rc->strategy : "(null)",
-               rc->confidence, rc->site_start_byte, rc->site_end_byte);
-    }
-}
-
 /* Drop the fixture module prefix so expectations stay short. */
 static const char *perl_short_qn(const char *qn) {
     static const char prefix[] = "test.main.";
@@ -595,7 +583,8 @@ static const char *perl_short_qn(const char *qn) {
 /* Require the resolved calls of `source`, one "caller -> callee strategy
  * confidence start:end" line each, in order. These expectations were the
  * output of the C registry lookup, which matched the Rust package index on
- * every case before the C lookup was deleted. */
+ * the original parity cases before the C lookup was deleted. The Perl
+ * follow-up cases record supported behavior added after that migration. */
 static int perl_assert_resolved_lines(const char *label, const char *source, const char *expected) {
     CBMFileResult *r = extract_perl(source);
     ASSERT_NOT_NULL(r);
@@ -660,7 +649,17 @@ TEST(perllsp_package_lookup_cases) {
          "run -> new perl_method_inherited 0.95 205:217\n"
          "run -> speak perl_method_inherited 0.95 219:228\n"
          "run -> speak perl_method_inherited 0.95 230:244\n"},
-        {"several parents and SUPER",
+        /* SUPER starts at the first parent; ordinary dispatch visits the second. */
+        {"ISA parents and SUPER",
+         "package First; sub first_only { 1 }\n"
+         "package Last; sub last_only { 2 }\n"
+         "package Child;\n"
+         "our @ISA = ('First', 'Last');\n"
+         "sub run { my $self = shift; $self->SUPER::first_only(); $self->SUPER::last_only(); "
+         "Child->last_only; }\n",
+         "run -> first_only perl_method_super 0.95 143:169\n"
+         "run -> last_only perl_method_inherited 0.95 198:214\n"},
+        {"quoted-word parents and SUPER",
          "package First;\n"
          "sub greet { return 1; }\n"
          "package Last;\n"
@@ -674,25 +673,37 @@ TEST(perllsp_package_lookup_cases) {
          "sub none { my $self = shift; return $self->SUPER::missing(); }\n"
          "package main;\n"
          "sub run { my $c = Child->new; $c->greet; $c->only_last; Child->greet; }\n",
+         "greet -> greet perl_method_super 0.95 218:239\n"
          "run -> new perl_method_inherited 0.95 403:413\n"
          "run -> greet perl_method_inherited 0.95 415:424\n"
+         "run -> only_last perl_method_inherited 0.95 426:439\n"
          "run -> greet perl_method_inherited 0.95 441:453\n"},
         {"SUPER without a parent",
          "package Orphan;\n"
          "sub greet { my $self = shift; return $self->SUPER::greet(); }\n"
          "sub empty { my $self = shift; return $self->SUPER::(); }\n",
          ""},
-        {"block packages",
-         "package Base { sub greet { return 1; } }\n"
+        {"block packages and lexical restoration",
+         "package Base { sub base_greet { return 1; } }\n"
+         "package Outer;\n"
          "package Child {\n"
          "    our @ISA = ('Base');\n"
          "    sub new { return bless {}, shift; }\n"
-         "    sub greet { my $self = shift; return $self->SUPER::greet(); }\n"
+         "    package Nested { sub ping { 2 } }\n"
+         "    sub greet { my $self = shift; return $self->SUPER::base_greet(); }\n"
+         "    sub nested { return Nested->ping; }\n"
          "}\n"
-         "sub after_block { my $self = shift; return $self->SUPER::greet(); }\n"
+         "our @ISA = ('Base');\n"
+         "sub after_block { my $self = shift; return $self->SUPER::base_greet(); }\n"
          "package main;\n"
-         "sub run { my $c = Child->new; $c->greet; }\n",
-         ""},
+         "sub run { my $c = Child->new; $c->greet; Child->nested; Outer->after_block; Child->after_block; Outer->greet; }\n",
+         "greet -> base_greet perl_method_super 0.95 221:247\n"
+         "nested -> ping perl_method_inherited 0.95 275:287\n"
+         "after_block -> base_greet perl_method_super 0.95 357:383\n"
+         "run -> new perl_method_inherited 0.95 419:429\n"
+         "run -> greet perl_method_inherited 0.95 431:440\n"
+         "run -> nested perl_method_inherited 0.95 442:455\n"
+         "run -> after_block perl_method_inherited 0.95 457:475\n"},
         {"reopened package",
          "package Base;\n"
          "sub greet { return 1; }\n"
@@ -798,101 +809,8 @@ TEST(perllsp_package_lookup_super_before_first_package) {
     return perl_assert_resolved_lines("SUPER before the first package", source, "");
 }
 
-/* Read a resolver fixture relative to the mori/ directory the runner uses. */
-static char *perl_read_fixture(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return NULL;
-    char *buf = NULL;
-    long len = -1;
-    if (fseek(f, 0, SEEK_END) == 0)
-        len = ftell(f);
-    if (len >= 0 && fseek(f, 0, SEEK_SET) == 0)
-        buf = malloc((size_t)len + 1);
-    if (buf && fread(buf, 1, (size_t)len, f) == (size_t)len) {
-        buf[len] = '\0';
-    } else {
-        free(buf);
-        buf = NULL;
-    }
-    fclose(f);
-    return buf;
-}
-
-/* resolver_acceptance.rs checks the Perl rows of expected.tsv in the graph,
- * which merges repeated calls into one CALLS edge. Check each listed span
- * here: every occurrence needs its own resolved call. */
-static int perl_assert_fixture_occurrences(void) {
-    char *table = perl_read_fixture("tests/fixtures/resolver/expected.tsv");
-    ASSERT_NOT_NULL(table);
-    int rows = 0;
-    char *save_row = NULL;
-    for (char *row = strtok_r(table, "\n", &save_row); row; row = strtok_r(NULL, "\n", &save_row)) {
-        char *col[7] = {0};
-        int n = 0;
-        for (char *p = row; n < 7;) {
-            col[n++] = p;
-            char *tab = strchr(p, '\t');
-            if (!tab)
-                break;
-            *tab = '\0';
-            p = tab + 1;
-        }
-        size_t path_len = strlen(col[0]);
-        if (row[0] == '#' || path_len < 3 || strcmp(col[0] + path_len - 3, ".pl") != 0)
-            continue;
-        ASSERT_EQ(n, 7);
-        rows++;
-
-        char path[256];
-        snprintf(path, sizeof(path), "tests/fixtures/resolver/%s", col[0]);
-        char *source = perl_read_fixture(path);
-        ASSERT_NOT_NULL(source);
-        char module[128];
-        snprintf(module, sizeof(module), "test.%.*s.main", (int)strcspn(col[0], "/"), col[0]);
-        char caller[256];
-        char callee[256];
-        snprintf(caller, sizeof(caller), "%s.%s", module, col[1]);
-        snprintf(callee, sizeof(callee), "%s.%s", module, col[2]);
-
-        CBMFileResult *r = extract_perl_at(source, col[0]);
-        ASSERT_NOT_NULL(r);
-        int spans = 0;
-        int matched = 0;
-        char *save_span = NULL;
-        for (char *span = strtok_r(col[4], ",", &save_span); span;
-             span = strtok_r(NULL, ",", &save_span)) {
-            unsigned start = 0;
-            unsigned end = 0;
-            ASSERT_EQ(sscanf(span, "%u:%u", &start, &end), 2);
-            spans++;
-            for (int i = 0; i < r->resolved_calls.count; i++) {
-                const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-                if (rc->kind == CBM_RESOLVED_INVOCATION && rc->site_start_byte == start &&
-                    rc->site_end_byte == end && perl_str_eq(rc->caller_qn, caller) &&
-                    perl_str_eq(rc->callee_qn, callee)) {
-                    matched++;
-                    break;
-                }
-            }
-        }
-        if (matched != spans) {
-            printf("  %s: %d of %d spans resolve %s -> %s\n", col[0], matched, spans, caller,
-                   callee);
-            perl_print_resolved("got ", r);
-        }
-        cbm_free_result(r);
-        free(source);
-        ASSERT_GT(spans, 1);
-        ASSERT_EQ(matched, spans);
-    }
-    free(table);
-    ASSERT_GT(rows, 0);
-    return 0;
-}
-
 TEST(perllsp_fixture_occurrences_resolve_by_site) {
-    return perl_assert_fixture_occurrences();
+    return assert_resolver_fixture_occurrences(CBM_LANG_PERL, ".pl");
 }
 
 TEST(perllsp_coderef_order_and_usage_by_site) {
@@ -908,6 +826,7 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
     ASSERT_NOT_NULL(r);
     ASSERT_EQ(r->resolved_calls.count, 4);
 
+    unsigned direct_starts[2];
     const char *site = strstr(source, "accept(\\&target)");
     for (int i = 0; i < 4; i += 2) {
         ASSERT_NOT_NULL(site);
@@ -921,6 +840,7 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
         ASSERT_EQ(ref->kind, CBM_RESOLVED_CALL_REFERENCE);
         ASSERT_EQ(ref->site_start_byte, offset + strlen("accept("));
         ASSERT_EQ(ref->site_end_byte, offset + strlen("accept(\\&target"));
+        direct_starts[i / 2] = ref->site_start_byte;
         ASSERT_STR_EQ(call->caller_qn, "test.main.run");
         ASSERT_STR_EQ(call->callee_qn, "test.main.accept");
         ASSERT_STR_EQ(call->strategy, "perl_function_local");
@@ -931,21 +851,21 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
         site = strstr(site + 1, "accept(\\&target)");
     }
 
-    const char *value = strstr(source, "= \\&target");
-    ASSERT_NOT_NULL(value);
-    unsigned start = (unsigned)(value - source) + 2;
-    int matching_usages = 0;
-    for (int i = 0; i < r->usages.count; i++) {
+    /* Extraction emits direct arguments first. LSP appends the assignment. */
+    const char *assignment = strstr(source, "= \\&target");
+    ASSERT_NOT_NULL(assignment);
+    const unsigned starts[] = {direct_starts[0], direct_starts[1],
+                               (unsigned)(assignment - source) + 2};
+    ASSERT_EQ(r->usages.count, 3);
+    for (int i = 0; i < 3; i++) {
         const CBMUsage *usage = &r->usages.items[i];
-        if (usage->kind == CBM_USAGE_VALUE && usage->site_start_byte == start &&
-            usage->site_end_byte == start + strlen("\\&target") &&
-            perl_str_eq(usage->ref_name, "target") &&
-            perl_str_eq(usage->enclosing_func_qn, "test.main.run")) {
-            matching_usages++;
-        }
+        ASSERT_EQ(usage->kind, i == 2 ? CBM_USAGE_VALUE : CBM_USAGE_CALL_REFERENCE);
+        ASSERT_STR_EQ(usage->ref_name, "target");
+        ASSERT_STR_EQ(usage->enclosing_func_qn, "test.main.run");
+        ASSERT_EQ(usage->site_start_byte, starts[i]);
+        ASSERT_EQ(usage->site_end_byte, starts[i] + strlen("\\&target"));
     }
     cbm_free_result(r);
-    ASSERT_EQ(matching_usages, 1);
     PASS();
 }
 

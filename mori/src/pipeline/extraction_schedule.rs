@@ -140,10 +140,14 @@ impl Schedule<'_> {
             }
         }
 
+        // A full failed reclaim cycle latches futility. Repeating it cost about
+        // 390 seconds per index in the Linux kernel benchmark.
         let futile = self.futile.load(Relaxed);
         if over && !futile {
             if self.cycle_still_over() && !self.futile.swap(true, Relaxed) {
-                // The worker that wins the transition runs the confirmation.
+                // Only the worker that sets the latch confirms. If reclaim
+                // still fails, abandon this attempt and keep serving the old
+                // index (upstream issues 1997 and 832).
                 unsafe { (ops.confirm_futile)() };
                 if self.cycle_still_over() {
                     unsafe { (ops.fail_over_budget)(context) };
@@ -152,7 +156,8 @@ impl Schedule<'_> {
                 }
             }
         } else if !over && !settling && futile {
-            // Re-arm only on a real under-budget reading.
+            // Settling only means a spill is pending. Re-arming on that
+            // reading let a worker start an extra cycle in upstream TSan PR 2202.
             self.futile.store(false, Relaxed);
         }
     }

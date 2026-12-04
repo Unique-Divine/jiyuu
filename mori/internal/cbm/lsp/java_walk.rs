@@ -1,20 +1,21 @@
 //! Walk Java packages, imports, and top-level and nested declarations.
 
 use std::ffi::{CStr, c_char, c_int};
-use std::ptr::null;
+use std::ptr::{copy_nonoverlapping, null};
 
 use crate::go_eval::native::{Type, cbm_type_slice, cbm_type_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_method::cbm_java_method_receiver;
+use crate::java_method::method_receiver;
 use crate::java_statement::{
     Scope, cbm_scope_bind, cbm_scope_push, process_block,
 };
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_sprintf, cbm_java_type_node_text,
+    JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{
+    Arena, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+};
 
 #[repr(C)]
 pub(crate) struct WalkView {
@@ -37,6 +38,14 @@ pub(crate) enum ImportKind {
     StaticOnDemand,
 }
 
+#[repr(C)]
+struct EnclosingClasses {
+    arena: *mut Arena,
+    names: *mut *mut *const c_char,
+    depth: *mut c_int,
+    capacity: *mut c_int,
+}
+
 unsafe extern "C" {
     pub(crate) fn java_lsp_add_import(
         ctx: *mut JavaContext,
@@ -44,11 +53,65 @@ unsafe extern "C" {
         target: *const c_char,
         kind: c_int,
     );
-    fn cbm_java_push_enclosing_class(
-        ctx: *mut JavaContext,
-        class: *const c_char,
-    );
-    fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext);
+    pub(crate) fn cbm_java_walk_view(ctx: *mut JavaContext) -> WalkView;
+    fn cbm_java_enclosing_classes(ctx: *mut JavaContext) -> EnclosingClasses;
+}
+
+/// # Safety
+/// The native context owns the initialized stack. The class name is borrowed
+/// for as long as it remains on the stack.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_push_enclosing_class(
+    ctx: *mut JavaContext,
+    class: *const c_char,
+) {
+    // SAFETY: Native stack storage and the context slots remain live. A
+    // grown array is distinct from the old arena allocation.
+    unsafe {
+        let stack = cbm_java_enclosing_classes(ctx);
+        let depth = *stack.depth as usize;
+        let capacity = *stack.capacity;
+        if depth >= capacity as usize {
+            let new_capacity = if capacity == 0 {
+                8
+            } else {
+                let Some(doubled) = capacity.checked_mul(2) else {
+                    return;
+                };
+                doubled
+            };
+            let entry_size = size_of::<*const c_char>();
+            let names =
+                cbm_arena_alloc(stack.arena, new_capacity as usize * entry_size)
+                    .cast::<*const c_char>();
+            if names.is_null() {
+                return;
+            }
+            if depth != 0 {
+                copy_nonoverlapping(*stack.names, names, depth);
+                cbm_ffi_mark_written(names.cast(), depth * entry_size);
+            }
+            *stack.names = names;
+            *stack.capacity = new_capacity;
+        }
+        let slot = (*stack.names).add(depth);
+        *slot = class;
+        cbm_ffi_mark_written(slot.cast(), size_of::<*const c_char>());
+        *stack.depth += 1;
+    }
+}
+
+/// # Safety
+/// The native context and its stack remain live.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext) {
+    // SAFETY: The context owns the depth slot.
+    unsafe {
+        let stack = cbm_java_enclosing_classes(ctx);
+        if *stack.depth > 0 {
+            *stack.depth -= 1;
+        }
+    }
 }
 
 fn is_type_declaration(kind: &CStr) -> bool {
@@ -125,12 +188,7 @@ impl LocalClassWalk {
             let class = if prefix.is_null() {
                 cbm_arena_strdup(self.arena, name)
             } else {
-                cbm_arena_sprintf(
-                    self.arena.cast(),
-                    c"%s.%s".as_ptr(),
-                    prefix,
-                    name,
-                )
+                cbm_arena_sprintf(self.arena, c"%s.%s".as_ptr(), prefix, name)
             };
             let Some(body) = type_body(node) else {
                 return;
@@ -281,7 +339,7 @@ impl Walk<'_> {
         // raw because block callbacks may read or write the native context.
         unsafe {
             let method = cbm_arena_sprintf(
-                view.arena.cast(),
+                view.arena,
                 c"%s.%s".as_ptr(),
                 *view.class,
                 name,
@@ -350,19 +408,14 @@ impl Walk<'_> {
             {
                 cbm_arena_strdup(view.arena, name).cast_const()
             } else {
-                cbm_arena_sprintf(
-                    view.arena.cast(),
-                    c"%s.%s".as_ptr(),
-                    prefix,
-                    name,
-                )
+                cbm_arena_sprintf(view.arena, c"%s.%s".as_ptr(), prefix, name)
             };
             let superclass =
                 node.field(c"superclass").map_or(null(), |clause| {
                     let ty = self.parse_type(Some(
                         clause.named_children().next().unwrap_or(clause),
                     ));
-                    cbm_java_method_receiver(ty).qn
+                    method_receiver(ty).qn
                 });
             let superclass = if superclass.is_null() {
                 c"java.lang.Object".as_ptr()
@@ -440,4 +493,26 @@ pub(crate) unsafe extern "C" fn cbm_java_walk_file(
             walk.class(node);
         }
     }
+}
+
+/// # Safety
+///
+/// The context and source tree remain live for the entire walk.
+pub(crate) unsafe fn process_file_root(ctx: *mut JavaContext, root: &RawNode) {
+    if !root.is_null() {
+        // SAFETY: The native context owns every slot in the view.
+        unsafe { cbm_java_walk_file(ctx, &cbm_java_walk_view(ctx), root) };
+    }
+}
+
+/// # Safety
+///
+/// The context and source tree remain live for the entire walk.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn java_lsp_process_file(
+    ctx: *mut JavaContext,
+    root: RawNode,
+) {
+    // SAFETY: The tree remains live while the node is borrowed.
+    unsafe { process_file_root(ctx, &root) };
 }

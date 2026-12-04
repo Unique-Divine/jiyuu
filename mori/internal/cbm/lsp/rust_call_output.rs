@@ -24,7 +24,7 @@ struct Output {
     site_start: u32,
     site_end: u32,
     synthetic_count: c_int,
-    inject_synthetic: bool,
+    injection_depth: c_int,
     has_resolved_calls: bool,
 }
 
@@ -129,7 +129,7 @@ impl Output {
                     site_end: self.site_end,
                 },
             );
-            if self.inject_synthetic && self.has_site() {
+            if self.injection_depth > 0 && self.has_site() {
                 self.inject_carrier(ctx, callee);
             }
         }
@@ -211,7 +211,7 @@ unsafe extern "C" fn cbm_rust_inject_synthetic_call(
 /// The caller lends a live context and non-null C strings for the duration
 /// of the lookup, plus exclusive access to its synthetic call array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
+pub(super) unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
     ctx: *mut c_void,
     name: Name,
     callee: Name,
@@ -256,7 +256,7 @@ unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_resolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_resolved(
     ctx: *mut c_void,
     callee: Name,
     strategy: Name,
@@ -284,7 +284,6 @@ pub(super) unsafe fn emit_operator(
     ctx: *mut c_void,
     callee: &CStr,
     range: Option<(u32, u32)>,
-    inject_calls: c_int,
 ) {
     // SAFETY: The context owns both outputs and the callee stays live.
     unsafe {
@@ -297,7 +296,7 @@ pub(super) unsafe fn emit_operator(
             0.88,
             std::ptr::null(),
         );
-        if range.is_some() && inject_calls == 0 {
+        if range.is_some() && output.injection_depth == 0 {
             output.inject_carrier(ctx, callee);
         }
     }
@@ -306,7 +305,7 @@ pub(super) unsafe fn emit_operator(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_unresolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_unresolved(
     ctx: *mut c_void,
     expression: Name,
     reason: Name,
@@ -340,7 +339,7 @@ unsafe extern "C" fn cbm_rust_emit_unresolved(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_reference(
+pub(super) unsafe extern "C" fn cbm_rust_emit_reference(
     ctx: *mut c_void,
     callee: Name,
     reason: Name,

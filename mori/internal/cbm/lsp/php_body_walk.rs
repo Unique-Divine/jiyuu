@@ -1,28 +1,23 @@
 //! Visit PHP body nodes and apply statement and call effects in source order.
 
 use std::ffi::{CStr, c_char, c_int};
-use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_batch::cbm_php_call_site_view;
+use crate::php_call_rows::cbm_php_call_site_view;
 use crate::php_callable_sites::{
     is_first_class_callable, reference_leaf, source_bytes,
 };
 use crate::php_calls::{INVOCATION, REFERENCE, resolve_call};
 use crate::php_doc_comments::{cbm_php_bind_doc_tags, cbm_php_clean_doc};
+use crate::php_expr::eval_named_receiver;
 use crate::php_names::cbm_php_scope_view;
 use crate::php_narrowing::{narrow_assert, narrow_if};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::cbm_php_process_function_scope;
-use crate::php_statement_bindings::bind_statement;
+use crate::php_statement_bindings::Bindings;
 
 unsafe extern "C" {
     fn cbm_php_walk_limit(ctx: *mut PhpContext) -> WalkLimit;
-    fn cbm_php_body_named_receiver(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-        name: &mut *const c_char,
-    ) -> bool;
     fn cbm_php_body_swap_class(
         ctx: *mut PhpContext,
         name: *const c_char,
@@ -109,10 +104,9 @@ impl Walk {
     }
 
     fn rebind_closure(&self, closure: Node<'_>, receiver: Node<'_>) {
-        let mut class = ptr::null();
-        if unsafe {
-            cbm_php_body_named_receiver(self.ctx, receiver.as_raw(), &mut class)
-        } {
+        if let Some(class) =
+            unsafe { eval_named_receiver(self.ctx, receiver.as_raw()) }
+        {
             unsafe {
                 let previous = cbm_php_body_swap_class(self.ctx, class);
                 cbm_php_visit_file_statement(self.ctx, closure.as_raw());
@@ -168,10 +162,14 @@ impl Walk {
                 unsafe { cbm_php_process_function_scope(self.ctx, raw) };
                 return;
             }
-            b"assignment_expression"
-            | b"foreach_statement"
-            | b"catch_clause" => {
-                unsafe { bind_statement(self.ctx, node) };
+            b"assignment_expression" => {
+                unsafe { Bindings::new(self.ctx) }.assignment(node);
+            }
+            b"foreach_statement" => {
+                unsafe { Bindings::new(self.ctx) }.foreach(node);
+            }
+            b"catch_clause" => {
+                unsafe { Bindings::new(self.ctx) }.catch(node);
             }
             b"comment" => self.bind_doc(node),
             b"if_statement" => {

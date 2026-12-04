@@ -3,12 +3,11 @@
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-use crate::kotlin_expression_nodes::{
-    cbm_kotlin_exact_callable_reference_target, cbm_scope_contains,
-};
+use crate::kotlin_expression_nodes::cbm_kotlin_exact_callable_reference_target;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
+use crate::native_scope::cbm_scope_contains;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::TypeRegistry;
 
@@ -20,7 +19,9 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-fn bare_identifier(mut node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn bare_identifier(
+    mut node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     for _ in 0..5 {
         match node.kind().to_bytes() {
             b"identifier" | b"simple_identifier" => return Some(node),
@@ -48,31 +49,11 @@ fn assignment_target(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 }
 
 /// # Safety
-/// The caller lends a node from a live tree and a writable output slot.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bare_assignable_identifier(
-    node: &RawNode,
-    identifier: *mut RawNode,
-) -> bool {
-    if node.is_null() {
-        return false;
-    }
-    // SAFETY: A non-null node borrows the caller's live tree.
-    let Some(node) = bare_identifier(unsafe { BorrowedNode::from_root(node) })
-    else {
-        return false;
-    };
-    // SAFETY: The caller lends a writable output slot.
-    unsafe { identifier.write(*node.as_raw()) };
-    true
-}
-
-/// # Safety
 /// The context and registry stay live, and the assignment belongs to the
 /// context's source tree. The scope slot belongs to the context and can
 /// change during RHS evaluation.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_assignment(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_assignment(
     ctx: *mut KotlinContext,
     scope: *mut *mut c_void,
     registry: *const TypeRegistry,
@@ -96,7 +77,7 @@ unsafe extern "C" fn cbm_kotlin_bind_assignment(
     // SAFETY: The scope slot, names, and nodes all borrow the caller's context.
     unsafe {
         let name = cbm_kotlin_type_node_text(ctx, left.as_raw());
-        if name.is_null() || !cbm_scope_contains(*scope, name) {
+        if name.is_null() || !cbm_scope_contains((*scope).cast(), name) {
             return;
         }
         let callable = cbm_kotlin_exact_callable_reference_target(

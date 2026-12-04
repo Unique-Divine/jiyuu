@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 use crate::{ffi_output, graphql_document};
@@ -1120,13 +1120,15 @@ unsafe extern "C" fn cbm_service_pattern_graphql_operation(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_service_pattern_js_interpolation_end(
     start: *const c_char,
+    length: usize,
 ) -> *const c_char {
-    // SAFETY: C supplies a live string starting at the interpolation opener.
-    let Some(text) = (unsafe { read(start) }) else {
+    if start.is_null() {
         return ptr::null();
-    };
-    let offset = graphql_document::interpolation_len(text.to_bytes());
-    // SAFETY: offset stays within the string including its terminator.
+    }
+    // SAFETY: C lends this initialized range starting at the interpolation opener.
+    let text = unsafe { std::slice::from_raw_parts(start.cast(), length) };
+    let offset = graphql_document::interpolation_len(text);
+    // SAFETY: The parser advances at most to the end of the borrowed range.
     unsafe { start.add(offset) }
 }
 
@@ -1185,13 +1187,9 @@ unsafe extern "C" fn cbm_service_pattern_graphql_signature_alloc(
 }
 
 fn sig_parts(record: &[u8]) -> Option<(&'static CStr, &[u8], usize)> {
-    let end = record
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .unwrap_or(record.len());
-    let bar = record[..end].iter().position(|&byte| byte == b'|')?;
+    let bar = record.iter().position(|&byte| byte == b'|')?;
     let next =
-        bar + 1 + record[bar + 1..end].iter().position(|&byte| byte == b'|')?;
+        bar + 1 + record[bar + 1..].iter().position(|&byte| byte == b'|')?;
     Some((
         operation_type(&record[..bar])?,
         &record[bar + 1..next],
@@ -1207,7 +1205,17 @@ unsafe extern "C" fn cbm_service_pattern_graphql_sig_parts(
     capacity: usize,
 ) -> *const c_char {
     // SAFETY: C supplies a live signature or NULL and writable outputs.
-    let parts = unsafe { read(sig) }.and_then(|sig| sig_parts(sig.to_bytes()));
+    let parts = (!sig.is_null())
+        .then(|| unsafe {
+            let newline = libc::strchr(sig, c_int::from(b'\n'));
+            let length = if newline.is_null() {
+                libc::strlen(sig)
+            } else {
+                newline.offset_from(sig) as usize
+            };
+            sig_parts(std::slice::from_raw_parts(sig.cast(), length))
+        })
+        .flatten();
     let (kind, name, offset) = parts
         .map_or((ptr::null(), &[][..], None), |(kind, name, offset)| {
             (ffi_output::c_str(kind), name, Some(offset))
@@ -1226,13 +1234,18 @@ unsafe extern "C" fn cbm_service_pattern_graphql_sig_parts(
 unsafe extern "C" fn cbm_service_pattern_graphql_sig_next(
     sig: *const c_char,
 ) -> *const c_char {
-    // SAFETY: C supplies a live signature or NULL.
-    unsafe { read(sig) }
-        .and_then(|sig| sig.to_bytes().iter().position(|&byte| byte == b'\n'))
-        .map_or(ptr::null(), |offset| {
-            // SAFETY: The returned pointer stays inside the string.
-            unsafe { sig.add(offset + 1) }
-        })
+    if sig.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: C supplies a live signature. A newline precedes its terminator.
+    unsafe {
+        let newline = libc::strchr(sig, c_int::from(b'\n'));
+        if newline.is_null() {
+            ptr::null()
+        } else {
+            newline.add(1)
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
