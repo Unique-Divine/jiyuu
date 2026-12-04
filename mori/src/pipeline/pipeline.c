@@ -5156,36 +5156,77 @@ static int staged_run_build_full(cbm_staged_run_t *run) {
     return 0;
 }
 
-static void staged_run_cleanup(cbm_staged_run_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
+static void staged_cleanup_release_discovery(cbm_staged_run_t *run) {
     cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
     cbm_pipeline_set_pkgmap(NULL);
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(NULL);
     cbm_discover_free(run->files, run->file_count);
-    if (p->frozen) {
-        p->frozen->baseline = run->baseline_manifest;
-        p->frozen->baseline_count = run->baseline_count;
-    } else {
-        cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
-    }
+}
+
+static void staged_cleanup_transfer_baseline(cbm_staged_run_t *run) {
+    run->pipeline->frozen->baseline = run->baseline_manifest;
+    run->pipeline->frozen->baseline_count = run->baseline_count;
+}
+
+static void staged_cleanup_release_baseline(cbm_staged_run_t *run) {
+    cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
+}
+
+static void staged_cleanup_release_build_inputs(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_gbuf_free(p->gbuf);
     p->gbuf = NULL;
     cbm_registry_free(p->registry);
     p->registry = NULL;
     cbm_path_alias_collection_free(run->path_aliases);
-    if (run->restore_requested_discovery) {
-        cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
-        cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
-        p->excluded_dirs = run->requested_excluded_dirs;
-        p->excluded_count = run->requested_excluded_count;
-        p->ignored_files = run->requested_ignored_files;
-        p->ignored_count = run->requested_ignored_count;
-        p->ignored_total = run->requested_ignored_total;
-    }
-    /* Workers have joined. Stop publishing the extension override, but keep
-     * both immutable owners for the outer final source comparison. */
+}
+
+static void staged_cleanup_restore_discovery(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
+    cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
+    p->excluded_dirs = run->requested_excluded_dirs;
+    p->excluded_count = run->requested_excluded_count;
+    p->ignored_files = run->requested_ignored_files;
+    p->ignored_count = run->requested_ignored_count;
+    p->ignored_total = run->requested_ignored_total;
+}
+
+static void staged_cleanup_clear_override(cbm_staged_run_t *run) {
+    (void)run;
+    /* The outer final source comparison still owns the immutable snapshots. */
     cbm_set_user_lang_config(NULL);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_staged_cleanup_test_c(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
+                                        const cbm_staged_cleanup_ops_t *ops) {
+    ops->release_discovery(run);
+    if (frozen) {
+        ops->transfer_baseline(run);
+    } else {
+        ops->release_baseline(run);
+    }
+    ops->release_build_inputs(run);
+    if (restore_discovery) {
+        ops->restore_discovery(run);
+    }
+    ops->clear_override(run);
+}
+#endif
+
+static void staged_run_cleanup(cbm_staged_run_t *run) {
+    static const cbm_staged_cleanup_ops_t ops = {
+        .release_discovery = staged_cleanup_release_discovery,
+        .transfer_baseline = staged_cleanup_transfer_baseline,
+        .release_baseline = staged_cleanup_release_baseline,
+        .release_build_inputs = staged_cleanup_release_build_inputs,
+        .restore_discovery = staged_cleanup_restore_discovery,
+        .clear_override = staged_cleanup_clear_override,
+    };
+    cbm_rust_staged_cleanup(run, run->pipeline->frozen != NULL, run->restore_requested_discovery,
+                            &ops);
 }
 
 static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
