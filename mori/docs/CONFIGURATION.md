@@ -52,6 +52,7 @@ To hold the first index worker while unnamed CLI and MCP requests join it,
 build the linked binary with both the C and Rust test seams:
 
 ```sh
+just --justfile mori/justfile grammars
 TEST_SEAMS=1 cargo build --locked -p jiyuu-mori --features c-backend,native-engine-test-seams
 python3 -I mori/tests/smoke_named_watch.py --mori target/debug/mori --cold-join
 ```
