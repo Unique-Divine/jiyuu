@@ -77,12 +77,17 @@ CODES = frozenset(
         "invalid_bot",
         "invalid_request",
         "inventory_pending",
+        "inventory_refresh_pending",
         "lease_unavailable",
         "operation_unavailable",
         "peer_disconnected",
         "photo_upload_unavailable",
         "premium_flood_wait",
+        "flood_premium_wait",
+        "peer_flood",
+        "pool_candidate_mismatch",
         "room_observation_unavailable",
+        "room_observation_failed",
         "room_preflight_unavailable",
         "slow_mode",
         "timeout",
@@ -90,6 +95,9 @@ CODES = frozenset(
         "telegram_admin_required",
         "telegram_privacy_restricted",
         "transport_error",
+        "trial_attempt_limit",
+        "trial_flood_stop",
+        "trial_not_running",
         "unauthorized",
         "unknown_account",
         "unknown_method",
@@ -124,6 +132,11 @@ def configure(
 
 def current() -> History | None:
     return _history
+
+
+def current_request_id() -> str | None:
+    call = _active_call.get()
+    return None if call is None else call.id
 
 
 def _id(value: str | None) -> str | None:

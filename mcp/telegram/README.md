@@ -291,3 +291,132 @@ Issues and changes are maintained in
 do not imply an upstream security review. The version continues from upstream
 2.0.1. Table `[tool.jiyuu.upstream]` in file `pyproject.toml` records that
 baseline.
+
+## Migrate Legacy Telegram MCP Credentials
+
+Before applying the migration, update the Telegram MCP command you will
+restart to 2.0.6 or later. For a pinned `uvx` command, change its package
+version while the existing credentials are still in place. The migrator
+rewrites credential settings and leaves the launcher command as configured.
+
+Run `telegram-mcp-migrate` on a POSIX host under the same user and with the same
+`BOKU_HOME` setting that runs Telegram MCP. The preview lists inherited
+Telegram credential variable names, counts the planned changes, and leaves
+files and profiles untouched. Supply paths to the command and keep credential
+values out of your shell arguments and support logs.
+
+```sh
+telegram-mcp-migrate --env-file /path/to/.env
+telegram-mcp-migrate --mcp-config /path/to/config.toml --server telegram
+```
+
+The command accepts a dotenv file, a named local server entry in Codex TOML
+or Cursor or Claude Desktop JSON, or both for the same launch. Each selected
+file receives the combined account list. Use `--session default=/path/to/legacy.session`
+for an unlabeled Telethon SQLite session, or replace `default` with the account
+label for a suffixed session setting. Add `--cwd` with the old launch directory
+if the legacy session setting is a relative path.
+
+Install the `local-secret-store` executable on `PATH` and stop clients using
+the selected Telegram authorizations. Rerun the preview command with `--apply`.
+The command checks each legacy authorization with Telegram, saves the human
+account profile in `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/secrets`, and verifies
+the encrypted readback. It then replaces the migrated assignments with
+`TELEGRAM_STORED_ACCOUNTS`. Run the same command again to resume after an
+interruption. Keep the store and its key across upgrades.
+
+Pass `--remove-session-files` with `--apply` to unlink the explicitly selected
+SQLite files and their sidecars after verification. If you leave the files in
+place on the first run, you can pass the same session selections on a later
+run to remove them. The command leaves proxy and 2FA settings in place.
+Remove any inherited credential assignments from their shell or service
+configuration before restarting the MCP host.
+
+Migration removes the selected plaintext copies. Previously shared session
+strings and old backups may still contain a usable Telegram authorization.
+Revoke an exposed session in Telegram and enroll a fresh session.
+
+### Launch With a Stored Profile
+
+To use the published server with an existing encrypted `default` profile,
+install `local-secret-store` on `PATH` and add this to Codex's MCP configuration.
+
+```toml
+[mcp_servers.telegram-mcp]
+command = "uvx"
+args = ["uniquedivine-telegram-mcp@2.0.6"]
+
+[mcp_servers.telegram-mcp.env]
+TELEGRAM_STORED_ACCOUNTS = "default"
+TELEGRAM_REQUIRE_STORED_ACCOUNTS = "1"
+```
+
+Start the client and call `mcp_info` to confirm the release and the encrypted
+session. Close other processes using the same saved authorization before
+launching the server.
+
+### Share an Encrypted Session Across Local MCP Clients
+
+A saved authorization allows one local Telegram connection at a time.
+Run `telegram-mcp` under a user service with these environment settings.
+
+```sh
+TELEGRAM_REQUIRE_STORED_ACCOUNTS=1
+TELEGRAM_STORED_ACCOUNTS=default
+TELEGRAM_MCP_SHARED=1
+```
+
+Encrypted-only mode requires `TELEGRAM_STORED_ACCOUNTS` and skips dotenv
+loading. Set the service's tool exposure with `TELEGRAM_EXPOSED_TOOLS`.
+Register `telegram-mcp-bridge` as the local MCP client's stdio command.
+The bridge and service must run as the same user with the same `BOKU_HOME`.
+The bridge connects to a private Unix socket. Restarting an MCP client leaves
+the Telegram authorization open in the service. Use the `mcp_info` tool to
+check that each account reports `sessionKind` as `encrypted`.
+
+## Share an account with tg-sai
+
+The local broker lets Telegram MCP and a managed fill worker use the same
+Telethon connection. It is opt-in and currently requires Linux Unix sockets.
+The ordinary MCP entrypoint and environment-based profiles still work.
+
+1. Install Boku's `local-secret-store` executable on `PATH`. Supply one
+   existing Telethon profile through a private stdin pipe to
+   `python -m telegram_mcp.session_store PROFILE`. The profile object has
+   `apiId`, `apiHash`, `sessionString`, and numeric `userId` fields. The
+   importer checks the Telegram user ID before saving the entry.
+2. Stop other processes using that saved authorization. Run
+   `telegram-mcp` as a supervised process with
+   `TELEGRAM_STORED_ACCOUNTS=PROFILE` and `TELEGRAM_BROKER=1`.
+   Separate multiple profile names with commas. Connect MCP clients using
+   Streamable HTTP at `/mcp` through the private `mcp.sock` in the same
+   directory as the fill socket below. Clients can reconnect while the
+   process keeps the Telegram connection and incoming-message tools active.
+   Broker mode permits ordinary MCP writes. A direct invite takes one
+   user at a time and shares the worker's add journal and hold checks. An
+   invite needs a current Deal Desk action cap for that account. If the
+   previous outcome is unknown, the tool checks membership before allowing
+   any further action on that target. Group creation, joins, and batch
+   invites stay gated. Admin grants require an existing member.
+3. Point the managed worker at
+   `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/run/broker-v1.sock`. The socket
+   accepts the local user's UID. For a worker on another host, forward that
+   Unix socket through SSH. Use the host that already holds the session.
+   The operator can also run `python -m telegram_mcp.broker bridge` on
+   that host to relay one versioned request through stdin and stdout.
+
+The encrypted entries and their key live under `telegram-mcp/secrets/`.
+Keep that directory across reinstalls. MCP logs go to `telegram-mcp/logs/`
+and the socket, lock files, and fill journal go to `telegram-mcp/run/`.
+The service keeps the broker and Telegram clients alive across MCP client
+disconnects. The regular POSIX MCP runner takes the same lock for an existing
+authorization it can read before connecting. A lock applies on the host
+running the Telegram connection and within the selected BOKU_HOME. The designated custody
+account remains on its dedicated service.
+
+
+For staging, use a separate `BOKU_HOME` and set `SAI_STAGING_BOT_ID`,
+`SAI_STAGING_BOT_USERNAME`, `SAI_STAGING_CUSTODY_ID`, and
+`SAI_STAGING_OWNER_ID` to the Deal Desk staging identities. Select only
+the staging owner's profile. The process checks these pins before opening
+Telegram and rejects a store already marked for production.
