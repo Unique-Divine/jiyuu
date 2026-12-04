@@ -24,8 +24,8 @@ macro_rules! candidate_window {
 }
 
 macro_rules! node_filters {
-    ($join:literal) => {
-        concat!($join, r" nodes n ON n.id = fts.rowid
+    () => {
+        r" CROSS JOIN nodes n ON n.id = fts.rowid
            WHERE n.project = ?2
              AND (?7 IS NOT NULL OR n.label NOT IN ('File','Folder','Variable','Project'))
              AND (?6 IS NULL OR n.file_path LIKE ?6)
@@ -35,7 +35,7 @@ macro_rules! node_filters {
              AND (?10 IS NULL OR (CASE WHEN json_valid(n.properties)
                   THEN json_extract(n.properties,'$.obj_key') END)
                   LIKE ('%/%/' || replace(replace(replace(?10,'\','\\'),'%','\%'),
-                  '_','\_') || '/%') ESCAPE '\')")
+                  '_','\_') || '/%') ESCAPE '\')"
     };
 }
 
@@ -79,20 +79,20 @@ macro_rules! page_projection {
     };
 }
 
+// The unbounded path can filter matches before scoring and sorting the page.
+// Its count never needs scores.
 pub(super) const PAGE: &str = concat!(
     page_projection!(),
-    " FROM (",
-    candidate_window!("?5"),
-    ") fts",
-    node_filters!(" JOIN"),
+    " FROM (SELECT rowid, ",
+    weights!(),
+    " AS base_rank FROM nodes_fts WHERE nodes_fts MATCH ?1) fts",
+    node_filters!(),
     " ORDER BY rank, n.qualified_name LIMIT ?3 OFFSET ?4"
 );
 
 pub(super) const COUNT: &str = concat!(
-    "SELECT COUNT(*) FROM (",
-    candidate_window!("?3"),
-    ") fts",
-    node_filters!(" JOIN")
+    "SELECT COUNT(*) FROM (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ?1) fts",
+    node_filters!()
 );
 
 // The capped page and count share one ranked window. CROSS JOIN keeps the
@@ -104,10 +104,10 @@ pub(super) const PAGE_WITH_COUNT: &str = concat!(
     "), page AS (",
     page_projection!(),
     " FROM fts",
-    node_filters!(" CROSS JOIN"),
+    node_filters!(),
     " ORDER BY rank, n.qualified_name LIMIT ?3 OFFSET ?4)
      SELECT page.*, totals.total FROM (SELECT COUNT(*) AS total FROM fts",
-    node_filters!(" CROSS JOIN"),
+    node_filters!(),
     ") totals LEFT JOIN page ON TRUE ORDER BY page.rank, page.qualified_name"
 );
 

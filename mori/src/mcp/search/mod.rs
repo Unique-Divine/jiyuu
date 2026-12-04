@@ -261,8 +261,7 @@ unsafe extern "C" fn read_pattern(
     })
 }
 
-// Parameter positions shared by the BM25 statements. The count uses
-// slot 3 for its candidate window, while the page uses slot 5.
+// Parameter positions shared by the BM25 statements.
 const QUERY: c_int = 1;
 const PROJECT: c_int = 2;
 const LIMIT: c_int = 3;
@@ -299,15 +298,13 @@ impl RankFilters {
                     if present(value) { value } else { ptr::null() },
                 );
             }
-            ffi::sqlite3_bind_double(stmt.0, LABEL_WEIGHT, self.label_weight);
         }
     }
 }
 
-unsafe fn count_candidates(
+unsafe fn count_all_candidates(
     db: *mut sqlite3,
     filters: &RankFilters,
-    window: c_int,
 ) -> c_int {
     // SAFETY: The native request lends the connection and filters.
     unsafe {
@@ -316,7 +313,6 @@ unsafe fn count_candidates(
             return 0;
         };
         filters.bind(&count);
-        count.bind_int(LIMIT, window);
         if count.step() == ffi::SQLITE_ROW {
             ffi::sqlite3_column_int(count.0, 0)
         } else {
@@ -366,15 +362,20 @@ unsafe extern "C" fn mori_rank_search(
             filters.bind(&ranked);
             ranked.bind_int(LIMIT, request.limit);
             ranked.bind_int(OFFSET, request.offset);
-            ranked.bind_int(WINDOW, window);
             ranked.bind_text(EXACT, request.exact_query);
+            ffi::sqlite3_bind_double(
+                ranked.0,
+                LABEL_WEIGHT,
+                filters.label_weight,
+            );
 
             if window == ALL_CANDIDATES {
                 // Do not materialize the potentially unbounded fallback.
-                *total = count_candidates(db, filters, window);
+                *total = count_all_candidates(db, filters);
                 let first_row = ranked.step();
                 break (ranked, first_row);
             }
+            ranked.bind_int(WINDOW, window);
             let first_row = ranked.step();
             *total = if first_row == ffi::SQLITE_ROW {
                 ffi::sqlite3_column_int(ranked.0, PAGE_TOTAL_COLUMN)
@@ -553,6 +554,8 @@ mod tests {
             (ptr::null(), ptr::null(), 0, &[4, 2][..], 2, true),
             (ptr::null(), ptr::null(), 2, &[][..], 2, true),
             (c"c".as_ptr(), ptr::null(), 0, &[1][..], 1, false),
+            (c"c".as_ptr(), ptr::null(), 1, &[][..], 1, false),
+            (c"%".as_ptr(), ptr::null(), 1, &[2, 1][..], 3, false),
             (ptr::null(), c"File".as_ptr(), 0, &[3][..], 1, false),
         ] {
             filters.file_like = path;
