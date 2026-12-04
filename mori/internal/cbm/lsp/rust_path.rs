@@ -9,6 +9,7 @@ use crate::rust_builtins::is_primitive;
 type Arena = c_void;
 type Context = c_void;
 
+// Mirrors RustPathLookups in rust_path.h.
 #[repr(C)]
 struct Lookups {
     use_alias:
