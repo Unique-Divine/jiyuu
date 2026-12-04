@@ -3978,34 +3978,6 @@ static int full_stage_publish(void *opaque, char *stage) {
     return publish_staged_impl(stage, run->generation, true, false, run->frozen);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_test_full_stage_admission_c(void *run, const cbm_full_stage_admission_ops_t *ops) {
-    if (!ops->valid(run)) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (ops->cancelled(run)) {
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    char *stage = ops->mint(run);
-    if (!stage) {
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (!ops->dump(run, stage)) {
-        ops->discard(run, stage);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (ops->fault_after_dump(run)) {
-        ops->discard(run, stage);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (ops->cancelled(run)) {
-        ops->discard(run, stage);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    return ops->publish(run, stage);
-}
-#endif
-
 static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
                                    cbm_pipeline_t *frozen) {
     static const cbm_full_stage_admission_ops_t ops = {
@@ -4018,13 +3990,6 @@ static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
         .publish = full_stage_publish,
     };
     cbm_full_stage_admission_t run = {.generation = generation, .frozen = frozen};
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[8];
-    if (cbm_safe_getenv("CBM_TEST_FULL_STAGE_ADMISSION_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        return cbm_test_full_stage_admission_c(&run, &ops);
-    }
-#endif
     return cbm_rust_full_stage_admission(&run, &ops, CBM_PIPELINE_PERSIST_FAILED,
                                          CBM_PIPELINE_ABORT_PRESERVE_DB);
 }
