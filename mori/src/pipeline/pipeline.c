@@ -5199,23 +5199,6 @@ static void staged_cleanup_clear_override(cbm_staged_run_t *run) {
     cbm_set_user_lang_config(NULL);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_staged_cleanup_test_c(cbm_staged_run_t *run, bool frozen, bool restore_discovery,
-                                        const cbm_staged_cleanup_ops_t *ops) {
-    ops->release_discovery(run);
-    if (frozen) {
-        ops->transfer_baseline(run);
-    } else {
-        ops->release_baseline(run);
-    }
-    ops->release_build_inputs(run);
-    if (restore_discovery) {
-        ops->restore_discovery(run);
-    }
-    ops->clear_override(run);
-}
-#endif
-
 static void staged_run_cleanup(cbm_staged_run_t *run) {
     static const cbm_staged_cleanup_ops_t ops = {
         .release_discovery = staged_cleanup_release_discovery,

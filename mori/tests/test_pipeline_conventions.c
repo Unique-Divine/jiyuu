@@ -943,14 +943,11 @@ TEST(pipeline_staged_cleanup_order) {
         {true, true, "DTIRC"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        staged_snapshot_trace_t c = {0}, rust = {0};
-        cbm_pipeline_staged_cleanup_test_c((cbm_staged_run_t *)&c, cases[i].frozen,
-                                           cases[i].restore, &ops);
-        cbm_rust_staged_cleanup((cbm_staged_run_t *)&rust, cases[i].frozen, cases[i].restore, &ops);
-        ASSERT_EQ(c.count, strlen(cases[i].steps));
-        ASSERT_STR_EQ(c.steps, cases[i].steps);
-        ASSERT_EQ(rust.count, c.count);
-        ASSERT_STR_EQ(rust.steps, c.steps);
+        staged_snapshot_trace_t trace = {0};
+        cbm_rust_staged_cleanup((cbm_staged_run_t *)&trace, cases[i].frozen, cases[i].restore,
+                                &ops);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
     }
     PASS();
 }
