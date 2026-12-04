@@ -232,6 +232,82 @@ extern "C" fn cbm_rust_extract_spill_line(budget: usize) -> usize {
     budget - budget / SPILL_EARLY_DIVISOR
 }
 
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+#[derive(Default)]
+struct PostJoinGrowth {
+    growth: usize,
+    defs: i64,
+    refs: i64,
+}
+
+#[cfg(feature = "native-engine-abi")]
+type PostJoinCheck = unsafe extern "C" fn(*const ExtractContext) -> bool;
+#[cfg(feature = "native-engine-abi")]
+type PostJoinMeasure = unsafe extern "C" fn(*const ExtractContext) -> usize;
+#[cfg(feature = "native-engine-abi")]
+type PostJoinAction = unsafe extern "C" fn(*mut ExtractContext);
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PostJoinSpillOps {
+    budget: PostJoinMeasure,
+    has_owner: PostJoinCheck,
+    owner_allows: PostJoinCheck,
+    env_allows: PostJoinCheck,
+    active: PostJoinCheck,
+    aborted: PostJoinCheck,
+    growth: unsafe extern "C" fn(*const ExtractContext, *mut PostJoinGrowth),
+    charged: PostJoinMeasure,
+    report_projection: unsafe extern "C" fn(
+        *const ExtractContext,
+        *const PostJoinGrowth,
+        usize,
+        usize,
+        bool,
+    ),
+    enter: PostJoinAction,
+    sweep: PostJoinAction,
+    has_store: PostJoinCheck,
+    report_stats: PostJoinAction,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_post_join_spill(
+    context: *mut ExtractContext,
+    ops: &PostJoinSpillOps,
+) {
+    // SAFETY: C lends the joined worker context and operation table until
+    // return. The projection and store callbacks do not retain either borrow.
+    unsafe {
+        let budget = (ops.budget)(context);
+        if budget != 0
+            && (ops.has_owner)(context)
+            && (ops.owner_allows)(context)
+            && (ops.env_allows)(context)
+            && !(ops.active)(context)
+            && !(ops.aborted)(context)
+        {
+            let mut sample = PostJoinGrowth::default();
+            (ops.growth)(context, &mut sample);
+            let charged = (ops.charged)(context);
+            let line = cbm_rust_extract_spill_line(budget);
+            let spill = sample.growth > line || charged > line - sample.growth;
+            (ops.report_projection)(context, &sample, charged, line, spill);
+            if spill {
+                (ops.enter)(context);
+            }
+        }
+        if (ops.active)(context) && !(ops.aborted)(context) {
+            (ops.sweep)(context);
+        }
+        if (ops.has_store)(context) {
+            (ops.report_stats)(context);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
