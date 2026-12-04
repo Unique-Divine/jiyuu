@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -15,9 +15,45 @@ interface Tool {
   }
 }
 
-const [binary, revision] = process.argv.slice(2)
-if (!binary || !/^[a-f0-9]{40}$/.test(revision ?? ""))
-  throw new Error("Usage: bun mori/scripts/site-manifest.ts /path/to/verified/mori RELEASE_COMMIT")
+const repository = "Unique-Divine/jiyuu"
+const releaseWorkflow = `${repository}/.github/workflows/mori-release.yml`
+const [archive, tag, ...rest] = process.argv.slice(2)
+const releaseVersion = tag?.match(/^mori\/v(\d+\.\d+\.\d+)$/)?.[1]
+if (!archive || !tag || !releaseVersion || rest.length)
+  throw new Error("Usage: bun mori/scripts/site-manifest.ts /path/to/mori-release.tar.gz mori/vX.Y.Z")
+
+interface VerifiedAttestation {
+  verificationResult?: {
+    statement?: {
+      predicate?: {
+        buildDefinition?: {
+          resolvedDependencies?: { uri?: string; digest?: { gitCommit?: string } }[]
+        }
+      }
+    }
+  }
+}
+
+function verifiedRevision(stagedArchive: string, releaseTag: string): string {
+  const ref = `refs/tags/${releaseTag}`
+  const result = Bun.spawnSync([
+    "gh", "attestation", "verify", stagedArchive, "--repo", repository,
+    "--signer-workflow", releaseWorkflow, "--source-ref", ref, "--format", "json",
+  ], { stdout: "pipe", stderr: "pipe", timeout: 30_000 })
+  if (result.exitCode !== 0)
+    throw new Error(`Mori release attestation verification failed: ${result.stderr.toString().trim()}`)
+  const attestations: VerifiedAttestation[] = JSON.parse(result.stdout.toString())
+  const source = `git+https://github.com/${repository}@${ref}`
+  const revisions = new Set(attestations.flatMap(({ verificationResult }) =>
+    (verificationResult?.statement?.predicate?.buildDefinition?.resolvedDependencies ?? [])
+      .filter(({ uri }) => uri === source)
+      .map(({ digest }) => digest?.gitCommit),
+  ))
+  const [revision] = revisions
+  if (revisions.size !== 1 || !revision || !/^[a-f0-9]{40}$/.test(revision))
+    throw new Error("Mori release attestation did not identify one source commit")
+  return revision
+}
 
 const directory = mkdtempSync(join(tmpdir(), "mori-manifest."))
 let stop: (() => Promise<void>) | undefined
@@ -34,6 +70,21 @@ try {
       )
   }
   for (const path of [cache, runtime]) mkdirSync(path, { mode: 0o700 })
+  // Verify and extract the same private copy. Only the release's Mori member is extracted.
+  const stagedArchive = join(directory, "release.tar.gz")
+  copyFileSync(archive, stagedArchive)
+  const revision = verifiedRevision(stagedArchive, tag)
+  const binary = join(directory, "mori")
+  const fd = openSync(binary, "wx", 0o700)
+  try {
+    const extract = Bun.spawnSync(["tar", "-xOzf", stagedArchive, "mori"], {
+      stdout: fd, stderr: "pipe", timeout: 20_000,
+    })
+    if (extract.exitCode !== 0)
+      throw new Error(`Could not extract Mori from the attested archive: ${extract.stderr.toString().trim()}`)
+  } finally {
+    closeSync(fd)
+  }
   const env = { ...process.env, CBM_CACHE_DIR: cache, CBM_RUNTIME_DIR: runtime }
 
   const child = (() => {
@@ -97,8 +148,8 @@ try {
     capabilities: {},
     clientInfo: { name: "jiyuu-site-manifest", version: "1" },
   })
-  if (serverInfo.name !== "mori-graph" || !/^\d+\.\d+\.\d+$/.test(serverInfo.version))
-    throw new Error("Expected the Mori MCP server from a stable release")
+  if (serverInfo.name !== "mori-graph" || serverInfo.version !== releaseVersion)
+    throw new Error(`Expected the Mori MCP server for ${tag}`)
   await send("notifications/initialized", {})
 
   const cursors = new Set<string>()
