@@ -5041,32 +5041,6 @@ static int staged_discovery_cancelled(cbm_staged_run_t *run) {
     return check_cancel(run->pipeline);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int staged_discovery_c(cbm_staged_run_t *run, bool rediscover, bool promoted,
-                              const cbm_staged_discovery_ops_t *ops) {
-    int rc;
-    if (rediscover) {
-        if (!promoted) {
-            return 0;
-        }
-        ops->prepare_effective(run);
-        rc = ops->effective(run);
-    } else {
-        rc = ops->initial(run);
-    }
-    if (rc != 0 || ops->cancelled(run)) {
-        return rc == ops->discover_limit ? ops->resource_limit : ops->not_found;
-    }
-    return 0;
-}
-
-int cbm_pipeline_test_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
-                                       const cbm_staged_discovery_ops_t *ops, bool reference) {
-    return reference ? staged_discovery_c(run, rediscover, promoted, ops)
-                     : cbm_rust_staged_discovery(run, rediscover, promoted, ops);
-}
-#endif
-
 static int staged_discovery(cbm_staged_run_t *run, bool rediscover) {
     static const cbm_staged_discovery_ops_t ops = {
         .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
@@ -5077,13 +5051,6 @@ static int staged_discovery(cbm_staged_run_t *run, bool rediscover) {
         .effective = staged_discovery_effective,
         .cancelled = staged_discovery_cancelled,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[CBM_SZ_16];
-    if (cbm_safe_getenv("CBM_TEST_STAGED_DISCOVERY_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        return staged_discovery_c(run, rediscover, run->mode_promoted, &ops);
-    }
-#endif
     return cbm_rust_staged_discovery(run, rediscover, run->mode_promoted, &ops);
 }
 
