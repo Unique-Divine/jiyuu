@@ -11694,20 +11694,13 @@ TEST(pipeline_source_commit_order) {
         {0, 0, 0, 0, 41, 41, true, "PNRCE"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        source_commit_trace_t native = {.input = &cases[i]};
-        source_commit_trace_t rust = {.input = &cases[i]};
-        int native_rc = cbm_pipeline_test_source_commit_c((cbm_source_commit_t *)&native, &ops);
-        int rust_rc = cbm_rust_source_commit((cbm_source_commit_t *)&rust, &ops);
-        ASSERT_EQ(native_rc, cases[i].expected);
-        ASSERT_EQ(rust_rc, native_rc);
-        ASSERT_EQ(native.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.count, native.count);
-        ASSERT_STR_EQ(native.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.steps, native.steps);
-        ASSERT_EQ(native.consumed, cases[i].consumed);
-        ASSERT_EQ(rust.consumed, native.consumed);
-        ASSERT_EQ(native.export_saw_consumed, cases[i].consumed);
-        ASSERT_EQ(rust.export_saw_consumed, native.export_saw_consumed);
+        source_commit_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_source_commit((cbm_source_commit_t *)&trace, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+        ASSERT_EQ(trace.consumed, cases[i].consumed);
+        ASSERT_EQ(trace.export_saw_consumed, cases[i].consumed);
     }
     PASS();
 }

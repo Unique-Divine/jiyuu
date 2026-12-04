@@ -5816,24 +5816,6 @@ static int source_commit_export(cbm_source_commit_t *commit) {
     return export_after_publish(run->pipeline, run->final_path);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_source_commit_c(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops) {
-    int rc = ops->prepare(run);
-    if (rc != 0) {
-        ops->report_failure(run);
-        return rc;
-    }
-    if (ops->rename_stage(run) != 0) {
-        ops->report_failure(run);
-        (void)ops->rollback(run);
-        return ops->persist_failed;
-    }
-    (void)ops->release(run);
-    ops->consume(run);
-    return ops->export_artifact(run);
-}
-#endif
-
 static int source_publish_commit(cbm_source_publish_t *run) {
     static const cbm_source_commit_ops_t ops = {
         .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
