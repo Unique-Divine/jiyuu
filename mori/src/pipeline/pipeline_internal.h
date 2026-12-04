@@ -2333,6 +2333,19 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    int force_full_reindex;
+    int (*try_incremental)(cbm_staged_run_t *);
+    void (*mark_incremental)(cbm_staged_run_t *);
+} cbm_staged_incremental_ops_t;
+
+int cbm_rust_staged_incremental(cbm_staged_run_t *run, bool frozen, bool has_base,
+                                const cbm_staged_incremental_ops_t *ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_staged_incremental_test_c(cbm_staged_run_t *run, bool frozen, bool has_base,
+                                           const cbm_staged_incremental_ops_t *ops);
+#endif
+
+typedef struct {
     int discover_limit;
     int resource_limit;
     int not_found;

@@ -205,6 +205,36 @@ unsafe extern "C" fn cbm_rust_staged_run(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct StagedIncrementalOps {
+    force_full_reindex: c_int,
+    try_incremental: Stage,
+    mark_incremental: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_incremental(
+    run: *mut StagedRun,
+    frozen: bool,
+    has_base: bool,
+    ops: *const StagedIncrementalOps,
+) -> c_int {
+    // SAFETY: C provides the table and lends the context for this synchronous call.
+    unsafe {
+        let ops = &*ops;
+        if frozen && !has_base {
+            return ops.force_full_reindex;
+        }
+        let rc = (ops.try_incremental)(run);
+        if frozen && rc >= 0 {
+            (ops.mark_incremental)(run);
+        }
+        rc
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct StagedDiscoveryOps {
     discover_limit: c_int,
     resource_limit: c_int,
