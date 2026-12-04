@@ -4165,13 +4165,6 @@ static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *p
     return mori_closure_plan(&run, &ops, file_count);
 }
 
-static bool incremental_metadata_current(int meta_rc, const cbm_coverage_meta_t *meta,
-                                         const char *mode_name) {
-    return meta_rc == CBM_STORE_OK && meta->coverage_version == CBM_SEMANTIC_INDEX_VERSION &&
-           meta->unresolved_calls_complete && meta->hash_records_complete && meta->index_mode &&
-           strcmp(meta->index_mode, mode_name) == 0;
-}
-
 static bool incremental_retained_capture_complete(cbm_store_t *store, const char *project) {
     cbm_coverage_meta_t meta = {0};
     bool complete = cbm_store_coverage_meta_get(store, project, &meta) == CBM_STORE_OK &&
@@ -5433,51 +5426,108 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
 
 /* ── Incremental pipeline entry point ────────────────────────────── */
 
-/* The stored generation's doc-link layer is usable: its doc_link_unresolved
- * table exists and records no failure of the layer. */
-static bool incr_doc_links_current(cbm_store_t *store, const char *project) {
-    cbm_doc_link_reason_count_t *reasons = NULL;
-    int reason_count = 0;
-    cbm_doc_link_row_t *samples = NULL;
-    int sample_count = 0;
-    bool present = false;
-    bool current = cbm_store_doc_links_summary(store, project, &reasons, &reason_count, &samples,
-                                               &sample_count, 0, &present) == CBM_STORE_OK &&
-                   present;
-    for (int i = 0; current && i < reason_count; i++) {
-        current = strcmp(reasons[i].reason, "error") != 0;
-    }
-    cbm_store_free_doc_link_reasons(reasons, reason_count);
-    cbm_store_free_doc_links(samples, sample_count);
-    return current;
+typedef struct {
+    cbm_store_t *store;
+    const char *project;
+    const cbm_file_hash_t *stored;
+    int stored_count;
+    const cbm_file_hash_t *baseline;
+    int baseline_count;
+    cbm_coverage_meta_t coverage;
+    cbm_doc_link_reason_count_t *reasons;
+    int reason_count;
+    cbm_doc_link_row_t *samples;
+    int sample_count;
+} exact_generation_t;
+
+static int exact_generation_read_coverage(void *opaque, cbm_exact_coverage_t *out) {
+    exact_generation_t *run = opaque;
+    cbm_coverage_meta_t *meta = &run->coverage;
+    int rc = cbm_store_coverage_meta_get(run->store, run->project, meta);
+    *out = (cbm_exact_coverage_t){meta->index_mode, meta->coverage_version,
+                                  meta->hash_records_complete, meta->unresolved_calls_complete};
+    return rc;
 }
 
-/* The exact no-op test: the stored generation's metadata is current for this
- * mode, its doc-link layer is usable, and its recorded semantic manifest
- * equals the baseline byte for byte. Read-only. The two out flags report the
- * halves the staged route also needs for its own routing. */
+static int exact_generation_read_docs(void *opaque, cbm_exact_doc_summary_t *out) {
+    exact_generation_t *run = opaque;
+    bool present = false;
+    int rc =
+        cbm_store_doc_links_summary(run->store, run->project, &run->reasons, &run->reason_count,
+                                    &run->samples, &run->sample_count, 0, &present);
+    *out = (cbm_exact_doc_summary_t){run->reasons, run->reason_count, present};
+    return rc;
+}
+
+static void exact_generation_release_docs(void *opaque) {
+    exact_generation_t *run = opaque;
+    cbm_store_free_doc_link_reasons(run->reasons, run->reason_count);
+    cbm_store_free_doc_links(run->samples, run->sample_count);
+}
+
+static bool exact_generation_compare_manifests(void *opaque) {
+    exact_generation_t *run = opaque;
+    bool exact = cbm_pipeline_semantic_manifests_equal(run->stored, run->stored_count,
+                                                       run->baseline, run->baseline_count);
+    cbm_log_info("incremental.manifest_compare", "implementation", "rust");
+    return exact;
+}
+
+static void exact_generation_release_coverage(void *opaque) {
+    exact_generation_t *run = opaque;
+    cbm_store_coverage_meta_clear(&run->coverage);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_exact_generation_test_c(void *data, const cbm_exact_generation_ops_t *ops,
+                                          const char *mode, bool *metadata_current,
+                                          bool *doc_links_current) {
+    cbm_exact_coverage_t meta = {0};
+    bool metadata_ok = ops->read_coverage(data, &meta) == ops->store_ok &&
+                       meta.version == ops->coverage_version && meta.hashes_complete &&
+                       meta.unresolved_complete && meta.mode && strcmp(meta.mode, mode) == 0;
+    bool docs_ok = false;
+    if (metadata_ok) {
+        cbm_exact_doc_summary_t docs = {0};
+        docs_ok = ops->read_docs(data, &docs) == ops->store_ok && docs.present;
+        for (int i = 0; docs_ok && i < docs.count; i++) {
+            docs_ok = strcmp(docs.reasons[i].reason, "error") != 0;
+        }
+        ops->release_docs(data);
+    }
+    bool exact = docs_ok && ops->compare_manifests(data);
+    ops->release_coverage(data);
+    *metadata_current = metadata_ok;
+    *doc_links_current = docs_ok;
+    return exact;
+}
+#endif
+
+/* Report both proof flags even when the manifests differ. The staged route
+ * uses the flags to decide whether it can repair the stored generation. */
 static bool incr_generation_exact(cbm_pipeline_t *p, cbm_store_t *store, const char *project,
                                   const cbm_file_hash_t *stored, int stored_count,
                                   const cbm_file_hash_t *baseline_manifest, int baseline_count,
                                   bool *metadata_current_out, bool *doc_links_current_out) {
-    cbm_coverage_meta_t meta = {0};
-    int meta_rc = cbm_store_coverage_meta_get(store, project, &meta);
-    const char *mode_name = incr_mode_name(cbm_pipeline_get_mode(p));
-    bool metadata_current = incremental_metadata_current(meta_rc, &meta, mode_name);
-    /* A generation whose doc-link layer is missing or failed is not
-     * current even with identical inputs: index_status tells the user to
-     * re-run, and the re-run has to rebuild. */
-    bool doc_links_current = metadata_current && incr_doc_links_current(store, project);
-    bool exact = false;
-    if (doc_links_current) {
-        exact = cbm_pipeline_semantic_manifests_equal(stored, stored_count, baseline_manifest,
-                                                      baseline_count);
-        cbm_log_info("incremental.manifest_compare", "implementation", "rust");
-    }
-    cbm_store_coverage_meta_clear(&meta);
-    *metadata_current_out = metadata_current;
-    *doc_links_current_out = doc_links_current;
-    return exact;
+    static const cbm_exact_generation_ops_t ops = {
+        .store_ok = CBM_STORE_OK,
+        .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
+        .read_coverage = exact_generation_read_coverage,
+        .read_docs = exact_generation_read_docs,
+        .release_docs = exact_generation_release_docs,
+        .compare_manifests = exact_generation_compare_manifests,
+        .release_coverage = exact_generation_release_coverage,
+    };
+    exact_generation_t run = {
+        .store = store,
+        .project = project,
+        .stored = stored,
+        .stored_count = stored_count,
+        .baseline = baseline_manifest,
+        .baseline_count = baseline_count,
+    };
+    return mori_incremental_exact_generation(&run, &ops, incr_mode_name(cbm_pipeline_get_mode(p)),
+                                             metadata_current_out, doc_links_current_out);
 }
 
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,

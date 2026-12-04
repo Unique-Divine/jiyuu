@@ -1877,6 +1877,38 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 /* The exact no-op test cbm_pipeline_run_incremental routes by, read-only on
  * an already opened generation: true when that generation is current for the
  * pipeline's mode and records exactly the baseline manifest. */
+typedef struct {
+    const char *mode;
+    int version;
+    bool hashes_complete;
+    bool unresolved_complete;
+} cbm_exact_coverage_t;
+
+typedef struct {
+    const cbm_doc_link_reason_count_t *reasons;
+    int count;
+    bool present;
+} cbm_exact_doc_summary_t;
+
+typedef struct {
+    int store_ok;
+    int coverage_version;
+    int (*read_coverage)(void *, cbm_exact_coverage_t *);
+    int (*read_docs)(void *, cbm_exact_doc_summary_t *);
+    void (*release_docs)(void *);
+    bool (*compare_manifests)(void *);
+    void (*release_coverage)(void *);
+} cbm_exact_generation_ops_t;
+
+bool mori_incremental_exact_generation(void *data, const cbm_exact_generation_ops_t *ops,
+                                       const char *mode, bool *metadata_current,
+                                       bool *doc_links_current);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_exact_generation_test_c(void *data, const cbm_exact_generation_ops_t *ops,
+                                          const char *mode, bool *metadata_current,
+                                          bool *doc_links_current);
+#endif
+
 bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *store,
                                                const cbm_file_hash_t *baseline_manifest,
                                                int baseline_count);

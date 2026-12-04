@@ -10693,6 +10693,221 @@ TEST(pipeline_staged_incremental_admission) {
     PASS();
 }
 
+typedef struct {
+    int coverage_rc;
+    cbm_exact_coverage_t coverage;
+    int docs_rc;
+    cbm_exact_doc_summary_t docs;
+    bool manifests_equal;
+    char trace[8];
+    size_t trace_count;
+} exact_generation_trace_t;
+
+static void exact_generation_trace_step(exact_generation_trace_t *state, char step) {
+    if (state->trace_count < sizeof(state->trace) - 1) {
+        state->trace[state->trace_count] = step;
+    }
+    state->trace_count++;
+}
+
+static int exact_generation_trace_coverage(void *data, cbm_exact_coverage_t *out) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'M');
+    *out = state->coverage;
+    return state->coverage_rc;
+}
+
+static int exact_generation_trace_docs(void *data, cbm_exact_doc_summary_t *out) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'D');
+    *out = state->docs;
+    return state->docs_rc;
+}
+
+static void exact_generation_trace_release_docs(void *data) {
+    exact_generation_trace_step(data, 'd');
+}
+
+static bool exact_generation_trace_compare(void *data) {
+    exact_generation_trace_t *state = data;
+    exact_generation_trace_step(state, 'E');
+    return state->manifests_equal;
+}
+
+static void exact_generation_trace_release_coverage(void *data) {
+    exact_generation_trace_step(data, 'm');
+}
+
+TEST(pipeline_incremental_exact_generation_proof) {
+    static const cbm_exact_generation_ops_t ops = {
+        .store_ok = CBM_STORE_OK,
+        .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
+        .read_coverage = exact_generation_trace_coverage,
+        .read_docs = exact_generation_trace_docs,
+        .release_docs = exact_generation_trace_release_docs,
+        .compare_manifests = exact_generation_trace_compare,
+        .release_coverage = exact_generation_trace_release_coverage,
+    };
+    static const cbm_doc_link_reason_count_t healthy[] = {{"Error", 1}, {"unresolved", 2}};
+    static const cbm_doc_link_reason_count_t failed[] = {
+        {"unresolved", 2}, {"error", 1}, {"other", 1}};
+    static const struct {
+        int coverage_rc;
+        cbm_exact_coverage_t coverage;
+        int docs_rc;
+        cbm_exact_doc_summary_t docs;
+        bool manifests_equal;
+        const char *trace;
+        bool metadata_ok;
+        bool docs_ok;
+        bool exact;
+    } cases[] = {
+        {CBM_STORE_ERR,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION - 1, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION + 1, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, false, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, false},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {NULL, CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"moderate", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "Mm",
+         false,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_ERR,
+         {healthy, 2, true},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, false},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {failed, 3, true},
+         true,
+         "MDdm",
+         true,
+         false,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {healthy, 2, true},
+         false,
+         "MDdEm",
+         true,
+         true,
+         false},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {healthy, 2, true},
+         true,
+         "MDdEm",
+         true,
+         true,
+         true},
+        {CBM_STORE_OK,
+         {"full", CBM_SEMANTIC_INDEX_VERSION, true, true},
+         CBM_STORE_OK,
+         {NULL, 0, true},
+         true,
+         "MDdEm",
+         true,
+         true,
+         true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        exact_generation_trace_t c = {
+            .coverage_rc = cases[i].coverage_rc,
+            .coverage = cases[i].coverage,
+            .docs_rc = cases[i].docs_rc,
+            .docs = cases[i].docs,
+            .manifests_equal = cases[i].manifests_equal,
+        };
+        exact_generation_trace_t rust = c;
+        bool c_meta = !cases[i].metadata_ok, c_docs = !cases[i].docs_ok;
+        bool rust_meta = c_meta, rust_docs = c_docs;
+        bool c_exact = cbm_pipeline_exact_generation_test_c(&c, &ops, "full", &c_meta, &c_docs);
+        bool rust_exact =
+            mori_incremental_exact_generation(&rust, &ops, "full", &rust_meta, &rust_docs);
+        ASSERT_EQ(c_exact, cases[i].exact);
+        ASSERT_EQ(c_meta, cases[i].metadata_ok);
+        ASSERT_EQ(c_docs, cases[i].docs_ok);
+        ASSERT_EQ(c.trace_count, strlen(cases[i].trace));
+        ASSERT_STR_EQ(c.trace, cases[i].trace);
+        ASSERT_EQ(rust_exact, c_exact);
+        ASSERT_EQ(rust_meta, c_meta);
+        ASSERT_EQ(rust_docs, c_docs);
+        ASSERT_EQ(rust.trace_count, c.trace_count);
+        ASSERT_STR_EQ(rust.trace, c.trace);
+    }
+    PASS();
+}
+
 TEST(pipeline_full_extract_completion_order) {
     static const cbm_full_extract_ops_t ops = {
         .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
@@ -39688,6 +39903,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
     RUN_TEST(pipeline_staged_incremental_admission);
+    RUN_TEST(pipeline_incremental_exact_generation_proof);
     RUN_TEST(pipeline_full_extract_completion_order);
     RUN_TEST(pipeline_full_extract_completion_real_routes);
     RUN_TEST(pipeline_parallel_extract_aggregation_order);
