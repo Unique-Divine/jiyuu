@@ -5478,31 +5478,6 @@ static void exact_generation_release_coverage(void *opaque) {
     cbm_store_coverage_meta_clear(&run->coverage);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-bool cbm_pipeline_exact_generation_test_c(void *data, const cbm_exact_generation_ops_t *ops,
-                                          const char *mode, bool *metadata_current,
-                                          bool *doc_links_current) {
-    cbm_exact_coverage_t meta = {0};
-    bool metadata_ok = ops->read_coverage(data, &meta) == ops->store_ok &&
-                       meta.version == ops->coverage_version && meta.hashes_complete &&
-                       meta.unresolved_complete && meta.mode && strcmp(meta.mode, mode) == 0;
-    bool docs_ok = false;
-    if (metadata_ok) {
-        cbm_exact_doc_summary_t docs = {0};
-        docs_ok = ops->read_docs(data, &docs) == ops->store_ok && docs.present;
-        for (int i = 0; docs_ok && i < docs.count; i++) {
-            docs_ok = strcmp(docs.reasons[i].reason, "error") != 0;
-        }
-        ops->release_docs(data);
-    }
-    bool exact = docs_ok && ops->compare_manifests(data);
-    ops->release_coverage(data);
-    *metadata_current = metadata_ok;
-    *doc_links_current = docs_ok;
-    return exact;
-}
-#endif
-
 /* Report both proof flags even when the manifests differ. The staged route
  * uses the flags to decide whether it can repair the stored generation. */
 static bool incr_generation_exact(cbm_pipeline_t *p, cbm_store_t *store, const char *project,
