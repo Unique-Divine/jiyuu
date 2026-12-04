@@ -899,6 +899,89 @@ TEST(pipeline_staged_prepare_order_and_status) {
     PASS();
 }
 
+typedef struct {
+    staged_snapshot_trace_t trace;
+    bool have_graph;
+    bool have_registry;
+} staged_full_build_trace_t;
+
+static bool staged_full_trace_allocate_graph(cbm_staged_run_t *run) {
+    staged_full_build_trace_t *state = (staged_full_build_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'G');
+    return state->have_graph;
+}
+
+static bool staged_full_trace_allocate_registry(cbm_staged_run_t *run) {
+    staged_full_build_trace_t *state = (staged_full_build_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'R');
+    return state->have_registry;
+}
+
+static void staged_full_trace_oom(cbm_staged_run_t *run) {
+    staged_full_build_trace_t *state = (staged_full_build_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'O');
+}
+
+static int staged_full_trace_build(cbm_staged_run_t *run) {
+    staged_full_build_trace_t *state = (staged_full_build_trace_t *)run;
+    return staged_snapshot_record_builder((cbm_staged_run_t *)&state->trace, 'B');
+}
+
+static void staged_full_trace_finish(cbm_staged_run_t *run) {
+    staged_full_build_trace_t *state = (staged_full_build_trace_t *)run;
+    staged_snapshot_record((cbm_staged_run_t *)&state->trace, 'F');
+}
+
+TEST(pipeline_staged_full_build_allocation_order) {
+    static const cbm_staged_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .allocate_graph = staged_full_trace_allocate_graph,
+        .allocate_registry = staged_full_trace_allocate_registry,
+        .record_frozen_oom = staged_full_trace_oom,
+        .build = staged_full_trace_build,
+        .finish = staged_full_trace_finish,
+    };
+    static const struct {
+        bool frozen;
+        bool have_graph;
+        bool have_registry;
+        int build_status;
+        int expected;
+        const char *steps;
+    } cases[] = {
+        {true, false, true, 0, CBM_NOT_FOUND, "GRO"},
+        {true, true, false, 0, CBM_NOT_FOUND, "GRO"},
+        {true, false, false, 0, CBM_NOT_FOUND, "GRO"},
+        {true, true, true, 0, 0, "GRBF"},
+        {true, true, true, -31, -31, "GRB"},
+        {true, true, true, 31, 31, "GRB"},
+        {false, false, true, 0, 0, "GRBF"},
+        {false, true, false, 0, 0, "GRBF"},
+        {false, false, false, 0, 0, "GRBF"},
+        {false, true, true, 0, 0, "GRBF"},
+        {false, true, true, -41, -41, "GRB"},
+        {false, true, true, 41, 41, "GRB"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        staged_full_build_trace_t native = {
+            .trace = {.build_status = cases[i].build_status},
+            .have_graph = cases[i].have_graph,
+            .have_registry = cases[i].have_registry,
+        };
+        staged_full_build_trace_t rust = native;
+        int native_rc = cbm_pipeline_test_staged_full_build_c((cbm_staged_run_t *)&native,
+                                                               cases[i].frozen, &ops);
+        int rust_rc = cbm_rust_staged_full_build((cbm_staged_run_t *)&rust, cases[i].frozen, &ops);
+        ASSERT_EQ(native_rc, cases[i].expected);
+        ASSERT_EQ(rust_rc, native_rc);
+        ASSERT_EQ(native.trace.count, strlen(cases[i].steps));
+        ASSERT_EQ(rust.trace.count, native.trace.count);
+        ASSERT_STR_EQ(native.trace.steps, cases[i].steps);
+        ASSERT_STR_EQ(rust.trace.steps, native.trace.steps);
+    }
+    PASS();
+}
+
 static void staged_cleanup_record_release_discovery(cbm_staged_run_t *run) {
     staged_snapshot_record(run, 'D');
 }
@@ -1268,6 +1351,7 @@ SUITE(pipeline_conventions) {
 #endif
     RUN_TEST(pipeline_staged_prepare_order_and_status);
     RUN_TEST(pipeline_staged_cleanup_order);
+    RUN_TEST(pipeline_staged_full_build_allocation_order);
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);

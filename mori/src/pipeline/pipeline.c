@@ -5109,17 +5109,23 @@ static int staged_run_rediscover(cbm_staged_run_t *run) {
     return staged_discovery(run, true);
 }
 
-static int staged_run_build_full(cbm_staged_run_t *run) {
+static bool staged_full_allocate_graph(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    cbm_log_info("pipeline.route", "path", "full");
-
-    /* Phase 2: Create graph buffer and registry */
     p->gbuf = cbm_gbuf_new(p->project_name, p->repo_path);
-    p->registry = cbm_registry_new();
-    if (p->frozen && (!p->gbuf || !p->registry)) {
-        p->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
-        return CBM_NOT_FOUND;
-    }
+    return p->gbuf != NULL;
+}
+
+static bool staged_full_allocate_registry(cbm_staged_run_t *run) {
+    run->pipeline->registry = cbm_registry_new();
+    return run->pipeline->registry != NULL;
+}
+
+static void staged_full_record_oom(cbm_staged_run_t *run) {
+    run->pipeline->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
+}
+
+static int staged_full_build(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
 
     /* Phase 2b: Load build-tool path aliases (tsconfig/jsconfig today). NULL
      * when no usable configs are found — non-TS projects pay nothing. */
@@ -5144,16 +5150,45 @@ static int staged_run_build_full(cbm_staged_run_t *run) {
         .excluded_count = p->excluded_count,
     };
 
-    int rc = run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
-                            run->baseline_count);
-    if (rc != 0) {
-        return rc;
-    }
+    return run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
+                          run->baseline_count);
+}
 
+static void staged_full_finish(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_log_info("pipeline.done", "nodes", itoa_buf(p->committed_nodes), "edges",
                  itoa_buf(p->committed_edges), "elapsed_ms", itoa_buf((int)elapsed_ms(run->t0)));
     CBM_PROF_END("pipeline", "TOTAL", run->t_pipeline_total);
-    return 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
+                                          const cbm_staged_full_build_ops_t *ops) {
+    bool have_graph = ops->allocate_graph(run);
+    bool have_registry = ops->allocate_registry(run);
+    if (frozen && (!have_graph || !have_registry)) {
+        ops->record_frozen_oom(run);
+        return ops->not_found;
+    }
+    int rc = ops->build(run);
+    if (rc == 0) {
+        ops->finish(run);
+    }
+    return rc;
+}
+#endif
+
+static int staged_run_build_full(cbm_staged_run_t *run) {
+    static const cbm_staged_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .allocate_graph = staged_full_allocate_graph,
+        .allocate_registry = staged_full_allocate_registry,
+        .record_frozen_oom = staged_full_record_oom,
+        .build = staged_full_build,
+        .finish = staged_full_finish,
+    };
+    cbm_log_info("pipeline.route", "path", "full");
+    return cbm_rust_staged_full_build(run, run->pipeline->frozen != NULL, &ops);
 }
 
 static void staged_cleanup_release_discovery(cbm_staged_run_t *run) {

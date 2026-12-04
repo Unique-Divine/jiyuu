@@ -2411,6 +2411,23 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    int not_found;
+    bool (*allocate_graph)(cbm_staged_run_t *);
+    bool (*allocate_registry)(cbm_staged_run_t *);
+    void (*record_frozen_oom)(cbm_staged_run_t *);
+    int (*build)(cbm_staged_run_t *);
+    void (*finish)(cbm_staged_run_t *);
+} cbm_staged_full_build_ops_t;
+
+int cbm_rust_staged_full_build(cbm_staged_run_t *run, bool frozen,
+                               const cbm_staged_full_build_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
+                                          const cbm_staged_full_build_ops_t *ops);
+#endif
+
+typedef struct {
     void (*release_discovery)(cbm_staged_run_t *);
     void (*transfer_baseline)(cbm_staged_run_t *);
     void (*release_baseline)(cbm_staged_run_t *);

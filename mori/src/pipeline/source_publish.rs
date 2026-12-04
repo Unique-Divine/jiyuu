@@ -312,6 +312,40 @@ unsafe extern "C" fn cbm_rust_staged_run(
 
 #[cfg(feature = "native-engine-abi")]
 #[repr(C)]
+struct StagedFullBuildOps {
+    not_found: c_int,
+    allocate_graph: unsafe extern "C" fn(*mut StagedRun) -> bool,
+    allocate_registry: unsafe extern "C" fn(*mut StagedRun) -> bool,
+    record_frozen_oom: unsafe extern "C" fn(*mut StagedRun),
+    build: Stage,
+    finish: unsafe extern "C" fn(*mut StagedRun),
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_full_build(
+    run: *mut StagedRun,
+    frozen: bool,
+    ops: &StagedFullBuildOps,
+) -> c_int {
+    // SAFETY: C lends the run and owns both allocations until staged cleanup.
+    unsafe {
+        let have_graph = (ops.allocate_graph)(run);
+        let have_registry = (ops.allocate_registry)(run);
+        if frozen && (!have_graph || !have_registry) {
+            (ops.record_frozen_oom)(run);
+            return ops.not_found;
+        }
+        let rc = (ops.build)(run);
+        if rc == 0 {
+            (ops.finish)(run);
+        }
+        rc
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
 struct StagedCleanupOps {
     release_discovery: unsafe extern "C" fn(*mut StagedRun),
     transfer_baseline: unsafe extern "C" fn(*mut StagedRun),
