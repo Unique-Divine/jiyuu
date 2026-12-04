@@ -2322,6 +2322,24 @@ int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 typedef struct {
     int discover_limit;
     int resource_limit;
+    int not_found;
+    int (*initial)(cbm_staged_run_t *);
+    void (*prepare_effective)(cbm_staged_run_t *);
+    int (*effective)(cbm_staged_run_t *);
+    int (*cancelled)(cbm_staged_run_t *);
+} cbm_staged_discovery_ops_t;
+
+int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                              const cbm_staged_discovery_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
+                                       const cbm_staged_discovery_ops_t *ops, bool reference);
+#endif
+
+typedef struct {
+    int discover_limit;
+    int resource_limit;
     int abort_preserve;
     int (*frozen)(cbm_staged_run_t *);
     int (*promoted)(cbm_staged_run_t *);

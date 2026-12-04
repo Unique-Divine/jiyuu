@@ -34159,11 +34159,37 @@ static int check_rediscovery_preserves_live_generation(bool cancel_after_success
     cbm_pipeline_get_resource_violation(pipeline, &violation);
     rediscovery_reporting_t restored = read_rediscovery_reporting(pipeline);
 
+    cbm_incremental_route_t failed_route = cbm_pipeline_incremental_test_last_route();
+    cbm_index_mode_t failed_mode = cbm_pipeline_get_mode(pipeline);
+    bool restored_arrays = restored.excluded == fault.requested.excluded &&
+                           restored.ignored == fault.requested.ignored;
+    cbm_pipeline_free(pipeline);
+    int failed_stage_count = count_generation_stage_artifacts(tmp, "live.db");
+    bool live_unchanged = true;
+    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
+        size_t size = 0;
+        unsigned char *after = read_file_bytes(preserve_paths[i], &size);
+        live_unchanged &= after && size == before_size[i] && memcmp(before[i], after, size) == 0;
+        free(before[i]);
+        free(after);
+    }
+
+    cbm_pipeline_incremental_test_reset_faults();
+    observed_fast_run_t retry = run_observed_fast_pipeline(repo, db);
+    int old_nodes = -1, new_nodes = -1;
+    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
+    bool still_full = stored_mode_is_full(db, project);
+    imported_generation_t retry_artifact = import_artifact_generation(repo, imported, project);
+    int retry_stage_count = count_generation_stage_artifacts(tmp, "live.db");
+    cbm_pipeline_incremental_test_reset_faults();
+    free(project);
+    th_rmtree(tmp);
+
     ASSERT_EQ(fault.fallback_count, 1);
     ASSERT_EQ(fault.rediscovered_count, 1);
     ASSERT_TRUE(fault.effective_mode_seen);
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
-    ASSERT_EQ(cbm_pipeline_get_mode(pipeline), CBM_MODE_FULL);
+    ASSERT_EQ(failed_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(failed_mode, CBM_MODE_FULL);
     ASSERT_EQ(fault.full_build_count, 0);
     ASSERT_EQ(publish.rename_calls, 0);
     ASSERT_EQ(publish.export_count, 0);
@@ -34181,35 +34207,16 @@ static int check_rediscovery_preserves_live_generation(bool cancel_after_success
         ASSERT_EQ(violation.observed, 2);
         ASSERT_EQ(violation.limit, 1);
     }
-    ASSERT_TRUE(restored.excluded == fault.requested.excluded);
+    ASSERT_TRUE(restored_arrays);
     ASSERT_EQ(restored.excluded_count, fault.requested.excluded_count);
-    ASSERT_TRUE(restored.ignored == fault.requested.ignored);
     ASSERT_EQ(restored.ignored_count, 1);
     ASSERT_EQ(restored.ignored_total, 1);
     ASSERT_EQ(restored.ignored_count, fault.requested.ignored_count);
     ASSERT_EQ(restored.ignored_total, fault.requested.ignored_total);
     ASSERT_TRUE(restored.tools_excluded && restored.root_ignored && !restored.tools_file_ignored);
-    cbm_pipeline_free(pipeline);
-    ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
-    for (size_t i = 0; i < sizeof(preserve_paths) / sizeof(preserve_paths[0]); i++) {
-        size_t size = 0;
-        unsigned char *after = read_file_bytes(preserve_paths[i], &size);
-        bool same = after && size == before_size[i] && memcmp(before[i], after, size) == 0;
-        free(before[i]);
-        free(after);
-        ASSERT_TRUE(same);
-    }
-
-    cbm_pipeline_incremental_test_reset_faults();
-    observed_fast_run_t retry = run_observed_fast_pipeline(repo, db);
-    int old_nodes = -1, new_nodes = -1;
-    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
-    bool still_full = stored_mode_is_full(db, project);
-    imported_generation_t retry_artifact = import_artifact_generation(repo, imported, project);
-    ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
-    cbm_pipeline_incremental_test_reset_faults();
-    free(project);
-    th_rmtree(tmp);
+    ASSERT_EQ(failed_stage_count, 0);
+    ASSERT_TRUE(live_unchanged);
+    ASSERT_EQ(retry_stage_count, 0);
 
     ASSERT_EQ(retry.rc, 0);
     ASSERT_EQ(retry.route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
