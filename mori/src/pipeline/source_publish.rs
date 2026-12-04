@@ -72,7 +72,7 @@ unsafe extern "C" fn cbm_rust_source_publish(
         return staged_rc;
     }
     // SAFETY: C lends the context and matching operations for this call.
-    // The native commit operation owns both rename and any needed rollback.
+    // Native operations own the stage and destination state.
     unsafe {
         let ops = &*ops;
         if (ops.cancelled)(run) {
@@ -102,6 +102,57 @@ unsafe extern "C" fn cbm_rust_source_publish(
             return ops.abort_preserve_db;
         }
         (ops.commit)(run)
+    }
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct SourceCommit {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+type CommitStatus = unsafe extern "C" fn(*mut SourceCommit) -> c_int;
+#[cfg(feature = "native-engine-abi")]
+type CommitAction = unsafe extern "C" fn(*mut SourceCommit);
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct SourceCommitOps {
+    persist_failed: c_int,
+    prepare: CommitStatus,
+    rename_stage: CommitStatus,
+    report_failure: CommitAction,
+    rollback: CommitStatus,
+    release: CommitStatus,
+    consume: CommitAction,
+    export_artifact: CommitStatus,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_source_commit(
+    run: *mut SourceCommit,
+    ops: &SourceCommitOps,
+) -> c_int {
+    // SAFETY: C lends the commit context, including its prepared destination,
+    // to these synchronous operations.
+    unsafe {
+        let rc = (ops.prepare)(run);
+        if rc != 0 {
+            (ops.report_failure)(run);
+            return rc;
+        }
+        if (ops.rename_stage)(run) != 0 {
+            (ops.report_failure)(run);
+            // Preparation may have quarantined the previous generation.
+            (ops.rollback)(run);
+            return ops.persist_failed;
+        }
+        // The rename already committed. Cleanup and export cannot undo it.
+        (ops.release)(run);
+        (ops.consume)(run);
+        (ops.export_artifact)(run)
     }
 }
 

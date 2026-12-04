@@ -5777,27 +5777,58 @@ static bool source_publish_claim_lease(cbm_source_publish_t *run) {
     return true;
 }
 
-/* Keep destination preparation and recovery together. Once preparation moves
- * the previous generation aside, a failed rename must restore it. */
-static int source_publish_commit(cbm_source_publish_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
-    cbm_replacement_prepare_t prepared = {0};
-    int rc = prepare_publish_destination(run->final_path, run->final_existed, run->backup_succeeded,
-                                         &prepared);
-    if (rc != 0) {
-        cbm_log_error("pipeline.err", "phase", "publish", "path", run->final_path);
-        return rc;
-    }
-    if ((p->rename_hook ? p->rename_hook(run->staging_path, run->final_path, p->rename_hook_ctx)
-                        : cbm_rename_replace(run->staging_path, run->final_path)) != 0) {
-        cbm_log_error("pipeline.err", "phase", "publish", "path", run->final_path);
-        (void)rollback_quarantined_generation(run->final_path, &prepared);
-        return CBM_PIPELINE_PERSIST_FAILED;
-    }
+struct cbm_source_commit {
+    cbm_source_publish_t *publish;
+    cbm_replacement_prepare_t prepared;
+};
 
-    stage_owner_release(run->staging_path);
-    run->stage_consumed = true;
-    return export_after_publish(p, run->final_path);
+static int source_commit_prepare(cbm_source_commit_t *commit) {
+    cbm_source_publish_t *run = commit->publish;
+    return prepare_publish_destination(run->final_path, run->final_existed, run->backup_succeeded,
+                                       &commit->prepared);
+}
+
+static int source_commit_rename(cbm_source_commit_t *commit) {
+    cbm_source_publish_t *run = commit->publish;
+    cbm_pipeline_t *p = run->pipeline;
+    return p->rename_hook ? p->rename_hook(run->staging_path, run->final_path, p->rename_hook_ctx)
+                          : cbm_rename_replace(run->staging_path, run->final_path);
+}
+
+static void source_commit_report_failure(cbm_source_commit_t *commit) {
+    cbm_log_error("pipeline.err", "phase", "publish", "path", commit->publish->final_path);
+}
+
+static int source_commit_rollback(cbm_source_commit_t *commit) {
+    return rollback_quarantined_generation(commit->publish->final_path, &commit->prepared);
+}
+
+static int source_commit_release(cbm_source_commit_t *commit) {
+    return stage_owner_release(commit->publish->staging_path);
+}
+
+static void source_commit_consume(cbm_source_commit_t *commit) {
+    commit->publish->stage_consumed = true;
+}
+
+static int source_commit_export(cbm_source_commit_t *commit) {
+    cbm_source_publish_t *run = commit->publish;
+    return export_after_publish(run->pipeline, run->final_path);
+}
+
+static int source_publish_commit(cbm_source_publish_t *run) {
+    static const cbm_source_commit_ops_t ops = {
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .prepare = source_commit_prepare,
+        .rename_stage = source_commit_rename,
+        .report_failure = source_commit_report_failure,
+        .rollback = source_commit_rollback,
+        .release = source_commit_release,
+        .consume = source_commit_consume,
+        .export_artifact = source_commit_export,
+    };
+    cbm_source_commit_t commit = {.publish = run};
+    return cbm_rust_source_commit(&commit, &ops);
 }
 
 static int run_source_publish(cbm_source_publish_t *run, int rc, bool live_noop) {

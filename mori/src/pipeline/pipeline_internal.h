@@ -1812,6 +1812,20 @@ typedef struct {
 int cbm_rust_source_publish(cbm_source_publish_t *run, const cbm_source_publish_ops_t *ops,
                             int staged_rc, bool live_noop, bool final_existed);
 
+typedef struct cbm_source_commit cbm_source_commit_t;
+typedef struct {
+    int persist_failed;
+    int (*prepare)(cbm_source_commit_t *);
+    int (*rename_stage)(cbm_source_commit_t *);
+    void (*report_failure)(cbm_source_commit_t *);
+    int (*rollback)(cbm_source_commit_t *);
+    int (*release)(cbm_source_commit_t *);
+    void (*consume)(cbm_source_commit_t *);
+    int (*export_artifact)(cbm_source_commit_t *);
+} cbm_source_commit_ops_t;
+
+int cbm_rust_source_commit(cbm_source_commit_t *run, const cbm_source_commit_ops_t *ops);
+
 /* Full dumps and closure repairs use the same private-stage writer. These
  * synchronous callbacks borrow the stage and its generation for one call. */
 typedef struct cbm_stage_write cbm_stage_write_t;
