@@ -10,11 +10,21 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+
+# The documented invocation uses -I, which omits the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_daemon_smoke import (  # noqa: E402
+    McpClient,
+    assert_rpc_success,
+    mcp_result_json_payloads,
+)
 
 
 def run(command: list[str], env: dict[str, str], cwd: Path) -> str:
@@ -296,6 +306,51 @@ def project_databases(cache: Path) -> list[str]:
     )
 
 
+def mcp_join(
+    binary: Path, env: dict[str, str], root: Path, checkout_path: Path, project: str
+) -> None:
+    client = McpClient(binary, env, root / "mcp-join.err", cwd=checkout_path)
+    try:
+        client.send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "mori-named-watch-smoke", "version": "1"},
+                },
+            }
+        )
+        assert_rpc_success(client.wait_response(1), "named watch MCP initialize")
+        client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        client.send(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "index_repository",
+                    "arguments": {"repo_path": str(checkout_path), "async": True},
+                },
+            }
+        )
+        response = client.wait_response(2)
+        assert_rpc_success(response, "named watch MCP join")
+        result = response["result"]
+        assert not result.get("isError"), response
+        payloads = mcp_result_json_payloads(result)
+        assert len(payloads) == 1, response
+        assert payloads[0].get("project") == project, response
+        assert payloads[0].get("joined") is True, response
+
+        client.close_input()
+        assert client.wait(timeout=15) == 0, client.stderr_text()
+    finally:
+        client.cleanup()
+
+
 def smoke_cold_join(binary: Path, root: Path, *, use_path_name: bool = False) -> None:
     env = fixture_environment(root)
     checkout_path = root / "checkout"
@@ -351,6 +406,11 @@ def smoke_cold_join(binary: Path, root: Path, *, use_path_name: bool = False) ->
         assert result.get("project") == project, result
         assert result.get("joined") is True, result
 
+        mcp_join(binary, env, root, checkout_path, project)
+        status = json.loads(run([*index_command, "--status", "true"], env, root))
+        assert status.get("project") == project, status
+        assert status.get("state") == "running", status
+
         log = (cache / "logs/cbm-daemon.log").read_text(encoding="utf-8")
         starts = [
             line for line in log.splitlines() if "daemon.index.worker_budget" in line
@@ -359,6 +419,7 @@ def smoke_cold_join(binary: Path, root: Path, *, use_path_name: bool = False) ->
         assert project_databases(cache) == [], (
             "A worker published during the join check"
         )
+        print(f"CLI and MCP joined the same worker for {project}", flush=True)
     finally:
         run([str(binary), "daemon", "stop"], env, root)
 
