@@ -1064,10 +1064,8 @@ TEST(pipeline_coverage_promotion_rank_and_unknown_tags) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (size_t j = 0; j < sizeof(requested) / sizeof(requested[0]); j++) {
-            int c = cbm_test_promote_coverage_mode_c(requested[j], cases[i].stored);
-            int rust = cbm_rust_promote_coverage_mode(requested[j], cases[i].stored);
-            ASSERT_EQ(c, cases[i].expected[j]);
-            ASSERT_EQ(rust, c);
+            int effective = cbm_rust_promote_coverage_mode(requested[j], cases[i].stored);
+            ASSERT_EQ(effective, cases[i].expected[j]);
         }
     }
     PASS();

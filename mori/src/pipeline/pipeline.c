@@ -3542,46 +3542,6 @@ static const char *pipeline_mode_name(cbm_index_mode_t mode) {
 _Static_assert(CBM_MODE_FULL == 0 && CBM_MODE_MODERATE == 1 && CBM_MODE_FAST == 2,
                "Rust coverage mode discriminants");
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int pipeline_mode_coverage_rank(int mode) {
-    switch (mode) {
-    case CBM_MODE_FULL:
-        return 3;
-    case CBM_MODE_MODERATE:
-        return 2;
-    case CBM_MODE_FAST:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
-int cbm_test_promote_coverage_mode_c(int requested, const char *stored) {
-    int effective = requested;
-    if (stored && strcmp(stored, "full") == 0) {
-        effective = CBM_MODE_FULL;
-    } else if (stored && strcmp(stored, "moderate") == 0) {
-        effective = CBM_MODE_MODERATE;
-    } else if (stored && strcmp(stored, "fast") == 0) {
-        effective = CBM_MODE_FAST;
-    }
-    return pipeline_mode_coverage_rank(effective) > pipeline_mode_coverage_rank(requested)
-               ? effective
-               : requested;
-}
-#endif
-
-static cbm_index_mode_t select_coverage_mode(cbm_index_mode_t requested, const char *stored) {
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    char reference[8];
-    if (cbm_safe_getenv("CBM_TEST_COVERAGE_MODE_C", reference, sizeof(reference), NULL) &&
-        strcmp(reference, "1") == 0) {
-        return (cbm_index_mode_t)cbm_test_promote_coverage_mode_c((int)requested, stored);
-    }
-#endif
-    return (cbm_index_mode_t)cbm_rust_promote_coverage_mode((int)requested, stored);
-}
-
 /* Index modes are additive: a cheaper run may refresh a fuller graph, but it
  * must never erase files that the cheaper discovery intentionally skips. The
  * exact-manifest pipeline therefore keeps the most comprehensive successfully
@@ -3606,11 +3566,12 @@ static bool promote_mode_to_existing_coverage(cbm_pipeline_t *p) {
     cbm_coverage_meta_t meta = {0};
     if (cbm_store_coverage_meta_get(store, p->project_name, &meta) == CBM_STORE_OK &&
         meta.index_mode) {
-        cbm_index_mode_t stored_mode = select_coverage_mode(p->mode, meta.index_mode);
-        if (stored_mode != p->mode) {
+        cbm_index_mode_t effective = (cbm_index_mode_t)cbm_rust_promote_coverage_mode(
+            (int)p->mode, meta.index_mode);
+        if (effective != p->mode) {
             cbm_log_info("pipeline.mode", "requested", pipeline_mode_name(p->mode), "effective",
-                         pipeline_mode_name(stored_mode), "reason", "preserve_existing_coverage");
-            p->mode = stored_mode;
+                         pipeline_mode_name(effective), "reason", "preserve_existing_coverage");
+            p->mode = effective;
             promoted = true;
         }
     }

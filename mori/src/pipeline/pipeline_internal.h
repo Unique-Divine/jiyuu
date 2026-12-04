@@ -2343,9 +2343,6 @@ typedef struct {
 } cbm_staged_discovery_ops_t;
 
 int cbm_rust_promote_coverage_mode(int requested, const char *stored);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_test_promote_coverage_mode_c(int requested, const char *stored);
-#endif
 
 int cbm_rust_staged_discovery(cbm_staged_run_t *run, bool rediscover, bool promoted,
                               const cbm_staged_discovery_ops_t *ops);
