@@ -5115,9 +5115,26 @@ static bool staged_full_allocate_graph(cbm_staged_run_t *run) {
     return p->gbuf != NULL;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static CBM_TLS bool *staged_frozen_registry_failure;
+
+void cbm_pipeline_test_fail_frozen_registry_once(bool *fired) {
+    staged_frozen_registry_failure = fired;
+}
+#endif
+
 static bool staged_full_allocate_registry(cbm_staged_run_t *run) {
-    run->pipeline->registry = cbm_registry_new();
-    return run->pipeline->registry != NULL;
+    cbm_pipeline_t *p = run->pipeline;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (p->frozen && p->gbuf && staged_frozen_registry_failure) {
+        *staged_frozen_registry_failure = true;
+        staged_frozen_registry_failure = NULL;
+        p->registry = NULL;
+        return false;
+    }
+#endif
+    p->registry = cbm_registry_new();
+    return p->registry != NULL;
 }
 
 static void staged_full_record_oom(cbm_staged_run_t *run) {

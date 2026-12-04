@@ -1,4 +1,4 @@
-/* Independent R2 frozen-input candidate tests. No registry/admission claims. */
+/* Frozen-input and candidate lifecycle tests. */
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "yyjson/yyjson.h"
@@ -1208,6 +1208,50 @@ static void pf_route(const cbm_pipeline_frozen_route_event_t *event, void *conte
         break;
     }
 }
+
+TEST(pipeline_frozen_registry_allocation_failure_and_retry) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    cbm_pipeline_frozen_t *owner = NULL;
+    bool setup = pf_open(&f) && pf_source_write(&f, "ordinary.c", pf_ordinary);
+    bool ready = setup && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_route_t seen = {0};
+    bool observed = ready &&
+                    cbm_pipeline_frozen_set_route_observer_for_tests(owner, pf_route, &seen) ==
+                        CBM_PIPELINE_FROZEN_OK;
+    bool fired = false;
+    cbm_pipeline_test_fail_frozen_registry_once(&fired);
+    cbm_pipeline_frozen_status_t status =
+        observed ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    bool discarded = ready && !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     pf_directory_only(f.destination, NULL);
+    cbm_pipeline_frozen_free(owner);
+
+    owner = NULL;
+    bool retry_ready = fired && discarded &&
+                       pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    cbm_pipeline_frozen_status_t retried =
+        retry_ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_fail_frozen_registry_once(NULL);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_directory_only(f.destination, "candidate.db") && pf_ordinary_graph(f.db);
+    cbm_pipeline_frozen_free(owner);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_TRUE(observed);
+    ASSERT_TRUE(fired);
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_OOM);
+    ASSERT_FALSE(seen.extraction);
+    ASSERT_FALSE(seen.history);
+    ASSERT_FALSE(seen.invalid);
+    ASSERT_TRUE(discarded);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
 static bool pf_many_sources(pf_fixture_t *f) {
     for (int i = 0; i < 65; ++i) {
         char leaf[40], text[80];
@@ -2170,6 +2214,7 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_reconcile_missing_listed_file_is_io);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);
     RUN_TEST(pipeline_frozen_cancel_rename_and_busy_retry);
+    RUN_TEST(pipeline_frozen_registry_allocation_failure_and_retry);
     RUN_TEST(pipeline_frozen_actual_serial_dispatch_and_history_skip);
     RUN_TEST(pipeline_frozen_owner_isolation_state_and_global_restoration);
     RUN_TEST(pipeline_frozen_late_diagnostic_blocks_publication);
