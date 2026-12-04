@@ -48,8 +48,13 @@ list.
 
 Run `python3 -I mori/tests/smoke_named_watch.py --mori target/release/mori` from
 the Jiyuu root to check the lifecycle with a temporary cache and daemon.
-Use `--cold-join` with a `TEST_SEAMS=1` build to hold the first index worker
-while an unnamed request joins it.
+To hold the first index worker while unnamed CLI and MCP requests join it,
+build the linked binary with both the C and Rust test seams:
+
+```sh
+TEST_SEAMS=1 cargo build --locked -p jiyuu-mori --features c-backend,native-engine-test-seams
+python3 -I mori/tests/smoke_named_watch.py --mori target/debug/mori --cold-join
+```
 
 ## 1. Custom File Extension Mapping
 
