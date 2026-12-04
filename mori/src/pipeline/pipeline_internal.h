@@ -2372,11 +2372,6 @@ typedef struct {
 
 int cbm_rust_staged_prepare(cbm_staged_run_t *run, bool frozen,
                             const cbm_staged_prepare_ops_t *ops);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_staged_prepare_test_c(cbm_staged_run_t *run, bool frozen,
-                                       const cbm_staged_prepare_ops_t *ops);
-#endif
-
 typedef struct {
     int force_full_reindex;
     int (*try_incremental)(cbm_staged_run_t *);

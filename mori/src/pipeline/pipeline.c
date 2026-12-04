@@ -4943,26 +4943,6 @@ static void staged_prepare_install_override(cbm_staged_run_t *run) {
     CBM_PROF_END("pipeline", "0_userconfig_load", run->t_userconfig);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_staged_prepare_test_c(cbm_staged_run_t *run, bool frozen,
-                                       const cbm_staged_prepare_ops_t *ops) {
-    int mode = ops->reset(run);
-    if (!frozen) {
-        mode = ops->promote(run);
-    }
-    ops->note_git(run);
-    if (!frozen && ops->refresh_git(run) != 0) {
-        return ops->not_found;
-    }
-    ops->set_macros(run, mode == CBM_MODE_FULL);
-    if (!frozen && !ops->load_config(run)) {
-        return ops->abort_preserve;
-    }
-    ops->install_override(run);
-    return 0;
-}
-#endif
-
 static int staged_run_prepare(cbm_staged_run_t *run) {
     static const cbm_staged_prepare_ops_t ops = {
         .not_found = CBM_NOT_FOUND,

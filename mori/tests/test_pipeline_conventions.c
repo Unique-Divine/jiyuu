@@ -884,24 +884,17 @@ TEST(pipeline_staged_prepare_order_and_status) {
         {true, CBM_MODE_FULL, CBM_MODE_FAST, -41, false, 0, true, "RNMI"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        staged_prepare_trace_t c = {
+        staged_prepare_trace_t rust = {
             .requested = cases[i].requested,
             .effective = cases[i].effective,
             .git_status = cases[i].git_status,
             .config_ok = cases[i].config_ok,
         };
-        staged_prepare_trace_t rust = c;
-        int c_rc =
-            cbm_pipeline_staged_prepare_test_c((cbm_staged_run_t *)&c, cases[i].frozen, &ops);
-        int rust_rc = cbm_rust_staged_prepare((cbm_staged_run_t *)&rust, cases[i].frozen, &ops);
-        ASSERT_EQ(c_rc, cases[i].expected);
-        ASSERT_EQ(c.macros, cases[i].macros);
-        ASSERT_EQ(c.trace.count, strlen(cases[i].trace));
-        ASSERT_STR_EQ(c.trace.steps, cases[i].trace);
-        ASSERT_EQ(rust_rc, c_rc);
-        ASSERT_EQ(rust.macros, c.macros);
-        ASSERT_EQ(rust.trace.count, c.trace.count);
-        ASSERT_STR_EQ(rust.trace.steps, c.trace.steps);
+        int rc = cbm_rust_staged_prepare((cbm_staged_run_t *)&rust, cases[i].frozen, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(rust.macros, cases[i].macros);
+        ASSERT_EQ(rust.trace.count, strlen(cases[i].trace));
+        ASSERT_STR_EQ(rust.trace.steps, cases[i].trace);
     }
     PASS();
 }
