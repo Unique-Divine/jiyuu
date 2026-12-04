@@ -11613,6 +11613,98 @@ static bool final_manifest_saved_hash(const char *path, const char *project, con
     return ok;
 }
 
+typedef struct {
+    int prepare;
+    int rename_stage;
+    int rollback;
+    int release;
+    int export_artifact;
+    int expected;
+    bool consumed;
+    const char *steps;
+} source_commit_case_t;
+
+typedef struct {
+    const source_commit_case_t *input;
+    char steps[8];
+    size_t count;
+    bool consumed;
+    bool export_saw_consumed;
+} source_commit_trace_t;
+
+static source_commit_trace_t *source_commit_trace_step(cbm_source_commit_t *run, char step) {
+    source_commit_trace_t *trace = (source_commit_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+    return trace;
+}
+
+static int source_commit_trace_prepare(cbm_source_commit_t *run) {
+    return source_commit_trace_step(run, 'P')->input->prepare;
+}
+
+static int source_commit_trace_rename(cbm_source_commit_t *run) {
+    return source_commit_trace_step(run, 'N')->input->rename_stage;
+}
+
+static void source_commit_trace_report(cbm_source_commit_t *run) {
+    (void)source_commit_trace_step(run, 'L');
+}
+
+static int source_commit_trace_rollback(cbm_source_commit_t *run) {
+    return source_commit_trace_step(run, 'B')->input->rollback;
+}
+
+static int source_commit_trace_release(cbm_source_commit_t *run) {
+    return source_commit_trace_step(run, 'R')->input->release;
+}
+
+static void source_commit_trace_consume(cbm_source_commit_t *run) {
+    source_commit_trace_step(run, 'C')->consumed = true;
+}
+
+static int source_commit_trace_export(cbm_source_commit_t *run) {
+    source_commit_trace_t *trace = source_commit_trace_step(run, 'E');
+    trace->export_saw_consumed = trace->consumed;
+    return trace->input->export_artifact;
+}
+
+TEST(pipeline_source_commit_order) {
+    static const cbm_source_commit_ops_t ops = {
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .prepare = source_commit_trace_prepare,
+        .rename_stage = source_commit_trace_rename,
+        .report_failure = source_commit_trace_report,
+        .rollback = source_commit_trace_rollback,
+        .release = source_commit_trace_release,
+        .consume = source_commit_trace_consume,
+        .export_artifact = source_commit_trace_export,
+    };
+    static const source_commit_case_t cases[] = {
+        {-21, 0, 0, 0, 0, -21, false, "PL"},
+        {21, 0, 0, 0, 0, 21, false, "PL"},
+        {0, -13, 0, 0, 0, CBM_PIPELINE_PERSIST_FAILED, false, "PNLB"},
+        {0, 13, -31, 0, 0, CBM_PIPELINE_PERSIST_FAILED, false, "PNLB"},
+        {0, -13, 31, 0, 0, CBM_PIPELINE_PERSIST_FAILED, false, "PNLB"},
+        {0, 0, 0, 0, 0, 0, true, "PNRCE"},
+        {0, 0, 0, -17, 0, 0, true, "PNRCE"},
+        {0, 0, 0, 0, -41, -41, true, "PNRCE"},
+        {0, 0, 0, 0, 41, 41, true, "PNRCE"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        source_commit_trace_t trace = {.input = &cases[i]};
+        int rc = cbm_rust_source_commit((cbm_source_commit_t *)&trace, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+        ASSERT_EQ(trace.consumed, cases[i].consumed);
+        ASSERT_EQ(trace.export_saw_consumed, cases[i].consumed);
+    }
+    PASS();
+}
+
 /* A graph and its exact manifest are one generation. If source bytes change
  * after extraction but before publication, the mixed generation must be
  * rejected and the previous live DB preserved. */
@@ -40099,6 +40191,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_parallel_extract_aggregation_order);
     RUN_TEST(pipeline_parallel_extract_merge_failure_preserves_live_generation);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
+    RUN_TEST(pipeline_source_commit_order);
     RUN_TEST(pipeline_full_final_manifest_gate_order);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
