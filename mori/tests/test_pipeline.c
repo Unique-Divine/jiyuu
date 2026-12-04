@@ -12722,18 +12722,12 @@ TEST(pipeline_finish_live_noop_order) {
         {true, true, 19, 19, "DCPE"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        live_noop_trace_t native = {.input = &cases[i], .consumed_before_checks = true};
-        live_noop_trace_t rust = native;
-        int native_rc = cbm_pipeline_test_finish_live_noop_c((cbm_source_publish_t *)&native, &ops);
-        int rust_rc = cbm_rust_finish_live_noop((cbm_source_publish_t *)&rust, &ops);
-        ASSERT_EQ(native_rc, cases[i].expected);
-        ASSERT_EQ(rust_rc, native_rc);
-        ASSERT_EQ(native.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.count, native.count);
-        ASSERT_STR_EQ(native.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.steps, native.steps);
-        ASSERT_TRUE(native.consumed && native.consumed_before_checks);
-        ASSERT_TRUE(rust.consumed && rust.consumed_before_checks);
+        live_noop_trace_t trace = {.input = &cases[i], .consumed_before_checks = true};
+        int rc = cbm_rust_finish_live_noop((cbm_source_publish_t *)&trace, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+        ASSERT_TRUE(trace.consumed && trace.consumed_before_checks);
     }
     PASS();
 }

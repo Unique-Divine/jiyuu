@@ -1822,10 +1822,6 @@ typedef struct {
 
 int cbm_rust_finish_live_noop(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
-#endif
-
 typedef struct cbm_source_commit cbm_source_commit_t;
 typedef struct {
     int persist_failed;

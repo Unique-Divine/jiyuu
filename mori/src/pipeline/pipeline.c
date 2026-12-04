@@ -5773,21 +5773,6 @@ static int source_publish_export_live(cbm_source_publish_t *run) {
     return export_after_publish(run->pipeline, run->final_path);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops) {
-    ops->discard_placeholder(run);
-    int rc;
-    if (!ops->source_matches(run)) {
-        rc = ops->abort_preserve_db;
-    } else if (!ops->probe_destination(run)) {
-        rc = ops->abort_preserve_db;
-    } else {
-        rc = ops->export_artifact(run);
-    }
-    return rc;
-}
-#endif
-
 /* The exact live generation remains current. Refresh only its artifact. */
 static int source_publish_finish_noop(cbm_source_publish_t *run) {
     static const cbm_live_noop_ops_t ops = {
