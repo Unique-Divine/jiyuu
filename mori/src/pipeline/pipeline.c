@@ -5156,36 +5156,60 @@ static int staged_run_build_full(cbm_staged_run_t *run) {
     return 0;
 }
 
-static void staged_run_cleanup(cbm_staged_run_t *run) {
-    cbm_pipeline_t *p = run->pipeline;
+static void staged_cleanup_release_discovery(cbm_staged_run_t *run) {
     cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
     cbm_pipeline_set_pkgmap(NULL);
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(NULL);
     cbm_discover_free(run->files, run->file_count);
-    if (p->frozen) {
-        p->frozen->baseline = run->baseline_manifest;
-        p->frozen->baseline_count = run->baseline_count;
-    } else {
-        cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
-    }
+}
+
+static void staged_cleanup_transfer_baseline(cbm_staged_run_t *run) {
+    run->pipeline->frozen->baseline = run->baseline_manifest;
+    run->pipeline->frozen->baseline_count = run->baseline_count;
+}
+
+static void staged_cleanup_release_baseline(cbm_staged_run_t *run) {
+    cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
+}
+
+static void staged_cleanup_release_build_inputs(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_gbuf_free(p->gbuf);
     p->gbuf = NULL;
     cbm_registry_free(p->registry);
     p->registry = NULL;
     cbm_path_alias_collection_free(run->path_aliases);
-    if (run->restore_requested_discovery) {
-        cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
-        cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
-        p->excluded_dirs = run->requested_excluded_dirs;
-        p->excluded_count = run->requested_excluded_count;
-        p->ignored_files = run->requested_ignored_files;
-        p->ignored_count = run->requested_ignored_count;
-        p->ignored_total = run->requested_ignored_total;
-    }
-    /* Workers have joined. Stop publishing the extension override, but keep
-     * both immutable owners for the outer final source comparison. */
+}
+
+static void staged_cleanup_restore_discovery(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
+    cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
+    p->excluded_dirs = run->requested_excluded_dirs;
+    p->excluded_count = run->requested_excluded_count;
+    p->ignored_files = run->requested_ignored_files;
+    p->ignored_count = run->requested_ignored_count;
+    p->ignored_total = run->requested_ignored_total;
+}
+
+static void staged_cleanup_clear_override(cbm_staged_run_t *run) {
+    (void)run;
+    /* The outer final source comparison still owns the immutable snapshots. */
     cbm_set_user_lang_config(NULL);
+}
+
+static void staged_run_cleanup(cbm_staged_run_t *run) {
+    static const cbm_staged_cleanup_ops_t ops = {
+        .release_discovery = staged_cleanup_release_discovery,
+        .transfer_baseline = staged_cleanup_transfer_baseline,
+        .release_baseline = staged_cleanup_release_baseline,
+        .release_build_inputs = staged_cleanup_release_build_inputs,
+        .restore_discovery = staged_cleanup_restore_discovery,
+        .clear_override = staged_cleanup_clear_override,
+    };
+    cbm_rust_staged_cleanup(run, run->pipeline->frozen != NULL, run->restore_requested_discovery,
+                            &ops);
 }
 
 static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
@@ -5378,69 +5402,30 @@ static char *create_staging_path(const char *final_path) {
 /* A backup-failed destination may still have the only recoverable WAL or
  * rollback journal. Publication may replace its main file only when no
  * sidecar exists; otherwise fail without mutating the old generation. */
-static bool db_sidecars_absent(const char *db_path) {
+static int publish_sidecars_status(const char *db_path) {
     if (!db_path || !db_path[0]) {
-        return false;
+        return CBM_PATH_INFO_UNAVAILABLE;
     }
     enum { SIDECAR_PATH_MAX = 4096 };
     char side[SIDECAR_PATH_MAX];
     if (strlen(db_path) > sizeof(side) - sizeof("-journal")) {
-        return false;
+        return CBM_PATH_INFO_UNAVAILABLE;
     }
     static const char *const suffixes[] = {"-wal", "-shm", "-journal"};
     for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
         int n = snprintf(side, sizeof(side), "%s%s", db_path, suffixes[i]);
         if (n <= 0 || (size_t)n >= sizeof(side)) {
-            return false;
+            return CBM_PATH_INFO_UNAVAILABLE;
         }
         struct stat side_st;
-        if (stat(side, &side_st) == 0 || errno != ENOENT) {
-            return false;
+        if (stat(side, &side_st) == 0) {
+            return CBM_PATH_INFO_OK;
+        }
+        if (errno != ENOENT) {
+            return CBM_PATH_INFO_UNAVAILABLE;
         }
     }
-    return true;
-}
-
-/* Ready the real destination to receive the staged generation. Returns 0, or a
- * CBM_PIPELINE_* code the caller propagates.
- *
- * `prepared` records whether the previous destination was moved aside, so a
- * failed rename can put it back. It is zeroed here and is only meaningful on a
- * 0 return. */
-static int prepare_publish_destination(const char *final_path, bool final_existed,
-                                       bool backup_succeeded, cbm_replacement_prepare_t *prepared) {
-    memset(prepared, 0, sizeof(*prepared));
-    struct stat current_st;
-    bool final_exists_now = stat(final_path, &current_st) == 0;
-    if (final_exists_now != final_existed) {
-        /* The destination appeared or vanished while we were indexing. Someone
-         * else owns it now; leave whatever is there alone. */
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    if (!final_exists_now) {
-        /* A crashed generation can leave sidecars without a main file. */
-        return cbm_remove_db_sidecars(final_path) == 0 ? 0 : CBM_PIPELINE_PERSIST_FAILED;
-    }
-    if (!backup_succeeded) {
-        /* Sidecars alongside an un-copyable destination may hold the only
-         * committed pages; refuse rather than drop them. */
-        if (!db_sidecars_absent(final_path)) {
-            cbm_log_error("pipeline.err", "phase", "publish", "reason",
-                          "backup_failed_sidecars_preserved", "path", final_path);
-            return CBM_PIPELINE_PERSIST_FAILED;
-        }
-        /* The destination could not be copied. If it is not a readable SQLite
-         * database it is corrupt, and the publishing rename would destroy the
-         * only copy of those bytes -- so move it aside under a fresh .corrupt
-         * name first, never overwriting an earlier quarantine. A destination
-         * that IS valid (the backup failed for some other reason) is sealed and
-         * replaced as usual, never renamed away. */
-        return prepare_existing_generation_for_replace(final_path, prepared, true);
-    }
-    return cbm_store_prepare_path_for_replace(final_path) == CBM_STORE_OK &&
-                   cbm_remove_db_sidecars(final_path) == 0
-               ? 0
-               : CBM_PIPELINE_PERSIST_FAILED;
+    return CBM_PATH_INFO_ABSENT;
 }
 
 static int seal_staging_db(const char *staging_path) {
@@ -5782,10 +5767,50 @@ struct cbm_source_commit {
     cbm_replacement_prepare_t prepared;
 };
 
+static bool publish_destination_exists(cbm_source_commit_t *commit) {
+    struct stat current_st;
+    return stat(commit->publish->final_path, &current_st) == 0;
+}
+
+static bool publish_destination_remove_sidecars(cbm_source_commit_t *commit) {
+    return cbm_remove_db_sidecars(commit->publish->final_path) == 0;
+}
+
+static int publish_destination_probe_sidecars(cbm_source_commit_t *commit) {
+    return publish_sidecars_status(commit->publish->final_path);
+}
+
+static void publish_destination_preserve_sidecars(cbm_source_commit_t *commit) {
+    cbm_log_error("pipeline.err", "phase", "publish", "reason",
+                  "backup_failed_sidecars_preserved", "path", commit->publish->final_path);
+}
+
+static int publish_destination_prepare_uncopied(cbm_source_commit_t *commit) {
+    /* Quarantine unreadable databases so replacement preserves their only copy. */
+    return prepare_existing_generation_for_replace(commit->publish->final_path, &commit->prepared,
+                                                   true);
+}
+
+static bool publish_destination_prepare_store(cbm_source_commit_t *commit) {
+    return cbm_store_prepare_path_for_replace(commit->publish->final_path) == CBM_STORE_OK;
+}
+
 static int source_commit_prepare(cbm_source_commit_t *commit) {
+    static const cbm_publish_destination_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
+        .sidecars_absent = CBM_PATH_INFO_ABSENT,
+        .exists = publish_destination_exists,
+        .remove_sidecars = publish_destination_remove_sidecars,
+        .probe_sidecars = publish_destination_probe_sidecars,
+        .report_sidecars_preserved = publish_destination_preserve_sidecars,
+        .prepare_uncopied = publish_destination_prepare_uncopied,
+        .prepare_store = publish_destination_prepare_store,
+    };
     cbm_source_publish_t *run = commit->publish;
-    return prepare_publish_destination(run->final_path, run->final_existed, run->backup_succeeded,
-                                       &commit->prepared);
+    memset(&commit->prepared, 0, sizeof(commit->prepared));
+    return cbm_rust_prepare_publish_destination(commit, &ops, run->final_existed,
+                                                run->backup_succeeded);
 }
 
 static int source_commit_rename(cbm_source_commit_t *commit) {

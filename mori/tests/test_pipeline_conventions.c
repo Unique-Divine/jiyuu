@@ -899,6 +899,59 @@ TEST(pipeline_staged_prepare_order_and_status) {
     PASS();
 }
 
+static void staged_cleanup_record_release_discovery(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'D');
+}
+
+static void staged_cleanup_record_transfer_baseline(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'T');
+}
+
+static void staged_cleanup_record_release_baseline(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'B');
+}
+
+static void staged_cleanup_record_release_build_inputs(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'I');
+}
+
+static void staged_cleanup_record_restore_discovery(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'R');
+}
+
+static void staged_cleanup_record_clear_override(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'C');
+}
+
+TEST(pipeline_staged_cleanup_order) {
+    static const cbm_staged_cleanup_ops_t ops = {
+        .release_discovery = staged_cleanup_record_release_discovery,
+        .transfer_baseline = staged_cleanup_record_transfer_baseline,
+        .release_baseline = staged_cleanup_record_release_baseline,
+        .release_build_inputs = staged_cleanup_record_release_build_inputs,
+        .restore_discovery = staged_cleanup_record_restore_discovery,
+        .clear_override = staged_cleanup_record_clear_override,
+    };
+    static const struct {
+        bool frozen;
+        bool restore;
+        const char *steps;
+    } cases[] = {
+        {false, false, "DBIC"},
+        {false, true, "DBIRC"},
+        {true, false, "DTIC"},
+        {true, true, "DTIRC"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        staged_snapshot_trace_t trace = {0};
+        cbm_rust_staged_cleanup((cbm_staged_run_t *)&trace, cases[i].frozen, cases[i].restore,
+                                &ops);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+    }
+    PASS();
+}
+
 TEST(pipeline_staged_snapshot_builder_and_status) {
     static const struct {
         bool frozen;
@@ -1214,6 +1267,7 @@ SUITE(pipeline_conventions) {
     RUN_TEST(pipeline_coverage_promotion_rank_and_unknown_tags);
 #endif
     RUN_TEST(pipeline_staged_prepare_order_and_status);
+    RUN_TEST(pipeline_staged_cleanup_order);
     RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);

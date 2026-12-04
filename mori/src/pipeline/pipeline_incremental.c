@@ -601,8 +601,6 @@ static void manifest_hash_run_workers(manifest_hash_worker_t args, cbm_thread_t 
     mori_run_workers(&run, &ops, args.worker_count);
 }
 
-enum { MANIFEST_PARALLEL_MIN_FILES = 64 };
-
 typedef struct {
     const cbm_pipeline_t *pipeline;
     const char *project;
@@ -615,12 +613,89 @@ typedef struct {
     const cbm_userconfig_t *userconfig;
 } semantic_manifest_inputs_t;
 
+struct cbm_manifest_sources {
+    const semantic_manifest_inputs_t *inputs;
+    semantic_manifest_builder_t *builder;
+    struct timespec started;
+    char (*shas)[CBM_SHA256_HEX_LEN + 1];
+    int64_t *mtimes;
+    int64_t *sizes;
+    int8_t *rcs;
+    cbm_thread_t *threads;
+    manifest_hash_worker_t *workers;
+};
+
+static int manifest_sources_begin(cbm_manifest_sources_t *run) {
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+    return cbm_pipeline_worker_count(run->inputs->pipeline);
+}
+
+static bool manifest_sources_allocate(cbm_manifest_sources_t *run, int workers) {
+    size_t count = (size_t)run->inputs->file_count;
+    run->shas = malloc(count * sizeof(*run->shas));
+    run->mtimes = calloc(count, sizeof(*run->mtimes));
+    run->sizes = calloc(count, sizeof(*run->sizes));
+    run->rcs = calloc(count, sizeof(*run->rcs));
+    run->threads = calloc((size_t)workers, sizeof(*run->threads));
+    run->workers = calloc((size_t)workers, sizeof(*run->workers));
+    return run->shas && run->mtimes && run->sizes && run->rcs && run->threads && run->workers;
+}
+
+static void manifest_sources_hash_parallel(cbm_manifest_sources_t *run, int workers) {
+    manifest_hash_worker_t args = {
+        .files = run->inputs->files,
+        .file_count = run->inputs->file_count,
+        .worker_count = workers,
+        .shas = run->shas,
+        .mtimes = run->mtimes,
+        .sizes = run->sizes,
+        .rcs = run->rcs,
+    };
+    manifest_hash_run_workers(args, run->threads, run->workers);
+}
+
+static int manifest_sources_hash_status(cbm_manifest_sources_t *run, int index) {
+    return run->rcs[index];
+}
+
+static void manifest_sources_report_hash_error(cbm_manifest_sources_t *run, int index) {
+    cbm_log_error("semantic_manifest.err", "path", run->inputs->files[index].path);
+}
+
+static bool manifest_sources_contains(cbm_manifest_sources_t *run, int index) {
+    return mori_manifest_contains(run->builder->rows, run->inputs->files[index].rel_path);
+}
+
+static int manifest_sources_append(cbm_manifest_sources_t *run, int index) {
+    return mori_manifest_add_digest(run->builder->rows, run->inputs->project,
+                                    run->inputs->files[index].rel_path, run->shas[index],
+                                    run->mtimes[index], run->sizes[index]);
+}
+
+static int manifest_sources_add_serial(cbm_manifest_sources_t *run, int index) {
+    const cbm_file_info_t *file = &run->inputs->files[index];
+    return semantic_manifest_add(run->builder, run->inputs->project, file->rel_path, file->path);
+}
+
+static void manifest_sources_release(cbm_manifest_sources_t *run) {
+    free(run->shas);
+    free(run->mtimes);
+    free(run->sizes);
+    free(run->rcs);
+    free(run->threads);
+    free(run->workers);
+}
+
+static void manifest_sources_finish(cbm_manifest_sources_t *run, int workers) {
+    cbm_log_info("pass.timing", "pass", "semantic_manifest_hash", "files",
+                 itoa_buf(run->inputs->file_count), "workers", itoa_buf(workers), "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+}
+
 static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
     const semantic_manifest_inputs_t *inputs = context;
     const char *project = inputs->project;
     const char *repo_path = inputs->repo_path;
-    const cbm_file_info_t *files = inputs->files;
-    int file_count = inputs->file_count;
     char **excluded_dirs = inputs->excluded_dirs;
     int excluded_count = inputs->excluded_count;
     const cbm_userconfig_t *userconfig = inputs->userconfig;
@@ -644,61 +719,20 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
         rc = mori_manifest_add_digest(rows, project, CBM_SEMANTIC_INPUT_PROJECT_CONFIG,
                                       project_config_digest, 0, 0);
     }
-    struct timespec t_hash;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_hash);
-    int hash_workers = cbm_pipeline_worker_count(inputs->pipeline);
-    if (rc == 0 && file_count >= MANIFEST_PARALLEL_MIN_FILES && hash_workers > SKIP_ONE) {
-        char (*shas)[CBM_SHA256_HEX_LEN + 1] = malloc((size_t)file_count * sizeof(*shas));
-        int64_t *mtimes = calloc((size_t)file_count, sizeof(int64_t));
-        int64_t *sizes = calloc((size_t)file_count, sizeof(int64_t));
-        int8_t *rcs = calloc((size_t)file_count, sizeof(int8_t));
-        cbm_thread_t *threads = calloc((size_t)hash_workers, sizeof(cbm_thread_t));
-        manifest_hash_worker_t *workers = calloc((size_t)hash_workers, sizeof(*workers));
-        if (shas && mtimes && sizes && rcs && threads && workers) {
-            manifest_hash_worker_t args = {
-                .files = files,
-                .file_count = file_count,
-                .worker_count = hash_workers,
-                .shas = shas,
-                .mtimes = mtimes,
-                .sizes = sizes,
-                .rcs = rcs,
-            };
-            manifest_hash_run_workers(args, threads, workers);
-            for (int i = 0; rc == 0 && i < file_count; i++) {
-                if (rcs[i] == 1) {
-                    continue;
-                }
-                if (rcs[i] != 0) {
-                    cbm_log_error("semantic_manifest.err", "path", files[i].path);
-                    rc = CBM_NOT_FOUND;
-                    break;
-                }
-                if (mori_manifest_contains(rows, files[i].rel_path)) {
-                    continue;
-                }
-                rc = mori_manifest_add_digest(rows, project, files[i].rel_path, shas[i], mtimes[i],
-                                              sizes[i]);
-            }
-        } else {
-            for (int i = 0; rc == 0 && i < file_count; i++) {
-                rc = semantic_manifest_add(&builder, project, files[i].rel_path, files[i].path);
-            }
-        }
-        free(shas);
-        free(mtimes);
-        free(sizes);
-        free(rcs);
-        free(threads);
-        free(workers);
-    } else {
-        for (int i = 0; rc == 0 && i < file_count; i++) {
-            rc = semantic_manifest_add(&builder, project, files[i].rel_path, files[i].path);
-        }
-    }
-    cbm_log_info("pass.timing", "pass", "semantic_manifest_hash", "files", itoa_buf(file_count),
-                 "workers", itoa_buf(hash_workers), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t_hash)));
+    static const cbm_manifest_sources_ops_t ops = {
+        .begin = manifest_sources_begin,
+        .allocate = manifest_sources_allocate,
+        .hash_parallel = manifest_sources_hash_parallel,
+        .hash_status = manifest_sources_hash_status,
+        .report_hash_error = manifest_sources_report_hash_error,
+        .contains = manifest_sources_contains,
+        .append = manifest_sources_append,
+        .add_serial = manifest_sources_add_serial,
+        .release = manifest_sources_release,
+        .finish = manifest_sources_finish,
+    };
+    cbm_manifest_sources_t source_run = {.inputs = inputs, .builder = &builder};
+    rc = mori_manifest_collect_sources(&source_run, &ops, inputs->file_count, rc);
     if (rc == 0) {
         rc = semantic_manifest_walk_controls(&builder, project, repo_path, "", 0, excluded_dirs,
                                              excluded_count);
