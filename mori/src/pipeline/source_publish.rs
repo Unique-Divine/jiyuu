@@ -1,6 +1,42 @@
 //! Drive source indexing into a stage and decide how to publish it.
 
-use std::ffi::c_int;
+use std::ffi::{CStr, c_char, c_int};
+
+const FULL: c_int = 0;
+const MODERATE: c_int = 1;
+const FAST: c_int = 2;
+
+fn coverage_rank(mode: c_int) -> u8 {
+    match mode {
+        FULL => 3,
+        MODERATE => 2,
+        FAST => 1,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_promote_coverage_mode(
+    requested: c_int,
+    stored: *const c_char,
+) -> c_int {
+    if stored.is_null() {
+        return requested;
+    }
+    // SAFETY: The C caller retains the NUL-terminated metadata until this call returns.
+    let stored = unsafe { CStr::from_ptr(stored) }.to_bytes();
+    let effective = match stored {
+        b"full" => FULL,
+        b"moderate" => MODERATE,
+        b"fast" => FAST,
+        _ => return requested,
+    };
+    if coverage_rank(effective) > coverage_rank(requested) {
+        effective
+    } else {
+        requested
+    }
+}
 
 #[repr(C)]
 struct Publish {
