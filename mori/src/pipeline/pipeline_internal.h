@@ -1933,6 +1933,29 @@ bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *s
 #define CBM_SEMANTIC_INPUT_GLOBAL_CONFIG CBM_SEMANTIC_INPUT_PREFIX "global-extension-config-v1"
 #define CBM_SEMANTIC_INPUT_PROJECT_CONFIG CBM_SEMANTIC_INPUT_PREFIX "project-extension-config-v1"
 
+typedef struct cbm_manifest_sources cbm_manifest_sources_t;
+typedef struct {
+    int (*begin)(cbm_manifest_sources_t *);
+    bool (*allocate)(cbm_manifest_sources_t *, int workers);
+    void (*hash_parallel)(cbm_manifest_sources_t *, int workers);
+    int (*hash_status)(cbm_manifest_sources_t *, int index);
+    void (*report_hash_error)(cbm_manifest_sources_t *, int index);
+    bool (*contains)(cbm_manifest_sources_t *, int index);
+    int (*append)(cbm_manifest_sources_t *, int index);
+    int (*add_serial)(cbm_manifest_sources_t *, int index);
+    void (*release)(cbm_manifest_sources_t *);
+    void (*finish)(cbm_manifest_sources_t *, int workers);
+} cbm_manifest_sources_ops_t;
+
+int mori_manifest_collect_sources(cbm_manifest_sources_t *run,
+                                  const cbm_manifest_sources_ops_t *ops, int file_count,
+                                  int seed_status);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_manifest_collect_sources_c(cbm_manifest_sources_t *run,
+                                                 const cbm_manifest_sources_ops_t *ops,
+                                                 int file_count, int seed_status);
+#endif
+
 int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *project,
                                          const char *repo_path, const cbm_file_info_t *files,
                                          int file_count, char **excluded_dirs, int excluded_count,
