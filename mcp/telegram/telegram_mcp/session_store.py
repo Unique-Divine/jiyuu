@@ -37,15 +37,19 @@ def valid_name(name: str) -> str:
     return name
 
 
-def _private_dir(path: Path) -> Path:
+def _state_dir(path: Path, *, private: bool = True) -> Path:
     path.mkdir(mode=0o700, exist_ok=True)
     metadata = path.lstat()
+    forbidden = 0o077 if private else 0o022
     if (
         not stat.S_ISDIR(metadata.st_mode)
         or metadata.st_uid != os.getuid()
-        or stat.S_IMODE(metadata.st_mode) & 0o077
+        or stat.S_IMODE(metadata.st_mode) & forbidden
     ):
-        raise StoreError("Telegram MCP state directory must be private and owned by this user")
+        requirement = "private" if private else "writable only by its owner"
+        raise StoreError(
+            f"Telegram MCP state directory must be {requirement} and owned by this user"
+        )
     return path
 
 
@@ -59,10 +63,11 @@ class State:
         base = Path(override) if override else Path.home() / ".boku"
         if not base.is_absolute():
             raise StoreError("BOKU_HOME must be an absolute path")
-        _private_dir(base)
-        tool = _private_dir(base / "telegram-mcp")
+        # Older call-history writers may have created these parents as 0755.
+        _state_dir(base, private=False)
+        tool = _state_dir(base / "telegram-mcp", private=False)
         for name in ("secrets", "logs", "run"):
-            _private_dir(tool / name)
+            _state_dir(tool / name)
         return cls(tool)
 
     @property

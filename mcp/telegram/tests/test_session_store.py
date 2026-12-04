@@ -33,6 +33,28 @@ def test_private_state_and_duplicate_authorization_lock(monkeypatch, tmp_path):
         pass
 
 
+def test_state_accepts_legacy_readable_parents_but_requires_private_children(
+    monkeypatch, tmp_path
+):
+    base = tmp_path / "boku"
+    tool = base / "telegram-mcp"
+    tool.mkdir(parents=True)
+    for path in (base, tool):
+        path.chmod(0o755)
+    monkeypatch.setenv("BOKU_HOME", str(base))
+    state = store.State.discover()
+    with store.lock_authorization(state, store.Profile.parse(demo_profile()).session()):
+        assert stat.S_IMODE(state.socket.parent.stat().st_mode) == 0o700
+
+    (tool / "secrets").chmod(0o755)
+    with pytest.raises(store.StoreError, match="must be private"):
+        store.State.discover()
+    (tool / "secrets").chmod(0o700)
+    base.chmod(0o775)
+    with pytest.raises(store.StoreError, match="writable only by its owner"):
+        store.State.discover()
+
+
 def test_stored_profile_refuses_custody_bots_and_bad_payloads():
     with pytest.raises(store.StoreError, match="Invalid encrypted"):
         store.Profile.parse(demo_profile(store.CUSTODY_ID))
