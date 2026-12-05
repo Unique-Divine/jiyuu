@@ -5,6 +5,7 @@
 #include "foundation/mem_core.h"   // class accounting for the bound allocators
 #include "foundation/mem_events.h" // waste sanitizer: the bound allocators bypass every observer
 #include "foundation/log.h"        // cbm_log_warn -- extract.lsp.skipped
+#include "foundation/sanitized.h"
 #include "cbm.h"
 #include "arena.h"   // CBMArena, cbm_arena_init/alloc/strdup/destroy
 #include "graphql_extract.h"
@@ -4014,6 +4015,44 @@ void cbm_extract_k8s(CBMExtractCtx *ctx) {
                       ctx->project, ctx->rel_path, ctx->module_qn, &context, &sinks);
 }
 
+typedef void (*NextjsRouteSink)(void *context, const char *path, size_t path_len,
+                                const char *method, size_t method_len, uint32_t first, uint32_t last);
+extern void mori_extract_nextjs_routes(const TSNode *root, const char *source, size_t source_len,
+                                      const char *file, void *context, NextjsRouteSink sink);
+
+static void store_nextjs_route(void *context, const char *path, size_t path_len, const char *method,
+                               size_t method_len, uint32_t first, uint32_t last) {
+    CBMExtractCtx *ctx = context;
+    CBM_MSAN_WRITTEN(method, method_len);
+    const char *name = cbm_arena_strndup(ctx->arena, method, method_len);
+    if (!name) {
+        return;
+    }
+    const char *qn =
+        cbm_fqn_compute_source_lang(ctx->arena, ctx->project, ctx->rel_path, name, ctx->language);
+    for (int i = 0; qn && i < ctx->result->defs.count; i++) {
+        CBMDefinition *def = &ctx->result->defs.items[i];
+        if (!def->route_path && def->label && def->qualified_name &&
+            strcmp(def->label, "Function") == 0 && strcmp(def->qualified_name, qn) == 0 &&
+            def->start_line >= first && def->end_line <= last) {
+            CBM_MSAN_WRITTEN(path, path_len);
+            def->route_path = cbm_arena_strndup(ctx->arena, path, path_len);
+            if (def->route_path) {
+                def->route_method = name;
+            }
+            return;
+        }
+    }
+}
+
+static void extract_nextjs_routes(CBMExtractCtx *ctx) {
+    if ((ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_JAVASCRIPT) &&
+        ctx->rel_path && ctx->source && ctx->source_len > 0) {
+        mori_extract_nextjs_routes(&ctx->root, ctx->source, (size_t)ctx->source_len, ctx->rel_path,
+                                   ctx, store_nextjs_route);
+    }
+}
+
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,
@@ -4311,7 +4350,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     cbm_extract_openapi(&ctx);
 
     // Next.js App Router handlers' routes (self-gated: app/**/route.ts and route.js).
-    cbm_extract_nextjs_routes(&ctx);
+    extract_nextjs_routes(&ctx);
 
     // K8s / Kustomize semantic pass (additional structured extraction for YAML-based infra files).
     if (ctx.language == CBM_LANG_KUSTOMIZE || ctx.language == CBM_LANG_K8S) {

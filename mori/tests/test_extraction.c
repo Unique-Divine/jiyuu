@@ -8393,8 +8393,13 @@ TEST(extract_nextjs_route_metadata_contract_issue759) {
          "function GET() { return 1; }\nconst POST = async () => 2;\nexport { GET, POST };\n",
          "/api/local",
          {"GET", "POST"}},
+        {"app/api//route.ts",
+         "const GET = () => 1;\nexport { GET };\nexport { GET };\n",
+         "/api",
+         {"GET"}},
         {long_file, "export function GET() {}\n", long_path, {"GET"}},
     };
+    int total_routes = 0;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         CBMLanguage lang = strstr(cases[c].file, ".js") ? CBM_LANG_JAVASCRIPT : CBM_LANG_TYPESCRIPT;
         CBMFileResult *r = extract(cases[c].src, lang, "t", cases[c].file);
@@ -8415,8 +8420,11 @@ TEST(extract_nextjs_route_metadata_contract_issue759) {
             ASSERT_STR_EQ(d->route_method, cases[c].names[want]);
         }
         ASSERT_EQ(routed, want);
+        total_routes += routed;
         cbm_free_result(r);
     }
+    printf("    Next.js positive cases checked %zu fixtures and %d routes\n",
+           sizeof(cases) / sizeof(cases[0]), total_routes);
     PASS();
 }
 
@@ -8453,6 +8461,7 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         "app/api/[...]/route.ts",
         "app/api/a[id]/route.ts",
         "app/()/route.ts",
+        "app//api/route.ts",
         "apps/web/app/api/route.ts",
         long_file,
     };
@@ -8460,6 +8469,7 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         const char *file;
         const char *src;
     } sources[] = {
+        {"app/api/empty/route.ts", ""},
         {"app/api/nonexports/route.ts", "function GET() {}\n"
                                         "export default function POST() {}\n"
                                         "function PUT() {}\n"
@@ -8485,9 +8495,8 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
     for (int c = 0; c < file_count + source_count; c++) {
         bool by_file = c < file_count;
         const char *file = by_file ? files[c] : sources[c - file_count].file;
-        CBMFileResult *r =
-            extract(by_file ? "export function GET() {}\n" : sources[c - file_count].src,
-                    CBM_LANG_TYPESCRIPT, "t", file);
+        const char *source = by_file ? "export function GET() {}\n" : sources[c - file_count].src;
+        CBMFileResult *r = extract(source, CBM_LANG_TYPESCRIPT, "t", file);
         ASSERT_NOT_NULL(r);
         ASSERT_FALSE(r->has_error);
         if (by_file) {
@@ -8498,6 +8507,8 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         }
         cbm_free_result(r);
     }
+    printf("    Next.js negative cases checked %d fixtures and 0 routes\n",
+           file_count + source_count);
     PASS();
 }
 
