@@ -12,55 +12,55 @@ pub(crate) struct Event {
 
 #[repr(C)]
 pub(crate) struct Span {
-    from: u32,
-    module: c_int,
+    pub(super) from: u32,
+    pub(super) module: c_int,
 }
 
 #[repr(C)]
-struct Scope {
-    start: u32,
-    end: u32,
-    item: c_int,
-    impl_id: c_int,
+pub(super) struct Scope {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) item: c_int,
+    pub(super) impl_id: c_int,
 }
 
 #[repr(C)]
-struct Note {
-    line: u32,
-    text: *const c_char,
+pub(crate) struct Note {
+    pub(super) line: u32,
+    pub(super) text: *const c_char,
 }
 
 #[repr(C)]
 pub(crate) struct Module {
-    parent: c_int,
-    start: u32,
-    end: u32,
+    pub(super) parent: c_int,
+    pub(super) start: u32,
+    pub(super) end: u32,
 }
 
 #[repr(C)]
 pub(crate) struct Item {
-    start: u32,
-    test: bool,
+    pub(super) start: u32,
+    pub(super) test: bool,
 }
 
 #[repr(C)]
 pub(crate) struct LineInput {
-    mod_base: c_int,
-    nmods: c_int,
-    item_first: c_int,
-    item_count: c_int,
-    scopes: *mut Scope,
-    scope_count: c_int,
-    locals: *mut Note,
-    local_count: c_int,
-    unowned: *mut Note,
-    unowned_count: c_int,
+    pub(super) mod_base: c_int,
+    pub(super) nmods: c_int,
+    pub(super) item_first: c_int,
+    pub(super) item_count: c_int,
+    pub(super) scopes: *mut Scope,
+    pub(super) scope_count: c_int,
+    pub(super) locals: *mut Note,
+    pub(super) local_count: c_int,
+    pub(super) unowned: *mut Note,
+    pub(super) unowned_count: c_int,
 }
 
 #[repr(C)]
 pub(crate) struct LineCounts {
-    spans: c_int,
-    tests: c_int,
+    pub(super) spans: c_int,
+    pub(super) tests: c_int,
 }
 
 unsafe extern "C" fn compare_scopes(
