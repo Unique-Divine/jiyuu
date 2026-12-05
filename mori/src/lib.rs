@@ -465,8 +465,48 @@ mod python_annotation;
 mod python_builtins;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_call_output.rs"]
+mod python_call_output;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_calls.rs"]
 mod python_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_definitions.rs"]
+mod python_definitions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_dispatch.rs"]
+mod python_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_eval_cache.rs"]
+mod python_eval_cache;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_expression.rs"]
+mod python_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_fields.rs"]
+mod python_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_import_binding.rs"]
+mod python_import_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_globals.rs"]
+mod python_module_globals;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_lookup.rs"]
+mod python_module_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_scope.rs"]
+mod python_module_scope;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_mro.rs"]
@@ -475,6 +515,14 @@ mod python_mro;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_namespace.rs"]
 mod python_namespace;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_registry_text.rs"]
+mod python_registry_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_statements.rs"]
+mod python_statements;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_walk.rs"]

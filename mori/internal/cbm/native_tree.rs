@@ -124,6 +124,10 @@ impl Drop for TreeCursor {
 }
 
 impl RawNode {
+    pub(crate) fn identity(self) -> *const c_void {
+        self.id
+    }
+
     pub(crate) const NULL: Self = Self {
         context: [0; 4],
         id: std::ptr::null(),
@@ -345,6 +349,11 @@ impl<'tree> BorrowedNode<'tree> {
 
     pub(crate) fn unnamed_children(self) -> impl Iterator<Item = Self> {
         self.children().filter(|child| !child.is_named())
+    }
+
+    pub(crate) fn named_child_count(self) -> u32 {
+        // SAFETY: This node belongs to the live tree borrow.
+        unsafe { cbm_ffi_ts_node_named_child_count(self.as_raw()) }
     }
 
     pub(crate) fn named_children(self) -> impl Iterator<Item = Self> {

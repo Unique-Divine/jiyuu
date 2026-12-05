@@ -5,7 +5,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use crate::{lang_specs::lang, native_tree::RawNode};
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
+    pub(crate) fn cbm_arena_strndup(
         arena: *mut c_void,
         source: *const c_char,
         len: usize,
