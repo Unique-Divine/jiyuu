@@ -6,10 +6,10 @@ use std::ptr;
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::Arena;
+use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_doc_comments::{
     cbm_php_bind_doc_tags, cbm_php_fetch_leading_doc,
 };
-use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::{
     cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -17,9 +17,16 @@ use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
-    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    pub(super) fn cbm_scope_push(
+        arena: *mut Arena,
+        parent: *mut c_void,
+    ) -> *mut c_void;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
+    pub(super) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,

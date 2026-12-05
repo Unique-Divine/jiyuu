@@ -7,35 +7,40 @@ use std::ffi::{CStr, c_char};
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_is_primitive(name: *const c_char) -> bool {
     // SAFETY: The caller supplies a C string, and the null check guards the read.
-    !name.is_null()
-        && matches!(
-            unsafe { CStr::from_ptr(name) }.to_bytes(),
-            b"i8"
-                | b"i16"
-                | b"i32"
-                | b"i64"
-                | b"i128"
-                | b"isize"
-                | b"u8"
-                | b"u16"
-                | b"u32"
-                | b"u64"
-                | b"u128"
-                | b"usize"
-                | b"f32"
-                | b"f64"
-                | b"bool"
-                | b"char"
-                | b"str"
-                | b"()"
-                | b"!"
-        )
+    !name.is_null() && is_primitive(unsafe { CStr::from_ptr(name) }.to_bytes())
+}
+
+pub(super) fn is_primitive(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"i8"
+            | b"i16"
+            | b"i32"
+            | b"i64"
+            | b"i128"
+            | b"isize"
+            | b"u8"
+            | b"u16"
+            | b"u32"
+            | b"u64"
+            | b"u128"
+            | b"usize"
+            | b"f32"
+            | b"f64"
+            | b"bool"
+            | b"char"
+            | b"str"
+            | b"()"
+            | b"!"
+    )
 }
 
 /// # Safety
 /// A non-null name must point to a live NUL-terminated string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_is_void_macro(name: *const c_char) -> bool {
+pub(super) unsafe extern "C" fn cbm_rust_is_void_macro(
+    name: *const c_char,
+) -> bool {
     // SAFETY: The caller supplies a C string, and the null check guards the read.
     !name.is_null()
         && matches!(
@@ -62,7 +67,9 @@ unsafe extern "C" fn cbm_rust_is_void_macro(name: *const c_char) -> bool {
 /// # Safety
 /// A non-null name must point to a live NUL-terminated string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_is_string_macro(name: *const c_char) -> bool {
+pub(super) unsafe extern "C" fn cbm_rust_is_string_macro(
+    name: *const c_char,
+) -> bool {
     // SAFETY: The caller supplies a C string, and the null check guards the read.
     !name.is_null()
         && matches!(
@@ -74,7 +81,7 @@ unsafe extern "C" fn cbm_rust_is_string_macro(name: *const c_char) -> bool {
 /// # Safety
 /// A non-null name must point to a live NUL-terminated string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_is_prelude_trait_method(
+pub(super) unsafe extern "C" fn cbm_rust_is_prelude_trait_method(
     name: *const c_char,
 ) -> bool {
     // SAFETY: The caller supplies a C string, and the null check guards the read.

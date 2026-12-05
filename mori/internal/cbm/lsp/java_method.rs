@@ -1,12 +1,13 @@
 //! Evaluate Java method-call types through the native registry.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
 use crate::java_access::{
     LookupView, STATIC_IMPORT, cbm_scope_lookup, cbm_type_is_unknown,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
+use crate::java_lambda::cbm_java_propagate_template;
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
     JavaContext, cbm_arena_strndup, cbm_java_named_type_name,
@@ -16,33 +17,27 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::RegisteredFunc;
 
 #[repr(C)]
-struct MethodReceiver {
-    qn: *const c_char,
-    args: *const Type,
-    arg_count: c_int,
+pub(crate) struct MethodReceiver {
+    pub(crate) qn: *const c_char,
+    pub(crate) args: *const Type,
+    pub(crate) arg_count: c_int,
     is_template: bool,
 }
 
 unsafe extern "C" {
-    fn java_lookup_method(
+    pub(crate) fn java_lookup_method(
         ctx: *mut JavaContext,
         class_qn: *const c_char,
         name: *const c_char,
         arity: c_int,
     ) -> *const RegisteredFunc;
-    fn cbm_java_method_signature(function: *const RegisteredFunc) -> Type;
-    fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
-    fn cbm_java_propagate_template(
-        arena: *mut c_void,
-        owner: *const c_char,
-        method: *const c_char,
-        args: *const Type,
-        count: c_int,
-        result: Type,
+    pub(crate) fn cbm_java_method_signature(
+        function: *const RegisteredFunc,
     ) -> Type;
+    pub(crate) fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
 }
 
-fn map_like(qn: &[u8]) -> bool {
+pub(crate) fn map_like(qn: &[u8]) -> bool {
     matches!(
         qn,
         b"java.util.Map"
@@ -52,14 +47,6 @@ fn map_like(qn: &[u8]) -> bool {
             | b"java.util.concurrent.ConcurrentHashMap"
             | b"java.util.concurrent.ConcurrentMap"
     )
-}
-
-/// # Safety
-///
-/// A non-null pointer addresses a borrowed C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_is_map_like(qn: *const c_char) -> bool {
-    !qn.is_null() && map_like(unsafe { CStr::from_ptr(qn) }.to_bytes())
 }
 
 fn generic_argument(owner: &[u8], method: &[u8], count: usize) -> Option<usize> {
@@ -286,7 +273,7 @@ unsafe extern "C" fn cbm_java_eval_method_invocation(
         }
         let result = substitute(&receiver, CStr::from_ptr(name), result);
         cbm_java_propagate_template(
-            view.arena,
+            view.arena.cast(),
             receiver.qn,
             name,
             receiver.args,
