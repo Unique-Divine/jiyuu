@@ -620,7 +620,7 @@ jobs:
         working-directory: mori
         run: >-
           scripts/test.sh --suites
-          "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp"
+          "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
         id: standalone-smoke
