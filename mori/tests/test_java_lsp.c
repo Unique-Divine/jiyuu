@@ -4677,6 +4677,8 @@ TEST(jlsp_nested_walk_entries_parity) {
         {"try {} catch (Target err) { err.hit(); }", "catch_clause", 0, 1, {"err.hit()"}, {hit}, LAMBDA_BODY, false},
         {"accept(x -> x.hit());", "method_invocation", 0, 2,
          {"accept(x -> x.hit())", "x.hit()"}, {accept, hit}, LAMBDA_BODY, false},
+        {"accept(x -> x.hit());", "method_invocation", 511, 1,
+         {"accept(x -> x.hit())"}, {accept}, LAMBDA_BODY, false},
         {.body = "Target local = t.hit();", .kind = "local_variable_declaration",
          .call_count = 1, .sites = {"t.hit()"}, .callees = {hit}, .operation = BLOCK_CHILD,
          .binds_local = true},
