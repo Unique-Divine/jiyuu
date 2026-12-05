@@ -225,6 +225,163 @@ TEST(c_include_empty_rows) {
     PASS();
 }
 
+static bool ruby_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.rb";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_RUBY, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(ruby_import_require_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "json", .local_name = "json"},
+        {.module_path = "./lib/config.rb", .local_name = "rb"},
+        {.module_path = "kernel/helper", .local_name = "helper"},
+        {.module_path = "json", .local_name = "json"},
+        {.module_path = "(path)", .local_name = "(path)"},
+        {.module_path = "module/日本語", .local_name = "日本語"},
+    };
+    ASSERT_TRUE(ruby_import_rows("require 'json'\n"
+                                 "require_relative('./lib/config.rb')\n"
+                                 "Kernel.require(\"kernel/helper\")\n"
+                                 "require(flag, 'json')\n"
+                                 "require(path)\n"
+                                 "require \"module/日本語\"\n"
+                                 "require('')\n"
+                                 "load 'other'\n"
+                                 "def nested\n  require 'ignored'\nend\n",
+                                 expected, 6));
+    PASS();
+}
+
+TEST(ruby_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("require_relative('')")];
+    snprintf(source, sizeof(source), "require_relative('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(ruby_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(ruby_import_empty_rows) {
+    ASSERT_TRUE(ruby_import_rows("", NULL, 0));
+    PASS();
+}
+
+static bool lua_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.lua";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_LUA, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(lua_import_text_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "comment/module", .local_name = "module"},
+        {.module_path = "pkg.name", .local_name = "name"},
+        {.module_path = "fallback", .local_name = "fallback"},
+        {.module_path = "first/日本語", .local_name = "日本語"},
+        {.module_path = "", .local_name = ""},
+        {.module_path = "pkg\\", .local_name = ""},
+        {.module_path = "pkg.name", .local_name = "name"},
+    };
+    ASSERT_TRUE(lua_import_rows("-- require(\"comment/module\")\n"
+                                "local a = require(\"pkg.name\")\n"
+                                "local b, c = require 'earlier', \"fallback\"\n"
+                                "do\n  require 'first/日本語'\n  require 'ignored'\nend\n"
+                                "require('')\n"
+                                "require('pkg\\'tail')\n"
+                                "local d = prerequire(\"pkg.name\")\n"
+                                "require(path)\n",
+                                expected, 7));
+    PASS();
+}
+
+TEST(lua_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("require('')")];
+    snprintf(source, sizeof(source), "require('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(lua_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(lua_import_empty_rows) {
+    ASSERT_TRUE(lua_import_rows("", NULL, 0));
+    PASS();
+}
+
+static bool r_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.R";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_R, file);
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(r_import_call_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "shiny", .local_name = "shiny"},
+        {.module_path = "app/logic/validation", .local_name = "validation"},
+        {.module_path = "modules/日本語", .local_name = "日本語"},
+        {.module_path = "dplyr", .local_name = "dplyr"},
+        {.module_path = "helpers/boot.R", .local_name = "R"},
+        {.module_path = "stats", .local_name = "stats"},
+        {.module_path = "utils", .local_name = "utils"},
+        {.module_path = "require(nested)", .local_name = "require(nested)"},
+        {.module_path = "nested", .local_name = "nested"},
+        {.module_path = "dplyr", .local_name = "dplyr"},
+    };
+    ASSERT_TRUE(r_import_rows("box::use(shiny [NS], app/logic/validation[validate_input],\n"
+                              "  alias = \"modules/日本語\")\n"
+                              "library(package = dplyr, ignored)\n"
+                              "source(\"helpers/boot.R \")\n"
+                              "requireNamespace('stats')\n"
+                              "loadNamespace('utils')\n"
+                              "if (ready) library(require(nested))\n"
+                              "require(dplyr)\n"
+                              "library('')\n"
+                              "other::use(ignored)\n",
+                              expected, 10));
+    PASS();
+}
+
+TEST(r_import_deep_call_rows) {
+    char source[512] = "";
+    for (int depth = 0; depth < 80; depth++) {
+        strcat(source, "f(");
+    }
+    strcat(source, "require(deep)");
+    for (int depth = 0; depth < 80; depth++) {
+        strcat(source, ")");
+    }
+    const CBMImport expected = {.module_path = "deep", .local_name = "deep"};
+    ASSERT_TRUE(r_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(r_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("source('')")];
+    snprintf(source, sizeof(source), "source('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(r_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(r_import_empty_rows) {
+    ASSERT_TRUE(r_import_rows("", NULL, 0));
+    PASS();
+}
+
 static bool es_import_rows(const char *source, CBMLanguage language, const char *file,
                            const CBMImport *expected, int count) {
     CBMFileResult *rust = do_extract(source, language, file);
@@ -1874,6 +2031,16 @@ SUITE(extraction_imports) {
     RUN_TEST(c_include_objc_rows);
     RUN_TEST(c_include_nesting_limit_rows);
     RUN_TEST(c_include_empty_rows);
+    RUN_TEST(ruby_import_require_rows);
+    RUN_TEST(ruby_import_long_path_rows);
+    RUN_TEST(ruby_import_empty_rows);
+    RUN_TEST(lua_import_text_rows);
+    RUN_TEST(lua_import_long_path_rows);
+    RUN_TEST(lua_import_empty_rows);
+    RUN_TEST(r_import_call_rows);
+    RUN_TEST(r_import_deep_call_rows);
+    RUN_TEST(r_import_long_path_rows);
+    RUN_TEST(r_import_empty_rows);
     cbm_init();
 
     /* Working languages — all expected GREEN (regression guards) */
