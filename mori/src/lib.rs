@@ -1128,6 +1128,70 @@ mod c_chain_stack;
 mod c_chain_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_member_lookup.rs"]
+mod c_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_operator_lookup.rs"]
+mod c_operator_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_template_calls.rs"]
+mod c_template_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_value_expr.rs"]
+mod c_value_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_lookup_expr.rs"]
+mod c_lookup_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_initializers.rs"]
+mod c_initializers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_configured_owner.rs"]
+mod c_configured_owner;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_carriers.rs"]
+mod c_call_carriers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_file_bodies.rs"]
+mod c_file_bodies;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_class_functions.rs"]
+mod c_class_functions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_call_targets.rs"]
+mod c_call_targets;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_synthetic_calls.rs"]
+mod c_synthetic_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_declaration_bindings.rs"]
+mod c_declaration_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_scope_bindings.rs"]
+mod c_scope_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_cross_definitions.rs"]
+mod c_cross_definitions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_local_definitions.rs"]
+mod c_local_definitions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_declarator_type.rs"]
 mod c_declarator_type;
 
