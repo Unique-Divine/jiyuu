@@ -280,6 +280,12 @@ unsafe extern "C" {
         arena: *mut Arena,
         name: *const c_char,
     ) -> Type;
+    pub(crate) fn cbm_type_func(
+        arena: *mut Arena,
+        names: *const *const c_char,
+        types: *const Type,
+        returns: *const Type,
+    ) -> Type;
     pub(crate) fn cbm_type_pointer(arena: *mut Arena, element: Type) -> Type;
     pub(crate) fn cbm_type_slice(arena: *mut Arena, element: Type) -> Type;
     fn cbm_type_deref(ty: Type) -> Type;
