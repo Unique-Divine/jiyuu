@@ -4352,6 +4352,137 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+static int check_type_assigns(const CBMFileResult *result, const CBMTypeAssign *rows,
+                              int count, bool walk_limited) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->walk_truncated, walk_limited);
+    ASSERT_EQ(result->type_assigns.count, count);
+    for (int i = 0; i < count; i++) {
+        const CBMTypeAssign *actual = &result->type_assigns.items[i];
+        const CBMTypeAssign *expected = &rows[i];
+        ASSERT_STR_EQ(actual->var_name, expected->var_name);
+        ASSERT_STR_EQ(actual->type_name, expected->type_name);
+        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
+        ASSERT_EQ(actual->value_start_byte, expected->value_start_byte);
+        ASSERT_EQ(actual->value_end_byte, expected->value_end_byte);
+        ASSERT_EQ(actual->decl_end_byte, expected->decl_end_byte);
+        ASSERT_EQ(actual->scope_end_byte, expected->scope_end_byte);
+        ASSERT_EQ(actual->constructed, expected->constructed);
+    }
+    return 0;
+}
+
+TEST(extract_type_assigns_regression) {
+    static const CBMTypeAssign expected[] = {
+#define SWIFT_SCOPE "assigns.Bindings.Owner.run(external:Widget,_:Int)async"
+        {"root", "Qualified.Widget", "assigns.bindings", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.outer", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.outer", 0, 0, 0, 0, false},
+        {"stub", "greeter.newBlockingStub", "assigns.bindings.outer.inner", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"exact", "_pb.NewClient", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.Bindings.f", 0, 0, 0, 0, false},
+        {"item", "model::Widget", "assigns.bindings.f", 0, 0, 0, 0, false},
+        {"created", "Widget", "assigns.bindings.f", 0, 0, 0, 0, false},
+        {"root", "Widget", "assigns.Bindings", 11, 19, 19, 363, true},
+        {"field", "Widget", "assigns.Bindings.Owner", 58, 65, 65, 362, false},
+        {"list", "[?]", "assigns.Bindings.Owner", 0, 0, 87, 362, false},
+        {"input", "Widget", SWIFT_SCOPE, 0, 0, 123, 360, false},
+        {"count", "Int", SWIFT_SCOPE, 0, 0, 137, 360, false},
+        {"created", "Widget", SWIFT_SCOPE, 176, 194, 194, 359, true},
+        {"inferred", NULL, SWIFT_SCOPE, 218, 241, 241, 359, false},
+        {"receiver", NULL, SWIFT_SCOPE, 265, 282, 282, 359, false},
+        {"created", "Widget", SWIFT_SCOPE, 344, 352, 352, 352, true},
+        {"first", "Widget", "assigns.budget", 0, 0, 0, 0, false},
+#undef SWIFT_SCOPE
+    };
+    static const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        bool walk_limited;
+        int count;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "bindings.py",
+         "root = Qualified.Widget()\n"
+         "def outer():\n"
+         "    item = Widget()\n"
+         "    item = Widget()\n"
+         "    def inner():\n"
+         "        stub = greeter.newBlockingStub(channel)\n"
+         "        rejected = greeter.newBlockingStubs(channel)\n"
+         "        member.field = Widget()\n"
+         "        left, right = Widget()\n"
+         "    unrelated = lower()\n", false, 4},
+        {CBM_LANG_TYPESCRIPT, "bindings.ts",
+         "const root = new models.Widget();\n"
+         "function local() {\n"
+         "  let item = new Widget<number>();\n"
+         "  item = new Widget<number>();\n"
+         "  const { ignored } = Factory();\n"
+         "  const exact = _pb.NewClient();\n"
+         "  const suffix = _pb.NewClientImpl();\n"
+         "  const unicode = Éclair();\n"
+         "}\n", false, 3},
+        {CBM_LANG_JAVA, "Bindings.java",
+         "class Bindings { void f() { Widget item; item = new Widget<String>(); } }\n", false, 1},
+        {CBM_LANG_GO, "bindings.go",
+         "package example\n"
+         "var root = Widget{}\n"
+         "func f() {\n"
+         "    item := pb.NewWidgetClient(conn)\n"
+         "    other, err := pb.NewWidgetClient(conn)\n"
+         "    var local = Widget{}\n"
+         "    _ = item\n"
+         "}\n", false, 0},
+        {CBM_LANG_RUST, "bindings.rs",
+         "fn f() {\n"
+         "    let item = model::Widget { id: 1 };\n"
+         "    let (ignored, _) = (Widget { id: 2 }, 0);\n"
+         "    let created = Widget();\n"
+         "}\n", false, 2},
+        {CBM_LANG_SWIFT, "Bindings.swift",
+         "let root = Widget()\n"
+         "class Owner {\n"
+         "    let field: Widget = other()\n"
+         "    var list = [1, 2]\n"
+         "    func run(external input: Widget, _ count: Int) async throws {\n"
+         "        let created = try await Widget()\n"
+         "        let inferred = try await Widget.make()\n"
+         "        let receiver = try await lower()\n"
+         "        let missing = 0\n"
+         "        if count > 0 { let created = Widget() }\n"
+         "    }\n"
+         "}\n", false, 9},
+        {CBM_LANG_PYTHON, "budget.py", "first = Widget()\nlate = Widget()\n", true, 1},
+        {CBM_LANG_PYTHON, "empty.py", "", false, 0},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    size_t row = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (fixtures[i].walk_limited) {
+            ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
+        }
+        CBMFileResult *extracted = extract(fixtures[i].source, fixtures[i].lang, "assigns",
+                                          fixtures[i].path);
+        if (fixtures[i].walk_limited) {
+            cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
+        }
+        const int status = check_type_assigns(extracted, &expected[row], fixtures[i].count,
+                                              fixtures[i].walk_limited);
+        cbm_free_result(extracted);
+        if (status != 0) {
+            printf("    type assignments differ in %s\n", fixtures[i].path);
+            return status;
+        }
+        row += (size_t)fixtures[i].count;
+    }
+    ASSERT_EQ(row, sizeof(expected) / sizeof(expected[0]));
+    PASS();
+}
+
 TEST(swift_selector_expands_only_lexical_function_aliases) {
     CBMFileResult *r =
         extract("typealias Plain = () -> Void\nstruct Payload {}\n"
@@ -9483,6 +9614,157 @@ TEST(extract_ts_url_fold_no_fabrication_issue1147) {
 }
 
 /* Shared folding must preserve topic/string identity before service resolution. */
+typedef struct {
+    const char *callee;
+    const char *path;
+    int arg_count;
+    struct {
+        const char *raw;
+        const char *url;
+    } args[2];
+} ExpectedUrlFold;
+
+static int check_url_fold_calls(const CBMFileResult *result, const ExpectedUrlFold *rows, int count) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->calls.count, count);
+    for (int i = 0; i < count; i++) {
+        const CBMCall *actual = &result->calls.items[i];
+        const ExpectedUrlFold *expected = &rows[i];
+        ASSERT_STR_EQ(actual->callee_name, expected->callee);
+        ASSERT_STR_EQ(actual->first_string_arg, expected->path);
+        ASSERT_EQ(actual->arg_count, expected->arg_count);
+        for (int j = 0; j < expected->arg_count; j++) {
+            ASSERT_STR_EQ(actual->args[j].value, expected->args[j].raw);
+            ASSERT_STR_EQ(actual->args[j].url_value, expected->args[j].url);
+        }
+    }
+    return 0;
+}
+
+TEST(extract_url_fold_regression) {
+    char long_path[512];
+    ASSERT_EQ(snprintf(long_path, sizeof(long_path), "/%0510d", 1), 511);
+    const ExpectedUrlFold expected[] = {
+#define SAME(callee, path) {callee, path, 1, {{path, NULL}}}
+        SAME("Object.freeze", NULL),
+        {"fetch", "/api/item", 1, {{"api//item", "/api/item"}}},
+        {"fetch", "/api/more", 1, {{"api//more", "/api/more"}}},
+        SAME("fetch", "/four"),
+        SAME("fetch", NULL),
+        SAME("fetch", "https://example.test/x"),
+        SAME("fetch", "/first"),
+        SAME("fetch", "/first"),
+        {"fetch", "/items/{}", 1, {{"{}/items/{}", "/items/{}"}}},
+        SAME("fetch", "{}/{}"),
+        {"fetch", "/some/path", 1, {{"{}some/path", "/some/path"}}},
+        SAME("fetch", "{}bare"),
+        {"mqtt.publish", "/one//events", 2, {{"/one//events", "/one/events"}, {"payload", NULL}}},
+        {"api.post", "api//items", 2, {{"api//items", "/api/items"}, {NULL, NULL}}},
+        {"mqtt.publish", "{}/events", 2, {{"{}/events", "/events"}, {"payload", NULL}}},
+        {"requests.get", "/v1/users", 1, {{"/v1//users", "/v1/users"}}},
+        SAME("requests.get", "https://svc.test/items/{{literal}}/{}"),
+        SAME("requests.get", "/v1/prefix"),
+        {"requests.post", "/v1/adjacent", 2, {{"/v1/adjacent", NULL}, {NULL, NULL}}},
+        {"requests.get", "/items", 1, {{NULL, "/items"}}},
+        SAME("requests.get", NULL),
+        SAME("requests.get", NULL),
+        SAME("fetch", "/v1/js"),
+        SAME("fetch", "/v1/js"),
+        SAME("fetch", "/v1/tsx"),
+        SAME("fetch", long_path),
+        SAME("fetch", NULL),
+        SAME("fetch", long_path),
+        SAME("fetch", NULL),
+        SAME("fetch", "/bounded"),
+        SAME("fetch", NULL),
+        SAME("fetch", "/name-ok"),
+        SAME("fetch", NULL),
+        SAME("fetch", "/path/255"),
+        SAME("fetch", NULL),
+#undef SAME
+    };
+    char bounds[4096];
+    const int size = snprintf(
+        bounds, sizeof(bounds),
+        "const A = '/%0510d'; const B = '/%0511d';\n"
+        "fetch(A); fetch(B); fetch(`/%0510d`); fetch(`/%0511d`);\n"
+        "fetch(((((((((((((((((`/bounded`)))))))))))))))));\n"
+        "fetch((((((((((((((((((`/overflow`))))))))))))))))));\n"
+        "const C%0254d = '/name-ok'; const C%0255d = '/name-too-long';\n"
+        "fetch(C%0254d); fetch(C%0255d);\n",
+        1, 2, 1, 2, 1, 2, 1, 2);
+    ASSERT_TRUE(size > 0 && (size_t)size < sizeof(bounds));
+    char map_bounds[8192];
+    size_t used = 0;
+    for (int i = 0; i <= CBM_MAX_STRING_CONSTANTS; i++) {
+        const int n = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                               "const K%d = '/path/%d';\n", i, i);
+        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(map_bounds) - used);
+        used += (size_t)n;
+    }
+    const int tail = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                              "fetch(K%d); fetch(K%d);\n",
+                              CBM_MAX_STRING_CONSTANTS - 1, CBM_MAX_STRING_CONSTANTS);
+    ASSERT_TRUE(tail > 0 && (size_t)tail < sizeof(map_bounds) - used);
+
+    const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        int count;
+    } fixtures[] = {
+        {CBM_LANG_TYPESCRIPT, "routes.ts",
+         "const BASE = 'api/'; const SCHEME = 'https:/';\n"
+         "const ROOT = '/one/'; var DUP = '/first'; var DUP = '/second';\n"
+         "const PATH = Object.freeze(({ BASE, nested: { 'key': BASE + '/item' } }) as const);\n"
+         "const DEEP = { one: { two: { three: { four: '/four', deep: { five: '/five' } } } } };\n"
+         "function route(id: string) {\n"
+         "  fetch(PATH.nested.key!); fetch(PATH.BASE + '/more');\n"
+         "  fetch(DEEP.one.two.three.four); fetch(DEEP.one.two.three.deep.five);\n"
+         "  fetch(`${SCHEME}/example.test/x`); fetch(DUP); fetch(DUP);\n"
+         "  fetch(`${missing}/items/${id}`); fetch(`${missing}/${id}`);\n"
+         "  fetch(`${missing}some/path`); fetch(`${missing}bare`);\n"
+         "  mqtt.publish(ROOT + '/events', 'payload');\n"
+         "  api.post(BASE + '/items', id); mqtt.publish(`${id}/events`, 'payload');\n"
+         "}\n", 15},
+        {CBM_LANG_PYTHON, "routes.py",
+         "import requests\n"
+         "BASE = '/v1/'\n"
+         "ROOT = 'https://svc.test'\n"
+         "PATH = BASE + '/users'\n"
+         "def route(id):\n"
+         "    requests.get(url=PATH)\n"
+         "    requests.get(rf'{ROOT}/items/{{literal}}/{id}')\n"
+         "    requests.get(r'/v1/prefix')\n"
+         "    requests.post('/v1/' 'adjacent', json={})\n"
+         "    requests.get(unknown + '/items')\n"
+         "    requests.get(unknown + '/')\n"
+         "    requests.get(BASE * 2)\n", 7},
+        {CBM_LANG_JAVASCRIPT, "routes.js",
+         "const BASE = '/v1'; fetch(`${BASE}/js`); fetch(`${BASE}/js`);\n", 2},
+        {CBM_LANG_TSX, "routes.tsx",
+         "const BASE = '/v1'; function View() { fetch(`${BASE}/tsx`); return <div/>; }\n", 1},
+        {CBM_LANG_TYPESCRIPT, "bounds.ts", bounds, 8},
+        {CBM_LANG_TYPESCRIPT, "map_bounds.ts", map_bounds, 2},
+        {CBM_LANG_TYPESCRIPT, "empty.ts", "", 0},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    size_t row = 0;
+    for (size_t i = 0; i < count; i++) {
+        CBMFileResult *result = extract(fixtures[i].source, fixtures[i].lang, "fold", fixtures[i].path);
+        const int status = check_url_fold_calls(result, &expected[row], fixtures[i].count);
+        cbm_free_result(result);
+        if (status != 0) {
+            printf("    URL folds differ in %s\n", fixtures[i].path);
+            return status;
+        }
+        row += (size_t)fixtures[i].count;
+    }
+    ASSERT_EQ(row, sizeof(expected) / sizeof(expected[0]));
+    PASS();
+}
+
 TEST(extract_ts_folded_topics_keep_raw_identity) {
     CBMFileResult *r = extract(
         "const TENANT = 'tenant';\n"
@@ -16898,6 +17180,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(extract_type_assigns_regression);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);
     RUN_TEST(swift_trailing_closure_boundaries_survive_compact_and_spill);
@@ -17118,6 +17401,7 @@ SUITE(extraction) {
     RUN_TEST(extract_py_prefixed_string_url_controls_issue523);
     RUN_TEST(extract_ts_const_template_url_issue1147);
     RUN_TEST(extract_ts_url_fold_no_fabrication_issue1147);
+    RUN_TEST(extract_url_fold_regression);
     RUN_TEST(extract_ts_folded_topics_keep_raw_identity);
     RUN_TEST(extract_py_folded_topic_keywords_keep_raw_identity);
     RUN_TEST(extract_ts_folded_config_url_and_exclusions);

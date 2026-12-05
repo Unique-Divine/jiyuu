@@ -389,10 +389,8 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/extract_imports.c \
     $(CBM_DIR)/extract_usages.c \
     $(CBM_DIR)/extract_unified.c \
-    $(CBM_DIR)/extract_url_fold.c \
     $(CBM_DIR)/extract_semantic.c \
     $(CBM_DIR)/extract_type_refs.c \
-    $(CBM_DIR)/extract_type_assigns.c \
     $(CBM_DIR)/extract_dbt.c \
     $(CBM_DIR)/doclink.c \
     $(CBM_DIR)/doclink_cs.c \
@@ -415,7 +413,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/doclink_php.c \
     $(CBM_DIR)/doclink_c.c \
     $(CBM_DIR)/diagram.c \
-    $(CBM_DIR)/route_path.c \
     $(CBM_DIR)/openapi.c \
     $(CBM_DIR)/extract_nextjs.c \
     $(CBM_DIR)/sql_values.c \

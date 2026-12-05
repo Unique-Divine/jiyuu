@@ -1,6 +1,6 @@
 /*
  * openapi.c -- OpenAPI and Swagger documents: each operation a Route, named by
- * the same QN as the route its handler registers in code (route_path.c), and
+ * the same QN as the route its handler registers in code (route_path.rs), and
  * its `operationId` a reference to that handler.
  *
  * A Route is a definition of the document (its file DEFINES it). The

@@ -4955,6 +4955,62 @@ TEST(service_pattern_route_and_mux) {
 }
 
 
+TEST(route_canon_buffer_regression) {
+    static const struct {
+        const char *input;
+        const char *expected;
+    } cases[] = {
+        {NULL, ""},
+        {"", ""},
+        {"/", "/"},
+        {"/api/static/ready", "/api/static/ready"},
+        {"/clients/:clientId/items/:id", "/clients/{}/items/{}"},
+        {"/clients/{clientId}/items/{id}", "/clients/{}/items/{}"},
+        {"/clients/<int:clientId>/items/<id>", "/clients/{}/items/{}"},
+        {"/clients/${clientId}/items/${id}", "/clients/{}/items/{}"},
+        {"/prefix:id/:/_:id/:9_id.json", "/prefix:id/:/_:id/{}.json"},
+        {"/api/{missing/then/<still/unclosed", "/api/{}/then/{}/unclosed"},
+        {"/api/${a/b}/tail", "/api/{}/b}/tail"},
+        {"/api/v{:name}.json/<int:id>/", "/api/v{}.json/{}/"},
+        {"/x/{}/<>/{", "/x/{}/{}/{}"},
+        {"/café/:id/查", "/café/{}/查"},
+        {"<", "{}"},
+        {":id", "{}"},
+        {"/repeat/:id/:id", "/repeat/{}/{}"},
+        {"/literal/$cash//{id}", "/literal/$cash//{}"},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *input = cases[i].input;
+        const char *expected = cases[i].expected;
+        const size_t expected_len = strlen(expected);
+        ASSERT_NULL(cbm_route_canon_path(input, NULL, 64));
+        for (size_t capacity = 0; capacity <= 48; capacity++) {
+            char rust[49];
+            memset(rust, '!', sizeof(rust));
+            ASSERT_TRUE(cbm_route_canon_path(input, rust, capacity) == rust);
+            size_t written = 0;
+            if (capacity) {
+                const size_t room = capacity - 1;
+                size_t prefix = expected_len < room ? expected_len : room;
+                if (prefix && prefix < expected_len && expected[prefix - 1] == '{') {
+                    prefix--;
+                }
+                ASSERT_EQ(memcmp(rust, expected, prefix), 0);
+                ASSERT_EQ(rust[prefix], '\0');
+                written = prefix + 1;
+            }
+            for (size_t j = written; j < sizeof(rust); j++) {
+                ASSERT_EQ(rust[j], '!');
+            }
+        }
+    }
+    char rust[] = "/users/:id/pets/{pet}";
+    ASSERT_TRUE(cbm_route_canon_path(rust, rust, sizeof(rust)) == rust);
+    ASSERT_STR_EQ(rust, "/users/{}/pets/{}");
+    PASS();
+}
+
 TEST(service_pattern_graphql_signature_abi) {
     const char *doc = "query Q { viewer { id id } } mutation M { add { id } }";
     bool shorthand = true;
@@ -4986,6 +5042,7 @@ TEST(service_pattern_graphql_signature_abi) {
 SUITE(edge_types_probe) {
     RUN_TEST(service_pattern_classification);
     RUN_TEST(service_pattern_route_and_mux);
+    RUN_TEST(route_canon_buffer_regression);
     RUN_TEST(service_pattern_graphql_signature_abi);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);
