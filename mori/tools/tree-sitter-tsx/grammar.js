@@ -34,6 +34,6 @@
  *   cp src/tree_sitter/*.h ../../internal/cbm/vendored/grammars/tsx/tree_sitter/
  */
 
-const defineGrammar = require('./define-grammar');
+const defineGrammar = require("./define-grammar")
 
-module.exports = defineGrammar('tsx');
+module.exports = defineGrammar("tsx")

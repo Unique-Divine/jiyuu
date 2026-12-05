@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
-
 import {
   buildCustodyStatus,
-  custodyStatusKey,
   CUSTODY_STATUS_INTERVAL_MS,
+  custodyStatusKey,
   CustodyStatusReporter,
   UNKNOWN_OP_LOG_MS,
 } from "./custodyStatus"
 import type { CustodyStatusReport } from "./custodyStatus"
+import packageJson from "./package.json" with { type: "json" }
 import {
   CliProvisionCloud,
   isUnknownOperationOutput,
@@ -16,7 +16,6 @@ import {
 import { BackgroundQueue } from "./state/background"
 import { openStateDb } from "./state/db"
 import { HoldStore } from "./state/holds"
-import packageJson from "./package.json" with { type: "json" }
 
 const ACCOUNT = 8274304175
 const NOW = Date.UTC(2026, 10, 6, 5)

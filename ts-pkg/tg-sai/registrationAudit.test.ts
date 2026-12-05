@@ -3,13 +3,26 @@ import type { ChatMemberData } from "./adminAudit"
 import { saiBot } from "./cfg"
 import { registrationDiagnostics } from "./registrationAudit"
 
-const supergroup = { id: -1001234567890, title: "Sai deal", type: "supergroup" } as const
+const supergroup = {
+  id: -1001234567890,
+  title: "Sai deal",
+  type: "supergroup",
+} as const
 const group = { id: -12345678, title: "Sai deal", type: "group" } as const
 const rights = { inviteUsers: true, pinMessages: true }
 
-function bot(status: ChatMemberData["status"], permissions: ChatMemberData["permissions"] = null): ChatMemberData {
+function bot(
+  status: ChatMemberData["status"],
+  permissions: ChatMemberData["permissions"] = null,
+): ChatMemberData {
   return {
-    user: { id: saiBot.id, username: saiBot.handle, displayName: "SaiTeam", isBot: true, rawType: "user" },
+    user: {
+      id: saiBot.id,
+      username: saiBot.handle,
+      displayName: "SaiTeam",
+      isBot: true,
+      rawType: "user",
+    },
     status,
     title: null,
     invitedBy: null,
@@ -63,7 +76,9 @@ describe("registration diagnostics", () => {
     })
     expect(result.bot.effectiveRights).toEqual(rights)
     expect(result.bot.rightsSource).toBe("group_default")
-    expect(result.blockers).toEqual(["SaiTeam_bot must be a chat administrator"])
+    expect(result.blockers).toEqual([
+      "SaiTeam_bot must be a chat administrator",
+    ])
   })
 
   test("unseen membership does not inherit defaults", () => {
@@ -88,7 +103,10 @@ describe("registration diagnostics", () => {
       bot: bot("admin", { inviteUsers: true, changeInfo: true }),
       defaultMemberRights: rights,
     })
-    expect(result.bot.effectiveRights).toEqual({ inviteUsers: true, pinMessages: false })
+    expect(result.bot.effectiveRights).toEqual({
+      inviteUsers: true,
+      pinMessages: false,
+    })
     expect(result.blockers).toEqual([
       "SaiTeam_bot needs verified administrator invite and pin rights",
       "Unexpected administrator rights: changeInfo",

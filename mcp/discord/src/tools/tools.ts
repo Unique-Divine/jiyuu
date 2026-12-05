@@ -1,60 +1,60 @@
-import { Client } from "discord.js";
-import { z } from "zod";
-import { ToolResponse, ToolContext, ToolHandler } from "./types.js";
-import { loginHandler } from './login.js';
-import { sendMessageHandler, editMessageHandler } from './send-message.js';
+import { Client } from "discord.js"
+import { z } from "zod"
 import {
-  getForumChannelsHandler,
+  createCategoryHandler,
+  createForumChannelHandler,
+  createTextChannelHandler,
+  createVoiceChannelHandler,
+  deleteCategoryHandler,
+  deleteChannelHandler,
+  editCategoryHandler,
+  editChannelHandler,
+  readMessagesHandler,
+  removeChannelPermissionsHandler,
+  setChannelPermissionsHandler,
+} from "./channel.js"
+import {
   createForumPostHandler,
+  deleteForumPostHandler,
+  getForumChannelsHandler,
   getForumPostHandler,
+  getForumTagsHandler,
   listForumThreadsHandler,
   replyToForumHandler,
-  deleteForumPostHandler,
-  getForumTagsHandler,
   setForumTagsHandler,
-  updateForumPostHandler
-} from './forum.js';
+  updateForumPostHandler,
+} from "./forum.js"
+import { loginHandler } from "./login.js"
 import {
-  createTextChannelHandler,
-  createForumChannelHandler,
-  editChannelHandler,
-  deleteChannelHandler,
-  readMessagesHandler,
-  createCategoryHandler,
-  editCategoryHandler,
-  deleteCategoryHandler,
-  createVoiceChannelHandler,
-  setChannelPermissionsHandler,
-  removeChannelPermissionsHandler
-} from './channel.js';
+  addMultipleReactionsHandler,
+  addReactionHandler,
+  deleteMessageHandler,
+  getReactionUsersHandler,
+  removeReactionHandler,
+} from "./reactions.js"
+import {
+  assignRoleHandler,
+  createRoleHandler,
+  deleteRoleHandler,
+  editRoleHandler,
+  getMemberHandler,
+  listMembersHandler,
+  listRolesHandler,
+  removeRoleHandler,
+} from "./roles.js"
+import { editMessageHandler, sendMessageHandler } from "./send-message.js"
 import {
   getServerInfoHandler,
   listServersHandler,
-  searchMessagesHandler
-} from "./server.js";
-import {
-  addReactionHandler,
-  addMultipleReactionsHandler,
-  removeReactionHandler,
-  getReactionUsersHandler,
-  deleteMessageHandler
-} from './reactions.js';
+  searchMessagesHandler,
+} from "./server.js"
+import { ToolContext, ToolHandler, ToolResponse } from "./types.js"
 import {
   createWebhookHandler,
-  sendWebhookMessageHandler,
+  deleteWebhookHandler,
   editWebhookHandler,
-  deleteWebhookHandler
-} from './webhooks.js';
-import {
-  listRolesHandler,
-  createRoleHandler,
-  editRoleHandler,
-  deleteRoleHandler,
-  assignRoleHandler,
-  removeRoleHandler,
-  listMembersHandler,
-  getMemberHandler
-} from './roles.js';
+  sendWebhookMessageHandler,
+} from "./webhooks.js"
 
 // Export tool handlers
 export {
@@ -100,15 +100,15 @@ export {
   listMembersHandler,
   getMemberHandler,
   listServersHandler,
-  searchMessagesHandler
-};
+  searchMessagesHandler,
+}
 
 // Jiyuu: keep this `export type`. Bun transpiles each file on its own and
 // cannot tell these are interfaces, so a plain `export { ... }` fails at
 // startup with "export 'ToolContext' not found". tsc erased it upstream.
-export type { ToolResponse, ToolContext, ToolHandler };
+export type { ToolResponse, ToolContext, ToolHandler }
 
 // Create tool context
 export function createToolContext(client: Client): ToolContext {
-  return { client };
+  return { client }
 }

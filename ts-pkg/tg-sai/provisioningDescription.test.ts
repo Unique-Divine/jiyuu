@@ -35,9 +35,7 @@ function readySetup(overrides: Partial<Setup> = {}): Setup {
 }
 /** A ref with every hex digit changed, so it never equals the real one. */
 function otherRef(ref: string): string {
-  return [...ref]
-    .map((c) => ((parseInt(c, 16) + 1) % 16).toString(16))
-    .join("")
+  return [...ref].map((c) => ((parseInt(c, 16) + 1) % 16).toString(16)).join("")
 }
 
 /** Telegram state for one chat, with the adapter methods the rewrite uses. */
@@ -132,9 +130,9 @@ describe("chat description", () => {
       ),
     ).toBe(false)
     for (const bio of [marker, chatDescription(request())]) {
-      expect(markerChatMatches({ ...base, isCreator: false, bio }, marker)).toBe(
-        false,
-      )
+      expect(
+        markerChatMatches({ ...base, isCreator: false, bio }, marker),
+      ).toBe(false)
       expect(markerChatMatches({ ...base, isForum: true, bio }, marker)).toBe(
         false,
       )

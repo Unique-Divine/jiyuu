@@ -1,4 +1,12 @@
-import { chmod, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
+import {
+  chmod,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { homedir, platform as osPlatform } from "node:os"
 import { dirname, join } from "node:path"
 import type { UserData } from "./adminAudit"
@@ -317,7 +325,10 @@ export async function writeConfig(
  * Replaces `path` with mode 0600 through a temp file and rename, so an
  * interrupted write leaves the old file whole.
  */
-export async function writePrivateFile(path: string, body: string): Promise<void> {
+export async function writePrivateFile(
+  path: string,
+  body: string,
+): Promise<void> {
   // Write through a symlink to its target, as a plain write would, instead
   // of replacing the link and leaving the old content in the target.
   const target = await realpath(path).catch((error: NodeJS.ErrnoException) => {
@@ -391,8 +402,14 @@ export async function addProfile(
         : -1
   const targetIndex = index >= 0 ? index : config.profiles.length
   const previous = index >= 0 ? config.profiles[index] : undefined
-  if (previous?.userId != null && input.userId != null && input.userId !== previous.userId) {
-    throw new Error("Cannot replace a saved profile's account identity. Use a new profile name or explicitly remove the old profile first.")
+  if (
+    previous?.userId != null &&
+    input.userId != null &&
+    input.userId !== previous.userId
+  ) {
+    throw new Error(
+      "Cannot replace a saved profile's account identity. Use a new profile name or explicitly remove the old profile first.",
+    )
   }
   const timestamp = now.toISOString()
   const passwordPassEntry =
@@ -1033,7 +1050,8 @@ export async function strictProfileCredentials(
   if (!selector?.trim()) throw new Error("Explicit custody profile required")
   const profile = getProfile(await readConfig(env), selector)
   if (!profile) throw new Error("Custody profile is not configured")
-  if (profile.userId !== expectedUserId) throw new Error("Custody profile user ID mismatch")
+  if (profile.userId !== expectedUserId)
+    throw new Error("Custody profile user ID mismatch")
   const credentials = credentialsFromProfileRecord(profile)
   if (!credentials) throw new Error("Custody profile is incomplete")
   return credentials

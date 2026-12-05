@@ -50,7 +50,7 @@
  * question the body answers, and the five names below are the answer to "for
  * whom".
  */
-export type DepthLevel = 0 | 1 | 2 | 3 | 4;
+export type DepthLevel = 0 | 1 | 2 | 3 | 4
 
 /**
  * Human labels for DepthLevel, indexed by the level itself.
@@ -59,20 +59,26 @@ export type DepthLevel = 0 | 1 | 2 | 3 | 4;
  * kept in their spelling. Lower case throughout, because these are the names of
  * people and not the names of settings.
  */
-export const DEPTH_NAMES = ['vibe coder', 'junior', 'medior', 'senior', 'architect'] as const;
+export const DEPTH_NAMES = [
+  "vibe coder",
+  "junior",
+  "medior",
+  "senior",
+  "architect",
+] as const
 
 /** The highest reader on the ladder. Everything that clamps clamps to this. */
-export const MAX_DEPTH = 4;
+export const MAX_DEPTH = 4
 
 /** The lenses a surface can render. A facet is either on or off; there is no ordering. */
 export enum Facet {
-    Logic = 'logic',
-    Calls = 'calls',
-    Data = 'data',
-    Errors = 'errors',
-    Tests = 'tests',
-    Runtime = 'runtime',
-    Changes = 'changes'
+  Logic = "logic",
+  Calls = "calls",
+  Data = "data",
+  Errors = "errors",
+  Tests = "tests",
+  Runtime = "runtime",
+  Changes = "changes",
 }
 
 /**
@@ -83,54 +89,54 @@ export enum Facet {
  * preset happens to be active would move them under the reader's hand.
  */
 export const FACET_ORDER: readonly Facet[] = [
-    Facet.Logic,
-    Facet.Calls,
-    Facet.Data,
-    Facet.Errors,
-    Facet.Tests,
-    Facet.Runtime,
-    Facet.Changes
-];
+  Facet.Logic,
+  Facet.Calls,
+  Facet.Data,
+  Facet.Errors,
+  Facet.Tests,
+  Facet.Runtime,
+  Facet.Changes,
+]
 
 /** Whether to name things the way the domain does or the way the code does. */
-export type TerminologyLevel = 'plain' | 'technical';
+export type TerminologyLevel = "plain" | "technical"
 
 export type NavigatorProfileId =
-    | 'learning'
-    | 'verification'
-    | 'understanding'
-    | 'debug-impact'
-    | 'architecture';
+  | "learning"
+  | "verification"
+  | "understanding"
+  | "debug-impact"
+  | "architecture"
 
 /** Where a widget sits when a profile is applied. */
 export interface PanelSpec {
-    widgetId: string;
-    area: 'left' | 'right' | 'bottom' | 'main';
-    /** Lower ranks sit closer to the top of their area. */
-    rank: number;
-    /** Whether applying the profile opens the widget or only registers its slot. */
-    open: boolean;
+  widgetId: string
+  area: "left" | "right" | "bottom" | "main"
+  /** Lower ranks sit closer to the top of their area. */
+  rank: number
+  /** Whether applying the profile opens the widget or only registers its slot. */
+  open: boolean
 }
 
 /** An authored preset. Immutable: overrides produce a new resolved value, not a mutation. */
 export interface PresentationProfile {
-    readonly id: NavigatorProfileId | `custom:${string}`;
-    readonly label: string;
-    readonly depth: DepthLevel;
-    readonly facets: readonly Facet[];
-    readonly terminology?: TerminologyLevel;
-    /** Show short concept explanations next to unfamiliar constructs. */
-    readonly conceptCallouts: boolean;
-    readonly panels: readonly PanelSpec[];
-    /** Watch for AI-authored edits and surface them for review. */
-    readonly aiChangeWatcher: boolean;
+  readonly id: NavigatorProfileId | `custom:${string}`
+  readonly label: string
+  readonly depth: DepthLevel
+  readonly facets: readonly Facet[]
+  readonly terminology?: TerminologyLevel
+  /** Show short concept explanations next to unfamiliar constructs. */
+  readonly conceptCallouts: boolean
+  readonly panels: readonly PanelSpec[]
+  /** Watch for AI-authored edits and surface them for review. */
+  readonly aiChangeWatcher: boolean
 }
 
 /** User adjustments layered on top of a profile. */
 export interface PresentationOverrides {
-    depth?: DepthLevel;
-    facetsAdded?: Facet[];
-    facetsRemoved?: Facet[];
+  depth?: DepthLevel
+  facetsAdded?: Facet[]
+  facetsRemoved?: Facet[]
 }
 
 /**
@@ -140,11 +146,11 @@ export interface PresentationOverrides {
  * moved, and it moved with the ladder.
  */
 export function clampDepth(value: number): DepthLevel {
-    const rounded = Math.round(value);
-    if (!Number.isFinite(rounded) || rounded <= 0) {
-        return 0;
-    }
-    return (rounded >= MAX_DEPTH ? MAX_DEPTH : rounded) as DepthLevel;
+  const rounded = Math.round(value)
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    return 0
+  }
+  return (rounded >= MAX_DEPTH ? MAX_DEPTH : rounded) as DepthLevel
 }
 
 /**
@@ -156,13 +162,17 @@ export function clampDepth(value: number): DepthLevel {
  * is why turning a facet off and on again clears the marker instead of leaving
  * it lit for the rest of the session.
  */
-export function hasOverrides(overrides: PresentationOverrides | undefined): boolean {
-    if (!overrides) {
-        return false;
-    }
-    return overrides.depth !== undefined
-        || (overrides.facetsAdded?.length ?? 0) > 0
-        || (overrides.facetsRemoved?.length ?? 0) > 0;
+export function hasOverrides(
+  overrides: PresentationOverrides | undefined,
+): boolean {
+  if (!overrides) {
+    return false
+  }
+  return (
+    overrides.depth !== undefined ||
+    (overrides.facetsAdded?.length ?? 0) > 0 ||
+    (overrides.facetsRemoved?.length ?? 0) > 0
+  )
 }
 
 /**
@@ -173,23 +183,27 @@ export function hasOverrides(overrides: PresentationOverrides | undefined): bool
  * they had changed something they had only toggled back.
  */
 export function normalizeOverrides(
-    profile: PresentationProfile,
-    overrides: PresentationOverrides
+  profile: PresentationProfile,
+  overrides: PresentationOverrides,
 ): PresentationOverrides {
-    const authored = new Set<Facet>(profile.facets);
-    const normalized: PresentationOverrides = {};
-    if (overrides.depth !== undefined && overrides.depth !== profile.depth) {
-        normalized.depth = overrides.depth;
-    }
-    const added = (overrides.facetsAdded ?? []).filter(facet => !authored.has(facet));
-    if (added.length > 0) {
-        normalized.facetsAdded = added;
-    }
-    const removed = (overrides.facetsRemoved ?? []).filter(facet => authored.has(facet));
-    if (removed.length > 0) {
-        normalized.facetsRemoved = removed;
-    }
-    return normalized;
+  const authored = new Set<Facet>(profile.facets)
+  const normalized: PresentationOverrides = {}
+  if (overrides.depth !== undefined && overrides.depth !== profile.depth) {
+    normalized.depth = overrides.depth
+  }
+  const added = (overrides.facetsAdded ?? []).filter(
+    (facet) => !authored.has(facet),
+  )
+  if (added.length > 0) {
+    normalized.facetsAdded = added
+  }
+  const removed = (overrides.facetsRemoved ?? []).filter((facet) =>
+    authored.has(facet),
+  )
+  if (removed.length > 0) {
+    normalized.facetsRemoved = removed
+  }
+  return normalized
 }
 
 /**
@@ -197,17 +211,17 @@ export function normalizeOverrides(
  * depend only on depth, facets, terminology and callouts.
  */
 export interface ResolvedPresentation {
-    readonly depth: DepthLevel;
-    readonly facets: ReadonlySet<Facet>;
-    readonly terminology: TerminologyLevel;
-    readonly conceptCallouts: boolean;
+  readonly depth: DepthLevel
+  readonly facets: ReadonlySet<Facet>
+  readonly terminology: TerminologyLevel
+  readonly conceptCallouts: boolean
 }
 
-const TWIN = 'codeatlas.twin';
-const CHECKLIST = 'codeatlas.checklist';
-const NAVIGATOR = 'codeatlas.navigator';
-const MAP = 'codeatlas.map';
-const IMPACT = 'codeatlas.impact';
+const TWIN = "codeatlas.twin"
+const CHECKLIST = "codeatlas.checklist"
+const NAVIGATOR = "codeatlas.navigator"
+const MAP = "codeatlas.map"
+const IMPACT = "codeatlas.impact"
 
 /**
  * The five presets, and the layout each of them means.
@@ -232,104 +246,104 @@ const IMPACT = 'codeatlas.impact';
  * feel like opening a different application.
  */
 export const BUILTIN_PROFILES: readonly PresentationProfile[] = [
-    {
-        id: 'learning',
-        label: 'Learning',
-        depth: 0,
-        facets: [Facet.Logic, Facet.Errors],
-        terminology: 'plain',
-        conceptCallouts: true,
-        panels: [
-            { widgetId: TWIN, area: 'right', rank: 100, open: true },
-            { widgetId: CHECKLIST, area: 'right', rank: 200, open: true },
-            { widgetId: NAVIGATOR, area: 'right', rank: 300, open: true }
-        ],
-        aiChangeWatcher: false
-    },
-    {
-        id: 'verification',
-        label: 'Verification',
-        depth: 2,
-        facets: [Facet.Changes, Facet.Data, Facet.Tests, Facet.Errors],
-        terminology: 'technical',
-        conceptCallouts: false,
-        panels: [
-            { widgetId: CHECKLIST, area: 'right', rank: 100, open: true },
-            { widgetId: TWIN, area: 'right', rank: 200, open: true },
-            { widgetId: IMPACT, area: 'bottom', rank: 300, open: true }
-        ],
-        aiChangeWatcher: true
-    },
-    {
-        id: 'understanding',
-        label: 'Understanding',
-        depth: 1,
-        facets: [Facet.Logic, Facet.Calls, Facet.Tests],
-        terminology: 'plain',
-        conceptCallouts: true,
-        panels: [
-            { widgetId: TWIN, area: 'right', rank: 100, open: true },
-            { widgetId: CHECKLIST, area: 'right', rank: 200, open: true },
-            { widgetId: NAVIGATOR, area: 'right', rank: 300, open: true },
-            { widgetId: MAP, area: 'main', rank: 400, open: false }
-        ],
-        aiChangeWatcher: false
-    },
-    {
-        id: 'debug-impact',
-        label: 'Debug and impact',
-        depth: 2,
-        facets: [Facet.Calls, Facet.Errors, Facet.Runtime, Facet.Changes],
-        terminology: 'technical',
-        conceptCallouts: false,
-        panels: [
-            { widgetId: NAVIGATOR, area: 'right', rank: 100, open: true },
-            { widgetId: TWIN, area: 'right', rank: 200, open: true },
-            { widgetId: IMPACT, area: 'bottom', rank: 300, open: true },
-            { widgetId: MAP, area: 'main', rank: 400, open: false }
-        ],
-        aiChangeWatcher: false
-    },
-    {
-        id: 'architecture',
-        // Moved from 3 to 4 with the W13 ladder, and it is the same statement it
-        // always was: this preset is the one whose reader is the architect, and
-        // the architect is now a name on the scale rather than a position on it.
-        label: 'Architecture',
-        depth: 4,
-        facets: [Facet.Calls, Facet.Data, Facet.Changes],
-        terminology: 'technical',
-        conceptCallouts: false,
-        panels: [
-            { widgetId: MAP, area: 'main', rank: 100, open: true },
-            { widgetId: TWIN, area: 'right', rank: 200, open: true },
-            { widgetId: NAVIGATOR, area: 'right', rank: 300, open: true },
-            { widgetId: IMPACT, area: 'bottom', rank: 400, open: false }
-        ],
-        aiChangeWatcher: false
-    }
-];
+  {
+    id: "learning",
+    label: "Learning",
+    depth: 0,
+    facets: [Facet.Logic, Facet.Errors],
+    terminology: "plain",
+    conceptCallouts: true,
+    panels: [
+      { widgetId: TWIN, area: "right", rank: 100, open: true },
+      { widgetId: CHECKLIST, area: "right", rank: 200, open: true },
+      { widgetId: NAVIGATOR, area: "right", rank: 300, open: true },
+    ],
+    aiChangeWatcher: false,
+  },
+  {
+    id: "verification",
+    label: "Verification",
+    depth: 2,
+    facets: [Facet.Changes, Facet.Data, Facet.Tests, Facet.Errors],
+    terminology: "technical",
+    conceptCallouts: false,
+    panels: [
+      { widgetId: CHECKLIST, area: "right", rank: 100, open: true },
+      { widgetId: TWIN, area: "right", rank: 200, open: true },
+      { widgetId: IMPACT, area: "bottom", rank: 300, open: true },
+    ],
+    aiChangeWatcher: true,
+  },
+  {
+    id: "understanding",
+    label: "Understanding",
+    depth: 1,
+    facets: [Facet.Logic, Facet.Calls, Facet.Tests],
+    terminology: "plain",
+    conceptCallouts: true,
+    panels: [
+      { widgetId: TWIN, area: "right", rank: 100, open: true },
+      { widgetId: CHECKLIST, area: "right", rank: 200, open: true },
+      { widgetId: NAVIGATOR, area: "right", rank: 300, open: true },
+      { widgetId: MAP, area: "main", rank: 400, open: false },
+    ],
+    aiChangeWatcher: false,
+  },
+  {
+    id: "debug-impact",
+    label: "Debug and impact",
+    depth: 2,
+    facets: [Facet.Calls, Facet.Errors, Facet.Runtime, Facet.Changes],
+    terminology: "technical",
+    conceptCallouts: false,
+    panels: [
+      { widgetId: NAVIGATOR, area: "right", rank: 100, open: true },
+      { widgetId: TWIN, area: "right", rank: 200, open: true },
+      { widgetId: IMPACT, area: "bottom", rank: 300, open: true },
+      { widgetId: MAP, area: "main", rank: 400, open: false },
+    ],
+    aiChangeWatcher: false,
+  },
+  {
+    id: "architecture",
+    // Moved from 3 to 4 with the W13 ladder, and it is the same statement it
+    // always was: this preset is the one whose reader is the architect, and
+    // the architect is now a name on the scale rather than a position on it.
+    label: "Architecture",
+    depth: 4,
+    facets: [Facet.Calls, Facet.Data, Facet.Changes],
+    terminology: "technical",
+    conceptCallouts: false,
+    panels: [
+      { widgetId: MAP, area: "main", rank: 100, open: true },
+      { widgetId: TWIN, area: "right", rank: 200, open: true },
+      { widgetId: NAVIGATOR, area: "right", rank: 300, open: true },
+      { widgetId: IMPACT, area: "bottom", rank: 400, open: false },
+    ],
+    aiChangeWatcher: false,
+  },
+]
 
 /**
  * Apply overrides to a profile. Removals win over additions, so a user who
  * turns a facet off keeps it off even if the same facet is also added.
  */
 export function resolvePresentation(
-    profile: PresentationProfile,
-    overrides?: PresentationOverrides
+  profile: PresentationProfile,
+  overrides?: PresentationOverrides,
 ): ResolvedPresentation {
-    const depth = overrides?.depth ?? profile.depth;
-    const facets = new Set<Facet>(profile.facets);
-    for (const facet of overrides?.facetsAdded ?? []) {
-        facets.add(facet);
-    }
-    for (const facet of overrides?.facetsRemoved ?? []) {
-        facets.delete(facet);
-    }
-    return {
-        depth,
-        facets,
-        terminology: profile.terminology ?? (depth <= 1 ? 'plain' : 'technical'),
-        conceptCallouts: profile.conceptCallouts
-    };
+  const depth = overrides?.depth ?? profile.depth
+  const facets = new Set<Facet>(profile.facets)
+  for (const facet of overrides?.facetsAdded ?? []) {
+    facets.add(facet)
+  }
+  for (const facet of overrides?.facetsRemoved ?? []) {
+    facets.delete(facet)
+  }
+  return {
+    depth,
+    facets,
+    terminology: profile.terminology ?? (depth <= 1 ? "plain" : "technical"),
+    conceptCallouts: profile.conceptCallouts,
+  }
 }

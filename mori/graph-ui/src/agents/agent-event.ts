@@ -31,40 +31,40 @@
  */
 
 /** Die Art der Arbeit, so wie das Instrument sie zeigt. */
-export type WorkKind = 'read' | 'write' | 'search' | 'test' | 'other';
+export type WorkKind = "read" | "write" | "search" | "test" | "other"
 
 /** Ein Ereignis, wie dieses Produkt es fuehrt. */
 export interface AgentEvent {
-    /** Millisekunden seit 1970. */
-    ts: number;
-    /** Anzeigename des Agenten. */
-    agent: string;
-    /** Kennung des Laufs. Zusammen mit `seq` die Identitaet des Ereignisses. */
-    run: string;
-    /** Fortlaufend je Lauf. Eine Luecke darin ist eine gemeldete Luecke. */
-    seq: number;
-    phase: 'start' | 'end';
-    tool: string;
-    /** Repo-relativer Pfad. Leer heisst: die Zeile nennt keinen. */
-    path: string;
-    /** Der beruehrte Bereich, wenn die Quelle ihn kennt. */
-    lines?: readonly [number, number];
-    /** Der Befehl oder das Suchmuster. Leer heisst: die Zeile nennt keinen. */
-    detail: string;
-    /**
-     * Was der Agent SELBST ueber seine Absicht gesagt hat.
-     *
-     * Optional, und das ist der ganze Punkt: fehlt es, gibt es keine
-     * Absichtszeile. Steht es da, ist es eine Selbstauskunft und wird als
-     * solche gekennzeichnet, nicht als Messung.
-     */
-    intent?: string;
-    /** Woher das Ereignis kommt, wenn die Quelle es sagt (etwa `fs`). */
-    source: string;
-    /** Ob die Quelle dieses Ereignis als Wiedergabe gekennzeichnet hat. */
-    replay: boolean;
-    /** Die aufgezeichnete Zeit, wenn die Wiedergabe sie verschoben hat. */
-    recordedTs?: number;
+  /** Millisekunden seit 1970. */
+  ts: number
+  /** Anzeigename des Agenten. */
+  agent: string
+  /** Kennung des Laufs. Zusammen mit `seq` die Identitaet des Ereignisses. */
+  run: string
+  /** Fortlaufend je Lauf. Eine Luecke darin ist eine gemeldete Luecke. */
+  seq: number
+  phase: "start" | "end"
+  tool: string
+  /** Repo-relativer Pfad. Leer heisst: die Zeile nennt keinen. */
+  path: string
+  /** Der beruehrte Bereich, wenn die Quelle ihn kennt. */
+  lines?: readonly [number, number]
+  /** Der Befehl oder das Suchmuster. Leer heisst: die Zeile nennt keinen. */
+  detail: string
+  /**
+   * Was der Agent SELBST ueber seine Absicht gesagt hat.
+   *
+   * Optional, und das ist der ganze Punkt: fehlt es, gibt es keine
+   * Absichtszeile. Steht es da, ist es eine Selbstauskunft und wird als
+   * solche gekennzeichnet, nicht als Messung.
+   */
+  intent?: string
+  /** Woher das Ereignis kommt, wenn die Quelle es sagt (etwa `fs`). */
+  source: string
+  /** Ob die Quelle dieses Ereignis als Wiedergabe gekennzeichnet hat. */
+  replay: boolean
+  /** Die aufgezeichnete Zeit, wenn die Wiedergabe sie verschoben hat. */
+  recordedTs?: number
 }
 
 /**
@@ -74,17 +74,33 @@ export interface AgentEvent {
  * geoeffnetes Symbol ist ein gelesenes Symbol, und eine eigene fuenfte Art
  * dafuer waere eine Art von Arbeit, die es nur fuer einen einzigen Akteur gibt.
  */
-export const READ_TOOLS: readonly string[] = ['Read', 'ReadFile', 'NotebookRead', 'View', 'Open'];
+export const READ_TOOLS: readonly string[] = [
+  "Read",
+  "ReadFile",
+  "NotebookRead",
+  "View",
+  "Open",
+]
 
 /** Die Werkzeuge, die schreiben. */
 export const WRITE_TOOLS: readonly string[] = [
-    'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Patch', 'Apply',
-];
+  "Edit",
+  "MultiEdit",
+  "Write",
+  "NotebookEdit",
+  "Patch",
+  "Apply",
+]
 
 /** Die Werkzeuge, die suchen. */
 export const SEARCH_TOOLS: readonly string[] = [
-    'Grep', 'Glob', 'Search', 'ToolSearch', 'WebSearch', 'Find',
-];
+  "Grep",
+  "Glob",
+  "Search",
+  "ToolSearch",
+  "WebSearch",
+  "Find",
+]
 
 /**
  * Die Programme, an denen ein Testlauf zu erkennen ist.
@@ -95,67 +111,67 @@ export const SEARCH_TOOLS: readonly string[] = [
  * Laeufer wie `npx` oder `npm run`.
  */
 export const TEST_COMMANDS: readonly RegExp[] = [
-    /\bvitest\b/,
-    /\bjest\b/,
-    /\bpytest\b/,
-    /\bmocha\b/,
-    /\bnode\s+--test\b/,
-    /\bnpm\s+(run\s+)?test\b/,
-    /\byarn\s+test\b/,
-    /\bpnpm\s+(run\s+)?test\b/,
-    /\bgo\s+test\b/,
-    /\bcargo\s+test\b/,
-    /\bctest\b/,
-];
+  /\bvitest\b/,
+  /\bjest\b/,
+  /\bpytest\b/,
+  /\bmocha\b/,
+  /\bnode\s+--test\b/,
+  /\bnpm\s+(run\s+)?test\b/,
+  /\byarn\s+test\b/,
+  /\bpnpm\s+(run\s+)?test\b/,
+  /\bgo\s+test\b/,
+  /\bcargo\s+test\b/,
+  /\bctest\b/,
+]
 
 /** Der Buchstabe einer Art. Er steht im Instrument neben dem Namen. */
 export const WORK_KIND_LETTERS: Readonly<Record<WorkKind, string>> = {
-    read: 'R',
-    write: 'W',
-    search: 'S',
-    test: 'T',
-    other: 'O',
-};
+  read: "R",
+  write: "W",
+  search: "S",
+  test: "T",
+  other: "O",
+}
 
 /** Ob dieser Befehl einen Testlauf startet. */
 export function looksLikeTestRun(command: string): boolean {
-    return TEST_COMMANDS.some((pattern) => pattern.test(command));
+  return TEST_COMMANDS.some((pattern) => pattern.test(command))
 }
 
 /** Die Art der Arbeit, abgelesen am Werkzeugnamen und (nur fuer Tests) am Befehl. */
-export function workKindOf(tool: string, detail = ''): WorkKind {
-    if (READ_TOOLS.includes(tool)) {
-        return 'read';
-    }
-    if (WRITE_TOOLS.includes(tool)) {
-        return 'write';
-    }
-    if (SEARCH_TOOLS.includes(tool)) {
-        return 'search';
-    }
-    if (looksLikeTestRun(detail)) {
-        return 'test';
-    }
-    return 'other';
+export function workKindOf(tool: string, detail = ""): WorkKind {
+  if (READ_TOOLS.includes(tool)) {
+    return "read"
+  }
+  if (WRITE_TOOLS.includes(tool)) {
+    return "write"
+  }
+  if (SEARCH_TOOLS.includes(tool)) {
+    return "search"
+  }
+  if (looksLikeTestRun(detail)) {
+    return "test"
+  }
+  return "other"
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function textOf(value: unknown): string {
-    return typeof value === 'string' ? value : '';
+  return typeof value === "string" ? value : ""
 }
 
 function numberOf(value: unknown): number | undefined {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-        return value;
-    }
-    if (typeof value === 'string' && value.trim().length > 0) {
-        const parsed = Number(value);
-        return Number.isFinite(parsed) ? parsed : undefined;
-    }
-    return undefined;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
 }
 
 /**
@@ -165,16 +181,18 @@ function numberOf(value: unknown): number | undefined {
  * Text) ergibt nichts: ein halber Bereich waere eine Zuordnung, die genauer
  * aussieht, als sie ist.
  */
-export function readLineSpan(value: unknown): readonly [number, number] | undefined {
-    if (!Array.isArray(value) || value.length !== 2) {
-        return undefined;
-    }
-    const from = numberOf(value[0]);
-    const to = numberOf(value[1]);
-    if (from === undefined || to === undefined || from < 1 || to < 1) {
-        return undefined;
-    }
-    return from <= to ? [from, to] : [to, from];
+export function readLineSpan(
+  value: unknown,
+): readonly [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) {
+    return undefined
+  }
+  const from = numberOf(value[0])
+  const to = numberOf(value[1])
+  if (from === undefined || to === undefined || from < 1 || to < 1) {
+    return undefined
+  }
+  return from <= to ? [from, to] : [to, from]
 }
 
 /**
@@ -185,39 +203,44 @@ export function readLineSpan(value: unknown): readonly [number, number] | undefi
  * ein Koerper auf dem Graphen, der niemandem gehoert.
  */
 export function readAgentEvent(raw: unknown): AgentEvent | undefined {
-    if (!isRecord(raw)) {
-        return undefined;
-    }
-    const ts = numberOf(raw['ts']);
-    const agent = textOf(raw['agent']);
-    const run = textOf(raw['run']);
-    const tool = textOf(raw['tool']);
-    if (ts === undefined || agent.length === 0 || run.length === 0 || tool.length === 0) {
-        return undefined;
-    }
-    const span = readLineSpan(raw['lines']);
-    const intent = textOf(raw['intent']);
-    const recorded = numberOf(raw['ts_recorded']);
-    return {
-        ts,
-        agent,
-        run,
-        seq: numberOf(raw['seq']) ?? 0,
-        phase: raw['phase'] === 'start' ? 'start' : 'end',
-        tool,
-        path: textOf(raw['path']),
-        ...(span === undefined ? {} : { lines: span }),
-        detail: textOf(raw['detail']),
-        ...(intent.length === 0 ? {} : { intent }),
-        source: textOf(raw['source']),
-        replay: raw['replay'] === true,
-        ...(recorded === undefined ? {} : { recordedTs: recorded }),
-    };
+  if (!isRecord(raw)) {
+    return undefined
+  }
+  const ts = numberOf(raw["ts"])
+  const agent = textOf(raw["agent"])
+  const run = textOf(raw["run"])
+  const tool = textOf(raw["tool"])
+  if (
+    ts === undefined ||
+    agent.length === 0 ||
+    run.length === 0 ||
+    tool.length === 0
+  ) {
+    return undefined
+  }
+  const span = readLineSpan(raw["lines"])
+  const intent = textOf(raw["intent"])
+  const recorded = numberOf(raw["ts_recorded"])
+  return {
+    ts,
+    agent,
+    run,
+    seq: numberOf(raw["seq"]) ?? 0,
+    phase: raw["phase"] === "start" ? "start" : "end",
+    tool,
+    path: textOf(raw["path"]),
+    ...(span === undefined ? {} : { lines: span }),
+    detail: textOf(raw["detail"]),
+    ...(intent.length === 0 ? {} : { intent }),
+    source: textOf(raw["source"]),
+    replay: raw["replay"] === true,
+    ...(recorded === undefined ? {} : { recordedTs: recorded }),
+  }
 }
 
 /** Die Identitaet eines Ereignisses: sein Lauf und seine Nummer. */
 export function eventKey(event: AgentEvent): string {
-    return `${event.run}:${event.seq}`;
+  return `${event.run}:${event.seq}`
 }
 
 /**
@@ -227,8 +250,8 @@ export function eventKey(event: AgentEvent): string {
  * zwei Aufrufe mit demselben Wissen dieselbe Zeichenkette ergeben.
  */
 export function sinceParameter(seen: ReadonlyMap<string, number>): string {
-    return [...seen.entries()]
-        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-        .map(([run, seq]) => `${run}:${seq}`)
-        .join(',');
+  return [...seen.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([run, seq]) => `${run}:${seq}`)
+    .join(",")
 }

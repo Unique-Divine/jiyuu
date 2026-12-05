@@ -9,73 +9,76 @@
  * - Validates tokens against Slack API
  * - Saves to ~/.slack-mcp-tokens.json
  */
-
-import { platform } from "os";
-import * as readline from "readline";
+import { platform } from "os"
+import * as readline from "readline"
+import { RELEASE_VERSION } from "../lib/public-metadata.js"
 import {
-  saveTokens,
   extractFromChrome,
-  getLastExtractionError,
-  isAutoRefreshAvailable,
-  TOKEN_FILE,
   getFromFile,
   getFromKeychain,
-} from "../lib/token-store.js";
-import { RELEASE_VERSION } from "../lib/public-metadata.js";
+  getLastExtractionError,
+  isAutoRefreshAvailable,
+  saveTokens,
+  TOKEN_FILE,
+} from "../lib/token-store.js"
 
-const IS_MACOS = platform() === 'darwin';
-const VERSION = RELEASE_VERSION;
-const MIN_NODE_MAJOR = 20;
-const AUTH_TEST_URL = process.env.SLACK_MCP_AUTH_TEST_URL || "https://slack.com/api/auth.test";
+const IS_MACOS = platform() === "darwin"
+const VERSION = RELEASE_VERSION
+const MIN_NODE_MAJOR = 20
+const AUTH_TEST_URL =
+  process.env.SLACK_MCP_AUTH_TEST_URL || "https://slack.com/api/auth.test"
 
 // ANSI colors
 const colors = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  blue: '\x1b[34m',
-  red: '\x1b[31m',
-  cyan: '\x1b[36m',
-};
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  blue: "\x1b[34m",
+  red: "\x1b[31m",
+  cyan: "\x1b[36m",
+}
 
-function print(msg = '') {
-  console.log(msg);
+function print(msg = "") {
+  console.log(msg)
 }
 
 function printBox(lines, width = 60) {
-  const border = '─'.repeat(width);
-  print(`┌${border}┐`);
+  const border = "─".repeat(width)
+  print(`┌${border}┐`)
   for (const line of lines) {
-    const padding = ' '.repeat(Math.max(0, width - line.length));
-    print(`│ ${line}${padding}│`);
+    const padding = " ".repeat(Math.max(0, width - line.length))
+    print(`│ ${line}${padding}│`)
   }
-  print(`└${border}┘`);
+  print(`└${border}┘`)
 }
 
 function success(msg) {
-  print(`${colors.green}✓${colors.reset} ${msg}`);
+  print(`${colors.green}✓${colors.reset} ${msg}`)
 }
 
 function warn(msg) {
-  print(`${colors.yellow}⚠${colors.reset} ${msg}`);
+  print(`${colors.yellow}⚠${colors.reset} ${msg}`)
 }
 
 function error(msg) {
-  print(`${colors.red}✗${colors.reset} ${msg}`);
+  print(`${colors.red}✗${colors.reset} ${msg}`)
 }
 
 function info(msg) {
-  print(`${colors.blue}ℹ${colors.reset} ${msg}`);
+  print(`${colors.blue}ℹ${colors.reset} ${msg}`)
 }
 
 async function question(rl, prompt) {
-  return new Promise(resolve => rl.question(prompt, resolve));
+  return new Promise((resolve) => rl.question(prompt, resolve))
 }
 
 async function pressEnterToContinue(rl) {
-  await question(rl, `\n${colors.dim}[Press Enter to continue, Ctrl+C to cancel]${colors.reset}`);
+  await question(
+    rl,
+    `\n${colors.dim}[Press Enter to continue, Ctrl+C to cancel]${colors.reset}`,
+  )
 }
 
 async function validateTokens(token, cookie) {
@@ -83,152 +86,170 @@ async function validateTokens(token, cookie) {
     const response = await fetch(AUTH_TEST_URL, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${token}`,
-        "Cookie": `d=${cookie}`,
+        Authorization: `Bearer ${token}`,
+        Cookie: `d=${cookie}`,
         "Content-Type": "application/json; charset=utf-8",
       },
       body: JSON.stringify({}),
-    });
+    })
 
-    const result = await response.json();
+    const result = await response.json()
     if (!result.ok) {
-      return { valid: false, error: result.error || "auth.test_failed" };
+      return { valid: false, error: result.error || "auth.test_failed" }
     }
 
-    return { valid: true, user: result.user, team: result.team, userId: result.user_id };
+    return {
+      valid: true,
+      user: result.user,
+      team: result.team,
+      userId: result.user_id,
+    }
   } catch (e) {
-    return { valid: false, error: e.message };
+    return { valid: false, error: e.message }
   }
 }
 
 async function runMacOSSetup(rl) {
-  print();
-  info("Detected platform: macOS");
-  info("Auto-extraction available via AppleScript");
-  print();
-  print("Requirements:");
-  print("  • Chrome browser installed");
-  print("  • Logged into Slack in a Chrome tab");
-  print("  • That Slack tab currently open");
+  print()
+  info("Detected platform: macOS")
+  info("Auto-extraction available via AppleScript")
+  print()
+  print("Requirements:")
+  print("  • Chrome browser installed")
+  print("  • Logged into Slack in a Chrome tab")
+  print("  • That Slack tab currently open")
 
-  await pressEnterToContinue(rl);
+  await pressEnterToContinue(rl)
 
-  print();
-  print("Checking for Chrome...");
+  print()
+  print("Checking for Chrome...")
 
   // Check if Chrome is running with a Slack tab
-  const tokens = extractFromChrome();
+  const tokens = extractFromChrome()
 
   if (!tokens) {
-    const extractionError = getLastExtractionError();
-    print();
-    error("Could not extract tokens from Chrome.");
+    const extractionError = getLastExtractionError()
+    print()
+    error("Could not extract tokens from Chrome.")
     if (extractionError) {
-      print(`Reason: ${extractionError.message}`);
+      print(`Reason: ${extractionError.message}`)
       if (extractionError.detail) {
-        print(`Detail: ${extractionError.detail}`);
+        print(`Detail: ${extractionError.detail}`)
       }
     }
-    print();
+    print()
     if (extractionError?.code === "apple_events_javascript_disabled") {
-      print();
-      printBox([
-        "Chrome needs one setting enabled (one-time only):",
-        "",
-        "1. Open Chrome",
-        "2. Menu bar: View → Developer → Allow JavaScript",
-        "   from Apple Events  ✓",
-        "3. Run this command again",
-      ], 55);
-      print();
-      print("Once enabled, --setup extracts tokens automatically.");
-      print("No DevTools, no copy-paste, just one command.");
+      print()
+      printBox(
+        [
+          "Chrome needs one setting enabled (one-time only):",
+          "",
+          "1. Open Chrome",
+          "2. Menu bar: View → Developer → Allow JavaScript",
+          "   from Apple Events  ✓",
+          "3. Run this command again",
+        ],
+        55,
+      )
+      print()
+      print("Once enabled, --setup extracts tokens automatically.")
+      print("No DevTools, no copy-paste, just one command.")
     } else {
-      print("Make sure:");
-      print("  1. Chrome is running");
-      print("  2. You have a Slack tab open (app.slack.com)");
-      print("  3. You're logged into that workspace");
-      print();
-      print(`${colors.dim}Chrome-free or non-macOS? Hosted tier bypasses Chrome entirely:${colors.reset}`);
-      print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`);
+      print("Make sure:")
+      print("  1. Chrome is running")
+      print("  2. You have a Slack tab open (app.slack.com)")
+      print("  3. You're logged into that workspace")
+      print()
+      print(
+        `${colors.dim}Chrome-free or non-macOS? Hosted tier bypasses Chrome entirely:${colors.reset}`,
+      )
+      print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`)
     }
-    print();
+    print()
 
-    const retry = await question(rl, "Try manual entry instead? (y/n): ");
-    if (retry.toLowerCase() === 'y') {
-      return await runManualSetup(rl);
+    const retry = await question(rl, "Try manual entry instead? (y/n): ")
+    if (retry.toLowerCase() === "y") {
+      return await runManualSetup(rl)
     }
-    return false;
+    return false
   }
 
-  success(`Extracted token: ${tokens.token.substring(0, 20)}...`);
-  success(`Extracted cookie: ${tokens.cookie.substring(0, 20)}...`);
+  success(`Extracted token: ${tokens.token.substring(0, 20)}...`)
+  success(`Extracted cookie: ${tokens.cookie.substring(0, 20)}...`)
 
-  print();
-  print("Validating against Slack API...");
+  print()
+  print("Validating against Slack API...")
 
-  const validation = await validateTokens(tokens.token, tokens.cookie);
+  const validation = await validateTokens(tokens.token, tokens.cookie)
 
   if (!validation.valid) {
-    error(`Token validation failed: ${validation.error}`);
-    print();
-    print("Try refreshing your Slack tab and running again.");
-    return false;
+    error(`Token validation failed: ${validation.error}`)
+    print()
+    print("Try refreshing your Slack tab and running again.")
+    return false
   }
 
-  success(`Workspace: ${validation.team}`);
-  success(`User: ${validation.user}`);
+  success(`Workspace: ${validation.team}`)
+  success(`User: ${validation.user}`)
 
-  print();
-  print(`Writing to ${TOKEN_FILE}...`);
-  saveTokens(tokens.token, tokens.cookie);
-  success("Tokens saved with chmod 600");
+  print()
+  print(`Writing to ${TOKEN_FILE}...`)
+  saveTokens(tokens.token, tokens.cookie)
+  success("Tokens saved with chmod 600")
 
-  return true;
+  return true
 }
 
 async function runManualSetup(rl) {
-  print();
+  print()
   if (IS_MACOS) {
-    info("Switching to manual token entry...");
-    info("Note: On macOS, the session cookie can be extracted automatically.");
+    info("Switching to manual token entry...")
+    info("Note: On macOS, the session cookie can be extracted automatically.")
   } else {
-    info(`Detected platform: ${platform()}`);
-    warn("Auto-extraction not available on this platform.");
+    info(`Detected platform: ${platform()}`)
+    warn("Auto-extraction not available on this platform.")
   }
 
-  const consoleHotkey = IS_MACOS ? "Cmd+Option+J" : "Ctrl+Shift+J";
+  const consoleHotkey = IS_MACOS ? "Cmd+Option+J" : "Ctrl+Shift+J"
   // Token-only one-liner (cookie is HttpOnly and cannot be read via document.cookie)
-  const oneLiner = `copy(JSON.parse(localStorage.localConfig_v2).teams[Object.keys(JSON.parse(localStorage.localConfig_v2).teams)[0]].token)`;
+  const oneLiner = `copy(JSON.parse(localStorage.localConfig_v2).teams[Object.keys(JSON.parse(localStorage.localConfig_v2).teams)[0]].token)`
 
-  print();
-  print(`${colors.bold}Quick extract (recommended):${colors.reset}`);
-  print();
-  print(`  1. Open Chrome → ${colors.cyan}app.slack.com${colors.reset} (must be logged in)`);
-  print(`  2. Press ${colors.cyan}${consoleHotkey}${colors.reset} to open the Console`);
-  print(`  3. Paste this one-liner and press Enter:`);
-  print();
-  printBox([oneLiner], oneLiner.length + 4);
-  print();
-  print(`  4. Your token is now on the clipboard. Paste below.`);
+  print()
+  print(`${colors.bold}Quick extract (recommended):${colors.reset}`)
+  print()
+  print(
+    `  1. Open Chrome → ${colors.cyan}app.slack.com${colors.reset} (must be logged in)`,
+  )
+  print(
+    `  2. Press ${colors.cyan}${consoleHotkey}${colors.reset} to open the Console`,
+  )
+  print(`  3. Paste this one-liner and press Enter:`)
+  print()
+  printBox([oneLiner], oneLiner.length + 4)
+  print()
+  print(`  4. Your token is now on the clipboard. Paste below.`)
   if (IS_MACOS) {
-    print(`  ${colors.dim}(Cookie will be extracted automatically from Chrome)${colors.reset}`);
+    print(
+      `  ${colors.dim}(Cookie will be extracted automatically from Chrome)${colors.reset}`,
+    )
   }
-  print();
-  print(`${colors.dim}(Or paste a JSON object with token+cookie, or a raw xoxc- token)${colors.reset}`);
-  print();
+  print()
+  print(
+    `${colors.dim}(Or paste a JSON object with token+cookie, or a raw xoxc- token)${colors.reset}`,
+  )
+  print()
 
-  const input = await question(rl, `${colors.bold}Paste token:${colors.reset} `);
-  const trimmed = input.trim();
+  const input = await question(rl, `${colors.bold}Paste token:${colors.reset} `)
+  const trimmed = input.trim()
 
-  let token, cookie;
+  let token, cookie
 
   // Try JSON parse first (legacy one-liner output or manual JSON)
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith("{")) {
     try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed.token) token = parsed.token;
-      if (parsed.cookie) cookie = parsed.cookie;
+      const parsed = JSON.parse(trimmed)
+      if (parsed.token) token = parsed.token
+      if (parsed.cookie) cookie = parsed.cookie
     } catch (_) {
       // Not valid JSON — fall through to raw token
     }
@@ -236,118 +257,136 @@ async function runManualSetup(rl) {
 
   // Treat as raw token
   if (!token) {
-    token = trimmed;
-    if (!token.startsWith('xoxc-')) {
-      error("Invalid input. Expected a token starting with 'xoxc-'");
-      return false;
+    token = trimmed
+    if (!token.startsWith("xoxc-")) {
+      error("Invalid input. Expected a token starting with 'xoxc-'")
+      return false
     }
   }
 
   // On macOS, try to extract cookie from Chrome's cookie database automatically
   if (!cookie && IS_MACOS) {
-    print();
-    print("Extracting session cookie from Chrome...");
-    const chromeTokens = extractFromChrome();
+    print()
+    print("Extracting session cookie from Chrome...")
+    const chromeTokens = extractFromChrome()
     if (chromeTokens?.cookie) {
-      cookie = chromeTokens.cookie;
-      success("Cookie extracted from Chrome automatically");
+      cookie = chromeTokens.cookie
+      success("Cookie extracted from Chrome automatically")
     } else {
-      warn("Could not extract cookie automatically.");
-      print(`  Paste the cookie manually. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`);
-      print();
-      const cookieInput = await question(rl, `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `);
-      cookie = cookieInput.trim();
+      warn("Could not extract cookie automatically.")
+      print(
+        `  Paste the cookie manually. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`,
+      )
+      print()
+      const cookieInput = await question(
+        rl,
+        `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `,
+      )
+      cookie = cookieInput.trim()
     }
   }
 
   // Non-macOS: always ask for cookie
   if (!cookie) {
-    print();
-    print(`Paste the cookie. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`);
-    print();
-    const cookieInput = await question(rl, `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `);
-    cookie = cookieInput.trim();
+    print()
+    print(
+      `Paste the cookie. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`,
+    )
+    print()
+    const cookieInput = await question(
+      rl,
+      `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `,
+    )
+    cookie = cookieInput.trim()
   }
 
-  if (!cookie.startsWith('xoxd-')) {
-    error("Invalid cookie. Cookie should start with 'xoxd-'");
-    return false;
+  if (!cookie.startsWith("xoxd-")) {
+    error("Invalid cookie. Cookie should start with 'xoxd-'")
+    return false
   }
 
-  print();
-  print("Validating against Slack API...");
+  print()
+  print("Validating against Slack API...")
 
-  const validation = await validateTokens(token, cookie);
+  const validation = await validateTokens(token, cookie)
 
   if (!validation.valid) {
-    error(`Token validation failed: ${validation.error}`);
-    print();
-    print("Common issues:");
-    print("  • Tokens expired - try refreshing Slack and copying again");
-    print("  • Wrong workspace - make sure you copied from the right tab");
-    print("  • Incomplete copy - ensure you got the full token/cookie");
-    print();
-    print(`${colors.dim}Tired of paste-the-token loops? Hosted tier uses OAuth:${colors.reset}`);
-    print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`);
-    return false;
+    error(`Token validation failed: ${validation.error}`)
+    print()
+    print("Common issues:")
+    print("  • Tokens expired - try refreshing Slack and copying again")
+    print("  • Wrong workspace - make sure you copied from the right tab")
+    print("  • Incomplete copy - ensure you got the full token/cookie")
+    print()
+    print(
+      `${colors.dim}Tired of paste-the-token loops? Hosted tier uses OAuth:${colors.reset}`,
+    )
+    print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`)
+    return false
   }
 
-  success(`Workspace: ${validation.team}`);
-  success(`User: ${validation.user}`);
+  success(`Workspace: ${validation.team}`)
+  success(`User: ${validation.user}`)
 
-  print();
-  print(`Writing to ${TOKEN_FILE}...`);
-  saveTokens(token, cookie);
-  success("Tokens saved with chmod 600");
+  print()
+  print(`Writing to ${TOKEN_FILE}...`)
+  saveTokens(token, cookie)
+  success("Tokens saved with chmod 600")
 
-  return true;
+  return true
 }
 
 async function showStatus() {
-  const creds = getDoctorCredentials();
+  const creds = getDoctorCredentials()
 
   if (!creds) {
-    error("No tokens found");
-    print("Code: missing_credentials");
-    print("Message: No credentials available from environment, file, or keychain.");
-    print();
-    print("Run setup wizard: bunx @uniquedivine/mcp-slack --setup");
-    process.exit(1);
+    error("No tokens found")
+    print("Code: missing_credentials")
+    print(
+      "Message: No credentials available from environment, file, or keychain.",
+    )
+    print()
+    print("Run setup wizard: bunx @uniquedivine/mcp-slack --setup")
+    process.exit(1)
   }
 
-  print(`Token source: ${creds.source}`);
+  print(`Token source: ${creds.source}`)
   if (creds.path) {
-    print(`Token file: ${creds.path}`);
+    print(`Token file: ${creds.path}`)
   }
   if (creds.updatedAt) {
-    print(`Last updated: ${creds.updatedAt}`);
+    print(`Last updated: ${creds.updatedAt}`)
   }
-  print();
+  print()
 
-  const result = await validateTokens(creds.token, creds.cookie);
+  const result = await validateTokens(creds.token, creds.cookie)
   if (!result.valid) {
-    error("Status: INVALID");
-    print("Code: auth_failed");
-    print(`Error: ${result.error}`);
-    print();
-    print("Run setup wizard to refresh: bunx @uniquedivine/mcp-slack --setup");
-    process.exit(1);
+    error("Status: INVALID")
+    print("Code: auth_failed")
+    print(`Error: ${result.error}`)
+    print()
+    print("Run setup wizard to refresh: bunx @uniquedivine/mcp-slack --setup")
+    process.exit(1)
   }
 
-  success("Status: VALID");
-  print("Code: ok");
-  print("Message: Slack auth valid.");
-  print(`User: ${result.user}`);
-  print(`Team: ${result.team}`);
-  print(`User ID: ${result.userId}`);
+  success("Status: VALID")
+  print("Code: ok")
+  print("Message: Slack auth valid.")
+  print(`User: ${result.user}`)
+  print(`Team: ${result.team}`)
+  print(`User ID: ${result.userId}`)
 }
 
 function getDoctorCredentials() {
   if (process.env.SLACK_TOKEN && process.env.SLACK_COOKIE) {
-    return { token: process.env.SLACK_TOKEN, cookie: process.env.SLACK_COOKIE, source: "environment" };
+    return {
+      token: process.env.SLACK_TOKEN,
+      cookie: process.env.SLACK_COOKIE,
+      source: "environment",
+    }
   }
 
-  const fileTokens = getFromFile();
+  const fileTokens = getFromFile()
   if (fileTokens?.token && fileTokens?.cookie) {
     return {
       token: fileTokens.token,
@@ -355,210 +394,235 @@ function getDoctorCredentials() {
       source: "file",
       path: TOKEN_FILE,
       updatedAt: fileTokens.updatedAt,
-    };
-  }
-
-  if (IS_MACOS) {
-    const keychainToken = getFromKeychain("token");
-    const keychainCookie = getFromKeychain("cookie");
-    if (keychainToken && keychainCookie) {
-      return { token: keychainToken, cookie: keychainCookie, source: "keychain" };
     }
   }
 
-  return null;
+  if (IS_MACOS) {
+    const keychainToken = getFromKeychain("token")
+    const keychainCookie = getFromKeychain("cookie")
+    if (keychainToken && keychainCookie) {
+      return {
+        token: keychainToken,
+        cookie: keychainCookie,
+        source: "keychain",
+      }
+    }
+  }
+
+  return null
 }
 
 function classifyAuthError(rawError) {
-  const msg = String(rawError || "").toLowerCase();
+  const msg = String(rawError || "").toLowerCase()
   if (
     msg.includes("invalid_auth") ||
     msg.includes("token_expired") ||
     msg.includes("not_authed") ||
     msg.includes("account_inactive")
   ) {
-    return 2;
+    return 2
   }
-  return 3;
+  return 3
 }
 
 function parseNodeMajor() {
-  return Number.parseInt(process.versions.node.split(".")[0], 10);
+  return Number.parseInt(process.versions.node.split(".")[0], 10)
 }
 
 async function runDoctor() {
-  print(`${colors.bold}slack-mcp-server doctor${colors.reset}`);
-  print();
+  print(`${colors.bold}slack-mcp-server doctor${colors.reset}`)
+  print()
 
-  const nodeMajor = parseNodeMajor();
+  const nodeMajor = parseNodeMajor()
   if (Number.isNaN(nodeMajor) || nodeMajor < MIN_NODE_MAJOR) {
-    error(`Node.js ${process.versions.node} detected (requires Node ${MIN_NODE_MAJOR}+)`);
-    print("Code: runtime_node_unsupported");
-    print();
-    print("Next action:");
-    print(`  bunx @uniquedivine/mcp-slack --doctor  # rerun after upgrading Node ${MIN_NODE_MAJOR}+`);
-    process.exit(3);
+    error(
+      `Node.js ${process.versions.node} detected (requires Node ${MIN_NODE_MAJOR}+)`,
+    )
+    print("Code: runtime_node_unsupported")
+    print()
+    print("Next action:")
+    print(
+      `  bunx @uniquedivine/mcp-slack --doctor  # rerun after upgrading Node ${MIN_NODE_MAJOR}+`,
+    )
+    process.exit(3)
   }
-  success(`Node.js ${process.versions.node} (supported)`);
+  success(`Node.js ${process.versions.node} (supported)`)
 
-  const creds = getDoctorCredentials();
+  const creds = getDoctorCredentials()
   if (!creds) {
-    error("Credentials: not found");
-    print("Code: missing_credentials");
-    print();
-    print("Next action:");
-    print("  bunx @uniquedivine/mcp-slack --setup");
-    print();
-    print(`${colors.dim}Prefer no local tokens? Hosted tier uses OAuth:${colors.reset}`);
-    print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`);
-    process.exit(1);
+    error("Credentials: not found")
+    print("Code: missing_credentials")
+    print()
+    print("Next action:")
+    print("  bunx @uniquedivine/mcp-slack --setup")
+    print()
+    print(
+      `${colors.dim}Prefer no local tokens? Hosted tier uses OAuth:${colors.reset}`,
+    )
+    print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`)
+    process.exit(1)
   }
 
-  success(`Credentials loaded from: ${creds.source}`);
+  success(`Credentials loaded from: ${creds.source}`)
   if (creds.path) {
-    print(`Path: ${creds.path}`);
+    print(`Path: ${creds.path}`)
   }
   if (creds.updatedAt) {
-    print(`Last updated: ${creds.updatedAt}`);
+    print(`Last updated: ${creds.updatedAt}`)
   }
 
-  print();
-  print("Validating Slack auth...");
-  const validation = await validateTokens(creds.token, creds.cookie);
+  print()
+  print("Validating Slack auth...")
+  const validation = await validateTokens(creds.token, creds.cookie)
   if (!validation.valid) {
-    const exitCode = classifyAuthError(validation.error);
-    error(`Slack auth failed: ${validation.error}`);
-    print(`Code: ${exitCode === 2 ? "auth_invalid" : "runtime_auth_check_failed"}`);
-    print();
-    print("Next action:");
+    const exitCode = classifyAuthError(validation.error)
+    error(`Slack auth failed: ${validation.error}`)
+    print(
+      `Code: ${exitCode === 2 ? "auth_invalid" : "runtime_auth_check_failed"}`,
+    )
+    print()
+    print("Next action:")
     if (exitCode === 2) {
-      print("  bunx @uniquedivine/mcp-slack --setup");
-      print();
-      print(`${colors.dim}Tokens expire every 1-2 weeks. Hosted tier has permanent OAuth:${colors.reset}`);
-      print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`);
+      print("  bunx @uniquedivine/mcp-slack --setup")
+      print()
+      print(
+        `${colors.dim}Tokens expire every 1-2 weeks. Hosted tier has permanent OAuth:${colors.reset}`,
+      )
+      print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`)
     } else {
-      print("  Check network connectivity and retry:");
-      print("  bunx @uniquedivine/mcp-slack --doctor");
+      print("  Check network connectivity and retry:")
+      print("  bunx @uniquedivine/mcp-slack --doctor")
     }
-    process.exit(exitCode);
+    process.exit(exitCode)
   }
 
-  success(`Slack auth valid for ${validation.user} @ ${validation.team}`);
-  print("Code: ok");
-  print();
-  print("Ready. Next command:");
-  print("  bunx @uniquedivine/mcp-slack");
-  process.exit(0);
+  success(`Slack auth valid for ${validation.user} @ ${validation.team}`)
+  print("Code: ok")
+  print()
+  print("Ready. Next command:")
+  print("  bunx @uniquedivine/mcp-slack")
+  process.exit(0)
 }
 
 async function showHelp() {
-  print(`${colors.bold}slack-mcp-server v${VERSION}${colors.reset}`);
-  print();
-  print("Full Slack access for Claude via MCP.");
-  print();
-  print(`${colors.bold}Usage:${colors.reset}`);
-  print("  bunx @uniquedivine/mcp-slack             Start MCP server (stdio)");
-  print("  bunx @uniquedivine/mcp-slack --setup     Interactive token setup wizard");
-  print("  bunx @uniquedivine/mcp-slack --status    Check token health");
-  print("  bunx @uniquedivine/mcp-slack --doctor    Run runtime and auth diagnostics");
-  print("  bunx @uniquedivine/mcp-slack --version   Print version");
-  print("  bunx @uniquedivine/mcp-slack --help      Show this help");
-  print();
-  print(`${colors.bold}npm scripts:${colors.reset}`);
-  print("  npm start              Start MCP server");
-  print("  npm run web            Start REST API + Web UI (port 3000)");
-  print("  npm run tokens:auto    Auto-extract from Chrome (macOS)");
-  print("  npm run tokens:status  Check token health");
-  print();
-  print(`${colors.bold}More info:${colors.reset}`);
-  print("  https://github.com/Unique-Divine/jiyuu/tree/main/mcp/slack");
-  print();
-  print(`${colors.bold}Hosted tier:${colors.reset}`);
-  print("  https://mcp.revasserlabs.com — $19/mo Pro, permanent OAuth,");
-  print("  semantic search, workflow continuity across channels.");
+  print(`${colors.bold}slack-mcp-server v${VERSION}${colors.reset}`)
+  print()
+  print("Full Slack access for Claude via MCP.")
+  print()
+  print(`${colors.bold}Usage:${colors.reset}`)
+  print("  bunx @uniquedivine/mcp-slack             Start MCP server (stdio)")
+  print(
+    "  bunx @uniquedivine/mcp-slack --setup     Interactive token setup wizard",
+  )
+  print("  bunx @uniquedivine/mcp-slack --status    Check token health")
+  print(
+    "  bunx @uniquedivine/mcp-slack --doctor    Run runtime and auth diagnostics",
+  )
+  print("  bunx @uniquedivine/mcp-slack --version   Print version")
+  print("  bunx @uniquedivine/mcp-slack --help      Show this help")
+  print()
+  print(`${colors.bold}npm scripts:${colors.reset}`)
+  print("  npm start              Start MCP server")
+  print("  npm run web            Start REST API + Web UI (port 3000)")
+  print("  npm run tokens:auto    Auto-extract from Chrome (macOS)")
+  print("  npm run tokens:status  Check token health")
+  print()
+  print(`${colors.bold}More info:${colors.reset}`)
+  print("  https://github.com/Unique-Divine/jiyuu/tree/main/mcp/slack")
+  print()
+  print(`${colors.bold}Hosted tier:${colors.reset}`)
+  print("  https://mcp.revasserlabs.com — $19/mo Pro, permanent OAuth,")
+  print("  semantic search, workflow continuity across channels.")
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const command = args[0];
+  const args = process.argv.slice(2)
+  const command = args[0]
 
   switch (command) {
-    case '--setup':
-    case 'setup':
-      break; // Continue to wizard
-    case '--status':
-    case 'status':
-      await showStatus();
-      return;
-    case '--doctor':
-    case 'doctor':
-      await runDoctor();
-      return;
-    case '--version':
-    case '-v':
-      print(`slack-mcp-server v${VERSION}`);
-      return;
-    case '--help':
-    case '-h':
-    case 'help':
-      await showHelp();
-      return;
+    case "--setup":
+    case "setup":
+      break // Continue to wizard
+    case "--status":
+    case "status":
+      await showStatus()
+      return
+    case "--doctor":
+    case "doctor":
+      await runDoctor()
+      return
+    case "--version":
+    case "-v":
+      print(`slack-mcp-server v${VERSION}`)
+      return
+    case "--help":
+    case "-h":
+    case "help":
+      await showHelp()
+      return
     default:
       if (command) {
-        error(`Unknown command: ${command}`);
-        print();
+        error(`Unknown command: ${command}`)
+        print()
       }
-      await showHelp();
-      return;
+      await showHelp()
+      return
   }
 
   // Run setup wizard
   const rl = readline.createInterface({
     input: process.stdin,
-    output: process.stdout
-  });
+    output: process.stdout,
+  })
 
-  print();
-  printBox([
-    `🔧 slack-mcp-server Setup Wizard v${VERSION}`,
-    '',
-    'This wizard will extract your Slack session tokens',
-    'from Chrome and configure slack-mcp-server.',
-    '',
-    'Your tokens will be stored locally at:',
-    `  ${TOKEN_FILE}`,
-  ], 58);
+  print()
+  printBox(
+    [
+      `🔧 slack-mcp-server Setup Wizard v${VERSION}`,
+      "",
+      "This wizard will extract your Slack session tokens",
+      "from Chrome and configure slack-mcp-server.",
+      "",
+      "Your tokens will be stored locally at:",
+      `  ${TOKEN_FILE}`,
+    ],
+    58,
+  )
 
   try {
-    let success;
+    let success
 
     if (IS_MACOS && isAutoRefreshAvailable()) {
-      success = await runMacOSSetup(rl);
+      success = await runMacOSSetup(rl)
     } else {
-      success = await runManualSetup(rl);
+      success = await runManualSetup(rl)
     }
 
-    print();
+    print()
     if (success) {
-      print(`${colors.green}${colors.bold}Setup complete!${colors.reset}`);
-      print();
-      print("Next steps:");
-      print("  • Verify: bunx @uniquedivine/mcp-slack --status");
-      print("  • Start server: bunx @uniquedivine/mcp-slack");
-      print("  • Or add to Claude Desktop config");
-      print();
-      print(`${colors.dim}Want permanent tokens, semantic search, and workflow continuity?${colors.reset}`);
-      print(`${colors.dim}Hosted tier: https://mcp.revasserlabs.com — $19/mo Pro, 25 free AI calls/mo.${colors.reset}`);
+      print(`${colors.green}${colors.bold}Setup complete!${colors.reset}`)
+      print()
+      print("Next steps:")
+      print("  • Verify: bunx @uniquedivine/mcp-slack --status")
+      print("  • Start server: bunx @uniquedivine/mcp-slack")
+      print("  • Or add to Claude Desktop config")
+      print()
+      print(
+        `${colors.dim}Want permanent tokens, semantic search, and workflow continuity?${colors.reset}`,
+      )
+      print(
+        `${colors.dim}Hosted tier: https://mcp.revasserlabs.com — $19/mo Pro, 25 free AI calls/mo.${colors.reset}`,
+      )
     } else {
-      print(`${colors.red}Setup failed.${colors.reset} See errors above.`);
-      process.exit(1);
+      print(`${colors.red}Setup failed.${colors.reset} See errors above.`)
+      process.exit(1)
     }
   } finally {
-    rl.close();
+    rl.close()
   }
 }
 
-main().catch(e => {
-  error(`Error: ${e.message}`);
-  process.exit(1);
-});
+main().catch((e) => {
+  error(`Error: ${e.message}`)
+  process.exit(1)
+})

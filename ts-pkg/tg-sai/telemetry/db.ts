@@ -3,18 +3,11 @@ import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync } from "node:fs"
 import { hostname } from "node:os"
 import { dirname, join } from "node:path"
-
 import { configDir, type ProfileStoreEnv } from "../profiles"
 // Embedded at bundle/run time so the published package carries the schema.
-import eventMigrationSql from "./migrations/0001-event.sql" with {
-  type: "text",
-}
-import eventJobIndexSql from "./migrations/0002-event-job-index.sql" with {
-  type: "text",
-}
-import eventLogSql from "./migrations/0003-event-log.sql" with {
-  type: "text",
-}
+import eventMigrationSql from "./migrations/0001-event.sql" with { type: "text" }
+import eventJobIndexSql from "./migrations/0002-event-job-index.sql" with { type: "text" }
+import eventLogSql from "./migrations/0003-event-log.sql" with { type: "text" }
 
 export const TELEMETRY_DB_FILE = "telemetry.db"
 export const TELEMETRY_ENV = "TG_SAI_TELEMETRY"
@@ -136,9 +129,7 @@ export function telemetryDbPath(env: ProfileStoreEnv = process.env): string {
   return join(configDir(env), TELEMETRY_DB_FILE)
 }
 
-export function telemetryDisabled(
-  env: ProfileStoreEnv = process.env,
-): boolean {
+export function telemetryDisabled(env: ProfileStoreEnv = process.env): boolean {
   return env[TELEMETRY_ENV]?.trim().toLowerCase() === "off"
 }
 
@@ -187,9 +178,10 @@ export function applyMigrations(
   try {
     db.run(HISTORY_SQL)
     const rows = db
-      .query<{ filename: string; checksum: string }, []>(
-        "SELECT filename, checksum FROM schema_migrations ORDER BY filename",
-      )
+      .query<
+        { filename: string; checksum: string },
+        []
+      >("SELECT filename, checksum FROM schema_migrations ORDER BY filename")
       .all()
     rows.forEach((row, i) => {
       const expected = migrations[i]
@@ -452,8 +444,9 @@ export function openTelemetrySink(
     const db = openTelemetryDb(path)
     return new SqliteTelemetrySink(db, options, stderr)
   } catch (error) {
-    stderr(`tg-sai telemetry: disabled, cannot open ${path}: ` +
-      errorMessage(error))
+    stderr(
+      `tg-sai telemetry: disabled, cannot open ${path}: ` + errorMessage(error),
+    )
     return new NoopSink()
   }
 }

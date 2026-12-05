@@ -89,9 +89,9 @@ describe("passwordStore", () => {
         { ...env, PATH: "" },
       ),
     ).toBe("fake-env-2fa")
-    expect(await Bun.file(join(env.PASSWORD_STORE_DIR, ".calls")).exists()).toBe(
-      false,
-    )
+    expect(
+      await Bun.file(join(env.PASSWORD_STORE_DIR, ".calls")).exists(),
+    ).toBe(false)
   })
 
   test("reports a missing pass binary", async () => {

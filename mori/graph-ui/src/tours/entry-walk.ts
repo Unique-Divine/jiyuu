@@ -25,11 +25,11 @@
  * is a claim about what the index did not record.
  */
 
-import type { ClosureResult } from '../provider/closure';
-import { TOUR_SCHEMA_VERSION } from '../core/tour-protocol';
-import type { TourDocument, TourStepRecord } from '../core/tour-protocol';
-import { twinLocationOf } from '../twin/twin-target';
-import { capNote } from './tour-player';
+import { TOUR_SCHEMA_VERSION } from "../core/tour-protocol"
+import type { TourDocument, TourStepRecord } from "../core/tour-protocol"
+import type { ClosureResult } from "../provider/closure"
+import { twinLocationOf } from "../twin/twin-target"
+import { capNote } from "./tour-player"
 
 /**
  * A walk plus the one sentence a walk is allowed to end with.
@@ -39,38 +39,41 @@ import { capNote } from './tour-player';
  * step was a paragraph about the walk would be a step nobody can open.
  */
 export interface ActiveTour {
-    /**
-     * Which of the two walks this is.
-     *
-     * Carried rather than inferred from the strategy, because a surface asks a
-     * different question than a document does: "may I offer to regenerate this"
-     * and "does this walk have a chosen root" are about the mode, not about how
-     * the order was derived. Reading it back out of `generated.strategy` would
-     * work today and would be a second meaning attached to that field.
-     */
-    kind: 'project' | 'entry';
-    document: TourDocument;
-    /** What the card says under the last step, or empty when there is nothing to say. */
-    endNote: string;
+  /**
+   * Which of the two walks this is.
+   *
+   * Carried rather than inferred from the strategy, because a surface asks a
+   * different question than a document does: "may I offer to regenerate this"
+   * and "does this walk have a chosen root" are about the mode, not about how
+   * the order was derived. Reading it back out of `generated.strategy` would
+   * work today and would be a second meaning attached to that field.
+   */
+  kind: "project" | "entry"
+  document: TourDocument
+  /** What the card says under the last step, or empty when there is nothing to say. */
+  endNote: string
 }
 
 /** Id of the walk one chosen symbol produces. Readable, and derived from the name alone. */
 export function entryTourId(qualifiedName: string): string {
-    const slug = qualifiedName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    return `entry-${slug.length > 0 ? slug : 'symbol'}`;
+  const slug = qualifiedName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return `entry-${slug.length > 0 ? slug : "symbol"}`
 }
 
 /** `1 call` or `n calls`, so a generated sentence never reads as machine output. */
 function countOf(count: number, singular: string, plural: string): string {
-    return `${count} ${count === 1 ? singular : plural}`;
+  return `${count} ${count === 1 ? singular : plural}`
 }
 
 /** The display name of a qualified name, for a sentence that names a caller. */
 function lastSegment(qualifiedName: string | undefined): string {
-    if (qualifiedName === undefined || qualifiedName.length === 0) {
-        return 'the previous step';
-    }
-    return qualifiedName.split('.').pop() ?? qualifiedName;
+  if (qualifiedName === undefined || qualifiedName.length === 0) {
+    return "the previous step"
+  }
+  return qualifiedName.split(".").pop() ?? qualifiedName
 }
 
 /**
@@ -81,99 +84,112 @@ function lastSegment(qualifiedName: string | undefined): string {
  * were left out is said in the end note rather than swallowed.
  */
 export function entryWalkTour(closure: ClosureResult): ActiveTour {
-    const rootName = closure.root.name;
-    const outgoing = closure.edges.filter((edge) => edge.from === closure.root.qualifiedName).length;
+  const rootName = closure.root.name
+  const outgoing = closure.edges.filter(
+    (edge) => edge.from === closure.root.qualifiedName,
+  ).length
 
-    const taken = new Set<string>();
-    const steps: TourStepRecord[] = [];
-    let withoutFile = 0;
+  const taken = new Set<string>()
+  const steps: TourStepRecord[] = []
+  let withoutFile = 0
 
-    for (const node of closure.nodes) {
-        const location = twinLocationOf(node.symbol);
-        if (location.path.length === 0) {
-            withoutFile += 1;
-            continue;
-        }
-        const qualifiedName = node.symbol.qualifiedName;
-        const base = (qualifiedName ?? node.symbol.name).toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'step';
-        let id = base;
-        let suffix = 2;
-        while (taken.has(id)) {
-            id = `${base}-${suffix}`;
-            suffix += 1;
-        }
-        taken.add(id);
+  for (const node of closure.nodes) {
+    const location = twinLocationOf(node.symbol)
+    if (location.path.length === 0) {
+      withoutFile += 1
+      continue
+    }
+    const qualifiedName = node.symbol.qualifiedName
+    const base =
+      (qualifiedName ?? node.symbol.name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "step"
+    let id = base
+    let suffix = 2
+    while (taken.has(id)) {
+      id = `${base}-${suffix}`
+      suffix += 1
+    }
+    taken.add(id)
 
-        const sentences: string[] = [];
-        if (node.hop === 0) {
-            sentences.push(`You chose this as the way in, so the walk starts here rather than at the top of the project.`);
-            sentences.push(
-                outgoing === 0
-                    ? 'The index records no call out of it, so there is nothing further along this direction.'
-                    : `The index records ${countOf(outgoing, 'call', 'calls')} out of it, and the steps after this one are where those calls lead.`,
-            );
-        } else {
-            const via = lastSegment(node.via);
-            const edge = closure.edges.find(
-                (entry) => entry.to === qualifiedName && entry.from === node.via,
-            );
-            const where = edge?.line === undefined ? '' : ` on line ${edge.line}`;
-            sentences.push(`The index records a call from ${via} to ${node.symbol.name}${where}.`);
-            sentences.push(
-                `It sits ${countOf(node.hop, 'hop', 'hops')} out from where you started, in ${location.path}.`,
-            );
-        }
-        if (qualifiedName === undefined) {
-            sentences.push('The index could not resolve this name to a symbol of its own, so this step opens the place the call named.');
-        }
-
-        steps.push({
-            id,
-            title: node.hop === 0
-                ? `Start here: ${node.symbol.name}`
-                : `Hop ${node.hop}: ${node.symbol.name}`,
-            description: sentences.join(' '),
-            order: steps.length,
-            primary: qualifiedName === undefined
-                ? { kind: 'file', filePath: location.path }
-                : {
-                    kind: 'symbol',
-                    filePath: location.path,
-                    line: location.line,
-                    name: node.symbol.name,
-                    qualifiedName,
-                    symbolKind: node.symbol.kind,
-                },
-        });
+    const sentences: string[] = []
+    if (node.hop === 0) {
+      sentences.push(
+        `You chose this as the way in, so the walk starts here rather than at the top of the project.`,
+      )
+      sentences.push(
+        outgoing === 0
+          ? "The index records no call out of it, so there is nothing further along this direction."
+          : `The index records ${countOf(outgoing, "call", "calls")} out of it, and the steps after this one are where those calls lead.`,
+      )
+    } else {
+      const via = lastSegment(node.via)
+      const edge = closure.edges.find(
+        (entry) => entry.to === qualifiedName && entry.from === node.via,
+      )
+      const where = edge?.line === undefined ? "" : ` on line ${edge.line}`
+      sentences.push(
+        `The index records a call from ${via} to ${node.symbol.name}${where}.`,
+      )
+      sentences.push(
+        `It sits ${countOf(node.hop, "hop", "hops")} out from where you started, in ${location.path}.`,
+      )
+    }
+    if (qualifiedName === undefined) {
+      sentences.push(
+        "The index could not resolve this name to a symbol of its own, so this step opens the place the call named.",
+      )
     }
 
-    const notes: string[] = [];
-    const cap = capNote(closure.truncated, closure.cap, closure.depth);
-    if (cap.length > 0) {
-        notes.push(cap);
-    }
-    if (withoutFile > 0) {
-        notes.push(
-            `${countOf(withoutFile, 'reached symbol carries', 'reached symbols carry')} no file in the index, `
-            + 'so there is nothing to open for it and it is not a step',
-        );
-    }
-
-    return {
-        kind: 'entry',
-        document: {
-            schemaVersion: TOUR_SCHEMA_VERSION,
-            id: entryTourId(closure.root.qualifiedName ?? rootName),
-            title: `Forward from ${rootName}`,
-            generated: {
-                strategy: 'forward-walk',
-                ...(closure.truncated ? { truncated: true } : {}),
-                edgeCount: closure.edges.length,
-                brokenEdges: [],
+    steps.push({
+      id,
+      title:
+        node.hop === 0
+          ? `Start here: ${node.symbol.name}`
+          : `Hop ${node.hop}: ${node.symbol.name}`,
+      description: sentences.join(" "),
+      order: steps.length,
+      primary:
+        qualifiedName === undefined
+          ? { kind: "file", filePath: location.path }
+          : {
+              kind: "symbol",
+              filePath: location.path,
+              line: location.line,
+              name: node.symbol.name,
+              qualifiedName,
+              symbolKind: node.symbol.kind,
             },
-            steps,
-        },
-        endNote: notes.join('. '),
-    };
+    })
+  }
+
+  const notes: string[] = []
+  const cap = capNote(closure.truncated, closure.cap, closure.depth)
+  if (cap.length > 0) {
+    notes.push(cap)
+  }
+  if (withoutFile > 0) {
+    notes.push(
+      `${countOf(withoutFile, "reached symbol carries", "reached symbols carry")} no file in the index, ` +
+        "so there is nothing to open for it and it is not a step",
+    )
+  }
+
+  return {
+    kind: "entry",
+    document: {
+      schemaVersion: TOUR_SCHEMA_VERSION,
+      id: entryTourId(closure.root.qualifiedName ?? rootName),
+      title: `Forward from ${rootName}`,
+      generated: {
+        strategy: "forward-walk",
+        ...(closure.truncated ? { truncated: true } : {}),
+        edgeCount: closure.edges.length,
+        brokenEdges: [],
+      },
+      steps,
+    },
+    endNote: notes.join(". "),
+  }
 }

@@ -1,3 +1,4 @@
+import type { ProfileStoreEnv } from "./profiles"
 import {
   isPerUserAddError,
   isPrivacyRestriction,
@@ -6,21 +7,17 @@ import {
   safeProvisionError,
 } from "./provisioning"
 import type { BackgroundEnqueue, TelegramProvisioner } from "./provisioning"
-import { openStateDb, stateDbPath } from "./state/db"
-import type { HoldStoreSource } from "./state/guard"
 import {
-  BackgroundQueue,
   backgroundPacing,
+  BackgroundQueue,
   jitteredGapMs,
   MAX_BACKGROUND_ATTEMPTS,
   nextUtcDayMs,
   spacedAfterMs,
 } from "./state/background"
-import type {
-  BackgroundPacing,
-  MemberAddOutcome,
-} from "./state/background"
-import type { ProfileStoreEnv } from "./profiles"
+import type { BackgroundPacing, MemberAddOutcome } from "./state/background"
+import { openStateDb, stateDbPath } from "./state/db"
+import type { HoldStoreSource } from "./state/guard"
 
 /** Opens the queue in `state.db` under `env`'s config dir. Throws on failure. */
 export function openBackgroundQueue(

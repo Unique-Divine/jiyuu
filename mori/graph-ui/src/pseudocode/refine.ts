@@ -35,25 +35,29 @@
  * sidecar being down.
  */
 
-import type { PseudocodeDocument } from './pseudocode-builder';
-import { applyRefinedPseudocode, leadingNumberOf, pseudocodeText } from './pseudocode-builder';
 import {
-    REFINE_REASON_COUNT,
-    REFINE_REASON_EMPTY,
-    REFINE_REASON_NUMBERS,
-} from '../chat/chat-strings';
+  REFINE_REASON_COUNT,
+  REFINE_REASON_EMPTY,
+  REFINE_REASON_NUMBERS,
+} from "../chat/chat-strings"
+import type { PseudocodeDocument } from "./pseudocode-builder"
+import {
+  applyRefinedPseudocode,
+  leadingNumberOf,
+  pseudocodeText,
+} from "./pseudocode-builder"
 
 /** What a rewrite attempt produced. */
 export type RefineOutcome =
-    | { kind: 'applied'; document: PseudocodeDocument }
-    | { kind: 'refused'; reason: string };
+  | { kind: "applied"; document: PseudocodeDocument }
+  | { kind: "refused"; reason: string }
 
 /** The lines of a model answer, trimmed and without the blanks. */
 export function refinedLines(answer: string): string[] {
-    return answer
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
+  return answer
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
 }
 
 /**
@@ -66,15 +70,18 @@ export function refinedLines(answer: string): string[] {
  * file quietly doing the model's job.
  */
 export function unfence(answer: string): string {
-    const trimmed = answer.trim();
-    if (!trimmed.startsWith('```')) {
-        return trimmed;
-    }
-    const lines = trimmed.split('\n');
-    const body = lines.slice(1, lines[lines.length - 1].trim().startsWith('```')
-        ? lines.length - 1
-        : lines.length);
-    return body.join('\n').trim();
+  const trimmed = answer.trim()
+  if (!trimmed.startsWith("```")) {
+    return trimmed
+  }
+  const lines = trimmed.split("\n")
+  const body = lines.slice(
+    1,
+    lines[lines.length - 1].trim().startsWith("```")
+      ? lines.length - 1
+      : lines.length,
+  )
+  return body.join("\n").trim()
 }
 
 /**
@@ -84,24 +91,29 @@ export function unfence(answer: string): string {
  * useless for a reader. This repeats its two checks in order so the panel can
  * name which one fired.
  */
-export function refusalReason(document: PseudocodeDocument, answer: string): string {
-    const incoming = refinedLines(unfence(answer));
-    if (incoming.length === 0) {
-        return REFINE_REASON_EMPTY;
+export function refusalReason(
+  document: PseudocodeDocument,
+  answer: string,
+): string {
+  const incoming = refinedLines(unfence(answer))
+  if (incoming.length === 0) {
+    return REFINE_REASON_EMPTY
+  }
+  if (incoming.length !== document.lines.length) {
+    return `${REFINE_REASON_COUNT} (${incoming.length} instead of ${document.lines.length})`
+  }
+  for (let index = 0; index < document.lines.length; index++) {
+    const expected = document.lines[index].order
+    const actual = leadingNumberOf(incoming[index])
+    if (expected !== actual) {
+      return (
+        `${REFINE_REASON_NUMBERS} (line ${index + 1}: expected ` +
+        `${expected === undefined ? "no number" : expected} and got ` +
+        `${actual === undefined ? "no number" : actual})`
+      )
     }
-    if (incoming.length !== document.lines.length) {
-        return `${REFINE_REASON_COUNT} (${incoming.length} instead of ${document.lines.length})`;
-    }
-    for (let index = 0; index < document.lines.length; index++) {
-        const expected = document.lines[index].order;
-        const actual = leadingNumberOf(incoming[index]);
-        if (expected !== actual) {
-            return `${REFINE_REASON_NUMBERS} (line ${index + 1}: expected `
-                + `${expected === undefined ? 'no number' : expected} and got `
-                + `${actual === undefined ? 'no number' : actual})`;
-        }
-    }
-    return 'the rewrite did not map onto the block it was built from';
+  }
+  return "the rewrite did not map onto the block it was built from"
 }
 
 /**
@@ -109,18 +121,21 @@ export function refusalReason(document: PseudocodeDocument, answer: string): str
  *
  * Total: never throws, and an empty answer is a refusal like any other.
  */
-export function applyRefinement(document: PseudocodeDocument, answer: string): RefineOutcome {
-    const cleaned = unfence(answer);
-    const applied = applyRefinedPseudocode(document, cleaned);
-    if (applied === undefined) {
-        return { kind: 'refused', reason: refusalReason(document, answer) };
-    }
-    return { kind: 'applied', document: applied };
+export function applyRefinement(
+  document: PseudocodeDocument,
+  answer: string,
+): RefineOutcome {
+  const cleaned = unfence(answer)
+  const applied = applyRefinedPseudocode(document, cleaned)
+  if (applied === undefined) {
+    return { kind: "refused", reason: refusalReason(document, answer) }
+  }
+  return { kind: "applied", document: applied }
 }
 
 /** The text a rewrite is asked to rephrase. The block, as a reader copies it. */
 export function refineSubjectText(document: PseudocodeDocument): string {
-    return pseudocodeText(document);
+  return pseudocodeText(document)
 }
 
 /**
@@ -131,5 +146,5 @@ export function refineSubjectText(document: PseudocodeDocument): string {
  * character of the block plus a floor is generous and still bounded.
  */
 export function refineMaxTokens(document: PseudocodeDocument): number {
-    return Math.max(256, Math.ceil(pseudocodeText(document).length / 2));
+  return Math.max(256, Math.ceil(pseudocodeText(document).length / 2))
 }

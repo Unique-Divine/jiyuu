@@ -4,25 +4,18 @@
  * Implementation of all MCP tool handlers.
  */
 
-import { writeFileSync, readFileSync, existsSync, renameSync, unlinkSync, mkdirSync, chmodSync } from "fs";
-import { homedir, platform } from "os";
-import { join } from "path";
 import {
-  loadTokensReadOnly,
-  saveTokens,
-  extractFromChrome,
-  isAutoRefreshAvailable,
-  getLastExtractionError
-} from "./token-store.js";
-import { slackAPI, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice } from "./slack-client.js";
-import {
-  saveProfile as workflowSaveProfile,
-  listProfiles as workflowListProfiles,
-  ALLOWED_WORKFLOW_KINDS_LIST,
-} from "./workflow-store.js";
-import { withRichMessageFields } from "./rich-message-fields.js";
-import { isAuthDeath, lifeboatResponse } from "./lifeboat.js";
-import { withWriteLog } from "./write-log.js";
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs"
+import { homedir, platform } from "os"
+import { join } from "path"
+import { isAuthDeath, lifeboatResponse } from "./lifeboat.js"
 import {
   checkOwnMessage,
   createRetryTracker,
@@ -32,7 +25,30 @@ import {
   sessionChangedResult,
   validateTargetArgs,
   writeFailureResult,
-} from "./message-ownership.js";
+} from "./message-ownership.js"
+import { withRichMessageFields } from "./rich-message-fields.js"
+import {
+  checkTokenHealth,
+  formatTimestamp,
+  getUserCacheStats,
+  manualRefreshAdvice,
+  resolveUser,
+  slackAPI,
+  sleep,
+} from "./slack-client.js"
+import {
+  extractFromChrome,
+  getLastExtractionError,
+  isAutoRefreshAvailable,
+  loadTokensReadOnly,
+  saveTokens,
+} from "./token-store.js"
+import {
+  ALLOWED_WORKFLOW_KINDS_LIST,
+  listProfiles as workflowListProfiles,
+  saveProfile as workflowSaveProfile,
+} from "./workflow-store.js"
+import { withWriteLog } from "./write-log.js"
 
 // ============ Utilities ============
 
@@ -41,63 +57,69 @@ import {
  * Handles: true, "true", "True", "1", 1, "yes", etc.
  */
 function parseBool(val) {
-  if (typeof val === 'boolean') return val;
-  if (typeof val === 'number') return val !== 0;
-  if (typeof val === 'string') {
-    return ['true', '1', 'yes', 'on'].includes(val.toLowerCase());
+  if (typeof val === "boolean") return val
+  if (typeof val === "number") return val !== 0
+  if (typeof val === "string") {
+    return ["true", "1", "yes", "on"].includes(val.toLowerCase())
   }
-  return false;
+  return false
 }
 
 function asMcpJson(payload, isError = false) {
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify(payload, null, 2)
-    }],
-    ...(isError ? { isError: true } : {})
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+    ...(isError ? { isError: true } : {}),
+  }
 }
 
 /**
  * Atomic write to prevent file corruption from concurrent writes
  */
 function atomicWriteSync(filePath, content) {
-  const tempPath = `${filePath}.${process.pid}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.tmp`
   try {
-    writeFileSync(tempPath, content);
-    if (platform() === 'darwin' || platform() === 'linux') {
-      try { chmodSync(tempPath, 0o600); } catch {}
+    writeFileSync(tempPath, content)
+    if (platform() === "darwin" || platform() === "linux") {
+      try {
+        chmodSync(tempPath, 0o600)
+      } catch {}
     }
-    renameSync(tempPath, filePath);
+    renameSync(tempPath, filePath)
   } catch (e) {
-    try { unlinkSync(tempPath); } catch {}
-    throw e;
+    try {
+      unlinkSync(tempPath)
+    } catch {}
+    throw e
   }
 }
 
 // ============ DM Cache ============
-const DM_CACHE_FILE = join(homedir(), ".slack-mcp-dm-cache.json");
-const DM_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+const DM_CACHE_FILE = join(homedir(), ".slack-mcp-dm-cache.json")
+const DM_CACHE_TTL = 24 * 60 * 60 * 1000 // 24 hours
 
 function loadDMCache() {
-  if (!existsSync(DM_CACHE_FILE)) return { dms: {}, updated: 0 };
+  if (!existsSync(DM_CACHE_FILE)) return { dms: {}, updated: 0 }
   try {
-    const data = JSON.parse(readFileSync(DM_CACHE_FILE, "utf-8"));
+    const data = JSON.parse(readFileSync(DM_CACHE_FILE, "utf-8"))
     // Check if cache is stale
     if (Date.now() - (data.updated || 0) > DM_CACHE_TTL) {
-      return { dms: {}, updated: 0 };
+      return { dms: {}, updated: 0 }
     }
-    return data;
+    return data
   } catch {
-    return { dms: {}, updated: 0 };
+    return { dms: {}, updated: 0 }
   }
 }
 
 function saveDMCache(dms) {
   try {
-    const data = { dms, updated: Date.now() };
-    atomicWriteSync(DM_CACHE_FILE, JSON.stringify(data, null, 2));
+    const data = { dms, updated: Date.now() }
+    atomicWriteSync(DM_CACHE_FILE, JSON.stringify(data, null, 2))
   } catch {
     // Ignore write errors - cache is optional
   }
@@ -107,69 +129,87 @@ function saveDMCache(dms) {
  * Token status handler - detailed token health info
  */
 export async function handleTokenStatus() {
-  const health = await checkTokenHealth({ error: () => {} });
-  const cacheStats = getUserCacheStats();
-  const dmCache = loadDMCache();
-  const tokenStatus = health.reason === 'no_tokens'
-    ? "missing"
-    : health.age_state === "unknown"
-      ? "unknown_age"
-      : health.critical
-        ? "critical"
-        : health.warning
-          ? "warning"
-          : "healthy";
+  const health = await checkTokenHealth({ error: () => {} })
+  const cacheStats = getUserCacheStats()
+  const dmCache = loadDMCache()
+  const tokenStatus =
+    health.reason === "no_tokens"
+      ? "missing"
+      : health.age_state === "unknown"
+        ? "unknown_age"
+        : health.critical
+          ? "critical"
+          : health.warning
+            ? "warning"
+            : "healthy"
 
   return asMcpJson({
     status: tokenStatus,
-    code: health.reason
-      || (health.age_state === "unknown" ? "unknown_age" : null)
-      || (health.critical ? "token_critical" : health.warning ? "token_warning" : "ok"),
+    code:
+      health.reason ||
+      (health.age_state === "unknown" ? "unknown_age" : null) ||
+      (health.critical
+        ? "token_critical"
+        : health.warning
+          ? "token_warning"
+          : "ok"),
     message: health.message,
-    next_action: health.reason === 'no_tokens' ? "Run bunx @uniquedivine/mcp-slack --setup" : null,
+    next_action:
+      health.reason === "no_tokens"
+        ? "Run bunx @uniquedivine/mcp-slack --setup"
+        : null,
     details: {
       age_known: health.age_known,
-      age_state: health.age_state
+      age_state: health.age_state,
     },
     token: {
       status: tokenStatus,
       age_hours: health.age_hours,
       source: health.source,
-      updated_at: health.updated_at
+      updated_at: health.updated_at,
     },
     auto_refresh: {
       enabled: isAutoRefreshAvailable(),
       interval: "4 hours",
       last_attempt: health.refreshed ? "just_now" : null,
-      requires: isAutoRefreshAvailable() ? "Slack tab open in Chrome" : "Not supported on this platform",
-      manual_refresh: isAutoRefreshAvailable() ? null : manualRefreshAdvice()
+      requires: isAutoRefreshAvailable()
+        ? "Slack tab open in Chrome"
+        : "Not supported on this platform",
+      manual_refresh: isAutoRefreshAvailable() ? null : manualRefreshAdvice(),
     },
     cache: {
       users: cacheStats,
       dms: {
         count: Object.keys(dmCache.dms || {}).length,
-        age_hours: dmCache.updated ? Math.round((Date.now() - dmCache.updated) / (60 * 60 * 1000) * 10) / 10 : null
-      }
-    }
-  });
+        age_hours: dmCache.updated
+          ? Math.round(
+              ((Date.now() - dmCache.updated) / (60 * 60 * 1000)) * 10,
+            ) / 10
+          : null,
+      },
+    },
+  })
 }
 
 /**
  * Health check handler
  */
 export async function handleHealthCheck() {
-  const creds = loadTokensReadOnly();
+  const creds = loadTokensReadOnly()
   if (!creds) {
-    return asMcpJson({
-      status: "error",
-      code: "missing_credentials",
-      message: "No credentials found",
-      next_action: "Run bunx @uniquedivine/mcp-slack --setup"
-    }, true);
+    return asMcpJson(
+      {
+        status: "error",
+        code: "missing_credentials",
+        message: "No credentials found",
+        next_action: "Run bunx @uniquedivine/mcp-slack --setup",
+      },
+      true,
+    )
   }
 
   try {
-    const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false });
+    const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false })
     return asMcpJson({
       status: "ok",
       code: "ok",
@@ -179,21 +219,24 @@ export async function handleHealthCheck() {
       team: result.team,
       team_id: result.team_id,
       token_source: creds.source,
-      token_updated: creds.updatedAt || null
-    });
+      token_updated: creds.updatedAt || null,
+    })
   } catch (e) {
     // OAuth Lifeboat: a dead session token here is the most common first
     // signal of token death — hand back recovery guidance, not a bare error.
     // lifeboatResponse keeps the shape identical across all three call sites.
     if (isAuthDeath(e)) {
-      return lifeboatResponse(e);
+      return lifeboatResponse(e)
     }
-    return asMcpJson({
-      status: "error",
-      code: "auth_failed",
-      message: e.message,
-      next_action: "Run bunx @uniquedivine/mcp-slack --setup"
-    }, true);
+    return asMcpJson(
+      {
+        status: "error",
+        code: "auth_failed",
+        message: e.message,
+        next_action: "Run bunx @uniquedivine/mcp-slack --setup",
+      },
+      true,
+    )
   }
 }
 
@@ -203,125 +246,155 @@ export async function handleHealthCheck() {
 export async function handleRefreshTokens() {
   // Check platform support
   if (!isAutoRefreshAvailable()) {
-    return asMcpJson({
-      status: "error",
-      code: "unsupported_platform",
-      message: "Auto-refresh is only available on macOS.",
-      next_action: "Manually update ~/.slack-mcp-tokens.json with SLACK_TOKEN and SLACK_COOKIE."
-    }, true);
+    return asMcpJson(
+      {
+        status: "error",
+        code: "unsupported_platform",
+        message: "Auto-refresh is only available on macOS.",
+        next_action:
+          "Manually update ~/.slack-mcp-tokens.json with SLACK_TOKEN and SLACK_COOKIE.",
+      },
+      true,
+    )
   }
 
-  const chromeTokens = extractFromChrome();
+  const chromeTokens = extractFromChrome()
   if (chromeTokens) {
-    saveTokens(chromeTokens.token, chromeTokens.cookie);
+    saveTokens(chromeTokens.token, chromeTokens.cookie)
     try {
-      const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false });
+      const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false })
       return asMcpJson({
         status: "ok",
         code: "refreshed",
         message: "Tokens refreshed from Chrome.",
         user: result.user,
-        team: result.team
-      });
+        team: result.team,
+      })
     } catch (e) {
-      return asMcpJson({
-        status: "error",
-        code: "auth_failed_after_refresh",
-        message: e.message,
-        next_action: "Refresh Slack in Chrome and rerun slack_refresh_tokens."
-      }, true);
+      return asMcpJson(
+        {
+          status: "error",
+          code: "auth_failed_after_refresh",
+          message: e.message,
+          next_action:
+            "Refresh Slack in Chrome and rerun slack_refresh_tokens.",
+        },
+        true,
+      )
     }
   }
 
-  const extractionError = getLastExtractionError();
+  const extractionError = getLastExtractionError()
   if (extractionError?.code === "apple_events_javascript_disabled") {
-    return asMcpJson({
-      status: "error",
-      code: extractionError.code,
-      message: extractionError.message,
-      detail: extractionError.detail,
-      next_action: "In Chrome: View > Developer > Allow JavaScript from Apple Events, then retry. (Only needed for token — cookie is extracted from Chrome's database automatically.)"
-    }, true);
+    return asMcpJson(
+      {
+        status: "error",
+        code: extractionError.code,
+        message: extractionError.message,
+        detail: extractionError.detail,
+        next_action:
+          "In Chrome: View > Developer > Allow JavaScript from Apple Events, then retry. (Only needed for token — cookie is extracted from Chrome's database automatically.)",
+      },
+      true,
+    )
   }
 
-  return asMcpJson({
-    status: "error",
-    code: extractionError?.code || "chrome_extraction_failed",
-    message: extractionError?.message || "Could not extract tokens from Chrome.",
-    detail: extractionError?.detail || "Ensure Chrome is running with a logged-in Slack tab at app.slack.com.",
-    next_action: "Open Slack in Chrome and run slack_refresh_tokens again."
-  }, true);
+  return asMcpJson(
+    {
+      status: "error",
+      code: extractionError?.code || "chrome_extraction_failed",
+      message:
+        extractionError?.message || "Could not extract tokens from Chrome.",
+      detail:
+        extractionError?.detail ||
+        "Ensure Chrome is running with a logged-in Slack tab at app.slack.com.",
+      next_action: "Open Slack in Chrome and run slack_refresh_tokens again.",
+    },
+    true,
+  )
 }
 
 /**
  * List conversations handler (with lazy DM discovery)
  */
 export async function handleListConversations(args) {
-  const types = args.types || "im,mpim";
-  const wantsDMs = types.includes("im") || types.includes("mpim");
-  const discoverDMs = parseBool(args.discover_dms); // Robust boolean parsing
+  const types = args.types || "im,mpim"
+  const wantsDMs = types.includes("im") || types.includes("mpim")
+  const discoverDMs = parseBool(args.discover_dms) // Robust boolean parsing
 
   const result = await slackAPI("conversations.list", {
     types: types,
     limit: args.limit || 100,
-    exclude_archived: true
-  });
+    exclude_archived: true,
+  })
 
-  const conversations = await Promise.all((result.channels || []).map(async (c) => {
-    let displayName = c.name;
-    if (c.is_im && c.user) {
-      displayName = await resolveUser(c.user);
-    }
-    return {
-      id: c.id,
-      name: displayName,
-      type: c.is_im ? "dm" : c.is_mpim ? "group_dm" : c.is_private ? "private_channel" : "public_channel",
-      user_id: c.user
-    };
-  }));
+  const conversations = await Promise.all(
+    (result.channels || []).map(async (c) => {
+      let displayName = c.name
+      if (c.is_im && c.user) {
+        displayName = await resolveUser(c.user)
+      }
+      return {
+        id: c.id,
+        name: displayName,
+        type: c.is_im
+          ? "dm"
+          : c.is_mpim
+            ? "group_dm"
+            : c.is_private
+              ? "private_channel"
+              : "public_channel",
+        user_id: c.user,
+      }
+    }),
+  )
 
   // Load cached DMs first (fast path)
-  const dmCache = loadDMCache();
+  const dmCache = loadDMCache()
   for (const [channelId, data] of Object.entries(dmCache.dms || {})) {
-    if (!conversations.find(c => c.id === channelId)) {
-      conversations.push(data);
+    if (!conversations.find((c) => c.id === channelId)) {
+      conversations.push(data)
     }
   }
 
   // Only do expensive full DM discovery if explicitly requested
   // This avoids hitting rate limits on large workspaces
   if (wantsDMs && discoverDMs) {
-    const newDMs = { ...dmCache.dms };
-    let discoveredCount = 0;
+    const newDMs = { ...dmCache.dms }
+    let discoveredCount = 0
 
     try {
-      const usersResult = await slackAPI("users.list", { limit: 200 });
-      for (const user of (usersResult.members || [])) {
-        if (user.is_bot || user.id === "USLACKBOT" || user.deleted) continue;
+      const usersResult = await slackAPI("users.list", { limit: 200 })
+      for (const user of usersResult.members || []) {
+        if (user.is_bot || user.id === "USLACKBOT" || user.deleted) continue
 
         // Skip if we already have this user's DM
-        const existingDM = conversations.find(c => c.user_id === user.id && c.type === "dm");
-        if (existingDM) continue;
+        const existingDM = conversations.find(
+          (c) => c.user_id === user.id && c.type === "dm",
+        )
+        if (existingDM) continue
 
         // Try to open DM with this user
         try {
-          const dmResult = await slackAPI("conversations.open", { users: user.id });
+          const dmResult = await slackAPI("conversations.open", {
+            users: user.id,
+          })
           if (dmResult.channel?.id) {
-            const channelId = dmResult.channel.id;
-            if (!conversations.find(c => c.id === channelId)) {
+            const channelId = dmResult.channel.id
+            if (!conversations.find((c) => c.id === channelId)) {
               const dmData = {
                 id: channelId,
                 name: user.real_name || user.name,
                 type: "dm",
-                user_id: user.id
-              };
-              conversations.push(dmData);
-              newDMs[channelId] = dmData;
-              discoveredCount++;
+                user_id: user.id,
+              }
+              conversations.push(dmData)
+              newDMs[channelId] = dmData
+              discoveredCount++
             }
           }
           // Rate limit protection
-          await sleep(50);
+          await sleep(50)
         } catch (e) {
           // Skip users we can't DM
         }
@@ -332,77 +405,98 @@ export async function handleListConversations(args) {
 
     // Save updated cache
     if (discoveredCount > 0) {
-      saveDMCache(newDMs);
+      saveDMCache(newDMs)
     }
   }
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        count: conversations.length,
-        conversations,
-        cached_dms: Object.keys(dmCache.dms || {}).length,
-        hint: !discoverDMs && wantsDMs ? "Use discover_dms:true for full DM discovery (slower)" : undefined
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            count: conversations.length,
+            conversations,
+            cached_dms: Object.keys(dmCache.dms || {}).length,
+            hint:
+              !discoverDMs && wantsDMs
+                ? "Use discover_dms:true for full DM discovery (slower)"
+                : undefined,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
  * Conversations history handler
  */
 export async function handleConversationsHistory(args) {
-  const resolveUsers = args.resolve_users !== false;
-  const includeRichMessageFields = parseBool(args.include_rich_message_fields);
+  const resolveUsers = args.resolve_users !== false
+  const includeRichMessageFields = parseBool(args.include_rich_message_fields)
   const historyParams = {
     channel: args.channel_id,
     limit: args.limit || 50,
     oldest: args.oldest,
     latest: args.latest,
-    include_all_metadata: parseBool(args.include_all_metadata)
-  };
+    include_all_metadata: parseBool(args.include_all_metadata),
+  }
   // Only opt into boundary-inclusive reads when a boundary was actually
   // provided — otherwise leave Slack's default behavior untouched.
-  if (args.oldest || args.latest) historyParams.inclusive = true;
-  const result = await slackAPI("conversations.history", historyParams);
+  if (args.oldest || args.latest) historyParams.inclusive = true
+  const result = await slackAPI("conversations.history", historyParams)
 
-  const messages = await Promise.all((result.messages || []).map(async (msg) => {
-    const userName = resolveUsers ? await resolveUser(msg.user) : msg.user;
-    return withRichMessageFields({
-      ts: msg.ts,
-      user: userName,
-      user_id: msg.user,
-      text: msg.text || "",
-      datetime: formatTimestamp(msg.ts),
-      has_thread: !!msg.thread_ts && msg.reply_count > 0,
-      reply_count: msg.reply_count
-    }, msg, includeRichMessageFields);
-  }));
+  const messages = await Promise.all(
+    (result.messages || []).map(async (msg) => {
+      const userName = resolveUsers ? await resolveUser(msg.user) : msg.user
+      return withRichMessageFields(
+        {
+          ts: msg.ts,
+          user: userName,
+          user_id: msg.user,
+          text: msg.text || "",
+          datetime: formatTimestamp(msg.ts),
+          has_thread: !!msg.thread_ts && msg.reply_count > 0,
+          reply_count: msg.reply_count,
+        },
+        msg,
+        includeRichMessageFields,
+      )
+    }),
+  )
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        channel: args.channel_id,
-        message_count: messages.length,
-        has_more: result.has_more,
-        messages
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            channel: args.channel_id,
+            message_count: messages.length,
+            has_more: result.has_more,
+            messages,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
  * Full conversation export handler
  */
 export async function handleGetFullConversation(args) {
-  const maxMessages = Math.min(args.max_messages || 2000, 10000);
-  const includeThreads = args.include_threads !== false;
-  const includeRichMessageFields = parseBool(args.include_rich_message_fields);
-  const allMessages = [];
-  let cursor;
-  let hasMore = true;
+  const maxMessages = Math.min(args.max_messages || 2000, 10000)
+  const includeThreads = args.include_threads !== false
+  const includeRichMessageFields = parseBool(args.include_rich_message_fields)
+  const allMessages = []
+  let cursor
+  let hasMore = true
 
   // Fetch all messages with pagination
   while (hasMore && allMessages.length < maxMessages) {
@@ -412,23 +506,27 @@ export async function handleGetFullConversation(args) {
       oldest: args.oldest,
       latest: args.latest,
       cursor,
-      include_all_metadata: parseBool(args.include_all_metadata)
-    };
+      include_all_metadata: parseBool(args.include_all_metadata),
+    }
     // Boundary-inclusive only when a boundary was actually provided —
     // otherwise leave Slack's default behavior untouched.
-    if (args.oldest || args.latest) historyParams.inclusive = true;
-    const result = await slackAPI("conversations.history", historyParams);
+    if (args.oldest || args.latest) historyParams.inclusive = true
+    const result = await slackAPI("conversations.history", historyParams)
 
     for (const msg of result.messages || []) {
-      const userName = await resolveUser(msg.user);
-      const message = withRichMessageFields({
-        ts: msg.ts,
-        user: userName,
-        user_id: msg.user,
-        text: msg.text || "",
-        datetime: formatTimestamp(msg.ts),
-        replies: []
-      }, msg, includeRichMessageFields);
+      const userName = await resolveUser(msg.user)
+      const message = withRichMessageFields(
+        {
+          ts: msg.ts,
+          user: userName,
+          user_id: msg.user,
+          text: msg.text || "",
+          datetime: formatTimestamp(msg.ts),
+          replies: [],
+        },
+        msg,
+        includeRichMessageFields,
+      )
 
       // Fetch thread replies if present
       if (includeThreads && msg.reply_count > 0) {
@@ -436,34 +534,40 @@ export async function handleGetFullConversation(args) {
           const threadResult = await slackAPI("conversations.replies", {
             channel: args.channel_id,
             ts: msg.ts,
-            include_all_metadata: parseBool(args.include_all_metadata)
-          });
+            include_all_metadata: parseBool(args.include_all_metadata),
+          })
           // Skip first message (parent)
           for (const reply of (threadResult.messages || []).slice(1)) {
-            const replyUserName = await resolveUser(reply.user);
-            message.replies.push(withRichMessageFields({
-              ts: reply.ts,
-              user: replyUserName,
-              text: reply.text || "",
-              datetime: formatTimestamp(reply.ts)
-            }, reply, includeRichMessageFields));
+            const replyUserName = await resolveUser(reply.user)
+            message.replies.push(
+              withRichMessageFields(
+                {
+                  ts: reply.ts,
+                  user: replyUserName,
+                  text: reply.text || "",
+                  datetime: formatTimestamp(reply.ts),
+                },
+                reply,
+                includeRichMessageFields,
+              ),
+            )
           }
-          await sleep(50); // Rate limit
+          await sleep(50) // Rate limit
         } catch (e) {
           // Skip thread on error
         }
       }
 
-      allMessages.push(message);
+      allMessages.push(message)
     }
 
-    hasMore = result.has_more && result.response_metadata?.next_cursor;
-    cursor = result.response_metadata?.next_cursor;
-    if (hasMore) await sleep(100);
+    hasMore = result.has_more && result.response_metadata?.next_cursor
+    cursor = result.response_metadata?.next_cursor
+    if (hasMore) await sleep(100)
   }
 
   // Sort chronologically
-  allMessages.sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
+  allMessages.sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts))
 
   const output = {
     channel: args.channel_id,
@@ -471,90 +575,113 @@ export async function handleGetFullConversation(args) {
     total_messages: allMessages.length,
     date_range: {
       oldest: args.oldest ? formatTimestamp(args.oldest) : "beginning",
-      latest: args.latest ? formatTimestamp(args.latest) : "now"
+      latest: args.latest ? formatTimestamp(args.latest) : "now",
     },
-    messages: allMessages
-  };
+    messages: allMessages,
+  }
 
   // Save to file if requested (restricted to ~/.slack-mcp-exports/ for security)
   if (args.output_file) {
-    const exportDir = join(homedir(), '.slack-mcp-exports');
+    const exportDir = join(homedir(), ".slack-mcp-exports")
     // Ensure export directory exists
-    try { mkdirSync(exportDir, { recursive: true }); } catch {}
+    try {
+      mkdirSync(exportDir, { recursive: true })
+    } catch {}
 
     // Sanitize filename - remove any path traversal attempts
-    const sanitizedName = args.output_file
-      .replace(/^.*[\\\/]/, '')  // Remove any path components
-      .replace(/\.\./g, '')       // Remove .. sequences
-      .replace(/[<>:"|?*]/g, '') // Remove invalid chars
-      || 'export.json';
+    const sanitizedName =
+      args.output_file
+        .replace(/^.*[\\\/]/, "") // Remove any path components
+        .replace(/\.\./g, "") // Remove .. sequences
+        .replace(/[<>:"|?*]/g, "") || // Remove invalid chars
+      "export.json"
 
-    const outputPath = join(exportDir, sanitizedName);
-    writeFileSync(outputPath, JSON.stringify(output, null, 2));
-    output.saved_to = outputPath;
+    const outputPath = join(exportDir, sanitizedName)
+    writeFileSync(outputPath, JSON.stringify(output, null, 2))
+    output.saved_to = outputPath
   }
 
-  return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }] }
 }
 
 /**
  * Search messages handler
  */
 export async function handleSearchMessages(args) {
-  const includeRichMessageFields = parseBool(args.include_rich_message_fields);
+  const includeRichMessageFields = parseBool(args.include_rich_message_fields)
   const result = await slackAPI("search.messages", {
     query: args.query,
     count: args.count || 20,
     sort: "timestamp",
-    sort_dir: "desc"
-  });
+    sort_dir: "desc",
+  })
 
-  const matches = await Promise.all((result.messages?.matches || []).map(async (m) => withRichMessageFields({
-    ts: m.ts,
-    channel: m.channel?.name || m.channel?.id,
-    channel_id: m.channel?.id,
-    user: await resolveUser(m.user),
-    text: m.text,
-    datetime: formatTimestamp(m.ts),
-    permalink: m.permalink
-  }, m, includeRichMessageFields)));
+  const matches = await Promise.all(
+    (result.messages?.matches || []).map(async (m) =>
+      withRichMessageFields(
+        {
+          ts: m.ts,
+          channel: m.channel?.name || m.channel?.id,
+          channel_id: m.channel?.id,
+          user: await resolveUser(m.user),
+          text: m.text,
+          datetime: formatTimestamp(m.ts),
+          permalink: m.permalink,
+        },
+        m,
+        includeRichMessageFields,
+      ),
+    ),
+  )
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        query: args.query,
-        total: result.messages?.total || 0,
-        matches
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            query: args.query,
+            total: result.messages?.total || 0,
+            matches,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
  * User info handler
  */
 export async function handleUsersInfo(args) {
-  const result = await slackAPI("users.info", { user: args.user_id });
-  const user = result.user;
+  const result = await slackAPI("users.info", { user: args.user_id })
+  const user = result.user
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        id: user.id,
-        name: user.name,
-        real_name: user.real_name,
-        display_name: user.profile?.display_name,
-        email: user.profile?.email,
-        title: user.profile?.title,
-        status_text: user.profile?.status_text,
-        status_emoji: user.profile?.status_emoji,
-        timezone: user.tz,
-        is_bot: user.is_bot,
-        is_admin: user.is_admin
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            id: user.id,
+            name: user.name,
+            real_name: user.real_name,
+            display_name: user.profile?.display_name,
+            email: user.profile?.email,
+            title: user.profile?.title,
+            status_text: user.profile?.status_text,
+            status_emoji: user.profile?.status_emoji,
+            timezone: user.tz,
+            is_bot: user.is_bot,
+            is_admin: user.is_admin,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
@@ -564,21 +691,27 @@ export async function handleSendMessage(args) {
   const result = await slackAPI("chat.postMessage", {
     channel: args.channel_id,
     text: args.text,
-    thread_ts: args.thread_ts
-  });
+    thread_ts: args.thread_ts,
+  })
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        status: "sent",
-        channel: result.channel,
-        ts: result.ts,
-        thread_ts: args.thread_ts,
-        message: result.message?.text
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            status: "sent",
+            channel: result.channel,
+            ts: result.ts,
+            thread_ts: args.thread_ts,
+            message: result.message?.text,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
@@ -588,10 +721,10 @@ export async function handleSendMessage(args) {
  */
 async function isGoneOnReread(channel, timestamp, selfId) {
   try {
-    return isGoneForSelf(await findMessage(channel, timestamp), selfId);
+    return isGoneForSelf(await findMessage(channel, timestamp), selfId)
   } catch (error) {
-    if (error?.message === "lookup_incomplete") return false;
-    throw error;
+    if (error?.message === "lookup_incomplete") return false
+    throw error
   }
 }
 
@@ -600,7 +733,9 @@ async function isGoneOnReread(channel, timestamp, selfId) {
  * before calling chat.delete, and maps known Slack errors to clear results.
  */
 export async function handleDeleteMessage(args) {
-  return withWriteLog("slack_delete_message", args, (recorder) => deleteMessage(args, { ignoreAge: false, recorder }));
+  return withWriteLog("slack_delete_message", args, (recorder) =>
+    deleteMessage(args, { ignoreAge: false, recorder }),
+  )
 }
 
 /**
@@ -608,40 +743,46 @@ export async function handleDeleteMessage(args) {
  * age window, for deliberate cleanup of older messages.
  */
 export async function handleDeleteMessageUnsafe(args) {
-  return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder }));
+  return withWriteLog("slack_delete_message_unsafe", args, (recorder) =>
+    deleteMessage(args, { ignoreAge: true, recorder }),
+  )
 }
 
 async function deleteMessage(args, { ignoreAge, recorder }) {
-  const invalid = validateTargetArgs(args);
-  if (invalid) return invalid;
+  const invalid = validateTargetArgs(args)
+  if (invalid) return invalid
 
-  const channel = args.channel_id;
-  const timestamp = args.timestamp;
-  const details = { channel, timestamp };
+  const channel = args.channel_id
+  const timestamp = args.timestamp
+  const details = { channel, timestamp }
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ignoreAge,
-    unsafeTool: "slack_delete_message_unsafe"
-  });
-  recorder?.verify(ownership.verified);
-  if (!ownership.ok) return ownership.result;
-  const oldText = ownership.message.text ?? "";
+    unsafeTool: "slack_delete_message_unsafe",
+  })
+  recorder?.verify(ownership.verified)
+  if (!ownership.ok) return ownership.result
+  const oldText = ownership.message.text ?? ""
 
-  const sessionChanged = sessionChangedResult(ownership, details);
-  if (sessionChanged) return sessionChanged;
+  const sessionChanged = sessionChangedResult(ownership, details)
+  if (sessionChanged) return sessionChanged
 
-  const tracker = createRetryTracker();
+  const tracker = createRetryTracker()
   try {
     // No auth retry: a retry could swap in another Chrome session and run
     // the delete as a user the guard never checked.
     // expectedToken also stops a network or rate-limit retry from running
     // under a session another call swapped in during the backoff.
-    await slackAPI("chat.delete", { channel, ts: timestamp }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
-      expectedToken: ownership.sessionToken
-    });
+    await slackAPI(
+      "chat.delete",
+      { channel, ts: timestamp },
+      {
+        logger: tracker.logger,
+        retryOnAuthFail: false,
+        expectedToken: ownership.sessionToken,
+      },
+    )
   } catch (error) {
     // The guard just found the message, so message_not_found here means it
     // vanished in between. After a network retry, the first attempt most
@@ -649,7 +790,7 @@ async function deleteMessage(args, { ignoreAge, recorder }) {
     // leaves a tombstone at the same ts, which also counts as gone.
     if (
       error?.message === "message_not_found" &&
-      await isGoneOnReread(channel, timestamp, ownership.selfId)
+      (await isGoneOnReread(channel, timestamp, ownership.selfId))
     ) {
       return asMcpJson({
         status: "probably_deleted",
@@ -657,19 +798,19 @@ async function deleteMessage(args, { ignoreAge, recorder }) {
         old_text: oldText,
         note: tracker.retried
           ? "Probably deleted: a network retry got message_not_found, so the first attempt likely landed. A re-check no longer finds the message."
-          : "Probably deleted: Slack reported message_not_found and a re-check no longer finds the message."
-      });
+          : "Probably deleted: Slack reported message_not_found and a re-check no longer finds the message.",
+      })
     }
-    const mapped = writeFailureResult(error, details, tracker);
-    if (mapped) return mapped;
-    throw error;
+    const mapped = writeFailureResult(error, details, tracker)
+    if (mapped) return mapped
+    throw error
   }
 
   return asMcpJson({
     status: "deleted",
     ...details,
-    old_text: oldText
-  });
+    old_text: oldText,
+  })
 }
 
 /**
@@ -677,10 +818,12 @@ async function deleteMessage(args, { ignoreAge, recorder }) {
  * such as <url|label> survives the edit. Runs the shared target checks
  * before calling chat.update, and maps known Slack errors to clear results.
  */
-export const UPDATE_TEXT_MAX_CHARS = 4000;
+export const UPDATE_TEXT_MAX_CHARS = 4000
 
 export async function handleUpdateMessage(args) {
-  return withWriteLog("slack_update_message", args, (recorder) => updateMessage(args, { ignoreAge: false, recorder }));
+  return withWriteLog("slack_update_message", args, (recorder) =>
+    updateMessage(args, { ignoreAge: false, recorder }),
+  )
 }
 
 /**
@@ -688,36 +831,41 @@ export async function handleUpdateMessage(args) {
  * age window, for deliberate cleanup of older messages.
  */
 export async function handleUpdateMessageUnsafe(args) {
-  return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder }));
+  return withWriteLog("slack_update_message_unsafe", args, (recorder) =>
+    updateMessage(args, { ignoreAge: true, recorder }),
+  )
 }
 
 async function updateMessage(args, { ignoreAge, recorder }) {
-  const invalid = validateTargetArgs(args);
-  if (invalid) return invalid;
+  const invalid = validateTargetArgs(args)
+  if (invalid) return invalid
   if (typeof args.text !== "string" || args.text.trim() === "") {
-    return invalidArgument("text", "text must be a non-empty string.");
+    return invalidArgument("text", "text must be a non-empty string.")
   }
   if ([...args.text].length > UPDATE_TEXT_MAX_CHARS) {
-    return invalidArgument("text", `text must be at most ${UPDATE_TEXT_MAX_CHARS} characters.`);
+    return invalidArgument(
+      "text",
+      `text must be at most ${UPDATE_TEXT_MAX_CHARS} characters.`,
+    )
   }
 
-  const channel = args.channel_id;
-  const timestamp = args.timestamp;
-  const details = { channel, timestamp };
+  const channel = args.channel_id
+  const timestamp = args.timestamp
+  const details = { channel, timestamp }
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ignoreAge,
-    unsafeTool: "slack_update_message_unsafe"
-  });
-  recorder?.verify(ownership.verified);
-  if (!ownership.ok) return ownership.result;
+    unsafeTool: "slack_update_message_unsafe",
+  })
+  recorder?.verify(ownership.verified)
+  if (!ownership.ok) return ownership.result
 
-  const sessionChanged = sessionChangedResult(ownership, details);
-  if (sessionChanged) return sessionChanged;
+  const sessionChanged = sessionChangedResult(ownership, details)
+  if (sessionChanged) return sessionChanged
 
-  const tracker = createRetryTracker();
-  let result;
+  const tracker = createRetryTracker()
+  let result
   try {
     // No auth retry: a retry could swap in another Chrome session and run
     // the edit as a user the guard never checked.
@@ -726,103 +874,127 @@ async function updateMessage(args, { ignoreAge, recorder }) {
     // parse: "none" keeps <url|label> links. chat.update defaults to
     // parse=client, which stores them as literal &lt;…&gt; text; see
     // test/fixtures/message-markup-live.json.
-    result = await slackAPI("chat.update", {
-      channel,
-      ts: timestamp,
-      text: args.text,
-      parse: "none"
-    }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
-      expectedToken: ownership.sessionToken
-    });
+    result = await slackAPI(
+      "chat.update",
+      {
+        channel,
+        ts: timestamp,
+        text: args.text,
+        parse: "none",
+      },
+      {
+        logger: tracker.logger,
+        retryOnAuthFail: false,
+        expectedToken: ownership.sessionToken,
+      },
+    )
   } catch (error) {
-    const mapped = writeFailureResult(error, details, tracker);
-    if (mapped) return mapped;
-    throw error;
+    const mapped = writeFailureResult(error, details, tracker)
+    if (mapped) return mapped
+    throw error
   }
 
   return asMcpJson({
     status: "updated",
     ...details,
     old_text: ownership.message.text ?? "",
-    text: result.text ?? args.text
-  });
+    text: result.text ?? args.text,
+  })
 }
 
 /**
  * Get thread handler
  */
 export async function handleGetThread(args) {
-  const includeRichMessageFields = parseBool(args.include_rich_message_fields);
+  const includeRichMessageFields = parseBool(args.include_rich_message_fields)
   const result = await slackAPI("conversations.replies", {
     channel: args.channel_id,
     ts: args.thread_ts,
-    include_all_metadata: parseBool(args.include_all_metadata)
-  });
+    include_all_metadata: parseBool(args.include_all_metadata),
+  })
 
-  const messages = await Promise.all((result.messages || []).map(async (msg) => withRichMessageFields({
-    ts: msg.ts,
-    user: await resolveUser(msg.user),
-    user_id: msg.user,
-    text: msg.text || "",
-    datetime: formatTimestamp(msg.ts),
-    is_parent: msg.ts === args.thread_ts
-  }, msg, includeRichMessageFields)));
+  const messages = await Promise.all(
+    (result.messages || []).map(async (msg) =>
+      withRichMessageFields(
+        {
+          ts: msg.ts,
+          user: await resolveUser(msg.user),
+          user_id: msg.user,
+          text: msg.text || "",
+          datetime: formatTimestamp(msg.ts),
+          is_parent: msg.ts === args.thread_ts,
+        },
+        msg,
+        includeRichMessageFields,
+      ),
+    ),
+  )
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        channel: args.channel_id,
-        thread_ts: args.thread_ts,
-        message_count: messages.length,
-        messages
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            channel: args.channel_id,
+            thread_ts: args.thread_ts,
+            message_count: messages.length,
+            messages,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
  * List users handler (with pagination support)
  */
 export async function handleListUsers(args) {
-  const maxUsers = args.limit || 500;
-  const allUsers = [];
-  let cursor;
+  const maxUsers = args.limit || 500
+  const allUsers = []
+  let cursor
 
   do {
     const result = await slackAPI("users.list", {
       limit: Math.min(200, maxUsers - allUsers.length),
-      cursor
-    });
+      cursor,
+    })
 
     const users = (result.members || [])
-      .filter(u => !u.deleted && !u.is_bot)
-      .map(u => ({
+      .filter((u) => !u.deleted && !u.is_bot)
+      .map((u) => ({
         id: u.id,
         name: u.name,
         real_name: u.real_name,
         display_name: u.profile?.display_name,
         email: u.profile?.email,
-        is_admin: u.is_admin
-      }));
+        is_admin: u.is_admin,
+      }))
 
-    allUsers.push(...users);
-    cursor = result.response_metadata?.next_cursor;
+    allUsers.push(...users)
+    cursor = result.response_metadata?.next_cursor
 
     // Small delay between pagination requests
     if (cursor && allUsers.length < maxUsers) {
-      await sleep(100);
+      await sleep(100)
     }
-  } while (cursor && allUsers.length < maxUsers);
+  } while (cursor && allUsers.length < maxUsers)
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({ count: allUsers.length, users: allUsers }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          { count: allUsers.length, users: allUsers },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
@@ -832,20 +1004,26 @@ export async function handleAddReaction(args) {
   await slackAPI("reactions.add", {
     channel: args.channel_id,
     timestamp: args.timestamp,
-    name: args.reaction
-  });
+    name: args.reaction,
+  })
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        status: "added",
-        channel: args.channel_id,
-        timestamp: args.timestamp,
-        reaction: args.reaction
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            status: "added",
+            channel: args.channel_id,
+            timestamp: args.timestamp,
+            reaction: args.reaction,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
@@ -855,20 +1033,26 @@ export async function handleRemoveReaction(args) {
   await slackAPI("reactions.remove", {
     channel: args.channel_id,
     timestamp: args.timestamp,
-    name: args.reaction
-  });
+    name: args.reaction,
+  })
 
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        status: "removed",
-        channel: args.channel_id,
-        timestamp: args.timestamp,
-        reaction: args.reaction
-      }, null, 2)
-    }]
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            status: "removed",
+            channel: args.channel_id,
+            timestamp: args.timestamp,
+            reaction: args.reaction,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }
 }
 
 /**
@@ -877,56 +1061,62 @@ export async function handleRemoveReaction(args) {
 export async function handleConversationsMark(args) {
   await slackAPI("conversations.mark", {
     channel: args.channel_id,
-    ts: args.timestamp
-  });
+    ts: args.timestamp,
+  })
 
   return asMcpJson({
     status: "marked",
     channel: args.channel_id,
-    read_up_to: args.timestamp
-  });
+    read_up_to: args.timestamp,
+  })
 }
 
 /**
  * Unread conversations handler - returns channels/DMs with unread messages
  */
 export async function handleConversationsUnreads(args) {
-  const types = args.types || "im,mpim,public_channel,private_channel";
-  const limit = args.limit || 50;
+  const types = args.types || "im,mpim,public_channel,private_channel"
+  const limit = args.limit || 50
 
   const result = await slackAPI("conversations.list", {
     types,
     limit: 200,
-    exclude_archived: true
-  });
+    exclude_archived: true,
+  })
 
   // Filter to conversations with unreads and resolve names
-  const unreads = [];
-  for (const c of (result.channels || [])) {
-    const unreadCount = c.unread_count_display || c.unread_count || 0;
-    if (unreadCount === 0) continue;
+  const unreads = []
+  for (const c of result.channels || []) {
+    const unreadCount = c.unread_count_display || c.unread_count || 0
+    if (unreadCount === 0) continue
 
-    let displayName = c.name;
+    let displayName = c.name
     if (c.is_im && c.user) {
-      displayName = await resolveUser(c.user);
+      displayName = await resolveUser(c.user)
     }
 
     unreads.push({
       id: c.id,
       name: displayName,
-      type: c.is_im ? "dm" : c.is_mpim ? "group_dm" : c.is_private ? "private_channel" : "public_channel",
+      type: c.is_im
+        ? "dm"
+        : c.is_mpim
+          ? "group_dm"
+          : c.is_private
+            ? "private_channel"
+            : "public_channel",
       unread_count: unreadCount,
-      latest_ts: c.latest?.ts || null
-    });
+      latest_ts: c.latest?.ts || null,
+    })
   }
 
   // Sort by unread count descending
-  unreads.sort((a, b) => b.unread_count - a.unread_count);
+  unreads.sort((a, b) => b.unread_count - a.unread_count)
 
   return asMcpJson({
     total_unread_conversations: unreads.length,
-    conversations: unreads.slice(0, limit)
-  });
+    conversations: unreads.slice(0, limit),
+  })
 }
 
 /**
@@ -936,47 +1126,54 @@ export async function handleConversationsUnreads(args) {
 // scanning this many workspace users (or when the cursor is exhausted) and
 // flag the result as truncated so total_matches is never misreported as
 // complete.
-const USERS_SEARCH_MAX_SCANNED = 1000;
+const USERS_SEARCH_MAX_SCANNED = 1000
 
 export async function handleUsersSearch(args) {
-  const rawQuery = typeof args.query === "string" ? args.query : "";
-  const query = rawQuery.trim().toLowerCase();
-  const limit = args.limit || 20;
+  const rawQuery = typeof args.query === "string" ? args.query : ""
+  const query = rawQuery.trim().toLowerCase()
+  const limit = args.limit || 20
 
   // An empty/whitespace query would match every user in the workspace.
   if (!query) {
-    return asMcpJson({
-      status: "error",
-      code: "invalid_arguments",
-      message: "query must be a non-empty string (an empty query would match all users).",
-      next_action: "Provide a name, display name, real name, or email fragment to search for."
-    }, true);
+    return asMcpJson(
+      {
+        status: "error",
+        code: "invalid_arguments",
+        message:
+          "query must be a non-empty string (an empty query would match all users).",
+        next_action:
+          "Provide a name, display name, real name, or email fragment to search for.",
+      },
+      true,
+    )
   }
 
   // Fetch users (paginated) and filter client-side
-  const allUsers = [];
-  let cursor;
-  let scannedUsers = 0;
-  let truncated = false;
+  const allUsers = []
+  let cursor
+  let scannedUsers = 0
+  let truncated = false
 
   do {
     const result = await slackAPI("users.list", {
       limit: 200,
-      cursor
-    });
+      cursor,
+    })
 
-    for (const u of (result.members || [])) {
-      scannedUsers++;
-      if (u.deleted || u.is_bot || u.id === "USLACKBOT") continue;
+    for (const u of result.members || []) {
+      scannedUsers++
+      if (u.deleted || u.is_bot || u.id === "USLACKBOT") continue
 
       const searchFields = [
         u.name,
         u.real_name,
         u.profile?.display_name,
-        u.profile?.email
-      ].filter(Boolean).map(s => s.toLowerCase());
+        u.profile?.email,
+      ]
+        .filter(Boolean)
+        .map((s) => s.toLowerCase())
 
-      if (searchFields.some(f => f.includes(query))) {
+      if (searchFields.some((f) => f.includes(query))) {
         allUsers.push({
           id: u.id,
           name: u.name,
@@ -984,26 +1181,26 @@ export async function handleUsersSearch(args) {
           display_name: u.profile?.display_name,
           email: u.profile?.email,
           title: u.profile?.title,
-          is_admin: u.is_admin
-        });
+          is_admin: u.is_admin,
+        })
       }
     }
 
-    cursor = result.response_metadata?.next_cursor;
+    cursor = result.response_metadata?.next_cursor
     if (cursor && scannedUsers >= USERS_SEARCH_MAX_SCANNED) {
-      truncated = true;
-      break;
+      truncated = true
+      break
     }
-    if (cursor) await sleep(100);
-  } while (cursor);
+    if (cursor) await sleep(100)
+  } while (cursor)
 
   return asMcpJson({
     query: args.query,
     count: Math.min(allUsers.length, limit),
     total_matches: allUsers.length,
     truncated,
-    users: allUsers.slice(0, limit)
-  });
+    users: allUsers.slice(0, limit),
+  })
 }
 
 // ============ Workflow Profile Primitives (OSS) ============
@@ -1013,7 +1210,7 @@ export async function handleUsersSearch(args) {
  * Profile binds a workflow_kind to channels + priority_people + retention + cadence.
  */
 export async function handleWorkflowSave(args) {
-  const safeArgs = args || {};
+  const safeArgs = args || {}
   const result = workflowSaveProfile({
     profile_name: safeArgs.profile_name,
     workflow_kind: safeArgs.workflow_kind,
@@ -1021,32 +1218,40 @@ export async function handleWorkflowSave(args) {
     priority_people: safeArgs.priority_people,
     retention_mode: safeArgs.retention_mode,
     summary_cadence: safeArgs.summary_cadence,
-  });
+  })
   if (!result.ok) {
-    return asMcpJson({ error: "invalid_workflow_profile", errors: result.errors }, true);
+    return asMcpJson(
+      { error: "invalid_workflow_profile", errors: result.errors },
+      true,
+    )
   }
   return asMcpJson({
     ok: true,
     profile_name: result.profile_name,
     profile: result.profile,
     note: "Profile saved locally. Hosted free tier syncs profiles automatically when you connect your account; OSS-only mode keeps them on your machine.",
-  });
+  })
 }
 
 /**
  * List saved workflow profiles, optionally filtered by workflow_kind.
  */
 export async function handleWorkflows(args) {
-  const result = workflowListProfiles({ workflow_kind: args && args.workflow_kind });
+  const result = workflowListProfiles({
+    workflow_kind: args && args.workflow_kind,
+  })
   if (!result.ok) {
-    return asMcpJson({ error: "invalid_workflow_filter", errors: result.errors }, true);
+    return asMcpJson(
+      { error: "invalid_workflow_filter", errors: result.errors },
+      true,
+    )
   }
   return asMcpJson({
     ok: true,
     count: result.profiles.length,
     workflow_kinds: ALLOWED_WORKFLOW_KINDS_LIST,
     profiles: result.profiles,
-  });
+  })
 }
 
 // ============ Hosted-Only AI Tool Stubs ============
@@ -1056,12 +1261,14 @@ export async function handleWorkflows(args) {
 
 const HOSTED_UPGRADE_PAYLOAD = {
   error: "tool_requires_hosted",
-  message: "This tool needs hosted mode (Vectorize + Workers AI). Get free monthly credits at mcp.revasserlabs.com — no card required.",
+  message:
+    "This tool needs hosted mode (Vectorize + Workers AI). Get free monthly credits at mcp.revasserlabs.com — no card required.",
   signup_url: "https://mcp.revasserlabs.com/signup",
   upgrade_url: "https://mcp.revasserlabs.com/pricing",
   free_tier_quota: "2,000 requests/mo + 25 AI tool calls/mo (no card)",
-  pro_value_prop: "Pro $19/mo unlocks unlimited requests and AI tool calls, permanent OAuth (no token rotation).",
-};
+  pro_value_prop:
+    "Pro $19/mo unlocks unlimited requests and AI tool calls, permanent OAuth (no token rotation).",
+}
 
 export async function handleSmartSearch(args) {
   return asMcpJson(
@@ -1069,8 +1276,8 @@ export async function handleSmartSearch(args) {
       ...HOSTED_UPGRADE_PAYLOAD,
       requested: { tool: "slack_smart_search", args: args || {} },
     },
-    true
-  );
+    true,
+  )
 }
 
 export async function handleCatchMeUp(args) {
@@ -1079,8 +1286,8 @@ export async function handleCatchMeUp(args) {
       ...HOSTED_UPGRADE_PAYLOAD,
       requested: { tool: "slack_catch_me_up", args: args || {} },
     },
-    true
-  );
+    true,
+  )
 }
 
 export async function handleTriage(args) {
@@ -1089,8 +1296,8 @@ export async function handleTriage(args) {
       ...HOSTED_UPGRADE_PAYLOAD,
       requested: { tool: "slack_triage", args: args || {} },
     },
-    true
-  );
+    true,
+  )
 }
 
 // ============ Shared Tool Dispatch Map ============
@@ -1127,4 +1334,4 @@ export const TOOL_HANDLERS = Object.freeze({
   slack_smart_search: handleSmartSearch,
   slack_catch_me_up: handleCatchMeUp,
   slack_triage: handleTriage,
-});
+})

@@ -8,33 +8,39 @@
  * dispatched unless the operator sets SLACK_MCP_ENABLE_UNSAFE_TOOLS=true.
  */
 
-import { TOOLS } from "./tools.js";
-import { TOOL_HANDLERS } from "./handlers.js";
-import { isAuthDeath, lifeboatResponse } from "./lifeboat.js";
+import { TOOL_HANDLERS } from "./handlers.js"
+import { isAuthDeath, lifeboatResponse } from "./lifeboat.js"
+import { TOOLS } from "./tools.js"
 
-export const UNSAFE_TOOLS_ENV = "SLACK_MCP_ENABLE_UNSAFE_TOOLS";
+export const UNSAFE_TOOLS_ENV = "SLACK_MCP_ENABLE_UNSAFE_TOOLS"
 
 export function isUnsafeTool(name) {
-  return typeof name === "string" && name.endsWith("_unsafe");
+  return typeof name === "string" && name.endsWith("_unsafe")
 }
 
 export function unsafeToolsEnabled(env = process.env) {
-  return env[UNSAFE_TOOLS_ENV] === "true";
+  return env[UNSAFE_TOOLS_ENV] === "true"
 }
 
 function errorResult(code, message, nextAction) {
   return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        status: "error",
-        code,
-        message,
-        next_action: nextAction
-      }, null, 2)
-    }],
-    isError: true
-  };
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            status: "error",
+            code,
+            message,
+            next_action: nextAction,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    isError: true,
+  }
 }
 
 /**
@@ -42,40 +48,40 @@ function errorResult(code, message, nextAction) {
  * handlers are built.
  */
 export function createHttpToolHandlers(env = process.env) {
-  const allowUnsafe = unsafeToolsEnabled(env);
-  const tools = allowUnsafe ? TOOLS : TOOLS.filter((t) => !isUnsafeTool(t.name));
+  const allowUnsafe = unsafeToolsEnabled(env)
+  const tools = allowUnsafe ? TOOLS : TOOLS.filter((t) => !isUnsafeTool(t.name))
 
   async function listTools() {
-    return { tools };
+    return { tools }
   }
 
   async function callTool(request) {
-    const { name, arguments: args } = request.params;
+    const { name, arguments: args } = request.params
 
     try {
       // Shared dispatch map keeps this transport in lockstep with the stdio
       // server and the advertised TOOLS list.
-      const handler = TOOL_HANDLERS[name];
+      const handler = TOOL_HANDLERS[name]
       if (!handler || (isUnsafeTool(name) && !allowUnsafe)) {
         return errorResult(
           "unknown_tool",
           `Unknown tool: ${name}`,
-          "Call tools/list to inspect available tool names."
-        );
+          "Call tools/list to inspect available tool names.",
+        )
       }
-      return await handler(args);
+      return await handler(args)
     } catch (error) {
       // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
       if (isAuthDeath(error)) {
-        return lifeboatResponse(error);
+        return lifeboatResponse(error)
       }
       return errorResult(
         "tool_call_failed",
         String(error?.message || error),
-        "Retry with validated input payload."
-      );
+        "Retry with validated input payload.",
+      )
     }
   }
 
-  return { listTools, callTool };
+  return { listTools, callTool }
 }

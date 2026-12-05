@@ -1,15 +1,24 @@
 #!/usr/bin/env node
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, "..")
+const WORKFLOW_PATH = resolve(
+  ROOT,
+  ".github",
+  "workflows",
+  "attribution-guardrail.yml",
+)
+const REPORT_PATH = resolve(
+  ROOT,
+  "output",
+  "release-health",
+  "attribution-guardrail-check.md",
+)
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, "..");
-const WORKFLOW_PATH = resolve(ROOT, ".github", "workflows", "attribution-guardrail.yml");
-const REPORT_PATH = resolve(ROOT, "output", "release-health", "attribution-guardrail-check.md");
-
-const workflow = readFileSync(WORKFLOW_PATH, "utf8");
+const workflow = readFileSync(WORKFLOW_PATH, "utf8")
 
 const checks = [
   {
@@ -19,7 +28,9 @@ const checks = [
   },
   {
     name: "Dependabot PR author skip",
-    ok: workflow.includes("github.event.pull_request.user.login != 'dependabot[bot]'"),
+    ok: workflow.includes(
+      "github.event.pull_request.user.login != 'dependabot[bot]'",
+    ),
     details: "Job must skip pull requests authored by Dependabot.",
   },
   {
@@ -37,7 +48,7 @@ const checks = [
     ok: workflow.includes("bash scripts/check-owner-attribution.sh"),
     details: "Workflow must keep the owner-attribution enforcement step.",
   },
-];
+]
 
 const lines = [
   "# Attribution Guardrail Regression Check",
@@ -46,14 +57,17 @@ const lines = [
   "",
   "| Check | Status | Details |",
   "|---|---|---|",
-  ...checks.map((check) => `| ${check.name} | ${check.ok ? "pass" : "fail"} | ${check.details} |`),
+  ...checks.map(
+    (check) =>
+      `| ${check.name} | ${check.ok ? "pass" : "fail"} | ${check.details} |`,
+  ),
   "",
-];
+]
 
-mkdirSync(dirname(REPORT_PATH), { recursive: true });
-writeFileSync(REPORT_PATH, `${lines.join("\n")}\n`, "utf8");
-console.log(`Wrote ${REPORT_PATH}`);
+mkdirSync(dirname(REPORT_PATH), { recursive: true })
+writeFileSync(REPORT_PATH, `${lines.join("\n")}\n`, "utf8")
+console.log(`Wrote ${REPORT_PATH}`)
 
 if (checks.some((check) => !check.ok)) {
-  process.exit(1);
+  process.exit(1)
 }

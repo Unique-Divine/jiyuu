@@ -1,5 +1,4 @@
 import type { RpcCallMiddleware, RpcCallMiddlewareContext } from "@mtcute/bun"
-
 import {
   HoldStore,
   HoldStoreUnavailableError,

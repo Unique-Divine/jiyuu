@@ -1,14 +1,14 @@
+import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { describe, expect, test } from "bun:test"
+import { managedPoolHealth, poolFillMode } from "./custodyWorker"
 import {
   DealChatPoolExecutor,
   type DealChatPoolCloud,
   type DealChatPoolResult,
   type LegacyDealChatPoolScan,
 } from "./dealChatPoolExecutor"
-import { managedPoolHealth, poolFillMode } from "./custodyWorker"
 import {
   POOL_BOT_RIGHTS,
   POOL_RETRY_MS,
@@ -18,8 +18,8 @@ import {
 import type { Member, TelegramProvisioner } from "./provisioning"
 import { DealDeskRefusedError, refusalCode } from "./provisioningCloud"
 import { BackgroundQueue } from "./state/background"
-import { DealChatPoolOutbox } from "./state/dealChatPoolOutbox"
 import { openStateDb } from "./state/db"
+import { DealChatPoolOutbox } from "./state/dealChatPoolOutbox"
 import { HoldStore } from "./state/holds"
 import { PoolJournal } from "./state/pool"
 

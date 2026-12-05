@@ -18,9 +18,9 @@
  * Identitaet des Projekts reist getrennt davon als `projectName` mit.
  */
 
-import { toFileUri, toWorkspaceRelative } from '../ir/file-uri';
-import { toEditorRange, toGraphLine } from '../core/positions';
-import type { CodeAtlasSymbolKind, SymbolRef } from '../core/focus-protocol';
+import type { CodeAtlasSymbolKind, SymbolRef } from "../core/focus-protocol"
+import { toEditorRange, toGraphLine } from "../core/positions"
+import { toFileUri, toWorkspaceRelative } from "../ir/file-uri"
 
 /**
  * Das Praefix, unter dem der IR-Builder die Dateien dieses Projekts fuehrt.
@@ -29,19 +29,19 @@ import type { CodeAtlasSymbolKind, SymbolRef } from '../core/focus-protocol';
  * lautet. Ein echter Pfad waere hier eine Behauptung ueber einen Rechner, den
  * die Oberflaeche nie sieht.
  */
-export const ATLAS_WORKSPACE_ROOT = '/workspace';
+export const ATLAS_WORKSPACE_ROOT = "/workspace"
 
 /** Wohin ein Klick fuehrt: Datei wie im Baum, Zeile wie im Graphen. */
 export interface TwinLocation {
-    /** Workspace-relativer Pfad, oder leer, wenn das Ziel keinen hat. */
-    path: string;
-    /** 1-basierte Zeile. Nie kleiner als 1. */
-    line: number;
+  /** Workspace-relativer Pfad, oder leer, wenn das Ziel keinen hat. */
+  path: string
+  /** 1-basierte Zeile. Nie kleiner als 1. */
+  line: number
 }
 
 /** Der workspace-relative Pfad hinter einer URI aus dem Twin. */
 export function workspacePathOf(uri: string | undefined): string {
-    return toWorkspaceRelative(ATLAS_WORKSPACE_ROOT, uri);
+  return toWorkspaceRelative(ATLAS_WORKSPACE_ROOT, uri)
 }
 
 /**
@@ -53,8 +53,8 @@ export function workspacePathOf(uri: string | undefined): string {
  * Leser sehen will, als der Anfang seiner ganzen Deklaration.
  */
 export function twinLocationOf(target: SymbolRef): TwinLocation {
-    const editorLine = (target.selectionRange ?? target.range).start.line;
-    return { path: workspacePathOf(target.uri), line: toGraphLine(editorLine) };
+  const editorLine = (target.selectionRange ?? target.range).start.line
+  return { path: workspacePathOf(target.uri), line: toGraphLine(editorLine) }
 }
 
 /**
@@ -64,13 +64,13 @@ export function twinLocationOf(target: SymbolRef): TwinLocation {
  * keines mehr. Zeilen sind 1-basiert wie im Graphen.
  */
 export interface DeclarationTarget {
-    name: string;
-    qualifiedName?: string | undefined;
-    kind: CodeAtlasSymbolKind;
-    /** Workspace-relativer Pfad. Fehlt er, gibt es kein Ziel. */
-    filePath?: string | undefined;
-    startLine?: number | undefined;
-    endLine?: number | undefined;
+  name: string
+  qualifiedName?: string | undefined
+  kind: CodeAtlasSymbolKind
+  /** Workspace-relativer Pfad. Fehlt er, gibt es kein Ziel. */
+  filePath?: string | undefined
+  startLine?: number | undefined
+  endLine?: number | undefined
 }
 
 /**
@@ -94,23 +94,28 @@ export interface DeclarationTarget {
  * eine unsichtbare.
  */
 export function twinTargetOf(target: DeclarationTarget): SymbolRef | undefined {
-    const filePath = target.filePath;
-    if (filePath === undefined || filePath.length === 0) {
-        return undefined;
-    }
-    const uri = toFileUri(ATLAS_WORKSPACE_ROOT, filePath);
-    if (uri === undefined) {
-        return undefined;
-    }
-    const startLine = target.startLine !== undefined && target.startLine > 0 ? target.startLine : 1;
-    const endLine =
-        target.endLine !== undefined && target.endLine >= startLine ? target.endLine : startLine;
-    return {
-        name: target.name,
-        qualifiedName: target.qualifiedName,
-        kind: target.kind,
-        uri,
-        range: toEditorRange(startLine, endLine),
-        selectionRange: toEditorRange(startLine, startLine),
-    };
+  const filePath = target.filePath
+  if (filePath === undefined || filePath.length === 0) {
+    return undefined
+  }
+  const uri = toFileUri(ATLAS_WORKSPACE_ROOT, filePath)
+  if (uri === undefined) {
+    return undefined
+  }
+  const startLine =
+    target.startLine !== undefined && target.startLine > 0
+      ? target.startLine
+      : 1
+  const endLine =
+    target.endLine !== undefined && target.endLine >= startLine
+      ? target.endLine
+      : startLine
+  return {
+    name: target.name,
+    qualifiedName: target.qualifiedName,
+    kind: target.kind,
+    uri,
+    range: toEditorRange(startLine, endLine),
+    selectionRange: toEditorRange(startLine, startLine),
+  }
 }

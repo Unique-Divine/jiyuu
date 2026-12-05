@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto"
-
 import { HOLD_ACCOUNT_UNKNOWN } from "./state/guard"
 import { holdUntil, PEER_FLOOD_WAIT_S } from "./state/holds"
 
@@ -750,8 +749,7 @@ export function provisionRetryAt(
       : null
   }
   const match = /^FLOOD(?:_PREMIUM)?_WAIT_(\d+|%d)$/.exec(code)
-  if (match)
-    return after(Number(match[1] === "%d" ? e.seconds : match[1]))
+  if (match) return after(Number(match[1] === "%d" ? e.seconds : match[1]))
   return isTransientTelegramError(error)
     ? cloudRetryAt(now + TRANSIENT_RETRY_MS, now)
     : null
@@ -1135,8 +1133,7 @@ export async function provisionSetup(params: {
     const notVisibleInvitation = (userId: number) =>
       pendingInvitations.find(
         (i) =>
-          i.userId === String(userId) &&
-          WAIT_INVITATION_REASONS.has(i.reason),
+          i.userId === String(userId) && WAIT_INVITATION_REASONS.has(i.reason),
       )
     if (createdNow) {
       // The worker just created this chat: only the custody account is in

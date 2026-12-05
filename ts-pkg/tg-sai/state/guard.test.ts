@@ -3,21 +3,20 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { RpcCallMiddlewareContext } from "@mtcute/bun"
-
 import {
+  createFloodGuard,
   HOLD_ACCOUNT_UNKNOWN,
   HOLD_ERROR_CODE,
   HoldAccountUnknownError,
   HoldError,
-  createFloodGuard,
   holdErrorSeconds,
   type FloodGuard,
 } from "./guard.ts"
 import {
   HoldStore,
   HoldStoreUnavailableError,
-  PEER_FLOOD_WAIT_S,
   holdUntil,
+  PEER_FLOOD_WAIT_S,
 } from "./holds.ts"
 
 const T0 = 1_800_000_000_000
@@ -373,9 +372,7 @@ describe("store provider", () => {
 
 describe("HoldError", () => {
   test("message is TG_SAI_HOLD_<remaining seconds>, at least 1", () => {
-    expect(new HoldError(T0 + 1500, "send", T0).message).toBe(
-      "TG_SAI_HOLD_2",
-    )
+    expect(new HoldError(T0 + 1500, "send", T0).message).toBe("TG_SAI_HOLD_2")
     expect(new HoldError(T0, "send", T0).message).toBe("TG_SAI_HOLD_1")
     expect(holdErrorSeconds("TG_SAI_HOLD_STATE_UNAVAILABLE")).toBeNull()
   })
@@ -432,9 +429,7 @@ describe("requireAccount", () => {
     expect(resolves).toBe(1)
     for (const result of results) {
       expect(result.status).toBe("rejected")
-      expect((result as PromiseRejectedResult).reason).toBeInstanceOf(
-        HoldError,
-      )
+      expect((result as PromiseRejectedResult).reason).toBeInstanceOf(HoldError)
     }
     expect(wire.calls).toEqual([])
   })

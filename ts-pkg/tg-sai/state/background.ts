@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite"
-
 import type { ProfileStoreEnv } from "../profiles.ts"
 
 /**
@@ -193,11 +192,10 @@ export class BackgroundQueue {
   /** The pending row due first at `nowMs`, or `null`. */
   next(nowMs: number): BackgroundMember | null {
     const row = this.db
-      .query<BackgroundRow, [number]>(
-        "SELECT * FROM background_add WHERE state = 'pending' " +
-          "AND not_before_ms <= ? " +
-          "ORDER BY not_before_ms, created_ms, chat_id, user_id LIMIT 1",
-      )
+      .query<
+        BackgroundRow,
+        [number]
+      >("SELECT * FROM background_add WHERE state = 'pending' " + "AND not_before_ms <= ? " + "ORDER BY not_before_ms, created_ms, chat_id, user_id LIMIT 1")
       .get(nowMs)
     return row ? fromRow(row) : null
   }
@@ -286,9 +284,10 @@ export class BackgroundQueue {
   addsToday(nowMs: number): number {
     return (
       this.db
-        .query<{ n: number }, [number]>(
-          "SELECT count(*) AS n FROM member_add WHERE at_ms >= ?",
-        )
+        .query<
+          { n: number },
+          [number]
+        >("SELECT count(*) AS n FROM member_add WHERE at_ms >= ?")
         .get(utcDayStartMs(nowMs))?.n ?? 0
     )
   }
@@ -300,9 +299,10 @@ export class BackgroundQueue {
   lastAddMs(): number | null {
     return (
       this.db
-        .query<{ at: number | null }, []>(
-          "SELECT MAX(at_ms) AS at FROM member_add",
-        )
+        .query<
+          { at: number | null },
+          []
+        >("SELECT MAX(at_ms) AS at FROM member_add")
         .get()?.at ?? null
     )
   }
@@ -311,10 +311,10 @@ export class BackgroundQueue {
   oldestPendingMs(): number | null {
     return (
       this.db
-        .query<{ at: number | null }, []>(
-          "SELECT MIN(created_ms) AS at FROM background_add " +
-            "WHERE state = 'pending'",
-        )
+        .query<
+          { at: number | null },
+          []
+        >("SELECT MIN(created_ms) AS at FROM background_add " + "WHERE state = 'pending'")
         .get()?.at ?? null
     )
   }
@@ -322,10 +322,10 @@ export class BackgroundQueue {
   /** Pending rows and the earliest `not_before_ms` among them. */
   summary(): { pending: number; nextAtMs: number | null } {
     const row = this.db
-      .query<{ n: number; next: number | null }, []>(
-        "SELECT count(*) AS n, MIN(not_before_ms) AS next " +
-          "FROM background_add WHERE state = 'pending'",
-      )
+      .query<
+        { n: number; next: number | null },
+        []
+      >("SELECT count(*) AS n, MIN(not_before_ms) AS next " + "FROM background_add WHERE state = 'pending'")
       .get()
     return { pending: row?.n ?? 0, nextAtMs: row?.next ?? null }
   }
@@ -342,9 +342,10 @@ export class BackgroundQueue {
   /** Every row for `chatId`, by user. */
   forChat(chatId: number): BackgroundMember[] {
     return this.db
-      .query<BackgroundRow, [number]>(
-        "SELECT * FROM background_add WHERE chat_id = ? ORDER BY user_id",
-      )
+      .query<
+        BackgroundRow,
+        [number]
+      >("SELECT * FROM background_add WHERE chat_id = ? ORDER BY user_id")
       .all(chatId)
       .map(fromRow)
   }

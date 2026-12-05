@@ -19,7 +19,6 @@
  * replaces both IDs with placeholders and keeps only message text and
  * blocks. Never prints tokens or cookies: the client loads them itself.
  */
-
 import { writeFileSync } from "node:fs"
 import { slackAPI } from "../lib/slack-client.js"
 
@@ -86,12 +85,15 @@ export function scrubIds(value, replacements) {
  * inside text and blocks become placeholders via `replacements`.
  */
 export function sanitizeMessage(message, tsPlaceholder, replacements = {}) {
-  return scrubIds({
-    ts: tsPlaceholder,
-    text: message?.text ?? null,
-    blocks: message?.blocks ?? null,
-    edited: message?.edited ? true : undefined,
-  }, replacements)
+  return scrubIds(
+    {
+      ts: tsPlaceholder,
+      text: message?.text ?? null,
+      blocks: message?.blocks ?? null,
+      edited: message?.edited ? true : undefined,
+    },
+    replacements,
+  )
 }
 
 async function readBack(channel, ts) {
@@ -146,8 +148,10 @@ async function main() {
     console.log("Dry run. Pass --run to post to your own self-DM.")
     console.log(`Text: ${probeText("<self>", "<public channel>")}`)
     for (const v of VARIANTS) {
-      console.log(`- ${v.name}: post ${JSON.stringify(v.post)}` +
-        (v.update ? `, update ${JSON.stringify(v.update)}` : ""))
+      console.log(
+        `- ${v.name}: post ${JSON.stringify(v.post)}` +
+          (v.update ? `, update ${JSON.stringify(v.update)}` : ""),
+      )
     }
     return
   }
@@ -194,18 +198,23 @@ async function main() {
         p.deleted = false
         p.error = error.message
       }
-      console.log(`${p.deleted ? "deleted" : "NOT DELETED"} ` +
-        `${p.channel} ${p.ts} (${p.variant})`)
+      console.log(
+        `${p.deleted ? "deleted" : "NOT DELETED"} ` +
+          `${p.channel} ${p.ts} (${p.variant})`,
+      )
     }
   }
 
-  const fixture = scrubIds({
-    source: "live Slack Web API, scripts/probe-message-markup.js",
-    captured_at: new Date().toISOString().slice(0, 10),
-    channel: CHANNEL_PLACEHOLDER,
-    sent_text: text,
-    variants: results,
-  }, replacements)
+  const fixture = scrubIds(
+    {
+      source: "live Slack Web API, scripts/probe-message-markup.js",
+      captured_at: new Date().toISOString().slice(0, 10),
+      channel: CHANNEL_PLACEHOLDER,
+      sent_text: text,
+      variants: results,
+    },
+    replacements,
+  )
   const json = JSON.stringify(fixture, null, 2) + "\n"
   if (out) writeFileSync(out, json)
   else console.log(json)

@@ -27,10 +27,9 @@
  * same question, and the reader has no way to tell which of the three is right.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { ChecklistCategory, ChecklistItem } from '../core/semantic-ir';
-
-import { hopWhy } from './strings';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { ChecklistCategory, ChecklistItem } from "../core/semantic-ir"
+import { hopWhy } from "./strings"
 
 /**
  * How many places one walk visits.
@@ -40,27 +39,27 @@ import { hopWhy } from './strings';
  * surface built for working through a list; this one is built for being shown
  * the shape of an answer and getting back to what you were doing.
  */
-export const MAX_HOP_STOPS = 3;
+export const MAX_HOP_STOPS = 3
 
 /** One place a walk takes the reader, and why it is on the route. */
 export interface HopStop {
-    /** The checklist item this stop stands for, so arriving can mark it explored. */
-    itemId: string;
-    /** The item's own wording, so the popover names what the reader asked about. */
-    label: string;
-    /** One sentence about why this place answers the question. */
-    why: string;
-    target: SymbolRef;
+  /** The checklist item this stop stands for, so arriving can mark it explored. */
+  itemId: string
+  /** The item's own wording, so the popover names what the reader asked about. */
+  label: string
+  /** One sentence about why this place answers the question. */
+  why: string
+  target: SymbolRef
 }
 
 /** A walk in progress. */
 export interface GuidedHop {
-    /** The symbol the walk is about, which is not the symbol it is currently showing. */
-    symbol: SymbolRef;
-    category: ChecklistCategory;
-    stops: HopStop[];
-    /** 0-based index of the stop on screen. */
-    index: number;
+  /** The symbol the walk is about, which is not the symbol it is currently showing. */
+  symbol: SymbolRef
+  category: ChecklistCategory
+  stops: HopStop[]
+  /** 0-based index of the stop on screen. */
+  index: number
 }
 
 /**
@@ -70,19 +69,24 @@ export interface GuidedHop {
  * nothing: a route with a dead leg in it is worse than a shorter route.
  */
 export function planHop(
-    checklist: readonly ChecklistItem[],
-    category: ChecklistCategory,
-    limit: number = MAX_HOP_STOPS
+  checklist: readonly ChecklistItem[],
+  category: ChecklistCategory,
+  limit: number = MAX_HOP_STOPS,
 ): HopStop[] {
-    const stops: HopStop[] = [];
-    for (const item of checklist) {
-        if (item.category !== category || item.target === undefined) {
-            continue;
-        }
-        stops.push({ itemId: item.id, label: item.label, why: hopWhy(category), target: item.target });
-        if (stops.length === limit) {
-            break;
-        }
+  const stops: HopStop[] = []
+  for (const item of checklist) {
+    if (item.category !== category || item.target === undefined) {
+      continue
     }
-    return stops;
+    stops.push({
+      itemId: item.id,
+      label: item.label,
+      why: hopWhy(category),
+      target: item.target,
+    })
+    if (stops.length === limit) {
+      break
+    }
+  }
+  return stops
 }

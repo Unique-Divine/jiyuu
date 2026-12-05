@@ -13,12 +13,9 @@ import {
   handleUpdateMessageUnsafe,
 } from "../lib/handlers.js"
 import { clearSelfUserIdCache } from "../lib/message-ownership.js"
-import {
-  sanitizeMessage,
-  scrubIds,
-} from "../scripts/probe-message-markup.js"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { sanitizeMessage, scrubIds } from "../scripts/probe-message-markup.js"
 import live from "./fixtures/message-markup-live.json"
+import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub
 afterEach(() => {
@@ -96,9 +93,7 @@ test("live: parse=none leaves bare URLs and domains as plain text", () => {
 test("live: a default send auto-links a bare domain inside inline code", () => {
   const text = storedText("post_default")
   expect(text).toContain(LINK)
-  expect(text).toContain(
-    "`<http://discord.gg/saidotfun|discord.gg/saidotfun>`",
-  )
+  expect(text).toContain("`<http://discord.gg/saidotfun|discord.gg/saidotfun>`")
   // Before punctuation, the link swallows the closing backtick.
   expect(text).toContain(SWALLOWED)
 })
@@ -110,11 +105,12 @@ const OLD_TEXT = "draft before the edit"
 
 /** Answer chat.update the way live Slack did for the parse value sent. */
 function replayChatUpdate(params) {
-  const name = {
-    none: "update_parse_none",
-    full: "update_parse_full",
-    client: "update_parse_client",
-  }[params.parse] ?? "update_default"
+  const name =
+    {
+      none: "update_parse_none",
+      full: "update_parse_full",
+      client: "update_parse_client",
+    }[params.parse] ?? "update_default"
   if (params.text !== live.sent_text) {
     throw new Error("replay only covers the fixture's sent_text")
   }
@@ -171,34 +167,45 @@ test("the probe swaps real IDs for placeholders in text and blocks", () => {
     team: "T0REAL0001",
     client_msg_id: "abc",
     text: "<@U0REAL0001> in <#C0REAL0001>",
-    blocks: [{
-      type: "rich_text",
-      elements: [{
-        type: "rich_text_section",
+    blocks: [
+      {
+        type: "rich_text",
         elements: [
-          { type: "user", user_id: "U0REAL0001" },
-          { type: "channel", channel_id: "C0REAL0001" },
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "user", user_id: "U0REAL0001" },
+              { type: "channel", channel_id: "C0REAL0001" },
+            ],
+          },
         ],
-      }],
-    }],
+      },
+    ],
   }
 
   const clean = sanitizeMessage(message, "TS_X", replacements)
 
-  expect(Object.keys(clean).sort()).toStrictEqual(
-    ["blocks", "edited", "text", "ts"],
-  )
+  expect(Object.keys(clean).sort()).toStrictEqual([
+    "blocks",
+    "edited",
+    "text",
+    "ts",
+  ])
   expect(clean.ts).toBe("TS_X")
   expect(clean.text).toBe("<@U0SELF0001> in <#C0CHANNEL01>")
   expect(JSON.stringify(clean)).not.toContain("REAL")
-  expect(scrubIds({ a: ["U0REAL0001", 3, null] }, replacements))
-    .toStrictEqual({ a: ["U0SELF0001", 3, null] })
+  expect(scrubIds({ a: ["U0REAL0001", 3, null] }, replacements)).toStrictEqual({
+    a: ["U0SELF0001", 3, null],
+  })
 })
 
 test("the saved fixture holds only placeholder IDs", () => {
   const json = JSON.stringify(live)
   expect(json).toContain("U0SELF0001")
   expect(json).toContain("C0CHANNEL01")
-  expect(json.match(/\b[UC]0[A-Z0-9]{8,}\b/g).every((id) =>
-    id === "U0SELF0001" || id === "C0CHANNEL01")).toBe(true)
+  expect(
+    json
+      .match(/\b[UC]0[A-Z0-9]{8,}\b/g)
+      .every((id) => id === "U0SELF0001" || id === "C0CHANNEL01"),
+  ).toBe(true)
 })

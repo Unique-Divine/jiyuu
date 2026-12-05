@@ -17,16 +17,16 @@
 
 /** A caret position in 0-based editor space. */
 export interface Position {
-    /** 0-based line index. */
-    line: number;
-    /** 0-based UTF-16 code unit offset within the line. */
-    character: number;
+  /** 0-based line index. */
+  line: number
+  /** 0-based UTF-16 code unit offset within the line. */
+  character: number
 }
 
 /** A half-open span in 0-based editor space: `start` inclusive, `end` exclusive. */
 export interface Range {
-    start: Position;
-    end: Position;
+  start: Position
+  end: Position
 }
 
 /**
@@ -35,68 +35,68 @@ export interface Range {
  * downstream code never has to guess.
  */
 export type CodeAtlasSymbolKind =
-    | 'function'
-    | 'method'
-    | 'class'
-    | 'interface'
-    | 'module'
-    | 'variable'
-    | 'type'
-    | 'route'
-    | 'unknown';
+  | "function"
+  | "method"
+  | "class"
+  | "interface"
+  | "module"
+  | "variable"
+  | "type"
+  | "route"
+  | "unknown"
 
 /** A resolved reference to a symbol in the workspace. */
 export interface SymbolRef {
-    /** Stable engine graph node id, absent when the symbol is not indexed. */
-    nodeId?: string;
-    name: string;
-    /** Fully qualified name, for example `module.Class.method`. */
-    qualifiedName?: string;
-    kind: CodeAtlasSymbolKind;
-    /** Absolute URI of the file that declares the symbol. */
-    uri: string;
-    /** Full declaration span, 0-based. */
-    range: Range;
-    /** Identifier span used for reveal/select, 0-based. */
-    selectionRange?: Range;
-    /** Owning project as known to the engine, for multi-project workspaces. */
-    projectName?: string;
+  /** Stable engine graph node id, absent when the symbol is not indexed. */
+  nodeId?: string
+  name: string
+  /** Fully qualified name, for example `module.Class.method`. */
+  qualifiedName?: string
+  kind: CodeAtlasSymbolKind
+  /** Absolute URI of the file that declares the symbol. */
+  uri: string
+  /** Full declaration span, 0-based. */
+  range: Range
+  /** Identifier span used for reveal/select, 0-based. */
+  selectionRange?: Range
+  /** Owning project as known to the engine, for multi-project workspaces. */
+  projectName?: string
 }
 
 /** Which surface produced a focus change. Used for loop-breaking and telemetry. */
 export type FocusOrigin =
-    | 'editor-cursor'
-    | 'twin'
-    | 'map'
-    | 'navigator'
-    | 'impact'
-    | 'search'
-    | 'tour'
-    | 'programmatic';
+  | "editor-cursor"
+  | "twin"
+  | "map"
+  | "navigator"
+  | "impact"
+  | "search"
+  | "tour"
+  | "programmatic"
 
 /**
  * What is in focus. Discriminated on `kind` so every consumer must handle the
  * non-symbol cases explicitly instead of degrading them to a symbol.
  */
 export type FocusTarget =
-    | { kind: 'symbol'; symbol: SymbolRef }
-    | { kind: 'route'; routePath: string; method?: string; handler?: SymbolRef }
-    | { kind: 'flow'; flowId: string; label?: string }
-    | { kind: 'changeSet'; baselineRef: string }
-    | { kind: 'domain'; domainId: string }
-    | { kind: 'feature'; label: string; members: SymbolRef[] };
+  | { kind: "symbol"; symbol: SymbolRef }
+  | { kind: "route"; routePath: string; method?: string; handler?: SymbolRef }
+  | { kind: "flow"; flowId: string; label?: string }
+  | { kind: "changeSet"; baselineRef: string }
+  | { kind: "domain"; domainId: string }
+  | { kind: "feature"; label: string; members: SymbolRef[] }
 
 /** Broadcast whenever focus changes, including when it is cleared. */
 export interface SymbolFocusEvent {
-    /** `undefined` means focus was cleared, not "unchanged". */
-    target: FocusTarget | undefined;
-    origin: FocusOrigin;
-    /** URI of the editor that was active when focus changed, if any. */
-    editorUri?: string;
-    /** Caret position at the time of the change, 0-based. */
-    cursor?: Position;
-    /** False when the engine has no index entry backing this target. */
-    indexed: boolean;
-    /** Epoch milliseconds. */
-    timestamp: number;
+  /** `undefined` means focus was cleared, not "unchanged". */
+  target: FocusTarget | undefined
+  origin: FocusOrigin
+  /** URI of the editor that was active when focus changed, if any. */
+  editorUri?: string
+  /** Caret position at the time of the change, 0-based. */
+  cursor?: Position
+  /** False when the engine has no index entry backing this target. */
+  indexed: boolean
+  /** Epoch milliseconds. */
+  timestamp: number
 }

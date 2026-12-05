@@ -48,16 +48,16 @@
  * refused is not an edge with a dangling end; it is counted as truncation.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { CallSite } from '../core/semantic-ir';
+import type { SymbolRef } from "../core/focus-protocol"
 import type {
-    FactKind,
-    ProviderQueryOptions,
-    ResolveResult,
-    SymbolFacts,
-} from '../core/intelligence-provider';
-import { toEditorRange } from '../core/positions';
-import { toFileUri, toWorkspaceRelative } from '../ir/file-uri';
+  FactKind,
+  ProviderQueryOptions,
+  ResolveResult,
+  SymbolFacts,
+} from "../core/intelligence-provider"
+import { toEditorRange } from "../core/positions"
+import type { CallSite } from "../core/semantic-ir"
+import { toFileUri, toWorkspaceRelative } from "../ir/file-uri"
 
 /**
  * How far a closure walks when nobody says.
@@ -65,7 +65,7 @@ import { toFileUri, toWorkspaceRelative } from '../ir/file-uri';
  * Three hops is what a reader can hold in their head at once: the symbol, what
  * it calls, and what those call. Four is a picture nobody reads.
  */
-export const CLOSURE_DEFAULT_DEPTH = 3;
+export const CLOSURE_DEFAULT_DEPTH = 3
 
 /**
  * How many symbols a closure returns when nobody says.
@@ -73,35 +73,35 @@ export const CLOSURE_DEFAULT_DEPTH = 3;
  * Fifteen is the point at which a forward walk stops being a sitting and starts
  * being a survey.
  */
-export const CLOSURE_DEFAULT_CAP = 15;
+export const CLOSURE_DEFAULT_CAP = 15
 
 /** Hardest bounds this walk accepts, whatever a caller asks for. */
-export const CLOSURE_MAX_DEPTH = 6;
-export const CLOSURE_MAX_CAP = 60;
+export const CLOSURE_MAX_DEPTH = 6
+export const CLOSURE_MAX_CAP = 60
 
 /** One symbol the walk reached, and how it got there. */
 export interface ClosureNode {
-    symbol: SymbolRef;
-    /** Hops away from the root. The root itself is zero. */
-    hop: number;
-    /**
-     * Qualified name of the symbol whose call first reached this one.
-     *
-     * Absent on the root, which nothing reached. Carried rather than derived
-     * from `edges`, because a surface that names the caller of a step should not
-     * have to pick one of several edges and hope it picked the first.
-     */
-    via?: string;
+  symbol: SymbolRef
+  /** Hops away from the root. The root itself is zero. */
+  hop: number
+  /**
+   * Qualified name of the symbol whose call first reached this one.
+   *
+   * Absent on the root, which nothing reached. Carried rather than derived
+   * from `edges`, because a surface that names the caller of a step should not
+   * have to pick one of several edges and hope it picked the first.
+   */
+  via?: string
 }
 
 /** One call the walk recorded, between two symbols it also returned. */
 export interface ClosureEdge {
-    /** Qualified name of the calling symbol. Always one of the returned nodes. */
-    from: string;
-    /** Qualified name of the called symbol. Always one of the returned nodes. */
-    to: string;
-    /** 1-based graph line of the call expression, inside the caller's file. */
-    line?: number;
+  /** Qualified name of the calling symbol. Always one of the returned nodes. */
+  from: string
+  /** Qualified name of the called symbol. Always one of the returned nodes. */
+  to: string
+  /** 1-based graph line of the call expression, inside the caller's file. */
+  line?: number
 }
 
 /**
@@ -119,31 +119,31 @@ export interface ClosureEdge {
  * rather than recomputed, so two surfaces cannot disagree about it.
  */
 export interface ClosureResult {
-    /** The symbol the walk started at, as it was asked for. */
-    root: SymbolRef;
-    /** Reached symbols in walk order, root first. Never longer than `cap`. */
-    nodes: ClosureNode[];
-    /** Calls between the symbols above, in walk order. */
-    edges: ClosureEdge[];
-    /** True when a bound stopped the walk while symbols were still to reach. */
-    truncated: boolean;
-    /**
-     * Distinct symbols the walk looked at, including the ones a bound refused.
-     * `visited - nodes.length` is how many are missing from the answer.
-     */
-    visited: number;
-    /** Hops away from the root the walk was allowed to go. */
-    depth: number;
-    /** Symbols the walk was allowed to return. */
-    cap: number;
+  /** The symbol the walk started at, as it was asked for. */
+  root: SymbolRef
+  /** Reached symbols in walk order, root first. Never longer than `cap`. */
+  nodes: ClosureNode[]
+  /** Calls between the symbols above, in walk order. */
+  edges: ClosureEdge[]
+  /** True when a bound stopped the walk while symbols were still to reach. */
+  truncated: boolean
+  /**
+   * Distinct symbols the walk looked at, including the ones a bound refused.
+   * `visited - nodes.length` is how many are missing from the answer.
+   */
+  visited: number
+  /** Hops away from the root the walk was allowed to go. */
+  depth: number
+  /** Symbols the walk was allowed to return. */
+  cap: number
 }
 
 /** Knobs for {@link getClosure}. Both are clamped; see the constants above. */
 export interface ClosureOptions extends ProviderQueryOptions {
-    /** Hops away from the root. Defaults to {@link CLOSURE_DEFAULT_DEPTH}. */
-    depth?: number;
-    /** Symbols the answer may hold. Defaults to {@link CLOSURE_DEFAULT_CAP}. */
-    cap?: number;
+  /** Hops away from the root. Defaults to {@link CLOSURE_DEFAULT_DEPTH}. */
+  depth?: number
+  /** Symbols the answer may hold. Defaults to {@link CLOSURE_DEFAULT_CAP}. */
+  cap?: number
 }
 
 /**
@@ -155,18 +155,18 @@ export interface ClosureOptions extends ProviderQueryOptions {
  * no test that has to know how /rpc talks.
  */
 export interface ClosureSource {
-    getFacts(
-        workspaceRoot: string,
-        symbol: SymbolRef,
-        kinds: FactKind[],
-        opts?: ProviderQueryOptions,
-    ): Promise<SymbolFacts>;
-    resolveSymbolAt(
-        workspaceRoot: string,
-        filePath: string,
-        oneBasedLine: number,
-        opts?: ProviderQueryOptions,
-    ): Promise<ResolveResult>;
+  getFacts(
+    workspaceRoot: string,
+    symbol: SymbolRef,
+    kinds: FactKind[],
+    opts?: ProviderQueryOptions,
+  ): Promise<SymbolFacts>
+  resolveSymbolAt(
+    workspaceRoot: string,
+    filePath: string,
+    oneBasedLine: number,
+    opts?: ProviderQueryOptions,
+  ): Promise<ResolveResult>
 }
 
 /**
@@ -176,11 +176,15 @@ export interface ClosureSource {
  * here rather than trusted: a caller that asked for a depth of two hundred would
  * otherwise turn one click into a sweep of the whole repository.
  */
-export function clampBound(value: number | undefined, fallback: number, maximum: number): number {
-    if (value === undefined || !Number.isFinite(value)) {
-        return fallback;
-    }
-    return Math.min(maximum, Math.max(1, Math.floor(value)));
+export function clampBound(
+  value: number | undefined,
+  fallback: number,
+  maximum: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback
+  }
+  return Math.min(maximum, Math.max(1, Math.floor(value)))
 }
 
 /**
@@ -193,7 +197,7 @@ export function clampBound(value: number | undefined, fallback: number, maximum:
  * being merged into one row.
  */
 export function closureKeyOf(symbol: SymbolRef): string {
-    return symbol.qualifiedName ?? `${symbol.uri}#${symbol.name}`;
+  return symbol.qualifiedName ?? `${symbol.uri}#${symbol.name}`
 }
 
 /**
@@ -205,15 +209,15 @@ export function closureKeyOf(symbol: SymbolRef): string {
  * a node of a graph.
  */
 export function closureCallKey(call: CallSite): string {
-    return call.targetQualifiedName ?? '';
+  return call.targetQualifiedName ?? ""
 }
 
 /** Ordinal comparison. See the note on determinism in the file header. */
 function compareText(a: string, b: string): number {
-    if (a === b) {
-        return 0;
-    }
-    return a < b ? -1 : 1;
+  if (a === b) {
+    return 0
+  }
+  return a < b ? -1 : 1
 }
 
 /**
@@ -224,17 +228,20 @@ function compareText(a: string, b: string): number {
  * name is kept because the walk already has it and it is what names the symbol
  * in an edge; the location is whatever the call site reported.
  */
-export function unresolvedCallee(workspaceRoot: string, call: CallSite): SymbolRef {
-    const line = call.targetLine ?? 1;
-    const range = toEditorRange(line, line);
-    return {
-        name: call.targetName,
-        qualifiedName: call.targetQualifiedName,
-        kind: 'unknown',
-        uri: toFileUri(workspaceRoot, call.targetFile) ?? '',
-        range,
-        selectionRange: { start: range.start, end: range.start },
-    };
+export function unresolvedCallee(
+  workspaceRoot: string,
+  call: CallSite,
+): SymbolRef {
+  const line = call.targetLine ?? 1
+  const range = toEditorRange(line, line)
+  return {
+    name: call.targetName,
+    qualifiedName: call.targetQualifiedName,
+    kind: "unknown",
+    uri: toFileUri(workspaceRoot, call.targetFile) ?? "",
+    range,
+    selectionRange: { start: range.start, end: range.start },
+  }
 }
 
 /**
@@ -247,22 +254,22 @@ export function unresolvedCallee(workspaceRoot: string, call: CallSite): SymbolR
  * line 24, which is the caller.
  */
 async function resolveCallee(
-    source: ClosureSource,
-    workspaceRoot: string,
-    call: CallSite,
-    opts: ProviderQueryOptions,
+  source: ClosureSource,
+  workspaceRoot: string,
+  call: CallSite,
+  opts: ProviderQueryOptions,
 ): Promise<SymbolRef> {
-    const relative = toWorkspaceRelative(workspaceRoot, call.targetFile);
-    const line = call.targetLine;
-    if (relative.length > 0 && line !== undefined) {
-        const resolved = await source
-            .resolveSymbolAt(workspaceRoot, relative, line, opts)
-            .catch(() => undefined);
-        if (resolved?.kind === 'ok') {
-            return resolved.symbol;
-        }
+  const relative = toWorkspaceRelative(workspaceRoot, call.targetFile)
+  const line = call.targetLine
+  if (relative.length > 0 && line !== undefined) {
+    const resolved = await source
+      .resolveSymbolAt(workspaceRoot, relative, line, opts)
+      .catch(() => undefined)
+    if (resolved?.kind === "ok") {
+      return resolved.symbol
     }
-    return unresolvedCallee(workspaceRoot, call);
+  }
+  return unresolvedCallee(workspaceRoot, call)
 }
 
 /**
@@ -274,92 +281,115 @@ async function resolveCallee(
  * row order wearing a disguise.
  */
 export async function getClosure(
-    source: ClosureSource,
-    workspaceRoot: string,
-    root: SymbolRef,
-    options: ClosureOptions = {},
+  source: ClosureSource,
+  workspaceRoot: string,
+  root: SymbolRef,
+  options: ClosureOptions = {},
 ): Promise<ClosureResult> {
-    const depth = clampBound(options.depth, CLOSURE_DEFAULT_DEPTH, CLOSURE_MAX_DEPTH);
-    const cap = clampBound(options.cap, CLOSURE_DEFAULT_CAP, CLOSURE_MAX_CAP);
-    const opts: ProviderQueryOptions = {
-        ...(options.projectName === undefined ? {} : { projectName: options.projectName }),
-        ...(options.generation === undefined ? {} : { generation: options.generation }),
-    };
+  const depth = clampBound(
+    options.depth,
+    CLOSURE_DEFAULT_DEPTH,
+    CLOSURE_MAX_DEPTH,
+  )
+  const cap = clampBound(options.cap, CLOSURE_DEFAULT_CAP, CLOSURE_MAX_CAP)
+  const opts: ProviderQueryOptions = {
+    ...(options.projectName === undefined
+      ? {}
+      : { projectName: options.projectName }),
+    ...(options.generation === undefined
+      ? {}
+      : { generation: options.generation }),
+  }
 
-    const rootKey = closureKeyOf(root);
-    const nodes: ClosureNode[] = [{ symbol: root, hop: 0 }];
-    const edges: ClosureEdge[] = [];
-    /** Call-site identity to the identity of the symbol it resolved to. */
-    const published = new Map<string, string>([[rootKey, rootKey]]);
-    /** Identities that are in `nodes`. */
-    const admitted = new Set<string>([rootKey]);
-    /** Call-site identities a bound turned away, counted but not returned. */
-    const refused = new Set<string>();
-    let truncated = false;
-    let frontier: SymbolRef[] = [root];
+  const rootKey = closureKeyOf(root)
+  const nodes: ClosureNode[] = [{ symbol: root, hop: 0 }]
+  const edges: ClosureEdge[] = []
+  /** Call-site identity to the identity of the symbol it resolved to. */
+  const published = new Map<string, string>([[rootKey, rootKey]])
+  /** Identities that are in `nodes`. */
+  const admitted = new Set<string>([rootKey])
+  /** Call-site identities a bound turned away, counted but not returned. */
+  const refused = new Set<string>()
+  let truncated = false
+  let frontier: SymbolRef[] = [root]
 
-    for (let level = 0; level < depth && frontier.length > 0; level++) {
-        /** Every call this layer reported, in frontier order then alphabetical. */
-        const found: { from: string; to: string; call: CallSite }[] = [];
-        for (const from of frontier) {
-            const facts = await source
-                .getFacts(workspaceRoot, from, ['callees'], opts)
-                .catch(() => ({}) as SymbolFacts);
-            const fromKey = closureKeyOf(from);
-            const layer = (facts.callees?.value ?? [])
-                .map((call) => ({ from: fromKey, to: closureCallKey(call), call }))
-                .filter((entry) => entry.to.length > 0)
-                .sort((a, b) => compareText(a.to, b.to));
-            found.push(...layer);
-        }
-
-        const next: SymbolRef[] = [];
-        for (const to of [...new Set(found.map((entry) => entry.to))].sort(compareText)) {
-            if (published.has(to)) {
-                continue;
-            }
-            if (nodes.length >= cap) {
-                // The cap turned it away. Counted in `visited`, absent from
-                // `nodes`, and no edge is drawn for it: an arrow into a symbol
-                // the answer does not hold would be a picture of something a
-                // reader cannot look at.
-                refused.add(to);
-                truncated = true;
-                continue;
-            }
-            const first = found.find((entry) => entry.to === to)!;
-            const resolved = await resolveCallee(source, workspaceRoot, first.call, opts);
-            const key = closureKeyOf(resolved);
-            published.set(to, key);
-            if (!admitted.has(key)) {
-                admitted.add(key);
-                nodes.push({ symbol: resolved, hop: level + 1, via: first.from });
-                next.push(resolved);
-            }
-        }
-
-        // Then the edges, in the order the calls were reported: grouped by the
-        // symbol that makes them, which is the order a reader following one
-        // function down the page would meet them in.
-        for (const entry of found) {
-            const target = published.get(entry.to);
-            if (target === undefined) {
-                continue;
-            }
-            edges.push({
-                from: entry.from,
-                to: target,
-                ...(entry.call.line !== undefined ? { line: entry.call.line } : {}),
-            });
-        }
-
-        // A layer that still had somewhere to go when the depth ran out is a
-        // walk that stopped short, and says so.
-        if (level + 1 === depth && next.length > 0) {
-            truncated = true;
-        }
-        frontier = next;
+  for (let level = 0; level < depth && frontier.length > 0; level++) {
+    /** Every call this layer reported, in frontier order then alphabetical. */
+    const found: { from: string; to: string; call: CallSite }[] = []
+    for (const from of frontier) {
+      const facts = await source
+        .getFacts(workspaceRoot, from, ["callees"], opts)
+        .catch(() => ({}) as SymbolFacts)
+      const fromKey = closureKeyOf(from)
+      const layer = (facts.callees?.value ?? [])
+        .map((call) => ({ from: fromKey, to: closureCallKey(call), call }))
+        .filter((entry) => entry.to.length > 0)
+        .sort((a, b) => compareText(a.to, b.to))
+      found.push(...layer)
     }
 
-    return { root, nodes, edges, truncated, visited: admitted.size + refused.size, depth, cap };
+    const next: SymbolRef[] = []
+    for (const to of [...new Set(found.map((entry) => entry.to))].sort(
+      compareText,
+    )) {
+      if (published.has(to)) {
+        continue
+      }
+      if (nodes.length >= cap) {
+        // The cap turned it away. Counted in `visited`, absent from
+        // `nodes`, and no edge is drawn for it: an arrow into a symbol
+        // the answer does not hold would be a picture of something a
+        // reader cannot look at.
+        refused.add(to)
+        truncated = true
+        continue
+      }
+      const first = found.find((entry) => entry.to === to)!
+      const resolved = await resolveCallee(
+        source,
+        workspaceRoot,
+        first.call,
+        opts,
+      )
+      const key = closureKeyOf(resolved)
+      published.set(to, key)
+      if (!admitted.has(key)) {
+        admitted.add(key)
+        nodes.push({ symbol: resolved, hop: level + 1, via: first.from })
+        next.push(resolved)
+      }
+    }
+
+    // Then the edges, in the order the calls were reported: grouped by the
+    // symbol that makes them, which is the order a reader following one
+    // function down the page would meet them in.
+    for (const entry of found) {
+      const target = published.get(entry.to)
+      if (target === undefined) {
+        continue
+      }
+      edges.push({
+        from: entry.from,
+        to: target,
+        ...(entry.call.line !== undefined ? { line: entry.call.line } : {}),
+      })
+    }
+
+    // A layer that still had somewhere to go when the depth ran out is a
+    // walk that stopped short, and says so.
+    if (level + 1 === depth && next.length > 0) {
+      truncated = true
+    }
+    frontier = next
+  }
+
+  return {
+    root,
+    nodes,
+    edges,
+    truncated,
+    visited: admitted.size + refused.size,
+    depth,
+    cap,
+  }
 }

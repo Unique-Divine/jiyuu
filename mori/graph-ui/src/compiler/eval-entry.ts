@@ -1,3 +1,6 @@
+import { CbmRpcProvider } from "../provider/cbm-rpc-provider"
+import { RpcIntelligenceClient } from "../provider/rpc-client"
+
 /**
  * The one entry the head-to-head eval imports.
  *
@@ -15,63 +18,62 @@
  * origin of its own.
  */
 
-export {
-    classifyQuestion,
-    QUESTION_CLASSES,
-} from './question-classifier';
-export type { Classification, QuestionClass } from './question-classifier';
+export { classifyQuestion, QUESTION_CLASSES } from "./question-classifier"
+export type { Classification, QuestionClass } from "./question-classifier"
 
 export {
-    compileFacts,
-    NEIGHBOR_DEPTHS,
-    NEIGHBOR_DEPTH_DEFAULT,
-    RECIPE_SOURCES,
-} from './fact-recipes';
-export type { FactPacket, NeighborDepth } from './fact-recipes';
+  compileFacts,
+  NEIGHBOR_DEPTHS,
+  NEIGHBOR_DEPTH_DEFAULT,
+  RECIPE_SOURCES,
+} from "./fact-recipes"
+export type { FactPacket, NeighborDepth } from "./fact-recipes"
 
 export {
-    CARD_BUDGET_CLASS_A,
-    CARD_BUDGET_CLASS_B,
-    CHARS_PER_TOKEN,
-    PROMPT_RESERVE_TOKENS,
-    budgetOf,
-    cardBudgetOf,
-    compileCards,
-    estimateTokens,
-    renderCards,
-} from './card-compiler';
-export type { Card, CardSet, ModelClass } from './card-compiler';
+  CARD_BUDGET_CLASS_A,
+  CARD_BUDGET_CLASS_B,
+  CHARS_PER_TOKEN,
+  PROMPT_RESERVE_TOKENS,
+  budgetOf,
+  cardBudgetOf,
+  compileCards,
+  estimateTokens,
+  renderCards,
+} from "./card-compiler"
+export type { Card, CardSet, ModelClass } from "./card-compiler"
 
 export {
-    NON_THINKING_TABLE,
-    SYSTEM_PROMPT,
-    buildPrompt,
-    buildRefinePrompt,
-    nonThinkingFor,
-    REFINE_SYSTEM_PROMPT,
-} from './prompt-contract';
-export type { PromptPlan } from './prompt-contract';
+  NON_THINKING_TABLE,
+  SYSTEM_PROMPT,
+  buildPrompt,
+  buildRefinePrompt,
+  nonThinkingFor,
+  REFINE_SYSTEM_PROMPT,
+} from "./prompt-contract"
+export type { PromptPlan } from "./prompt-contract"
 
 export {
-    NO_CARD_SENTENCE,
-    checkCitations,
-    citationsIn,
-    claimLines,
-    isNoCardLine,
-} from './answer-contract';
-export type { CitationCheck } from './answer-contract';
+  NO_CARD_SENTENCE,
+  checkCitations,
+  citationsIn,
+  claimLines,
+  isNoCardLine,
+} from "./answer-contract"
+export type { CitationCheck } from "./answer-contract"
 
-export { resolveSubject } from './subject-resolver';
+export { resolveSubject } from "./subject-resolver"
 
-export { askAtlas, compileQuestion, tokensPerSecond } from '../chat/ask-atlas';
-export type { ChatTurn } from '../chat/ask-atlas';
+export { askAtlas, compileQuestion, tokensPerSecond } from "../chat/ask-atlas"
+export type { ChatTurn } from "../chat/ask-atlas"
 
-export { CHAT_MAX_TOKENS, CHAT_SEED, CHAT_TEMPERATURE, askModel } from '../chat/chat-client';
+export {
+  CHAT_MAX_TOKENS,
+  CHAT_SEED,
+  CHAT_TEMPERATURE,
+  askModel,
+} from "../chat/chat-client"
 
-export { ATLAS_WORKSPACE_ROOT } from '../twin/twin-target';
-
-import { CbmRpcProvider } from '../provider/cbm-rpc-provider';
-import { RpcIntelligenceClient } from '../provider/rpc-client';
+export { ATLAS_WORKSPACE_ROOT } from "../twin/twin-target"
 
 /**
  * The provider, pointed at a server this process is not being served by.
@@ -81,5 +83,5 @@ import { RpcIntelligenceClient } from '../provider/rpc-client';
  * queries, so same-origin is the default everywhere else.
  */
 export function makeProvider(base: string, generation = 1): CbmRpcProvider {
-    return new CbmRpcProvider(new RpcIntelligenceClient({ base }), { generation });
+  return new CbmRpcProvider(new RpcIntelligenceClient({ base }), { generation })
 }

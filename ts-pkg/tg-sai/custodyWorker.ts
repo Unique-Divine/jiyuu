@@ -8,19 +8,24 @@ import {
   recordingMemberAdds,
 } from "./backgroundWorker"
 import type { DrainResult } from "./backgroundWorker"
-import { DealChatPoolExecutor, dealChatPoolReason } from "./dealChatPoolExecutor"
-import type { DealChatPoolHealth } from "./dealChatPoolExecutor"
+import { buildCustodyStatus, CustodyStatusReporter } from "./custodyStatus"
 import {
-  buildCustodyStatus,
-  CustodyStatusReporter,
-} from "./custodyStatus"
+  DealChatPoolExecutor,
+  dealChatPoolReason,
+} from "./dealChatPoolExecutor"
+import type { DealChatPoolHealth } from "./dealChatPoolExecutor"
+import { closeProcessHoldStores, processHoldStore } from "./mtcuteAdapter"
 // Static import so `bun build --compile` embeds the version.
 import packageJson from "./package.json" with { type: "json" }
-import { configDir } from "./profiles"
 import {
-  closeProcessHoldStores,
-  processHoldStore,
-} from "./mtcuteAdapter"
+  fillPoolOnce,
+  IDLE_POOL_STATES,
+  ownerAccounts,
+  PoolCap,
+} from "./poolFiller"
+import type { GroupCount, PoolFillResult } from "./poolFiller"
+import { poolChatPhoto } from "./poolPhoto"
+import { configDir } from "./profiles"
 import {
   AWAITING_JOIN_REFUSED,
   cloudRetryAt,
@@ -43,14 +48,6 @@ import {
   withAccountLock,
   withProvisionTelegram,
 } from "./provisioningRuntime"
-import {
-  fillPoolOnce,
-  IDLE_POOL_STATES,
-  ownerAccounts,
-  PoolCap,
-} from "./poolFiller"
-import type { GroupCount, PoolFillResult } from "./poolFiller"
-import { poolChatPhoto } from "./poolPhoto"
 import { backgroundPacing } from "./state/background"
 import type { BackgroundQueue } from "./state/background"
 import { openStateDb, stateDbPath } from "./state/db"
@@ -345,8 +342,7 @@ export async function runWorkerOnce(
             ? current.nextCheckAt
             : current.retryAt,
         error:
-          (error as { waitRefusal?: unknown } | null)?.waitRefusal ===
-          undefined
+          (error as { waitRefusal?: unknown } | null)?.waitRefusal === undefined
             ? safeProvisionError(error)
             : `${safeProvisionError(error)}:${AWAITING_JOIN_REFUSED}`,
       })
@@ -670,7 +666,11 @@ export async function runCustodyWorker(options: {
         // Managed execution requires a writable outbox.
       }
     const executor =
-      managedPool && poolJournal && poolOutbox && queue && poolPlan.owners?.includes(CUSTODY_USER_ID)
+      managedPool &&
+      poolJournal &&
+      poolOutbox &&
+      queue &&
+      poolPlan.owners?.includes(CUSTODY_USER_ID)
         ? new DealChatPoolExecutor({
             accountId: CUSTODY_USER_ID,
             workerId,
@@ -687,7 +687,9 @@ export async function runCustodyWorker(options: {
               return poolTelegram(
                 operation,
                 `deal-chat-pool:${fillId}:${actionId}`,
-                options.signal ? AbortSignal.any([options.signal, leaseSignal]) : leaseSignal,
+                options.signal
+                  ? AbortSignal.any([options.signal, leaseSignal])
+                  : leaseSignal,
               )
             },
             photo: poolChatPhoto,
@@ -701,11 +703,16 @@ export async function runCustodyWorker(options: {
         : {
             mode: "managed",
             state: "unavailable",
-            reason: poolPlan.error ?? (!queue || !poolJournal || !poolOutbox
-              ? "worker_state_unavailable" : "owner_account_mismatch"),
+            reason:
+              poolPlan.error ??
+              (!queue || !poolJournal || !poolOutbox
+                ? "worker_state_unavailable"
+                : "owner_account_mismatch"),
           }
     const fill = managedPool
-      ? executor ? () => executor.tick() : undefined
+      ? executor
+        ? () => executor.tick()
+        : undefined
       : poolJournal && queue && poolPlan.owners
         ? () =>
             fillPoolOnce({
@@ -745,33 +752,37 @@ export async function runCustodyWorker(options: {
             ...(options.signal ? { signal: options.signal } : {}),
           })
       : undefined
-    const reporter = queue || (options.run && managedPool)
-      ? new CustodyStatusReporter({
-          build: (nowMs) =>
-            buildCustodyStatus({
-              accountId: CUSTODY_USER_ID,
-              workerVersion: packageJson.version,
-              holds: processHoldStore(),
-              queue,
-              nowMs,
-              groupCount: groups.value?.count ?? null,
-              dealChatPool: poolHealth,
-            }),
-          send: (report) => cloud.custodyStatus(report),
-          log: (level, msg, attrs) => {
-            if (telemetry)
-              recordLog(
-                telemetry.sink,
-                telemetry.context,
-                level,
-                "worker.custody_status",
-                msg,
-                attrs,
-                { accountId: CUSTODY_USER_ID, profile: options.custodyProfile },
-              )
-          },
-        })
-      : null
+    const reporter =
+      queue || (options.run && managedPool)
+        ? new CustodyStatusReporter({
+            build: (nowMs) =>
+              buildCustodyStatus({
+                accountId: CUSTODY_USER_ID,
+                workerVersion: packageJson.version,
+                holds: processHoldStore(),
+                queue,
+                nowMs,
+                groupCount: groups.value?.count ?? null,
+                dealChatPool: poolHealth,
+              }),
+            send: (report) => cloud.custodyStatus(report),
+            log: (level, msg, attrs) => {
+              if (telemetry)
+                recordLog(
+                  telemetry.sink,
+                  telemetry.context,
+                  level,
+                  "worker.custody_status",
+                  msg,
+                  attrs,
+                  {
+                    accountId: CUSTODY_USER_ID,
+                    profile: options.custodyProfile,
+                  },
+                )
+            },
+          })
+        : null
     let after: string | undefined
     // Requester work seen on earlier pages of the current cursor walk.
     let passWork = false
@@ -803,7 +814,8 @@ export async function runCustodyWorker(options: {
           after = result.nextAfter ?? undefined
           passWork = result.requesterWork
           const observedAt = new Date().toISOString()
-          if (executor) poolHealth = managedPoolHealth(result, poolHealth, observedAt)
+          if (executor)
+            poolHealth = managedPoolHealth(result, poolHealth, observedAt)
           const line = { ...result, observedAt }
           console.log(JSON.stringify(line))
           recordTick({ startedAt: tickStartedAt, result })
@@ -814,7 +826,9 @@ export async function runCustodyWorker(options: {
               mode: "managed",
               state: "unavailable",
               reason: "worker_tick_failed",
-              ...(poolHealth?.lastSuccessAt ? { lastSuccessAt: poolHealth.lastSuccessAt } : {}),
+              ...(poolHealth?.lastSuccessAt
+                ? { lastSuccessAt: poolHealth.lastSuccessAt }
+                : {}),
             }
           if (options.once) throw error
           const line = {
@@ -907,7 +921,8 @@ export function managedPoolHealth(
   observedAt: string,
 ): DealChatPoolHealth {
   const result = tick.pool
-  const lastSuccessAt = result?.state === "filled" ? observedAt : previous?.lastSuccessAt
+  const lastSuccessAt =
+    result?.state === "filled" ? observedAt : previous?.lastSuccessAt
   const base = {
     mode: "managed" as const,
     ...(lastSuccessAt ? { lastSuccessAt } : {}),
@@ -919,8 +934,10 @@ export function managedPoolHealth(
       return { ...base, state: "waiting", reason: "waiting_on_background" }
     return { ...base, state: "idle" }
   }
-  const nextAt = result.nextAtMs === undefined
-    ? undefined : new Date(result.nextAtMs).toISOString()
+  const nextAt =
+    result.nextAtMs === undefined
+      ? undefined
+      : new Date(result.nextAtMs).toISOString()
   // A local sleep after an error reports the original diagnostic.
   if (
     result.state === "waiting" &&
@@ -931,16 +948,19 @@ export function managedPoolHealth(
     return previous
   const blocked = result.state === "blocked"
   const reason = dealChatPoolReason(
-    blocked ? result.reason : result.error ?? result.reason,
+    blocked ? result.reason : (result.error ?? result.reason),
   )
   const step = dealChatPoolReason(result.stage)
   return {
     ...base,
-    state: blocked || result.state === "error" || result.state === "disabled"
-      ? "unavailable"
-      : result.state === "progress" || result.state === "filled"
-        ? "working"
-        : result.state === "idle" ? "idle" : "waiting",
+    state:
+      blocked || result.state === "error" || result.state === "disabled"
+        ? "unavailable"
+        : result.state === "progress" || result.state === "filled"
+          ? "working"
+          : result.state === "idle"
+            ? "idle"
+            : "waiting",
     ...(reason ? { reason } : {}),
     ...(step ? { step } : {}),
     ...(nextAt ? { nextAt } : {}),
@@ -997,8 +1017,7 @@ export function recordWorkerTick(
       event: WORKER_TICK_EVENT,
       outcome: tick.error === undefined ? "ok" : "error",
       durationMs: Date.now() - tick.startedAt,
-      err:
-        tick.error === undefined ? null : safeProvisionError(tick.error),
+      err: tick.error === undefined ? null : safeProvisionError(tick.error),
       res: tick.result
         ? {
             dryRun: tick.result.dryRun,
@@ -1009,9 +1028,15 @@ export function recordWorkerTick(
               ? { background: tick.result.background.state }
               : {}),
             ...(tick.result.pool ? { pool: tick.result.pool.state } : {}),
-            ...(tick.result.pool?.fillId ? { poolFillId: tick.result.pool.fillId } : {}),
-            ...(tick.result.pool?.actionId ? { poolActionId: tick.result.pool.actionId } : {}),
-            ...(tick.result.pool?.stage ? { poolStage: tick.result.pool.stage } : {}),
+            ...(tick.result.pool?.fillId
+              ? { poolFillId: tick.result.pool.fillId }
+              : {}),
+            ...(tick.result.pool?.actionId
+              ? { poolActionId: tick.result.pool.actionId }
+              : {}),
+            ...(tick.result.pool?.stage
+              ? { poolStage: tick.result.pool.stage }
+              : {}),
             ...(tick.result.pool?.alert
               ? { poolAlert: tick.result.pool.alert }
               : {}),

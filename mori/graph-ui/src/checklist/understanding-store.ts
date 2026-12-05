@@ -28,15 +28,15 @@
  * that counted seconds would be inviting exactly that reading.
  */
 
-import type { ChecklistItem } from '../core/semantic-ir';
-import type { ChecklistItemState, UnderstandingState } from './checklist-model';
+import type { ChecklistItem } from "../core/semantic-ir"
+import type { ChecklistItemState, UnderstandingState } from "./checklist-model"
 
 /** Prefix of the key one project's record lives under. */
-export const UNDERSTANDING_KEY_PREFIX = 'atlas-understanding:';
+export const UNDERSTANDING_KEY_PREFIX = "atlas-understanding:"
 
 /** The key one project's record lives under. */
 export function understandingKey(project: string): string {
-    return `${UNDERSTANDING_KEY_PREFIX}${project}`;
+  return `${UNDERSTANDING_KEY_PREFIX}${project}`
 }
 
 /**
@@ -44,31 +44,35 @@ export function understandingKey(project: string): string {
  * have been confirmed. Two lists and not one, for the reason in the header.
  */
 export interface UnderstandingRecord {
-    visited: Record<string, string[]>;
-    confirmed: Record<string, string[]>;
+  visited: Record<string, string[]>
+  confirmed: Record<string, string[]>
 }
 
 /** Only what this module needs of `Storage`, so a test can hand it a map. */
 export interface KeyValueStore {
-    getItem(key: string): string | null;
-    setItem(key: string, value: string): void;
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
 }
 
 function emptyRecord(): UnderstandingRecord {
-    return { visited: {}, confirmed: {} };
+  return { visited: {}, confirmed: {} }
 }
 
 function readList(source: unknown): Record<string, string[]> {
-    if (typeof source !== 'object' || source === null || Array.isArray(source)) {
-        return {};
+  if (typeof source !== "object" || source === null || Array.isArray(source)) {
+    return {}
+  }
+  const out: Record<string, string[]> = {}
+  for (const [key, value] of Object.entries(
+    source as Record<string, unknown>,
+  )) {
+    if (Array.isArray(value)) {
+      out[key] = value.filter(
+        (entry): entry is string => typeof entry === "string",
+      )
     }
-    const out: Record<string, string[]> = {};
-    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
-        if (Array.isArray(value)) {
-            out[key] = value.filter((entry): entry is string => typeof entry === 'string');
-        }
-    }
-    return out;
+  }
+  return out
 }
 
 /**
@@ -79,20 +83,26 @@ function readList(source: unknown): Record<string, string[]> {
  * because a previous build wrote a shape this one cannot read would punish the
  * reader for our version skew.
  */
-export function readUnderstanding(store: KeyValueStore, project: string): UnderstandingRecord {
-    if (project.length === 0) {
-        return emptyRecord();
+export function readUnderstanding(
+  store: KeyValueStore,
+  project: string,
+): UnderstandingRecord {
+  if (project.length === 0) {
+    return emptyRecord()
+  }
+  const raw = store.getItem(understandingKey(project))
+  if (raw === null) {
+    return emptyRecord()
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return {
+      visited: readList(parsed["visited"]),
+      confirmed: readList(parsed["confirmed"]),
     }
-    const raw = store.getItem(understandingKey(project));
-    if (raw === null) {
-        return emptyRecord();
-    }
-    try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        return { visited: readList(parsed['visited']), confirmed: readList(parsed['confirmed']) };
-    } catch {
-        return emptyRecord();
-    }
+  } catch {
+    return emptyRecord()
+  }
 }
 
 /**
@@ -102,63 +112,77 @@ export function readUnderstanding(store: KeyValueStore, project: string): Unders
  * just wrote rather than reading the store back and hoping.
  */
 export function markVisited(
-    store: KeyValueStore,
-    project: string,
-    symbolQualifiedName: string,
-    itemId: string,
+  store: KeyValueStore,
+  project: string,
+  symbolQualifiedName: string,
+  itemId: string,
 ): UnderstandingRecord {
-    const record = readUnderstanding(store, project);
-    if (project.length === 0 || symbolQualifiedName.length === 0 || itemId.length === 0) {
-        return record;
-    }
-    const marks = record.visited[symbolQualifiedName] ?? [];
-    if (marks.includes(itemId)) {
-        return record;
-    }
-    const next: UnderstandingRecord = {
-        visited: { ...record.visited, [symbolQualifiedName]: [...marks, itemId] },
-        confirmed: record.confirmed,
-    };
-    write(store, project, next);
-    return next;
+  const record = readUnderstanding(store, project)
+  if (
+    project.length === 0 ||
+    symbolQualifiedName.length === 0 ||
+    itemId.length === 0
+  ) {
+    return record
+  }
+  const marks = record.visited[symbolQualifiedName] ?? []
+  if (marks.includes(itemId)) {
+    return record
+  }
+  const next: UnderstandingRecord = {
+    visited: { ...record.visited, [symbolQualifiedName]: [...marks, itemId] },
+    confirmed: record.confirmed,
+  }
+  write(store, project, next)
+  return next
 }
 
 /** Tick or untick one item. Only ever called from an explicit tick. */
 export function setConfirmed(
-    store: KeyValueStore,
-    project: string,
-    symbolQualifiedName: string,
-    itemId: string,
-    confirmed: boolean,
+  store: KeyValueStore,
+  project: string,
+  symbolQualifiedName: string,
+  itemId: string,
+  confirmed: boolean,
 ): UnderstandingRecord {
-    const record = readUnderstanding(store, project);
-    if (project.length === 0 || symbolQualifiedName.length === 0 || itemId.length === 0) {
-        return record;
-    }
-    const marks = record.confirmed[symbolQualifiedName] ?? [];
-    const has = marks.includes(itemId);
-    if (has === confirmed) {
-        return record;
-    }
-    const next: UnderstandingRecord = {
-        visited: record.visited,
-        confirmed: {
-            ...record.confirmed,
-            [symbolQualifiedName]: confirmed ? [...marks, itemId] : marks.filter((entry) => entry !== itemId),
-        },
-    };
-    write(store, project, next);
-    return next;
+  const record = readUnderstanding(store, project)
+  if (
+    project.length === 0 ||
+    symbolQualifiedName.length === 0 ||
+    itemId.length === 0
+  ) {
+    return record
+  }
+  const marks = record.confirmed[symbolQualifiedName] ?? []
+  const has = marks.includes(itemId)
+  if (has === confirmed) {
+    return record
+  }
+  const next: UnderstandingRecord = {
+    visited: record.visited,
+    confirmed: {
+      ...record.confirmed,
+      [symbolQualifiedName]: confirmed
+        ? [...marks, itemId]
+        : marks.filter((entry) => entry !== itemId),
+    },
+  }
+  write(store, project, next)
+  return next
 }
 
-function write(store: KeyValueStore, project: string, record: UnderstandingRecord): void {
-    try {
-        store.setItem(understandingKey(project), JSON.stringify(record));
-    } catch {
-        // A full or refused storage is not a reason to lose the click that was
-        // just made: the marks stay in the value returned above for as long as
-        // this page lives, and the next read simply finds fewer of them.
-    }
+function write(
+  store: KeyValueStore,
+  project: string,
+  record: UnderstandingRecord,
+): void {
+  try {
+    store.setItem(understandingKey(project), JSON.stringify(record))
+  } catch {
+    // A full or refused storage is not a reason to lose the click that was
+    // just made: the marks stay in the value returned above for as long as
+    // this page lives, and the next read simply finds fewer of them.
+  }
 }
 
 /**
@@ -170,31 +194,37 @@ function write(store: KeyValueStore, project: string, record: UnderstandingRecor
  * checklist is shown to everybody.
  */
 export function understandingOf(
-    record: UnderstandingRecord,
-    symbolQualifiedName: string,
-    items: readonly ChecklistItem[],
+  record: UnderstandingRecord,
+  symbolQualifiedName: string,
+  items: readonly ChecklistItem[],
 ): UnderstandingState {
-    const visited = new Set(record.visited[symbolQualifiedName] ?? []);
-    const confirmed = new Set(record.confirmed[symbolQualifiedName] ?? []);
-    const states: ChecklistItemState[] = items.map((item) => ({
-        id: item.id,
-        category: item.category,
-        label: item.label,
-        target: item.target,
-        visited: visited.has(item.id),
-        confirmed: confirmed.has(item.id),
-    }));
-    return {
-        symbolQualifiedName,
-        items: states,
-        exploration: { visited: states.filter((item) => item.visited).length, total: states.length },
-        verification: { confirmed: states.filter((item) => item.confirmed).length, total: states.length },
-    };
+  const visited = new Set(record.visited[symbolQualifiedName] ?? [])
+  const confirmed = new Set(record.confirmed[symbolQualifiedName] ?? [])
+  const states: ChecklistItemState[] = items.map((item) => ({
+    id: item.id,
+    category: item.category,
+    label: item.label,
+    target: item.target,
+    visited: visited.has(item.id),
+    confirmed: confirmed.has(item.id),
+  }))
+  return {
+    symbolQualifiedName,
+    items: states,
+    exploration: {
+      visited: states.filter((item) => item.visited).length,
+      total: states.length,
+    },
+    verification: {
+      confirmed: states.filter((item) => item.confirmed).length,
+      total: states.length,
+    },
+  }
 }
 
 /** How many marks this project holds in total. The one figure that only grows. */
 export function totalMarks(record: UnderstandingRecord): number {
-    return Object.values(record.visited).reduce((sum, ids) => sum + ids.length, 0);
+  return Object.values(record.visited).reduce((sum, ids) => sum + ids.length, 0)
 }
 
 /**
@@ -205,11 +235,13 @@ export function totalMarks(record: UnderstandingRecord): number {
  * really a statement about the reader not having asked yet, or about the index
  * not holding the symbol. Nothing at all is the honest rendering of that.
  */
-export function exploredLabel(state: UnderstandingState | undefined): string | undefined {
-    if (state === undefined || state.exploration.total === 0) {
-        return undefined;
-    }
-    return `${state.exploration.visited} of ${state.exploration.total}`;
+export function exploredLabel(
+  state: UnderstandingState | undefined,
+): string | undefined {
+  if (state === undefined || state.exploration.total === 0) {
+    return undefined
+  }
+  return `${state.exploration.visited} of ${state.exploration.total}`
 }
 
 /**
@@ -220,19 +252,19 @@ export function exploredLabel(state: UnderstandingState | undefined): string | u
  * working with no record at all, which is the same state a first visit is in.
  */
 export function browserStore(): KeyValueStore {
-    try {
-        const probe = globalThis.localStorage;
-        if (probe !== undefined && probe !== null) {
-            return probe;
-        }
-    } catch {
-        // falls through to the forgetful store
+  try {
+    const probe = globalThis.localStorage
+    if (probe !== undefined && probe !== null) {
+      return probe
     }
-    const memory = new Map<string, string>();
-    return {
-        getItem: (key) => memory.get(key) ?? null,
-        setItem: (key, value) => {
-            memory.set(key, value);
-        },
-    };
+  } catch {
+    // falls through to the forgetful store
+  }
+  const memory = new Map<string, string>()
+  return {
+    getItem: (key) => memory.get(key) ?? null,
+    setItem: (key, value) => {
+      memory.set(key, value)
+    },
+  }
 }

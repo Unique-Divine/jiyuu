@@ -18,7 +18,6 @@
 //
 // Targets are <os>-<arch> as mise's github: backend reads them: static Linux
 // x64 and arm64 builds and dynamic, ad-hoc signed macOS arm64 and x64 builds.
-
 import { readdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
@@ -31,7 +30,8 @@ const PLATFORMS = [
     goarch: "amd64",
     rust_target: "x86_64-unknown-linux-gnu",
     runner: "ubuntu-latest",
-    c_reference_sha256: "ba3cbc562e6c41585144e78857a54a51badae99bdb5e6050cedc79089817ed07",
+    c_reference_sha256:
+      "ba3cbc562e6c41585144e78857a54a51badae99bdb5e6050cedc79089817ed07",
   },
   {
     target: "linux-arm64",
@@ -39,7 +39,8 @@ const PLATFORMS = [
     goarch: "arm64",
     rust_target: "aarch64-unknown-linux-gnu",
     runner: "ubuntu-24.04-arm",
-    c_reference_sha256: "a4984606e39dcdf6e5d4a86f31ceea4d0f49761fe4dc3eb91544cdc86e26e1bb",
+    c_reference_sha256:
+      "a4984606e39dcdf6e5d4a86f31ceea4d0f49761fe4dc3eb91544cdc86e26e1bb",
   },
   {
     target: "darwin-arm64",
@@ -48,7 +49,8 @@ const PLATFORMS = [
     arch: "arm64",
     rust_target: "aarch64-apple-darwin",
     runner: "macos-15",
-    c_reference_sha256: "3fb0ebdf5416fbabfb81e48754275b5f01088faac3dc5f015cbe6a84d743e837",
+    c_reference_sha256:
+      "3fb0ebdf5416fbabfb81e48754275b5f01088faac3dc5f015cbe6a84d743e837",
   },
   {
     target: "darwin-x64",
@@ -62,12 +64,13 @@ const PLATFORMS = [
 ] as const
 export type Target = (typeof PLATFORMS)[number]["target"]
 export const TARGETS: readonly Target[] = PLATFORMS.map(({ target }) => target)
-const PREVIEW_PLATFORMS = PLATFORMS.filter(({ target }) => target !== "darwin-x64")
+const PREVIEW_PLATFORMS = PLATFORMS.filter(
+  ({ target }) => target !== "darwin-x64",
+)
 const PREVIEW_TARGETS = PREVIEW_PLATFORMS.map(({ target }) => target)
 type ReleaseMode = "daily" | "prewarm" | "preview" | "tag"
 
-const SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/
 
 export interface ReleaseMetadata {
   name: string
@@ -141,12 +144,17 @@ interface ReleaseRequest {
 export function releasePlan(request: ReleaseRequest, version: string) {
   const { event, ref, repo, dryRun, prewarm, dailyCheck } = request
   const tagRef = "refs/tags/"
-  const tag = ref.startsWith(tagRef + TAG_PREFIX) ? ref.slice(tagRef.length) : ""
-  const trustedMain = repo === "Unique-Divine/jiyuu" && ref === "refs/heads/main"
+  const tag = ref.startsWith(tagRef + TAG_PREFIX)
+    ? ref.slice(tagRef.length)
+    : ""
+  const trustedMain =
+    repo === "Unique-Divine/jiyuu" && ref === "refs/heads/main"
   let mode: ReleaseMode
   if (event === "schedule") {
     if (!trustedMain) {
-      throw new Error("Scheduled package checks require main in Unique-Divine/jiyuu")
+      throw new Error(
+        "Scheduled package checks require main in Unique-Divine/jiyuu",
+      )
     }
     mode = "daily"
   } else if (event === "workflow_dispatch" && dailyCheck) {
@@ -164,7 +172,11 @@ export function releasePlan(request: ReleaseRequest, version: string) {
   } else if (tag && (event === "push" || event === "workflow_dispatch")) {
     checkTag(tag, version)
     mode = "tag"
-  } else if (event === "workflow_dispatch" && dryRun && ref.startsWith("refs/heads/")) {
+  } else if (
+    event === "workflow_dispatch" &&
+    dryRun &&
+    ref.startsWith("refs/heads/")
+  ) {
     mode = "preview"
   } else {
     throw new Error("Expected a Mori tag or a branch dry run")
@@ -175,7 +187,10 @@ export function releasePlan(request: ReleaseRequest, version: string) {
     tag: tagFor(version),
     publish: mode === "tag" && (event === "push" || !dryRun),
     matrix: {
-      include: mode === "preview" || mode === "prewarm" ? PREVIEW_PLATFORMS : PLATFORMS,
+      include:
+        mode === "preview" || mode === "prewarm"
+          ? PREVIEW_PLATFORMS
+          : PLATFORMS,
     },
   }
 }
@@ -255,7 +270,9 @@ export async function prepare(
     (name) => name.endsWith(".tar.gz") && !expected.includes(name),
   )
   if (unexpected.length > 0) {
-    throw new Error(`Unexpected package archives: ${unexpected.sort().join(", ")}`)
+    throw new Error(
+      `Unexpected package archives: ${unexpected.sort().join(", ")}`,
+    )
   }
   const assets: Record<string, string> = {}
   for (const name of expected) assets[name] = await sha256File(join(dir, name))
@@ -398,7 +415,9 @@ export async function main(argv: string[], root: string): Promise<string> {
   if (command === "plan") {
     const [event, ref, repo, dryRun, prewarm, dailyCheck] = args
     if (args.length !== 6 || !event || !ref || !repo) {
-      throw new Error("plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check>")
+      throw new Error(
+        "plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check>",
+      )
     }
     return JSON.stringify(
       releasePlan(
@@ -426,9 +445,14 @@ export async function main(argv: string[], root: string): Promise<string> {
     if (!versionArg || !dir) throw new Error("prepare <version> <dir>")
     const version = parseVersion(versionArg)
     const commit =
-      commitArg ??
-      runChecked(spawnRunner, ["git", "rev-parse", "HEAD"]).trim()
-    await prepare(resolve(dir), version, tagArg ?? tagFor(version), commit, command === "prepare-preview")
+      commitArg ?? runChecked(spawnRunner, ["git", "rev-parse", "HEAD"]).trim()
+    await prepare(
+      resolve(dir),
+      version,
+      tagArg ?? tagFor(version),
+      commit,
+      command === "prepare-preview",
+    )
     return `prepared ${dir}`
   }
   if (command === "publish") {
@@ -441,7 +465,9 @@ export async function main(argv: string[], root: string): Promise<string> {
     publish(resolve(dir), tag, repo)
     return `draft release ${tag} ready in ${repo}`
   }
-  throw new Error("Expected validate, plan, asset-name, prepare, prepare-preview or publish")
+  throw new Error(
+    "Expected validate, plan, asset-name, prepare, prepare-preview or publish",
+  )
 }
 
 if (import.meta.main) {

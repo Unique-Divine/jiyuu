@@ -51,10 +51,10 @@
  */
 
 /** Der Port des Sidecars. Fest, weil llm/start.sh ihn fest bindet. */
-export const SIDECAR_PORT = 4141;
+export const SIDECAR_PORT = 4141
 
 /** Der Ursprung, gegen den gefragt wird. Loopback und nichts sonst. */
-export const SIDECAR_ORIGIN = `http://127.0.0.1:${SIDECAR_PORT}`;
+export const SIDECAR_ORIGIN = `http://127.0.0.1:${SIDECAR_PORT}`
 
 /**
  * Der Abstand zwischen zwei Proben, solange das LLM an ist.
@@ -65,7 +65,7 @@ export const SIDECAR_ORIGIN = `http://127.0.0.1:${SIDECAR_PORT}`;
  * die Umschaltung sehen, ohne auf die Anzeige zu warten. Haeufiger zu fragen
  * kostet einen Prozess, der ohnehin gerade ein Modell laedt, nur Aufmerksamkeit.
  */
-export const SIDECAR_POLL_MS = 3000;
+export const SIDECAR_POLL_MS = 3000
 
 /**
  * Die fuenf Lagen, in denen der Sidecar sein kann.
@@ -74,26 +74,31 @@ export const SIDECAR_POLL_MS = 3000;
  * nicht: das erste ist die Entscheidung des Lesers und mit einem Klick
  * umkehrbar, das zweite ist die Entscheidung des Projekts und mit keinem.
  */
-export type SidecarState = 'off' | 'disabled-by-policy' | 'not-running' | 'starting' | 'ready';
+export type SidecarState =
+  | "off"
+  | "disabled-by-policy"
+  | "not-running"
+  | "starting"
+  | "ready"
 
 /** Was ueber einen laufenden Sidecar bekannt ist. Alles davon kommt aus ihm selbst. */
 export interface SidecarFacts {
-    /** Der Anzeigename, aus dem Dateinamen gekuerzt. Zum Beispiel `Qwen3.5-2B`. */
-    model: string;
-    /** Der Pfad, den der Prozess selbst nennt. Ungekuerzt. */
-    modelPath: string;
-    /** `Q4_K - Medium`, so wie der Prozess es schreibt. Leer, wenn er nichts sagt. */
-    quantization: string;
-    /** Das Kontextfenster dieses Laufs, in Token. */
-    contextTokens?: number;
-    /** Wofuer das Modell trainiert wurde, in Token. Nur zum Vergleich. */
-    trainedContextTokens?: number;
-    /** Wie viele Anfragen der Prozess parallel bedienen kann. */
-    slots?: number;
-    /** Die geladenen Gewichte in Byte, aus `/v1/models`. */
-    weightsBytes?: number;
-    /** Die Parameterzahl, aus `/v1/models`. */
-    parameters?: number;
+  /** Der Anzeigename, aus dem Dateinamen gekuerzt. Zum Beispiel `Qwen3.5-2B`. */
+  model: string
+  /** Der Pfad, den der Prozess selbst nennt. Ungekuerzt. */
+  modelPath: string
+  /** `Q4_K - Medium`, so wie der Prozess es schreibt. Leer, wenn er nichts sagt. */
+  quantization: string
+  /** Das Kontextfenster dieses Laufs, in Token. */
+  contextTokens?: number
+  /** Wofuer das Modell trainiert wurde, in Token. Nur zum Vergleich. */
+  trainedContextTokens?: number
+  /** Wie viele Anfragen der Prozess parallel bedienen kann. */
+  slots?: number
+  /** Die geladenen Gewichte in Byte, aus `/v1/models`. */
+  weightsBytes?: number
+  /** Die Parameterzahl, aus `/v1/models`. */
+  parameters?: number
 }
 
 /**
@@ -105,57 +110,60 @@ export interface SidecarFacts {
  * Angabe ueber eine Datei, die niemand geoeffnet hat.
  */
 export interface CacheModel {
-    /** Die Kennung, mit der eine Anfrage dieses Modell waehlt. */
-    id: string;
-    /** Der Anzeigename, aus der Kennung gekuerzt. */
-    name: string;
-    /** Ob gerade eine Instanz davon laeuft. */
-    loaded: boolean;
-    /** Was der Prozess ueber die Lage sagt (`loaded`, `unloaded`). Leer, wenn nichts. */
-    status: string;
-    /** Die Datei in Byte. Nur bei geladenen Instanzen. */
-    weightsBytes?: number;
-    /** Die Parameterzahl. Nur bei geladenen Instanzen. */
-    parameters?: number;
-    /** Wofuer trainiert wurde, in Token. Nur bei geladenen Instanzen. */
-    trainedContextTokens?: number;
-    /** Das Kontextfenster dieser Instanz. Nur bei geladenen Instanzen. */
-    contextTokens?: number;
-    /** Die Quantisierung, so wie der Prozess sie schreibt. */
-    quantization?: string;
+  /** Die Kennung, mit der eine Anfrage dieses Modell waehlt. */
+  id: string
+  /** Der Anzeigename, aus der Kennung gekuerzt. */
+  name: string
+  /** Ob gerade eine Instanz davon laeuft. */
+  loaded: boolean
+  /** Was der Prozess ueber die Lage sagt (`loaded`, `unloaded`). Leer, wenn nichts. */
+  status: string
+  /** Die Datei in Byte. Nur bei geladenen Instanzen. */
+  weightsBytes?: number
+  /** Die Parameterzahl. Nur bei geladenen Instanzen. */
+  parameters?: number
+  /** Wofuer trainiert wurde, in Token. Nur bei geladenen Instanzen. */
+  trainedContextTokens?: number
+  /** Das Kontextfenster dieser Instanz. Nur bei geladenen Instanzen. */
+  contextTokens?: number
+  /** Die Quantisierung, so wie der Prozess sie schreibt. */
+  quantization?: string
 }
 
 /** Eine Probe: die Lage plus, wenn es eine gibt, die Auskunft des Prozesses. */
 export interface SidecarReading {
-    state: SidecarState;
-    facts?: SidecarFacts;
-    /**
-     * Ob der Prozess als Router ueber ein Cache-Verzeichnis laeuft.
-     *
-     * Die eine Angabe, an der haengt, ob eine Modellauswahl ueberhaupt wirkt.
-     * Siehe den Kopf dieser Datei.
-     */
-    router: boolean;
-    /** Was `/v1/models` gelistet hat. Leer, solange niemand geantwortet hat. */
-    models: CacheModel[];
-    /** Was schiefging, wenn etwas schiefging. Leer im Normalfall. */
-    detail: string;
+  state: SidecarState
+  facts?: SidecarFacts
+  /**
+   * Ob der Prozess als Router ueber ein Cache-Verzeichnis laeuft.
+   *
+   * Die eine Angabe, an der haengt, ob eine Modellauswahl ueberhaupt wirkt.
+   * Siehe den Kopf dieser Datei.
+   */
+  router: boolean
+  /** Was `/v1/models` gelistet hat. Leer, solange niemand geantwortet hat. */
+  models: CacheModel[]
+  /** Was schiefging, wenn etwas schiefging. Leer im Normalfall. */
+  detail: string
 }
 
 /** Nur das, was diese Datei von `fetch` braucht, damit ein Test es ersetzen kann. */
-export type FetchLike = (input: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+export type FetchLike = (
+  input: string,
+  init?: { signal?: AbortSignal },
+) => Promise<Response>
 
 /** Was der Aufrufer der Probe mitgeben kann. */
 export interface ProbeOptions {
-    /**
-     * Die Modellwahl des Lesers, wenn er eine getroffen hat.
-     *
-     * Sie wirkt NUR im Router-Modus, und zwar an genau zwei Stellen: die Karte
-     * zeigt dann die Zahlen dieses Modells, und die Statusleiste nennt seinen
-     * Namen. Ob eine Chat-Anfrage sie mitschickt, entscheidet der Aufrufer und
-     * nicht diese Datei.
-     */
-    model?: string;
+  /**
+   * Die Modellwahl des Lesers, wenn er eine getroffen hat.
+   *
+   * Sie wirkt NUR im Router-Modus, und zwar an genau zwei Stellen: die Karte
+   * zeigt dann die Zahlen dieses Modells, und die Statusleiste nennt seinen
+   * Namen. Ob eine Chat-Anfrage sie mitschickt, entscheidet der Aufrufer und
+   * nicht diese Datei.
+   */
+  model?: string
 }
 
 // ------------------------------------------------------------------ Namen ---
@@ -169,39 +177,44 @@ export interface ProbeOptions {
  * einen anderen machen, und der Name ist das, was der Leser gegen das ADR haelt.
  */
 export function modelDisplayName(modelPath: string): string {
-    const base = modelPath.split('/').pop() ?? modelPath;
-    const withoutExtension = base.replace(/\.gguf$/i, '');
-    const withoutQuant = withoutExtension.replace(/[-_.](?:Q\d+_[A-Z0-9_]+|F16|F32|BF16)$/i, '');
-    return withoutQuant.length > 0 ? withoutQuant : base;
+  const base = modelPath.split("/").pop() ?? modelPath
+  const withoutExtension = base.replace(/\.gguf$/i, "")
+  const withoutQuant = withoutExtension.replace(
+    /[-_.](?:Q\d+_[A-Z0-9_]+|F16|F32|BF16)$/i,
+    "",
+  )
+  return withoutQuant.length > 0 ? withoutQuant : base
 }
 
 /** Byte in eine Zeile, die ein Mensch liest. Basis 1024, wie jeder Modell-Downloader. */
 export function humanBytes(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes <= 0) {
-        return '';
-    }
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let value = bytes;
-    let unit = 0;
-    while (value >= 1024 && unit < units.length - 1) {
-        value /= 1024;
-        unit += 1;
-    }
-    return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(2)} ${units[unit]}`;
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return ""
+  }
+  const units = ["B", "KB", "MB", "GB", "TB"]
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(2)} ${units[unit]}`
 }
 
 // -------------------------------------------------------------- Die Probe ---
 
 function asRecord(value: unknown): Record<string, unknown> {
-    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {}
 }
 
 function asNumber(value: unknown): number | undefined {
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
 function asString(value: unknown): string {
-    return typeof value === 'string' ? value : '';
+  return typeof value === "string" ? value : ""
 }
 
 /**
@@ -213,23 +226,24 @@ function asString(value: unknown): string {
  * anderen wegzuwerfen.
  */
 export function readProps(payload: unknown): SidecarFacts {
-    const props = asRecord(payload);
-    const modelPath = asString(props['model_path']) || asString(props['model_alias']);
-    const settings = asRecord(props['default_generation_settings']);
-    const facts: SidecarFacts = {
-        model: modelDisplayName(modelPath),
-        modelPath,
-        quantization: asString(props['model_ftype']),
-    };
-    const contextTokens = asNumber(settings['n_ctx']);
-    if (contextTokens !== undefined) {
-        facts.contextTokens = contextTokens;
-    }
-    const slots = asNumber(props['total_slots']);
-    if (slots !== undefined) {
-        facts.slots = slots;
-    }
-    return facts;
+  const props = asRecord(payload)
+  const modelPath =
+    asString(props["model_path"]) || asString(props["model_alias"])
+  const settings = asRecord(props["default_generation_settings"])
+  const facts: SidecarFacts = {
+    model: modelDisplayName(modelPath),
+    modelPath,
+    quantization: asString(props["model_ftype"]),
+  }
+  const contextTokens = asNumber(settings["n_ctx"])
+  if (contextTokens !== undefined) {
+    facts.contextTokens = contextTokens
+  }
+  const slots = asNumber(props["total_slots"])
+  if (slots !== undefined) {
+    facts.slots = slots
+  }
+  return facts
 }
 
 /**
@@ -239,7 +253,7 @@ export function readProps(payload: unknown): SidecarFacts {
  * schreibt `role` nicht. Siehe den Kopf dieser Datei.
  */
 export function readsAsRouter(payload: unknown): boolean {
-    return asString(asRecord(payload)['role']) === 'router';
+  return asString(asRecord(payload)["role"]) === "router"
 }
 
 /**
@@ -251,52 +265,55 @@ export function readsAsRouter(payload: unknown): boolean {
  * Eintrag ist eine Liste.
  */
 export function readModelList(payload: unknown): CacheModel[] {
-    const data = asRecord(payload)['data'];
-    if (!Array.isArray(data)) {
-        return [];
+  const data = asRecord(payload)["data"]
+  if (!Array.isArray(data)) {
+    return []
+  }
+  const out: CacheModel[] = []
+  for (const entry of data) {
+    const record = asRecord(entry)
+    const id = asString(record["id"])
+    if (id.length === 0) {
+      continue
     }
-    const out: CacheModel[] = [];
-    for (const entry of data) {
-        const record = asRecord(entry);
-        const id = asString(record['id']);
-        if (id.length === 0) {
-            continue;
-        }
-        const status = asRecord(record['status']);
-        const stateWord = asString(status['value']);
-        const meta = asRecord(record['meta']);
-        const model: CacheModel = {
-            id,
-            name: modelDisplayName(id),
-            // Ein Eintrag ohne `status` kommt aus dem Einzel-Modus, wo genau
-            // dieses eine Modell geladen IST. Ein `meta` gibt es nur fuer
-            // geladene Instanzen, also ist es hier das ehrlichere Merkmal.
-            loaded: stateWord.length > 0 ? stateWord === 'loaded' : Object.keys(meta).length > 0,
-            status: stateWord,
-        };
-        const size = asNumber(meta['size']);
-        if (size !== undefined) {
-            model.weightsBytes = size;
-        }
-        const params = asNumber(meta['n_params']);
-        if (params !== undefined) {
-            model.parameters = params;
-        }
-        const trained = asNumber(meta['n_ctx_train']);
-        if (trained !== undefined) {
-            model.trainedContextTokens = trained;
-        }
-        const context = asNumber(meta['n_ctx']);
-        if (context !== undefined) {
-            model.contextTokens = context;
-        }
-        const ftype = asString(meta['ftype']);
-        if (ftype.length > 0) {
-            model.quantization = ftype;
-        }
-        out.push(model);
+    const status = asRecord(record["status"])
+    const stateWord = asString(status["value"])
+    const meta = asRecord(record["meta"])
+    const model: CacheModel = {
+      id,
+      name: modelDisplayName(id),
+      // Ein Eintrag ohne `status` kommt aus dem Einzel-Modus, wo genau
+      // dieses eine Modell geladen IST. Ein `meta` gibt es nur fuer
+      // geladene Instanzen, also ist es hier das ehrlichere Merkmal.
+      loaded:
+        stateWord.length > 0
+          ? stateWord === "loaded"
+          : Object.keys(meta).length > 0,
+      status: stateWord,
     }
-    return out;
+    const size = asNumber(meta["size"])
+    if (size !== undefined) {
+      model.weightsBytes = size
+    }
+    const params = asNumber(meta["n_params"])
+    if (params !== undefined) {
+      model.parameters = params
+    }
+    const trained = asNumber(meta["n_ctx_train"])
+    if (trained !== undefined) {
+      model.trainedContextTokens = trained
+    }
+    const context = asNumber(meta["n_ctx"])
+    if (context !== undefined) {
+      model.contextTokens = context
+    }
+    const ftype = asString(meta["ftype"])
+    if (ftype.length > 0) {
+      model.quantization = ftype
+    }
+    out.push(model)
+  }
+  return out
 }
 
 /**
@@ -309,13 +326,18 @@ export function readModelList(payload: unknown): CacheModel[] {
  * mit den Zahlen eines Modells, das es nicht mehr gibt, waere schlimmer als
  * eine Karte mit denen des laufenden.
  */
-export function activeModelOf(models: readonly CacheModel[], selected: string): CacheModel | undefined {
-    if (models.length === 0) {
-        return undefined;
-    }
-    return models.find((model) => model.id === selected)
-        ?? models.find((model) => model.loaded)
-        ?? models[0];
+export function activeModelOf(
+  models: readonly CacheModel[],
+  selected: string,
+): CacheModel | undefined {
+  if (models.length === 0) {
+    return undefined
+  }
+  return (
+    models.find((model) => model.id === selected) ??
+    models.find((model) => model.loaded) ??
+    models[0]
+  )
 }
 
 /**
@@ -327,24 +349,32 @@ export function activeModelOf(models: readonly CacheModel[], selected: string): 
  * Datei wirklich geladen hat. Schlaegt die Abfrage fehl, bleiben die beiden
  * Felder leer und der Rest der Karte steht trotzdem.
  */
-export function readModelMeta(payload: unknown): { weightsBytes?: number; parameters?: number; trainedContextTokens?: number } {
-    const data = asRecord(payload)['data'];
-    const first = Array.isArray(data) ? asRecord(data[0]) : {};
-    const meta = asRecord(first['meta']);
-    const out: { weightsBytes?: number; parameters?: number; trainedContextTokens?: number } = {};
-    const size = asNumber(meta['size']);
-    if (size !== undefined) {
-        out.weightsBytes = size;
-    }
-    const params = asNumber(meta['n_params']);
-    if (params !== undefined) {
-        out.parameters = params;
-    }
-    const trained = asNumber(meta['n_ctx_train']);
-    if (trained !== undefined) {
-        out.trainedContextTokens = trained;
-    }
-    return out;
+export function readModelMeta(payload: unknown): {
+  weightsBytes?: number
+  parameters?: number
+  trainedContextTokens?: number
+} {
+  const data = asRecord(payload)["data"]
+  const first = Array.isArray(data) ? asRecord(data[0]) : {}
+  const meta = asRecord(first["meta"])
+  const out: {
+    weightsBytes?: number
+    parameters?: number
+    trainedContextTokens?: number
+  } = {}
+  const size = asNumber(meta["size"])
+  if (size !== undefined) {
+    out.weightsBytes = size
+  }
+  const params = asNumber(meta["n_params"])
+  if (params !== undefined) {
+    out.parameters = params
+  }
+  const trained = asNumber(meta["n_ctx_train"])
+  if (trained !== undefined) {
+    out.trainedContextTokens = trained
+  }
+  return out
 }
 
 /**
@@ -361,114 +391,124 @@ export function readModelMeta(payload: unknown): { weightsBytes?: number; parame
  * gibt, an der ueber das Fragen entschieden wird.
  */
 export async function probeSidecar(
-    fetchImpl: FetchLike,
-    origin = SIDECAR_ORIGIN,
-    options: ProbeOptions = {},
+  fetchImpl: FetchLike,
+  origin = SIDECAR_ORIGIN,
+  options: ProbeOptions = {},
 ): Promise<SidecarReading> {
-    let health: Response;
-    try {
-        health = await fetchImpl(`${origin}/health`);
-    } catch (error) {
-        // Kein Prozess, kein Port, keine Antwort. Der erwartete Fall nach dem
-        // Einschalten und kein Grund fuer eine Fehlerfarbe.
-        return {
-            state: 'not-running',
-            router: false,
-            models: [],
-            detail: error instanceof Error ? error.message : String(error),
-        };
+  let health: Response
+  try {
+    health = await fetchImpl(`${origin}/health`)
+  } catch (error) {
+    // Kein Prozess, kein Port, keine Antwort. Der erwartete Fall nach dem
+    // Einschalten und kein Grund fuer eine Fehlerfarbe.
+    return {
+      state: "not-running",
+      router: false,
+      models: [],
+      detail: error instanceof Error ? error.message : String(error),
     }
-    if (health.status === 503) {
-        return { state: 'starting', router: false, models: [], detail: '' };
+  }
+  if (health.status === 503) {
+    return { state: "starting", router: false, models: [], detail: "" }
+  }
+  if (!health.ok) {
+    return {
+      state: "not-running",
+      router: false,
+      models: [],
+      detail: `GET /health antwortete mit ${health.status}`,
     }
-    if (!health.ok) {
-        return {
-            state: 'not-running',
-            router: false,
-            models: [],
-            detail: `GET /health antwortete mit ${health.status}`,
-        };
-    }
+  }
 
-    let facts: SidecarFacts;
-    let router: boolean;
-    try {
-        const props = await fetchImpl(`${origin}/props`);
-        if (!props.ok) {
-            throw new Error(`GET /props antwortete mit ${props.status}`);
-        }
-        const payload = await props.json();
-        router = readsAsRouter(payload);
-        facts = readProps(payload);
-    } catch (error) {
-        // Der Prozess lebt, sagt aber nicht, was er geladen hat. `ready` ohne
-        // Karte ist die ehrliche Lage; ein erfundener Modellname waere die
-        // teuerste Zeile dieses Panels.
-        return {
-            state: 'ready',
-            router: false,
-            models: [],
-            detail: `die Auskunft ueber das Modell war nicht lesbar: ${error instanceof Error ? error.message : String(error)}`,
-        };
+  let facts: SidecarFacts
+  let router: boolean
+  try {
+    const props = await fetchImpl(`${origin}/props`)
+    if (!props.ok) {
+      throw new Error(`GET /props antwortete mit ${props.status}`)
     }
-
-    let models: CacheModel[] = [];
-    try {
-        const payload = await (await fetchImpl(`${origin}/v1/models`)).json();
-        models = readModelList(payload);
-        if (!router) {
-            facts = { ...facts, ...readModelMeta(payload) };
-        }
-    } catch {
-        // Die Groessen fehlen dann, der Rest der Karte steht. Ein Panel, das
-        // wegen einer fehlenden Zahl gar nichts sagt, waere die schlechtere
-        // Antwort.
+    const payload = await props.json()
+    router = readsAsRouter(payload)
+    facts = readProps(payload)
+  } catch (error) {
+    // Der Prozess lebt, sagt aber nicht, was er geladen hat. `ready` ohne
+    // Karte ist die ehrliche Lage; ein erfundener Modellname waere die
+    // teuerste Zeile dieses Panels.
+    return {
+      state: "ready",
+      router: false,
+      models: [],
+      detail: `die Auskunft ueber das Modell war nicht lesbar: ${error instanceof Error ? error.message : String(error)}`,
     }
+  }
 
+  let models: CacheModel[] = []
+  try {
+    const payload = await (await fetchImpl(`${origin}/v1/models`)).json()
+    models = readModelList(payload)
     if (!router) {
-        return { state: 'ready', facts, router, models, detail: '' };
+      facts = { ...facts, ...readModelMeta(payload) }
     }
+  } catch {
+    // Die Groessen fehlen dann, der Rest der Karte steht. Ein Panel, das
+    // wegen einer fehlenden Zahl gar nichts sagt, waere die schlechtere
+    // Antwort.
+  }
 
+  if (!router) {
+    return { state: "ready", facts, router, models, detail: "" }
+  }
+
+  /*
+   * Im Router-Modus stehen die Zahlen einer Instanz und nicht die des
+   * Routers. `/props` hat gerade `model_path: "none"` und `n_ctx: 0` gemeldet;
+   * das ist die Wahrheit ueber den Router und eine Unwahrheit ueber das
+   * Modell, das antwortet. Es wird darum ein zweites Mal gefragt, mit der id
+   * daneben.
+   */
+  const active = activeModelOf(models, options.model ?? "")
+  if (active === undefined) {
+    return {
+      state: "ready",
+      router,
+      models,
+      detail: "der Router fuehrt kein Modell in seinem Cache-Verzeichnis.",
+    }
+  }
+  try {
+    const scoped = await fetchImpl(
+      `${origin}/props?model=${encodeURIComponent(active.id)}`,
+    )
+    if (!scoped.ok) {
+      throw new Error(`GET /props?model= antwortete mit ${scoped.status}`)
+    }
+    facts = readProps(await scoped.json())
+  } catch (error) {
     /*
-     * Im Router-Modus stehen die Zahlen einer Instanz und nicht die des
-     * Routers. `/props` hat gerade `model_path: "none"` und `n_ctx: 0` gemeldet;
-     * das ist die Wahrheit ueber den Router und eine Unwahrheit ueber das
-     * Modell, das antwortet. Es wird darum ein zweites Mal gefragt, mit der id
-     * daneben.
+     * Ein ungeladenes Modell hat noch keine Zahlen, und ein Router, der die
+     * id nicht kennt, antwortet mit 400. Beides ist kein Ausfall: der Name
+     * aus der Liste steht, die Zahlen fehlen, und der Grund steht daneben.
      */
-    const active = activeModelOf(models, options.model ?? '');
-    if (active === undefined) {
-        return {
-            state: 'ready',
-            router,
-            models,
-            detail: 'der Router fuehrt kein Modell in seinem Cache-Verzeichnis.',
-        };
+    facts = {
+      model: active.name,
+      modelPath: active.id,
+      quantization: active.quantization ?? "",
     }
-    try {
-        const scoped = await fetchImpl(`${origin}/props?model=${encodeURIComponent(active.id)}`);
-        if (!scoped.ok) {
-            throw new Error(`GET /props?model= antwortete mit ${scoped.status}`);
-        }
-        facts = readProps(await scoped.json());
-    } catch (error) {
-        /*
-         * Ein ungeladenes Modell hat noch keine Zahlen, und ein Router, der die
-         * id nicht kennt, antwortet mit 400. Beides ist kein Ausfall: der Name
-         * aus der Liste steht, die Zahlen fehlen, und der Grund steht daneben.
-         */
-        facts = { model: active.name, modelPath: active.id, quantization: active.quantization ?? '' };
+  }
+  const listed = models.find((model) => model.id === active.id)
+  if (listed !== undefined) {
+    facts = {
+      ...facts,
+      ...(listed.weightsBytes === undefined
+        ? {}
+        : { weightsBytes: listed.weightsBytes }),
+      ...(listed.parameters === undefined
+        ? {}
+        : { parameters: listed.parameters }),
+      ...(listed.trainedContextTokens === undefined
+        ? {}
+        : { trainedContextTokens: listed.trainedContextTokens }),
     }
-    const listed = models.find((model) => model.id === active.id);
-    if (listed !== undefined) {
-        facts = {
-            ...facts,
-            ...(listed.weightsBytes === undefined ? {} : { weightsBytes: listed.weightsBytes }),
-            ...(listed.parameters === undefined ? {} : { parameters: listed.parameters }),
-            ...(listed.trainedContextTokens === undefined
-                ? {}
-                : { trainedContextTokens: listed.trainedContextTokens }),
-        };
-    }
-    return { state: 'ready', facts, router, models, detail: '' };
+  }
+  return { state: "ready", facts, router, models, detail: "" }
 }

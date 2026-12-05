@@ -45,7 +45,7 @@
  * other is the sidecar being down.
  */
 
-import { refinedLines, unfence } from '../pseudocode/refine';
+import { refinedLines, unfence } from "../pseudocode/refine"
 
 /**
  * One sentence a level put on screen, in the form a rewrite works on.
@@ -54,17 +54,17 @@ import { refinedLines, unfence } from '../pseudocode/refine';
  * along so a proof run and a reader can both see what had to survive.
  */
 export interface ReaderLine {
-    /** Stable within a level, so a rewritten sentence can be put back where it was. */
-    id: string;
-    text: string;
-    /** The names, numbers, files and lines this sentence carries, in order. */
-    facts: string[];
+  /** Stable within a level, so a rewritten sentence can be put back where it was. */
+  id: string
+  text: string
+  /** The names, numbers, files and lines this sentence carries, in order. */
+  facts: string[]
 }
 
 /** What a rewrite attempt produced. */
 export type ReaderRewriteOutcome =
-    | { kind: 'applied'; lines: ReaderLine[] }
-    | { kind: 'refused'; reason: string };
+  | { kind: "applied"; lines: ReaderLine[] }
+  | { kind: "refused"; reason: string }
 
 /**
  * The three shapes a fact takes in these sentences.
@@ -84,11 +84,11 @@ export type ReaderRewriteOutcome =
  * model is being handed.
  */
 export const FACT_TOKEN =
-    /[A-Za-z_$][A-Za-z0-9_$]*(?:[./\\][A-Za-z0-9_$]+)+|[A-Za-z_$][A-Za-z0-9_$]*[A-Z][A-Za-z0-9_$]*|\d+(?:\.\d+)?/g;
+  /[A-Za-z_$][A-Za-z0-9_$]*(?:[./\\][A-Za-z0-9_$]+)+|[A-Za-z_$][A-Za-z0-9_$]*[A-Z][A-Za-z0-9_$]*|\d+(?:\.\d+)?/g
 
 /** Every fact token of one sentence, in the order it says them. */
 export function factsOf(text: string): string[] {
-    return text.match(FACT_TOKEN) ?? [];
+  return text.match(FACT_TOKEN) ?? []
 }
 
 /**
@@ -100,19 +100,25 @@ export function factsOf(text: string): string[] {
  * room to write an essay.
  */
 export function lengthCeiling(original: string): number {
-    return original.length * 2 + 40;
+  return original.length * 2 + 40
 }
 
 /** Build the `ReaderLine` list for a set of sentences, facts already extracted. */
-export function readerLines(entries: { id: string; text: string }[]): ReaderLine[] {
-    return entries
-        .filter((entry) => entry.text.trim().length > 0)
-        .map((entry) => ({ id: entry.id, text: entry.text, facts: factsOf(entry.text) }));
+export function readerLines(
+  entries: { id: string; text: string }[],
+): ReaderLine[] {
+  return entries
+    .filter((entry) => entry.text.trim().length > 0)
+    .map((entry) => ({
+      id: entry.id,
+      text: entry.text,
+      facts: factsOf(entry.text),
+    }))
 }
 
 /** The text a rewrite is asked to reword: one sentence per line, in order. */
 export function readerSubjectText(lines: readonly ReaderLine[]): string {
-    return lines.map((line) => line.text).join('\n');
+  return lines.map((line) => line.text).join("\n")
 }
 
 /**
@@ -123,7 +129,7 @@ export function readerSubjectText(lines: readonly ReaderLine[]): string {
  * pseudocode rewrite: half a token per character, with a floor.
  */
 export function readerMaxTokens(lines: readonly ReaderLine[]): number {
-    return Math.max(256, Math.ceil(readerSubjectText(lines).length / 2));
+  return Math.max(256, Math.ceil(readerSubjectText(lines).length / 2))
 }
 
 /**
@@ -135,29 +141,31 @@ export function readerMaxTokens(lines: readonly ReaderLine[]): number {
  * sentence it is.
  */
 function wordSet(text: string): Set<string> {
-    return new Set(text
-        .toLowerCase()
-        .split(/[^a-z0-9_$./]+/i)
-        // A dot inside a word is part of a file name and stays; a dot at the
-        // end of one is the end of a sentence. Without this, `code.` and `code`
-        // are two different words and every rewrite that moved a full stop
-        // would read as a reordering.
-        .map((word) => word.replace(/^[./]+/, '').replace(/[./]+$/, ''))
-        .filter((word) => word.length > 0));
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9_$./]+/i)
+      // A dot inside a word is part of a file name and stays; a dot at the
+      // end of one is the end of a sentence. Without this, `code.` and `code`
+      // are two different words and every rewrite that moved a full stop
+      // would read as a reordering.
+      .map((word) => word.replace(/^[./]+/, "").replace(/[./]+$/, ""))
+      .filter((word) => word.length > 0),
+  )
 }
 
 /** How much two sentences overlap, 0 to 1. */
 function overlap(one: Set<string>, other: Set<string>): number {
-    if (one.size === 0 || other.size === 0) {
-        return one.size === other.size ? 1 : 0;
+  if (one.size === 0 || other.size === 0) {
+    return one.size === other.size ? 1 : 0
+  }
+  let shared = 0
+  for (const word of one) {
+    if (other.has(word)) {
+      shared += 1
     }
-    let shared = 0;
-    for (const word of one) {
-        if (other.has(word)) {
-            shared += 1;
-        }
-    }
-    return shared / (one.size + other.size - shared);
+  }
+  return shared / (one.size + other.size - shared)
 }
 
 /**
@@ -175,46 +183,57 @@ function overlap(one: Set<string>, other: Set<string>): number {
  * answering a crude question: a genuine rewording keeps most of its own
  * sentence's words and almost none of a different sentence's.
  */
-function orderRefusal(lines: readonly ReaderLine[], incoming: readonly string[]): string {
-    const built = lines.map((line) => wordSet(line.text));
-    for (let index = 0; index < incoming.length; index += 1) {
-        const rewritten = wordSet(incoming[index]);
-        const mine = overlap(rewritten, built[index]);
-        for (let other = 0; other < built.length; other += 1) {
-            if (other !== index && overlap(rewritten, built[other]) > mine) {
-                return `sentence ${index + 1} reads like the built sentence ${other + 1}, `
-                    + 'so the statements came back in a different order';
-            }
-        }
+function orderRefusal(
+  lines: readonly ReaderLine[],
+  incoming: readonly string[],
+): string {
+  const built = lines.map((line) => wordSet(line.text))
+  for (let index = 0; index < incoming.length; index += 1) {
+    const rewritten = wordSet(incoming[index])
+    const mine = overlap(rewritten, built[index])
+    for (let other = 0; other < built.length; other += 1) {
+      if (other !== index && overlap(rewritten, built[other]) > mine) {
+        return (
+          `sentence ${index + 1} reads like the built sentence ${other + 1}, ` +
+          "so the statements came back in a different order"
+        )
+      }
     }
-    return '';
+  }
+  return ""
 }
 
 /** Why one line was rejected, or the empty string when it was fine. */
-function lineRefusal(original: ReaderLine, incoming: string, index: number): string {
-    const where = `sentence ${index + 1}`;
-    if (incoming.trim().length === 0) {
-        return `${where} came back empty`;
+function lineRefusal(
+  original: ReaderLine,
+  incoming: string,
+  index: number,
+): string {
+  const where = `sentence ${index + 1}`
+  if (incoming.trim().length === 0) {
+    return `${where} came back empty`
+  }
+  if (incoming.length > lengthCeiling(original.text)) {
+    return (
+      `${where} came back ${incoming.length} characters long, over the ceiling of ` +
+      `${lengthCeiling(original.text)} for a sentence of ${original.text.length}`
+    )
+  }
+  const got = factsOf(incoming)
+  const want = original.facts
+  for (let at = 0; at < Math.max(want.length, got.length); at += 1) {
+    if (want[at] === got[at]) {
+      continue
     }
-    if (incoming.length > lengthCeiling(original.text)) {
-        return `${where} came back ${incoming.length} characters long, over the ceiling of `
-            + `${lengthCeiling(original.text)} for a sentence of ${original.text.length}`;
+    if (want[at] === undefined) {
+      return `${where} added "${got[at]}", which is not in the sentence it was given`
     }
-    const got = factsOf(incoming);
-    const want = original.facts;
-    for (let at = 0; at < Math.max(want.length, got.length); at += 1) {
-        if (want[at] === got[at]) {
-            continue;
-        }
-        if (want[at] === undefined) {
-            return `${where} added "${got[at]}", which is not in the sentence it was given`;
-        }
-        if (got[at] === undefined) {
-            return `${where} dropped "${want[at]}"`;
-        }
-        return `${where} says "${got[at]}" where the built sentence says "${want[at]}"`;
+    if (got[at] === undefined) {
+      return `${where} dropped "${want[at]}"`
     }
-    return '';
+    return `${where} says "${got[at]}" where the built sentence says "${want[at]}"`
+  }
+  return ""
 }
 
 /**
@@ -223,43 +242,48 @@ function lineRefusal(original: ReaderLine, incoming: string, index: number): str
  * Total: never throws, and an empty answer is a refusal like any other.
  */
 export function applyReaderRewrite(
-    lines: readonly ReaderLine[],
-    answer: string,
+  lines: readonly ReaderLine[],
+  answer: string,
 ): ReaderRewriteOutcome {
-    const incoming = refinedLines(unfence(answer));
-    if (lines.length === 0) {
-        return { kind: 'refused', reason: 'there was nothing on this level to reword' };
-    }
-    if (incoming.length === 0) {
-        return { kind: 'refused', reason: 'the model answered with nothing' };
-    }
-    if (incoming.length !== lines.length) {
-        return {
-            kind: 'refused',
-            reason: `the rewrite has ${incoming.length} sentences instead of ${lines.length}`,
-        };
-    }
-    for (let index = 0; index < lines.length; index += 1) {
-        const refusal = lineRefusal(lines[index], incoming[index], index);
-        if (refusal.length > 0) {
-            return { kind: 'refused', reason: refusal };
-        }
-    }
-    const reordered = orderRefusal(lines, incoming);
-    if (reordered.length > 0) {
-        return { kind: 'refused', reason: reordered };
-    }
+  const incoming = refinedLines(unfence(answer))
+  if (lines.length === 0) {
     return {
-        kind: 'applied',
-        lines: lines.map((line, index) => ({ ...line, text: incoming[index] })),
-    };
+      kind: "refused",
+      reason: "there was nothing on this level to reword",
+    }
+  }
+  if (incoming.length === 0) {
+    return { kind: "refused", reason: "the model answered with nothing" }
+  }
+  if (incoming.length !== lines.length) {
+    return {
+      kind: "refused",
+      reason: `the rewrite has ${incoming.length} sentences instead of ${lines.length}`,
+    }
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const refusal = lineRefusal(lines[index], incoming[index], index)
+    if (refusal.length > 0) {
+      return { kind: "refused", reason: refusal }
+    }
+  }
+  const reordered = orderRefusal(lines, incoming)
+  if (reordered.length > 0) {
+    return { kind: "refused", reason: reordered }
+  }
+  return {
+    kind: "applied",
+    lines: lines.map((line, index) => ({ ...line, text: incoming[index] })),
+  }
 }
 
 /** The reworded sentences by id, for a renderer that has to put them back. */
-export function rewriteMap(lines: readonly ReaderLine[]): Readonly<Record<string, string>> {
-    const out: Record<string, string> = {};
-    for (const line of lines) {
-        out[line.id] = line.text;
-    }
-    return out;
+export function rewriteMap(
+  lines: readonly ReaderLine[],
+): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const line of lines) {
+    out[line.id] = line.text
+  }
+  return out
 }

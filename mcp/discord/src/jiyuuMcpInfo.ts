@@ -22,68 +22,73 @@
  * both callers ignore it. Set JIYUU_MCP_NO_UPDATE_CHECK=1 to turn the check
  * off.
  */
-import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { execFile } from "node:child_process"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve, sep } from "node:path"
 
-export const OPT_OUT_ENV = "JIYUU_MCP_NO_UPDATE_CHECK";
-export const CACHE_TTL_MS = 60 * 60 * 1000;
-export const FETCH_TIMEOUT_MS = 2000;
+export const OPT_OUT_ENV = "JIYUU_MCP_NO_UPDATE_CHECK"
+export const CACHE_TTL_MS = 60 * 60 * 1000
+export const FETCH_TIMEOUT_MS = 2000
 /** Only names Jiyuu publishes are checked; upstream names are someone else's. */
-export const PUBLISHED_SCOPE = "@uniquedivine/";
+export const PUBLISHED_SCOPE = "@uniquedivine/"
 
-type Env = Record<string, string | undefined>;
+type Env = Record<string, string | undefined>
 
 /** Return the response body for a URL, or throw on any failure. */
-export type Fetcher = (url: string, timeoutMs: number) => Promise<string>;
+export type Fetcher = (url: string, timeoutMs: number) => Promise<string>
 
 export interface PackageIdentity {
-  name: string;
-  version: string;
+  name: string
+  version: string
   /** "installed" when the package root sits under node_modules. */
-  provenance: "source-checkout" | "installed";
-  root: string;
-  upstream: unknown;
+  provenance: "source-checkout" | "installed"
+  root: string
+  upstream: unknown
 }
 
 export interface UpdateStatus {
-  name: string;
-  runningVersion: string;
-  latestVersion: string;
-  checkedAt: string;
+  name: string
+  runningVersion: string
+  latestVersion: string
+  checkedAt: string
   /** "live" when this call read the registry; "cache" for a cached answer. */
-  source: "live" | "cache";
+  source: "live" | "cache"
 }
 
 export interface GitState {
-  commit: string;
-  dirty: boolean;
+  commit: string
+  dirty: boolean
 }
 
 export function readPackageIdentity(packageRoot: string): PackageIdentity {
-  const root = resolve(packageRoot);
-  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const root = resolve(packageRoot)
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
   return {
     name: String(pkg.name),
     version: String(pkg.version),
-    provenance: root.split(sep).includes("node_modules") ? "installed" : "source-checkout",
+    provenance: root.split(sep).includes("node_modules")
+      ? "installed"
+      : "source-checkout",
     root,
     upstream: pkg.jiyuu?.upstream ?? null,
-  };
+  }
 }
 
 export interface GitOptions {
   /** The git executable; tests pass a stand-in. */
-  command?: string;
-  timeoutMs?: number;
+  command?: string
+  timeoutMs?: number
 }
 
 /**
  * Commit and dirty flag for a checkout, or null. Runs git asynchronously so a
  * slow `git status` never blocks other tool calls on the event loop.
  */
-export async function gitState(root: string, options: GitOptions = {}): Promise<GitState | null> {
+export async function gitState(
+  root: string,
+  options: GitOptions = {},
+): Promise<GitState | null> {
   const git = (...args: string[]) =>
     new Promise<string>((resolve, reject) => {
       execFile(
@@ -91,111 +96,117 @@ export async function gitState(root: string, options: GitOptions = {}): Promise<
         ["-C", root, ...args],
         { encoding: "utf8", timeout: options.timeoutMs ?? 2000 },
         (err, stdout) => (err ? reject(err) : resolve(stdout.trim())),
-      );
-    });
+      )
+    })
   try {
     const [commit, status] = await Promise.all([
       git("rev-parse", "HEAD"),
       git("status", "--porcelain", "--", "."),
-    ]);
-    return { commit, dirty: status !== "" };
+    ])
+    return { commit, dirty: status !== "" }
   } catch {
-    return null;
+    return null
   }
 }
 
 export function isPublishedName(name: string): boolean {
-  return name.startsWith(PUBLISHED_SCOPE);
+  return name.startsWith(PUBLISHED_SCOPE)
 }
 
 export function checkDisabled(env: Env): boolean {
-  const value = (env[OPT_OUT_ENV] ?? "").trim().toLowerCase();
-  return !["", "0", "false", "no"].includes(value);
+  const value = (env[OPT_OUT_ENV] ?? "").trim().toLowerCase()
+  return !["", "0", "false", "no"].includes(value)
 }
 
 export function pinCommand(name: string, version: string): string {
-  return `bunx ${name}@${version}`;
+  return `bunx ${name}@${version}`
 }
 
-type Identifier = [0, number] | [1, string];
+type Identifier = [0, number] | [1, string]
 interface ParsedVersion {
-  release: number[];
-  prerelease: Identifier[];
+  release: number[]
+  prerelease: Identifier[]
 }
 
 // SemVer 2.0.0 (semver.org), with an optional leading "v".
 const VERSION_RE =
-  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
 export function parseVersion(version: string): ParsedVersion | null {
-  const match = VERSION_RE.exec(version.trim());
-  if (!match) return null;
-  const release = [match[1], match[2], match[3]].map(Number);
+  const match = VERSION_RE.exec(version.trim())
+  if (!match) return null
+  const release = [match[1], match[2], match[3]].map(Number)
   // Prerelease identifiers split on dots only (SemVer 11.4).
-  const prerelease = match[4] === undefined
-    ? []
-    : match[4].split(".").map((part): Identifier =>
-      /^\d+$/.test(part) ? [0, Number(part)] : [1, part],
-    );
-  return { release, prerelease };
+  const prerelease =
+    match[4] === undefined
+      ? []
+      : match[4]
+          .split(".")
+          .map(
+            (part): Identifier =>
+              /^\d+$/.test(part) ? [0, Number(part)] : [1, part],
+          )
+  return { release, prerelease }
 }
 
 /** SemVer 11.4: numeric < alphanumeric, numbers numerically, text in ASCII order. */
 function compareIdentifiers(a: Identifier[], b: Identifier[]): number {
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    if (a[i][0] !== b[i][0]) return a[i][0] - b[i][0];
-    if (a[i][1] !== b[i][1]) return a[i][1] < b[i][1] ? -1 : 1;
+    if (a[i][0] !== b[i][0]) return a[i][0] - b[i][0]
+    if (a[i][1] !== b[i][1]) return a[i][1] < b[i][1] ? -1 : 1
   }
   // With an equal prefix, the larger set of identifiers sorts higher.
-  return a.length - b.length;
+  return a.length - b.length
 }
 
 /** Whether `candidate` sorts after `running`; unparseable means no. */
 export function isNewer(candidate: string, running: string): boolean {
-  const c = parseVersion(candidate);
-  const r = parseVersion(running);
-  if (!c || !r) return false;
+  const c = parseVersion(candidate)
+  const r = parseVersion(running)
+  if (!c || !r) return false
   for (let i = 0; i < 3; i++) {
-    const diff = c.release[i] - r.release[i];
-    if (diff !== 0) return diff > 0;
+    const diff = c.release[i] - r.release[i]
+    if (diff !== 0) return diff > 0
   }
   if (c.prerelease.length === 0 || r.prerelease.length === 0) {
     // A final release sorts after any prerelease of the same version.
-    return c.prerelease.length === 0 && r.prerelease.length > 0;
+    return c.prerelease.length === 0 && r.prerelease.length > 0
   }
-  return compareIdentifiers(c.prerelease, r.prerelease) > 0;
+  return compareIdentifiers(c.prerelease, r.prerelease) > 0
 }
 
-export function updateAvailable(status: UpdateStatus | null): status is UpdateStatus {
-  return status !== null && isNewer(status.latestVersion, status.runningVersion);
+export function updateAvailable(
+  status: UpdateStatus | null,
+): status is UpdateStatus {
+  return status !== null && isNewer(status.latestVersion, status.runningVersion)
 }
 
 export function latestVersionUrl(name: string): string {
-  return `https://registry.npmjs.org/${name}/latest`;
+  return `https://registry.npmjs.org/${name}/latest`
 }
 
 export function parseLatestVersion(body: string): string | null {
   try {
-    const version = JSON.parse(body)?.version;
-    return typeof version === "string" && parseVersion(version) ? version : null;
+    const version = JSON.parse(body)?.version
+    return typeof version === "string" && parseVersion(version) ? version : null
   } catch {
-    return null;
+    return null
   }
 }
 
 export function defaultCacheDir(env: Env): string {
-  return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "jiyuu-mcp");
+  return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "jiyuu-mcp")
 }
 
 export function cacheFile(cacheDir: string, name: string): string {
-  return join(cacheDir, `${name.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+  return join(cacheDir, `${name.replace(/[^A-Za-z0-9._-]/g, "_")}.json`)
 }
 
 export interface CacheReadOptions {
   /** A cached latest version older than this one is out of date. */
-  runningVersion?: string;
+  runningVersion?: string
   /** Maximum entry age; null accepts any age. */
-  maxAgeMs?: number | null;
+  maxAgeMs?: number | null
 }
 
 export function readCache(
@@ -205,24 +216,29 @@ export function readCache(
   options: CacheReadOptions = {},
 ): { latestVersion: string; checkedAt: string } | null {
   try {
-    const data = JSON.parse(readFileSync(path, "utf8"));
-    if (data?.name !== name || typeof data.latestVersion !== "string") return null;
-    const { runningVersion, maxAgeMs = CACHE_TTL_MS } = options;
-    if (runningVersion !== undefined && isNewer(runningVersion, data.latestVersion)) return null;
-    const age = now.getTime() - Date.parse(data.checkedAt);
-    if (!(age >= 0 && (maxAgeMs === null || age < maxAgeMs))) return null;
-    return { latestVersion: data.latestVersion, checkedAt: data.checkedAt };
+    const data = JSON.parse(readFileSync(path, "utf8"))
+    if (data?.name !== name || typeof data.latestVersion !== "string")
+      return null
+    const { runningVersion, maxAgeMs = CACHE_TTL_MS } = options
+    if (
+      runningVersion !== undefined &&
+      isNewer(runningVersion, data.latestVersion)
+    )
+      return null
+    const age = now.getTime() - Date.parse(data.checkedAt)
+    if (!(age >= 0 && (maxAgeMs === null || age < maxAgeMs))) return null
+    return { latestVersion: data.latestVersion, checkedAt: data.checkedAt }
   } catch {
-    return null;
+    return null
   }
 }
 
 export function writeCache(path: string, entry: Record<string, string>): void {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(entry) + "\n");
-    renameSync(tmp, path);
+    mkdirSync(dirname(path), { recursive: true })
+    const tmp = `${path}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(entry) + "\n")
+    renameSync(tmp, path)
   } catch {
     // A read-only cache dir only costs a registry read per start.
   }
@@ -230,19 +246,22 @@ export function writeCache(path: string, entry: Record<string, string>): void {
 
 export const fetchText: Fetcher = async (url, timeoutMs) => {
   const response = await fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": "jiyuu-mcp-update-check" },
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "jiyuu-mcp-update-check",
+    },
     signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return await response.text();
-};
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return await response.text()
+}
 
 export interface CheckOptions {
-  fetch?: Fetcher;
-  env?: Env;
-  cacheDir?: string;
-  now?: Date;
-  timeoutMs?: number;
+  fetch?: Fetcher
+  env?: Env
+  cacheDir?: string
+  now?: Date
+  timeoutMs?: number
 }
 
 /** Read the registry and rewrite the cache; null on any failure. */
@@ -257,14 +276,14 @@ async function readRegistry(
     const body = await (options.fetch ?? fetchText)(
       latestVersionUrl(name),
       options.timeoutMs ?? FETCH_TIMEOUT_MS,
-    );
-    const latestVersion = parseLatestVersion(body);
-    if (!latestVersion) return null;
-    const checkedAt = now.toISOString().replace(/\.\d{3}Z$/, "Z");
-    writeCache(path, { name, latestVersion, checkedAt });
-    return { name, runningVersion, latestVersion, checkedAt, source: "live" };
+    )
+    const latestVersion = parseLatestVersion(body)
+    if (!latestVersion) return null
+    const checkedAt = now.toISOString().replace(/\.\d{3}Z$/, "Z")
+    writeCache(path, { name, latestVersion, checkedAt })
+    return { name, runningVersion, latestVersion, checkedAt, source: "live" }
   } catch {
-    return null;
+    return null
   }
 }
 
@@ -278,13 +297,13 @@ export async function checkForUpdate(
   runningVersion: string,
   options: CheckOptions = {},
 ): Promise<UpdateStatus | null> {
-  const env = options.env ?? process.env;
-  if (checkDisabled(env) || !isPublishedName(name)) return null;
-  const now = options.now ?? new Date();
-  const path = cacheFile(options.cacheDir ?? defaultCacheDir(env), name);
-  const cached = readCache(path, name, now, { runningVersion });
-  if (cached) return { name, runningVersion, ...cached, source: "cache" };
-  return await readRegistry(name, runningVersion, path, now, options);
+  const env = options.env ?? process.env
+  if (checkDisabled(env) || !isPublishedName(name)) return null
+  const now = options.now ?? new Date()
+  const path = cacheFile(options.cacheDir ?? defaultCacheDir(env), name)
+  const cached = readCache(path, name, now, { runningVersion })
+  if (cached) return { name, runningVersion, ...cached, source: "cache" }
+  return await readRegistry(name, runningVersion, path, now, options)
 }
 
 /**
@@ -297,14 +316,14 @@ export async function checkLatest(
   runningVersion: string,
   options: CheckOptions = {},
 ): Promise<UpdateStatus | null> {
-  const env = options.env ?? process.env;
-  if (checkDisabled(env) || !isPublishedName(name)) return null;
-  const now = options.now ?? new Date();
-  const path = cacheFile(options.cacheDir ?? defaultCacheDir(env), name);
-  const live = await readRegistry(name, runningVersion, path, now, options);
-  if (live) return live;
-  const cached = readCache(path, name, now, { runningVersion, maxAgeMs: null });
-  return cached ? { name, runningVersion, ...cached, source: "cache" } : null;
+  const env = options.env ?? process.env
+  if (checkDisabled(env) || !isPublishedName(name)) return null
+  const now = options.now ?? new Date()
+  const path = cacheFile(options.cacheDir ?? defaultCacheDir(env), name)
+  const live = await readRegistry(name, runningVersion, path, now, options)
+  if (live) return live
+  const cached = readCache(path, name, now, { runningVersion, maxAgeMs: null })
+  return cached ? { name, runningVersion, ...cached, source: "cache" } : null
 }
 
 export function formatNotice(status: UpdateStatus): string {
@@ -312,62 +331,69 @@ export function formatNotice(status: UpdateStatus): string {
     `Update available: ${status.name} ${status.latestVersion} ` +
     `(running ${status.runningVersion}). Change the pin to ` +
     `\`${pinCommand(status.name, status.latestVersion)}\` and reload the MCP server.`
-  );
+  )
 }
 
 /** One background check per process; its notice is handed out once. */
 export class UpdateNotifier {
-  private pending: Promise<void> | null = null;
-  private done = false;
-  private result: UpdateStatus | null = null;
-  private noticeSent = false;
+  private pending: Promise<void> | null = null
+  private done = false
+  private result: UpdateStatus | null = null
+  private noticeSent = false
 
   constructor(private readonly check: () => Promise<UpdateStatus | null>) {}
 
   start(): void {
-    if (this.pending) return;
+    if (this.pending) return
     this.pending = this.check()
       .catch(() => null)
       .then((status) => {
-        this.result = status;
-        this.done = true;
-      });
+        this.result = status
+        this.done = true
+      })
   }
 
   /** The result so far, waiting up to `waitMs` for an in-flight check. */
   async status(waitMs = 0): Promise<UpdateStatus | null> {
     if (waitMs > 0 && this.pending && !this.done) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         this.pending,
         new Promise((resolve) => {
-          timer = setTimeout(resolve, waitMs);
+          timer = setTimeout(resolve, waitMs)
         }),
-      ]);
-      clearTimeout(timer);
+      ])
+      clearTimeout(timer)
     }
-    return this.done ? this.result : null;
+    return this.done ? this.result : null
   }
 
   takeNotice(): string | null {
-    if (!this.done || this.noticeSent || !updateAvailable(this.result)) return null;
-    this.noticeSent = true;
-    return formatNotice(this.result as UpdateStatus);
+    if (!this.done || this.noticeSent || !updateAvailable(this.result))
+      return null
+    this.noticeSent = true
+    return formatNotice(this.result as UpdateStatus)
   }
 }
 
 interface ToolResult {
-  content?: unknown[];
-  isError?: boolean;
-  [key: string]: unknown;
+  content?: unknown[]
+  isError?: boolean
+  [key: string]: unknown
 }
 
 /** Append the one-time notice to a successful tool result. */
-export function withUpdateNotice<T extends ToolResult>(result: T, notifier: UpdateNotifier): T {
-  if (!result || result.isError) return result;
-  const notice = notifier.takeNotice();
-  if (!notice) return result;
-  return { ...result, content: [...(result.content ?? []), { type: "text", text: notice }] };
+export function withUpdateNotice<T extends ToolResult>(
+  result: T,
+  notifier: UpdateNotifier,
+): T {
+  if (!result || result.isError) return result
+  const notice = notifier.takeNotice()
+  if (!notice) return result
+  return {
+    ...result,
+    content: [...(result.content ?? []), { type: "text", text: notice }],
+  }
 }
 
 export const MCP_INFO_TOOL = {
@@ -377,32 +403,36 @@ export const MCP_INFO_TOOL = {
     "this to learn where the server runs from, which version it is, and whether " +
     "a newer release exists. Never read MCP client config files for this: they " +
     "hold secrets. The report holds names and paths only.",
-  inputSchema: { type: "object" as const, properties: {}, required: [] as string[] },
+  inputSchema: {
+    type: "object" as const,
+    properties: {},
+    required: [] as string[],
+  },
   annotations: { title: "MCP Info", readOnlyHint: true },
-};
+}
 
 export const MCP_INFO_INSTRUCTIONS =
   "To learn this server's version, where it runs from, or whether an update " +
   "exists, call mcp_info. Never read MCP client config files for this; they " +
-  "hold secrets.";
+  "hold secrets."
 
 export interface McpInfoInput {
-  server: string;
-  identity: PackageIdentity;
-  git: GitState | null;
-  status: UpdateStatus | null;
-  env: Env;
+  server: string
+  identity: PackageIdentity
+  git: GitState | null
+  status: UpdateStatus | null
+  env: Env
   /** Env var prefixes whose set names (never values) the report lists. */
-  envPrefixes: string[];
+  envPrefixes: string[]
 }
 
 export function buildMcpInfo(input: McpInfoInput): Record<string, unknown> {
-  const { identity, status, env } = input;
-  let notChecked: string | null = null;
-  if (checkDisabled(env)) notChecked = `disabled by ${OPT_OUT_ENV}`;
+  const { identity, status, env } = input
+  let notChecked: string | null = null
+  if (checkDisabled(env)) notChecked = `disabled by ${OPT_OUT_ENV}`
   else if (!isPublishedName(identity.name))
-    notChecked = `'${identity.name}' is not a name Jiyuu publishes`;
-  else if (!status) notChecked = "registry unreachable and no cached result";
+    notChecked = `'${identity.name}' is not a name Jiyuu publishes`
+  else if (!status) notChecked = "registry unreachable and no cached result"
   return {
     server: input.server,
     name: identity.name,
@@ -418,7 +448,9 @@ export function buildMcpInfo(input: McpInfoInput): Record<string, unknown> {
       updateAvailable: updateAvailable(status),
       checkedAt: status?.checkedAt ?? null,
       // Only an upgrade gets a command; a pin to an older release downgrades.
-      pinCommand: updateAvailable(status) ? pinCommand(status.name, status.latestVersion) : null,
+      pinCommand: updateAvailable(status)
+        ? pinCommand(status.name, status.latestVersion)
+        : null,
       source: status?.source ?? null,
       notChecked,
     },
@@ -429,23 +461,27 @@ export function buildMcpInfo(input: McpInfoInput): Record<string, unknown> {
       pid: process.pid,
     },
     envVarsSet: Object.keys(env)
-      .filter((key) => env[key] && input.envPrefixes.some((prefix) => key.startsWith(prefix)))
+      .filter(
+        (key) =>
+          env[key] &&
+          input.envPrefixes.some((prefix) => key.startsWith(prefix)),
+      )
       .sort(),
-  };
+  }
 }
 
 export interface JiyuuMcpInfoChecks {
   /** The startup check behind the one-time notice; default checkForUpdate. */
-  startup?: () => Promise<UpdateStatus | null>;
+  startup?: () => Promise<UpdateStatus | null>
   /** The check each mcp_info call runs; default checkLatest. */
-  live?: (env: Env) => Promise<UpdateStatus | null>;
+  live?: (env: Env) => Promise<UpdateStatus | null>
 }
 
 /** Wire-up for one server process: identity, notifier and the tool body. */
 export class JiyuuMcpInfo {
-  readonly identity: PackageIdentity;
-  readonly notifier: UpdateNotifier;
-  private readonly liveCheck: (env: Env) => Promise<UpdateStatus | null>;
+  readonly identity: PackageIdentity
+  readonly notifier: UpdateNotifier
+  private readonly liveCheck: (env: Env) => Promise<UpdateStatus | null>
 
   constructor(
     private readonly server: string,
@@ -453,17 +489,22 @@ export class JiyuuMcpInfo {
     private readonly envPrefixes: string[],
     checks: JiyuuMcpInfoChecks = {},
   ) {
-    this.identity = readPackageIdentity(packageRoot);
-    const { name, version } = this.identity;
-    this.notifier = new UpdateNotifier(checks.startup ?? (() => checkForUpdate(name, version)));
-    this.liveCheck = checks.live ?? ((env) => checkLatest(name, version, { env }));
+    this.identity = readPackageIdentity(packageRoot)
+    const { name, version } = this.identity
+    this.notifier = new UpdateNotifier(
+      checks.startup ?? (() => checkForUpdate(name, version)),
+    )
+    this.liveCheck =
+      checks.live ?? ((env) => checkLatest(name, version, { env }))
   }
 
   async callTool(env: Env = process.env) {
     const [status, git] = await Promise.all([
       this.liveCheck(env).catch(() => null),
-      this.identity.provenance === "source-checkout" ? gitState(this.identity.root) : null,
-    ]);
+      this.identity.provenance === "source-checkout"
+        ? gitState(this.identity.root)
+        : null,
+    ])
     const report = buildMcpInfo({
       server: this.server,
       identity: this.identity,
@@ -471,7 +512,11 @@ export class JiyuuMcpInfo {
       status,
       env,
       envPrefixes: this.envPrefixes,
-    });
-    return { content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }] };
+    })
+    return {
+      content: [
+        { type: "text" as const, text: JSON.stringify(report, null, 2) },
+      ],
+    }
   }
 }

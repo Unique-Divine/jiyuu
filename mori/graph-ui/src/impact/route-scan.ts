@@ -32,27 +32,27 @@
  * exactly as in the reference.
  */
 
-import { isRouteSource, readRoutes } from '../provider/route-reader';
-import type { RouteRef } from '../core/intelligence-provider';
+import type { RouteRef } from "../core/intelligence-provider"
+import { isRouteSource, readRoutes } from "../provider/route-reader"
 
 /** How many source files one scan opens. A bound on cost, not on correctness. */
-export const MAX_ROUTE_SCAN_FILES = 40;
+export const MAX_ROUTE_SCAN_FILES = 40
 
 /** What one file's text was, and whether all of it arrived. */
 export interface ScannedSource {
-    source: string;
-    truncated: boolean;
+  source: string
+  truncated: boolean
 }
 
 /** What a scan found and what it did not look at. */
 export interface RouteScan {
-    routes: RouteRef[];
-    /** Files whose text was actually read. */
-    scanned: number;
-    /** The cap, when it was reached. Absent when every candidate was opened. */
-    cappedAt?: number;
-    /** Files whose text arrived incomplete, so a registration past the cut is missing. */
-    truncatedFiles: number;
+  routes: RouteRef[]
+  /** Files whose text was actually read. */
+  scanned: number
+  /** The cap, when it was reached. Absent when every candidate was opened. */
+  cappedAt?: number
+  /** Files whose text arrived incomplete, so a registration past the cut is missing. */
+  truncatedFiles: number
 }
 
 /**
@@ -65,34 +65,34 @@ export interface RouteScan {
  * finding about the repository.
  */
 export async function scanRoutes(
-    files: readonly string[],
-    read: (filePath: string) => Promise<ScannedSource | undefined>,
-    cap = MAX_ROUTE_SCAN_FILES,
+  files: readonly string[],
+  read: (filePath: string) => Promise<ScannedSource | undefined>,
+  cap = MAX_ROUTE_SCAN_FILES,
 ): Promise<RouteScan> {
-    const candidates = files.filter(isRouteSource);
-    const opened = candidates.slice(0, cap);
-    const routes: RouteRef[] = [];
-    let scanned = 0;
-    let truncatedFiles = 0;
-    for (const filePath of opened) {
-        const text = await read(filePath).catch(() => undefined);
-        if (text === undefined) {
-            continue;
-        }
-        scanned += 1;
-        if (text.truncated) {
-            truncatedFiles += 1;
-        }
-        for (const route of readRoutes(text.source, filePath)) {
-            routes.push({ ...route, filePath, origin: 'source' });
-        }
+  const candidates = files.filter(isRouteSource)
+  const opened = candidates.slice(0, cap)
+  const routes: RouteRef[] = []
+  let scanned = 0
+  let truncatedFiles = 0
+  for (const filePath of opened) {
+    const text = await read(filePath).catch(() => undefined)
+    if (text === undefined) {
+      continue
     }
-    return {
-        routes,
-        scanned,
-        ...(candidates.length > opened.length ? { cappedAt: cap } : {}),
-        truncatedFiles,
-    };
+    scanned += 1
+    if (text.truncated) {
+      truncatedFiles += 1
+    }
+    for (const route of readRoutes(text.source, filePath)) {
+      routes.push({ ...route, filePath, origin: "source" })
+    }
+  }
+  return {
+    routes,
+    scanned,
+    ...(candidates.length > opened.length ? { cappedAt: cap } : {}),
+    truncatedFiles,
+  }
 }
 
 /**
@@ -104,16 +104,21 @@ export async function scanRoutes(
  * the scan wins a tie because it is the reading that knows where the
  * registration is written, which is what a reader clicks on.
  */
-export function mergeRoutes(scanned: readonly RouteRef[], fromIndex: readonly RouteRef[]): RouteRef[] {
-    const seen = new Set(scanned.map((route) => `${route.method ?? ''} ${route.path}`));
-    const out = [...scanned];
-    for (const route of fromIndex) {
-        const key = `${route.method ?? ''} ${route.path}`;
-        if (route.path.length === 0 || seen.has(key)) {
-            continue;
-        }
-        seen.add(key);
-        out.push(route);
+export function mergeRoutes(
+  scanned: readonly RouteRef[],
+  fromIndex: readonly RouteRef[],
+): RouteRef[] {
+  const seen = new Set(
+    scanned.map((route) => `${route.method ?? ""} ${route.path}`),
+  )
+  const out = [...scanned]
+  for (const route of fromIndex) {
+    const key = `${route.method ?? ""} ${route.path}`
+    if (route.path.length === 0 || seen.has(key)) {
+      continue
     }
-    return out;
+    seen.add(key)
+    out.push(route)
+  }
+  return out
 }

@@ -83,36 +83,35 @@
  * Beweislauf misst, ist genau die Zahl, die den Koerper bewegt hat.
  */
 
-import type { JSX } from 'react';
-import { useEffect, useMemo, useRef } from 'react';
-import { Html } from '@react-three/drei';
-import { useFrame } from '@react-three/fiber';
-import * as THREE from 'three';
-
-import { hashOf } from '../agents/agent-colors';
-import type { ActorView } from '../agents/agent-view';
-import type { WorkKind } from '../agents/agent-event';
-import { agentStrings as text } from '../agents/agent-strings';
+import { Html } from "@react-three/drei"
+import { useFrame } from "@react-three/fiber"
+import type { JSX } from "react"
+import { useEffect, useMemo, useRef } from "react"
+import * as THREE from "three"
+import { hashOf } from "../agents/agent-colors"
+import type { WorkKind } from "../agents/agent-event"
 import {
-    COMET_TAIL_FADE_MS,
-    COMET_TAIL_POINTS,
-    TRAIL_SEGMENT_CAP,
-    TRANSITION_MS,
-    bendSignOf,
-    controlPointOf,
-    distanceFromChord,
-    easeInOutCubic,
-    pulseScaleAt,
-    transitionPointAt,
-} from '../agents/agent-motion';
-import type { MotionPoint } from '../agents/agent-motion';
+  bendSignOf,
+  COMET_TAIL_FADE_MS,
+  COMET_TAIL_POINTS,
+  controlPointOf,
+  distanceFromChord,
+  easeInOutCubic,
+  pulseScaleAt,
+  TRAIL_SEGMENT_CAP,
+  TRANSITION_MS,
+  transitionPointAt,
+} from "../agents/agent-motion"
+import type { MotionPoint } from "../agents/agent-motion"
+import { agentStrings as text } from "../agents/agent-strings"
+import type { ActorView } from "../agents/agent-view"
 
 /** Wie ein Koerper kreist, je Art der Arbeit. */
 export interface OrbitShape {
-    /** Der Bahnradius, in Welteinheiten. */
-    radius: number;
-    /** Wie lange eine Umkreisung dauert, in Millisekunden. */
-    periodMs: number;
+  /** Der Bahnradius, in Welteinheiten. */
+  radius: number
+  /** Wie lange eine Umkreisung dauert, in Millisekunden. */
+  periodMs: number
 }
 
 /**
@@ -125,12 +124,12 @@ export interface OrbitShape {
  * die Umlaufzeit weniger als die Haelfte.
  */
 export const ORBITS: Readonly<Record<WorkKind, OrbitShape>> = {
-    read: { radius: 34, periodMs: 7000 },
-    write: { radius: 15, periodMs: 2600 },
-    search: { radius: 34, periodMs: 4200 },
-    test: { radius: 18, periodMs: 3200 },
-    other: { radius: 24, periodMs: 5200 },
-};
+  read: { radius: 34, periodMs: 7000 },
+  write: { radius: 15, periodMs: 2600 },
+  search: { radius: 34, periodMs: 4200 },
+  test: { radius: 18, periodMs: 3200 },
+  other: { radius: 24, periodMs: 5200 },
+}
 
 /**
  * Die Zeichenreihenfolge der Spur.
@@ -139,7 +138,7 @@ export const ORBITS: Readonly<Record<WorkKind, OrbitShape>> = {
  * liegt. Das ist die harte Haelfte der Zusicherung aus AC2; die weiche ist der
  * gestrichelte Strich, und die dritte ist der Satz in der Legende.
  */
-export const TRAIL_RENDER_ORDER = -2;
+export const TRAIL_RENDER_ORDER = -2
 
 /**
  * Der Winkel jedes Koerpers, in Grad, aus dem zuletzt gezeichneten Bild.
@@ -148,39 +147,39 @@ export const TRAIL_RENDER_ORDER = -2;
  * React-Zustand daraus waere ein Neurendern des Baums sechzig Mal je Sekunde
  * fuer eine Zahl, die nichts zeichnet.
  */
-export const agentAngles: Record<string, number> = {};
+export const agentAngles: Record<string, number> = {}
 
 /** Die Weltposition jedes Koerpers aus demselben Bild. */
-export const agentPositions: Record<string, MotionPoint> = {};
+export const agentPositions: Record<string, MotionPoint> = {}
 
 /** Wie gross der Koerper in diesem Bild gezeichnet wurde, als Vielfaches. */
-export const agentPulseScale: Record<string, number> = {};
+export const agentPulseScale: Record<string, number> = {}
 
 /** Wie viele Punkte der Schweif dieses Akteurs gerade traegt. */
-export const agentTails: Record<string, number> = {};
+export const agentTails: Record<string, number> = {}
 
 /** Ein aufgezeichneter Punkt eines Fluges. */
 export interface MotionSample extends MotionPoint {
-    /** Millisekunden seit dem Beginn des Fluges. */
-    t: number;
+  /** Millisekunden seit dem Beginn des Fluges. */
+  t: number
 }
 
 /** Ein Flug, so wie er wirklich geflogen wurde. */
 export interface MotionTrace {
-    actor: string;
-    fromNode: number;
-    toNode: number;
-    from: MotionPoint;
-    to: MotionPoint;
-    durationMs: number;
-    done: boolean;
-    /** Die Punkte des Fluges, in der Reihenfolge der Bilder. */
-    samples: MotionSample[];
-    /**
-     * Der groesste Abstand der Bahn von der geraden Verbindung, als Anteil der
-     * Sehnenlaenge. Gerechnet aus denselben Punkten, die gezeichnet wurden.
-     */
-    curvature: number;
+  actor: string
+  fromNode: number
+  toNode: number
+  from: MotionPoint
+  to: MotionPoint
+  durationMs: number
+  done: boolean
+  /** Die Punkte des Fluges, in der Reihenfolge der Bilder. */
+  samples: MotionSample[]
+  /**
+   * Der groesste Abstand der Bahn von der geraden Verbindung, als Anteil der
+   * Sehnenlaenge. Gerechnet aus denselben Punkten, die gezeichnet wurden.
+   */
+  curvature: number
 }
 
 /**
@@ -191,28 +190,34 @@ export interface MotionTrace {
  * nachzufragen hiesse, die Messung an der Antwortzeit einer Fernsteuerung
  * aufzuhaengen; hier steht, was das Bild getan hat.
  */
-export const agentMotion: Record<string, MotionTrace> = {};
+export const agentMotion: Record<string, MotionTrace> = {}
 
 /** Hoechstens so viele Punkte je Flug werden aufgezeichnet. */
-export const MOTION_SAMPLE_CAP = 160;
+export const MOTION_SAMPLE_CAP = 160
 
 /** Wo die Kamera im zuletzt gezeichneten Bild stand. */
 export const agentCamera: { position: MotionPoint; at: number } = {
-    position: { x: 0, y: 0, z: 0 },
-    at: 0,
-};
+  position: { x: 0, y: 0, z: 0 },
+  at: 0,
+}
 
 /** Die Zeichenreihenfolgen der Szene, fuer die Messung "die Spur liegt darunter". */
 export const agentRenderOrders: {
-    trail: number;
-    /** Die kleinste Zeichenreihenfolge aller anderen sichtbaren Objekte. */
-    others: number;
-    objects: number;
-    /** Wie viele Spurlinien gerade in der Szene haengen. */
-    trails: number;
-    /** Strich und Luecke der Spur, in Welteinheiten. Null heisst: durchgezogen. */
-    dash: [number, number];
-} = { trail: TRAIL_RENDER_ORDER, others: 0, objects: 0, trails: 0, dash: [0, 0] };
+  trail: number
+  /** Die kleinste Zeichenreihenfolge aller anderen sichtbaren Objekte. */
+  others: number
+  objects: number
+  /** Wie viele Spurlinien gerade in der Szene haengen. */
+  trails: number
+  /** Strich und Luecke der Spur, in Welteinheiten. Null heisst: durchgezogen. */
+  dash: [number, number]
+} = {
+  trail: TRAIL_RENDER_ORDER,
+  others: 0,
+  objects: 0,
+  trails: 0,
+  dash: [0, 0],
+}
 
 /**
  * Wie weit zwei Bahnen um DENSELBEN Knoten mindestens auseinanderliegen.
@@ -225,18 +230,18 @@ export const agentRenderOrders: {
  * Welteinheiten und gross genug, dass die Koerper auch in der weitesten
  * Uebersicht dieser Fixture getrennt bleiben.
  */
-export const ORBIT_SEPARATION = 34;
+export const ORBIT_SEPARATION = 34
 
 /** Der feste Versatz eines Akteurs auf seiner Bahn, in Grad. */
 export function phaseOf(id: string): number {
-    return hashOf(id) % 360;
+  return hashOf(id) % 360
 }
 
 /** Der Winkel dieses Akteurs zu dieser Zeit, in Grad. */
 export function angleAt(id: string, kind: WorkKind, elapsedMs: number): number {
-    const orbit = ORBITS[kind];
-    const turns = elapsedMs / orbit.periodMs;
-    return (phaseOf(id) + turns * 360) % 360;
+  const orbit = ORBITS[kind]
+  const turns = elapsedMs / orbit.periodMs
+  return (phaseOf(id) + turns * 360) % 360
 }
 
 /**
@@ -250,27 +255,32 @@ export function angleAt(id: string, kind: WorkKind, elapsedMs: number): number {
  * Reload genau so aus wie vorher.
  */
 export function orbitRadii(actors: readonly ActorView[]): Map<string, number> {
-    const out = new Map<string, number>();
-    const groups = new Map<number, ActorView[]>();
-    for (const actor of actors) {
-        const id = actor.node?.id;
-        if (id === undefined) {
-            continue;
-        }
-        groups.set(id, [...(groups.get(id) ?? []), actor]);
+  const out = new Map<string, number>()
+  const groups = new Map<number, ActorView[]>()
+  for (const actor of actors) {
+    const id = actor.node?.id
+    if (id === undefined) {
+      continue
     }
-    for (const group of groups.values()) {
-        const ordered = [...group].sort((a, b) =>
-            ORBITS[a.kind].radius - ORBITS[b.kind].radius
-            || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        let last = Number.NEGATIVE_INFINITY;
-        for (const actor of ordered) {
-            const radius = Math.max(ORBITS[actor.kind].radius, last + ORBIT_SEPARATION);
-            out.set(actor.id, radius);
-            last = radius;
-        }
+    groups.set(id, [...(groups.get(id) ?? []), actor])
+  }
+  for (const group of groups.values()) {
+    const ordered = [...group].sort(
+      (a, b) =>
+        ORBITS[a.kind].radius - ORBITS[b.kind].radius ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    let last = Number.NEGATIVE_INFINITY
+    for (const actor of ordered) {
+      const radius = Math.max(
+        ORBITS[actor.kind].radius,
+        last + ORBIT_SEPARATION,
+      )
+      out.set(actor.id, radius)
+      last = radius
     }
-    return out;
+  }
+  return out
 }
 
 /**
@@ -285,47 +295,51 @@ export function orbitRadii(actors: readonly ActorView[]): Map<string, number> {
  * durchlaufen waere ein Preis fuer eine Zahl, die sich nicht aendert.
  */
 function SceneProbe(): null {
-    const scanned = useRef(0);
-    useFrame((state) => {
-        agentCamera.position = {
-            x: state.camera.position.x,
-            y: state.camera.position.y,
-            z: state.camera.position.z,
-        };
-        agentCamera.at = Date.now();
-        const now = state.clock.getElapsedTime() * 1000;
-        if (now - scanned.current < 1000) {
-            return;
-        }
-        scanned.current = now;
-        let others = Number.POSITIVE_INFINITY;
-        let objects = 0;
-        let trails = 0;
-        let dash: [number, number] = [0, 0];
-        state.scene.traverse((object) => {
-            const drawable = object as THREE.Mesh;
-            if (drawable.isMesh !== true && (object as THREE.Line).isLine !== true
-                && (object as THREE.Points).isPoints !== true) {
-                return;
-            }
-            objects += 1;
-            if (object.name === 'atlas-agent-trail') {
-                trails += 1;
-                const material = (object as THREE.Line).material as THREE.LineDashedMaterial;
-                dash = [material.dashSize ?? 0, material.gapSize ?? 0];
-                return;
-            }
-            if (object.name === 'atlas-agent-tail') {
-                return;
-            }
-            others = Math.min(others, object.renderOrder);
-        });
-        agentRenderOrders.others = Number.isFinite(others) ? others : 0;
-        agentRenderOrders.objects = objects;
-        agentRenderOrders.trails = trails;
-        agentRenderOrders.dash = dash;
-    }, -1);
-    return null;
+  const scanned = useRef(0)
+  useFrame((state) => {
+    agentCamera.position = {
+      x: state.camera.position.x,
+      y: state.camera.position.y,
+      z: state.camera.position.z,
+    }
+    agentCamera.at = Date.now()
+    const now = state.clock.getElapsedTime() * 1000
+    if (now - scanned.current < 1000) {
+      return
+    }
+    scanned.current = now
+    let others = Number.POSITIVE_INFINITY
+    let objects = 0
+    let trails = 0
+    let dash: [number, number] = [0, 0]
+    state.scene.traverse((object) => {
+      const drawable = object as THREE.Mesh
+      if (
+        drawable.isMesh !== true &&
+        (object as THREE.Line).isLine !== true &&
+        (object as THREE.Points).isPoints !== true
+      ) {
+        return
+      }
+      objects += 1
+      if (object.name === "atlas-agent-trail") {
+        trails += 1
+        const material = (object as THREE.Line)
+          .material as THREE.LineDashedMaterial
+        dash = [material.dashSize ?? 0, material.gapSize ?? 0]
+        return
+      }
+      if (object.name === "atlas-agent-tail") {
+        return
+      }
+      others = Math.min(others, object.renderOrder)
+    })
+    agentRenderOrders.others = Number.isFinite(others) ? others : 0
+    agentRenderOrders.objects = objects
+    agentRenderOrders.trails = trails
+    agentRenderOrders.dash = dash
+  }, -1)
+  return null
 }
 
 /**
@@ -336,408 +350,448 @@ function SceneProbe(): null {
  * Linie, die in jedem Bild ihre Punkte bekaeme, waere ein Puffer-Upload je Bild
  * fuer eine Geometrie, die zwischen zwei Ereignissen genau gleich bleibt.
  */
-function AgentTrail(props: { actor: ActorView; limit: number }): JSX.Element | null {
-    const { actor } = props;
-    const nodes = actor.trail.slice(0, Math.max(0, props.limit));
-    const key = nodes.map((node) => node.id).join(',');
+function AgentTrail(props: {
+  actor: ActorView
+  limit: number
+}): JSX.Element | null {
+  const { actor } = props
+  const nodes = actor.trail.slice(0, Math.max(0, props.limit))
+  const key = nodes.map((node) => node.id).join(",")
 
-    const line = useMemo(() => {
-        const points = nodes.map((node) => new THREE.Vector3(node.x, node.y, node.z));
-        const geometry = new THREE.BufferGeometry().setFromPoints(points);
-        /*
-         * Fein, gestrichelt, und dunkel genug, dass die Nachbearbeitung sie
-         * nicht aufblendet.
-         *
-         * Der Bloom-Durchgang der Szene greift ab einer Leuchtdichte von 0.3
-         * (GraphScene.tsx, luminanceThreshold). Bei halber Deckkraft liegt eine
-         * Agentenfarbe darueber, und die Spur leuchtete dann heller als die
-         * echten Kanten des Graphen: das Gegenteil der Zusicherung aus AC2. Bei
-         * 0.3 bleibt sie unter der Schwelle, und der Unterschied zwischen "eine
-         * Beziehung im Code" und "ein Weg, den jemand gegangen ist" bleibt am
-         * Bild ablesbar.
-         */
-        const material = new THREE.LineDashedMaterial({
-            color: new THREE.Color(actor.color),
-            dashSize: 8,
-            gapSize: 10,
-            transparent: true,
-            opacity: 0.3,
-            depthWrite: false,
-        });
-        const object = new THREE.Line(geometry, material);
-        object.name = 'atlas-agent-trail';
-        object.renderOrder = TRAIL_RENDER_ORDER;
-        object.computeLineDistances();
-        return object;
-        // Die Punkte haengen an der Liste der Knoten; `key` ist genau sie.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [key, actor.color]);
+  const line = useMemo(() => {
+    const points = nodes.map(
+      (node) => new THREE.Vector3(node.x, node.y, node.z),
+    )
+    const geometry = new THREE.BufferGeometry().setFromPoints(points)
+    /*
+     * Fein, gestrichelt, und dunkel genug, dass die Nachbearbeitung sie
+     * nicht aufblendet.
+     *
+     * Der Bloom-Durchgang der Szene greift ab einer Leuchtdichte von 0.3
+     * (GraphScene.tsx, luminanceThreshold). Bei halber Deckkraft liegt eine
+     * Agentenfarbe darueber, und die Spur leuchtete dann heller als die
+     * echten Kanten des Graphen: das Gegenteil der Zusicherung aus AC2. Bei
+     * 0.3 bleibt sie unter der Schwelle, und der Unterschied zwischen "eine
+     * Beziehung im Code" und "ein Weg, den jemand gegangen ist" bleibt am
+     * Bild ablesbar.
+     */
+    const material = new THREE.LineDashedMaterial({
+      color: new THREE.Color(actor.color),
+      dashSize: 8,
+      gapSize: 10,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+    })
+    const object = new THREE.Line(geometry, material)
+    object.name = "atlas-agent-trail"
+    object.renderOrder = TRAIL_RENDER_ORDER
+    object.computeLineDistances()
+    return object
+    // Die Punkte haengen an der Liste der Knoten; `key` ist genau sie.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, actor.color])
 
-    useEffect(() => () => {
-        line.geometry.dispose();
-        (line.material as THREE.Material).dispose();
-    }, [line]);
+  useEffect(
+    () => () => {
+      line.geometry.dispose()
+      ;(line.material as THREE.Material).dispose()
+    },
+    [line],
+  )
 
-    if (nodes.length < 2) {
-        return null;
-    }
-    return <primitive object={line} />;
+  if (nodes.length < 2) {
+    return null
+  }
+  return <primitive object={line} />
 }
 
 /** Die Wellen eines Schreib-Bruchs. Genau eine je Bruch, nicht eine je Ereignis. */
 function AgentWaves(props: { actor: ActorView }): JSX.Element | null {
-    const { actor } = props;
-    if (actor.waves.length === 0) {
-        return null;
-    }
-    return (
-        <>
-            {actor.waves.map((burst) => {
-                const node = actor.trail.find((entry) => entry.id === burst.nodeId)
-                    ?? (actor.node?.id === burst.nodeId ? actor.node : undefined);
-                if (node === undefined) {
-                    return null;
-                }
-                return (
-                    <Html
-                        key={burst.key}
-                        position={[node.x, node.y, node.z]}
-                        center
-                        style={{ pointerEvents: 'none' }}
-                        zIndexRange={[60, 10]}
-                    >
-                        <span
-                            className="atlas-agent-wave"
-                            data-testid="atlas-agent-wave"
-                            data-actor={actor.id}
-                            data-node={burst.nodeId}
-                            data-events={burst.events}
-                            style={{ ['--atlas-agent-color' as string]: actor.color }}
-                            aria-hidden="true"
-                        />
-                    </Html>
-                );
-            })}
-        </>
-    );
+  const { actor } = props
+  if (actor.waves.length === 0) {
+    return null
+  }
+  return (
+    <>
+      {actor.waves.map((burst) => {
+        const node =
+          actor.trail.find((entry) => entry.id === burst.nodeId) ??
+          (actor.node?.id === burst.nodeId ? actor.node : undefined)
+        if (node === undefined) {
+          return null
+        }
+        return (
+          <Html
+            key={burst.key}
+            position={[node.x, node.y, node.z]}
+            center
+            style={{ pointerEvents: "none" }}
+            zIndexRange={[60, 10]}
+          >
+            <span
+              className="atlas-agent-wave"
+              data-testid="atlas-agent-wave"
+              data-actor={actor.id}
+              data-node={burst.nodeId}
+              data-events={burst.events}
+              style={{ ["--atlas-agent-color" as string]: actor.color }}
+              aria-hidden="true"
+            />
+          </Html>
+        )
+      })}
+    </>
+  )
 }
 
 interface BodyEffects {
-    tails: boolean;
-    trails: boolean;
-    waves: boolean;
+  tails: boolean
+  trails: boolean
+  waves: boolean
 }
 
 function AgentBody(props: {
-    actor: ActorView;
-    radius: number;
-    effects: BodyEffects;
-    trailLimit: number;
+  actor: ActorView
+  radius: number
+  effects: BodyEffects
+  trailLimit: number
 }): JSX.Element | null {
-    const { actor } = props;
-    const group = useRef<THREE.Group | null>(null);
-    const core = useRef<HTMLSpanElement | null>(null);
-    const node = actor.node;
+  const { actor } = props
+  const group = useRef<THREE.Group | null>(null)
+  const core = useRef<HTMLSpanElement | null>(null)
+  const node = actor.node
+
+  /*
+   * Die gestrichelte Verbindung zum geprueften Bereich.
+   *
+   * Als `THREE.Line` und nicht als JSX-Element, weil sie ihre Punkte in jedem
+   * Bild neu bekommt: der Koerper wandert, das Ziel steht, und die Linie
+   * zwischen beiden ist genau zwei Punkte, die sich aendern. Ein `useMemo` ist
+   * die Stelle, an der genau ein Objekt daraus entsteht.
+   */
+  const line = useMemo(() => {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(6), 3),
+    )
+    const material = new THREE.LineDashedMaterial({
+      color: new THREE.Color(actor.color),
+      dashSize: 6,
+      gapSize: 6,
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+    })
+    return new THREE.Line(geometry, material)
+  }, [actor.color])
+
+  /* Der Kometenschweif: die letzten Punkte des Fluges, als eine Linie. */
+  const tail = useMemo(() => {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(COMET_TAIL_POINTS * 3), 3),
+    )
+    geometry.setDrawRange(0, 0)
+    const material = new THREE.LineBasicMaterial({
+      color: new THREE.Color(actor.color),
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    })
+    const object = new THREE.Line(geometry, material)
+    object.name = "atlas-agent-tail"
+    object.frustumCulled = false
+    return object
+  }, [actor.color])
+
+  useEffect(
+    () => () => {
+      line.geometry.dispose()
+      ;(line.material as THREE.Material).dispose()
+      tail.geometry.dispose()
+      ;(tail.material as THREE.Material).dispose()
+    },
+    [line, tail],
+  )
+
+  /* Was zwischen zwei Bildern erinnert werden muss. */
+  const seat = useRef<{
+    nodeId: number
+    position: MotionPoint
+    flight: { from: MotionPoint; startedAt: number; sign: number } | null
+    landedAt: number
+    tailPoints: MotionPoint[]
+    frozenElapsed: number | null
+    scale: number
+  }>({
+    nodeId: -1,
+    position: { x: 0, y: 0, z: 0 },
+    flight: null,
+    landedAt: -1,
+    tailPoints: [],
+    frozenElapsed: null,
+    scale: 1,
+  })
+
+  /*
+   * Der Takt. `-1` laesst diesen Rueckruf VOR dem von `Html` laufen, damit das
+   * DOM-Element die Position dieses Bildes bekommt und nicht die des
+   * vorigen. Eine negative Zahl uebernimmt den Renderloop nicht (das tut in
+   * react-three-fiber erst eine positive), sie ordnet nur ein.
+   */
+  useFrame((state) => {
+    if (node === undefined || group.current === null) {
+      return
+    }
+    const clockMs = state.clock.getElapsedTime() * 1000
+    const memory = seat.current
 
     /*
-     * Die gestrichelte Verbindung zum geprueften Bereich.
-     *
-     * Als `THREE.Line` und nicht als JSX-Element, weil sie ihre Punkte in jedem
-     * Bild neu bekommt: der Koerper wandert, das Ziel steht, und die Linie
-     * zwischen beiden ist genau zwei Punkte, die sich aendern. Ein `useMemo` ist
-     * die Stelle, an der genau ein Objekt daraus entsteht.
+     * Ruhe heisst Stillstand, und zwar an der Stelle, an der er
+     * aufgehoert hat. Ihn auf seinen Ausgangswinkel zu setzen waere ein
+     * Sprung, und ein Sprung ist eine Bewegung ohne Ereignis dahinter.
      */
-    const line = useMemo(() => {
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute(
-            'position',
-            new THREE.BufferAttribute(new Float32Array(6), 3),
-        );
-        const material = new THREE.LineDashedMaterial({
-            color: new THREE.Color(actor.color),
-            dashSize: 6,
-            gapSize: 6,
-            transparent: true,
-            opacity: 0.75,
-            depthWrite: false,
-        });
-        return new THREE.Line(geometry, material);
-    }, [actor.color]);
+    if (actor.idle) {
+      memory.frozenElapsed = memory.frozenElapsed ?? clockMs
+    } else {
+      memory.frozenElapsed = null
+    }
+    const elapsed = memory.frozenElapsed ?? clockMs
 
-    /* Der Kometenschweif: die letzten Punkte des Fluges, als eine Linie. */
-    const tail = useMemo(() => {
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute(
-            'position',
-            new THREE.BufferAttribute(new Float32Array(COMET_TAIL_POINTS * 3), 3),
-        );
-        geometry.setDrawRange(0, 0);
-        const material = new THREE.LineBasicMaterial({
-            color: new THREE.Color(actor.color),
-            transparent: true,
-            opacity: 0.85,
-            depthWrite: false,
-        });
-        const object = new THREE.Line(geometry, material);
-        object.name = 'atlas-agent-tail';
-        object.frustumCulled = false;
-        return object;
-    }, [actor.color]);
-
-    useEffect(() => () => {
-        line.geometry.dispose();
-        (line.material as THREE.Material).dispose();
-        tail.geometry.dispose();
-        (tail.material as THREE.Material).dispose();
-    }, [line, tail]);
-
-    /* Was zwischen zwei Bildern erinnert werden muss. */
-    const seat = useRef<{
-        nodeId: number;
-        position: MotionPoint;
-        flight: { from: MotionPoint; startedAt: number; sign: number } | null;
-        landedAt: number;
-        tailPoints: MotionPoint[];
-        frozenElapsed: number | null;
-        scale: number;
-    }>({
-        nodeId: -1,
-        position: { x: 0, y: 0, z: 0 },
-        flight: null,
-        landedAt: -1,
-        tailPoints: [],
-        frozenElapsed: null,
-        scale: 1,
-    });
-
-    /*
-     * Der Takt. `-1` laesst diesen Rueckruf VOR dem von `Html` laufen, damit das
-     * DOM-Element die Position dieses Bildes bekommt und nicht die des
-     * vorigen. Eine negative Zahl uebernimmt den Renderloop nicht (das tut in
-     * react-three-fiber erst eine positive), sie ordnet nur ein.
-     */
-    useFrame((state) => {
-        if (node === undefined || group.current === null) {
-            return;
-        }
-        const clockMs = state.clock.getElapsedTime() * 1000;
-        const memory = seat.current;
-
-        /*
-         * Ruhe heisst Stillstand, und zwar an der Stelle, an der er
-         * aufgehoert hat. Ihn auf seinen Ausgangswinkel zu setzen waere ein
-         * Sprung, und ein Sprung ist eine Bewegung ohne Ereignis dahinter.
-         */
-        if (actor.idle) {
-            memory.frozenElapsed = memory.frozenElapsed ?? clockMs;
-        } else {
-            memory.frozenElapsed = null;
-        }
-        const elapsed = memory.frozenElapsed ?? clockMs;
-
-        const degrees = angleAt(actor.id, actor.kind, elapsed);
-        agentAngles[actor.id] = degrees;
-        const radians = (degrees * Math.PI) / 180;
-        const orbit: MotionPoint = {
-            x: node.x + Math.cos(radians) * props.radius,
-            y: node.y + Math.sin(radians) * props.radius,
-            z: node.z,
-        };
-
-        /* Ein neuer Ort ist ein Flug, und der erste Auftritt ist keiner. */
-        if (memory.nodeId !== node.id) {
-            if (memory.nodeId >= 0) {
-                const from = { ...memory.position };
-                memory.flight = {
-                    from,
-                    startedAt: clockMs,
-                    sign: bendSignOf(hashOf(actor.id)),
-                };
-                memory.tailPoints = [from];
-                agentMotion[actor.id] = {
-                    actor: actor.id,
-                    fromNode: memory.nodeId,
-                    toNode: node.id,
-                    from,
-                    to: { ...orbit },
-                    durationMs: TRANSITION_MS,
-                    done: false,
-                    /*
-                     * Leer, weil der Punkt bei `t = 0` noch in DIESEM Bild
-                     * dazukommt: der Flug faengt unten in derselben Runde an.
-                     * Ihn hier schon einzutragen ergaebe zwei Punkte fuer
-                     * denselben Augenblick, und eine Reihe mit zwei Zeiten null
-                     * sieht aus wie ein Koerper, der an zwei Orten war.
-                     */
-                    samples: [],
-                    curvature: 0,
-                };
-            }
-            memory.nodeId = node.id;
-        }
-
-        let position = orbit;
-        const flight = memory.flight;
-        if (flight !== null) {
-            const t = (clockMs - flight.startedAt) / TRANSITION_MS;
-            const trace = agentMotion[actor.id];
-            if (t >= 1) {
-                memory.flight = null;
-                memory.landedAt = clockMs;
-                if (trace !== undefined && !trace.done) {
-                    trace.to = { ...orbit };
-                    trace.samples.push({ t: TRANSITION_MS, ...orbit });
-                    trace.durationMs = clockMs - flight.startedAt;
-                    trace.done = true;
-                    const chord = Math.hypot(trace.to.x - trace.from.x, trace.to.y - trace.from.y);
-                    trace.curvature = chord === 0
-                        ? 0
-                        : Number((Math.max(...trace.samples.map((sample) =>
-                            distanceFromChord(sample, trace.from, trace.to))) / chord).toFixed(5));
-                }
-            } else {
-                const control = controlPointOf(flight.from, orbit, flight.sign);
-                position = transitionPointAt(flight.from, orbit, control, easeInOutCubic(t));
-                if (trace !== undefined && trace.samples.length < MOTION_SAMPLE_CAP) {
-                    trace.to = { ...orbit };
-                    trace.samples.push({ t: clockMs - flight.startedAt, ...position });
-                }
-                memory.tailPoints.push(position);
-                if (memory.tailPoints.length > COMET_TAIL_POINTS) {
-                    memory.tailPoints.shift();
-                }
-            }
-        }
-
-        memory.position = position;
-        agentPositions[actor.id] = position;
-        group.current.position.set(position.x, position.y, position.z);
-
-        /*
-         * Der Schweif laeuft nach dem Ankommen noch kurz aus und ist danach weg.
-         * Ein Schweif, der stehen bleibt, waere eine Bewegung, die schon vorbei
-         * ist.
-         */
-        const fading = memory.flight === null
-            && memory.landedAt >= 0
-            && clockMs - memory.landedAt < COMET_TAIL_FADE_MS;
-        if (memory.flight === null && !fading && memory.tailPoints.length > 0) {
-            memory.tailPoints = [];
-        }
-        if (props.effects.tails) {
-            const points = memory.tailPoints;
-            const positions = tail.geometry.getAttribute('position') as THREE.BufferAttribute;
-            for (let i = 0; i < points.length; i += 1) {
-                const point = points[i] as MotionPoint;
-                positions.setXYZ(i, point.x, point.y, point.z);
-            }
-            positions.needsUpdate = true;
-            tail.geometry.setDrawRange(0, points.length >= 2 ? points.length : 0);
-            (tail.material as THREE.LineBasicMaterial).opacity = fading
-                ? 0.85 * (1 - (clockMs - memory.landedAt) / COMET_TAIL_FADE_MS)
-                : 0.85;
-            agentTails[actor.id] = points.length >= 2 ? points.length : 0;
-        } else {
-            tail.geometry.setDrawRange(0, 0);
-            agentTails[actor.id] = 0;
-        }
-
-        /*
-         * Der Puls. Er wird auf das DOM-Element geschrieben und nicht als
-         * CSS-Animation gefahren, aus zwei Gruenden: der Takt haengt an einer
-         * gezaehlten Zahl und aendert sich mit ihr, und ein Akteur ohne
-         * Ereignisse bekommt so nachweisbar GAR KEINE Aenderung, statt einer
-         * Animation mit Ausschlag null.
-         */
-        const scale = pulseScaleAt(actor.pulse, elapsed);
-        if (core.current !== null && Math.abs(scale - memory.scale) > 0.001) {
-            core.current.style.transform = scale === 1 ? '' : `scale(${scale.toFixed(3)})`;
-            memory.scale = scale;
-        }
-        agentPulseScale[actor.id] = scale;
-
-        const target = actor.testedNode;
-        if (target !== undefined) {
-            const positions = line.geometry.getAttribute('position') as THREE.BufferAttribute;
-            positions.setXYZ(0, position.x, position.y, position.z);
-            positions.setXYZ(1, target.x, target.y, target.z);
-            positions.needsUpdate = true;
-            line.geometry.computeBoundingSphere();
-            line.computeLineDistances();
-        }
-    }, -1);
-
-    if (node === undefined) {
-        return null;
+    const degrees = angleAt(actor.id, actor.kind, elapsed)
+    agentAngles[actor.id] = degrees
+    const radians = (degrees * Math.PI) / 180
+    const orbit: MotionPoint = {
+      x: node.x + Math.cos(radians) * props.radius,
+      y: node.y + Math.sin(radians) * props.radius,
+      z: node.z,
     }
 
-    return (
-        <>
-            {props.effects.trails && <AgentTrail actor={actor} limit={props.trailLimit} />}
-            {actor.testedNode !== undefined && <primitive object={line} />}
-            {props.effects.tails && <primitive object={tail} />}
-            {props.effects.waves && <AgentWaves actor={actor} />}
-            <group ref={group} position={[node.x, node.y, node.z]}>
-                <Html center style={{ pointerEvents: 'none' }} zIndexRange={[80, 20]}>
-                    <span
-                        className="atlas-agent"
-                        data-testid="atlas-agent-body"
-                        data-actor={actor.id}
-                        data-kind={actor.kind}
-                        data-letter={actor.letter}
-                        data-you={actor.you}
-                        data-idle={actor.idle}
-                        data-color={actor.color}
-                        data-pulse-ms={actor.pulse.periodMs}
-                        data-pulse-events={actor.pulse.events}
-                        title={text.pulseTitle(actor.pulse.events, actor.pulse.periodMs)}
-                        style={{ ['--atlas-agent-color' as string]: actor.color }}
-                    >
-                        <span
-                            className="atlas-agent-core"
-                            data-testid="atlas-agent-core"
-                            ref={core}
-                            aria-hidden="true"
-                        />
-                        <span className="atlas-agent-letter" data-testid="atlas-agent-letter">
-                            {actor.letter}
-                        </span>
-                    </span>
-                </Html>
-            </group>
-            {!actor.idle && actor.ghostNodes.map((ghost) => (
-                <Html
-                    key={`${actor.id}-${ghost.id}`}
-                    position={[ghost.x, ghost.y, ghost.z]}
-                    center
-                    style={{ pointerEvents: 'none' }}
-                    zIndexRange={[70, 10]}
-                >
-                    <span
-                        className="atlas-agent-ghost"
-                        data-testid="atlas-agent-ghost"
-                        data-actor={actor.id}
-                        data-node={ghost.id}
-                        style={{ ['--atlas-agent-color' as string]: actor.color }}
-                        aria-hidden="true"
-                    />
-                </Html>
-            ))}
-        </>
-    );
+    /* Ein neuer Ort ist ein Flug, und der erste Auftritt ist keiner. */
+    if (memory.nodeId !== node.id) {
+      if (memory.nodeId >= 0) {
+        const from = { ...memory.position }
+        memory.flight = {
+          from,
+          startedAt: clockMs,
+          sign: bendSignOf(hashOf(actor.id)),
+        }
+        memory.tailPoints = [from]
+        agentMotion[actor.id] = {
+          actor: actor.id,
+          fromNode: memory.nodeId,
+          toNode: node.id,
+          from,
+          to: { ...orbit },
+          durationMs: TRANSITION_MS,
+          done: false,
+          /*
+           * Leer, weil der Punkt bei `t = 0` noch in DIESEM Bild
+           * dazukommt: der Flug faengt unten in derselben Runde an.
+           * Ihn hier schon einzutragen ergaebe zwei Punkte fuer
+           * denselben Augenblick, und eine Reihe mit zwei Zeiten null
+           * sieht aus wie ein Koerper, der an zwei Orten war.
+           */
+          samples: [],
+          curvature: 0,
+        }
+      }
+      memory.nodeId = node.id
+    }
+
+    let position = orbit
+    const flight = memory.flight
+    if (flight !== null) {
+      const t = (clockMs - flight.startedAt) / TRANSITION_MS
+      const trace = agentMotion[actor.id]
+      if (t >= 1) {
+        memory.flight = null
+        memory.landedAt = clockMs
+        if (trace !== undefined && !trace.done) {
+          trace.to = { ...orbit }
+          trace.samples.push({ t: TRANSITION_MS, ...orbit })
+          trace.durationMs = clockMs - flight.startedAt
+          trace.done = true
+          const chord = Math.hypot(
+            trace.to.x - trace.from.x,
+            trace.to.y - trace.from.y,
+          )
+          trace.curvature =
+            chord === 0
+              ? 0
+              : Number(
+                  (
+                    Math.max(
+                      ...trace.samples.map((sample) =>
+                        distanceFromChord(sample, trace.from, trace.to),
+                      ),
+                    ) / chord
+                  ).toFixed(5),
+                )
+        }
+      } else {
+        const control = controlPointOf(flight.from, orbit, flight.sign)
+        position = transitionPointAt(
+          flight.from,
+          orbit,
+          control,
+          easeInOutCubic(t),
+        )
+        if (trace !== undefined && trace.samples.length < MOTION_SAMPLE_CAP) {
+          trace.to = { ...orbit }
+          trace.samples.push({ t: clockMs - flight.startedAt, ...position })
+        }
+        memory.tailPoints.push(position)
+        if (memory.tailPoints.length > COMET_TAIL_POINTS) {
+          memory.tailPoints.shift()
+        }
+      }
+    }
+
+    memory.position = position
+    agentPositions[actor.id] = position
+    group.current.position.set(position.x, position.y, position.z)
+
+    /*
+     * Der Schweif laeuft nach dem Ankommen noch kurz aus und ist danach weg.
+     * Ein Schweif, der stehen bleibt, waere eine Bewegung, die schon vorbei
+     * ist.
+     */
+    const fading =
+      memory.flight === null &&
+      memory.landedAt >= 0 &&
+      clockMs - memory.landedAt < COMET_TAIL_FADE_MS
+    if (memory.flight === null && !fading && memory.tailPoints.length > 0) {
+      memory.tailPoints = []
+    }
+    if (props.effects.tails) {
+      const points = memory.tailPoints
+      const positions = tail.geometry.getAttribute(
+        "position",
+      ) as THREE.BufferAttribute
+      for (let i = 0; i < points.length; i += 1) {
+        const point = points[i] as MotionPoint
+        positions.setXYZ(i, point.x, point.y, point.z)
+      }
+      positions.needsUpdate = true
+      tail.geometry.setDrawRange(0, points.length >= 2 ? points.length : 0)
+      ;(tail.material as THREE.LineBasicMaterial).opacity = fading
+        ? 0.85 * (1 - (clockMs - memory.landedAt) / COMET_TAIL_FADE_MS)
+        : 0.85
+      agentTails[actor.id] = points.length >= 2 ? points.length : 0
+    } else {
+      tail.geometry.setDrawRange(0, 0)
+      agentTails[actor.id] = 0
+    }
+
+    /*
+     * Der Puls. Er wird auf das DOM-Element geschrieben und nicht als
+     * CSS-Animation gefahren, aus zwei Gruenden: der Takt haengt an einer
+     * gezaehlten Zahl und aendert sich mit ihr, und ein Akteur ohne
+     * Ereignisse bekommt so nachweisbar GAR KEINE Aenderung, statt einer
+     * Animation mit Ausschlag null.
+     */
+    const scale = pulseScaleAt(actor.pulse, elapsed)
+    if (core.current !== null && Math.abs(scale - memory.scale) > 0.001) {
+      core.current.style.transform =
+        scale === 1 ? "" : `scale(${scale.toFixed(3)})`
+      memory.scale = scale
+    }
+    agentPulseScale[actor.id] = scale
+
+    const target = actor.testedNode
+    if (target !== undefined) {
+      const positions = line.geometry.getAttribute(
+        "position",
+      ) as THREE.BufferAttribute
+      positions.setXYZ(0, position.x, position.y, position.z)
+      positions.setXYZ(1, target.x, target.y, target.z)
+      positions.needsUpdate = true
+      line.geometry.computeBoundingSphere()
+      line.computeLineDistances()
+    }
+  }, -1)
+
+  if (node === undefined) {
+    return null
+  }
+
+  return (
+    <>
+      {props.effects.trails && (
+        <AgentTrail actor={actor} limit={props.trailLimit} />
+      )}
+      {actor.testedNode !== undefined && <primitive object={line} />}
+      {props.effects.tails && <primitive object={tail} />}
+      {props.effects.waves && <AgentWaves actor={actor} />}
+      <group ref={group} position={[node.x, node.y, node.z]}>
+        <Html center style={{ pointerEvents: "none" }} zIndexRange={[80, 20]}>
+          <span
+            className="atlas-agent"
+            data-testid="atlas-agent-body"
+            data-actor={actor.id}
+            data-kind={actor.kind}
+            data-letter={actor.letter}
+            data-you={actor.you}
+            data-idle={actor.idle}
+            data-color={actor.color}
+            data-pulse-ms={actor.pulse.periodMs}
+            data-pulse-events={actor.pulse.events}
+            title={text.pulseTitle(actor.pulse.events, actor.pulse.periodMs)}
+            style={{ ["--atlas-agent-color" as string]: actor.color }}
+          >
+            <span
+              className="atlas-agent-core"
+              data-testid="atlas-agent-core"
+              ref={core}
+              aria-hidden="true"
+            />
+            <span
+              className="atlas-agent-letter"
+              data-testid="atlas-agent-letter"
+            >
+              {actor.letter}
+            </span>
+          </span>
+        </Html>
+      </group>
+      {!actor.idle &&
+        actor.ghostNodes.map((ghost) => (
+          <Html
+            key={`${actor.id}-${ghost.id}`}
+            position={[ghost.x, ghost.y, ghost.z]}
+            center
+            style={{ pointerEvents: "none" }}
+            zIndexRange={[70, 10]}
+          >
+            <span
+              className="atlas-agent-ghost"
+              data-testid="atlas-agent-ghost"
+              data-actor={actor.id}
+              data-node={ghost.id}
+              style={{ ["--atlas-agent-color" as string]: actor.color }}
+              aria-hidden="true"
+            />
+          </Html>
+        ))}
+    </>
+  )
 }
 
 export interface AgentLayerProps {
-    /** Die Akteure, die gezeichnet werden. Ohne Knoten wird nichts gezeichnet. */
-    actors: readonly ActorView[];
-    /**
-     * Was von den teuren Wirkungen gezeichnet wird.
-     *
-     * Aus den Einstellungen (W11b AC7b), einzeln abschaltbar. Fehlt die Prop,
-     * ist alles an: eine Ebene, die ohne Angabe weniger zeichnet, waere ein
-     * stiller Sparmodus.
-     */
-    effects?: BodyEffects | undefined;
+  /** Die Akteure, die gezeichnet werden. Ohne Knoten wird nichts gezeichnet. */
+  actors: readonly ActorView[]
+  /**
+   * Was von den teuren Wirkungen gezeichnet wird.
+   *
+   * Aus den Einstellungen (W11b AC7b), einzeln abschaltbar. Fehlt die Prop,
+   * ist alles an: eine Ebene, die ohne Angabe weniger zeichnet, waere ein
+   * stiller Sparmodus.
+   */
+  effects?: BodyEffects | undefined
 }
 
 /**
@@ -751,47 +805,47 @@ export interface AgentLayerProps {
  * daran haengen bleibt, steht weiter im Instrument, und das Instrument sagt es.
  */
 export function AgentLayer(props: AgentLayerProps): JSX.Element {
-    const drawn = useMemo(
-        () => props.actors.filter((actor) => actor.drawn),
-        [props.actors],
-    );
-    const radii = useMemo(() => orbitRadii(drawn), [drawn]);
-    const effects = props.effects ?? { tails: true, trails: true, waves: true };
+  const drawn = useMemo(
+    () => props.actors.filter((actor) => actor.drawn),
+    [props.actors],
+  )
+  const radii = useMemo(() => orbitRadii(drawn), [drawn])
+  const effects = props.effects ?? { tails: true, trails: true, waves: true }
 
-    /*
-     * Der Deckel der Spursegmente, von vorn vergeben.
-     *
-     * Die Akteure stehen in der Reihenfolge der juengsten Bewegung, also
-     * bekommt der, der zuletzt gearbeitet hat, seine ganze Spur, und der Rest
-     * so viel, wie uebrig ist. Nach dem Deckel bleibt der Koerper stehen und
-     * nur die Spur wird kuerzer.
-     */
-    const limits = useMemo(() => {
-        const out = new Map<string, number>();
-        let left = TRAIL_SEGMENT_CAP;
-        for (const actor of drawn) {
-            const wanted = Math.max(0, actor.trail.length - 1);
-            const given = Math.max(0, Math.min(wanted, left));
-            out.set(actor.id, given + 1);
-            left -= given;
-        }
-        return out;
-    }, [drawn]);
+  /*
+   * Der Deckel der Spursegmente, von vorn vergeben.
+   *
+   * Die Akteure stehen in der Reihenfolge der juengsten Bewegung, also
+   * bekommt der, der zuletzt gearbeitet hat, seine ganze Spur, und der Rest
+   * so viel, wie uebrig ist. Nach dem Deckel bleibt der Koerper stehen und
+   * nur die Spur wird kuerzer.
+   */
+  const limits = useMemo(() => {
+    const out = new Map<string, number>()
+    let left = TRAIL_SEGMENT_CAP
+    for (const actor of drawn) {
+      const wanted = Math.max(0, actor.trail.length - 1)
+      const given = Math.max(0, Math.min(wanted, left))
+      out.set(actor.id, given + 1)
+      left -= given
+    }
+    return out
+  }, [drawn])
 
-    return (
-        <group name="atlas-agent-layer">
-            <SceneProbe />
-            {drawn.map((actor) => (
-                <AgentBody
-                    key={actor.id}
-                    actor={actor}
-                    radius={radii.get(actor.id) ?? ORBITS[actor.kind].radius}
-                    effects={effects}
-                    trailLimit={limits.get(actor.id) ?? 0}
-                />
-            ))}
-        </group>
-    );
+  return (
+    <group name="atlas-agent-layer">
+      <SceneProbe />
+      {drawn.map((actor) => (
+        <AgentBody
+          key={actor.id}
+          actor={actor}
+          radius={radii.get(actor.id) ?? ORBITS[actor.kind].radius}
+          effects={effects}
+          trailLimit={limits.get(actor.id) ?? 0}
+        />
+      ))}
+    </group>
+  )
 }
 
-export default AgentLayer;
+export default AgentLayer

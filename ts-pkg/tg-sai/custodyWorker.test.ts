@@ -17,15 +17,20 @@ import {
   stableWorkerId,
   TICK_HEARTBEAT_MS,
 } from "./custodyWorker"
+import { addCustodyWorkerCommands } from "./custodyWorkerCli"
+import { MIN_CLOUD_RETRY_MS, PROVISIONING_BOT_ID } from "./provisioning"
+import type {
+  JournalRecord,
+  Member,
+  Progress,
+  Setup,
+  TelegramProvisioner,
+} from "./provisioning"
+import { CliProvisionCloud } from "./provisioningCloud"
 import { openStateDb } from "./state/db"
 import { HoldStore } from "./state/holds"
 import type { HoldGroup } from "./state/holds"
 import type { TelemetryEvent } from "./telemetry/db"
-import { addCustodyWorkerCommands } from "./custodyWorkerCli"
-import { MIN_CLOUD_RETRY_MS, PROVISIONING_BOT_ID } from "./provisioning"
-import type { JournalRecord, Member } from "./provisioning"
-import type { Progress, Setup, TelegramProvisioner } from "./provisioning"
-import { CliProvisionCloud } from "./provisioningCloud"
 
 function fixture() {
   let setup: Setup = {
@@ -343,7 +348,12 @@ test("worker.tick rows summarize the page and never throw", () => {
   ])
   const throwing = {
     ...telemetry,
-    sink: { ...telemetry.sink, record: () => { throw new Error("x") } },
+    sink: {
+      ...telemetry.sink,
+      record: () => {
+        throw new Error("x")
+      },
+    },
   }
   expect(() =>
     recordWorkerTick(throwing, {
@@ -622,8 +632,9 @@ test("a held setup whose retry released its claim is claimed before the hold is 
     retryAt: new Date(untilMs).toISOString(),
     error: "TG_SAI_HOLD_600",
   })
-  expect(f.calls.filter((c) => c === "claim" || c.startsWith("progress:")))
-    .toEqual(["claim", "progress:private-token"])
+  expect(
+    f.calls.filter((c) => c === "claim" || c.startsWith("progress:")),
+  ).toEqual(["claim", "progress:private-token"])
   expect(f.calls).not.toContain("telegram")
 })
 
@@ -956,9 +967,7 @@ test("a failing drain is reported in the tick, never thrown", async () => {
     state: "error",
     error: "provisioning_step_failed",
   })
-  expect(
-    shouldRecordTick({ result, nowMs: 1, lastRecordedMs: 0 }),
-  ).toBe(true)
+  expect(shouldRecordTick({ result, nowMs: 1, lastRecordedMs: 0 })).toBe(true)
   expect(
     shouldRecordTick({
       result: { ...result, background: { state: "idle" } },

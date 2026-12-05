@@ -18,18 +18,17 @@
  * Snapshot-Datei zu fuehren, die nur im Referenzprojekt einen Reviewer hat.
  */
 
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import type { SemanticIR } from '../core/semantic-ir';
-import { Facet } from '../twin/presentation-profile';
+import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import type { SemanticIR } from "../core/semantic-ir"
+import { Facet } from "../twin/presentation-profile"
 import type {
-    DepthLevel,
-    ResolvedPresentation,
-    TerminologyLevel,
-} from '../twin/presentation-profile';
-import type { TwinViewModel } from '../twin/render-model';
+  DepthLevel,
+  ResolvedPresentation,
+  TerminologyLevel,
+} from "../twin/presentation-profile"
+import type { TwinViewModel } from "../twin/render-model"
 
 /*
  * Der Pfad wird aus `import.meta.url` zusammengesetzt und NICHT ueber
@@ -38,53 +37,66 @@ import type { TwinViewModel } from '../twin/render-model';
  * der jsdom-Umgebung `http://localhost:3000/...` herauskaeme statt eines
  * Dateipfads. Gemessen, nicht vermutet.
  */
-const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'twin', '__fixtures__');
+const FIXTURE_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "twin",
+  "__fixtures__",
+)
 
 function readFixture(name: string): SemanticIR {
-    return JSON.parse(readFileSync(join(FIXTURE_DIR, name), 'utf8')) as SemanticIR;
+  return JSON.parse(readFileSync(join(FIXTURE_DIR, name), "utf8")) as SemanticIR
 }
 
-export const CREATE_USER_IR: SemanticIR = readFixture('create-user-ir.json');
+export const CREATE_USER_IR: SemanticIR = readFixture("create-user-ir.json")
 
 /** Der qualifizierte Name, den die Erzaehl-Tiefe nie zeigen darf. */
-export const QUALIFIED_NAME = CREATE_USER_IR.symbol.qualifiedName ?? '';
+export const QUALIFIED_NAME = CREATE_USER_IR.symbol.qualifiedName ?? ""
 
 /** Ein Punktpfad aus drei oder mehr Segmenten: die Form jedes qualifizierten Namens. */
-export const QUALIFIED_SHAPE = /\w+\.\w+\.\w+/;
+export const QUALIFIED_SHAPE = /\w+\.\w+\.\w+/
 
 /** Alles, was das Produkt heute beantworten kann. */
 export const CORE_FACETS: readonly Facet[] = [
-    Facet.Logic,
-    Facet.Calls,
-    Facet.Data,
-    Facet.Errors,
-    Facet.Tests,
-];
+  Facet.Logic,
+  Facet.Calls,
+  Facet.Data,
+  Facet.Errors,
+  Facet.Tests,
+]
 
 /** Dasselbe, plus die zwei Linsen, die Ueberschrift vor Fakt sind. */
-export const ALL_FACETS: readonly Facet[] = [...CORE_FACETS, Facet.Runtime, Facet.Changes];
+export const ALL_FACETS: readonly Facet[] = [
+  ...CORE_FACETS,
+  Facet.Runtime,
+  Facet.Changes,
+]
 
 /** Errors und Data aus, damit ihre Sektionen ganz verschwinden muessen. */
-export const NARROW_FACETS: readonly Facet[] = [Facet.Logic, Facet.Calls, Facet.Tests];
+export const NARROW_FACETS: readonly Facet[] = [
+  Facet.Logic,
+  Facet.Calls,
+  Facet.Tests,
+]
 
 export function presentation(
-    depth: DepthLevel,
-    facets: readonly Facet[],
-    terminology: TerminologyLevel = 'technical',
+  depth: DepthLevel,
+  facets: readonly Facet[],
+  terminology: TerminologyLevel = "technical",
 ): ResolvedPresentation {
-    return { depth, facets: new Set(facets), terminology, conceptCallouts: false };
+  return { depth, facets: new Set(facets), terminology, conceptCallouts: false }
 }
 
 /** Die Namen der Sektionen, die eine Presentation erzeugt hat, in ihrer Reihenfolge. */
 export function sectionNames(model: TwinViewModel): string[] {
-    return model.sections.map((section) => section.name);
+  return model.sections.map((section) => section.name)
 }
 
 /** Eine aufgezeichnete IR und der stabile Teil ihres Testnamens. */
 export interface RecordedIr {
-    /** `ir-getOrder` fuer `ir-getOrder.json`. */
-    id: string;
-    ir: SemanticIR;
+  /** `ir-getOrder` fuer `ir-getOrder.json`. */
+  id: string
+  ir: SemanticIR
 }
 
 /**
@@ -96,6 +108,6 @@ export interface RecordedIr {
  * echten Unterschieden gehoert.
  */
 export const RECORDED_IRS: RecordedIr[] = readdirSync(FIXTURE_DIR)
-    .filter((name) => name.startsWith('ir-') && name.endsWith('.json'))
-    .sort()
-    .map((name) => ({ id: name.replace(/\.json$/, ''), ir: readFixture(name) }));
+  .filter((name) => name.startsWith("ir-") && name.endsWith(".json"))
+  .sort()
+  .map((name) => ({ id: name.replace(/\.json$/, ""), ir: readFixture(name) }))

@@ -28,17 +28,17 @@
  *    Fan-in, und das aendert nur, wer bei Gleichstand vorne steht.
  */
 
-import type { SymbolSearchHit } from '../core/intelligence-provider';
-import type { RankedHit } from './semantic-search';
-import { queryTerms, rankHits } from './semantic-search';
-import { fileQueryPath } from './path-query';
+import type { SymbolSearchHit } from "../core/intelligence-provider"
+import { fileQueryPath } from "./path-query"
+import type { RankedHit } from "./semantic-search"
+import { queryTerms, rankHits } from "./semantic-search"
 
 /**
  * Wie viele Kandidaten ein Wort beitragen darf.
  *
  * Siehe Abweichung 2 im Kopf.
  */
-export const CANDIDATES_PER_TERM = 25;
+export const CANDIDATES_PER_TERM = 25
 
 /**
  * Wie lange die Kommandozeile still steht, bevor gefragt wird.
@@ -54,10 +54,10 @@ export const CANDIDATES_PER_TERM = 25;
  * in App.tsx: waehrend dieser 90 ms ist die Liste nicht leer, sondern zeigt die
  * Sofort-Vorschlaege aus den Daten, die ohnehin schon geladen sind.
  */
-export const SEARCH_DEBOUNCE_MS = 90;
+export const SEARCH_DEBOUNCE_MS = 90
 
 /** Ab wann ueberhaupt gesucht wird. Ein Buchstabe grenzt nichts ein. */
-export const SEARCH_MIN_QUERY = 2;
+export const SEARCH_MIN_QUERY = 2
 
 /**
  * Was diese Suche vom Provider braucht, und sonst nichts.
@@ -67,73 +67,77 @@ export const SEARCH_MIN_QUERY = 2;
  * Server, ohne Transport und ohne dass ein Test wissen muss, wie /rpc redet.
  */
 export interface SymbolSearcher {
-    /** Exact File-node lookup; optional for providers that only offer symbol search. */
-    searchFile?(root: string, path: string, opts?: MeaningOptions): Promise<SymbolSearchHit | undefined>;
-    searchSymbols(
-        root: string,
-        pattern: string,
-        limit?: number,
-        opts?: { projectName?: string; signal?: AbortSignal },
-    ): Promise<SymbolSearchHit[]>;
+  /** Exact File-node lookup; optional for providers that only offer symbol search. */
+  searchFile?(
+    root: string,
+    path: string,
+    opts?: MeaningOptions,
+  ): Promise<SymbolSearchHit | undefined>
+  searchSymbols(
+    root: string,
+    pattern: string,
+    limit?: number,
+    opts?: { projectName?: string; signal?: AbortSignal },
+  ): Promise<SymbolSearchHit[]>
 }
 
 /** Die Stellschrauben einer Anfrage: das Projekt und der Abbruch. */
 export interface MeaningOptions {
-    projectName?: string;
-    /**
-     * Abbruch, wenn diese Anfrage ueberholt wurde.
-     *
-     * Seit W7b, und nicht als Ersatz fuer die Ticketpruefung in App.tsx,
-     * sondern davor: das Ticket verhindert, dass eine ueberholte Antwort die
-     * neuere ueberschreibt, aber sie ist dann trotzdem gelaufen. Bei einem Wort
-     * je Anfrage sind das bei sechs Woertern sechs Anfragen, die niemand mehr
-     * lesen will, und sie stehen in der Warteschlange vor denen, die noch
-     * jemand liest.
-     */
-    signal?: AbortSignal;
+  projectName?: string
+  /**
+   * Abbruch, wenn diese Anfrage ueberholt wurde.
+   *
+   * Seit W7b, und nicht als Ersatz fuer die Ticketpruefung in App.tsx,
+   * sondern davor: das Ticket verhindert, dass eine ueberholte Antwort die
+   * neuere ueberschreibt, aber sie ist dann trotzdem gelaufen. Bei einem Wort
+   * je Anfrage sind das bei sechs Woertern sechs Anfragen, die niemand mehr
+   * lesen will, und sie stehen in der Warteschlange vor denen, die noch
+   * jemand liest.
+   */
+  signal?: AbortSignal
 }
 
 /** Was eine Runde ueber den Server erbracht hat. */
 export interface MeaningAnswer {
-    /** Die Treffer, geordnet. */
-    hits: RankedHit[];
-    /**
-     * Die rohen Kandidaten dieser Runde.
-     *
-     * Sie bleiben erhalten, weil das Verlaengern eines Wortes sie noch einmal
-     * brauchen kann (Praefix-Cache in App.tsx). Gerankt wird dabei neu, mit
-     * derselben Funktion: eine zweite Ordnung fuer denselben Zweck gaebe es
-     * hier nicht.
-     */
-    candidates: SymbolSearchHit[];
-    /**
-     * True, wenn kein Wort den Kandidatendeckel erreicht hat.
-     *
-     * Nur dann ist die Runde vollstaendig; hat ein Wort genau
-     * {@link CANDIDATES_PER_TERM} Kandidaten geliefert, hat die Engine
-     * moeglicherweise abgeschnitten, und eine Wiederverwendung waere eine
-     * Antwort mit unbekannten Luecken.
-     */
-    complete: boolean;
-    /** True, wenn die Runde abgebrochen wurde. Ihre Treffer sind dann nichts wert. */
-    aborted: boolean;
+  /** Die Treffer, geordnet. */
+  hits: RankedHit[]
+  /**
+   * Die rohen Kandidaten dieser Runde.
+   *
+   * Sie bleiben erhalten, weil das Verlaengern eines Wortes sie noch einmal
+   * brauchen kann (Praefix-Cache in App.tsx). Gerankt wird dabei neu, mit
+   * derselben Funktion: eine zweite Ordnung fuer denselben Zweck gaebe es
+   * hier nicht.
+   */
+  candidates: SymbolSearchHit[]
+  /**
+   * True, wenn kein Wort den Kandidatendeckel erreicht hat.
+   *
+   * Nur dann ist die Runde vollstaendig; hat ein Wort genau
+   * {@link CANDIDATES_PER_TERM} Kandidaten geliefert, hat die Engine
+   * moeglicherweise abgeschnitten, und eine Wiederverwendung waere eine
+   * Antwort mit unbekannten Luecken.
+   */
+  complete: boolean
+  /** True, wenn die Runde abgebrochen wurde. Ihre Treffer sind dann nichts wert. */
+  aborted: boolean
 }
 
 /** Die Kandidaten eines Wortes, oder nichts, wenn die Engine das Wort nicht beantwortet. */
 async function candidatesFor(
-    searcher: SymbolSearcher,
-    root: string,
-    term: string,
-    opts: MeaningOptions,
+  searcher: SymbolSearcher,
+  root: string,
+  term: string,
+  opts: MeaningOptions,
 ): Promise<SymbolSearchHit[]> {
-    try {
-        return await searcher.searchSymbols(root, term, CANDIDATES_PER_TERM, opts);
-    } catch {
-        // Ein Wort, das die Engine nicht beantwortet, traegt nichts bei. Die
-        // anderen Woerter tun es weiter: das ist eine kuerzere Antwort und
-        // niemals eine gescheiterte Suche.
-        return [];
-    }
+  try {
+    return await searcher.searchSymbols(root, term, CANDIDATES_PER_TERM, opts)
+  } catch {
+    // Ein Wort, das die Engine nicht beantwortet, traegt nichts bei. Die
+    // anderen Woerter tun es weiter: das ist eine kuerzere Antwort und
+    // niemals eine gescheiterte Suche.
+    return []
+  }
 }
 
 /**
@@ -144,52 +148,66 @@ async function candidatesFor(
  * das entscheidet nur bei Gleichstand.
  */
 export async function searchByMeaning(
-    searcher: SymbolSearcher,
-    root: string,
-    query: string,
-    opts: MeaningOptions = {},
-    fanInOf: (hit: SymbolSearchHit) => number = () => 0,
+  searcher: SymbolSearcher,
+  root: string,
+  query: string,
+  opts: MeaningOptions = {},
+  fanInOf: (hit: SymbolSearchHit) => number = () => 0,
 ): Promise<MeaningAnswer> {
-    const path = fileQueryPath(query);
-    if (path && searcher.searchFile) {
-        if (opts.signal?.aborted) return { hits: [], candidates: [], complete: false, aborted: true };
-        try {
-            const file = await searcher.searchFile(root, path, opts);
-            if (opts.signal?.aborted) return { hits: [], candidates: [], complete: false, aborted: true };
-            if (file?.filePath === path) {
-                return { hits: rankHits([file], query, fanInOf), candidates: [file], complete: false, aborted: false };
-            }
-        } catch { /* Keep available token matches; never invent the requested file. */ }
-    }
-    const terms = queryTerms(query);
-    if (terms.length === 0) {
-        return { hits: [], candidates: [], complete: true, aborted: false };
-    }
-    const candidates: SymbolSearchHit[] = [];
-    let complete = true;
-    for (const term of terms) {
-        if (opts.signal?.aborted === true) {
-            return { hits: [], candidates, complete: false, aborted: true };
+  const path = fileQueryPath(query)
+  if (path && searcher.searchFile) {
+    if (opts.signal?.aborted)
+      return { hits: [], candidates: [], complete: false, aborted: true }
+    try {
+      const file = await searcher.searchFile(root, path, opts)
+      if (opts.signal?.aborted)
+        return { hits: [], candidates: [], complete: false, aborted: true }
+      if (file?.filePath === path) {
+        return {
+          hits: rankHits([file], query, fanInOf),
+          candidates: [file],
+          complete: false,
+          aborted: false,
         }
-        const round = await candidatesFor(searcher, root, term, opts);
-        if (round.length >= CANDIDATES_PER_TERM) {
-            complete = false;
-        }
-        candidates.push(...round);
+      }
+    } catch {
+      /* Keep available token matches; never invent the requested file. */
     }
+  }
+  const terms = queryTerms(query)
+  if (terms.length === 0) {
+    return { hits: [], candidates: [], complete: true, aborted: false }
+  }
+  const candidates: SymbolSearchHit[] = []
+  let complete = true
+  for (const term of terms) {
     if (opts.signal?.aborted === true) {
-        return { hits: [], candidates, complete: false, aborted: true };
+      return { hits: [], candidates, complete: false, aborted: true }
     }
-    return { hits: rankHits(candidates, query, fanInOf), candidates, complete, aborted: false };
+    const round = await candidatesFor(searcher, root, term, opts)
+    if (round.length >= CANDIDATES_PER_TERM) {
+      complete = false
+    }
+    candidates.push(...round)
+  }
+  if (opts.signal?.aborted === true) {
+    return { hits: [], candidates, complete: false, aborted: true }
+  }
+  return {
+    hits: rankHits(candidates, query, fanInOf),
+    candidates,
+    complete,
+    aborted: false,
+  }
 }
 
 /** Nur die Treffer. Der Weg, den alles ausser der Kommandozeile geht. */
 export async function findByMeaning(
-    searcher: SymbolSearcher,
-    root: string,
-    query: string,
-    opts: MeaningOptions = {},
-    fanInOf: (hit: SymbolSearchHit) => number = () => 0,
+  searcher: SymbolSearcher,
+  root: string,
+  query: string,
+  opts: MeaningOptions = {},
+  fanInOf: (hit: SymbolSearchHit) => number = () => 0,
 ): Promise<RankedHit[]> {
-    return (await searchByMeaning(searcher, root, query, opts, fanInOf)).hits;
+  return (await searchByMeaning(searcher, root, query, opts, fanInOf)).hits
 }

@@ -2,21 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
-import {
-  closeProcessHoldStores,
-  processHoldStore,
-} from "../mtcuteAdapter.ts"
-import { STATE_MIGRATIONS, openStateDb, stateDbPath } from "./db.ts"
+import { closeProcessHoldStores, processHoldStore } from "../mtcuteAdapter.ts"
+import { openStateDb, STATE_MIGRATIONS, stateDbPath } from "./db.ts"
 import {
   HOLD_STORE_REOPEN_MS,
   HoldStore,
   HoldStoreUnavailableError,
-  MAX_HOLD_MS,
-  PEER_FLOOD_WAIT_S,
   holdUntil,
+  MAX_HOLD_MS,
   methodGroup,
   parseHoldError,
+  PEER_FLOOD_WAIT_S,
   ReopeningHoldStore,
 } from "./holds.ts"
 
@@ -96,9 +92,7 @@ describe("openStateDb", () => {
   test("creates a 0700 dir and 0600 file and applies migrations", () => {
     const db = openStateDb(path)
     const names = db
-      .query<{ filename: string }, []>(
-        "SELECT filename FROM schema_migrations",
-      )
+      .query<{ filename: string }, []>("SELECT filename FROM schema_migrations")
       .all()
       .map((r) => r.filename)
     expect(names).toEqual(STATE_MIGRATIONS.map((m) => m.filename))
@@ -234,9 +228,7 @@ describe("HoldStore", () => {
       waitS: 5,
       nowMs: T0,
     })
-    expect(store.activeHold(1, "invite", T0)?.untilMs).toBe(
-      holdUntil(T0, 100),
-    )
+    expect(store.activeHold(1, "invite", T0)?.untilMs).toBe(holdUntil(T0, 100))
     expect(store.activeHold("1", "invite", holdUntil(T0, 100))).toBeNull()
     expect(store.activeHolds(1, T0).map((h) => h.grp)).toEqual([
       "resolve",

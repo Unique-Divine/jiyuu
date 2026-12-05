@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from "node:crypto"
 import { delimiter } from "node:path"
+import type { CustodyStatusReport } from "./custodyStatus"
+import type {
+  DealChatPoolCloud,
+  DealChatPoolResult,
+  LegacyDealChatPoolScan,
+} from "./dealChatPoolExecutor"
+import type {
+  PoolCloud,
+  PoolFailure,
+  PoolRegistration,
+  PoolStatusReply,
+} from "./poolFiller"
 import type {
   Progress,
   ProvisionCloud,
@@ -7,18 +19,6 @@ import type {
   Setup,
 } from "./provisioning"
 import { validateRequest } from "./provisioning"
-import type {
-  DealChatPoolCloud,
-  DealChatPoolResult,
-  LegacyDealChatPoolScan,
-} from "./dealChatPoolExecutor"
-import type { CustodyStatusReport } from "./custodyStatus"
-import type {
-  PoolCloud,
-  PoolFailure,
-  PoolRegistration,
-  PoolStatusReply,
-} from "./poolFiller"
 
 export type CloudOperation =
   | "prepare"
@@ -141,7 +141,9 @@ export function poolStatusFromCloud(raw: unknown): PoolStatusReply {
   }
 }
 
-export class CliProvisionCloud implements ProvisionCloud, PoolCloud, DealChatPoolCloud {
+export class CliProvisionCloud
+  implements ProvisionCloud, PoolCloud, DealChatPoolCloud
+{
   constructor(private call: CloudCall = callDealDesk) {}
   async pending(input: {
     expectedUserId: number
@@ -372,27 +374,29 @@ export function refusalCode(stderr: string): PoolRefusalCode | null {
 }
 
 /** GraphQL mutation field Deal Desk sends for each mutating operation. */
-export const CLOUD_MUTATION_FIELDS: Partial<Record<CloudOperation, string>> =
-  {
-    prepare: "chatSetupPrepare",
-    claim: "chatSetupClaim",
-    progress: "chatSetupProgress",
-    resolve: "chatSetupResolve",
-    "custody-status": "chatSetupCustodyStatus",
-    // A query, but an older server reports it the same way.
-    "pool-status": "poolStatus",
-    "pool-register": "poolRegister",
-    "pool-fail": "poolFail",
-    "deal-chat-pool-claim": "claimNextDealChatPoolAction",
-    "deal-chat-pool-result": "recordDealChatPoolActionResult",
-    "deal-chat-pool-import": "importDealChatPoolFill",
-  }
+export const CLOUD_MUTATION_FIELDS: Partial<Record<CloudOperation, string>> = {
+  prepare: "chatSetupPrepare",
+  claim: "chatSetupClaim",
+  progress: "chatSetupProgress",
+  resolve: "chatSetupResolve",
+  "custody-status": "chatSetupCustodyStatus",
+  // A query, but an older server reports it the same way.
+  "pool-status": "poolStatus",
+  "pool-register": "poolRegister",
+  "pool-fail": "poolFail",
+  "deal-chat-pool-claim": "claimNextDealChatPoolAction",
+  "deal-chat-pool-result": "recordDealChatPoolActionResult",
+  "deal-chat-pool-import": "importDealChatPoolFill",
+}
 
 function managedPoolOperation(operation: CloudOperation): string | undefined {
   switch (operation) {
-    case "deal-chat-pool-claim": return "claim"
-    case "deal-chat-pool-result": return "result"
-    case "deal-chat-pool-import": return "import"
+    case "deal-chat-pool-claim":
+      return "claim"
+    case "deal-chat-pool-result":
+      return "result"
+    case "deal-chat-pool-import":
+      return "import"
   }
 }
 
@@ -409,11 +413,13 @@ export function isUnknownOperationOutput(
 ): boolean {
   if (stderr.includes(`invalid value '${operation}'`)) return true
   const workerAction = managedPoolOperation(operation)
-  if (workerAction && (
-    stderr.includes(`unrecognized subcommand '${workerAction}'`) ||
-    stderr.includes("unrecognized subcommand 'chats'") ||
-    stderr.includes("unrecognized subcommand 'worker'")
-  )) return true
+  if (
+    workerAction &&
+    (stderr.includes(`unrecognized subcommand '${workerAction}'`) ||
+      stderr.includes("unrecognized subcommand 'chats'") ||
+      stderr.includes("unrecognized subcommand 'worker'"))
+  )
+    return true
   const field = CLOUD_MUTATION_FIELDS[operation]
   if (!field) return false
   return new RegExp(

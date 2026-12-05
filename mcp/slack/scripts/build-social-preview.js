@@ -1,33 +1,38 @@
 #!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { chromium } from "playwright"
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, "..")
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, "..");
-
-const WIDTH = 1280;
-const HEIGHT = 640;
-const MAX_BYTES = 2_000_000;
+const WIDTH = 1280
+const HEIGHT = 640
+const MAX_BYTES = 2_000_000
 
 function parseArg(flag) {
-  const idx = process.argv.indexOf(flag);
-  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : null;
+  const idx = process.argv.indexOf(flag)
+  return idx >= 0 && idx + 1 < process.argv.length
+    ? process.argv[idx + 1]
+    : null
 }
 
-const outputPath = resolve(parseArg("--out") || join(ROOT, "docs", "images", "social-preview-v3.png"));
-const sourcePath = resolve(parseArg("--source") || join(ROOT, "docs", "images", "demo-poster.png"));
+const outputPath = resolve(
+  parseArg("--out") || join(ROOT, "docs", "images", "social-preview-v3.png"),
+)
+const sourcePath = resolve(
+  parseArg("--source") || join(ROOT, "docs", "images", "demo-poster.png"),
+)
 
 if (!existsSync(sourcePath)) {
-  console.error(`Missing source image: ${sourcePath}`);
-  process.exit(1);
+  console.error(`Missing source image: ${sourcePath}`)
+  process.exit(1)
 }
 
-mkdirSync(dirname(outputPath), { recursive: true });
+mkdirSync(dirname(outputPath), { recursive: true })
 
-const sourceDataUri = `data:image/png;base64,${readFileSync(sourcePath).toString("base64")}`;
+const sourceDataUri = `data:image/png;base64,${readFileSync(sourcePath).toString("base64")}`
 
 const html = `<!doctype html>
 <html lang="en">
@@ -162,28 +167,28 @@ const html = `<!doctype html>
     </footer>
   </main>
 </body>
-</html>`;
+</html>`
 
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true })
 const context = await browser.newContext({
   viewport: { width: WIDTH, height: HEIGHT },
   deviceScaleFactor: 2,
   colorScheme: "dark",
-});
+})
 
-const page = await context.newPage();
-await page.setContent(html, { waitUntil: "networkidle" });
-await page.waitForTimeout(300);
-await page.screenshot({ path: outputPath, type: "png" });
+const page = await context.newPage()
+await page.setContent(html, { waitUntil: "networkidle" })
+await page.waitForTimeout(300)
+await page.screenshot({ path: outputPath, type: "png" })
 
-await context.close();
-await browser.close();
+await context.close()
+await browser.close()
 
-const size = statSync(outputPath).size;
-console.log(`Wrote ${outputPath}`);
-console.log(`Size: ${size} bytes`);
+const size = statSync(outputPath).size
+console.log(`Wrote ${outputPath}`)
+console.log(`Size: ${size} bytes`)
 
 if (size > MAX_BYTES) {
-  console.error(`Image exceeds ${MAX_BYTES} bytes target.`);
-  process.exit(1);
+  console.error(`Image exceeds ${MAX_BYTES} bytes target.`)
+  process.exit(1)
 }

@@ -1,122 +1,158 @@
-import { SendMessageSchema, EditMessageSchema } from '../schemas.js';
-import { ToolHandler } from './types.js';
-import { handleDiscordError } from "../errorHandler.js";
+import { handleDiscordError } from "../errorHandler.js"
+import { EditMessageSchema, SendMessageSchema } from "../schemas.js"
+import { ToolHandler } from "./types.js"
 
 export const sendMessageHandler: ToolHandler = async (args, { client }) => {
-  const { channelId, message, replyToMessageId } = SendMessageSchema.parse(args);
-  
+  const { channelId, message, replyToMessageId } = SendMessageSchema.parse(args)
+
   try {
     if (!client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await client.channels.fetch(channelId);
+    const channel = await client.channels.fetch(channelId)
     if (!channel || !channel.isTextBased()) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find text channel ID: ${channelId}` },
+        ],
+        isError: true,
+      }
     }
 
     // Ensure channel is text-based and can send messages
-    if ('send' in channel) {
+    if ("send" in channel) {
       // Build message options
-      const messageOptions: any = {};
-      
+      const messageOptions: any = {}
+
       // If replyToMessageId is provided, verify the message exists and add reply option
       if (replyToMessageId) {
-        if ('messages' in channel) {
+        if ("messages" in channel) {
           try {
             // Verify the message exists
-            await channel.messages.fetch(replyToMessageId);
-            messageOptions.reply = { messageReference: replyToMessageId };
+            await channel.messages.fetch(replyToMessageId)
+            messageOptions.reply = { messageReference: replyToMessageId }
           } catch (error) {
             return {
-              content: [{ type: "text", text: `Cannot find message with ID: ${replyToMessageId} in channel ${channelId}` }],
-              isError: true
-            };
+              content: [
+                {
+                  type: "text",
+                  text: `Cannot find message with ID: ${replyToMessageId} in channel ${channelId}`,
+                },
+              ],
+              isError: true,
+            }
           }
         } else {
           return {
-            content: [{ type: "text", text: `This channel type does not support message replies` }],
-            isError: true
-          };
+            content: [
+              {
+                type: "text",
+                text: `This channel type does not support message replies`,
+              },
+            ],
+            isError: true,
+          }
         }
       }
-      
+
       // Set the message content
-      messageOptions.content = message;
-      
-      await channel.send(messageOptions);
-      
-      const responseText = replyToMessageId 
+      messageOptions.content = message
+
+      await channel.send(messageOptions)
+
+      const responseText = replyToMessageId
         ? `Message successfully sent to channel ID: ${channelId} as a reply to message ID: ${replyToMessageId}`
-        : `Message successfully sent to channel ID: ${channelId}`;
-      
+        : `Message successfully sent to channel ID: ${channelId}`
+
       return {
-        content: [{ type: "text", text: responseText }]
-      };
+        content: [{ type: "text", text: responseText }],
+      }
     } else {
       return {
-        content: [{ type: "text", text: `This channel type does not support sending messages` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `This channel type does not support sending messages`,
+          },
+        ],
+        isError: true,
+      }
     }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
-};
+}
 
 export const editMessageHandler: ToolHandler = async (args, { client }) => {
-  const { channelId, messageId, content } = EditMessageSchema.parse(args);
+  const { channelId, messageId, content } = EditMessageSchema.parse(args)
 
   try {
     if (!client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await client.channels.fetch(channelId);
+    const channel = await client.channels.fetch(channelId)
     if (!channel || !channel.isTextBased()) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find text channel ID: ${channelId}` },
+        ],
+        isError: true,
+      }
     }
 
-    if (!('messages' in channel)) {
+    if (!("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `This channel type does not support message editing` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `This channel type does not support message editing`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     if (message.author.id !== client.user?.id) {
       return {
-        content: [{ type: "text", text: `Cannot edit message: only messages sent by the bot can be edited` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot edit message: only messages sent by the bot can be edited`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    await message.edit(content);
+    await message.edit(content)
 
     return {
-      content: [{ type: "text", text: `Successfully edited message ${messageId} in channel ${channelId}` }]
-    };
+      content: [
+        {
+          type: "text",
+          text: `Successfully edited message ${messageId} in channel ${channelId}`,
+        },
+      ],
+    }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
-};
+}

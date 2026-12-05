@@ -33,9 +33,9 @@
  * other.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { ChecklistCategory } from '../core/semantic-ir';
-import { CATEGORY_ORDER } from '../twin/mini-understanding';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { ChecklistCategory } from "../core/semantic-ir"
+import { CATEGORY_ORDER } from "../twin/mini-understanding"
 
 /**
  * One checklist item plus what this reader has done with it.
@@ -46,36 +46,36 @@ import { CATEGORY_ORDER } from '../twin/mini-understanding';
  * and the second is not the product's to make.
  */
 export interface ChecklistItemState {
-    id: string;
-    category: ChecklistCategory;
-    label: string;
-    /** What opens when the item is activated, when the generator could resolve one. */
-    target?: SymbolRef;
-    /** True when the reader has been taken to this item. */
-    visited: boolean;
-    /** True when the reader has ticked it. Never set by anything but a tick. */
-    confirmed: boolean;
+  id: string
+  category: ChecklistCategory
+  label: string
+  /** What opens when the item is activated, when the generator could resolve one. */
+  target?: SymbolRef
+  /** True when the reader has been taken to this item. */
+  visited: boolean
+  /** True when the reader has ticked it. Never set by anything but a tick. */
+  confirmed: boolean
 }
 
 /** One symbol's checklist and the two counts over it, never merged. */
 export interface UnderstandingState {
-    /** The symbol this state is about, as the index names it. */
-    symbolQualifiedName: string;
-    items: ChecklistItemState[];
-    /** Items the reader has been taken to, out of the items there are. */
-    exploration: { visited: number; total: number };
-    /** Items the reader has ticked, out of the items there are. */
-    verification: { confirmed: number; total: number };
+  /** The symbol this state is about, as the index names it. */
+  symbolQualifiedName: string
+  items: ChecklistItemState[]
+  /** Items the reader has been taken to, out of the items there are. */
+  exploration: { visited: number; total: number }
+  /** Items the reader has ticked, out of the items there are. */
+  verification: { confirmed: number; total: number }
 }
 
 /** One category's items and the two counts that go beside its heading. */
 export interface ChecklistGroup {
-    category: ChecklistCategory;
-    items: ChecklistItemState[];
-    /** Items in this group the reader has opened. */
-    visited: number;
-    /** Items in this group the reader has ticked. */
-    confirmed: number;
+  category: ChecklistCategory
+  items: ChecklistItemState[]
+  /** Items in this group the reader has opened. */
+  visited: number
+  /** Items in this group the reader has ticked. */
+  confirmed: number
 }
 
 /**
@@ -87,36 +87,41 @@ export interface ChecklistGroup {
  * appears, at the end, rather than being silently dropped: a checklist item
  * nobody can see is worse than one in an unexpected place.
  */
-export function groupByCategory(items: readonly ChecklistItemState[]): ChecklistGroup[] {
-    const grouped = new Map<ChecklistCategory, ChecklistItemState[]>();
-    for (const item of items) {
-        const bucket = grouped.get(item.category);
-        if (bucket) {
-            bucket.push(item);
-        } else {
-            grouped.set(item.category, [item]);
-        }
+export function groupByCategory(
+  items: readonly ChecklistItemState[],
+): ChecklistGroup[] {
+  const grouped = new Map<ChecklistCategory, ChecklistItemState[]>()
+  for (const item of items) {
+    const bucket = grouped.get(item.category)
+    if (bucket) {
+      bucket.push(item)
+    } else {
+      grouped.set(item.category, [item])
     }
-    const ordered: ChecklistGroup[] = [];
-    const take = (category: ChecklistCategory, bucket: ChecklistItemState[]): void => {
-        ordered.push({
-            category,
-            items: bucket,
-            visited: bucket.filter((item) => item.visited).length,
-            confirmed: bucket.filter((item) => item.confirmed).length,
-        });
-    };
-    for (const category of CATEGORY_ORDER) {
-        const bucket = grouped.get(category);
-        if (bucket) {
-            take(category, bucket);
-            grouped.delete(category);
-        }
+  }
+  const ordered: ChecklistGroup[] = []
+  const take = (
+    category: ChecklistCategory,
+    bucket: ChecklistItemState[],
+  ): void => {
+    ordered.push({
+      category,
+      items: bucket,
+      visited: bucket.filter((item) => item.visited).length,
+      confirmed: bucket.filter((item) => item.confirmed).length,
+    })
+  }
+  for (const category of CATEGORY_ORDER) {
+    const bucket = grouped.get(category)
+    if (bucket) {
+      take(category, bucket)
+      grouped.delete(category)
     }
-    for (const [category, bucket] of grouped) {
-        take(category, bucket);
-    }
-    return ordered;
+  }
+  for (const [category, bucket] of grouped) {
+    take(category, bucket)
+  }
+  return ordered
 }
 
 /**
@@ -129,5 +134,5 @@ export function groupByCategory(items: readonly ChecklistItemState[]): Checklist
  * both.
  */
 export function percentOf(done: number, total: number): number {
-    return total === 0 ? 0 : Math.round((100 * done) / total);
+  return total === 0 ? 0 : Math.round((100 * done) / total)
 }

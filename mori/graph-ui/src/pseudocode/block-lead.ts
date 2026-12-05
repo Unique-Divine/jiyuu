@@ -34,24 +34,29 @@
  * steps, the lead says so in those words.
  */
 
-import type { ImportsGroup } from './imports-group';
-import type { PseudocodeDocument } from './pseudocode-builder';
+import type { ImportsGroup } from "./imports-group"
+import type { PseudocodeDocument } from "./pseudocode-builder"
 import {
-    PSEUDOCODE_LEAD_PENDING,
-    pseudocodeLeadBehind,
-    pseudocodeLeadNone,
-    pseudocodeLeadUnchecked,
-    pseudocodeLeadUnused,
-} from './pseudocode-strings';
+  PSEUDOCODE_LEAD_PENDING,
+  pseudocodeLeadBehind,
+  pseudocodeLeadNone,
+  pseudocodeLeadUnchecked,
+  pseudocodeLeadUnused,
+} from "./pseudocode-strings"
 
 /** Which of the four the lead is. Also what a proof run reads to check the order. */
-export type BlockLeadKind = 'unused-imports' | 'unchecked-imports' | 'behind-calls' | 'nothing' | 'pending';
+export type BlockLeadKind =
+  | "unused-imports"
+  | "unchecked-imports"
+  | "behind-calls"
+  | "nothing"
+  | "pending"
 
 export interface BlockLead {
-    kind: BlockLeadKind;
-    text: string;
-    /** How many steps carry a note about the symbol they call. */
-    behindSteps: number;
+  kind: BlockLeadKind
+  text: string
+  /** How many steps carry a note about the symbol they call. */
+  behindSteps: number
 }
 
 /**
@@ -64,31 +69,41 @@ export interface BlockLead {
  * it is still a sentence.
  */
 export function blockLeadOf(
-    document: PseudocodeDocument,
-    imports: ImportsGroup | undefined,
-    symbol: string,
+  document: PseudocodeDocument,
+  imports: ImportsGroup | undefined,
+  symbol: string,
 ): BlockLead {
-    const behindSteps = document.lines.filter((line) => (line.behind?.length ?? 0) > 0).length;
-    if (imports === undefined) {
-        return { kind: 'pending', text: PSEUDOCODE_LEAD_PENDING, behindSteps };
+  const behindSteps = document.lines.filter(
+    (line) => (line.behind?.length ?? 0) > 0,
+  ).length
+  if (imports === undefined) {
+    return { kind: "pending", text: PSEUDOCODE_LEAD_PENDING, behindSteps }
+  }
+  const total = imports.used + imports.unused + imports.unknown
+  if (imports.unused > 0) {
+    return {
+      kind: "unused-imports",
+      text: pseudocodeLeadUnused(symbol, imports.unused, total),
+      behindSteps,
     }
-    const total = imports.used + imports.unused + imports.unknown;
-    if (imports.unused > 0) {
-        return {
-            kind: 'unused-imports',
-            text: pseudocodeLeadUnused(symbol, imports.unused, total),
-            behindSteps,
-        };
+  }
+  if (imports.unknown > 0) {
+    return {
+      kind: "unchecked-imports",
+      text: pseudocodeLeadUnchecked(symbol, imports.unknown),
+      behindSteps,
     }
-    if (imports.unknown > 0) {
-        return {
-            kind: 'unchecked-imports',
-            text: pseudocodeLeadUnchecked(symbol, imports.unknown),
-            behindSteps,
-        };
+  }
+  if (behindSteps > 0) {
+    return {
+      kind: "behind-calls",
+      text: pseudocodeLeadBehind(behindSteps),
+      behindSteps,
     }
-    if (behindSteps > 0) {
-        return { kind: 'behind-calls', text: pseudocodeLeadBehind(behindSteps), behindSteps };
-    }
-    return { kind: 'nothing', text: pseudocodeLeadNone(symbol, total), behindSteps };
+  }
+  return {
+    kind: "nothing",
+    text: pseudocodeLeadNone(symbol, total),
+    behindSteps,
+  }
 }

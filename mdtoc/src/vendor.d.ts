@@ -1,5 +1,9 @@
 declare module "markdown-link" {
-  export default function link(anchor: string, href: string, title?: string): string
+  export default function link(
+    anchor: string,
+    href: string,
+    title?: string,
+  ): string
 }
 
 declare module "list-item" {

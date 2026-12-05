@@ -125,10 +125,15 @@ test("refuses someone else's message locally with not_own_message", async () => 
 })
 
 test("an unknown timestamp fails with message_not_found before chat.update", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": { ok: true, messages: [] },
-    "conversations.replies": { ok: false, error: "thread_not_found" },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": { ok: true, messages: [] },
+        "conversations.replies": { ok: false, error: "thread_not_found" },
+      },
+    ),
+  )
 
   const result = await handleUpdateMessage(ARGS)
 
@@ -167,12 +172,20 @@ test("refuses an 8-day-old message before any Slack call and names the unsafe to
 })
 
 test("refuses with session_changed when the token rotates during the guard", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      return { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": () => {
+          process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          return {
+            ok: true,
+            messages: [{ ts: TS, user: SELF, text: OLD_TEXT }],
+          }
+        },
+      },
+    ),
+  )
 
   const result = await handleUpdateMessage(ARGS)
 
@@ -186,19 +199,24 @@ test("refuses with session_changed when the token rotates during the guard", asy
 
 test("a landed edit with a lost response, then a session swap, reports outcome_unknown", async () => {
   let landed = false
-  stub = stubSlackApi(slackWithMessage({}, {
-    "chat.update": () => {
-      // Slack applies the edit, but the response is lost.
-      landed = true
-      // Another call swaps the session while slackAPI sleeps before retrying.
-      setTimeout(() => {
-        process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      }, 50)
-      const err = new Error("socket hang up")
-      err.code = "ECONNRESET"
-      throw err
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "chat.update": () => {
+          // Slack applies the edit, but the response is lost.
+          landed = true
+          // Another call swaps the session while slackAPI sleeps before retrying.
+          setTimeout(() => {
+            process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          }, 50)
+          const err = new Error("socket hang up")
+          err.code = "ECONNRESET"
+          throw err
+        },
+      },
+    ),
+  )
 
   const result = await handleUpdateMessage(ARGS)
 
@@ -220,9 +238,14 @@ for (const code of [
   "msg_too_long",
 ]) {
   test(`Slack error ${code} maps to a clear error result`, async () => {
-    stub = stubSlackApi(slackWithMessage({}, {
-      "chat.update": { ok: false, error: code },
-    }))
+    stub = stubSlackApi(
+      slackWithMessage(
+        {},
+        {
+          "chat.update": { ok: false, error: code },
+        },
+      ),
+    )
 
     const result = await handleUpdateMessage(ARGS)
 
@@ -235,9 +258,14 @@ for (const code of [
 }
 
 test("unmapped Slack errors still throw to the transport", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "chat.update": { ok: false, error: "channel_not_found" },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "chat.update": { ok: false, error: "channel_not_found" },
+      },
+    ),
+  )
 
   await expect(handleUpdateMessage(ARGS)).rejects.toThrow("channel_not_found")
 })
@@ -253,7 +281,11 @@ test("text of exactly 4,000 characters is accepted", async () => {
 const INVALID_INPUTS = [
   ["missing channel_id", { ...ARGS, channel_id: undefined }, "channel_id"],
   ["non-ts timestamp", { ...ARGS, timestamp: "12:30" }, "timestamp"],
-  ["missing expected_text", { ...ARGS, expected_text: undefined }, "expected_text"],
+  [
+    "missing expected_text",
+    { ...ARGS, expected_text: undefined },
+    "expected_text",
+  ],
   ["missing text", { ...ARGS, text: undefined }, "text"],
   ["null text", { ...ARGS, text: null }, "text"],
   ["blank text", { ...ARGS, text: "   " }, "text"],
@@ -340,15 +372,20 @@ test("slack_update_message_unsafe still requires a matching expected_text", asyn
 })
 
 test("slack_update_message_unsafe still refuses a session swapped during the guard", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      return {
-        ok: true,
-        messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],
-      }
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": () => {
+          process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          return {
+            ok: true,
+            messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],
+          }
+        },
+      },
+    ),
+  )
 
   const result = await handleUpdateMessageUnsafe(UNSAFE_ARGS)
 

@@ -1,5 +1,12 @@
-import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { drainBackgroundOnce } from "./backgroundWorker"
+import {
+  backgroundView,
+  poolAlerts,
+  poolFillTiming,
+  retirePoolFill,
+} from "./poolCli"
 import {
   fillPoolOnce,
   hasPoolBotRights,
@@ -11,9 +18,9 @@ import {
   POOL_RETRY_MS,
   POOL_STATUS_RECHECK_MS,
   PoolCap,
-  REGISTER_ALERT_MS,
   poolChatOwned,
   poolDescription,
+  REGISTER_ALERT_MS,
 } from "./poolFiller"
 import type {
   GroupCount,
@@ -21,28 +28,26 @@ import type {
   PoolRegistration,
   PoolStatusReply,
 } from "./poolFiller"
-import { drainBackgroundOnce } from "./backgroundWorker"
-import { backgroundView, poolAlerts, poolFillTiming, retirePoolFill } from "./poolCli"
 import { descriptionRef, PROVISIONING_BOT_ID } from "./provisioning"
 import type { ChatInfo, Member, TelegramProvisioner } from "./provisioning"
+import {
+  CliProvisionCloud,
+  DealDeskRefusedError,
+  dealDeskRequestKey,
+  POOL_REFUSAL_CODES,
+  poolStatusFromCloud,
+  refusalCode,
+} from "./provisioningCloud"
 import {
   countGroupDialogs,
   poolRefChatMatches,
   titledDialogs,
 } from "./provisioningRuntime"
-import {
-  CliProvisionCloud,
-  dealDeskRequestKey,
-  DealDeskRefusedError,
-  POOL_REFUSAL_CODES,
-  refusalCode,
-  poolStatusFromCloud,
-} from "./provisioningCloud"
-import { applyMigrations } from "./telemetry/db"
 import { BackgroundQueue, spacedAfterMs } from "./state/background"
 import { openStateDb, STATE_MIGRATIONS } from "./state/db"
 import { HoldStore } from "./state/holds"
 import { PoolJournal } from "./state/pool"
+import { applyMigrations } from "./telemetry/db"
 
 const CUSTODY = 8274304175
 const UNIQUE = 1912700300
@@ -127,7 +132,9 @@ class FakeTelegram {
       member: async (chatId, userId) => {
         this.calls.push("member")
         this.maybeFail("member")
-        return chat(chatId).members.get(userId) ?? { role: "absent", rights: {} }
+        return (
+          chat(chatId).members.get(userId) ?? { role: "absent", rights: {} }
+        )
       },
       add: async (chatId, userId) => {
         this.calls.push("add")
@@ -273,9 +280,10 @@ function setup(options: { selfId?: number; owners?: number[] } = {}) {
 
 function poolAdds(db: Database): { source: string; outcome: string }[] {
   return db
-    .query<{ source: string; outcome: string }, []>(
-      "SELECT source, outcome FROM member_add ORDER BY id",
-    )
+    .query<
+      { source: string; outcome: string },
+      []
+    >("SELECT source, outcome FROM member_add ORDER BY id")
     .all()
 }
 
@@ -352,7 +360,11 @@ describe("fillPoolOnce", () => {
 
   test("asks Deal Desk again only after a recheck delay when not allowed", async () => {
     const f = setup()
-    f.cloud.status = { ...f.cloud.status, allowedNow: false, reason: "target_met" }
+    f.cloud.status = {
+      ...f.cloud.status,
+      allowedNow: false,
+      reason: "target_met",
+    }
     expect(await f.run()).toMatchObject({
       state: "not_allowed",
       reason: "target_met",
@@ -624,8 +636,9 @@ describe("fillPoolOnce", () => {
     f.advance(POOL_RETRY_MS)
     expect((await f.run()).state).toBe("filled")
     expect(
-      f.telegram.calls.filter((c) =>
-        ["create", "add", "promote"].includes(c) || c.startsWith("photo"),
+      f.telegram.calls.filter(
+        (c) =>
+          ["create", "add", "promote"].includes(c) || c.startsWith("photo"),
       ),
     ).toEqual([])
   })
@@ -893,7 +906,10 @@ describe("pool fills share the account's add budget", () => {
     expect(timing()).toEqual(at(spacedAfterMs(T0, f.pacing)!))
     f.journal.paceFill(CUSTODY, T0 + GAP * 2)
     expect(timing()).toEqual(at(T0 + GAP * 2))
-    for (const [grp, multiple] of [["invite", 3], ["create", 4]] as const)
+    for (const [grp, multiple] of [
+      ["invite", 3],
+      ["create", 4],
+    ] as const)
       f.holds.recordHold({
         accountId: CUSTODY,
         grp,
@@ -918,7 +934,11 @@ describe("pool fills share the account's add budget", () => {
 
   test("pool status leaves open-fill retry timing on the fill record", () => {
     const f = setup()
-    const fill = f.journal.start({ ref: "3fa9c2e1", accountId: CUSTODY, nowMs: T0 })
+    const fill = f.journal.start({
+      ref: "3fa9c2e1",
+      accountId: CUSTODY,
+      nowMs: T0,
+    })
     f.journal.paceFill(CUSTODY, T0 + GAP * 2)
     const timing = () =>
       poolFillTiming({
@@ -934,7 +954,10 @@ describe("pool fills share the account's add budget", () => {
       nextFillReason: "open_fill_retry",
     })
     f.journal.update(fill.ref, { status: "failed" }, T0)
-    expect(timing()).toEqual({ nextFillAt: null, nextFillReason: "blocked_fill" })
+    expect(timing()).toEqual({
+      nextFillAt: null,
+      nextFillReason: "blocked_fill",
+    })
     f.journal.close()
   })
 
@@ -981,10 +1004,13 @@ describe("pool fills share the account's add budget", () => {
 
   test("a setup add between create and the bot add delays the bot add", async () => {
     const f = setup()
-    f.telegram.failNext.set("add", Object.assign(new Error("x"), {
-      text: "FLOOD_WAIT_30",
-      code: 420,
-    }))
+    f.telegram.failNext.set(
+      "add",
+      Object.assign(new Error("x"), {
+        text: "FLOOD_WAIT_30",
+        code: 420,
+      }),
+    )
     const held = await f.run()
     f.advance(held.nextAtMs! - f.now())
     f.queue.recordAdds({
@@ -1146,7 +1172,9 @@ describe("pool fill recovery", () => {
 
   test("a single refusal followed by success registers the chat", async () => {
     const f = setup()
-    f.cloud.registerErrors = [new DealDeskRefusedError("pool-register", "POOL_STALE_VERIFIED_AT")]
+    f.cloud.registerErrors = [
+      new DealDeskRefusedError("pool-register", "POOL_STALE_VERIFIED_AT"),
+    ]
     expect((await f.run()).state).toBe("waiting")
     f.advance(POOL_RETRY_MS)
     expect((await f.run()).state).toBe("filled")
@@ -1198,8 +1226,6 @@ describe("pool fill recovery", () => {
       expect(f.journal.get("3fa9c2e1")?.botAdds).toBe(1)
     }
   })
-
-
 })
 
 describe("filling registration comes before the bot add", () => {
@@ -1323,11 +1349,15 @@ describe("filling registration comes before the bot add", () => {
     // Transient: rate limit, credential rotation, uncoded GraphQL errors,
     // and uncoded HTTP refusals.
     expect(refusalCode(cli(429, "Request limit reached"))).toBeNull()
-    expect(refusalCode(cli(401, "Invalid or revoked API credential"))).toBeNull()
+    expect(
+      refusalCode(cli(401, "Invalid or revoked API credential")),
+    ).toBeNull()
     expect(
       refusalCode(cli(200, [{ message: "Query capacity reached" }])),
     ).toBeNull()
-    expect(refusalCode(cli(400, [{ message: "Invalid pool transition" }]))).toBeNull()
+    expect(
+      refusalCode(cli(400, [{ message: "Invalid pool transition" }])),
+    ).toBeNull()
     expect(refusalCode('{"error":"error sending request"}')).toBeNull()
     // A code word in a message is not a code.
     expect(
@@ -1336,11 +1366,11 @@ describe("filling registration comes before the bot add", () => {
     // Refusals carry `extensions.code`.
     for (const code of POOL_REFUSAL_CODES)
       expect(
-        refusalCode(
-          cli(200, [{ message: "refused", extensions: { code } }]),
-        ),
+        refusalCode(cli(200, [{ message: "refused", extensions: { code } }])),
       ).toBe(code)
-    expect(refusalCode(cli(200, [{ extensions: { code: "OTHER" } }]))).toBeNull()
+    expect(
+      refusalCode(cli(200, [{ extensions: { code: "OTHER" } }])),
+    ).toBeNull()
   })
 
   test("refusalCode reads only extensions.code, never message text", () => {
@@ -1352,7 +1382,9 @@ describe("filling registration comes before the bot add", () => {
     expect(
       refusalCode(wrap(`GraphQL request failed (HTTP 200): ${spoof}`)),
     ).toBeNull()
-    expect(refusalCode(`GraphQL request failed (HTTP 200): ${spoof}`)).toBeNull()
+    expect(
+      refusalCode(`GraphQL request failed (HTTP 200): ${spoof}`),
+    ).toBeNull()
     // The CLI's request-key suffix after the array is ignored.
     const coded = JSON.stringify([
       { message: "refused", extensions: { code: "POOL_MISSING_RIGHTS" } },

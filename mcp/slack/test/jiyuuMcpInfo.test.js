@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { JiyuuMcpInfo, formatNotice } from "../lib/jiyuuMcpInfo.ts"
+import { formatNotice, JiyuuMcpInfo } from "../lib/jiyuuMcpInfo.ts"
 import { callTool } from "../src/server.js"
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url))
-const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+const pkg = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+)
 const behind = {
   name: "@uniquedivine/mcp-slack",
   runningVersion: "4.4.3",
@@ -42,7 +44,10 @@ test("the update notice rides on the first successful result only", async () => 
   info.notifier.start()
   await info.notifier.status(1000)
 
-  const unknown = await callTool({ params: { name: "no_such_tool", arguments: {} } }, info)
+  const unknown = await callTool(
+    { params: { name: "no_such_tool", arguments: {} } },
+    info,
+  )
   const first = await callTool(mcpInfoRequest, info)
   const second = await callTool(mcpInfoRequest, info)
 
@@ -55,8 +60,12 @@ test("the update notice rides on the first successful result only", async () => 
 })
 
 test("the Slack and Discord copies of jiyuuMcpInfo.ts are identical", () => {
-  const slack = fileURLToPath(new URL("../lib/jiyuuMcpInfo.ts", import.meta.url))
-  const discord = fileURLToPath(new URL("../../discord/src/jiyuuMcpInfo.ts", import.meta.url))
+  const slack = fileURLToPath(
+    new URL("../lib/jiyuuMcpInfo.ts", import.meta.url),
+  )
+  const discord = fileURLToPath(
+    new URL("../../discord/src/jiyuuMcpInfo.ts", import.meta.url),
+  )
   if (!existsSync(discord)) return // Outside the Jiyuu monorepo.
   expect(readFileSync(slack, "utf8")).toBe(readFileSync(discord, "utf8"))
 })
@@ -72,7 +81,9 @@ test("mcp_info runs the live check on every call, not the startup result", async
     },
   })
 
-  const first = JSON.parse((await callTool(mcpInfoRequest, info)).content[0].text)
+  const first = JSON.parse(
+    (await callTool(mcpInfoRequest, info)).content[0].text,
+  )
   await callTool(mcpInfoRequest, info)
 
   expect(calls).toBe(2)

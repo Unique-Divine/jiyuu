@@ -5,27 +5,25 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import { Long, MtPeerNotFoundError, MtTimeoutError, tl } from "@mtcute/bun"
-
 import {
+  addTargetToChat,
   clientMiddlewares,
   closeProcessHoldStores,
-  addTargetToChat,
   createMtcuteRuntimeClient,
   NO_FLOOD_SLEEP,
   promoteExistingMember,
   promoteTargetAdmin,
   sessionAccountId,
 } from "../mtcuteAdapter"
-import { HoldAccountUnknownError, HoldError } from "../state/guard"
-import { HoldStore } from "../state/holds"
 import {
   PROVISION_LINK_PARAMS,
   PROVISION_READ_PARAMS,
   PROVISION_WRITE_PARAMS,
 } from "../provisioningRuntime"
 import { stateDbPath } from "../state/db"
+import { HoldAccountUnknownError, HoldError } from "../state/guard"
+import { HoldStore } from "../state/holds"
 import {
   openTelemetryDb,
   SqliteTelemetrySink,
@@ -38,15 +36,15 @@ import {
   parseWaitSeconds,
   rpcErrorText,
   safeErrorText,
-  type ClientTelemetry,
   withTelemetryJob,
+  type ClientTelemetry,
   type TelemetryContext,
 } from "./middleware"
 import {
   floodMaxWaitMs,
+  REDACTED,
   sanitizeArgv,
   startTelemetryRun,
-  REDACTED,
 } from "./run"
 
 // Every client now carries the flood guard, whose store is `state.db` under
@@ -316,9 +314,7 @@ describe("createTelemetryMiddlewares", () => {
     expect(sink.writes).toBeGreaterThan(0)
 
     const failing = build([flood(15382)], sink)
-    expect(await failing.nm.call({ _: "help.getConfig" })).toEqual(
-      flood(15382),
-    )
+    expect(await failing.nm.call({ _: "help.getConfig" })).toEqual(flood(15382))
 
     const { nm } = makeNetwork(
       {
@@ -363,10 +359,7 @@ describe("safeErrorText", () => {
       [rpc(420, "FLOOD_WAIT_400"), "RpcError [420 FLOOD_WAIT_400]"],
       [rpc(400, "PEER_FLOOD"), "RpcError [400 PEER_FLOOD]"],
       [rpc(420, "SLOWMODE_WAIT_30"), "RpcError [420 SLOWMODE_WAIT_30]"],
-      [
-        new Error("Missing chatId in JSONL input line: t.me/+abc"),
-        "Error",
-      ],
+      [new Error("Missing chatId in JSONL input line: t.me/+abc"), "Error"],
       [new MtPeerNotFoundError("Peer @alice not found"), "MtPeerNotFoundError"],
       [new MtTimeoutError(), "MtTimeoutError"],
       [new Error("Unknown profile: x"), "Error"],
@@ -388,8 +381,9 @@ describe("safeErrorText", () => {
 
   test("rpcErrorText reads codes from text, seconds, or the message", () => {
     expect(rpcErrorText(rpc(420, "FLOOD_WAIT_7"))).toBe("FLOOD_WAIT_7")
-    expect(rpcErrorText(new Error("Telegram API error 400: CHAT_INVALID")))
-      .toBe("CHAT_INVALID")
+    expect(
+      rpcErrorText(new Error("Telegram API error 400: CHAT_INVALID")),
+    ).toBe("CHAT_INVALID")
     expect(rpcErrorText("FLOOD_WAIT_9")).toBe("FLOOD_WAIT_9")
     expect(rpcErrorText(new Error("flood wait 9"))).toBeNull()
   })
@@ -616,8 +610,7 @@ describe("flood guard through a real NetworkManager", () => {
       waitS: 400,
       source: "flood_wait",
     })
-    const startedId = (first.sink as MemorySink).of("tg.rpc.call")[0]
-      ?.requestId
+    const startedId = (first.sink as MemorySink).of("tg.rpc.call")[0]?.requestId
     expect(holds[0]?.requestId).toBe(startedId!)
 
     // Like a restart: drop the open store; the next client reopens state.db.

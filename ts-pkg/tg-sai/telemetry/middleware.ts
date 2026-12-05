@@ -5,7 +5,7 @@ import type {
   RpcCallMiddleware,
   RpcCallMiddlewareContext,
 } from "@mtcute/bun"
-
+import type { FloodGuard } from "../state/guard"
 import { ATTEMPT_EVENT, CALL_EVENT, FLOOD_WAIT_EVENT, uuidv7 } from "./db"
 import type {
   TelemetryEvent,
@@ -14,7 +14,6 @@ import type {
   TelemetrySubsystem,
 } from "./db"
 import { summarizeRequest, summarizeTl } from "./summarize"
-import type { FloodGuard } from "../state/guard"
 
 /** Request ID of a call in flight, for rows written outside telemetry. */
 export type RequestIdOf = (ctx: RpcCallMiddlewareContext) => string | null
@@ -140,7 +139,9 @@ export function errorClassName(error: unknown): string {
     const ctorName = typeof ctor?.name === "string" ? ctor.name : ""
     const name = (error as { name?: unknown }).name
     if (
-      (ctorName === "" || ctorName === "Error" || ctorName === "DOMException") &&
+      (ctorName === "" ||
+        ctorName === "Error" ||
+        ctorName === "DOMException") &&
       typeof name === "string" &&
       SAFE_CLASS_NAME.test(name)
     ) {
@@ -261,9 +262,11 @@ function defaultWaitWarning(
   seconds: number,
 ): void {
   if (seconds < 5 && SILENT_METHODS.has(ctx.request._)) return
-  const log = (ctx.manager as unknown as {
-    _log?: { warn?: (...args: unknown[]) => void }
-  })._log
+  const log = (
+    ctx.manager as unknown as {
+      _log?: { warn?: (...args: unknown[]) => void }
+    }
+  )._log
   log?.warn?.(
     "%s resulted in a flood wait, will retry in %d seconds",
     ctx.request._,
@@ -292,8 +295,7 @@ export function createTelemetryMiddlewares(
 ): RpcCallMiddleware[] {
   const calls = new WeakMap<object, CallState>()
   const requestIdOf: RequestIdOf = (ctx) => calls.get(ctx)?.requestId ?? null
-  const floodGuard =
-    typeof guard === "function" ? guard(requestIdOf) : guard
+  const floodGuard = typeof guard === "function" ? guard(requestIdOf) : guard
 
   const record = (
     state: CallState | undefined,

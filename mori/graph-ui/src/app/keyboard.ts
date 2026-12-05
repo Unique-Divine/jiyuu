@@ -55,16 +55,16 @@
 
 /** Nur das, was diese Pruefung von einem Ereignisziel braucht. */
 export interface KeyTargetLike {
-    tagName?: string;
-    isContentEditable?: boolean;
-    /**
-     * Der naechste Vorfahr, der zu diesem Selektor passt.
-     *
-     * Optional, damit ein Test ein Ziel als schlichtes Objekt hinstellen kann;
-     * im Browser bringt jedes Element die Funktion mit. Gebraucht wird sie fuer
-     * genau eine Frage, und die steht bei {@link EDITOR_SURFACE}.
-     */
-    closest?: (selector: string) => unknown;
+  tagName?: string
+  isContentEditable?: boolean
+  /**
+   * Der naechste Vorfahr, der zu diesem Selektor passt.
+   *
+   * Optional, damit ein Test ein Ziel als schlichtes Objekt hinstellen kann;
+   * im Browser bringt jedes Element die Funktion mit. Gebraucht wird sie fuer
+   * genau eine Frage, und die steht bei {@link EDITOR_SURFACE}.
+   */
+  closest?: (selector: string) => unknown
 }
 
 /**
@@ -92,18 +92,18 @@ export interface KeyTargetLike {
  * tools/lib/readability.mjs, wo der Editor an genau dieser Klasse von der
  * Messung ausgenommen ist.
  */
-export const EDITOR_SURFACE = '.monaco-editor';
+export const EDITOR_SURFACE = ".monaco-editor"
 
 /** Nur das, was diese Pruefung von einem Tastenereignis braucht. */
 export interface KeyEventLike {
-    key: string;
-    /** Die physische Taste. Sie traegt unter macOS auch dann `KeyA`, wenn `key` `å` sagt. */
-    code?: string;
-    metaKey?: boolean;
-    ctrlKey?: boolean;
-    altKey?: boolean;
-    shiftKey?: boolean;
-    defaultPrevented?: boolean;
+  key: string
+  /** Die physische Taste. Sie traegt unter macOS auch dann `KeyA`, wenn `key` `å` sagt. */
+  code?: string
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  defaultPrevented?: boolean
 }
 
 /**
@@ -113,10 +113,10 @@ export interface KeyEventLike {
  * eine zweite Taste hier hinein zu schreiben, ist eine Entscheidung, die man
  * sieht.
  */
-export const RESERVED_BARE_SHORTCUTS: readonly string[] = ['?'];
+export const RESERVED_BARE_SHORTCUTS: readonly string[] = ["?"]
 
 /** Die Taste, die die Kommandozeile holt, ohne selbst in ihr zu landen. */
-export const FOCUS_COMMAND_KEY = '/';
+export const FOCUS_COMMAND_KEY = "/"
 
 /**
  * Wie der Griff am Fenster haengt: in der EINFANGENDEN Phase.
@@ -137,7 +137,7 @@ export const FOCUS_COMMAND_KEY = '/';
  * angemeldet und ohne abgemeldet wird, bleibt haengen, und das ist ein Fehler,
  * den man erst nach dem zweiten Aufhaengen sieht.
  */
-export const KEY_LISTENER_OPTIONS = { capture: true } as const;
+export const KEY_LISTENER_OPTIONS = { capture: true } as const
 
 /**
  * Ob an diesem Ziel gerade getippt wird.
@@ -146,24 +146,26 @@ export const KEY_LISTENER_OPTIONS = { capture: true } as const;
  * Bereich, und die Flaeche des Editors. Der dritte steht ausdruecklich da und
  * nicht nur als Folge des ersten; der Grund steht bei {@link EDITOR_SURFACE}.
  */
-export function isTypingTarget(target: KeyTargetLike | null | undefined): boolean {
-    if (target === null || target === undefined) {
-        return false;
-    }
-    if (target.isContentEditable === true) {
-        return true;
-    }
-    const tag = (target.tagName ?? '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        return true;
-    }
-    return target.closest?.(EDITOR_SURFACE) != null;
+export function isTypingTarget(
+  target: KeyTargetLike | null | undefined,
+): boolean {
+  if (target === null || target === undefined) {
+    return false
+  }
+  if (target.isContentEditable === true) {
+    return true
+  }
+  const tag = (target.tagName ?? "").toUpperCase()
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true
+  }
+  return target.closest?.(EDITOR_SURFACE) != null
 }
 
 /** Der Buchstabe hinter einer physischen Taste, oder nichts. */
 function letterOfCode(code: string): string | undefined {
-    const match = /^Key([A-Z])$/.exec(code);
-    return match === null ? undefined : match[1].toLowerCase();
+  const match = /^Key([A-Z])$/.exec(code)
+  return match === null ? undefined : match[1].toLowerCase()
 }
 
 /**
@@ -173,38 +175,42 @@ function letterOfCode(code: string): string | undefined {
  * ueberall, und die reservierte blanke Taste, solange nirgends getippt wird.
  */
 export function menuShortcutFor(
-    event: KeyEventLike,
-    target: KeyTargetLike | null | undefined,
-    shortcuts: readonly string[],
+  event: KeyEventLike,
+  target: KeyTargetLike | null | undefined,
+  shortcuts: readonly string[],
 ): string | undefined {
-    if (event.defaultPrevented === true) {
-        return undefined;
-    }
-    if (event.metaKey === true || event.ctrlKey === true) {
-        return undefined;
-    }
-    if (event.altKey === true) {
-        const letter = letterOfCode(event.code ?? '');
-        return letter !== undefined && shortcuts.includes(letter) ? letter : undefined;
-    }
-    if (isTypingTarget(target)) {
-        return undefined;
-    }
-    // `?? ''` und nicht `event.key.toLowerCase()`: ein Ereignis ohne `key` ist
-    // im Browser nicht vorgesehen und kommt aus Bruecken (Erweiterungen,
-    // Automatisierung, synthetische Ereignisse) trotzdem an. Ein Griff, der
-    // daran wirft, verschluckt die Taste UND alle danach, und das saehe von
-    // aussen genau so aus wie der Nutzerbefund vom 2026-08-29.
-    const key = (event.key ?? '').toLowerCase();
-    return RESERVED_BARE_SHORTCUTS.includes(key) && shortcuts.includes(key) ? key : undefined;
+  if (event.defaultPrevented === true) {
+    return undefined
+  }
+  if (event.metaKey === true || event.ctrlKey === true) {
+    return undefined
+  }
+  if (event.altKey === true) {
+    const letter = letterOfCode(event.code ?? "")
+    return letter !== undefined && shortcuts.includes(letter)
+      ? letter
+      : undefined
+  }
+  if (isTypingTarget(target)) {
+    return undefined
+  }
+  // `?? ''` und nicht `event.key.toLowerCase()`: ein Ereignis ohne `key` ist
+  // im Browser nicht vorgesehen und kommt aus Bruecken (Erweiterungen,
+  // Automatisierung, synthetische Ereignisse) trotzdem an. Ein Griff, der
+  // daran wirft, verschluckt die Taste UND alle danach, und das saehe von
+  // aussen genau so aus wie der Nutzerbefund vom 2026-08-29.
+  const key = (event.key ?? "").toLowerCase()
+  return RESERVED_BARE_SHORTCUTS.includes(key) && shortcuts.includes(key)
+    ? key
+    : undefined
 }
 
 /** Was ein blanker Tastendruck fuer die Kommandozeile bedeutet. */
 export type CommandLineIntent =
-    /** Die Zeile holen, ohne etwas hineinzuschreiben. */
-    | { kind: 'focus' }
-    /** Die Zeile holen und dieses Zeichen anhaengen. */
-    | { kind: 'type'; text: string };
+  /** Die Zeile holen, ohne etwas hineinzuschreiben. */
+  | { kind: "focus" }
+  /** Die Zeile holen und dieses Zeichen anhaengen. */
+  | { kind: "type"; text: string }
 
 /**
  * Ob dieser Tastendruck der Kommandozeile gehoert, und was sie damit tut.
@@ -215,26 +221,32 @@ export type CommandLineIntent =
  * einen Namen mit mehr als einem Zeichen und faellt hier von selbst heraus.
  */
 export function commandLineIntent(
-    event: KeyEventLike,
-    target: KeyTargetLike | null | undefined,
+  event: KeyEventLike,
+  target: KeyTargetLike | null | undefined,
 ): CommandLineIntent | undefined {
-    if (event.defaultPrevented === true) {
-        return undefined;
-    }
-    if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) {
-        return undefined;
-    }
-    if (isTypingTarget(target)) {
-        return undefined;
-    }
-    const key = event.key ?? '';
-    if (key.length !== 1 || key === ' ') {
-        return undefined;
-    }
-    if (RESERVED_BARE_SHORTCUTS.includes(key.toLowerCase())) {
-        return undefined;
-    }
-    return key === FOCUS_COMMAND_KEY ? { kind: 'focus' } : { kind: 'type', text: key };
+  if (event.defaultPrevented === true) {
+    return undefined
+  }
+  if (
+    event.metaKey === true ||
+    event.ctrlKey === true ||
+    event.altKey === true
+  ) {
+    return undefined
+  }
+  if (isTypingTarget(target)) {
+    return undefined
+  }
+  const key = event.key ?? ""
+  if (key.length !== 1 || key === " ") {
+    return undefined
+  }
+  if (RESERVED_BARE_SHORTCUTS.includes(key.toLowerCase())) {
+    return undefined
+  }
+  return key === FOCUS_COMMAND_KEY
+    ? { kind: "focus" }
+    : { kind: "type", text: key }
 }
 
 /**
@@ -253,23 +265,27 @@ export function commandLineIntent(
  * der Eingabe, und ein `q` ist der Buchstabe q.
  */
 export function tourKeyForEvent(
-    event: KeyEventLike,
-    target: KeyTargetLike | null | undefined,
+  event: KeyEventLike,
+  target: KeyTargetLike | null | undefined,
 ): string | undefined {
-    if (event.defaultPrevented === true) {
-        return undefined;
+  if (event.defaultPrevented === true) {
+    return undefined
+  }
+  if (
+    event.metaKey === true ||
+    event.ctrlKey === true ||
+    event.altKey === true
+  ) {
+    return undefined
+  }
+  if (target !== null && target !== undefined) {
+    if (target.isContentEditable === true) {
+      return undefined
     }
-    if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) {
-        return undefined;
+    const tag = (target.tagName ?? "").toUpperCase()
+    if (tag === "INPUT" || tag === "SELECT") {
+      return undefined
     }
-    if (target !== null && target !== undefined) {
-        if (target.isContentEditable === true) {
-            return undefined;
-        }
-        const tag = (target.tagName ?? '').toUpperCase();
-        if (tag === 'INPUT' || tag === 'SELECT') {
-            return undefined;
-        }
-    }
-    return event.key;
+  }
+  return event.key
 }

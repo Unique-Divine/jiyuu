@@ -12,17 +12,19 @@
 /// <reference types="tree-sitter-cli/dsl" />
 // @ts-check
 
-const DIALECTS = ["vba", "vb6"];
+const DIALECTS = ["vba", "vb6"]
 
 /**
  * @param {"vba" | "vb6"} dialect
  */
 module.exports = function defineGrammar(dialect) {
   if (!DIALECTS.includes(dialect)) {
-    throw new Error(`Unknown dialect "${dialect}"; expected one of ${DIALECTS.join(", ")}`);
+    throw new Error(
+      `Unknown dialect "${dialect}"; expected one of ${DIALECTS.join(", ")}`,
+    )
   }
-  const isVBA = dialect === "vba";
-  const isVB6 = dialect === "vb6";
+  const isVBA = dialect === "vba"
+  const isVB6 = dialect === "vb6"
 
   // VB6 is whitespace-sensitive around the member operator: `Foo .Bar, x` is a
   // call to Foo with two arguments, `Foo.Bar , x` a call to Foo.Bar with an
@@ -31,17 +33,22 @@ module.exports = function defineGrammar(dialect) {
   // (immediate) and one that follows whitespace (spaced). Chains use only the
   // immediate kind; an implicit member (`.Caption = 1`, `Foo .Bar`) may start
   // with either. VBA keeps the plain tokens and the base's behaviour.
-  const dot = ($) => (isVB6 ? $._dot_immediate : ".");
-  const bang = ($) => (isVB6 ? $._bang_immediate : "!");
+  const dot = ($) => (isVB6 ? $._dot_immediate : ".")
+  const bang = ($) => (isVB6 ? $._bang_immediate : "!")
   const memberOperator = ($) =>
-    isVB6 ? choice($._dot_immediate, $._bang_immediate) : choice(".", "!");
+    isVB6 ? choice($._dot_immediate, $._bang_immediate) : choice(".", "!")
   const implicitOperator = ($) =>
     isVB6
-      ? choice($._dot_immediate, $._dot_spaced, $._bang_immediate, $._bang_spaced)
-      : choice(".", "!");
+      ? choice(
+          $._dot_immediate,
+          $._dot_spaced,
+          $._bang_immediate,
+          $._bang_spaced,
+        )
+      : choice(".", "!")
   // VB6 anchors `#If` / `#ElseIf` to a following blank; VBA keeps the base's token.
   const preprocessorKeyword = (word) =>
-    isVB6 ? token(seq(caseInsensitive(word), /[ \t]/)) : caseInsensitive(word);
+    isVB6 ? token(seq(caseInsensitive(word), /[ \t]/)) : caseInsensitive(word)
 
   // The vba grammar retains the bang_identifier node and unsplit omitted-argument
   // lists. VB6-specific syntax remains behind isVB6 where its parse-table cost
@@ -54,7 +61,9 @@ module.exports = function defineGrammar(dialect) {
     extras: ($) => [/[ \t\f]/, $.line_continuation, $.comment],
 
     externals: ($) =>
-      isVB6 ? [$._dot_immediate, $._dot_spaced, $._bang_immediate, $._bang_spaced] : [],
+      isVB6
+        ? [$._dot_immediate, $._dot_spaced, $._bang_immediate, $._bang_spaced]
+        : [],
 
     word: ($) => $.identifier,
 
@@ -83,7 +92,12 @@ module.exports = function defineGrammar(dialect) {
       [$._inline_statement, $.shared_next_for_body],
       ...(isVB6
         ? [[$.single_line_block, $._colon_for_inline_statement_sequence]]
-        : [[$._colon_prefixed_for_block, $._colon_for_inline_statement_sequence]]),
+        : [
+            [
+              $._colon_prefixed_for_block,
+              $._colon_for_inline_statement_sequence,
+            ],
+          ]),
       [$.goto_statement],
       [$._statement_separator, $._conditional_sub_headers],
       [$._statement_separator, $._conditional_function_headers],
@@ -91,14 +105,21 @@ module.exports = function defineGrammar(dialect) {
       [$._unparenthesized_print_output_expression, $._callable_expression],
       [$._unparenthesized_print_output_expression, $._primary_expression],
       [$._unparenthesized_print_output_expression, $._expression],
-      [$._unparenthesized_print_output_expression, $._print_output_call_operand],
+      [
+        $._unparenthesized_print_output_expression,
+        $._print_output_call_operand,
+      ],
       // VB6 only. `a.b!` type suffix versus `a.b!c` bang member access; see
       // _member_bang_suffixed_identifier.
-      ...(isVB6 ? [[$._member_property, $._member_bang_suffixed_identifier]] : []),
+      ...(isVB6
+        ? [[$._member_property, $._member_bang_suffixed_identifier]]
+        : []),
       // VB6 only. `Foo .Bar` with no further arguments is the same tree under the
       // spaced-first-argument alternative and the generic call; GLR keeps both and
       // the alternative's prec.dynamic 2 settles it.
-      ...(isVB6 ? [[$._spaced_implicit_member_expression, $.implicit_member_expression]] : []),
+      ...(isVB6
+        ? [[$._spaced_implicit_member_expression, $.implicit_member_expression]]
+        : []),
       // VB6 only. `Line (x1, y1)-(x2, y2)` and the identifier `Line` called with
       // arguments look identical up to the `)`; the coordinate pair is not an
       // expression, so GLR drops the call reading at the `-`, and prec.dynamic on
@@ -159,13 +180,24 @@ module.exports = function defineGrammar(dialect) {
           ? token(
               choice(
                 seq("'", /(?:[^\r\n]*[ \t]_[ \t]*\r?\n)*[^\r\n]*/),
-                seq(caseInsensitive("Rem"), /(?:[^A-Za-z0-9_\r\n](?:[^\r\n]*[ \t]_[ \t]*\r?\n)*[^\r\n]*)?/),
+                seq(
+                  caseInsensitive("Rem"),
+                  /(?:[^A-Za-z0-9_\r\n](?:[^\r\n]*[ \t]_[ \t]*\r?\n)*[^\r\n]*)?/,
+                ),
               ),
             )
-          : token(choice(seq("'", /.*/), seq(caseInsensitive("Rem"), /([ \t].*)?/))),
+          : token(
+              choice(seq("'", /.*/), seq(caseInsensitive("Rem"), /([ \t].*)?/)),
+            ),
 
       frm_version_statement: ($) =>
-        prec.right(seq(caseInsensitive("VERSION"), $.number_literal, optional($.identifier))),
+        prec.right(
+          seq(
+            caseInsensitive("VERSION"),
+            $.number_literal,
+            optional($.identifier),
+          ),
+        ),
 
       // `Begin VB.Form Form1` (VB5/6), `Begin {GUID} UserForm1` (VBA designer),
       // `BEGIN` alone (VB6 .cls header). VB6 additionally accepts the VB3/VB4-era
@@ -181,7 +213,14 @@ module.exports = function defineGrammar(dialect) {
                 optional(
                   choice(
                     seq(
-                      field("type", choice($.member_expression, $.guid_literal, $.identifier)),
+                      field(
+                        "type",
+                        choice(
+                          $.member_expression,
+                          $.guid_literal,
+                          $.identifier,
+                        ),
+                      ),
                       field("name", $.identifier),
                     ),
                     field("name", $.identifier),
@@ -189,7 +228,9 @@ module.exports = function defineGrammar(dialect) {
                 ),
               ]
             : [
-                optional(field("type", choice($.member_expression, $.guid_literal))),
+                optional(
+                  field("type", choice($.member_expression, $.guid_literal)),
+                ),
                 optional(field("name", $.identifier)),
               ]),
           $._statement_separator,
@@ -215,7 +256,13 @@ module.exports = function defineGrammar(dialect) {
               ]
             : []),
           $._statement_separator,
-          repeat(choice($.newline, $.frm_property_statement, $.frm_begin_property_block)),
+          repeat(
+            choice(
+              $.newline,
+              $.frm_property_statement,
+              $.frm_begin_property_block,
+            ),
+          ),
           caseInsensitive("EndProperty"),
         ),
 
@@ -230,7 +277,9 @@ module.exports = function defineGrammar(dialect) {
               // `Tab(0).Control(1) = "txt(1)"`. The dotted VBA form (`Object.Tag`)
               // is folded into the same node so `Tab(0).Control` is not ambiguous
               // with a call_expression receiver.
-              isVB6 ? alias($._frm_property_name_path, $.frm_property_name) : $.member_expression,
+              isVB6
+                ? alias($._frm_property_name_path, $.frm_property_name)
+                : $.member_expression,
             ),
           ),
           "=",
@@ -244,21 +293,35 @@ module.exports = function defineGrammar(dialect) {
                 seq(
                   $.identifier,
                   $.frm_property_index,
-                  repeat(seq(dot($), $.identifier, optional($.frm_property_index))),
+                  repeat(
+                    seq(dot($), $.identifier, optional($.frm_property_index)),
+                  ),
                 ),
-                seq($.identifier, repeat1(seq(dot($), $.identifier, optional($.frm_property_index)))),
+                seq(
+                  $.identifier,
+                  repeat1(
+                    seq(dot($), $.identifier, optional($.frm_property_index)),
+                  ),
+                ),
               ),
 
             // The IDE writes Single properties in the machine locale, so a German or
             // Spanish machine saves `FontSize = 8,25` and `Angle = 143,073`.
-            frm_locale_number: (_) => token(prec(1, /-?\d+,\d+(?:[Ee][+-]?\d+)?/)),
+            frm_locale_number: (_) =>
+              token(prec(1, /-?\d+,\d+(?:[Ee][+-]?\d+)?/)),
           }
         : {}),
 
       _frm_property_value: ($) =>
         choice(
           $.frm_blob_reference,
-          ...(isVB6 ? [$.frm_object_reference, $.frm_shortcut_value, $.frm_locale_number] : []),
+          ...(isVB6
+            ? [
+                $.frm_object_reference,
+                $.frm_shortcut_value,
+                $.frm_locale_number,
+              ]
+            : []),
           $.frm_quoted_property_text,
           $._literal,
           $.member_expression,
@@ -290,7 +353,11 @@ module.exports = function defineGrammar(dialect) {
             // `Object = "{GUID}#2.0#0"; "MSCOMCTL.OCX"` component references
             // that precede the form's Begin block.
             frm_object_reference: ($) =>
-              seq(field("class", $.string_literal), ";", field("file", $.string_literal)),
+              seq(
+                field("class", $.string_literal),
+                ";",
+                field("file", $.string_literal),
+              ),
 
             // Menu accelerators: `Shortcut = ^O`, `{F5}`, `+{F1}`, `^{INSERT}`, `%{BKSP}`.
             frm_shortcut_value: (_) =>
@@ -325,7 +392,10 @@ module.exports = function defineGrammar(dialect) {
           seq(
             field("receiver", $._attribute_identifier),
             repeat1(
-              seq(field("operator", memberOperator($)), field("member", $._attribute_identifier)),
+              seq(
+                field("operator", memberOperator($)),
+                field("member", $._attribute_identifier),
+              ),
             ),
           ),
         ),
@@ -345,7 +415,11 @@ module.exports = function defineGrammar(dialect) {
             seq(caseInsensitive("Private"), caseInsensitive("Module")),
             seq(
               caseInsensitive("Compare"),
-              choice(caseInsensitive("Binary"), caseInsensitive("Text"), caseInsensitive("Database")),
+              choice(
+                caseInsensitive("Binary"),
+                caseInsensitive("Text"),
+                caseInsensitive("Database"),
+              ),
             ),
             seq(caseInsensitive("Base"), $.number_literal),
           ),
@@ -360,7 +434,13 @@ module.exports = function defineGrammar(dialect) {
           caseInsensitive("Type"),
           field("name", $.identifier),
           $._statement_separator,
-          repeat(choice($._statement_separator, $.type_member, $.type_preprocessor_if)),
+          repeat(
+            choice(
+              $._statement_separator,
+              $.type_member,
+              $.type_preprocessor_if,
+            ),
+          ),
           caseInsensitive("End"),
           caseInsensitive("Type"),
         ),
@@ -407,7 +487,11 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       type_preprocessor_else: ($) =>
-        seq(caseInsensitive("#Else"), $.newline, field("body", optional($.type_preprocessor_block))),
+        seq(
+          caseInsensitive("#Else"),
+          $.newline,
+          field("body", optional($.type_preprocessor_block)),
+        ),
 
       enum_declaration: ($) =>
         seq(
@@ -415,25 +499,34 @@ module.exports = function defineGrammar(dialect) {
           caseInsensitive("Enum"),
           field("name", $.identifier),
           $._statement_separator,
-          repeat(choice($._statement_separator, $.enum_member, $.preprocessor_if)),
+          repeat(
+            choice($._statement_separator, $.enum_member, $.preprocessor_if),
+          ),
           caseInsensitive("End"),
           caseInsensitive("Enum"),
         ),
 
       enum_member: ($) =>
-        seq(field("name", $.identifier), optional(seq("=", field("value", $._expression)))),
+        seq(
+          field("name", $.identifier),
+          optional(seq("=", field("value", $._expression))),
+        ),
 
       declare_sub_statement: ($) =>
         prec.right(
           seq(
             optional(field("visibility", $.visibility)),
             caseInsensitive("Declare"),
-            ...(isVBA ? [optional(field("ptrsafe_modifier", $.ptrsafe_modifier))] : []),
+            ...(isVBA
+              ? [optional(field("ptrsafe_modifier", $.ptrsafe_modifier))]
+              : []),
             caseInsensitive("Sub"),
             field("name", $.identifier),
             caseInsensitive("Lib"),
             field("library", $.string_literal),
-            optional(seq(caseInsensitive("Alias"), field("alias", $.string_literal))),
+            optional(
+              seq(caseInsensitive("Alias"), field("alias", $.string_literal)),
+            ),
             optional(field("parameters", $.parameter_list)),
           ),
         ),
@@ -443,12 +536,16 @@ module.exports = function defineGrammar(dialect) {
           seq(
             optional(field("visibility", $.visibility)),
             caseInsensitive("Declare"),
-            ...(isVBA ? [optional(field("ptrsafe_modifier", $.ptrsafe_modifier))] : []),
+            ...(isVBA
+              ? [optional(field("ptrsafe_modifier", $.ptrsafe_modifier))]
+              : []),
             caseInsensitive("Function"),
             field("name", $.identifier),
             caseInsensitive("Lib"),
             field("library", $.string_literal),
-            optional(seq(caseInsensitive("Alias"), field("alias", $.string_literal))),
+            optional(
+              seq(caseInsensitive("Alias"), field("alias", $.string_literal)),
+            ),
             optional(field("parameters", $.parameter_list)),
             optional(field("type", $.as_type_clause)),
           ),
@@ -509,7 +606,11 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       preprocessor_else: ($) =>
-        seq(caseInsensitive("#Else"), $.newline, field("body", optional($.preprocessor_block))),
+        seq(
+          caseInsensitive("#Else"),
+          $.newline,
+          field("body", optional($.preprocessor_block)),
+        ),
 
       sub_declaration: ($) =>
         seq(
@@ -574,7 +675,11 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       _property_header: ($) =>
-        choice($._property_get_header, $._property_let_header, $._property_set_header),
+        choice(
+          $._property_get_header,
+          $._property_let_header,
+          $._property_set_header,
+        ),
 
       _property_get_header: ($) =>
         seq(
@@ -744,17 +849,24 @@ module.exports = function defineGrammar(dialect) {
 
       _procedure_modifier: ($) =>
         choice(
-          seq(field("visibility", $.visibility), optional(field("modifiers", $.static_modifier))),
+          seq(
+            field("visibility", $.visibility),
+            optional(field("modifiers", $.static_modifier)),
+          ),
           field("modifiers", $.static_modifier),
         ),
 
-      _procedure_attributes: ($) => repeat1(seq($.attribute_statement, $.newline)),
+      _procedure_attributes: ($) =>
+        repeat1(seq($.attribute_statement, $.newline)),
 
-      end_sub_statement: ($) => seq(caseInsensitive("End"), caseInsensitive("Sub")),
+      end_sub_statement: ($) =>
+        seq(caseInsensitive("End"), caseInsensitive("Sub")),
 
-      end_function_statement: ($) => seq(caseInsensitive("End"), caseInsensitive("Function")),
+      end_function_statement: ($) =>
+        seq(caseInsensitive("End"), caseInsensitive("Function")),
 
-      end_property_statement: ($) => seq(caseInsensitive("End"), caseInsensitive("Property")),
+      end_property_statement: ($) =>
+        seq(caseInsensitive("End"), caseInsensitive("Property")),
 
       static_modifier: (_) => caseInsensitive("Static"),
 
@@ -843,7 +955,12 @@ module.exports = function defineGrammar(dialect) {
           $.load_statement,
           $.unload_statement,
           ...(isVB6
-            ? [$.line_statement, $.pset_statement, $.circle_statement, $.scale_statement]
+            ? [
+                $.line_statement,
+                $.pset_statement,
+                $.circle_statement,
+                $.scale_statement,
+              ]
             : []),
           $.preprocessor_const,
           $.preprocessor_if,
@@ -869,7 +986,10 @@ module.exports = function defineGrammar(dialect) {
             choice(
               seq(
                 optional(field("visibility", $.visibility)),
-                choice($._dim_keyword, field("static_modifier", $.static_modifier)),
+                choice(
+                  $._dim_keyword,
+                  field("static_modifier", $.static_modifier),
+                ),
               ),
               field("visibility", $.visibility),
             ),
@@ -918,14 +1038,20 @@ module.exports = function defineGrammar(dialect) {
           optional(field("initializer", $.initializer)),
         ),
 
-      initializer: ($) => seq("=", field("value", choice($.comparison_expression, $._expression))),
+      initializer: ($) =>
+        seq(
+          "=",
+          field("value", choice($.comparison_expression, $._expression)),
+        ),
 
       parameter_list: ($) => seq("(", optional(commaSep1($.parameter)), ")"),
 
       parameter: ($) =>
         seq(
           optional(field("optional_modifier", $.optional_modifier)),
-          optional(field("passing_mode", choice($.byval_modifier, $.byref_modifier))),
+          optional(
+            field("passing_mode", choice($.byval_modifier, $.byref_modifier)),
+          ),
           optional(field("paramarray_modifier", $.paramarray_modifier)),
           field("name", choice($.identifier, $.bang_identifier)),
           optional(field("bounds", $.array_bounds)),
@@ -950,7 +1076,11 @@ module.exports = function defineGrammar(dialect) {
 
       array_bound: ($) =>
         choice(
-          seq(field("lower", $._expression), caseInsensitive("To"), field("upper", $._expression)),
+          seq(
+            field("lower", $._expression),
+            caseInsensitive("To"),
+            field("upper", $._expression),
+          ),
           $._expression,
         ),
 
@@ -965,7 +1095,9 @@ module.exports = function defineGrammar(dialect) {
             caseInsensitive("Byte"),
             caseInsensitive("Integer"),
             caseInsensitive("Long"),
-            ...(isVBA ? [caseInsensitive("LongLong"), caseInsensitive("LongPtr")] : []),
+            ...(isVBA
+              ? [caseInsensitive("LongLong"), caseInsensitive("LongPtr")]
+              : []),
             caseInsensitive("Single"),
             caseInsensitive("Double"),
             caseInsensitive("Currency"),
@@ -980,7 +1112,15 @@ module.exports = function defineGrammar(dialect) {
           5,
           seq(
             $.identifier,
-            repeat1(seq(dot($), choice($.identifier, alias(caseInsensitive("Line"), $.identifier)))),
+            repeat1(
+              seq(
+                dot($),
+                choice(
+                  $.identifier,
+                  alias(caseInsensitive("Line"), $.identifier),
+                ),
+              ),
+            ),
           ),
         ),
 
@@ -1014,7 +1154,12 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       else_fragment: ($) =>
-        prec.right(seq(optional(field("start_line", $.line_number_prefix)), caseInsensitive("Else"))),
+        prec.right(
+          seq(
+            optional(field("start_line", $.line_number_prefix)),
+            caseInsensitive("Else"),
+          ),
+        ),
 
       end_if_fragment: ($) =>
         prec.right(
@@ -1032,7 +1177,10 @@ module.exports = function defineGrammar(dialect) {
             field("condition", $._condition_expression),
             caseInsensitive("Then"),
             optional(":"),
-            field("consequence", choice($.inline_statement_sequence, $._inline_statement)),
+            field(
+              "consequence",
+              choice($.inline_statement_sequence, $._inline_statement),
+            ),
             optional(
               seq(
                 caseInsensitive("Else"),
@@ -1040,10 +1188,16 @@ module.exports = function defineGrammar(dialect) {
                   ? optional(
                       field(
                         "alternative",
-                        choice($.inline_statement_sequence, $._inline_statement),
+                        choice(
+                          $.inline_statement_sequence,
+                          $._inline_statement,
+                        ),
                       ),
                     )
-                  : field("alternative", choice($.inline_statement_sequence, $._inline_statement)),
+                  : field(
+                      "alternative",
+                      choice($.inline_statement_sequence, $._inline_statement),
+                    ),
               ),
             ),
           ),
@@ -1053,7 +1207,9 @@ module.exports = function defineGrammar(dialect) {
         prec.left(
           seq(
             $._inline_statement,
-            repeat1(seq(":", ...(isVB6 ? [repeat(":")] : []), $._inline_statement)),
+            repeat1(
+              seq(":", ...(isVB6 ? [repeat(":")] : []), $._inline_statement),
+            ),
           ),
         ),
 
@@ -1106,7 +1262,12 @@ module.exports = function defineGrammar(dialect) {
           $.load_statement,
           $.unload_statement,
           ...(isVB6
-            ? [$.line_statement, $.pset_statement, $.circle_statement, $.scale_statement]
+            ? [
+                $.line_statement,
+                $.pset_statement,
+                $.circle_statement,
+                $.scale_statement,
+              ]
             : []),
           $.const_declaration,
           $.variable_declaration,
@@ -1124,10 +1285,21 @@ module.exports = function defineGrammar(dialect) {
           // VB6 only: a comparison as the selector, a `:` after it, and `#If` blocks
           // between clauses. The `#If` form alone cost the vba table 3,247 states and
           // 11.9 MB of parser.c, half of the growth that broke the browser artifact.
-          field("value", isVB6 ? choice($.comparison_expression, $._expression) : $._expression),
+          field(
+            "value",
+            isVB6
+              ? choice($.comparison_expression, $._expression)
+              : $._expression,
+          ),
           ...(isVB6 ? [optional(":")] : []),
           $.newline,
-          repeat(choice($.newline, $.case_clause, ...(isVB6 ? [$.case_preprocessor_if] : []))),
+          repeat(
+            choice(
+              $.newline,
+              $.case_clause,
+              ...(isVB6 ? [$.case_preprocessor_if] : []),
+            ),
+          ),
           optional(field("end_line", $.line_number_prefix)),
           caseInsensitive("End"),
           caseInsensitive("Select"),
@@ -1151,7 +1323,13 @@ module.exports = function defineGrammar(dialect) {
               repeat(choice($.newline, $.case_clause)),
             ),
           ),
-          optional(seq(caseInsensitive("#Else"), $.newline, repeat(choice($.newline, $.case_clause)))),
+          optional(
+            seq(
+              caseInsensitive("#Else"),
+              $.newline,
+              repeat(choice($.newline, $.case_clause)),
+            ),
+          ),
           caseInsensitive("#End"),
           caseInsensitive("If"),
         ),
@@ -1167,7 +1345,11 @@ module.exports = function defineGrammar(dialect) {
 
       case_expression: ($) =>
         choice(
-          seq(caseInsensitive("Is"), choice("<", "<=", ">", ">=", "=", "<>"), $._expression),
+          seq(
+            caseInsensitive("Is"),
+            choice("<", "<=", ">", ">=", "=", "<>"),
+            $._expression,
+          ),
           seq($._expression, caseInsensitive("To"), $._expression),
           // `Case Is ...` above is the distinct leading-`Is` range/comparison
           // form. A comparison beginning with an expression is also a valid
@@ -1178,13 +1360,17 @@ module.exports = function defineGrammar(dialect) {
 
       // Separate inline and multiline control forms, then alias them at use sites.
       // This preserves the public CST while limiting recursive parse-state expansion.
-      for_statement: ($) => prec.right(seq($._for_header, $._multiline_for_tail)),
+      for_statement: ($) =>
+        prec.right(seq($._for_header, $._multiline_for_tail)),
 
-      _inline_for_statement: ($) => prec.right(seq($._for_header, $._inline_for_tail)),
+      _inline_for_statement: ($) =>
+        prec.right(seq($._for_header, $._inline_for_tail)),
 
-      for_each_statement: ($) => prec.right(seq($._for_each_header, $._multiline_for_tail)),
+      for_each_statement: ($) =>
+        prec.right(seq($._for_each_header, $._multiline_for_tail)),
 
-      _inline_for_each_statement: ($) => prec.right(seq($._for_each_header, $._inline_for_tail)),
+      _inline_for_each_statement: ($) =>
+        prec.right(seq($._for_each_header, $._inline_for_tail)),
 
       _multiline_for_tail: ($) =>
         prec.right(
@@ -1390,7 +1576,10 @@ module.exports = function defineGrammar(dialect) {
             $.for_statement,
             prec.dynamic(3, alias($._inline_for_statement, $.for_statement)),
             $.for_each_statement,
-            prec.dynamic(3, alias($._inline_for_each_statement, $.for_each_statement)),
+            prec.dynamic(
+              3,
+              alias($._inline_for_each_statement, $.for_each_statement),
+            ),
           ),
         ),
 
@@ -1424,7 +1613,10 @@ module.exports = function defineGrammar(dialect) {
           optional(caseInsensitive("Local")),
           caseInsensitive("Error"),
           choice(
-            seq(caseInsensitive("GoTo"), field("target", choice($.identifier, lineNumber($)))),
+            seq(
+              caseInsensitive("GoTo"),
+              field("target", choice($.identifier, lineNumber($))),
+            ),
             seq(caseInsensitive("Resume"), caseInsensitive("Next")),
           ),
         ),
@@ -1434,7 +1626,10 @@ module.exports = function defineGrammar(dialect) {
           seq(
             caseInsensitive("Resume"),
             optional(
-              choice(caseInsensitive("Next"), field("target", choice($.identifier, lineNumber($)))),
+              choice(
+                caseInsensitive("Next"),
+                field("target", choice($.identifier, lineNumber($))),
+              ),
             ),
           ),
         ),
@@ -1447,7 +1642,10 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       gosub_statement: ($) =>
-        seq(caseInsensitive("GoSub"), field("target", choice($.identifier, lineNumber($)))),
+        seq(
+          caseInsensitive("GoSub"),
+          field("target", choice($.identifier, lineNumber($))),
+        ),
 
       return_statement: (_) => caseInsensitive("Return"),
 
@@ -1457,7 +1655,14 @@ module.exports = function defineGrammar(dialect) {
           caseInsensitive("Let"),
           field("left", $._assignable_expression),
           "=",
-          field("right", choice($.logical_value_expression, $.comparison_expression, $._expression)),
+          field(
+            "right",
+            choice(
+              $.logical_value_expression,
+              $.comparison_expression,
+              $._expression,
+            ),
+          ),
         ),
 
       // `LSet a = b` / `RSet a = b`: left- and right-justified string assignment,
@@ -1478,15 +1683,20 @@ module.exports = function defineGrammar(dialect) {
           field("right", $._expression),
         ),
 
-      label_statement: ($) => prec(5, seq(field("name", choice($.identifier, lineNumber($))), ":")),
+      label_statement: ($) =>
+        prec(5, seq(field("name", choice($.identifier, lineNumber($))), ":")),
 
-      line_number_prefix: ($) => prec.dynamic(1, prec.right(6, seq(lineNumber($), optional(":")))),
+      line_number_prefix: ($) =>
+        prec.dynamic(1, prec.right(6, seq(lineNumber($), optional(":")))),
 
       line_number_statement: ($) =>
         prec.right(
           5,
           choice(
-            seq(field("number", lineNumber($)), field("statement", $._numbered_statement)),
+            seq(
+              field("number", lineNumber($)),
+              field("statement", $._numbered_statement),
+            ),
             field("number", lineNumber($)),
           ),
         ),
@@ -1556,17 +1766,29 @@ module.exports = function defineGrammar(dialect) {
       redim_statement: ($) =>
         choice(
           $._ambiguous_redim_statement,
-          seq($._redim_keyword, optional(caseInsensitive("Preserve")), commaSep1($.redim_declarator)),
+          seq(
+            $._redim_keyword,
+            optional(caseInsensitive("Preserve")),
+            commaSep1($.redim_declarator),
+          ),
         ),
 
       _ambiguous_redim_statement: (_) =>
-        token(prec(2, /[Rr][Ee][Dd][Ii][Mm][^\r\n]*\)[.!][A-Za-z_][A-Za-z0-9_]*\([^\r\n]*\)/)),
+        token(
+          prec(
+            2,
+            /[Rr][Ee][Dd][Ii][Mm][^\r\n]*\)[.!][A-Za-z_][A-Za-z0-9_]*\([^\r\n]*\)/,
+          ),
+        ),
 
       redim_declarator: ($) =>
         prec(
           4,
           seq(
-            field("name", choice($.identifier, $.bang_identifier, $.member_expression)),
+            field(
+              "name",
+              choice($.identifier, $.bang_identifier, $.member_expression),
+            ),
             $.array_bounds,
             ...(isVB6 ? [optional(field("type", $.as_type_clause))] : []),
           ),
@@ -1574,7 +1796,10 @@ module.exports = function defineGrammar(dialect) {
 
       erase_statement: ($) =>
         prec.right(
-          seq(caseInsensitive("Erase"), commaSep1(field("target", $._assignable_expression))),
+          seq(
+            caseInsensitive("Erase"),
+            commaSep1(field("target", $._assignable_expression)),
+          ),
         ),
 
       open_statement: ($) =>
@@ -1583,11 +1808,19 @@ module.exports = function defineGrammar(dialect) {
           field("path", $._expression),
           caseInsensitive("For"),
           field("mode", $.file_mode),
-          optional(seq(caseInsensitive("Access"), field("access", $.file_access))),
+          optional(
+            seq(caseInsensitive("Access"), field("access", $.file_access)),
+          ),
           optional(field("lock", $.file_lock)),
           caseInsensitive("As"),
           field("number", $.file_number),
-          optional(seq(caseInsensitive("Len"), "=", field("record_length", $._expression))),
+          optional(
+            seq(
+              caseInsensitive("Len"),
+              "=",
+              field("record_length", $._expression),
+            ),
+          ),
         ),
 
       file_mode: (_) =>
@@ -1668,7 +1901,10 @@ module.exports = function defineGrammar(dialect) {
           seq(
             field("value", $._print_output_expression),
             repeat(
-              seq(field("position", $.char_position), field("value", $._print_output_expression)),
+              seq(
+                field("position", $.char_position),
+                field("value", $._print_output_expression),
+              ),
             ),
             optional(field("position", $.char_position)),
           ),
@@ -1679,31 +1915,49 @@ module.exports = function defineGrammar(dialect) {
           seq(
             field("value", $._unparenthesized_print_output_expression),
             repeat(
-              seq(field("position", $.char_position), field("value", $._print_output_expression)),
+              seq(
+                field("position", $.char_position),
+                field("value", $._print_output_expression),
+              ),
             ),
             optional(field("position", $.char_position)),
           ),
         ),
 
       _print_output_expression: ($) =>
-        choice($._unparenthesized_print_output_expression, $.parenthesized_expression),
+        choice(
+          $._unparenthesized_print_output_expression,
+          $.parenthesized_expression,
+        ),
 
       _unparenthesized_print_output_expression: ($) =>
         choice(
-          prec.dynamic(65, alias($._print_output_call_binary_expression, $.binary_expression)),
+          prec.dynamic(
+            65,
+            alias($._print_output_call_binary_expression, $.binary_expression),
+          ),
           prec.dynamic(
             60,
-            alias($._print_output_member_comparison_expression, $.comparison_expression),
+            alias(
+              $._print_output_member_comparison_expression,
+              $.comparison_expression,
+            ),
           ),
           prec.dynamic(55, $.binary_expression),
           prec.dynamic(50, $.logical_value_expression),
           prec.dynamic(40, $.comparison_expression),
           prec.dynamic(
             30,
-            alias($._print_output_call_member_expression, $.qualified_member_expression),
+            alias(
+              $._print_output_call_member_expression,
+              $.qualified_member_expression,
+            ),
           ),
           prec.dynamic(5, $.member_expression),
-          prec.dynamic(10, alias($._print_output_call_expression, $.call_expression)),
+          prec.dynamic(
+            10,
+            alias($._print_output_call_expression, $.call_expression),
+          ),
           $._literal,
           $.file_number_literal,
           alias(caseInsensitive("Line"), $.identifier),
@@ -1719,21 +1973,72 @@ module.exports = function defineGrammar(dialect) {
       _print_output_call_binary_expression: ($) =>
         choice(
           prec.right(14, seq($._print_output_call_operand, "^", $._expression)),
-          prec.left(12, seq($._print_output_call_operand, choice("*", "/"), $._expression)),
+          prec.left(
+            12,
+            seq($._print_output_call_operand, choice("*", "/"), $._expression),
+          ),
           prec.left(11, seq($._print_output_call_operand, "\\", $._expression)),
-          prec.left(10, seq($._print_output_call_operand, caseInsensitive("Mod"), $._expression)),
-          prec.left(9, seq($._print_output_call_operand, choice("+", "-"), $._expression)),
+          prec.left(
+            10,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("Mod"),
+              $._expression,
+            ),
+          ),
+          prec.left(
+            9,
+            seq($._print_output_call_operand, choice("+", "-"), $._expression),
+          ),
           prec.left(8, seq($._print_output_call_operand, "&", $._expression)),
-          prec.left(5, seq($._print_output_call_operand, caseInsensitive("And"), $._expression)),
-          prec.left(4, seq($._print_output_call_operand, caseInsensitive("Or"), $._expression)),
-          prec.left(3, seq($._print_output_call_operand, caseInsensitive("Xor"), $._expression)),
-          prec.left(2, seq($._print_output_call_operand, caseInsensitive("Eqv"), $._expression)),
-          prec.left(1, seq($._print_output_call_operand, caseInsensitive("Imp"), $._expression)),
+          prec.left(
+            5,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("And"),
+              $._expression,
+            ),
+          ),
+          prec.left(
+            4,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("Or"),
+              $._expression,
+            ),
+          ),
+          prec.left(
+            3,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("Xor"),
+              $._expression,
+            ),
+          ),
+          prec.left(
+            2,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("Eqv"),
+              $._expression,
+            ),
+          ),
+          prec.left(
+            1,
+            seq(
+              $._print_output_call_operand,
+              caseInsensitive("Imp"),
+              $._expression,
+            ),
+          ),
         ),
 
       _print_output_call_operand: ($) =>
         choice(
-          alias($._print_output_call_member_expression, $.qualified_member_expression),
+          alias(
+            $._print_output_call_member_expression,
+            $.qualified_member_expression,
+          ),
           alias($._print_output_call_expression, $.call_expression),
         ),
 
@@ -1743,7 +2048,10 @@ module.exports = function defineGrammar(dialect) {
           seq(
             field(
               "left",
-              alias($._print_output_call_member_expression, $.qualified_member_expression),
+              alias(
+                $._print_output_call_member_expression,
+                $.qualified_member_expression,
+              ),
             ),
             field("operator", $.comparison_operator),
             field("right", $._expression),
@@ -1758,7 +2066,10 @@ module.exports = function defineGrammar(dialect) {
               "receiver",
               choice(
                 alias($._print_output_call_expression, $.call_expression),
-                alias($._print_output_call_member_expression, $.qualified_member_expression),
+                alias(
+                  $._print_output_call_member_expression,
+                  $.qualified_member_expression,
+                ),
               ),
             ),
             field("operator", memberOperator($)),
@@ -1773,7 +2084,10 @@ module.exports = function defineGrammar(dialect) {
             seq(
               field(
                 "function",
-                alias($._print_output_call_member_expression, $.qualified_member_expression),
+                alias(
+                  $._print_output_call_member_expression,
+                  $.qualified_member_expression,
+                ),
               ),
               field("arguments", $.argument_list),
             ),
@@ -1783,14 +2097,20 @@ module.exports = function defineGrammar(dialect) {
             seq(
               field(
                 "function",
-                alias($._print_output_qualified_callable, $.qualified_member_expression),
+                alias(
+                  $._print_output_qualified_callable,
+                  $.qualified_member_expression,
+                ),
               ),
               field("arguments", $.argument_list),
             ),
           ),
           prec(
             3,
-            seq(field("function", $._callable_expression), field("arguments", $.argument_list)),
+            seq(
+              field("function", $._callable_expression),
+              field("arguments", $.argument_list),
+            ),
           ),
         ),
 
@@ -1798,7 +2118,10 @@ module.exports = function defineGrammar(dialect) {
         prec.left(
           20,
           seq(
-            field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+            field(
+              "receiver",
+              choice($.identifier, $.call_expression, $.member_expression),
+            ),
             field("operator", memberOperator($)),
             field("member", $._member_property),
           ),
@@ -1809,10 +2132,13 @@ module.exports = function defineGrammar(dialect) {
       print_argument_sequence: ($) =>
         seq($._expression, repeat(seq(choice(",", ";"), $._expression))),
 
-      debug_print_statement: ($) => prec.right(seq("?", optional(field("output", $.output_list)))),
+      debug_print_statement: ($) =>
+        prec.right(seq("?", optional(field("output", $.output_list)))),
 
       close_statement: ($) =>
-        prec.right(seq(caseInsensitive("Close"), optional(commaSep1($.file_number)))),
+        prec.right(
+          seq(caseInsensitive("Close"), optional(commaSep1($.file_number))),
+        ),
 
       get_statement: ($) =>
         seq(
@@ -1833,7 +2159,12 @@ module.exports = function defineGrammar(dialect) {
           caseInsensitive("Put"),
           field("number", $.file_number),
           optional(
-            seq(",", optional(field("record", $._expression)), ",", field("source", $._expression)),
+            seq(
+              ",",
+              optional(field("record", $._expression)),
+              ",",
+              field("source", $._expression),
+            ),
           ),
         ),
 
@@ -1869,7 +2200,11 @@ module.exports = function defineGrammar(dialect) {
 
       raise_event_statement: ($) =>
         prec.right(
-          seq(caseInsensitive("RaiseEvent"), field("event", $.identifier), optional($.argument_list)),
+          seq(
+            caseInsensitive("RaiseEvent"),
+            field("event", $.identifier),
+            optional($.argument_list),
+          ),
         ),
 
       name_statement: ($) =>
@@ -1887,10 +2222,14 @@ module.exports = function defineGrammar(dialect) {
 
       beep_statement: (_) => caseInsensitive("Beep"),
 
-      load_statement: ($) => seq(caseInsensitive("Load"), field("target", $._assignable_expression)),
+      load_statement: ($) =>
+        seq(caseInsensitive("Load"), field("target", $._assignable_expression)),
 
       unload_statement: ($) =>
-        seq(caseInsensitive("Unload"), field("target", $._assignable_expression)),
+        seq(
+          caseInsensitive("Unload"),
+          field("target", $._assignable_expression),
+        ),
 
       ...(isVB6
         ? {
@@ -1923,7 +2262,10 @@ module.exports = function defineGrammar(dialect) {
                     "method",
                     choice(
                       alias(caseInsensitive("PSet"), $.identifier),
-                      alias($._pset_method_expression, $.qualified_member_expression),
+                      alias(
+                        $._pset_method_expression,
+                        $.qualified_member_expression,
+                      ),
                     ),
                   ),
                   optional(caseInsensitive("Step")),
@@ -1940,7 +2282,10 @@ module.exports = function defineGrammar(dialect) {
                     "method",
                     choice(
                       alias(caseInsensitive("Circle"), $.identifier),
-                      alias($._circle_method_expression, $.qualified_member_expression),
+                      alias(
+                        $._circle_method_expression,
+                        $.qualified_member_expression,
+                      ),
                     ),
                   ),
                   optional(caseInsensitive("Step")),
@@ -1957,7 +2302,14 @@ module.exports = function defineGrammar(dialect) {
               prec(
                 7,
                 seq(
-                  field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+                  field(
+                    "receiver",
+                    choice(
+                      $.identifier,
+                      $.call_expression,
+                      $.member_expression,
+                    ),
+                  ),
                   field("operator", $._dot_immediate),
                   field("member", alias(caseInsensitive("PSet"), $.identifier)),
                 ),
@@ -1967,9 +2319,19 @@ module.exports = function defineGrammar(dialect) {
               prec(
                 7,
                 seq(
-                  field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+                  field(
+                    "receiver",
+                    choice(
+                      $.identifier,
+                      $.call_expression,
+                      $.member_expression,
+                    ),
+                  ),
                   field("operator", $._dot_immediate),
-                  field("member", alias(caseInsensitive("Circle"), $.identifier)),
+                  field(
+                    "member",
+                    alias(caseInsensitive("Circle"), $.identifier),
+                  ),
                 ),
               ),
 
@@ -1993,7 +2355,10 @@ module.exports = function defineGrammar(dialect) {
                     "method",
                     choice(
                       alias(caseInsensitive("Scale"), $.identifier),
-                      alias($._scale_method_expression, $.qualified_member_expression),
+                      alias(
+                        $._scale_method_expression,
+                        $.qualified_member_expression,
+                      ),
                     ),
                   ),
                   field("start", $.coordinate_pair),
@@ -2006,9 +2371,19 @@ module.exports = function defineGrammar(dialect) {
               prec(
                 7,
                 seq(
-                  field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+                  field(
+                    "receiver",
+                    choice(
+                      $.identifier,
+                      $.call_expression,
+                      $.member_expression,
+                    ),
+                  ),
                   field("operator", $._dot_immediate),
-                  field("member", alias(caseInsensitive("Scale"), $.identifier)),
+                  field(
+                    "member",
+                    alias(caseInsensitive("Scale"), $.identifier),
+                  ),
                 ),
               ),
           }
@@ -2027,7 +2402,9 @@ module.exports = function defineGrammar(dialect) {
               caseInsensitive("DefDec"),
               caseInsensitive("DefInt"),
               caseInsensitive("DefLng"),
-              ...(isVBA ? [caseInsensitive("DefLngLng"), caseInsensitive("DefLngPtr")] : []),
+              ...(isVBA
+                ? [caseInsensitive("DefLngLng"), caseInsensitive("DefLngPtr")]
+                : []),
               caseInsensitive("DefObj"),
               caseInsensitive("DefSng"),
               caseInsensitive("DefStr"),
@@ -2038,7 +2415,12 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       letter_range: ($) =>
-        prec.right(seq(field("start", $.identifier), optional(seq("-", field("end", $.identifier))))),
+        prec.right(
+          seq(
+            field("start", $.identifier),
+            optional(seq("-", field("end", $.identifier))),
+          ),
+        ),
 
       set_statement: ($) =>
         seq(
@@ -2058,8 +2440,12 @@ module.exports = function defineGrammar(dialect) {
       assignment_statement: ($) => {
         const right = field(
           "right",
-          choice($.logical_value_expression, $.comparison_expression, $._expression),
-        );
+          choice(
+            $.logical_value_expression,
+            $.comparison_expression,
+            $._expression,
+          ),
+        )
         if (isVB6) {
           return choice(
             prec.dynamic(1, seq(field("left", $.call_expression), "=", right)),
@@ -2077,9 +2463,9 @@ module.exports = function defineGrammar(dialect) {
               "=",
               right,
             ),
-          );
+          )
         }
-        return seq(field("left", $._assignable_expression), "=", right);
+        return seq(field("left", $._assignable_expression), "=", right)
       },
 
       coordinate_pair: ($) =>
@@ -2111,13 +2497,22 @@ module.exports = function defineGrammar(dialect) {
                     field("callee", $._callable_expression),
                     field(
                       "arguments",
-                      alias($._spaced_first_argument_sequence, $.unparenthesized_argument_list),
+                      alias(
+                        $._spaced_first_argument_sequence,
+                        $.unparenthesized_argument_list,
+                      ),
                     ),
                   ),
                 ),
               ]
             : []),
-          prec.dynamic(4, field("callee", alias($._print_method_call_expression, $.call_expression))),
+          prec.dynamic(
+            4,
+            field(
+              "callee",
+              alias($._print_method_call_expression, $.call_expression),
+            ),
+          ),
           prec.dynamic(3, prec.right(field("callee", $._print_method_callee))),
           prec.dynamic(
             2,
@@ -2125,7 +2520,10 @@ module.exports = function defineGrammar(dialect) {
               1,
               seq(
                 field("callee", $._print_method_callee),
-                field("arguments", alias($._print_method_output_list, $.output_list)),
+                field(
+                  "arguments",
+                  alias($._print_method_output_list, $.output_list),
+                ),
               ),
             ),
           ),
@@ -2138,7 +2536,13 @@ module.exports = function defineGrammar(dialect) {
                 optional(field("arguments", $.argument_list)),
               ),
               seq(
-                field("callee", alias($._line_method_expression, $.qualified_member_expression)),
+                field(
+                  "callee",
+                  alias(
+                    $._line_method_expression,
+                    $.qualified_member_expression,
+                  ),
+                ),
                 field("arguments", $.line_range_argument_list),
               ),
               // VB6: below the argument shifts (prec 3 on implicit_member_expression), so
@@ -2149,7 +2553,10 @@ module.exports = function defineGrammar(dialect) {
                 : field("callee", $._callable_expression),
               seq(
                 field("callee", $._callable_expression),
-                field("arguments", choice($.argument_list, $.unparenthesized_argument_list)),
+                field(
+                  "arguments",
+                  choice($.argument_list, $.unparenthesized_argument_list),
+                ),
               ),
               field("callee", $.call_expression),
             ),
@@ -2181,7 +2588,10 @@ module.exports = function defineGrammar(dialect) {
               seq(
                 choice(
                   $._spaced_rooted_expression,
-                  alias($._spaced_rooted_binary_expression, $.binary_expression),
+                  alias(
+                    $._spaced_rooted_binary_expression,
+                    $.binary_expression,
+                  ),
                 ),
                 repeat($._omitted_argument_tail_item),
               ),
@@ -2189,7 +2599,10 @@ module.exports = function defineGrammar(dialect) {
             // An expression whose first token is a spaced `.`/`!`: `.x`, `.x.y`, `.f(1)`.
             _spaced_rooted_expression: ($) =>
               choice(
-                alias($._spaced_implicit_member_expression, $.implicit_member_expression),
+                alias(
+                  $._spaced_implicit_member_expression,
+                  $.implicit_member_expression,
+                ),
                 alias($._spaced_rooted_member, $.qualified_member_expression),
                 alias($._spaced_rooted_call, $.call_expression),
               ),
@@ -2216,23 +2629,88 @@ module.exports = function defineGrammar(dialect) {
             _spaced_rooted_call: ($) =>
               prec(
                 2,
-                seq(field("function", $._spaced_rooted_expression), field("arguments", $.argument_list)),
+                seq(
+                  field("function", $._spaced_rooted_expression),
+                  field("arguments", $.argument_list),
+                ),
               ),
 
             // Same operator table as binary_expression, left operand rooted on the spaced member.
             _spaced_rooted_binary_expression: ($) =>
               choice(
-                prec.right(14, seq($._spaced_rooted_operand, "^", $._expression)),
-                prec.left(12, seq($._spaced_rooted_operand, choice("*", "/"), $._expression)),
-                prec.left(11, seq($._spaced_rooted_operand, "\\", $._expression)),
-                prec.left(10, seq($._spaced_rooted_operand, caseInsensitive("Mod"), $._expression)),
-                prec.left(9, seq($._spaced_rooted_operand, choice("+", "-"), $._expression)),
+                prec.right(
+                  14,
+                  seq($._spaced_rooted_operand, "^", $._expression),
+                ),
+                prec.left(
+                  12,
+                  seq(
+                    $._spaced_rooted_operand,
+                    choice("*", "/"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  11,
+                  seq($._spaced_rooted_operand, "\\", $._expression),
+                ),
+                prec.left(
+                  10,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("Mod"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  9,
+                  seq(
+                    $._spaced_rooted_operand,
+                    choice("+", "-"),
+                    $._expression,
+                  ),
+                ),
                 prec.left(8, seq($._spaced_rooted_operand, "&", $._expression)),
-                prec.left(5, seq($._spaced_rooted_operand, caseInsensitive("And"), $._expression)),
-                prec.left(4, seq($._spaced_rooted_operand, caseInsensitive("Or"), $._expression)),
-                prec.left(3, seq($._spaced_rooted_operand, caseInsensitive("Xor"), $._expression)),
-                prec.left(2, seq($._spaced_rooted_operand, caseInsensitive("Eqv"), $._expression)),
-                prec.left(1, seq($._spaced_rooted_operand, caseInsensitive("Imp"), $._expression)),
+                prec.left(
+                  5,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("And"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  4,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("Or"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  3,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("Xor"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  2,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("Eqv"),
+                    $._expression,
+                  ),
+                ),
+                prec.left(
+                  1,
+                  seq(
+                    $._spaced_rooted_operand,
+                    caseInsensitive("Imp"),
+                    $._expression,
+                  ),
+                ),
               ),
 
             // prec 1: after `.A` an operator continues the argument rather than ending
@@ -2242,16 +2720,19 @@ module.exports = function defineGrammar(dialect) {
                 1,
                 choice(
                   $._spaced_rooted_expression,
-                  alias($._spaced_rooted_binary_expression, $.binary_expression),
+                  alias(
+                    $._spaced_rooted_binary_expression,
+                    $.binary_expression,
+                  ),
                 ),
               ),
           }
         : {}),
 
-
       argument_list: ($) => seq("(", optional($._argument_sequence), ")"),
 
-      unparenthesized_argument_list: ($) => $._unparenthesized_argument_sequence,
+      unparenthesized_argument_list: ($) =>
+        $._unparenthesized_argument_sequence,
 
       line_range_argument_list: ($) =>
         seq(
@@ -2261,13 +2742,20 @@ module.exports = function defineGrammar(dialect) {
           "-",
           ...(isVB6 ? [optional(caseInsensitive("Step"))] : []),
           field("end", $.coordinate_pair),
-          isVB6 ? optional($._graphics_argument_tail) : optional(seq(",", $.print_argument_sequence)),
+          isVB6
+            ? optional($._graphics_argument_tail)
+            : optional(seq(",", $.print_argument_sequence)),
         ),
 
       _argument_sequence: ($) =>
         choice(
           prec(1, commaSep1($._argument)),
-          prec.right(seq(optional($._argument), repeat1(seq(",", optional($._argument))))),
+          prec.right(
+            seq(
+              optional($._argument),
+              repeat1(seq(",", optional($._argument))),
+            ),
+          ),
         ),
 
       _unparenthesized_argument_sequence: ($) =>
@@ -2283,7 +2771,14 @@ module.exports = function defineGrammar(dialect) {
       // call_statement's own prec 1 would otherwise win and split the argument list.
       _omitted_argument_sequence: ($) =>
         choice(
-          prec.right(2, seq(",", optional($._argument), repeat($._omitted_argument_tail_item))),
+          prec.right(
+            2,
+            seq(
+              ",",
+              optional($._argument),
+              repeat($._omitted_argument_tail_item),
+            ),
+          ),
           prec.right(
             2,
             seq(
@@ -2303,7 +2798,8 @@ module.exports = function defineGrammar(dialect) {
       // collects one bonus per comma, and it beats the correct reading, which has no
       // omitted argument and scores nothing. Every bare call with three or more
       // arguments split that way while still parsing without an ERROR node.
-      _omitted_argument_tail_item: ($) => prec.right(2, seq(",", optional($._argument))),
+      _omitted_argument_tail_item: ($) =>
+        prec.right(2, seq(",", optional($._argument))),
 
       _argument: ($) =>
         choice(
@@ -2318,17 +2814,30 @@ module.exports = function defineGrammar(dialect) {
         prec(
           1,
           seq(
-            field("name", choice($.identifier, alias(caseInsensitive("Name"), $.identifier))),
+            field(
+              "name",
+              choice(
+                $.identifier,
+                alias(caseInsensitive("Name"), $.identifier),
+              ),
+            ),
             ":=",
             field(
               "value",
-              choice($.logical_value_expression, $.comparison_expression, $._expression),
+              choice(
+                $.logical_value_expression,
+                $.comparison_expression,
+                $._expression,
+              ),
             ),
           ),
         ),
 
       byval_argument: ($) =>
-        seq(caseInsensitive("ByVal"), field("value", choice($.comparison_expression, $._expression))),
+        seq(
+          caseInsensitive("ByVal"),
+          field("value", choice($.comparison_expression, $._expression)),
+        ),
 
       _condition_expression: ($) =>
         choice(
@@ -2344,7 +2853,9 @@ module.exports = function defineGrammar(dialect) {
           $.file_number_literal,
           $.call_expression,
           $.member_expression,
-          ...(isVB6 ? [alias($._name_member_expression, $.qualified_member_expression)] : []),
+          ...(isVB6
+            ? [alias($._name_member_expression, $.qualified_member_expression)]
+            : []),
           alias(caseInsensitive("Line"), $.identifier),
           alias(caseInsensitive("Name"), $.identifier),
           $.identifier,
@@ -2355,7 +2866,8 @@ module.exports = function defineGrammar(dialect) {
           $.parenthesized_expression,
         ),
 
-      _expression: ($) => choice($._primary_expression, $.binary_expression, $.unary_expression),
+      _expression: ($) =>
+        choice($._primary_expression, $.binary_expression, $.unary_expression),
 
       comparison_expression: ($) =>
         prec.left(
@@ -2368,7 +2880,16 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       comparison_operator: (_) =>
-        choice("=", "<>", "<", "<=", ">", ">=", caseInsensitive("Is"), caseInsensitive("Like")),
+        choice(
+          "=",
+          "<>",
+          "<",
+          "<=",
+          ">",
+          ">=",
+          caseInsensitive("Is"),
+          caseInsensitive("Like"),
+        ),
 
       // A comparison may itself be the left operand (`a = b <> 0`, `x Is Nothing = False`);
       // prec.left 7 on comparison_expression makes the chain left-associative.
@@ -2397,7 +2918,14 @@ module.exports = function defineGrammar(dialect) {
                 $.comparison_expression,
               ),
             ),
-            prec.left(5, seq($.comparison_expression, caseInsensitive("And"), $._expression)),
+            prec.left(
+              5,
+              seq(
+                $.comparison_expression,
+                caseInsensitive("And"),
+                $._expression,
+              ),
+            ),
             prec.left(
               5,
               seq(
@@ -2414,7 +2942,14 @@ module.exports = function defineGrammar(dialect) {
                 $.comparison_expression,
               ),
             ),
-            prec.left(4, seq($.comparison_expression, caseInsensitive("Or"), $._expression)),
+            prec.left(
+              4,
+              seq(
+                $.comparison_expression,
+                caseInsensitive("Or"),
+                $._expression,
+              ),
+            ),
             prec.left(
               4,
               seq(
@@ -2428,11 +2963,46 @@ module.exports = function defineGrammar(dialect) {
 
       condition_binary_expression: ($) =>
         choice(
-          prec.left(5, seq($._condition_expression, caseInsensitive("And"), $._condition_expression)),
-          prec.left(4, seq($._condition_expression, caseInsensitive("Or"), $._condition_expression)),
-          prec.left(3, seq($._condition_expression, caseInsensitive("Xor"), $._condition_expression)),
-          prec.left(2, seq($._condition_expression, caseInsensitive("Eqv"), $._condition_expression)),
-          prec.left(1, seq($._condition_expression, caseInsensitive("Imp"), $._condition_expression)),
+          prec.left(
+            5,
+            seq(
+              $._condition_expression,
+              caseInsensitive("And"),
+              $._condition_expression,
+            ),
+          ),
+          prec.left(
+            4,
+            seq(
+              $._condition_expression,
+              caseInsensitive("Or"),
+              $._condition_expression,
+            ),
+          ),
+          prec.left(
+            3,
+            seq(
+              $._condition_expression,
+              caseInsensitive("Xor"),
+              $._condition_expression,
+            ),
+          ),
+          prec.left(
+            2,
+            seq(
+              $._condition_expression,
+              caseInsensitive("Eqv"),
+              $._condition_expression,
+            ),
+          ),
+          prec.left(
+            1,
+            seq(
+              $._condition_expression,
+              caseInsensitive("Imp"),
+              $._condition_expression,
+            ),
+          ),
         ),
 
       parenthesized_condition_expression: ($) =>
@@ -2450,7 +3020,9 @@ module.exports = function defineGrammar(dialect) {
           $.identifier,
           ...(isVB6 ? [$.bang_identifier] : []),
           alias(caseInsensitive("Name"), $.identifier),
-          ...(isVB6 ? [alias($._name_member_expression, $.qualified_member_expression)] : []),
+          ...(isVB6
+            ? [alias($._name_member_expression, $.qualified_member_expression)]
+            : []),
           $.member_expression,
         ),
 
@@ -2472,18 +3044,33 @@ module.exports = function defineGrammar(dialect) {
       _print_method_callee: ($) =>
         choice(
           alias(caseInsensitive("Print"), $.identifier),
-          alias($._qualified_print_method_expression, $.qualified_member_expression),
-          alias($._implicit_print_method_expression, $.implicit_member_expression),
+          alias(
+            $._qualified_print_method_expression,
+            $.qualified_member_expression,
+          ),
+          alias(
+            $._implicit_print_method_expression,
+            $.implicit_member_expression,
+          ),
         ),
 
       _print_method_call_expression: ($) =>
-        prec(7, seq(field("function", $._print_method_callee), field("arguments", $.argument_list))),
+        prec(
+          7,
+          seq(
+            field("function", $._print_method_callee),
+            field("arguments", $.argument_list),
+          ),
+        ),
 
       _qualified_print_method_expression: ($) =>
         prec(
           7,
           seq(
-            field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+            field(
+              "receiver",
+              choice($.identifier, $.call_expression, $.member_expression),
+            ),
             field("operator", dot($)),
             field("member", alias(caseInsensitive("Print"), $.identifier)),
           ),
@@ -2493,7 +3080,10 @@ module.exports = function defineGrammar(dialect) {
         prec(
           7,
           seq(
-            field("operator", isVB6 ? choice($._dot_immediate, $._dot_spaced) : "."),
+            field(
+              "operator",
+              isVB6 ? choice($._dot_immediate, $._dot_spaced) : ".",
+            ),
             field("member", alias(caseInsensitive("Print"), $.identifier)),
           ),
         ),
@@ -2502,7 +3092,10 @@ module.exports = function defineGrammar(dialect) {
         prec(
           7,
           seq(
-            field("receiver", choice($.identifier, $.call_expression, $.member_expression)),
+            field(
+              "receiver",
+              choice($.identifier, $.call_expression, $.member_expression),
+            ),
             field("operator", dot($)),
             field("member", alias(caseInsensitive("Line"), $.identifier)),
           ),
@@ -2512,15 +3105,24 @@ module.exports = function defineGrammar(dialect) {
         prec(
           2,
           choice(
-            seq(field("function", $._callable_expression), field("arguments", $.argument_list)),
-            seq(field("function", $.call_expression), field("arguments", $.argument_list)),
+            seq(
+              field("function", $._callable_expression),
+              field("arguments", $.argument_list),
+            ),
+            seq(
+              field("function", $.call_expression),
+              field("arguments", $.argument_list),
+            ),
           ),
         ),
 
       new_expression: ($) =>
         prec(
           4,
-          seq(caseInsensitive("New"), field("type", choice($.member_expression, $.identifier))),
+          seq(
+            caseInsensitive("New"),
+            field("type", choice($.member_expression, $.identifier)),
+          ),
         ),
 
       // `AddressOf Module2.Proc`: a dotted name, never a call, so `AddressOf f (x)`
@@ -2533,7 +3135,10 @@ module.exports = function defineGrammar(dialect) {
             isVB6
               ? choice(
                   $.identifier,
-                  alias($._addressof_dotted_target, $.qualified_member_expression),
+                  alias(
+                    $._addressof_dotted_target,
+                    $.qualified_member_expression,
+                  ),
                 )
               : $.identifier,
           ),
@@ -2544,7 +3149,9 @@ module.exports = function defineGrammar(dialect) {
           1,
           seq(
             field("receiver", $.identifier),
-            repeat1(seq(field("operator", dot($)), field("member", $.identifier))),
+            repeat1(
+              seq(field("operator", dot($)), field("member", $.identifier)),
+            ),
           ),
         ),
 
@@ -2556,7 +3163,8 @@ module.exports = function defineGrammar(dialect) {
           field("type", $.type_expression),
         ),
 
-      member_expression: ($) => choice($.qualified_member_expression, $.implicit_member_expression),
+      member_expression: ($) =>
+        choice($.qualified_member_expression, $.implicit_member_expression),
 
       qualified_member_expression: ($) =>
         prec.left(
@@ -2566,7 +3174,14 @@ module.exports = function defineGrammar(dialect) {
               "receiver",
               choice(
                 $.identifier,
-                ...(isVB6 ? [alias($._name_member_expression, $.qualified_member_expression)] : []),
+                ...(isVB6
+                  ? [
+                      alias(
+                        $._name_member_expression,
+                        $.qualified_member_expression,
+                      ),
+                    ]
+                  : []),
                 $.call_expression,
                 $.member_expression,
               ),
@@ -2592,14 +3207,25 @@ module.exports = function defineGrammar(dialect) {
         ),
 
       implicit_member_expression: ($) =>
-        prec.left(3, seq(field("operator", implicitOperator($)), field("member", $._member_property))),
+        prec.left(
+          3,
+          seq(
+            field("operator", implicitOperator($)),
+            field("member", $._member_property),
+          ),
+        ),
 
       // The bang variant sits outside the prec 6 wrapper so that it can carry its own
       // associativity; see _member_bang_suffixed_identifier.
       _member_property: ($) =>
         choice(
-          prec(6, choice($.identifier, alias(caseInsensitive("Line"), $.identifier))),
-          ...(isVB6 ? [alias($._member_bang_suffixed_identifier, $.bang_identifier)] : []),
+          prec(
+            6,
+            choice($.identifier, alias(caseInsensitive("Line"), $.identifier)),
+          ),
+          ...(isVB6
+            ? [alias($._member_bang_suffixed_identifier, $.bang_identifier)]
+            : []),
         ),
 
       // `rec.Total! = 0#` versus `Ctl.Properties!Text`: after `a.b` the `!` is either
@@ -2612,30 +3238,63 @@ module.exports = function defineGrammar(dialect) {
         prec.dynamic(-1, prec.right(6, seq($.identifier, bang($)))),
 
       parenthesized_expression: ($) =>
-        seq("(", choice($._expression, $.comparison_expression, $.condition_binary_expression), ")"),
+        seq(
+          "(",
+          choice(
+            $._expression,
+            $.comparison_expression,
+            $.condition_binary_expression,
+          ),
+          ")",
+        ),
 
       binary_expression: ($) =>
         choice(
           prec.right(14, seq($._expression, "^", $._expression)),
           prec.left(12, seq($._expression, choice("*", "/"), $._expression)),
           prec.left(11, seq($._expression, "\\", $._expression)),
-          prec.left(10, seq($._expression, caseInsensitive("Mod"), $._expression)),
+          prec.left(
+            10,
+            seq($._expression, caseInsensitive("Mod"), $._expression),
+          ),
           prec.left(9, seq($._expression, choice("+", "-"), $._expression)),
           prec.left(8, seq($._expression, "&", $._expression)),
-          prec.left(5, seq($._expression, caseInsensitive("And"), $._expression)),
-          prec.left(4, seq($._expression, caseInsensitive("Or"), $._expression)),
-          prec.left(3, seq($._expression, caseInsensitive("Xor"), $._expression)),
-          prec.left(2, seq($._expression, caseInsensitive("Eqv"), $._expression)),
-          prec.left(1, seq($._expression, caseInsensitive("Imp"), $._expression)),
+          prec.left(
+            5,
+            seq($._expression, caseInsensitive("And"), $._expression),
+          ),
+          prec.left(
+            4,
+            seq($._expression, caseInsensitive("Or"), $._expression),
+          ),
+          prec.left(
+            3,
+            seq($._expression, caseInsensitive("Xor"), $._expression),
+          ),
+          prec.left(
+            2,
+            seq($._expression, caseInsensitive("Eqv"), $._expression),
+          ),
+          prec.left(
+            1,
+            seq($._expression, caseInsensitive("Imp"), $._expression),
+          ),
         ),
 
       unary_expression: ($) =>
         choice(
           $._signed_unary_expression,
-          prec(6, seq(caseInsensitive("Not"), choice($.comparison_expression, $._expression))),
+          prec(
+            6,
+            seq(
+              caseInsensitive("Not"),
+              choice($.comparison_expression, $._expression),
+            ),
+          ),
         ),
 
-      _signed_unary_expression: ($) => prec(13, seq(choice("+", "-"), $._expression)),
+      _signed_unary_expression: ($) =>
+        prec(13, seq(choice("+", "-"), $._expression)),
 
       _literal: ($) =>
         choice(
@@ -2648,7 +3307,8 @@ module.exports = function defineGrammar(dialect) {
           $.date_literal,
         ),
 
-      string_literal: (_) => token(seq('"', repeat(choice('""', /[^"\r\n]/)), '"')),
+      string_literal: (_) =>
+        token(seq('"', repeat(choice('""', /[^"\r\n]/)), '"')),
 
       number_literal: (_) =>
         token(
@@ -2659,7 +3319,8 @@ module.exports = function defineGrammar(dialect) {
           ),
         ),
 
-      boolean_literal: (_) => choice(caseInsensitive("True"), caseInsensitive("False")),
+      boolean_literal: (_) =>
+        choice(caseInsensitive("True"), caseInsensitive("False")),
 
       nothing_literal: (_) => caseInsensitive("Nothing"),
 
@@ -2668,7 +3329,8 @@ module.exports = function defineGrammar(dialect) {
       empty_literal: (_) => caseInsensitive("Empty"),
 
       // No `"` inside: otherwise `Print #1, "# ..."` lexes `#1, "#` as a date.
-      date_literal: (_) => (isVB6 ? token(/#[^#"\r\n]+#/) : token(/#[^#\r\n]+#/)),
+      date_literal: (_) =>
+        isVB6 ? token(/#[^#"\r\n]+#/) : token(/#[^#\r\n]+#/),
 
       guid_literal: (_) => token(/\{[0-9A-Fa-f-]+\}/),
 
@@ -2678,20 +3340,23 @@ module.exports = function defineGrammar(dialect) {
         token(
           choice(
             /[A-Za-z_\u00C0-\u{10FFFF}][A-Za-z0-9_\u00C0-\u{10FFFF}]*[$%&#@^]?/u,
-            prec(-1, /[A-Za-z_\u00C0-\u{10FFFF}][A-Za-z0-9_\u00C0-\u{10FFFF}]*!/u),
+            prec(
+              -1,
+              /[A-Za-z_\u00C0-\u{10FFFF}][A-Za-z0-9_\u00C0-\u{10FFFF}]*!/u,
+            ),
             /\[[^\]\r\n]+\]/,
           ),
         ),
     },
-  });
-};
+  })
+}
 
 function commaSep1(rule) {
-  return seq(rule, repeat(seq(",", rule)));
+  return seq(rule, repeat(seq(",", rule)))
 }
 
 function lineNumber($) {
-  return prec(1, alias($.number_literal, $.line_number_literal));
+  return prec(1, alias($.number_literal, $.line_number_literal))
 }
 
 function caseInsensitive(keyword) {
@@ -2700,10 +3365,10 @@ function caseInsensitive(keyword) {
       .split("")
       .map((char) => {
         if (/[a-zA-Z]/.test(char)) {
-          return `[${char.toLowerCase()}${char.toUpperCase()}]`;
+          return `[${char.toLowerCase()}${char.toUpperCase()}]`
         }
-        return char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       })
       .join(""),
-  );
+  )
 }

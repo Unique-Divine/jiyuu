@@ -17,10 +17,10 @@ import {
   INVITATION_EXPIRED,
   isPerUserAddError,
   isTransientTelegramError,
-  MEMBER_NOT_VISIBLE,
   MAX_BOT_ADDS,
   MAX_STALLED_RUNS,
   MAX_TRANSIENT_RETRIES,
+  MEMBER_NOT_VISIBLE,
   MEMBER_NOT_VISIBLE_RETRY_MS,
   MEMBER_RECHECK_MS,
   MIN_CLOUD_RETRY_MS,
@@ -56,8 +56,6 @@ import {
   cloudRequest,
   dealDeskRequestKey,
 } from "./provisioningCloud"
-import { HoldAccountUnknownError, HoldError } from "./state/guard"
-import { holdUntil, HoldStoreUnavailableError } from "./state/holds"
 import {
   accountPaths,
   FileProvisionJournal,
@@ -66,6 +64,8 @@ import {
   provisioningRoster,
   withAccountLock,
 } from "./provisioningRuntime"
+import { HoldAccountUnknownError, HoldError } from "./state/guard"
+import { HoldStoreUnavailableError, holdUntil } from "./state/holds"
 
 function request(): ProvisionRequest {
   return {
@@ -83,8 +83,7 @@ function fixture() {
   let setup: Setup = { ...request(), state: "prepared" }
   let local: JournalRecord | null = null
   const events: string[] = []
-  const queued: { requestId: string; chatId: number; userIds: number[] }[] =
-    []
+  const queued: { requestId: string; chatId: number; userIds: number[] }[] = []
   const background: BackgroundEnqueue = {
     enqueue: (input) => {
       events.push(`queue:${input.userIds.join(",")}`)
@@ -605,9 +604,9 @@ describe("custody provisioning", () => {
     await expect(
       verifyResolutionChat(telegram, setup, -100123),
     ).rejects.toThrow('title "Other deal" does not equal the setup title')
-    expect(
-      await verifyResolutionChat(telegram, setup, -100123, true),
-    ).toEqual({ title: "Other deal" })
+    expect(await verifyResolutionChat(telegram, setup, -100123, true)).toEqual({
+      title: "Other deal",
+    })
     // The override never skips the marker and owner check.
     chat.description = "Chat with the Sai team. Ref: 00000000"
     await expect(
@@ -1183,8 +1182,9 @@ describe("batched member adds", () => {
       "BOT_GROUPS_BLOCKED",
     ])
       expect(isPerUserAddError({ text, code: 400 })).toBe(true)
-    expect(isPerUserAddError({ text: "USER_PRIVACY_RESTRICTED", code: 403 }))
-      .toBe(true)
+    expect(
+      isPerUserAddError({ text: "USER_PRIVACY_RESTRICTED", code: 403 }),
+    ).toBe(true)
     for (const error of [
       { text: "FLOOD_WAIT_30", code: 420 },
       { text: "PEER_FLOOD", code: 400 },
@@ -1314,18 +1314,23 @@ describe("requester-first setup", () => {
       { requestId: "test-setup-1", chatId: -100123, userIds: [21, 33] },
     ])
     const receipt = f.setup.receipt as {
-      pendingInvitations: { userId: string; inviteLink: string; reason: string }[]
+      pendingInvitations: {
+        userId: string
+        inviteLink: string
+        reason: string
+      }[]
       backgroundMembers: { userId: string; state: string }[]
     }
     expect(receipt.backgroundMembers).toEqual([
       { userId: "21", state: "pending" },
       { userId: "33", state: "pending" },
     ])
-    expect(receipt.pendingInvitations.map((i) => [i.userId, i.inviteLink, i.reason]))
-      .toEqual([
-        ["21", "https://t.me/+sharedLink", "background_queue"],
-        ["33", "https://t.me/+sharedLink", "background_queue"],
-      ])
+    expect(
+      receipt.pendingInvitations.map((i) => [i.userId, i.inviteLink, i.reason]),
+    ).toEqual([
+      ["21", "https://t.me/+sharedLink", "background_queue"],
+      ["33", "https://t.me/+sharedLink", "background_queue"],
+    ])
   })
   test("a fresh chat reads no member before the add and verifies with one listing", async () => {
     const f = fixture()
@@ -1341,7 +1346,11 @@ describe("requester-first setup", () => {
       ...f.setup,
       state: "configuring",
       chatId: -100123,
-      binding: { participants: [21, 22, 33], admins: [22], optionalParticipants: [21, 33] },
+      binding: {
+        participants: [21, 22, 33],
+        admins: [22],
+        optionalParticipants: [21, 33],
+      },
     }
     f.members.set(22, { role: "member", rights: {} })
     expect((await f.run()).state).toBe("ready")
@@ -1404,7 +1413,10 @@ test("participant listing keys members by user and skips users who left", () => 
     { user: { id: 40 }, status: "left", isMember: false, permissions: null },
   ])
   expect([...roster.keys()]).toEqual([10, 22, 21])
-  expect(roster.get(22)).toEqual({ role: "admin", rights: { inviteUsers: true } })
+  expect(roster.get(22)).toEqual({
+    role: "admin",
+    rights: { inviteUsers: true },
+  })
   expect(roster.get(21)?.role).toBe("member")
 })
 
@@ -1453,8 +1465,9 @@ describe("added but not visible", () => {
     expect(setup.error).toBe("verify_added_member:TG_SAI_MEMBER_NOT_VISIBLE")
     expect(setup.retryAt).toBeFalsy()
     expect(
-      (setup.receipt as { pendingInvitations: { userId: string }[] })
-        .pendingInvitations.map((i) => i.userId),
+      (
+        setup.receipt as { pendingInvitations: { userId: string }[] }
+      ).pendingInvitations.map((i) => i.userId),
     ).toEqual(["22"])
     const retryMs = Date.parse(setup.nextCheckAt!) - before
     expect(retryMs).toBeGreaterThanOrEqual(MEMBER_NOT_VISIBLE_RETRY_MS)
@@ -1508,9 +1521,9 @@ describe("added but not visible", () => {
     expect(setup.error).toBe("verify_added_member:TG_SAI_MEMBER_NOT_VISIBLE")
     // A retry time, which Deal Desk 19+ saves without a claim, so the
     // worker does not re-run the setup on every 5 s tick.
-    expect(
-      Date.parse(setup.retryAt!) - before,
-    ).toBeGreaterThanOrEqual(MEMBER_NOT_VISIBLE_RETRY_MS)
+    expect(Date.parse(setup.retryAt!) - before).toBeGreaterThanOrEqual(
+      MEMBER_NOT_VISIBLE_RETRY_MS,
+    )
     expect(f.local?.pendingInvitations?.map((i) => i.userId)).toEqual(["22"])
   })
 
@@ -1590,7 +1603,10 @@ describe("added but not visible", () => {
     expect(f.events.filter((e) => e.startsWith("add:"))).toEqual([])
 
     f.telegram.approveJoin = async () => {
-      throw Object.assign(new Error("x"), { code: 400, text: "CHAT_ADMIN_REQUIRED" })
+      throw Object.assign(new Error("x"), {
+        code: 400,
+        text: "CHAT_ADMIN_REQUIRED",
+      })
     }
     await expect(f.run(h.sleep)).rejects.toThrow("incomplete")
     expect((f.setup as Setup & { error: string }).error).toBe(
@@ -2311,8 +2327,7 @@ describe("transient failure paths", () => {
       else {
         const promote = f.telegram.promote
         f.telegram.promote = async (chat, id, rights) => {
-          if (id === PROVISIONING_BOT_ID)
-            throw rpc(400, "USER_NOT_PARTICIPANT")
+          if (id === PROVISIONING_BOT_ID) throw rpc(400, "USER_NOT_PARTICIPANT")
           await promote(chat, id, rights)
         }
       }

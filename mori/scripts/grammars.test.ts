@@ -1,10 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
-import { fetchGrammars, parseFetchArgs, quickCheck, STAMP_NAME } from "./grammars-fetch.ts"
+import {
+  fetchGrammars,
+  parseFetchArgs,
+  quickCheck,
+  STAMP_NAME,
+} from "./grammars-fetch.ts"
 import {
   cachedArchivePath,
   checkArchiveEntries,
@@ -12,7 +26,6 @@ import {
   compareSnapshot,
   defaultCacheDir,
   formatStamp,
-  type InstallStamp,
   isSafeRelativePath,
   listArchive,
   pairListings,
@@ -25,8 +38,15 @@ import {
   verifyArchive,
   verifyTree,
   ZSTD_COMPRESS_ARGS,
+  type InstallStamp,
 } from "./grammars-lib.ts"
-import { checkGrammarListing, isInside, parsePackArgs, releaseUrl, updatedLock } from "./grammars-pack.ts"
+import {
+  checkGrammarListing,
+  isInside,
+  parsePackArgs,
+  releaseUrl,
+  updatedLock,
+} from "./grammars-pack.ts"
 
 const GRAMMARS = "internal/cbm/vendored/grammars"
 const SHA_A = "a".repeat(64)
@@ -39,7 +59,8 @@ async function tempDir(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true })
+  for (const dir of temps.splice(0))
+    await rm(dir, { recursive: true, force: true })
 })
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex")
@@ -103,12 +124,20 @@ async function buildRoot(
   await mkdir(join(root, "scripts"), { recursive: true })
   const lines = [
     `${sha("x")}  internal/cbm/vendored/common/LICENSE`,
-    ...Object.entries(checksumFiles).map(([rel, body]) => `${sha(body)}  ${GRAMMARS}/${rel}`),
+    ...Object.entries(checksumFiles).map(
+      ([rel, body]) => `${sha(body)}  ${GRAMMARS}/${rel}`,
+    ),
   ]
-  await writeFile(join(root, "scripts", "vendored-checksums.txt"), `${lines.join("\n")}\n`)
+  await writeFile(
+    join(root, "scripts", "vendored-checksums.txt"),
+    `${lines.join("\n")}\n`,
+  )
   await writeFile(
     join(root, "grammars.lock.json"),
-    lockJson({ sha256: await sha256File(archive), sizeBytes: (await stat(archive)).size }),
+    lockJson({
+      sha256: await sha256File(archive),
+      sizeBytes: (await stat(archive)).size,
+    }),
   )
   return root
 }
@@ -131,7 +160,11 @@ describe("parseLock", () => {
     ["short commit", lockJson({ sourceCommit: "cdfdf264" }), /sourceCommit/],
     ["absolute path", lockJson({ path: "/etc" }), /safe relative/],
     ["parent path", lockJson({ path: "a/../b" }), /safe relative/],
-    ["missing repository", lockJson({ sourceRepository: "" }), /sourceRepository/],
+    [
+      "missing repository",
+      lockJson({ sourceRepository: "" }),
+      /sourceRepository/,
+    ],
   ])("rejects %s", (_name, text, pattern) => {
     expect(() => parseLock(text)).toThrow(pattern)
   })
@@ -155,17 +188,31 @@ describe("path safety", () => {
   })
 
   test("checkArchiveEntries accepts members under the root", () => {
-    expect(checkArchiveEntries([`${GRAMMARS}/`, `${GRAMMARS}/a/LICENSE`], GRAMMARS)).toEqual([])
+    expect(
+      checkArchiveEntries([`${GRAMMARS}/`, `${GRAMMARS}/a/LICENSE`], GRAMMARS),
+    ).toEqual([])
   })
   test("checkArchiveEntries accepts parent directory entries but not parent files", () => {
-    const entries = ["internal/", "internal/cbm/", "internal/cbm/vendored/", `${GRAMMARS}/x`]
+    const entries = [
+      "internal/",
+      "internal/cbm/",
+      "internal/cbm/vendored/",
+      `${GRAMMARS}/x`,
+    ]
     expect(checkArchiveEntries(entries, GRAMMARS)).toEqual([])
     expect(checkArchiveEntries(["internal/cbm"], GRAMMARS)).toHaveLength(1)
-    expect(checkArchiveEntries(["internal/cbm/other/"], GRAMMARS)).toHaveLength(1)
+    expect(checkArchiveEntries(["internal/cbm/other/"], GRAMMARS)).toHaveLength(
+      1,
+    )
   })
   test("checkArchiveEntries reports unsafe and foreign members", () => {
     const problems = checkArchiveEntries(
-      [`${GRAMMARS}/../../../evil`, "/etc/passwd", "other/file", `${GRAMMARS}x/file`],
+      [
+        `${GRAMMARS}/../../../evil`,
+        "/etc/passwd",
+        "other/file",
+        `${GRAMMARS}x/file`,
+      ],
       GRAMMARS,
     )
     expect(problems).toHaveLength(4)
@@ -218,12 +265,19 @@ describe("checksums and stamp", () => {
     expect(() => parseChecksums(dup, GRAMMARS)).toThrow(/duplicate/)
   })
   test("parseStamp reads a stamp and rejects older or damaged ones", () => {
-    const stamp: InstallStamp = { archiveSha256: SHA_A, files: { "a/LICENSE": [3, 1000] } }
+    const stamp: InstallStamp = {
+      archiveSha256: SHA_A,
+      files: { "a/LICENSE": [3, 1000] },
+    }
     expect(parseStamp(formatStamp(stamp))).toEqual(stamp)
     expect(parseStamp(null)).toBeNull()
     expect(parseStamp(`${SHA_A}\n`)).toBeNull()
-    expect(parseStamp(JSON.stringify({ archiveSha256: "x", files: {} }))).toBeNull()
-    expect(parseStamp(JSON.stringify({ archiveSha256: SHA_A, files: { a: [1] } }))).toBeNull()
+    expect(
+      parseStamp(JSON.stringify({ archiveSha256: "x", files: {} })),
+    ).toBeNull()
+    expect(
+      parseStamp(JSON.stringify({ archiveSha256: SHA_A, files: { a: [1] } })),
+    ).toBeNull()
   })
   test("compareSnapshot reports missing, changed, unlisted and odd entries", () => {
     const expected = new Map([
@@ -231,8 +285,14 @@ describe("checksums and stamp", () => {
       ["b", SHA_A],
       ["c", SHA_A],
     ])
-    const stamp: InstallStamp = { archiveSha256: SHA_A, files: { a: [1, 10], b: [2, 20], c: [3, 30] } }
-    const same = { files: { a: [1, 10], b: [2, 20], c: [3, 30] } as InstallStamp["files"], other: [] }
+    const stamp: InstallStamp = {
+      archiveSha256: SHA_A,
+      files: { a: [1, 10], b: [2, 20], c: [3, 30] },
+    }
+    const same = {
+      files: { a: [1, 10], b: [2, 20], c: [3, 30] } as InstallStamp["files"],
+      other: [],
+    }
     expect(compareSnapshot(stamp, same, expected)).toEqual([])
     const drift = {
       files: { a: [1, 11], b: [9, 20], x: [1, 1] } as InstallStamp["files"],
@@ -248,15 +308,27 @@ describe("checksums and stamp", () => {
   })
   test("sampleFiles picks MANIFEST.md and per-grammar license files", () => {
     const expected = new Map(
-      ["MANIFEST.md", "a/LICENSE", "a/LICENSE-codegraph", "a/parser.c", "a/sub/LICENSE"].map(
-        (rel) => [rel, SHA_A] as [string, string],
-      ),
+      [
+        "MANIFEST.md",
+        "a/LICENSE",
+        "a/LICENSE-codegraph",
+        "a/parser.c",
+        "a/sub/LICENSE",
+      ].map((rel) => [rel, SHA_A] as [string, string]),
     )
-    expect(sampleFiles(expected)).toEqual(["MANIFEST.md", "a/LICENSE", "a/LICENSE-codegraph"])
+    expect(sampleFiles(expected)).toEqual([
+      "MANIFEST.md",
+      "a/LICENSE",
+      "a/LICENSE-codegraph",
+    ])
   })
   test("defaultCacheDir honours XDG_CACHE_HOME", () => {
-    expect(defaultCacheDir({ XDG_CACHE_HOME: "/x" }, "/home/u")).toBe("/x/jiyuu-mori/grammars")
-    expect(defaultCacheDir({}, "/home/u")).toBe("/home/u/.cache/jiyuu-mori/grammars")
+    expect(defaultCacheDir({ XDG_CACHE_HOME: "/x" }, "/home/u")).toBe(
+      "/x/jiyuu-mori/grammars",
+    )
+    expect(defaultCacheDir({}, "/home/u")).toBe(
+      "/home/u/.cache/jiyuu-mori/grammars",
+    )
     expect(cachedArchivePath("/c", SHA_A)).toBe(`/c/${SHA_A}.tar.zst`)
   })
 })
@@ -267,8 +339,14 @@ describe("verifyArchive and verifyTree", () => {
     const file = join(dir, "f")
     await writeFile(file, "hello")
     await verifyArchive(file, { sha256: sha("hello"), sizeBytes: 5 })
-    expect(await rejection(verifyArchive(file, { sha256: sha("hello"), sizeBytes: 6 }))).toMatch(/size 5/)
-    expect(await rejection(verifyArchive(file, { sha256: SHA_A, sizeBytes: 5 }))).toMatch(/sha256/)
+    expect(
+      await rejection(
+        verifyArchive(file, { sha256: sha("hello"), sizeBytes: 6 }),
+      ),
+    ).toMatch(/size 5/)
+    expect(
+      await rejection(verifyArchive(file, { sha256: SHA_A, sizeBytes: 5 })),
+    ).toMatch(/sha256/)
   })
 
   test("verifyTree reports missing, mismatched, unlisted and symlinked files", async () => {
@@ -307,7 +385,13 @@ describe("argument parsing", () => {
   test("pack flags", () => {
     expect(() => parsePackArgs([])).toThrow(/--repo/)
     const args = parsePackArgs([
-      "--repo", "/r", "--out", "/o.tar.zst", "--update-lock", "--release-tag", "mori/grammars/v2",
+      "--repo",
+      "/r",
+      "--out",
+      "/o.tar.zst",
+      "--update-lock",
+      "--release-tag",
+      "mori/grammars/v2",
     ])
     expect(args).toEqual({
       repo: "/r",
@@ -317,19 +401,37 @@ describe("argument parsing", () => {
       releaseTag: "mori/grammars/v2",
       url: undefined,
     })
-    expect(parsePackArgs(["--repo", "/r", "--update-lock", "--url", "https://x/y"]).url).toBe("https://x/y")
-    expect(() => parsePackArgs(["--repo", "/r", "--update-lock"])).toThrow(/--release-tag <tag> or --url/)
-    expect(() => parsePackArgs(["--repo", "/r", "--release-tag", "t"])).toThrow(/only apply with --update-lock/)
+    expect(
+      parsePackArgs(["--repo", "/r", "--update-lock", "--url", "https://x/y"])
+        .url,
+    ).toBe("https://x/y")
+    expect(() => parsePackArgs(["--repo", "/r", "--update-lock"])).toThrow(
+      /--release-tag <tag> or --url/,
+    )
+    expect(() => parsePackArgs(["--repo", "/r", "--release-tag", "t"])).toThrow(
+      /only apply with --update-lock/,
+    )
     expect(() =>
-      parsePackArgs(["--repo", "/r", "--update-lock", "--release-tag", "t", "--url", "https://x"]),
+      parsePackArgs([
+        "--repo",
+        "/r",
+        "--update-lock",
+        "--release-tag",
+        "t",
+        "--url",
+        "https://x",
+      ]),
     ).toThrow(/not both/)
   })
   test("releaseUrl swaps the tag in a GitHub release URL", () => {
-    const v1 = "https://github.com/Unique-Divine/jiyuu/releases/download/mori%2Fgrammars%2Fv1/grammars.tar.zst"
+    const v1 =
+      "https://github.com/Unique-Divine/jiyuu/releases/download/mori%2Fgrammars%2Fv1/grammars.tar.zst"
     expect(releaseUrl(v1, "mori/grammars/v2")).toBe(
       "https://github.com/Unique-Divine/jiyuu/releases/download/mori%2Fgrammars%2Fv2/grammars.tar.zst",
     )
-    expect(() => releaseUrl("https://example.com/grammars.tar.zst", "v2")).toThrow(/pass --url/)
+    expect(() =>
+      releaseUrl("https://example.com/grammars.tar.zst", "v2"),
+    ).toThrow(/pass --url/)
     expect(() => releaseUrl(v1, " ")).toThrow(/invalid release tag/)
   })
   test("updatedLock rewrites url, sha256, size and commit and validates them", () => {
@@ -348,7 +450,12 @@ describe("argument parsing", () => {
       path: GRAMMARS,
     })
     expect(() =>
-      updatedLock(raw, { url: "http://insecure", sha256: SHA_A, sizeBytes: 1, commit: COMMIT }),
+      updatedLock(raw, {
+        url: "http://insecure",
+        sha256: SHA_A,
+        sizeBytes: 1,
+        commit: COMMIT,
+      }),
     ).toThrow(/https/)
   })
   test("isInside", () => {
@@ -360,7 +467,9 @@ describe("argument parsing", () => {
   test("checkGrammarListing needs MANIFEST.md and a LICENSE per grammar", () => {
     const ok = Object.keys(FILES).map((rel) => `${GRAMMARS}/${rel}`)
     expect(checkGrammarListing(ok, GRAMMARS)).toEqual([])
-    const bad = ok.filter((p) => !p.endsWith("MANIFEST.md") && p !== `${GRAMMARS}/beta/LICENSE`)
+    const bad = ok.filter(
+      (p) => !p.endsWith("MANIFEST.md") && p !== `${GRAMMARS}/beta/LICENSE`,
+    )
     expect(checkGrammarListing(bad, GRAMMARS)).toEqual([
       `${GRAMMARS}/MANIFEST.md is missing`,
       `${GRAMMARS}/beta/LICENSE is missing`,
@@ -382,9 +491,15 @@ describe("fetchGrammars", () => {
     const base = { root, cacheDir, download: noDownload, log: quiet }
 
     expect(await fetchGrammars({ ...base, from: archive })).toBe("installed")
-    expect(await readFile(join(root, GRAMMARS, "beta/parser.c"), "utf8")).toBe("int beta;\n")
-    const lock = parseLock(await readFile(join(root, "grammars.lock.json"), "utf8"))
-    expect(parseStamp(await readFile(join(root, STAMP_NAME), "utf8"))?.archiveSha256).toBe(lock.sha256)
+    expect(await readFile(join(root, GRAMMARS, "beta/parser.c"), "utf8")).toBe(
+      "int beta;\n",
+    )
+    const lock = parseLock(
+      await readFile(join(root, "grammars.lock.json"), "utf8"),
+    )
+    expect(
+      parseStamp(await readFile(join(root, STAMP_NAME), "utf8"))?.archiveSha256,
+    ).toBe(lock.sha256)
     await stat(cachedArchivePath(cacheDir, lock.sha256))
 
     expect(await fetchGrammars(base)).toBe("up-to-date")
@@ -392,7 +507,9 @@ describe("fetchGrammars", () => {
     // A forced reinstall without --from must come from the verified cache.
     await writeFile(join(root, GRAMMARS, "alpha/parser.c"), "tampered")
     expect(await fetchGrammars({ ...base, force: true })).toBe("installed")
-    expect(await readFile(join(root, GRAMMARS, "alpha/parser.c"), "utf8")).toBe("int alpha;\n")
+    expect(await readFile(join(root, GRAMMARS, "alpha/parser.c"), "utf8")).toBe(
+      "int alpha;\n",
+    )
   })
 
   test("downloads when the cache is empty and replaces a corrupt cache entry", async () => {
@@ -400,7 +517,9 @@ describe("fetchGrammars", () => {
     const archive = await buildArchive(dir)
     const root = await buildRoot(dir, archive)
     const cacheDir = join(dir, "cache")
-    const lock = parseLock(await readFile(join(root, "grammars.lock.json"), "utf8"))
+    const lock = parseLock(
+      await readFile(join(root, "grammars.lock.json"), "utf8"),
+    )
     await mkdir(cacheDir, { recursive: true })
     await writeFile(cachedArchivePath(cacheDir, lock.sha256), "corrupt")
     const urls: string[] = []
@@ -408,9 +527,13 @@ describe("fetchGrammars", () => {
       urls.push(url)
       await writeFile(dest, await readFile(archive))
     }
-    expect(await fetchGrammars({ root, cacheDir, download, log: quiet })).toBe("installed")
+    expect(await fetchGrammars({ root, cacheDir, download, log: quiet })).toBe(
+      "installed",
+    )
     expect(urls).toEqual([lock.url])
-    expect(await sha256File(cachedArchivePath(cacheDir, lock.sha256))).toBe(lock.sha256)
+    expect(await sha256File(cachedArchivePath(cacheDir, lock.sha256))).toBe(
+      lock.sha256,
+    )
   })
 
   test("refuses an archive whose sha256 differs from the lock", async () => {
@@ -419,9 +542,17 @@ describe("fetchGrammars", () => {
     const root = await buildRoot(dir, archive)
     const other = join(dir, "other.tar.zst")
     await writeFile(other, Buffer.alloc((await stat(archive)).size, 1))
-    expect(await rejection(
-      fetchGrammars({ root, cacheDir: join(dir, "cache"), from: other, download: noDownload, log: quiet }),
-    )).toMatch(/refusing to unpack: .*sha256/)
+    expect(
+      await rejection(
+        fetchGrammars({
+          root,
+          cacheDir: join(dir, "cache"),
+          from: other,
+          download: noDownload,
+          log: quiet,
+        }),
+      ),
+    ).toMatch(/refusing to unpack: .*sha256/)
     expect(await rejection(stat(join(root, GRAMMARS)))).toBeString()
   })
 
@@ -431,66 +562,125 @@ describe("fetchGrammars", () => {
     await writeFile(join(dir, "src", "stray", "x"), "x")
     const archive = await buildArchive(dir, FILES, [GRAMMARS, "stray"])
     const root = await buildRoot(dir, archive)
-    expect(await rejection(
-      fetchGrammars({ root, cacheDir: join(dir, "cache"), from: archive, download: noDownload, log: quiet }),
-    )).toMatch(/outside/)
+    expect(
+      await rejection(
+        fetchGrammars({
+          root,
+          cacheDir: join(dir, "cache"),
+          from: archive,
+          download: noDownload,
+          log: quiet,
+        }),
+      ),
+    ).toMatch(/outside/)
     expect(await rejection(stat(join(root, GRAMMARS)))).toBeString()
   })
 
   test("refuses unpacked files that disagree with vendored-checksums.txt", async () => {
     const dir = await tempDir()
     const archive = await buildArchive(dir)
-    const root = await buildRoot(dir, archive, { ...FILES, "alpha/parser.c": "int other;\n" })
-    expect(await rejection(
-      fetchGrammars({ root, cacheDir: join(dir, "cache"), from: archive, download: noDownload, log: quiet }),
-    )).toMatch(/wrong sha256: alpha\/parser.c/)
+    const root = await buildRoot(dir, archive, {
+      ...FILES,
+      "alpha/parser.c": "int other;\n",
+    })
+    expect(
+      await rejection(
+        fetchGrammars({
+          root,
+          cacheDir: join(dir, "cache"),
+          from: archive,
+          download: noDownload,
+          log: quiet,
+        }),
+      ),
+    ).toMatch(/wrong sha256: alpha\/parser.c/)
     expect(await rejection(stat(join(root, STAMP_NAME)))).toBeString()
   })
 
   test.each([
-    ["symlink", (src: string) => symlink("/etc/passwd", join(src, GRAMMARS, "alpha/evil"))],
-    ["hard link", (src: string) => link(join(src, GRAMMARS, "alpha/LICENSE"), join(src, GRAMMARS, "beta/COPY"))],
-  ])("refuses a %s member before extracting anything", async (kind, addLink) => {
-    const dir = await tempDir()
-    const src = join(dir, "src")
-    for (const [rel, body] of Object.entries(FILES)) {
-      await mkdir(join(src, GRAMMARS, rel, ".."), { recursive: true })
-      await writeFile(join(src, GRAMMARS, rel), body)
-    }
-    await addLink(src)
-    const tar = join(dir, "grammars.tar")
-    await runCommand("tar", ["-cf", tar, "-C", src, GRAMMARS])
-    const archive = join(dir, "grammars.tar.zst")
-    await runCommand("zstd", [...ZSTD_COMPRESS_ARGS, tar, "-o", archive])
-    expect((await listArchive(archive)).some((m) => m.type === (kind === "symlink" ? "l" : "h"))).toBe(true)
-    const root = await buildRoot(dir, archive)
-    expect(await rejection(
-      fetchGrammars({ root, cacheDir: join(dir, "cache"), from: archive, download: noDownload, log: quiet }),
-    )).toMatch(new RegExp(`${kind} member refused`))
-    expect(await rejection(stat(join(root, GRAMMARS)))).toBeString()
-  })
+    [
+      "symlink",
+      (src: string) =>
+        symlink("/etc/passwd", join(src, GRAMMARS, "alpha/evil")),
+    ],
+    [
+      "hard link",
+      (src: string) =>
+        link(
+          join(src, GRAMMARS, "alpha/LICENSE"),
+          join(src, GRAMMARS, "beta/COPY"),
+        ),
+    ],
+  ])(
+    "refuses a %s member before extracting anything",
+    async (kind, addLink) => {
+      const dir = await tempDir()
+      const src = join(dir, "src")
+      for (const [rel, body] of Object.entries(FILES)) {
+        await mkdir(join(src, GRAMMARS, rel, ".."), { recursive: true })
+        await writeFile(join(src, GRAMMARS, rel), body)
+      }
+      await addLink(src)
+      const tar = join(dir, "grammars.tar")
+      await runCommand("tar", ["-cf", tar, "-C", src, GRAMMARS])
+      const archive = join(dir, "grammars.tar.zst")
+      await runCommand("zstd", [...ZSTD_COMPRESS_ARGS, tar, "-o", archive])
+      expect(
+        (await listArchive(archive)).some(
+          (m) => m.type === (kind === "symlink" ? "l" : "h"),
+        ),
+      ).toBe(true)
+      const root = await buildRoot(dir, archive)
+      expect(
+        await rejection(
+          fetchGrammars({
+            root,
+            cacheDir: join(dir, "cache"),
+            from: archive,
+            download: noDownload,
+            log: quiet,
+          }),
+        ),
+      ).toMatch(new RegExp(`${kind} member refused`))
+      expect(await rejection(stat(join(root, GRAMMARS)))).toBeString()
+    },
+  )
 
   test("a no-op run notices edits, re-verifies, and reinstalls only on a real change", async () => {
     const dir = await tempDir()
     const archive = await buildArchive(dir)
     const root = await buildRoot(dir, archive)
-    const base = { root, cacheDir: join(dir, "cache"), download: noDownload, log: quiet }
+    const base = {
+      root,
+      cacheDir: join(dir, "cache"),
+      download: noDownload,
+      log: quiet,
+    }
     expect(await fetchGrammars({ ...base, from: archive })).toBe("installed")
-    const lock = parseLock(await readFile(join(root, "grammars.lock.json"), "utf8"))
+    const lock = parseLock(
+      await readFile(join(root, "grammars.lock.json"), "utf8"),
+    )
     const expected = parseChecksums(
       await readFile(join(root, "scripts", "vendored-checksums.txt"), "utf8"),
       GRAMMARS,
     )
     const target = join(root, GRAMMARS)
     const check = async () =>
-      quickCheck(target, await readFile(join(root, STAMP_NAME), "utf8"), lock.sha256, expected)
+      quickCheck(
+        target,
+        await readFile(join(root, STAMP_NAME), "utf8"),
+        lock.sha256,
+        expected,
+      )
     expect(await check()).toEqual([])
 
     // Same size, new mtime: caught without hashing parser.c.
     await writeFile(join(target, "alpha/parser.c"), "int alphX;\n")
     expect(await check()).toEqual(["changed since install: alpha/parser.c"])
     expect(await fetchGrammars(base)).toBe("installed")
-    expect(await readFile(join(target, "alpha/parser.c"), "utf8")).toBe("int alpha;\n")
+    expect(await readFile(join(target, "alpha/parser.c"), "utf8")).toBe(
+      "int alpha;\n",
+    )
 
     // A touched but unchanged file is re-verified and the stamp refreshed.
     const now = new Date()
@@ -508,7 +698,10 @@ describe("fetchGrammars", () => {
     // Deleted and added files are both caught.
     await rm(join(target, "alpha/parser.c"))
     await writeFile(join(target, "extra"), "x")
-    expect(await check()).toEqual(["missing: alpha/parser.c", "not in vendored-checksums.txt: extra"])
+    expect(await check()).toEqual([
+      "missing: alpha/parser.c",
+      "not in vendored-checksums.txt: extra",
+    ])
     expect(await fetchGrammars(base)).toBe("installed")
     expect(await check()).toEqual([])
   })
@@ -517,12 +710,21 @@ describe("fetchGrammars", () => {
     const dir = await tempDir()
     const archive = await buildArchive(dir)
     const root = await buildRoot(dir, archive)
-    const base = { root, cacheDir: join(dir, "cache"), download: noDownload, log: quiet }
+    const base = {
+      root,
+      cacheDir: join(dir, "cache"),
+      download: noDownload,
+      log: quiet,
+    }
     expect(await fetchGrammars({ ...base, from: archive })).toBe("installed")
-    const lock = parseLock(await readFile(join(root, "grammars.lock.json"), "utf8"))
+    const lock = parseLock(
+      await readFile(join(root, "grammars.lock.json"), "utf8"),
+    )
     await writeFile(join(root, STAMP_NAME), `${lock.sha256}\n`)
     expect(await fetchGrammars(base)).toBe("reverified")
-    expect(parseStamp(await readFile(join(root, STAMP_NAME), "utf8"))?.archiveSha256).toBe(lock.sha256)
+    expect(
+      parseStamp(await readFile(join(root, STAMP_NAME), "utf8"))?.archiveSha256,
+    ).toBe(lock.sha256)
     expect(await fetchGrammars(base)).toBe("up-to-date")
   })
 })

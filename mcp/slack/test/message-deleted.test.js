@@ -27,13 +27,15 @@ function slackWithTombstone() {
     "auth.test": { ok: true, user_id: SELF },
     "conversations.history": {
       ok: true,
-      messages: [{
-        ts: TS,
-        subtype: "tombstone",
-        user: "USLACKBOT",
-        text: "This message was deleted.",
-        reply_count: 1,
-      }],
+      messages: [
+        {
+          ts: TS,
+          subtype: "tombstone",
+          user: "USLACKBOT",
+          text: "This message was deleted.",
+          reply_count: 1,
+        },
+      ],
     },
     "chat.delete": { ok: true },
     "chat.update": { ok: true },

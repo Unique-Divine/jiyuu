@@ -38,16 +38,16 @@
  */
 
 /** Der Anfang des Farbtonbandes, in Grad. Gruen. */
-export const AGENT_HUE_START = 140;
+export const AGENT_HUE_START = 140
 
 /** Das Ende des Bandes, in Grad. Magenta. */
-export const AGENT_HUE_END = 340;
+export const AGENT_HUE_END = 340
 
 /** Die Saettigung jedes Agentenkoerpers, in Prozent. */
-export const AGENT_SATURATION = 92;
+export const AGENT_SATURATION = 92
 
 /** Die Helligkeit jedes Agentenkoerpers, in Prozent. */
-export const AGENT_LIGHTNESS = 72;
+export const AGENT_LIGHTNESS = 72
 
 /**
  * Die Farbe des Lesers.
@@ -56,13 +56,13 @@ export const AGENT_LIGHTNESS = 72;
  * und seine Spur soll auch dann nicht wie eine fremde aussehen, wenn zufaellig
  * ein Agent in der Naehe seines Farbtons liegt.
  */
-export const YOU_COLOR = '#F2F5FF';
+export const YOU_COLOR = "#F2F5FF"
 
 /** Die Kennung, unter der die eigene Navigation laeuft. */
-export const YOU_ID = 'you';
+export const YOU_ID = "you"
 
 /** Der Buchstabe des Lesers. */
-export const YOU_LETTER = 'Y';
+export const YOU_LETTER = "Y"
 
 /**
  * Ein 32-Bit-Streuwert einer Zeichenkette (FNV-1a).
@@ -72,32 +72,34 @@ export const YOU_LETTER = 'Y';
  * nicht mit einer Abhaengigkeit aendern.
  */
 export function hashOf(value: string): number {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < value.length; i += 1) {
-        hash ^= value.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    return hash >>> 0;
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash >>> 0
 }
 
 /** Der Farbton dieser Kennung, in Grad, im Band. */
 export function agentHue(id: string): number {
-    const span = AGENT_HUE_END - AGENT_HUE_START;
-    return AGENT_HUE_START + (hashOf(id) % span);
+  const span = AGENT_HUE_END - AGENT_HUE_START
+  return AGENT_HUE_START + (hashOf(id) % span)
 }
 
 /** Die Farbe dieser Kennung, als CSS-Farbe. */
 export function agentColor(id: string): string {
-    if (id === YOU_ID) {
-        return YOU_COLOR;
-    }
-    return `hsl(${agentHue(id)} ${AGENT_SATURATION}% ${AGENT_LIGHTNESS}%)`;
+  if (id === YOU_ID) {
+    return YOU_COLOR
+  }
+  return `hsl(${agentHue(id)} ${AGENT_SATURATION}% ${AGENT_LIGHTNESS}%)`
 }
 
 /** Die Kandidaten fuer den Buchstaben eines Namens, in der Reihenfolge des Namens. */
 function letterCandidates(name: string): string[] {
-    const letters = [...name.toUpperCase()].filter((character) => /[A-Z0-9]/.test(character));
-    return letters.length > 0 ? letters : ['?'];
+  const letters = [...name.toUpperCase()].filter((character) =>
+    /[A-Z0-9]/.test(character),
+  )
+  return letters.length > 0 ? letters : ["?"]
 }
 
 /**
@@ -108,34 +110,39 @@ function letterCandidates(name: string): string[] {
  * Koerper mit demselben Buchstaben waeren zwei, die man nicht unterscheiden
  * kann.
  */
-export function agentLetters(actors: readonly { id: string; name: string }[]):
-Map<string, string> {
-    const out = new Map<string, string>();
-    const taken = new Set<string>();
-    // Der Buchstabe des Lesers wird vorab belegt, nicht in der Reihe vergeben:
-    // sonst haette ein Agent namens "Yara" das Y, und der Leser bekaeme ein A.
-    if (actors.some((actor) => actor.id === YOU_ID)) {
-        taken.add(YOU_LETTER);
+export function agentLetters(
+  actors: readonly { id: string; name: string }[],
+): Map<string, string> {
+  const out = new Map<string, string>()
+  const taken = new Set<string>()
+  // Der Buchstabe des Lesers wird vorab belegt, nicht in der Reihe vergeben:
+  // sonst haette ein Agent namens "Yara" das Y, und der Leser bekaeme ein A.
+  if (actors.some((actor) => actor.id === YOU_ID)) {
+    taken.add(YOU_LETTER)
+  }
+  const ordered = [...actors].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  )
+  for (const actor of ordered) {
+    if (actor.id === YOU_ID) {
+      out.set(actor.id, YOU_LETTER)
+      taken.add(YOU_LETTER)
+      continue
     }
-    const ordered = [...actors].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    for (const actor of ordered) {
-        if (actor.id === YOU_ID) {
-            out.set(actor.id, YOU_LETTER);
-            taken.add(YOU_LETTER);
-            continue;
-        }
-        const candidate = letterCandidates(actor.name).find((letter) => !taken.has(letter));
-        if (candidate !== undefined) {
-            out.set(actor.id, candidate);
-            taken.add(candidate);
-            continue;
-        }
-        let digit = 2;
-        while (taken.has(String(digit)) && digit < 10) {
-            digit += 1;
-        }
-        out.set(actor.id, String(digit));
-        taken.add(String(digit));
+    const candidate = letterCandidates(actor.name).find(
+      (letter) => !taken.has(letter),
+    )
+    if (candidate !== undefined) {
+      out.set(actor.id, candidate)
+      taken.add(candidate)
+      continue
     }
-    return out;
+    let digit = 2
+    while (taken.has(String(digit)) && digit < 10) {
+      digit += 1
+    }
+    out.set(actor.id, String(digit))
+    taken.add(String(digit))
+  }
+  return out
 }

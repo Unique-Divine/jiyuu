@@ -30,9 +30,10 @@ export class DealChatPoolOutbox {
 
   get(accountId: number): DealChatPoolReceipt | null {
     const row = this.db
-      .query<{ result_json: string }, [number]>(
-        "SELECT result_json FROM managed_deal_chat_pool_receipt WHERE account_id = ?",
-      )
+      .query<
+        { result_json: string },
+        [number]
+      >("SELECT result_json FROM managed_deal_chat_pool_receipt WHERE account_id = ?")
       .get(accountId)
     return row ? (JSON.parse(row.result_json) as DealChatPoolReceipt) : null
   }

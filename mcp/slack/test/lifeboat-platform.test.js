@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import {
-  buildLifeboatPayload,
-  resetLifeboatThrottle,
-} from "../lib/lifeboat.js"
+import { buildLifeboatPayload, resetLifeboatThrottle } from "../lib/lifeboat.js"
 import { clearSelfUserIdCache } from "../lib/message-ownership.js"
 import { setWriteLogSink } from "../lib/write-log.js"
 import { callTool } from "../src/server.js"
@@ -38,7 +35,9 @@ test("Linux with file credentials gets manual-refresh advice", () => {
     platformName: "linux",
     credentialSource: "file",
   })
-  expect(payload.self_fix).toContain("Auto-refresh only runs on macOS, not linux")
+  expect(payload.self_fix).toContain(
+    "Auto-refresh only runs on macOS, not linux",
+  )
   expect(payload.self_fix).not.toContain("slack_refresh_tokens")
   expect(payload.next_action).toContain("Sign in to Slack in your browser")
 })
@@ -57,7 +56,11 @@ for (const platformName of ["linux", "darwin"]) {
 }
 
 test("the throttled short form keeps the env advice", () => {
-  const options = { platformName: "linux", credentialSource: "environment", now: 1_000 }
+  const options = {
+    platformName: "linux",
+    credentialSource: "environment",
+    now: 1_000,
+  }
   buildLifeboatPayload(authError, options)
   const short = buildLifeboatPayload(authError, { ...options, now: 2_000 })
   expect(short.throttled).toBe(true)
@@ -66,11 +69,15 @@ test("the throttled short form keeps the env advice", () => {
 
 for (const [label, name, args] of [
   ["a read tool", "slack_users_info", { user_id: "U0123456789" }],
-  ["a write tool", "slack_delete_message", {
-    channel_id: "D0123456789",
-    timestamp: `${Math.floor(Date.now() / 1000) - 60}.000100`,
-    expected_text: "x",
-  }],
+  [
+    "a write tool",
+    "slack_delete_message",
+    {
+      channel_id: "D0123456789",
+      timestamp: `${Math.floor(Date.now() / 1000) - 60}.000100`,
+      expected_text: "x",
+    },
+  ],
 ]) {
   test.skipIf(process.platform === "darwin")(
     `stdio dispatch with env credentials on Linux: ${label} returns env advice`,

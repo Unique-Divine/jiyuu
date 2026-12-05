@@ -53,60 +53,60 @@
  * order. A name the index really does not hold still resolves to nothing.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
+import type { SymbolRef } from "../core/focus-protocol"
 import type {
-    ProviderQueryOptions,
-    ResolveResult,
-    SymbolSearchHit,
-} from '../core/intelligence-provider';
-import { twinTargetOf } from '../twin/twin-target';
+  ProviderQueryOptions,
+  ResolveResult,
+  SymbolSearchHit,
+} from "../core/intelligence-provider"
+import { twinTargetOf } from "../twin/twin-target"
 
 /** What resolving a name needs from a provider, and nothing else. */
 export interface SubjectSource {
-    searchSymbols(
-        root: string,
-        pattern: string,
-        limit?: number,
-        opts?: ProviderQueryOptions,
-    ): Promise<SymbolSearchHit[]>;
-    declarationLineOf(
-        root: string,
-        filePath: string,
-        name: string,
-        opts?: ProviderQueryOptions,
-    ): Promise<number | undefined>;
-    resolveSymbolAt(
-        root: string,
-        filePath: string,
-        oneBasedLine: number,
-        opts?: ProviderQueryOptions,
-    ): Promise<ResolveResult>;
+  searchSymbols(
+    root: string,
+    pattern: string,
+    limit?: number,
+    opts?: ProviderQueryOptions,
+  ): Promise<SymbolSearchHit[]>
+  declarationLineOf(
+    root: string,
+    filePath: string,
+    name: string,
+    opts?: ProviderQueryOptions,
+  ): Promise<number | undefined>
+  resolveSymbolAt(
+    root: string,
+    filePath: string,
+    oneBasedLine: number,
+    opts?: ProviderQueryOptions,
+  ): Promise<ResolveResult>
 }
 
 /** How many hits one name may be ranked over. More is not a shorter list. */
-export const SUBJECT_SEARCH_LIMIT = 20;
+export const SUBJECT_SEARCH_LIMIT = 20
 
 /** One resolved name, plus what else carried it. */
 export interface ResolvedSubject {
-    symbol: SymbolRef;
-    /**
-     * Every candidate the name reached, best first, the winner included.
-     *
-     * The panel needs the whole list and not only the losers: an ambiguous name
-     * is offered to the reader as a choice, and a choice that hides the option
-     * the compiler would have taken is not a choice.
-     */
-    candidates: SymbolSearchHit[];
-    /** Other symbols the same name reached, in the same deterministic order. */
-    alternatives: SymbolSearchHit[];
-    /** True when more than one candidate scored the same. */
-    ambiguous: boolean;
+  symbol: SymbolRef
+  /**
+   * Every candidate the name reached, best first, the winner included.
+   *
+   * The panel needs the whole list and not only the losers: an ambiguous name
+   * is offered to the reader as a choice, and a choice that hides the option
+   * the compiler would have taken is not a choice.
+   */
+  candidates: SymbolSearchHit[]
+  /** Other symbols the same name reached, in the same deterministic order. */
+  alternatives: SymbolSearchHit[]
+  /** True when more than one candidate scored the same. */
+  ambiguous: boolean
 }
 
 /** The last dotted segment of a name, which is what a reader usually types. */
 export function bareNameOf(name: string): string {
-    const segments = name.split('.');
-    return segments[segments.length - 1] ?? name;
+  const segments = name.split(".")
+  return segments[segments.length - 1] ?? name
 }
 
 /**
@@ -120,24 +120,28 @@ export function bareNameOf(name: string): string {
  * a parameter and not two copies of the ladder, because two copies is how the
  * two halves would come to disagree about what "more specific" means.
  */
-export function subjectSpecificity(hit: SymbolSearchHit, name: string, exact: boolean): number {
-    const fold = (text: string): string => (exact ? text : text.toLowerCase());
-    const qualified = fold(hit.qualifiedName ?? '');
-    const wanted = fold(name);
-    const bare = fold(bareNameOf(name));
-    if (qualified === wanted) {
-        return 4;
-    }
-    if (name.includes('.') && qualified.endsWith(`.${wanted}`)) {
-        return 3;
-    }
-    if (fold(hit.name) === bare) {
-        return 2;
-    }
-    if (qualified.endsWith(`.${bare}`)) {
-        return 1;
-    }
-    return 0;
+export function subjectSpecificity(
+  hit: SymbolSearchHit,
+  name: string,
+  exact: boolean,
+): number {
+  const fold = (text: string): string => (exact ? text : text.toLowerCase())
+  const qualified = fold(hit.qualifiedName ?? "")
+  const wanted = fold(name)
+  const bare = fold(bareNameOf(name))
+  if (qualified === wanted) {
+    return 4
+  }
+  if (name.includes(".") && qualified.endsWith(`.${wanted}`)) {
+    return 3
+  }
+  if (fold(hit.name) === bare) {
+    return 2
+  }
+  if (qualified.endsWith(`.${bare}`)) {
+    return 1
+  }
+  return 0
 }
 
 /**
@@ -147,7 +151,7 @@ export function subjectSpecificity(hit: SymbolSearchHit, name: string, exact: bo
  * match still outranks the strongest folded one. That is the first rank of the
  * header, expressed as the one number it takes to hold it.
  */
-export const SUBJECT_SPELLING_BONUS = 4;
+export const SUBJECT_SPELLING_BONUS = 4
 
 /**
  * How well one hit answers one requested name. Higher is better.
@@ -158,8 +162,10 @@ export const SUBJECT_SPELLING_BONUS = 4;
  * dropped before anything is ordered.
  */
 export function subjectScore(hit: SymbolSearchHit, name: string): number {
-    const exact = subjectSpecificity(hit, name, true);
-    return exact > 0 ? SUBJECT_SPELLING_BONUS + exact : subjectSpecificity(hit, name, false);
+  const exact = subjectSpecificity(hit, name, true)
+  return exact > 0
+    ? SUBJECT_SPELLING_BONUS + exact
+    : subjectSpecificity(hit, name, false)
 }
 
 /**
@@ -170,23 +176,26 @@ export function subjectScore(hit: SymbolSearchHit, name: string): number {
  * name. Never `localeCompare`: that is the determinism rule the closure walk
  * and the tour generator both state.
  */
-export function orderCandidates(hits: readonly SymbolSearchHit[], name: string): SymbolSearchHit[] {
-    return [...hits].sort((a, b) => {
-        const byScore = subjectScore(b, name) - subjectScore(a, name);
-        if (byScore !== 0) {
-            return byScore;
-        }
-        const byTest = Number(a.isTest ?? false) - Number(b.isTest ?? false);
-        if (byTest !== 0) {
-            return byTest;
-        }
-        const left = a.qualifiedName ?? a.name;
-        const right = b.qualifiedName ?? b.name;
-        if (left === right) {
-            return 0;
-        }
-        return left < right ? -1 : 1;
-    });
+export function orderCandidates(
+  hits: readonly SymbolSearchHit[],
+  name: string,
+): SymbolSearchHit[] {
+  return [...hits].sort((a, b) => {
+    const byScore = subjectScore(b, name) - subjectScore(a, name)
+    if (byScore !== 0) {
+      return byScore
+    }
+    const byTest = Number(a.isTest ?? false) - Number(b.isTest ?? false)
+    if (byTest !== 0) {
+      return byTest
+    }
+    const left = a.qualifiedName ?? a.name
+    const right = b.qualifiedName ?? b.name
+    if (left === right) {
+      return 0
+    }
+    return left < right ? -1 : 1
+  })
 }
 
 /**
@@ -198,65 +207,70 @@ export function orderCandidates(hits: readonly SymbolSearchHit[], name: string):
  * chat turn with no answer at all.
  */
 export async function resolveSubject(
-    source: SubjectSource,
-    root: string,
-    name: string,
-    opts: ProviderQueryOptions = {},
+  source: SubjectSource,
+  root: string,
+  name: string,
+  opts: ProviderQueryOptions = {},
 ): Promise<ResolvedSubject | undefined> {
-    const bare = bareNameOf(name);
-    if (bare.length === 0) {
-        return undefined;
-    }
-    const hits = await source
-        .searchSymbols(root, bare, SUBJECT_SEARCH_LIMIT, opts)
-        .catch(() => [] as SymbolSearchHit[]);
-    const usable = hits.filter(
-        (hit) => subjectScore(hit, name) > 0 && (hit.filePath ?? '').length > 0,
-    );
-    const ordered = orderCandidates(usable, name);
-    const best = ordered[0];
-    if (best === undefined) {
-        return undefined;
-    }
-    const filePath = best.filePath ?? '';
-    const line = best.line ?? (await source
-        .declarationLineOf(root, filePath, best.name, opts)
-        .catch(() => undefined));
+  const bare = bareNameOf(name)
+  if (bare.length === 0) {
+    return undefined
+  }
+  const hits = await source
+    .searchSymbols(root, bare, SUBJECT_SEARCH_LIMIT, opts)
+    .catch(() => [] as SymbolSearchHit[])
+  const usable = hits.filter(
+    (hit) => subjectScore(hit, name) > 0 && (hit.filePath ?? "").length > 0,
+  )
+  const ordered = orderCandidates(usable, name)
+  const best = ordered[0]
+  if (best === undefined) {
+    return undefined
+  }
+  const filePath = best.filePath ?? ""
+  const line =
+    best.line ??
+    (await source
+      .declarationLineOf(root, filePath, best.name, opts)
+      .catch(() => undefined))
 
-    // The declaration line is what is resolved against, never a call line: the
-    // same rule the closure walk states, and for the same reason.
-    if (line !== undefined) {
-        const resolved = await source
-            .resolveSymbolAt(root, filePath, line, opts)
-            .catch(() => undefined);
-        if (resolved?.kind === 'ok') {
-            return {
-                symbol: resolved.symbol,
-                candidates: ordered,
-                alternatives: ordered.slice(1),
-                ambiguous: ordered.length > 1
-                    && subjectScore(ordered[1], name) === subjectScore(best, name),
-            };
-        }
-    }
-
-    // The index named a place but would not resolve it. The place is still the
-    // honest answer; what it lacks is a `nodeId`, and every consumer reads that
-    // absence as "not indexed as a node", which is exactly what happened.
-    const fallback = twinTargetOf({
-        name: best.name,
-        qualifiedName: best.qualifiedName,
-        kind: best.kind,
-        filePath,
-        startLine: line,
-    });
-    if (fallback === undefined) {
-        return undefined;
-    }
-    return {
-        symbol: fallback,
+  // The declaration line is what is resolved against, never a call line: the
+  // same rule the closure walk states, and for the same reason.
+  if (line !== undefined) {
+    const resolved = await source
+      .resolveSymbolAt(root, filePath, line, opts)
+      .catch(() => undefined)
+    if (resolved?.kind === "ok") {
+      return {
+        symbol: resolved.symbol,
         candidates: ordered,
         alternatives: ordered.slice(1),
-        ambiguous: ordered.length > 1 && subjectScore(ordered[1], name) === subjectScore(best, name),
-    };
+        ambiguous:
+          ordered.length > 1 &&
+          subjectScore(ordered[1], name) === subjectScore(best, name),
+      }
+    }
+  }
+
+  // The index named a place but would not resolve it. The place is still the
+  // honest answer; what it lacks is a `nodeId`, and every consumer reads that
+  // absence as "not indexed as a node", which is exactly what happened.
+  const fallback = twinTargetOf({
+    name: best.name,
+    qualifiedName: best.qualifiedName,
+    kind: best.kind,
+    filePath,
+    startLine: line,
+  })
+  if (fallback === undefined) {
+    return undefined
+  }
+  return {
+    symbol: fallback,
+    candidates: ordered,
+    alternatives: ordered.slice(1),
+    ambiguous:
+      ordered.length > 1 &&
+      subjectScore(ordered[1], name) === subjectScore(best, name),
+  }
 }

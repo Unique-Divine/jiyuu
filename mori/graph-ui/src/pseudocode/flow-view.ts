@@ -23,85 +23,90 @@
  * zu faerben waere die eine Luege, die diese Flaeche billig haette.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { SemanticIR } from '../core/semantic-ir';
-import { CLOSURE_DEFAULT_CAP } from '../provider/closure';
-
-import type { FlowSequence, FlowStep } from './flow-model';
-import { baseNameOf, flowArrowFor, flowNodes, flowSequence, flowSteps } from './flow-model';
-import type { ClosureDocument, PseudocodeDocument } from './pseudocode-builder';
-import { buildPseudocode, identityOf } from './pseudocode-builder';
-import { EXPLAINER_EMPTY, explainerCappedNote } from './pseudocode-strings';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { SemanticIR } from "../core/semantic-ir"
+import { CLOSURE_DEFAULT_CAP } from "../provider/closure"
+import type { FlowSequence, FlowStep } from "./flow-model"
+import {
+  baseNameOf,
+  flowArrowFor,
+  flowNodes,
+  flowSequence,
+  flowSteps,
+} from "./flow-model"
+import type { ClosureDocument, PseudocodeDocument } from "./pseudocode-builder"
+import { buildPseudocode, identityOf } from "./pseudocode-builder"
+import { EXPLAINER_EMPTY, explainerCappedNote } from "./pseudocode-strings"
 
 /**
  * Wie weit der Walk hinter dem Kasten geht.
  *
  * Ein Hop. Begruendung im Kopf dieser Datei.
  */
-export const FLOW_CLOSURE_DEPTH = 1;
+export const FLOW_CLOSURE_DEPTH = 1
 
 /** Wie viele Symbole der Walk zurueckgeben darf. Die Vorgabe des Walks selbst. */
-export const FLOW_CLOSURE_CAP = CLOSURE_DEFAULT_CAP;
+export const FLOW_CLOSURE_CAP = CLOSURE_DEFAULT_CAP
 
 /** Der Erklaerer, fertig zum Zeichnen. */
 export interface FlowView {
-    /** Das Symbol, ueber das der Kasten spricht. */
-    root: SymbolRef;
-    /** Die Ueberschrift des Blocks, aus dem die Schritte kommen. */
-    title: string;
-    document: PseudocodeDocument;
-    sequence: FlowSequence;
-    /** Die Halte des Steppers: genau die nummerierten Zeilen des Blocks. */
-    steps: FlowStep[];
-    /**
-     * Der Pfeil je Schritt, oder -1.
-     *
-     * Vorgerechnet statt bei jedem Bild neu, damit der Kasten und die Liste
-     * denselben Abgleich benutzen und nicht zwei.
-     */
-    arrows: number[];
-    /**
-     * Die Zeile der STEPS-Sektion je Schritt, oder -1.
-     *
-     * Nur die Aufruf-Zeilen der Wurzel haben eine: die STEPS-Sektion des Twin
-     * listet die Aufrufstellen des fokussierten Symbols, und ein Schritt, der
-     * zu einem anderen Symbol des Walks gehoert, steht dort nicht. -1 heisst
-     * "in dieser Liste gibt es dazu nichts", nie "Zeile 0".
-     */
-    stepRows: number[];
-    /** Ehrliche Saetze unter dem Kasten. Leer, wenn es nichts einzuraeumen gibt. */
-    notes: string[];
-    /**
-     * Die Grenzen, mit denen der Walk gelaufen ist, als Zahlen statt als Satz.
-     *
-     * Bis W8b standen sie in einem Absatz UNTER dem Bild, als vierter von vier,
-     * und wurden nach drei Absaetzen Ehrlichkeit nicht mehr gelesen. Seit W8b
-     * stehen sie als Beschriftung AM RAND des Bildes: eine Grenze gehoert
-     * dorthin, wo sie gilt, und wird dort gezeichnet statt beschrieben.
-     */
-    bound: { depth: number; cap: number };
-    /**
-     * Wie viele Symbole dieses Walks der Index zwar genannt, aber nicht
-     * aufgeloest hat.
-     *
-     * Sie kommen als `kind: 'unknown'` aus dem Walk (siehe `unresolvedCallee`
-     * in src/provider/closure.ts). Was hier NICHT drinsteht, gehoert zur
-     * Auskunft und ist im Kopf von FlowOverlay beschrieben: ein Aufruf, den der
-     * Index ganz ohne qualifizierten Namen meldet, faellt schon im Walk heraus
-     * und ist an dieser Stelle nicht mehr zaehlbar. Die Zahl ist darum eine
-     * UNTERGRENZE und wird als solche formuliert.
-     */
-    unresolved: number;
+  /** Das Symbol, ueber das der Kasten spricht. */
+  root: SymbolRef
+  /** Die Ueberschrift des Blocks, aus dem die Schritte kommen. */
+  title: string
+  document: PseudocodeDocument
+  sequence: FlowSequence
+  /** Die Halte des Steppers: genau die nummerierten Zeilen des Blocks. */
+  steps: FlowStep[]
+  /**
+   * Der Pfeil je Schritt, oder -1.
+   *
+   * Vorgerechnet statt bei jedem Bild neu, damit der Kasten und die Liste
+   * denselben Abgleich benutzen und nicht zwei.
+   */
+  arrows: number[]
+  /**
+   * Die Zeile der STEPS-Sektion je Schritt, oder -1.
+   *
+   * Nur die Aufruf-Zeilen der Wurzel haben eine: die STEPS-Sektion des Twin
+   * listet die Aufrufstellen des fokussierten Symbols, und ein Schritt, der
+   * zu einem anderen Symbol des Walks gehoert, steht dort nicht. -1 heisst
+   * "in dieser Liste gibt es dazu nichts", nie "Zeile 0".
+   */
+  stepRows: number[]
+  /** Ehrliche Saetze unter dem Kasten. Leer, wenn es nichts einzuraeumen gibt. */
+  notes: string[]
+  /**
+   * Die Grenzen, mit denen der Walk gelaufen ist, als Zahlen statt als Satz.
+   *
+   * Bis W8b standen sie in einem Absatz UNTER dem Bild, als vierter von vier,
+   * und wurden nach drei Absaetzen Ehrlichkeit nicht mehr gelesen. Seit W8b
+   * stehen sie als Beschriftung AM RAND des Bildes: eine Grenze gehoert
+   * dorthin, wo sie gilt, und wird dort gezeichnet statt beschrieben.
+   */
+  bound: { depth: number; cap: number }
+  /**
+   * Wie viele Symbole dieses Walks der Index zwar genannt, aber nicht
+   * aufgeloest hat.
+   *
+   * Sie kommen als `kind: 'unknown'` aus dem Walk (siehe `unresolvedCallee`
+   * in src/provider/closure.ts). Was hier NICHT drinsteht, gehoert zur
+   * Auskunft und ist im Kopf von FlowOverlay beschrieben: ein Aufruf, den der
+   * Index ganz ohne qualifizierten Namen meldet, faellt schon im Walk heraus
+   * und ist an dieser Stelle nicht mehr zaehlbar. Die Zahl ist darum eine
+   * UNTERGRENZE und wird als solche formuliert.
+   */
+  unresolved: number
 }
 
 /** Was der Erklaerer braucht. Alles davon liegt schon vor, nichts wird hier geholt. */
 export interface FlowViewInput {
-    closure: ClosureDocument;
-    /** Die IRs der Symbole des Walks, so viele wie angekommen sind. */
-    irs: SemanticIR[];
-    /** Die Grenzen, mit denen der Walk gelaufen ist, fuer den Satz darunter. */
-    depth?: number;
-    cap?: number;
+  closure: ClosureDocument
+  /** Die IRs der Symbole des Walks, so viele wie angekommen sind. */
+  irs: SemanticIR[]
+  /** Die Grenzen, mit denen der Walk gelaufen ist, fuer den Satz darunter. */
+  depth?: number
+  cap?: number
 }
 
 /**
@@ -111,39 +116,45 @@ export interface FlowViewInput {
  * ruft, ergeben je einen Erklaerer mit einem Satz statt einer leeren Flaeche.
  */
 export function buildFlowView(input: FlowViewInput): FlowView {
-    const closure = input.closure;
-    const root = closure.root;
-    const document = buildPseudocode(
-        { kind: 'closure', label: root.name },
-        { irs: input.irs, closure },
-    );
-    const nodes = flowNodes(closure);
-    const sequence = flowSequence(baseNameOf(root.uri), nodes);
-    const steps = flowSteps(document);
-    const arrows = steps.map((step) => flowArrowFor(sequence, step.line));
+  const closure = input.closure
+  const root = closure.root
+  const document = buildPseudocode(
+    { kind: "closure", label: root.name },
+    { irs: input.irs, closure },
+  )
+  const nodes = flowNodes(closure)
+  const sequence = flowSequence(baseNameOf(root.uri), nodes)
+  const steps = flowSteps(document)
+  const arrows = steps.map((step) => flowArrowFor(sequence, step.line))
 
-    const notes: string[] = [];
-    if (sequence.interactions.length === 0) {
-        notes.push(EXPLAINER_EMPTY);
-    } else {
-        notes.push(explainerCappedNote(input.depth ?? FLOW_CLOSURE_DEPTH, input.cap ?? FLOW_CLOSURE_CAP));
-    }
+  const notes: string[] = []
+  if (sequence.interactions.length === 0) {
+    notes.push(EXPLAINER_EMPTY)
+  } else {
+    notes.push(
+      explainerCappedNote(
+        input.depth ?? FLOW_CLOSURE_DEPTH,
+        input.cap ?? FLOW_CLOSURE_CAP,
+      ),
+    )
+  }
 
-    return {
-        root,
-        title: document.title,
-        document,
-        sequence,
-        steps,
-        arrows,
-        stepRows: stepRowsOf(document, root, steps),
-        notes,
-        bound: {
-            depth: input.depth ?? FLOW_CLOSURE_DEPTH,
-            cap: input.cap ?? FLOW_CLOSURE_CAP,
-        },
-        unresolved: closure.symbols.filter((symbol) => symbol.kind === 'unknown').length,
-    };
+  return {
+    root,
+    title: document.title,
+    document,
+    sequence,
+    steps,
+    arrows,
+    stepRows: stepRowsOf(document, root, steps),
+    notes,
+    bound: {
+      depth: input.depth ?? FLOW_CLOSURE_DEPTH,
+      cap: input.cap ?? FLOW_CLOSURE_CAP,
+    },
+    unresolved: closure.symbols.filter((symbol) => symbol.kind === "unknown")
+      .length,
+  }
 }
 
 /**
@@ -156,18 +167,18 @@ export function buildFlowView(input: FlowViewInput): FlowView {
  * bei zwei Aufrufen desselben Ziels die falsche Zeile treffen koennte.
  */
 function stepRowsOf(
-    document: PseudocodeDocument,
-    root: SymbolRef,
-    steps: readonly FlowStep[],
+  document: PseudocodeDocument,
+  root: SymbolRef,
+  steps: readonly FlowStep[],
 ): number[] {
-    const rootKey = identityOf(root);
-    let seen = 0;
-    const byLineIndex = new Map<number, number>();
-    document.lines.forEach((line, index) => {
-        if (line.kind === 'step' && line.group === rootKey) {
-            byLineIndex.set(index, seen);
-            seen += 1;
-        }
-    });
-    return steps.map((step) => byLineIndex.get(step.lineIndex) ?? -1);
+  const rootKey = identityOf(root)
+  let seen = 0
+  const byLineIndex = new Map<number, number>()
+  document.lines.forEach((line, index) => {
+    if (line.kind === "step" && line.group === rootKey) {
+      byLineIndex.set(index, seen)
+      seen += 1
+    }
+  })
+  return steps.map((step) => byLineIndex.get(step.lineIndex) ?? -1)
 }

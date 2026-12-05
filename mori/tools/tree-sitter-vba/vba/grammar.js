@@ -47,4 +47,4 @@
 /// <reference types="tree-sitter-cli/dsl" />
 // @ts-check
 
-module.exports = require("../common/define-grammar")("vba");
+module.exports = require("../common/define-grammar")("vba")

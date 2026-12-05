@@ -36,14 +36,14 @@
  * Uebrig bleibt genau ein Worker, der Basis-Worker des Editors.
  */
 
-import * as monaco from 'monaco-editor/editor/editor.api';
-import 'monaco-editor/languages/definitions/register.all';
-import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import * as monaco from "monaco-editor/editor/editor.api"
+import "monaco-editor/languages/definitions/register.all"
+import EditorWorker from "monaco-editor/editor/editor.worker?worker"
 
 /** Der Name des Themes, das aus den Tokens gebaut ist. */
-export const ATLAS_THEME = 'atlas-phosphor';
+export const ATLAS_THEME = "atlas-phosphor"
 
-let prepared = false;
+let prepared = false
 
 /**
  * Die Farben des Editors aus denselben Tokens wie das uebrige Chrome.
@@ -54,44 +54,44 @@ let prepared = false;
  * mitwandert.
  */
 function defineTheme(): void {
-    monaco.editor.defineTheme(ATLAS_THEME, {
-        base: 'vs-dark',
-        inherit: true,
-        rules: [
-            { token: '', foreground: 'dbe7f1', background: '101720' },
-            { token: 'comment', foreground: '8196a8', fontStyle: 'italic' },
-            { token: 'keyword', foreground: '63c9eb' },
-            { token: 'string', foreground: '8fd6ae' },
-            { token: 'number', foreground: 'e0a06a' },
-            { token: 'regexp', foreground: 'e0a06a' },
-            { token: 'type', foreground: '9be2f1' },
-            { token: 'type.identifier', foreground: '9be2f1' },
-            { token: 'delimiter', foreground: 'a4b7c6' },
-            { token: 'delimiter.bracket', foreground: 'a4b7c6' },
-            { token: 'tag', foreground: '9be2f1' },
-            { token: 'attribute.name', foreground: '8fd6ae' },
-            { token: 'invalid', foreground: 'ff5f8f' },
-        ],
-        colors: {
-            'editor.background': '#101720',
-            'editor.foreground': '#dbe7f1',
-            'editorGutter.background': '#101720',
-            'editorLineNumber.foreground': '#8196a8',
-            'editorLineNumber.activeForeground': '#63c9eb',
-            'editor.lineHighlightBackground': '#16212e',
-            'editor.lineHighlightBorder': '#16212e',
-            'editor.selectionBackground': '#193446',
-            'editor.inactiveSelectionBackground': '#193446',
-            'editorCursor.foreground': '#63c9eb',
-            'editorWhitespace.foreground': '#2e3848',
-            'editorIndentGuide.background1': '#243344',
-            'editorIndentGuide.activeBackground1': '#2e3848',
-            'scrollbarSlider.background': '#2e384888',
-            'scrollbarSlider.hoverBackground': '#2e3848cc',
-            'scrollbarSlider.activeBackground': '#72a8bdcc',
-            'editorOverviewRuler.border': '#101720',
-        },
-    });
+  monaco.editor.defineTheme(ATLAS_THEME, {
+    base: "vs-dark",
+    inherit: true,
+    rules: [
+      { token: "", foreground: "dbe7f1", background: "101720" },
+      { token: "comment", foreground: "8196a8", fontStyle: "italic" },
+      { token: "keyword", foreground: "63c9eb" },
+      { token: "string", foreground: "8fd6ae" },
+      { token: "number", foreground: "e0a06a" },
+      { token: "regexp", foreground: "e0a06a" },
+      { token: "type", foreground: "9be2f1" },
+      { token: "type.identifier", foreground: "9be2f1" },
+      { token: "delimiter", foreground: "a4b7c6" },
+      { token: "delimiter.bracket", foreground: "a4b7c6" },
+      { token: "tag", foreground: "9be2f1" },
+      { token: "attribute.name", foreground: "8fd6ae" },
+      { token: "invalid", foreground: "ff5f8f" },
+    ],
+    colors: {
+      "editor.background": "#101720",
+      "editor.foreground": "#dbe7f1",
+      "editorGutter.background": "#101720",
+      "editorLineNumber.foreground": "#8196a8",
+      "editorLineNumber.activeForeground": "#63c9eb",
+      "editor.lineHighlightBackground": "#16212e",
+      "editor.lineHighlightBorder": "#16212e",
+      "editor.selectionBackground": "#193446",
+      "editor.inactiveSelectionBackground": "#193446",
+      "editorCursor.foreground": "#63c9eb",
+      "editorWhitespace.foreground": "#2e3848",
+      "editorIndentGuide.background1": "#243344",
+      "editorIndentGuide.activeBackground1": "#2e3848",
+      "scrollbarSlider.background": "#2e384888",
+      "scrollbarSlider.hoverBackground": "#2e3848cc",
+      "scrollbarSlider.activeBackground": "#72a8bdcc",
+      "editorOverviewRuler.border": "#101720",
+    },
+  })
 }
 
 /**
@@ -102,18 +102,18 @@ function defineTheme(): void {
  * zweiter Prozess fuer nichts.
  */
 export function prepareMonaco(): typeof monaco {
-    if (prepared) {
-        return monaco;
-    }
-    // Monaco deklariert `MonacoEnvironment` selbst als globale Variable; hier
-    // wird nur zugewiesen. Ein zweites `declare global` haette den Typ neu
-    // behauptet, statt den vorhandenen zu benutzen.
-    self.MonacoEnvironment = {
-        getWorker: () => new EditorWorker(),
-    };
-    defineTheme();
-    prepared = true;
-    return monaco;
+  if (prepared) {
+    return monaco
+  }
+  // Monaco deklariert `MonacoEnvironment` selbst als globale Variable; hier
+  // wird nur zugewiesen. Ein zweites `declare global` haette den Typ neu
+  // behauptet, statt den vorhandenen zu benutzen.
+  self.MonacoEnvironment = {
+    getWorker: () => new EditorWorker(),
+  }
+  defineTheme()
+  prepared = true
+  return monaco
 }
 
-export { monaco };
+export { monaco }

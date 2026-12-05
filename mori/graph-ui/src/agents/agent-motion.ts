@@ -29,9 +29,9 @@
 
 /** Ein Punkt im Raum der Szene. */
 export interface MotionPoint {
-    x: number;
-    y: number;
-    z: number;
+  x: number
+  y: number
+  z: number
 }
 
 /**
@@ -44,7 +44,7 @@ export interface MotionPoint {
  * Projekts haben Abstaende ab etwa 700 ms zwischen zwei Ereignissen desselben
  * Akteurs; 450 ms passen dazwischen, ohne dass zwei Fluege einander einholen.
  */
-export const TRANSITION_MS = 450;
+export const TRANSITION_MS = 450
 
 /**
  * Wie weit die Bahn von der geraden Verbindung abweicht.
@@ -56,13 +56,13 @@ export const TRANSITION_MS = 450;
  * groesste Abweichung der quadratischen Bezierkurve von der Sehne ist die
  * Haelfte davon, also 14 Prozent der Sehnenlaenge.
  */
-export const TRANSITION_BEND = 0.28;
+export const TRANSITION_BEND = 0.28
 
 /** Wie viele Punkte der Kometenschweif traegt. */
-export const COMET_TAIL_POINTS = 12;
+export const COMET_TAIL_POINTS = 12
 
 /** Wie lange der Schweif nach dem Ankommen noch nachlaeuft, in Millisekunden. */
-export const COMET_TAIL_FADE_MS = 220;
+export const COMET_TAIL_FADE_MS = 220
 
 /**
  * Hoechstens so viele Knoten stehen in der Spur eines Akteurs.
@@ -72,28 +72,28 @@ export const COMET_TAIL_FADE_MS = 220;
  * beruehrt hat, hat drei, und drei erfundene dazu waeren ein Weg, den niemand
  * gegangen ist.
  */
-export const TRAIL_NODE_LIMIT = 10;
+export const TRAIL_NODE_LIMIT = 10
 
 /** Hoechstens so viele Spursegmente werden insgesamt gezeichnet. */
-export const TRAIL_SEGMENT_CAP = 120;
+export const TRAIL_SEGMENT_CAP = 120
 
 /** Das Fenster, aus dem der Puls seine Zahl nimmt. */
-export const PULSE_WINDOW_MS = 60000;
+export const PULSE_WINDOW_MS = 60000
 
 /** Ab so vielen Ereignissen im Fenster schlaegt der Puls am schnellsten. */
-export const PULSE_BUSY_EVENTS = 12;
+export const PULSE_BUSY_EVENTS = 12
 
 /** Die kuerzeste Pulsdauer, in Millisekunden. Viel Arbeit. */
-export const PULSE_FAST_MS = 700;
+export const PULSE_FAST_MS = 700
 
 /** Die laengste Pulsdauer. Ein einzelnes Ereignis im Fenster. */
-export const PULSE_SLOW_MS = 2600;
+export const PULSE_SLOW_MS = 2600
 
 /** Der kleinste Ausschlag, als Anteil der Koerpergroesse. */
-export const PULSE_MIN_AMPLITUDE = 0.14;
+export const PULSE_MIN_AMPLITUDE = 0.14
 
 /** Der groesste Ausschlag. */
-export const PULSE_MAX_AMPLITUDE = 0.55;
+export const PULSE_MAX_AMPLITUDE = 0.55
 
 /**
  * Ab wann ein Akteur als ruhig gilt, in Millisekunden.
@@ -104,7 +104,7 @@ export const PULSE_MAX_AMPLITUDE = 0.55;
  * (siehe ACTIVE_WINDOW_MS in agent-store.ts), und ein Koerper, der bei der
  * ersten Pause verschwaende, waere die Behauptung, der Agent sei fertig.
  */
-export const IDLE_MS = 60000;
+export const IDLE_MS = 60000
 
 /**
  * Wie weit zwei Schreibereignisse auseinanderliegen duerfen, um ein Bruch zu
@@ -117,10 +117,10 @@ export const IDLE_MS = 60000;
  * Unterschied ist genau der, den ein Leser sieht: einmal arbeitet jemand an
  * einer Stelle, einmal kommt er immer wieder zurueck.
  */
-export const BURST_GAP_MS = 2500;
+export const BURST_GAP_MS = 2500
 
 /** Wie lange die Welle eines Bruchs laeuft, in Millisekunden. */
-export const WAVE_LIFETIME_MS = 1600;
+export const WAVE_LIFETIME_MS = 1600
 
 /**
  * Hoechstens so viele Koerper werden gleichzeitig gezeichnet.
@@ -130,7 +130,7 @@ export const WAVE_LIFETIME_MS = 1600;
  * Instrument sagt, wie viele es sind. Still das Aelteste fallen zu lassen waere
  * ein Bild, dem man nicht ansieht, dass es unvollstaendig ist.
  */
-export const DRAWN_BODIES_CAP = 8;
+export const DRAWN_BODIES_CAP = 8
 
 /**
  * Die Periode der Federdaempfung der FOLLOW-Kamera, in Millisekunden.
@@ -141,16 +141,16 @@ export const DRAWN_BODIES_CAP = 8;
  * hinausfaehrt und zurueckkommt, zeigt eine Bewegung, die der Agent nicht
  * gemacht hat.
  */
-export const FOLLOW_SPRING_PERIOD_MS = 760;
+export const FOLLOW_SPRING_PERIOD_MS = 760
 
 /* ------------------------------------------------------------- die Bahn --- */
 
 /** Weich anfangen, weich aufhoeren. */
 export function easeInOutCubic(t: number): number {
-    const clamped = t <= 0 ? 0 : t >= 1 ? 1 : t;
-    return clamped < 0.5
-        ? 4 * clamped * clamped * clamped
-        : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+  const clamped = t <= 0 ? 0 : t >= 1 ? 1 : t
+  return clamped < 0.5
+    ? 4 * clamped * clamped * clamped
+    : 1 - Math.pow(-2 * clamped + 2, 3) / 2
 }
 
 /**
@@ -162,7 +162,7 @@ export function easeInOutCubic(t: number): number {
  * derselben Bewegung.
  */
 export function bendSignOf(hash: number): number {
-    return hash % 2 === 0 ? 1 : -1;
+  return hash % 2 === 0 ? 1 : -1
 }
 
 /**
@@ -172,41 +172,45 @@ export function bendSignOf(hash: number): number {
  * Bogen durch die z-Achse waere in der Ansicht von vorn keine Kruemmung,
  * sondern ein Koerper, der kurz naeher steht.
  */
-export function controlPointOf(from: MotionPoint, to: MotionPoint, sign: number): MotionPoint {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const length = Math.hypot(dx, dy);
-    const midX = (from.x + to.x) / 2;
-    const midY = (from.y + to.y) / 2;
-    const midZ = (from.z + to.z) / 2;
-    if (length === 0) {
-        return { x: midX, y: midY, z: midZ };
-    }
-    const offset = TRANSITION_BEND * length * sign;
-    return {
-        x: midX + (-dy / length) * offset,
-        y: midY + (dx / length) * offset,
-        z: midZ,
-    };
+export function controlPointOf(
+  from: MotionPoint,
+  to: MotionPoint,
+  sign: number,
+): MotionPoint {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const length = Math.hypot(dx, dy)
+  const midX = (from.x + to.x) / 2
+  const midY = (from.y + to.y) / 2
+  const midZ = (from.z + to.z) / 2
+  if (length === 0) {
+    return { x: midX, y: midY, z: midZ }
+  }
+  const offset = TRANSITION_BEND * length * sign
+  return {
+    x: midX + (-dy / length) * offset,
+    y: midY + (dx / length) * offset,
+    z: midZ,
+  }
 }
 
 /** Ein Punkt der Bahn, bei `t` zwischen 0 und 1. Quadratische Bezierkurve. */
 export function transitionPointAt(
-    from: MotionPoint,
-    to: MotionPoint,
-    control: MotionPoint,
-    t: number,
+  from: MotionPoint,
+  to: MotionPoint,
+  control: MotionPoint,
+  t: number,
 ): MotionPoint {
-    const e = t <= 0 ? 0 : t >= 1 ? 1 : t;
-    const inv = 1 - e;
-    const a = inv * inv;
-    const b = 2 * inv * e;
-    const c = e * e;
-    return {
-        x: a * from.x + b * control.x + c * to.x,
-        y: a * from.y + b * control.y + c * to.y,
-        z: a * from.z + b * control.z + c * to.z,
-    };
+  const e = t <= 0 ? 0 : t >= 1 ? 1 : t
+  const inv = 1 - e
+  const a = inv * inv
+  const b = 2 * inv * e
+  const c = e * e
+  return {
+    x: a * from.x + b * control.x + c * to.x,
+    y: a * from.y + b * control.y + c * to.y,
+    z: a * from.z + b * control.z + c * to.z,
+  }
 }
 
 /**
@@ -217,33 +221,36 @@ export function transitionPointAt(
  * die Ansicht und der Beweis dieselbe Rechnung benutzen.
  */
 export function distanceFromChord(
-    point: MotionPoint,
-    from: MotionPoint,
-    to: MotionPoint,
+  point: MotionPoint,
+  from: MotionPoint,
+  to: MotionPoint,
 ): number {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const length = Math.hypot(dx, dy);
-    if (length === 0) {
-        return Math.hypot(point.x - from.x, point.y - from.y);
-    }
-    return Math.abs(dy * point.x - dx * point.y + to.x * from.y - to.y * from.x) / length;
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const length = Math.hypot(dx, dy)
+  if (length === 0) {
+    return Math.hypot(point.x - from.x, point.y - from.y)
+  }
+  return (
+    Math.abs(dy * point.x - dx * point.y + to.x * from.y - to.y * from.x) /
+    length
+  )
 }
 
 /* -------------------------------------------------------------- der Puls --- */
 
 /** Wie ein Koerper atmet. */
 export interface Pulse {
-    /** Die Dauer eines Atemzugs, in Millisekunden. `0` heisst: kein Puls. */
-    periodMs: number;
-    /** Der Ausschlag, als Anteil der Koerpergroesse. `0` heisst: keiner. */
-    amplitude: number;
-    /** Die Zahl, aus der beides kommt. */
-    events: number;
+  /** Die Dauer eines Atemzugs, in Millisekunden. `0` heisst: kein Puls. */
+  periodMs: number
+  /** Der Ausschlag, als Anteil der Koerpergroesse. `0` heisst: keiner. */
+  amplitude: number
+  /** Die Zahl, aus der beides kommt. */
+  events: number
 }
 
 /** Der Puls ohne jede Arbeit dahinter. */
-export const NO_PULSE: Pulse = { periodMs: 0, amplitude: 0, events: 0 };
+export const NO_PULSE: Pulse = { periodMs: 0, amplitude: 0, events: 0 }
 
 /**
  * Der Puls aus der Zahl der Ereignisse im Fenster.
@@ -254,17 +261,22 @@ export const NO_PULSE: Pulse = { periodMs: 0, amplitude: 0, events: 0 };
  * Aussage ueber die Bedeutung von "viel" waere, die niemand gemessen hat.
  */
 export function pulseOf(events: number): Pulse {
-    if (!Number.isFinite(events) || events <= 0) {
-        return NO_PULSE;
-    }
-    const share = Math.min(1, (events - 1) / Math.max(1, PULSE_BUSY_EVENTS - 1));
-    return {
-        periodMs: Math.round(PULSE_SLOW_MS + (PULSE_FAST_MS - PULSE_SLOW_MS) * share),
-        amplitude: Number(
-            (PULSE_MIN_AMPLITUDE + (PULSE_MAX_AMPLITUDE - PULSE_MIN_AMPLITUDE) * share).toFixed(4),
-        ),
-        events,
-    };
+  if (!Number.isFinite(events) || events <= 0) {
+    return NO_PULSE
+  }
+  const share = Math.min(1, (events - 1) / Math.max(1, PULSE_BUSY_EVENTS - 1))
+  return {
+    periodMs: Math.round(
+      PULSE_SLOW_MS + (PULSE_FAST_MS - PULSE_SLOW_MS) * share,
+    ),
+    amplitude: Number(
+      (
+        PULSE_MIN_AMPLITUDE +
+        (PULSE_MAX_AMPLITUDE - PULSE_MIN_AMPLITUDE) * share
+      ).toFixed(4),
+    ),
+    events,
+  }
 }
 
 /**
@@ -275,36 +287,36 @@ export function pulseOf(events: number): Pulse {
  * heraus, bei jedem `elapsed`: ein ruhiger Koerper aendert seine Groesse nicht.
  */
 export function pulseScaleAt(pulse: Pulse, elapsedMs: number): number {
-    if (pulse.periodMs <= 0 || pulse.amplitude <= 0) {
-        return 1;
-    }
-    const phase = (elapsedMs % pulse.periodMs) / pulse.periodMs;
-    return 1 + pulse.amplitude * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+  if (pulse.periodMs <= 0 || pulse.amplitude <= 0) {
+    return 1
+  }
+  const phase = (elapsedMs % pulse.periodMs) / pulse.periodMs
+  return 1 + pulse.amplitude * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2))
 }
 
 /* ------------------------------------------------------------- die Welle --- */
 
 /** Ein Schreib-Bruch: mehrere Aenderungen an demselben Knoten in kurzer Folge. */
 export interface WriteBurst {
-    /** Die Kennung des Bruchs. Sie bleibt gleich, solange der Bruch waechst. */
-    key: string;
-    nodeId: number;
-    /** Die Zeit des ersten Ereignisses des Bruchs. */
-    from: number;
-    /** Die Zeit des letzten. */
-    to: number;
-    /** Wie viele Ereignisse darin liegen. */
-    events: number;
+  /** Die Kennung des Bruchs. Sie bleibt gleich, solange der Bruch waechst. */
+  key: string
+  nodeId: number
+  /** Die Zeit des ersten Ereignisses des Bruchs. */
+  from: number
+  /** Die Zeit des letzten. */
+  to: number
+  /** Wie viele Ereignisse darin liegen. */
+  events: number
 }
 
 /** Ein Ereignis, so weit dieses Modul es braucht. */
 export interface BurstInput {
-    ts: number;
-    nodeId: number;
-    /** Ob es ein Schreibereignis war. Nur die zaehlen. */
-    write: boolean;
-    /** Lauf und Nummer, fuer die Kennung des Bruchs. */
-    key: string;
+  ts: number
+  nodeId: number
+  /** Ob es ein Schreibereignis war. Nur die zaehlen. */
+  write: boolean
+  /** Lauf und Nummer, fuer die Kennung des Bruchs. */
+  key: string
 }
 
 /**
@@ -317,28 +329,31 @@ export interface BurstInput {
  * beide sollen ihre eigene Welle bekommen.
  */
 export function writeBurstsOf(events: readonly BurstInput[]): WriteBurst[] {
-    const bursts: WriteBurst[] = [];
-    let open: WriteBurst | undefined;
-    for (const event of events) {
-        if (!event.write || event.nodeId < 0) {
-            continue;
-        }
-        if (open !== undefined && open.nodeId === event.nodeId
-            && event.ts - open.to <= BURST_GAP_MS) {
-            open.to = event.ts;
-            open.events += 1;
-            continue;
-        }
-        open = {
-            key: event.key,
-            nodeId: event.nodeId,
-            from: event.ts,
-            to: event.ts,
-            events: 1,
-        };
-        bursts.push(open);
+  const bursts: WriteBurst[] = []
+  let open: WriteBurst | undefined
+  for (const event of events) {
+    if (!event.write || event.nodeId < 0) {
+      continue
     }
-    return bursts;
+    if (
+      open !== undefined &&
+      open.nodeId === event.nodeId &&
+      event.ts - open.to <= BURST_GAP_MS
+    ) {
+      open.to = event.ts
+      open.events += 1
+      continue
+    }
+    open = {
+      key: event.key,
+      nodeId: event.nodeId,
+      from: event.ts,
+      to: event.ts,
+      events: 1,
+    }
+    bursts.push(open)
+  }
+  return bursts
 }
 
 /**
@@ -361,19 +376,19 @@ export function writeBurstsOf(events: readonly BurstInput[]): WriteBurst[] {
  * Oberflaeche sie so zeichnet: eine Welle je Bruch, nicht eine je Ereignis.
  */
 export function currentBursts(
-    bursts: readonly WriteBurst[],
-    lastEventTs: number,
+  bursts: readonly WriteBurst[],
+  lastEventTs: number,
 ): WriteBurst[] {
-    const last = bursts[bursts.length - 1];
-    return last !== undefined && last.to === lastEventTs ? [last] : [];
+  const last = bursts[bursts.length - 1]
+  return last !== undefined && last.to === lastEventTs ? [last] : []
 }
 
 /* ------------------------------------------------------------- die Feder --- */
 
 /** Der Zustand einer Feder auf einer Achse. */
 export interface SpringState {
-    value: number;
-    velocity: number;
+  value: number
+  velocity: number
 }
 
 /**
@@ -386,17 +401,18 @@ export interface SpringState {
  * der zurueckkommt) nicht einen ganzen Anflug in einem Sprung erledigt.
  */
 export function springStep(
-    state: SpringState,
-    goal: number,
-    deltaSeconds: number,
-    periodMs: number = FOLLOW_SPRING_PERIOD_MS,
+  state: SpringState,
+  goal: number,
+  deltaSeconds: number,
+  periodMs: number = FOLLOW_SPRING_PERIOD_MS,
 ): SpringState {
-    const dt = Math.min(0.1, Math.max(0, deltaSeconds));
-    if (dt === 0 || periodMs <= 0) {
-        return state;
-    }
-    const omega = (2 * Math.PI) / (periodMs / 1000);
-    const velocity = state.velocity
-        + (-2 * omega * state.velocity - omega * omega * (state.value - goal)) * dt;
-    return { value: state.value + velocity * dt, velocity };
+  const dt = Math.min(0.1, Math.max(0, deltaSeconds))
+  if (dt === 0 || periodMs <= 0) {
+    return state
+  }
+  const omega = (2 * Math.PI) / (periodMs / 1000)
+  const velocity =
+    state.velocity +
+    (-2 * omega * state.velocity - omega * omega * (state.value - goal)) * dt
+  return { value: state.value + velocity * dt, velocity }
 }

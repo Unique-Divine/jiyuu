@@ -1,33 +1,32 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { PUBLIC_METADATA } from "./public-metadata.js"
 
-import { PUBLIC_METADATA } from "./public-metadata.js";
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, "..")
+const TEMPLATE_DIR = resolve(ROOT, "templates", "public-pages")
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, "..");
-const TEMPLATE_DIR = resolve(ROOT, "templates", "public-pages");
-
-const GITHUB_PAGES_ROOT = "https://jtalk22.github.io/slack-mcp-server";
-const GITHUB_DOCS_ROOT = `${PUBLIC_METADATA.canonicalRepoUrl}/blob/main/docs`;
-const SOCIAL_IMAGE_URL = `${GITHUB_PAGES_ROOT}/docs/images/social-preview-v3.png`;
-const ICON_URL = `${GITHUB_PAGES_ROOT}/docs/assets/icon-512.png`;
-const NPM_URL = "https://www.npmjs.com/package/@jtalk22/slack-mcp";
-const RELEASES_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/releases/latest`;
-const SETUP_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/blob/main/docs/SETUP.md`;
-const DEMO_VIDEO_URL = `${GITHUB_PAGES_ROOT}/docs/videos/demo-slack-mcp-mobile-20s.mp4`;
+const GITHUB_PAGES_ROOT = "https://jtalk22.github.io/slack-mcp-server"
+const GITHUB_DOCS_ROOT = `${PUBLIC_METADATA.canonicalRepoUrl}/blob/main/docs`
+const SOCIAL_IMAGE_URL = `${GITHUB_PAGES_ROOT}/docs/images/social-preview-v3.png`
+const ICON_URL = `${GITHUB_PAGES_ROOT}/docs/assets/icon-512.png`
+const NPM_URL = "https://www.npmjs.com/package/@jtalk22/slack-mcp"
+const RELEASES_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/releases/latest`
+const SETUP_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/blob/main/docs/SETUP.md`
+const DEMO_VIDEO_URL = `${GITHUB_PAGES_ROOT}/docs/videos/demo-slack-mcp-mobile-20s.mp4`
 
 function template(name) {
-  return readFileSync(resolve(TEMPLATE_DIR, name), "utf8");
+  return readFileSync(resolve(TEMPLATE_DIR, name), "utf8")
 }
 
 function replaceTokens(source, replacements) {
   return source.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key) => {
     if (!(key in replacements)) {
-      throw new Error(`Missing template token: ${key}`);
+      throw new Error(`Missing template token: ${key}`)
     }
-    return replacements[key];
-  });
+    return replacements[key]
+  })
 }
 
 function rootDecisionPanel() {
@@ -47,7 +46,7 @@ function rootDecisionPanel() {
         </article>
       </div>
     </section>
-  `.trim();
+  `.trim()
 }
 
 function shareLinks() {
@@ -59,11 +58,11 @@ function shareLinks() {
       <a href="${DEMO_VIDEO_URL}" rel="noopener">20s Mobile Clip</a>
       <a href="${NPM_URL}" rel="noopener">npm Package</a>
       <a href="${PUBLIC_METADATA.canonicalSiteUrl}" rel="noopener" style="background:rgba(240,194,70,0.18);border-color:rgba(240,194,70,0.45);color:#f0c246">Hosted</a>
-    `.trim();
+    `.trim()
 }
 
 function shareNote() {
-  return `<strong>Verify in 30 seconds:</strong> <code>--version</code>, <code>--doctor</code>, <code>--status</code>. Self-host gives ${PUBLIC_METADATA.selfHostedToolCount} tools with session-based auth. Works with any MCP client — Claude, ChatGPT, Cursor, Copilot, Gemini, Windsurf. Hosted free tier (no card) live at <a href="${PUBLIC_METADATA.canonicalSiteUrl}">mcp.revasserlabs.com</a> — Pro $19/mo unlocks unlimited AI tools and permanent OAuth.`;
+  return `<strong>Verify in 30 seconds:</strong> <code>--version</code>, <code>--doctor</code>, <code>--status</code>. Self-host gives ${PUBLIC_METADATA.selfHostedToolCount} tools with session-based auth. Works with any MCP client — Claude, ChatGPT, Cursor, Copilot, Gemini, Windsurf. Hosted free tier (no card) live at <a href="${PUBLIC_METADATA.canonicalSiteUrl}">mcp.revasserlabs.com</a> — Pro $19/mo unlocks unlimited AI tools and permanent OAuth.`
 }
 
 function demoLinks() {
@@ -71,15 +70,15 @@ function demoLinks() {
       <a href="${PUBLIC_METADATA.canonicalSiteUrl}" target="_blank" rel="noopener noreferrer" style="background:rgba(240,194,70,0.18);border-color:rgba(240,194,70,0.45);color:#f0c246">Hosted</a>
       <a href="${NPM_URL}" target="_blank" rel="noopener noreferrer">npm Install</a>
       <a href="${SETUP_URL}" target="_blank" rel="noopener noreferrer">Setup Guide</a>
-    `.trim();
+    `.trim()
 }
 
 function demoNote() {
-  return `Self-host free for ${PUBLIC_METADATA.selfHostedToolCount} tools with session-based auth. Works with Claude, ChatGPT, Cursor, Copilot, Gemini, Windsurf, and any other MCP client. No OAuth app, no admin approval. Hosted free tier (no card) live at <a href="${PUBLIC_METADATA.canonicalSiteUrl}" target="_blank" rel="noopener noreferrer">mcp.revasserlabs.com</a> — Pro $19/mo unlocks unlimited AI tools and permanent OAuth.`;
+  return `Self-host free for ${PUBLIC_METADATA.selfHostedToolCount} tools with session-based auth. Works with Claude, ChatGPT, Cursor, Copilot, Gemini, Windsurf, and any other MCP client. No OAuth app, no admin approval. Hosted free tier (no card) live at <a href="${PUBLIC_METADATA.canonicalSiteUrl}" target="_blank" rel="noopener noreferrer">mcp.revasserlabs.com</a> — Pro $19/mo unlocks unlimited AI tools and permanent OAuth.`
 }
 
 function demoFooterLinks() {
-  return `<a href="${PUBLIC_METADATA.canonicalRepoUrl}">GitHub</a> · <a href="${NPM_URL}" style="color:#94a3b8;text-decoration:none;font-size:0.875rem">npm</a> · <a href="${PUBLIC_METADATA.canonicalSiteUrl}" style="color:#f0c246;text-decoration:none;font-size:0.875rem">Hosted</a>`;
+  return `<a href="${PUBLIC_METADATA.canonicalRepoUrl}">GitHub</a> · <a href="${NPM_URL}" style="color:#94a3b8;text-decoration:none;font-size:0.875rem">npm</a> · <a href="${PUBLIC_METADATA.canonicalSiteUrl}" style="color:#f0c246;text-decoration:none;font-size:0.875rem">Hosted</a>`
 }
 
 function commonTokens() {
@@ -87,13 +86,15 @@ function commonTokens() {
     CANONICAL_SITE_URL: PUBLIC_METADATA.canonicalSiteUrl,
     CLOUD_PRICING_URL: PUBLIC_METADATA.cloudPricingUrl,
     CLOUD_WORKFLOWS_URL: PUBLIC_METADATA.canonicalSiteUrl + "/workflows",
-    CLOUD_OFFICIAL_COMPARISON_URL: PUBLIC_METADATA.canonicalSiteUrl + "/official-slack-mcp-vs-managed",
+    CLOUD_OFFICIAL_COMPARISON_URL:
+      PUBLIC_METADATA.canonicalSiteUrl + "/official-slack-mcp-vs-managed",
     CLOUD_GEMINI_CLI_URL: PUBLIC_METADATA.canonicalSiteUrl + "/gemini-cli",
     CLOUD_READINESS_URL: PUBLIC_METADATA.canonicalSiteUrl + "/readiness",
     CLOUD_DOCS_URL: PUBLIC_METADATA.cloudDocsUrl,
     CLOUD_SECURITY_URL: PUBLIC_METADATA.cloudSecurityUrl,
     CLOUD_PROCUREMENT_URL: PUBLIC_METADATA.canonicalSiteUrl + "/procurement",
-    CLOUD_MARKETPLACE_READINESS_URL: PUBLIC_METADATA.canonicalSiteUrl + "/marketplace-readiness",
+    CLOUD_MARKETPLACE_READINESS_URL:
+      PUBLIC_METADATA.canonicalSiteUrl + "/marketplace-readiness",
     CLOUD_SUPPORT_URL: PUBLIC_METADATA.cloudSupportUrl,
     CLOUD_DEPLOYMENT_URL: PUBLIC_METADATA.canonicalSiteUrl + "/deployment",
     CLOUD_STATUS_URL: PUBLIC_METADATA.cloudStatusUrl,
@@ -124,16 +125,22 @@ function commonTokens() {
     DEMO_LINKS: demoLinks(),
     DEMO_NOTE: demoNote(),
     DEMO_FOOTER_LINKS: demoFooterLinks(),
-  };
+  }
 }
 
 export function buildPublicPages() {
-  const tokens = commonTokens();
+  const tokens = commonTokens()
   return {
     "index.html": replaceTokens(template("index.html.tpl"), tokens),
     "public/share.html": replaceTokens(template("share.html.tpl"), tokens),
     "public/demo.html": replaceTokens(template("demo.html.tpl"), tokens),
-    "public/demo-video.html": replaceTokens(template("demo-video.html.tpl"), tokens),
-    "public/demo-slack-mcp.html": replaceTokens(template("demo-slack-mcp.html.tpl"), tokens),
-  };
+    "public/demo-video.html": replaceTokens(
+      template("demo-video.html.tpl"),
+      tokens,
+    ),
+    "public/demo-slack-mcp.html": replaceTokens(
+      template("demo-slack-mcp.html.tpl"),
+      tokens,
+    ),
+  }
 }

@@ -39,7 +39,12 @@ function slackWithOwnMessage() {
       messages: [{ ts: TS, user: SELF, text: SECRET_TEXT }],
     },
     "chat.delete": (p) => ({ ok: true, channel: p.channel, ts: p.ts }),
-    "chat.update": (p) => ({ ok: true, channel: p.channel, ts: p.ts, text: p.text }),
+    "chat.update": (p) => ({
+      ok: true,
+      channel: p.channel,
+      ts: p.ts,
+      text: p.text,
+    }),
   }
 }
 
@@ -54,16 +59,23 @@ function argsFor(name, overrides = {}) {
 }
 
 test("formatWriteLogLine has exactly the documented fields", () => {
-  const entry = parseLine(formatWriteLogLine({
-    tool: "slack_delete_message",
-    args: { channel_id: CHANNEL, timestamp: TS },
-    status: "deleted",
-    code: null,
-    verified: { channel: true, timestamp: true },
-    now: NOW,
-  }))
+  const entry = parseLine(
+    formatWriteLogLine({
+      tool: "slack_delete_message",
+      args: { channel_id: CHANNEL, timestamp: TS },
+      status: "deleted",
+      code: null,
+      verified: { channel: true, timestamp: true },
+      now: NOW,
+    }),
+  )
   expect(Object.keys(entry)).toStrictEqual([
-    "tool", "channel", "timestamp", "status", "code", "age_hours",
+    "tool",
+    "channel",
+    "timestamp",
+    "status",
+    "code",
+    "age_hours",
   ])
   expect(entry).toMatchObject({
     tool: "slack_delete_message",
@@ -76,12 +88,17 @@ test("formatWriteLogLine has exactly the documented fields", () => {
 })
 
 test("free text in channel_id or timestamp is never logged", () => {
-  const entry = parseLine(formatWriteLogLine({
-    tool: "slack_update_message",
-    args: { channel_id: "please delete: Payment address", timestamp: SECRET_TEXT },
-    status: "error",
-    code: "invalid_argument",
-  }))
+  const entry = parseLine(
+    formatWriteLogLine({
+      tool: "slack_update_message",
+      args: {
+        channel_id: "please delete: Payment address",
+        timestamp: SECRET_TEXT,
+      },
+      status: "error",
+      code: "invalid_argument",
+    }),
+  )
   expect(entry.channel).toBe(null)
   expect(entry.timestamp).toBe(null)
   expect(entry.age_hours).toBe(null)
@@ -108,7 +125,11 @@ for (const name of [
       status: name.startsWith("slack_delete") ? "deleted" : "updated",
       code: null,
     })
-    expect(refused).toMatchObject({ tool: name, status: "error", code: "text_mismatch" })
+    expect(refused).toMatchObject({
+      tool: name,
+      status: "error",
+      code: "text_mismatch",
+    })
     for (const line of lines) {
       expect(line).not.toContain("Payment")
       expect(line).not.toContain("Corrected")
@@ -129,24 +150,33 @@ test("a thrown error is logged with status thrown and still propagates", async (
   ).rejects.toThrow("account_inactive")
 
   // Slack never confirmed the channel or message, so neither is logged.
-  expect(lines.map(parseLine)).toStrictEqual([{
-    tool: "slack_delete_message",
-    channel: null,
-    timestamp: null,
-    status: "thrown",
-    code: "account_inactive",
-    age_hours: null,
-  }])
+  expect(lines.map(parseLine)).toStrictEqual([
+    {
+      tool: "slack_delete_message",
+      channel: null,
+      timestamp: null,
+      status: "thrown",
+      code: "account_inactive",
+      age_hours: null,
+    },
+  ])
 })
 
-for (const channel of ["C0123456789", "D03DN5VMBPW", "G01ABCDEF2", "C0NF1DENT1AL"]) {
+for (const channel of [
+  "C0123456789",
+  "D03DN5VMBPW",
+  "G01ABCDEF2",
+  "C0NF1DENT1AL",
+]) {
   test(`an unverified channel is never logged, even ID-shaped: ${channel}`, () => {
-    const entry = parseLine(formatWriteLogLine({
-      tool: "slack_delete_message",
-      args: { channel_id: channel, timestamp: TS },
-      status: "thrown",
-      code: "channel_not_found",
-    }))
+    const entry = parseLine(
+      formatWriteLogLine({
+        tool: "slack_delete_message",
+        args: { channel_id: channel, timestamp: TS },
+        status: "thrown",
+        code: "channel_not_found",
+      }),
+    )
     expect(entry.channel).toBe(null)
     expect(entry.timestamp).toBe(null)
     expect(entry.age_hours).toBe(null)
@@ -160,13 +190,15 @@ for (const [label, channel, expected] of [
   ["a malformed value", "please delete this", null],
 ]) {
   test(`a verified channel is logged when ID-shaped: ${label}`, () => {
-    const entry = parseLine(formatWriteLogLine({
-      tool: "slack_delete_message",
-      args: { channel_id: channel, timestamp: TS },
-      status: "deleted",
-      code: null,
-      verified: { channel: true, timestamp: true },
-    }))
+    const entry = parseLine(
+      formatWriteLogLine({
+        tool: "slack_delete_message",
+        args: { channel_id: channel, timestamp: TS },
+        status: "deleted",
+        code: null,
+        verified: { channel: true, timestamp: true },
+      }),
+    )
     expect(entry.channel).toBe(expected)
   })
 }
@@ -183,12 +215,14 @@ test("C0NF1DENT1AL rejected by Slack with channel_not_found logs null", async ()
     ),
   ).rejects.toThrow("channel_not_found")
 
-  expect(lines.map(parseLine)).toMatchObject([{
-    channel: null,
-    timestamp: null,
-    status: "thrown",
-    code: "channel_not_found",
-  }])
+  expect(lines.map(parseLine)).toMatchObject([
+    {
+      channel: null,
+      timestamp: null,
+      status: "thrown",
+      code: "channel_not_found",
+    },
+  ])
   expect(lines[0]).not.toContain("C0NF1DENT1AL")
 })
 

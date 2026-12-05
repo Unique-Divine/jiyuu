@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { checkTokenHealth, manualRefreshAdvice, slackAPI } from "../lib/slack-client.js"
+import {
+  checkTokenHealth,
+  manualRefreshAdvice,
+  slackAPI,
+} from "../lib/slack-client.js"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub
@@ -18,9 +22,13 @@ function creds({ ageDays, lastAutoHealError = null, stuckDaysAgo = null }) {
     cookie: "xoxd-test-placeholder",
     source: "file",
     updatedAt: new Date(now - ageDays * DAY_MS).toISOString(),
-    lastAutoHealAttempt: stuckDaysAgo === null ? null : new Date(now - DAY_MS).toISOString(),
+    lastAutoHealAttempt:
+      stuckDaysAgo === null ? null : new Date(now - DAY_MS).toISOString(),
     lastAutoHealError,
-    stuckSince: stuckDaysAgo === null ? null : new Date(now - stuckDaysAgo * DAY_MS).toISOString(),
+    stuckSince:
+      stuckDaysAgo === null
+        ? null
+        : new Date(now - stuckDaysAgo * DAY_MS).toISOString(),
   }
 }
 
@@ -28,7 +36,11 @@ test("Linux: old unsupported_platform telemetry isn't reported as failing or stu
   const health = await checkTokenHealth(silent, {
     autoHealAvailable: false,
     platformName: "linux",
-    creds: creds({ ageDays: 11, lastAutoHealError: "unsupported_platform", stuckDaysAgo: 3 }),
+    creds: creds({
+      ageDays: 11,
+      lastAutoHealError: "unsupported_platform",
+      stuckDaysAgo: 3,
+    }),
   })
 
   expect(health).toMatchObject({
@@ -65,7 +77,11 @@ test("macOS: real auto-heal failures still report stuck with the Apple Events fi
   const health = await checkTokenHealth(silent, {
     autoHealAvailable: true,
     platformName: "darwin",
-    creds: creds({ ageDays: 5, lastAutoHealError: "apple_events_javascript_disabled", stuckDaysAgo: 2 }),
+    creds: creds({
+      ageDays: 5,
+      lastAutoHealError: "apple_events_javascript_disabled",
+      stuckDaysAgo: 2,
+    }),
   })
 
   expect(health.stuck).toBe(true)

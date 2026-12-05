@@ -26,9 +26,9 @@
  * question against the running llama-server before this table was written.
  */
 
-import type { Card, CardSet } from './card-compiler';
-import { renderCards } from './card-compiler';
-import type { QuestionClass } from './question-classifier';
+import type { Card, CardSet } from "./card-compiler"
+import { renderCards } from "./card-compiler"
+import type { QuestionClass } from "./question-classifier"
 
 /**
  * What the answer must look like, in the model's own second person.
@@ -80,37 +80,37 @@ import type { QuestionClass } from './question-classifier';
  * citation. The template only has to point at that.
  */
 export const SYSTEM_PROMPT = [
-    'You answer questions about a codebase. The numbered cards in the user message are',
-    'everything you know. They were compiled from a code index; they are not a guess.',
-    '',
-    'Every line of your answer has this shape, with your own words in the slots:',
-    '',
-    '    <one short sentence taken from a card> [K<number of that card>]',
-    '',
-    'Rules:',
-    '1. The card number always stands in square brackets at the end of the line.',
-    '   A number without square brackets is not a citation and does not count.',
-    '2. Never write an angle bracket or the words inside one. They mark the slots.',
-    '3. Write only fact lines. No heading, no introduction, no closing remark, no summary.',
-    '4. Use only card numbers that appear in the list below. Never invent one.',
-    '5. Copy every name, file and line number exactly as the card spells it.',
-    '6. Never write the same line twice.',
-    '7. If none of the cards answers the question, write one single line saying that no',
-    '   card covers it, and write nothing else at all.',
-    '8. No advice, no opinions, no code, no suggestions. Only what is on the cards.',
-    '9. Answer only what was asked. Leave out cards that are about something else.',
-    '10. Name every card that answers the question, not just the first one.',
-    '11. Answer in the language of the question. At most four short lines.',
-].join('\n');
+  "You answer questions about a codebase. The numbered cards in the user message are",
+  "everything you know. They were compiled from a code index; they are not a guess.",
+  "",
+  "Every line of your answer has this shape, with your own words in the slots:",
+  "",
+  "    <one short sentence taken from a card> [K<number of that card>]",
+  "",
+  "Rules:",
+  "1. The card number always stands in square brackets at the end of the line.",
+  "   A number without square brackets is not a citation and does not count.",
+  "2. Never write an angle bracket or the words inside one. They mark the slots.",
+  "3. Write only fact lines. No heading, no introduction, no closing remark, no summary.",
+  "4. Use only card numbers that appear in the list below. Never invent one.",
+  "5. Copy every name, file and line number exactly as the card spells it.",
+  "6. Never write the same line twice.",
+  "7. If none of the cards answers the question, write one single line saying that no",
+  "   card covers it, and write nothing else at all.",
+  "8. No advice, no opinions, no code, no suggestions. Only what is on the cards.",
+  "9. Answer only what was asked. Leave out cards that are about something else.",
+  "10. Name every card that answers the question, not just the first one.",
+  "11. Answer in the language of the question. At most four short lines.",
+].join("\n")
 
 /** The heading over the cards, so the model can tell them from the question. */
-export const CARDS_HEADING = 'CARDS (this is everything you know):';
+export const CARDS_HEADING = "CARDS (this is everything you know):"
 
 /** The heading over what could not be fetched. */
-export const GAPS_HEADING = 'NOT AVAILABLE (do not treat these as facts):';
+export const GAPS_HEADING = "NOT AVAILABLE (do not treat these as facts):"
 
 /** The heading over the question. */
-export const QUESTION_HEADING = 'QUESTION';
+export const QUESTION_HEADING = "QUESTION"
 
 /**
  * One sentence per class, telling the model which shape of answer is wanted.
@@ -120,33 +120,35 @@ export const QUESTION_HEADING = 'QUESTION';
  * to be on a card.
  */
 export const CLASS_HINTS: Readonly<Record<QuestionClass, string>> = {
-    'what-is':
-        'Name the symbols it calls, with their lines, from the card that lists them. Not the counts.',
-    'who-calls':
-        'Name every symbol a card says CALLS it, one per line, with the line number. '
-        + 'Ignore cards about what it calls itself.',
-    'what-if':
-        'Name every symbol a card says calls it, one per line: those are what a change would reach.',
-    'where-entry': 'Name only the entry points and routes the cards list, with their files.',
-    'why-error':
-        'Name only the error types a card says can be raised, and where. If no card names one, say so.',
-    compare: 'One line per symbol: what each one calls and what each one raises.',
-    overview: 'State the counts, the languages and the groups from the overview card.',
-    other: 'Answer only if a card covers the question.',
-};
+  "what-is":
+    "Name the symbols it calls, with their lines, from the card that lists them. Not the counts.",
+  "who-calls":
+    "Name every symbol a card says CALLS it, one per line, with the line number. " +
+    "Ignore cards about what it calls itself.",
+  "what-if":
+    "Name every symbol a card says calls it, one per line: those are what a change would reach.",
+  "where-entry":
+    "Name only the entry points and routes the cards list, with their files.",
+  "why-error":
+    "Name only the error types a card says can be raised, and where. If no card names one, say so.",
+  compare: "One line per symbol: what each one calls and what each one raises.",
+  overview:
+    "State the counts, the languages and the groups from the overview card.",
+  other: "Answer only if a card covers the question.",
+}
 
 /** What a prompt plan carries into the client. */
 export interface PromptPlan {
-    system: string;
-    user: string;
-    /** The cards, in the order they were numbered, for the panel and the check. */
-    cards: Card[];
-    /** Card ids, for the citation check. */
-    cardIds: string[];
-    /** Estimated tokens of the whole prompt. */
-    estimatedTokens: number;
-    /** How thinking is switched off for the chosen model. */
-    nonThinking: NonThinkingPlan;
+  system: string
+  user: string
+  /** The cards, in the order they were numbered, for the panel and the check. */
+  cards: Card[]
+  /** Card ids, for the citation check. */
+  cardIds: string[]
+  /** Estimated tokens of the whole prompt. */
+  estimatedTokens: number
+  /** How thinking is switched off for the chosen model. */
+  nonThinking: NonThinkingPlan
 }
 
 /**
@@ -160,10 +162,10 @@ export interface PromptPlan {
  * {@link NON_THINKING_TABLE} records what each model actually did.
  */
 export interface NonThinkingPlan {
-    /** Sent as `chat_template_kwargs` in the request body. */
-    chatTemplateKwargs: Record<string, unknown>;
-    /** What this model does without the switch, as measured on 2026-08-29. */
-    note: string;
+  /** Sent as `chat_template_kwargs` in the request body. */
+  chatTemplateKwargs: Record<string, unknown>
+  /** What this model does without the switch, as measured on 2026-08-29. */
+  note: string
 }
 
 /**
@@ -178,47 +180,48 @@ export interface NonThinkingPlan {
  * answers, so it is sent unconditionally.
  */
 export const NON_THINKING_TABLE: Readonly<Record<string, string>> = {
-    'Qwen3.5-2B':
-        'thinks by default (content empty, reasoning_content 410 chars); '
-        + 'enable_thinking:false moves the answer into content; /no_think has no effect.',
-    'Qwen3.5-4B':
-        'thinks by default (content empty, reasoning_content 411 chars); '
-        + 'enable_thinking:false moves the answer into content; /no_think has no effect.',
-    'MiniCPM5-1B':
-        'thinks by default (content empty, reasoning_content 473 chars); '
-        + 'enable_thinking:false moves the answer into content; /no_think has no effect.',
-    'gemma-4-E4B':
-        'thinks by default (content empty, reasoning_content 423 chars); '
-        + 'enable_thinking:false moves the answer into content; /no_think has no effect.',
-    'LFM2.5-1.2B':
-        'never thinks: content is filled and no reasoning_content key is returned; '
-        + 'enable_thinking:false leaves the answer byte-identical.',
-    'Qwen2.5-Coder-1.5B':
-        'never thinks: content is filled and no reasoning_content key is returned; '
-        + 'enable_thinking:false leaves the answer byte-identical.',
-};
+  "Qwen3.5-2B":
+    "thinks by default (content empty, reasoning_content 410 chars); " +
+    "enable_thinking:false moves the answer into content; /no_think has no effect.",
+  "Qwen3.5-4B":
+    "thinks by default (content empty, reasoning_content 411 chars); " +
+    "enable_thinking:false moves the answer into content; /no_think has no effect.",
+  "MiniCPM5-1B":
+    "thinks by default (content empty, reasoning_content 473 chars); " +
+    "enable_thinking:false moves the answer into content; /no_think has no effect.",
+  "gemma-4-E4B":
+    "thinks by default (content empty, reasoning_content 423 chars); " +
+    "enable_thinking:false moves the answer into content; /no_think has no effect.",
+  "LFM2.5-1.2B":
+    "never thinks: content is filled and no reasoning_content key is returned; " +
+    "enable_thinking:false leaves the answer byte-identical.",
+  "Qwen2.5-Coder-1.5B":
+    "never thinks: content is filled and no reasoning_content key is returned; " +
+    "enable_thinking:false leaves the answer byte-identical.",
+}
 
 /** The one switch, plus whatever the table knows about this model. */
 export function nonThinkingFor(modelName: string): NonThinkingPlan {
-    const key = Object.keys(NON_THINKING_TABLE).find(
-        (name) => modelName === name || modelName.startsWith(name),
-    );
-    return {
-        chatTemplateKwargs: { enable_thinking: false },
-        note: key === undefined
-            ? 'not measured for this model; the template switch is sent regardless, which is '
-                + 'inert for a model whose template does not read it.'
-            : NON_THINKING_TABLE[key],
-    };
+  const key = Object.keys(NON_THINKING_TABLE).find(
+    (name) => modelName === name || modelName.startsWith(name),
+  )
+  return {
+    chatTemplateKwargs: { enable_thinking: false },
+    note:
+      key === undefined
+        ? "not measured for this model; the template switch is sent regardless, which is " +
+          "inert for a model whose template does not read it."
+        : NON_THINKING_TABLE[key],
+  }
 }
 
 /** What building a prompt needs. */
 export interface PromptInput {
-    question: string;
-    klass: QuestionClass;
-    cards: CardSet;
-    /** The model the prompt is for, so the non-thinking switch can be named. */
-    modelName: string;
+  question: string
+  klass: QuestionClass
+  cards: CardSet
+  /** The model the prompt is for, so the non-thinking switch can be named. */
+  modelName: string
 }
 
 /**
@@ -228,23 +231,23 @@ export interface PromptInput {
  * which is what makes a temperature-zero run with a fixed seed reproducible.
  */
 export function buildPrompt(input: PromptInput): PromptPlan {
-    const cards = input.cards.cards;
-    const cardIds = cards.map((card) => card.id);
-    const parts: string[] = [CARDS_HEADING, renderCards(cards)];
-    if (input.cards.gaps.length > 0) {
-        parts.push('', GAPS_HEADING, ...input.cards.gaps.map((gap) => `- ${gap}`));
-    }
-    parts.push('', QUESTION_HEADING, input.question, '', CLASS_HINTS[input.klass]);
-    const user = parts.join('\n');
-    const system = SYSTEM_PROMPT;
-    return {
-        system,
-        user,
-        cards,
-        cardIds,
-        estimatedTokens: Math.ceil((system.length + user.length) / 4),
-        nonThinking: nonThinkingFor(input.modelName),
-    };
+  const cards = input.cards.cards
+  const cardIds = cards.map((card) => card.id)
+  const parts: string[] = [CARDS_HEADING, renderCards(cards)]
+  if (input.cards.gaps.length > 0) {
+    parts.push("", GAPS_HEADING, ...input.cards.gaps.map((gap) => `- ${gap}`))
+  }
+  parts.push("", QUESTION_HEADING, input.question, "", CLASS_HINTS[input.klass])
+  const user = parts.join("\n")
+  const system = SYSTEM_PROMPT
+  return {
+    system,
+    user,
+    cards,
+    cardIds,
+    estimatedTokens: Math.ceil((system.length + user.length) / 4),
+    nonThinking: nonThinkingFor(input.modelName),
+  }
 }
 
 /**
@@ -257,24 +260,24 @@ export function buildPrompt(input: PromptInput): PromptPlan {
  * position by position, so the prompt only has to make keeping it easy.
  */
 export const REFINE_SYSTEM_PROMPT = [
-    'You rewrite a numbered list of findings about code so it reads better.',
-    '',
-    'Rules:',
-    '1. Return exactly as many lines as you were given, in the same order.',
-    '2. A line that starts with a number keeps that number and the dot after it.',
-    '3. A line that starts with no number must still start with no number.',
-    '4. Never add a line, never drop a line, never merge two lines.',
-    '5. Never add a fact, a name, a file or a number that is not already in the line.',
-    '6. Return the lines and nothing else: no heading, no commentary, no code fence.',
-].join('\n');
+  "You rewrite a numbered list of findings about code so it reads better.",
+  "",
+  "Rules:",
+  "1. Return exactly as many lines as you were given, in the same order.",
+  "2. A line that starts with a number keeps that number and the dot after it.",
+  "3. A line that starts with no number must still start with no number.",
+  "4. Never add a line, never drop a line, never merge two lines.",
+  "5. Never add a fact, a name, a file or a number that is not already in the line.",
+  "6. Return the lines and nothing else: no heading, no commentary, no code fence.",
+].join("\n")
 
 /** The user half of the refine prompt. */
 export function buildRefinePrompt(blockText: string): string {
-    return [
-        `Rewrite these ${blockText.split('\n').length} lines. Same count, same order, same numbers.`,
-        '',
-        blockText,
-    ].join('\n');
+  return [
+    `Rewrite these ${blockText.split("\n").length} lines. Same count, same order, same numbers.`,
+    "",
+    blockText,
+  ].join("\n")
 }
 
 /**
@@ -297,19 +300,19 @@ export function buildRefinePrompt(blockText: string): string {
  * resolution strategies.
  */
 export const READER_SYSTEM_PROMPT = [
-    'You reword sentences about code so they read well for one particular reader.',
-    'The sentences were assembled from a code index. Every fact in them is already correct.',
-    '',
-    'Rules:',
-    '1. Return exactly as many lines as you were given, in the same order.',
-    '2. One rewritten sentence per line. Never merge two, never split one.',
-    '3. Never add a fact, a name, a file, a number or a claim that is not already in the line.',
-    '4. Never drop a name, a file or a number that is in the line.',
-    '5. Keep every name, file and number spelled exactly as it is, and in the same order.',
-    '6. Say nothing about what the code should do, only what the line already says it does.',
-    '7. Keep each line about as long as it was. Do not explain, do not add an example.',
-    '8. Return the lines and nothing else: no heading, no commentary, no code fence.',
-].join('\n');
+  "You reword sentences about code so they read well for one particular reader.",
+  "The sentences were assembled from a code index. Every fact in them is already correct.",
+  "",
+  "Rules:",
+  "1. Return exactly as many lines as you were given, in the same order.",
+  "2. One rewritten sentence per line. Never merge two, never split one.",
+  "3. Never add a fact, a name, a file, a number or a claim that is not already in the line.",
+  "4. Never drop a name, a file or a number that is in the line.",
+  "5. Keep every name, file and number spelled exactly as it is, and in the same order.",
+  "6. Say nothing about what the code should do, only what the line already says it does.",
+  "7. Keep each line about as long as it was. Do not explain, do not add an example.",
+  "8. Return the lines and nothing else: no heading, no commentary, no code fence.",
+].join("\n")
 
 /**
  * One sentence per reader, telling the model whose ear it is writing for.
@@ -321,31 +324,31 @@ export const READER_SYSTEM_PROMPT = [
  * a reader would be the one invention this whole file exists to prevent.
  */
 export const READER_VOICES: Readonly<Record<string, string>> = {
-    'vibe coder':
-        'The reader is new to this code and wants to know what happens here and why it matters to them. '
-        + 'Use plain words. Avoid jargon you can avoid. Keep every name exactly as it is written.',
-    junior:
-        'The reader is learning this codebase and wants the order things happen in. Keep the sequence '
-        + 'obvious. Explain nothing that is not already explained in the line.',
-    medior:
-        'The reader knows the language and wants the recorded facts without groundwork. Be direct and '
-        + 'short. No encouragement, no summary.',
-    senior:
-        'The reader is deciding what a change here will cost them. Lead with the consequence. No hedging '
-        + 'and no reassurance.',
-    architect:
-        'The reader is judging what this rests on and where the knowledge ends. Be precise about what is '
-        + 'known and what is not. Never soften a limit.',
-};
+  "vibe coder":
+    "The reader is new to this code and wants to know what happens here and why it matters to them. " +
+    "Use plain words. Avoid jargon you can avoid. Keep every name exactly as it is written.",
+  junior:
+    "The reader is learning this codebase and wants the order things happen in. Keep the sequence " +
+    "obvious. Explain nothing that is not already explained in the line.",
+  medior:
+    "The reader knows the language and wants the recorded facts without groundwork. Be direct and " +
+    "short. No encouragement, no summary.",
+  senior:
+    "The reader is deciding what a change here will cost them. Lead with the consequence. No hedging " +
+    "and no reassurance.",
+  architect:
+    "The reader is judging what this rests on and where the knowledge ends. Be precise about what is " +
+    "known and what is not. Never soften a limit.",
+}
 
 /** The user half of the reader prompt. */
 export function buildReaderPrompt(reader: string, text: string): string {
-    const lines = text.split('\n').length;
-    const voice = READER_VOICES[reader];
-    return [
-        `Reword these ${lines} sentences for a ${reader}. Same count, same order, same names and numbers.`,
-        ...(voice === undefined ? [] : ['', voice]),
-        '',
-        text,
-    ].join('\n');
+  const lines = text.split("\n").length
+  const voice = READER_VOICES[reader]
+  return [
+    `Reword these ${lines} sentences for a ${reader}. Same count, same order, same names and numbers.`,
+    ...(voice === undefined ? [] : ["", voice]),
+    "",
+    text,
+  ].join("\n")
 }

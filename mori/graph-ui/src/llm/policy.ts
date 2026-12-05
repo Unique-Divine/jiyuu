@@ -39,14 +39,14 @@
  * gesagt, und dann gilt die Praeferenz.
  */
 
-import { FileNotReadableError, loadFileDocument } from '../reader/file-source';
-import type { RpcIntelligenceClient } from '../provider/rpc-client';
+import type { RpcIntelligenceClient } from "../provider/rpc-client"
+import { FileNotReadableError, loadFileDocument } from "../reader/file-source"
 
 /** Wo die Policy im Zielprojekt liegt. Derselbe Pfad wie im Referenzprojekt. */
-export const POLICY_PATH = '.codeatlas/policy.json';
+export const POLICY_PATH = ".codeatlas/policy.json"
 
 /** Das Werkzeug, ueber das die Datei geholt wird. Der Beweislauf schreibt es mit. */
-export const POLICY_RPC_TOOL = 'get_code_snippet';
+export const POLICY_RPC_TOOL = "get_code_snippet"
 
 /**
  * Was die Policy zum LLM sagt.
@@ -55,20 +55,20 @@ export const POLICY_RPC_TOOL = 'get_code_snippet';
  * es gibt keine Datei, oder es gibt eine ohne `llm`-Schluessel. Beide heissen
  * "dieses Projekt hat sich nicht geaeussert".
  */
-export type PolicyVerdict = 'deny' | 'allow' | 'absent' | 'unreadable';
+export type PolicyVerdict = "deny" | "allow" | "absent" | "unreadable"
 
 /** Was ueber die Policy dieses Projekts bekannt ist. */
 export interface PolicyReading {
-    verdict: PolicyVerdict;
-    /** Der Pfad, um den es geht. Immer gesetzt, damit jeder Satz ihn nennen kann. */
-    path: string;
-    /** Der Grund, wenn `verdict` nicht aus einem sauberen Wert entstanden ist. */
-    detail: string;
+  verdict: PolicyVerdict
+  /** Der Pfad, um den es geht. Immer gesetzt, damit jeder Satz ihn nennen kann. */
+  path: string
+  /** Der Grund, wenn `verdict` nicht aus einem sauberen Wert entstanden ist. */
+  detail: string
 }
 
 /** Ob dieses Urteil das LLM sperrt, egal was der Leser eingestellt hat. */
 export function blocksLlm(verdict: PolicyVerdict): boolean {
-    return verdict === 'deny' || verdict === 'unreadable';
+  return verdict === "deny" || verdict === "unreadable"
 }
 
 /**
@@ -80,34 +80,38 @@ export function blocksLlm(verdict: PolicyVerdict): boolean {
  * Steuerungsdatei wird nicht als Erlaubnis gelesen.
  */
 export function readPolicySource(source: string): PolicyReading {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(source);
-    } catch (error) {
-        return {
-            verdict: 'unreadable',
-            path: POLICY_PATH,
-            detail: `die Datei ist kein lesbares JSON: ${error instanceof Error ? error.message : String(error)}`,
-        };
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        return { verdict: 'unreadable', path: POLICY_PATH, detail: 'die Datei enthaelt kein JSON-Objekt' };
-    }
-    const value = (parsed as Record<string, unknown>)['llm'];
-    if (value === undefined) {
-        return { verdict: 'absent', path: POLICY_PATH, detail: '' };
-    }
-    if (value === 'deny') {
-        return { verdict: 'deny', path: POLICY_PATH, detail: '' };
-    }
-    if (value === 'allow') {
-        return { verdict: 'allow', path: POLICY_PATH, detail: '' };
-    }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(source)
+  } catch (error) {
     return {
-        verdict: 'unreadable',
-        path: POLICY_PATH,
-        detail: `"llm" traegt den Wert ${JSON.stringify(value)}, und dieses Programm kennt nur "allow" und "deny"`,
-    };
+      verdict: "unreadable",
+      path: POLICY_PATH,
+      detail: `die Datei ist kein lesbares JSON: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return {
+      verdict: "unreadable",
+      path: POLICY_PATH,
+      detail: "die Datei enthaelt kein JSON-Objekt",
+    }
+  }
+  const value = (parsed as Record<string, unknown>)["llm"]
+  if (value === undefined) {
+    return { verdict: "absent", path: POLICY_PATH, detail: "" }
+  }
+  if (value === "deny") {
+    return { verdict: "deny", path: POLICY_PATH, detail: "" }
+  }
+  if (value === "allow") {
+    return { verdict: "allow", path: POLICY_PATH, detail: "" }
+  }
+  return {
+    verdict: "unreadable",
+    path: POLICY_PATH,
+    detail: `"llm" traegt den Wert ${JSON.stringify(value)}, und dieses Programm kennt nur "allow" und "deny"`,
+  }
 }
 
 /**
@@ -120,24 +124,29 @@ export function readPolicySource(source: string): PolicyReading {
  * eine Sperre liegt.
  */
 export async function readLlmPolicy(
-    client: RpcIntelligenceClient,
-    project: string,
+  client: RpcIntelligenceClient,
+  project: string,
 ): Promise<PolicyReading> {
-    if (project.length === 0) {
-        return { verdict: 'absent', path: POLICY_PATH, detail: 'kein Projekt gewaehlt' };
+  if (project.length === 0) {
+    return {
+      verdict: "absent",
+      path: POLICY_PATH,
+      detail: "kein Projekt gewaehlt",
     }
-    try {
-        const document = await loadFileDocument(client, project, POLICY_PATH);
-        return readPolicySource(document.source);
-    } catch (error) {
-        if (error instanceof FileNotReadableError) {
-            return { verdict: 'absent', path: POLICY_PATH, detail: '' };
-        }
-        return {
-            verdict: 'unreadable',
-            path: POLICY_PATH,
-            detail: `die Policy war ueber ${POLICY_RPC_TOOL} nicht zu holen: `
-                + `${error instanceof Error ? error.message : String(error)}`,
-        };
+  }
+  try {
+    const document = await loadFileDocument(client, project, POLICY_PATH)
+    return readPolicySource(document.source)
+  } catch (error) {
+    if (error instanceof FileNotReadableError) {
+      return { verdict: "absent", path: POLICY_PATH, detail: "" }
     }
+    return {
+      verdict: "unreadable",
+      path: POLICY_PATH,
+      detail:
+        `die Policy war ueber ${POLICY_RPC_TOOL} nicht zu holen: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
 }

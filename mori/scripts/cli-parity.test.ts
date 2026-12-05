@@ -236,7 +236,10 @@ describe("runParity with stand-in binaries", () => {
     })
   })
 
-  test.each([[1, "initialize"], [6, "tools/call"]] as const)(
+  test.each([
+    [1, "initialize"],
+    [6, "tools/call"],
+  ] as const)(
     "matching streams missing response %i fail with request diagnostics",
     async (id, method) => {
       await withDir(async (dir) => {

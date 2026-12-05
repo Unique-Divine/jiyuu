@@ -8,41 +8,44 @@
  * it was when fullscreen ends.
  */
 export function isolateFullscreenBackground(galaxy: HTMLElement): () => void {
-    const previous = new Map<HTMLElement, string | null>();
-    let branch: HTMLElement | null = galaxy;
+  const previous = new Map<HTMLElement, string | null>()
+  let branch: HTMLElement | null = galaxy
 
-    while (branch !== null) {
-        const parent: HTMLElement | null = branch.parentElement;
-        if (parent === null) {
-            break;
-        }
-        for (const sibling of parent.children) {
-            if (!(sibling instanceof HTMLElement) || sibling === branch) {
-                continue;
-            }
-            if (!previous.has(sibling)) {
-                previous.set(sibling, sibling.getAttribute('inert'));
-                sibling.setAttribute('inert', '');
-            }
-        }
-        if (parent.classList.contains('atlas-shell')) {
-            break;
-        }
-        branch = parent;
+  while (branch !== null) {
+    const parent: HTMLElement | null = branch.parentElement
+    if (parent === null) {
+      break
     }
+    for (const sibling of parent.children) {
+      if (!(sibling instanceof HTMLElement) || sibling === branch) {
+        continue
+      }
+      if (!previous.has(sibling)) {
+        previous.set(sibling, sibling.getAttribute("inert"))
+        sibling.setAttribute("inert", "")
+      }
+    }
+    if (parent.classList.contains("atlas-shell")) {
+      break
+    }
+    branch = parent
+  }
 
-    return () => {
-        for (const [node, value] of previous) {
-            if (value === null) {
-                node.removeAttribute('inert');
-            } else {
-                node.setAttribute('inert', value);
-            }
-        }
-    };
+  return () => {
+    for (const [node, value] of previous) {
+      if (value === null) {
+        node.removeAttribute("inert")
+      } else {
+        node.setAttribute("inert", value)
+      }
+    }
+  }
 }
 
 /** A higher overlay owns keyboard interaction instead of the fullscreen graph. */
-export function fullscreenIsolationRequired(fullscreen: boolean, escapeTaken: boolean): boolean {
-    return fullscreen && !escapeTaken;
+export function fullscreenIsolationRequired(
+  fullscreen: boolean,
+  escapeTaken: boolean,
+): boolean {
+  return fullscreen && !escapeTaken
 }

@@ -23,16 +23,24 @@
  * Accepts what the engine actually emits: a workspace-relative path, an
  * absolute path, an already-formed URI, or nothing at all.
  */
-export function toFileUri(root: string, file: string | undefined): string | undefined {
-    if (file === undefined || file.length === 0) {
-        return undefined;
-    }
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(file)) {
-        return file;
-    }
-    const normalizedRoot = root.replace(/\/+$/, '');
-    const absolute = file.startsWith('/') ? file : `${normalizedRoot}/${file.replace(/^\.\//, '')}`;
-    return `file://${absolute.split('/').map(segment => encodeURIComponent(segment)).join('/')}`;
+export function toFileUri(
+  root: string,
+  file: string | undefined,
+): string | undefined {
+  if (file === undefined || file.length === 0) {
+    return undefined
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(file)) {
+    return file
+  }
+  const normalizedRoot = root.replace(/\/+$/, "")
+  const absolute = file.startsWith("/")
+    ? file
+    : `${normalizedRoot}/${file.replace(/^\.\//, "")}`
+  return `file://${absolute
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")}`
 }
 
 /**
@@ -51,25 +59,28 @@ export function toFileUri(root: string, file: string | undefined): string | unde
  * key that changed with the depth of the directory the workspace sits in, which
  * is the exact fragility this function exists to remove.
  */
-export function toWorkspaceRelative(root: string, file: string | undefined): string {
-    if (file === undefined || file.length === 0) {
-        return '';
-    }
-    const path = file.startsWith('file://')
-        ? file.slice('file://'.length).split('/').map(decodeSegment).join('/')
-        : file;
-    const normalizedRoot = root.replace(/\/+$/, '');
-    if (normalizedRoot.length > 0 && path.startsWith(`${normalizedRoot}/`)) {
-        return path.slice(normalizedRoot.length + 1);
-    }
-    return path;
+export function toWorkspaceRelative(
+  root: string,
+  file: string | undefined,
+): string {
+  if (file === undefined || file.length === 0) {
+    return ""
+  }
+  const path = file.startsWith("file://")
+    ? file.slice("file://".length).split("/").map(decodeSegment).join("/")
+    : file
+  const normalizedRoot = root.replace(/\/+$/, "")
+  if (normalizedRoot.length > 0 && path.startsWith(`${normalizedRoot}/`)) {
+    return path.slice(normalizedRoot.length + 1)
+  }
+  return path
 }
 
 /** A segment that is not valid percent-encoding is taken literally, never dropped. */
 function decodeSegment(segment: string): string {
-    try {
-        return decodeURIComponent(segment);
-    } catch {
-        return segment;
-    }
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
 }

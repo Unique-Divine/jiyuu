@@ -14,19 +14,23 @@
 
 /** The engine ran, refused the call and explained itself. */
 export class EngineError extends Error {
-    readonly tool: string;
-    /** Remediation text the engine supplied, when it did. */
-    readonly hint?: string;
-    /** HTTP status of the refusal, when one arrived. */
-    readonly status?: number;
+  readonly tool: string
+  /** Remediation text the engine supplied, when it did. */
+  readonly hint?: string
+  /** HTTP status of the refusal, when one arrived. */
+  readonly status?: number
 
-    constructor(tool: string, message: string, details: { hint?: string; status?: number } = {}) {
-        super(`${tool}: ${message}`);
-        this.name = 'EngineError';
-        this.tool = tool;
-        this.hint = details.hint;
-        this.status = details.status;
-    }
+  constructor(
+    tool: string,
+    message: string,
+    details: { hint?: string; status?: number } = {},
+  ) {
+    super(`${tool}: ${message}`)
+    this.name = "EngineError"
+    this.tool = tool
+    this.hint = details.hint
+    this.status = details.status
+  }
 }
 
 /**
@@ -39,15 +43,15 @@ export class EngineError extends Error {
  * error would make a caller conclude something about the workspace.
  */
 export class EngineUnavailableError extends Error {
-    /** Machine-readable cause: `unreachable`, `not-allowed` or `server-error`. */
-    readonly reason: string;
-    /** Tool that was asked for, so a message can name it. */
-    readonly tool?: string;
+  /** Machine-readable cause: `unreachable`, `not-allowed` or `server-error`. */
+  readonly reason: string
+  /** Tool that was asked for, so a message can name it. */
+  readonly tool?: string
 
-    constructor(reason: string, message?: string, tool?: string) {
-        super(message ?? reason);
-        this.name = 'EngineUnavailableError';
-        this.reason = reason;
-        this.tool = tool;
-    }
+  constructor(reason: string, message?: string, tool?: string) {
+    super(message ?? reason)
+    this.name = "EngineUnavailableError"
+    this.reason = reason
+    this.tool = tool
+  }
 }

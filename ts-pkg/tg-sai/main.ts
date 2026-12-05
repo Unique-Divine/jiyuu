@@ -12,9 +12,6 @@ import { join } from "node:path"
 import { stdin as input, stdout as output } from "node:process"
 import { createInterface } from "node:readline/promises"
 import { Command, Option } from "commander"
-import { addProvisionCommands } from "./provisioningCli"
-import { addCustodyWorkerCommands } from "./custodyWorkerCli"
-import { addPoolCommands } from "./poolCli"
 import type { BatchLogger } from "./actionExecutor"
 import { runChatBatch, runTelegramAction } from "./actionExecutor"
 import type {
@@ -25,27 +22,16 @@ import type {
 } from "./adminAudit"
 import { planAdminBootstrap, planPromoteOnly } from "./adminAudit"
 import { saiBot, USERS } from "./cfg"
+import { addCustodyWorkerCommands } from "./custodyWorkerCli"
 import { runHealthCheck } from "./health"
-import { addRuntimeHealthCommands } from "./runtimeHealthCli"
-import { HOLD_ACCOUNT_UNKNOWN, holdErrorSeconds } from "./state/guard"
-import { stateDbPath } from "./state/db"
-import { registerEventsCommand } from "./telemetry/cli"
-import { registerHoldsCommand } from "./state/cli"
-import type { TelemetrySubsystem } from "./telemetry/db"
-import {
-  activeTelemetryRun,
-  BOOTSTRAP_FLOOD_MAX_WAIT_MS,
-  floodMaxWaitMs,
-  startTelemetryRun,
-} from "./telemetry/run"
 import {
   addTargetToChat,
   createMtcuteClient,
   fetchChatAuditInput,
+  fetchChatTitle,
   fetchRegistrationDiagnostics,
   findSaiChats,
   normalizeUser,
-  fetchChatTitle,
   promoteExistingMember,
   promoteTargetAdmin,
   transferTargetOwnership,
@@ -56,22 +42,10 @@ import {
   resolveBootstrapTarget,
 } from "./ops"
 import type { ChatInput } from "./ops"
-import {
-  addProfile,
-  configDir,
-  discoveryReport,
-  findProfileIndex,
-  getProfile,
-  profileInputFromUser,
-  profileLabel,
-  readConfig,
-  redactedProfile,
-  plainTextPasswordProfiles,
-  profilePasswordStorage,
-  removeProfile,
-  resolveTelegramCredentialSource,
-  setActiveProfile,
-} from "./profiles"
+// Static import so `bun build --compile` embeds the version in the worker.
+import packageJson from "./package.json" with { type: "json" }
+import { migrateProfilePasswords } from "./passwordMigration"
+import type { MigratePasswordOptions } from "./passwordMigration"
 import {
   assertPassReady,
   defaultPasswordPassEntry,
@@ -83,8 +57,23 @@ import {
   validatePassEntry,
 } from "./passwordStore"
 import type { TelegramPasswordRef } from "./passwordStore"
-import { migrateProfilePasswords } from "./passwordMigration"
-import type { MigratePasswordOptions } from "./passwordMigration"
+import { addPoolCommands } from "./poolCli"
+import {
+  addProfile,
+  configDir,
+  discoveryReport,
+  findProfileIndex,
+  getProfile,
+  plainTextPasswordProfiles,
+  profileInputFromUser,
+  profileLabel,
+  profilePasswordStorage,
+  readConfig,
+  redactedProfile,
+  removeProfile,
+  resolveTelegramCredentialSource,
+  setActiveProfile,
+} from "./profiles"
 import type {
   DiscoveryReport,
   ProfileAddInput,
@@ -92,8 +81,19 @@ import type {
   TelegramCredentials,
   TelegramCredentialValues,
 } from "./profiles"
-// Static import so `bun build --compile` embeds the version in the worker.
-import packageJson from "./package.json" with { type: "json" }
+import { addProvisionCommands } from "./provisioningCli"
+import { addRuntimeHealthCommands } from "./runtimeHealthCli"
+import { registerHoldsCommand } from "./state/cli"
+import { stateDbPath } from "./state/db"
+import { HOLD_ACCOUNT_UNKNOWN, holdErrorSeconds } from "./state/guard"
+import { registerEventsCommand } from "./telemetry/cli"
+import type { TelemetrySubsystem } from "./telemetry/db"
+import {
+  activeTelemetryRun,
+  BOOTSTRAP_FLOOD_MAX_WAIT_MS,
+  floodMaxWaitMs,
+  startTelemetryRun,
+} from "./telemetry/run"
 
 const DEFAULT_USER_TARGET_ID = USERS.uniqueDivine.id
 const DEFAULT_BOT_TARGET_ID = saiBot.id
@@ -364,10 +364,12 @@ export async function getTelegramEnv(
 }
 
 /** Telegram telemetry for the current CLI run, if one was started. */
-function cliTelemetry(identity: {
-  accountId?: number | null
-  profile?: string | null
-} = {}) {
+function cliTelemetry(
+  identity: {
+    accountId?: number | null
+    profile?: string | null
+  } = {},
+) {
   return activeTelemetryRun()?.client(identity)
 }
 
@@ -581,7 +583,10 @@ export async function withPasswordRead(env: TelegramEnv): Promise<TelegramEnv> {
   if (env.password?.kind !== "pass") return env
   return {
     ...env,
-    password: { kind: "value", value: await readTelegramPassword(env.password) },
+    password: {
+      kind: "value",
+      value: await readTelegramPassword(env.password),
+    },
   }
 }
 
@@ -1081,8 +1086,7 @@ async function runSaiBootstrap(options: SaiBootstrapOptions): Promise<void> {
           chatId: chat.chatId,
           actorUsername,
           errorName: error instanceof Error ? error.name : "UnknownError",
-          errorMessage:
-            error instanceof Error ? error.message : String(error),
+          errorMessage: error instanceof Error ? error.message : String(error),
         })
       },
       betweenItems: async (chat) => {
@@ -1280,7 +1284,11 @@ function profileLoginValues(
   options: ProfileAddOptions,
 ): TelegramCredentialValues {
   if (!(options.login || options.qr || options.phone)) return values ?? {}
-  const { TELEGRAM_SESSION_STRING: _session, TELEGRAM_PASSWORD: _password, ...app } = values ?? {}
+  const {
+    TELEGRAM_SESSION_STRING: _session,
+    TELEGRAM_PASSWORD: _password,
+    ...app
+  } = values ?? {}
   return app
 }
 
@@ -1354,9 +1362,12 @@ async function discoveredValuesForProfileAdd(
 
   const report = await discoveryReport()
   return {
-    values: mergeDiscoveredValues(report.candidates.map((candidate) => ({
-      ...candidate, values: profileLoginValues(candidate.values, options),
-    }))),
+    values: mergeDiscoveredValues(
+      report.candidates.map((candidate) => ({
+        ...candidate,
+        values: profileLoginValues(candidate.values, options),
+      })),
+    ),
     sourceDescription: null,
     explicit: false,
   }
@@ -1416,10 +1427,13 @@ async function inputFromProfileAddOptions(
     // Resolve the saved target before discovery. A password/app metadata edit
     // must never authenticate another discovered account and overwrite this one.
     if (
-      (options.userId !== undefined && Number(options.userId) !== saved.userId) ||
+      (options.userId !== undefined &&
+        Number(options.userId) !== saved.userId) ||
       (options.handle !== undefined && options.handle !== saved.handle)
     ) {
-      throw new Error("Changing a saved account identity requires an explicit fresh login or session import")
+      throw new Error(
+        "Changing a saved account identity requires an explicit fresh login or session import",
+      )
     }
     return {
       name: saved.name,
@@ -1514,7 +1528,10 @@ async function inputFromProfileAddOptions(
       session: completeProfileFields.sessionString,
       // --user-id is unverified, so the guard keys by the session's getMe.
     },
-    cliTelemetry({ accountId: knownUserId ?? null, profile: options.name ?? null }),
+    cliTelemetry({
+      accountId: knownUserId ?? null,
+      profile: options.name ?? null,
+    }),
   )
   try {
     const self = await client.getMe()
@@ -1569,18 +1586,26 @@ export function plainTextPasswordWarning(profileName: string): string {
 /** True when `profile add` options log in or import a session. */
 function enrollsNewAccount(options: ProfileAddOptions): boolean {
   return Boolean(
-    options.login || options.qr || options.phone || options.src || options.sessionString,
+    options.login ||
+      options.qr ||
+      options.phone ||
+      options.src ||
+      options.sessionString,
   )
 }
 
 function unknownPasswordTargetError(options: ProfileAddOptions): Error {
-  return new Error(`Unknown configured profile: ${options.name ?? "active profile"}. Use tg-sai profile list and select it with --name; --src selects credential discovery sources.`)
+  return new Error(
+    `Unknown configured profile: ${options.name ?? "active profile"}. Use tg-sai profile list and select it with --name; --src selects credential discovery sources.`,
+  )
 }
 
 /** True when `profile add` options save or point to a 2FA password. */
 function setsPassword(options: ProfileAddOptions): boolean {
   return Boolean(
-    options.passwordPassEntry || options.passwordStdin || options.passwordPrompt,
+    options.passwordPassEntry ||
+      options.passwordStdin ||
+      options.passwordPrompt,
   )
 }
 
@@ -1597,11 +1622,15 @@ async function newPasswordFromOptions(
     )
   }
   if (options.passwordStdin && options.passwordPrompt) {
-    throw new Error("--password-stdin and --password-prompt are mutually exclusive")
+    throw new Error(
+      "--password-stdin and --password-prompt are mutually exclusive",
+    )
   }
   if (options.passwordStdin) {
     if (options.interactive || options.phone) {
-      throw new Error("--password-stdin cannot be combined with --interactive or --phone")
+      throw new Error(
+        "--password-stdin cannot be combined with --interactive or --phone",
+      )
     }
     return readPasswordFromStdin()
   }
@@ -1680,7 +1709,9 @@ async function passwordPassEntryForProfileAdd(
   if (newPassword === null && !options.passwordPassEntry) return null
   const entry = profileAddPassEntry(options, profileName)
   if (!entry) {
-    throw new Error("Name the profile with --name or the pass entry with --password-pass-entry")
+    throw new Error(
+      "Name the profile with --name or the pass entry with --password-pass-entry",
+    )
   }
   if (
     await checkProfileAddPassEntry(
@@ -1695,7 +1726,9 @@ async function passwordPassEntryForProfileAdd(
 }
 
 async function printConfiguredProfiles(): Promise<void> {
-  console.log("\nConfigured local profiles (* marks the active/default profile):")
+  console.log(
+    "\nConfigured local profiles (* marks the active/default profile):",
+  )
   await runProfileList()
 }
 
@@ -1716,9 +1749,15 @@ async function printProfileAddHelp(command: Command): Promise<void> {
   )
   console.log("  tg-sai profile show sai-custody")
   await printConfiguredProfiles()
-  console.log("\nInspect an existing profile with tg-sai profile show <selector>.")
-  console.log("Save a 2FA password in pass with --name <saved-name-or-handle-or-index> --password-prompt.")
-  console.log("--src selects a numbered credential source from profile find, not a saved profile index.")
+  console.log(
+    "\nInspect an existing profile with tg-sai profile show <selector>.",
+  )
+  console.log(
+    "Save a 2FA password in pass with --name <saved-name-or-handle-or-index> --password-prompt.",
+  )
+  console.log(
+    "--src selects a numbered credential source from profile find, not a saved profile index.",
+  )
 }
 
 async function printProfileRemoveHelp(command: Command): Promise<void> {
@@ -1776,7 +1815,9 @@ async function runProfileAdd(options: ProfileAddOptions): Promise<void> {
   // Pass entries other profiles record; never treated as this profile's own.
   const otherProfilesEntries = savedConfig.profiles
     .filter((profile) => profile !== previous)
-    .flatMap((profile) => (profile.passwordPassEntry ? [profile.passwordPassEntry] : []))
+    .flatMap((profile) =>
+      profile.passwordPassEntry ? [profile.passwordPassEntry] : [],
+    )
   // Fail before asking for a password that has no profile to go to.
   if (!previous && setsPassword(options) && !enrollsNewAccount(options)) {
     throw unknownPasswordTargetError(options)
@@ -1805,13 +1846,19 @@ async function runProfileAdd(options: ProfileAddOptions): Promise<void> {
       await checkProfileAddPassEntry(
         earlyEntry,
         newPassword,
-        ownPassEntries(earlyName, previous?.passwordPassEntry, otherProfilesEntries),
+        ownPassEntries(
+          earlyName,
+          previous?.passwordPassEntry,
+          otherProfilesEntries,
+        ),
       )
     }
   }
   const input = await inputFromProfileAddOptions(options)
   if (previous?.userId != null && input.userId !== previous.userId) {
-    throw new Error("Login or import does not match the saved account. Use a new --name for another account, or explicitly remove the old profile before replacing it.")
+    throw new Error(
+      "Login or import does not match the saved account. Use a new --name for another account, or explicitly remove the old profile before replacing it.",
+    )
   }
   if (previous) input.name = previous.name
   const passwordPassEntry = await passwordPassEntryForProfileAdd(
@@ -1846,9 +1893,7 @@ async function runProfileAdd(options: ProfileAddOptions): Promise<void> {
   if (storage === "plain_text") {
     console.error(plainTextPasswordWarning(savedProfile.name))
   }
-  console.log(
-    "ownership_transfer: a profile password in pass enables transfer",
-  )
+  console.log("ownership_transfer: a profile password in pass enables transfer")
 }
 
 function printDiscoveryReport(report: DiscoveryReport): void {
@@ -2107,7 +2152,10 @@ Examples:
       "--password-pass-entry <entry>",
       "pass entry for the 2FA password (default tg-sai/<name>/telegram-2fa)",
     )
-    .option("--src <number>", "Import a numbered credential source from profile find, not a saved profile")
+    .option(
+      "--src <number>",
+      "Import a numbered credential source from profile find, not a saved profile",
+    )
     .option(
       "--login",
       "Start a fresh account login, ignoring discovered sessions (defaults to QR)",

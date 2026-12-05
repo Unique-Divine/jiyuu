@@ -6,7 +6,6 @@ import type {
   RpcCallMiddleware,
   RpcCallOptions,
 } from "@mtcute/bun"
-import { createTelegramCryptoProvider } from "./telegramRuntime"
 import {
   addChatMembers,
   editAdminRights,
@@ -19,11 +18,11 @@ import { convertFromTelethonSession } from "@mtcute/convert"
 import type { ChatAuditInput, ChatMemberData, UserData } from "./adminAudit"
 import { assertPresentMember } from "./adminAudit"
 import { saiBot } from "./cfg"
-import { registrationDiagnostics } from "./registrationAudit"
 import type { SaiChatRecord } from "./ops"
 import { isSaiChatTitle } from "./ops"
 import type { ProfileStoreEnv } from "./profiles"
 import { configDir } from "./profiles"
+import { registrationDiagnostics } from "./registrationAudit"
 import { prepareStateFile, stateDbPath } from "./state/db"
 import { createFloodGuard } from "./state/guard"
 import type {
@@ -32,6 +31,7 @@ import type {
   HoldStoreSource,
 } from "./state/guard"
 import { HoldStore, ReopeningHoldStore } from "./state/holds"
+import { createTelegramCryptoProvider } from "./telegramRuntime"
 import { createTelemetryMiddlewares } from "./telemetry/middleware"
 import type { ClientTelemetry } from "./telemetry/middleware"
 
@@ -487,17 +487,23 @@ export async function fetchRegistrationDiagnostics(
   if (type !== "group" && type !== "supergroup") {
     throw new Error("Only Telegram groups can register with Deal Desk")
   }
-  const members = await getChatMembers(client, chat.inputPeer, { type: "admins" })
-  const [owner, ...otherOwners] = members.filter((member) => member.status === "creator")
-  const ownerUserId = owner && !owner.user.isBot && otherOwners.length === 0
-    ? owner.user.id
-    : null
-  const bot = type === "group"
-    ? members.find((member) => member.user.id === saiBot.id) ?? null
-    : await getTargetChatMember(client, {
-        chatId: chat.id,
-        targetUserId: saiBot.handle,
-      })
+  const members = await getChatMembers(client, chat.inputPeer, {
+    type: "admins",
+  })
+  const [owner, ...otherOwners] = members.filter(
+    (member) => member.status === "creator",
+  )
+  const ownerUserId =
+    owner && !owner.user.isBot && otherOwners.length === 0
+      ? owner.user.id
+      : null
+  const bot =
+    type === "group"
+      ? (members.find((member) => member.user.id === saiBot.id) ?? null)
+      : await getTargetChatMember(client, {
+          chatId: chat.id,
+          targetUserId: saiBot.handle,
+        })
   const defaults = chat.defaultPermissions
   return registrationDiagnostics({
     chat: { id: chat.id, title: chat.title, type },

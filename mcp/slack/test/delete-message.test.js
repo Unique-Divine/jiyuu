@@ -48,7 +48,11 @@ function slackWithMessage(message = {}, overrides = {}) {
       ok: true,
       messages: [{ ts: TS, user: SELF, text: OLD_TEXT, ...message }],
     },
-    "chat.delete": (params) => ({ ok: true, channel: params.channel, ts: params.ts }),
+    "chat.delete": (params) => ({
+      ok: true,
+      channel: params.channel,
+      ts: params.ts,
+    }),
     ...overrides,
   }
 }
@@ -119,11 +123,13 @@ test("refuses someone else's message locally with not_own_message", async () => 
 })
 
 test("refuses a bot message that has no user", async () => {
-  stub = stubSlackApi(slackWithMessage({
-    user: undefined,
-    bot_id: "B0BOT00001",
-    subtype: "bot_message",
-  }))
+  stub = stubSlackApi(
+    slackWithMessage({
+      user: undefined,
+      bot_id: "B0BOT00001",
+      subtype: "bot_message",
+    }),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -136,19 +142,24 @@ test("refuses a bot message that has no user", async () => {
 })
 
 test("finds a thread reply through conversations.replies", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": {
-      ok: true,
-      messages: [{ ts: tsHoursAgo(1), user: SELF }],
-    },
-    "conversations.replies": {
-      ok: true,
-      messages: [
-        { ts: tsHoursAgo(1), user: OTHER, text: "parent" },
-        { ts: TS, user: SELF, text: OLD_TEXT },
-      ],
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": {
+          ok: true,
+          messages: [{ ts: tsHoursAgo(1), user: SELF }],
+        },
+        "conversations.replies": {
+          ok: true,
+          messages: [
+            { ts: tsHoursAgo(1), user: OTHER, text: "parent" },
+            { ts: TS, user: SELF, text: OLD_TEXT },
+          ],
+        },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -167,17 +178,22 @@ test("finds a thread reply through conversations.replies", async () => {
 })
 
 test("finds a thread reply beyond the first conversations.replies page", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": { ok: true, messages: [] },
-    "conversations.replies": (params) =>
-      params.cursor === "page-2"
-        ? { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
-        : {
-            ok: true,
-            messages: [{ ts: tsHoursAgo(1), user: OTHER, text: "parent" }],
-            response_metadata: { next_cursor: "page-2" },
-          },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": { ok: true, messages: [] },
+        "conversations.replies": (params) =>
+          params.cursor === "page-2"
+            ? { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
+            : {
+                ok: true,
+                messages: [{ ts: tsHoursAgo(1), user: OTHER, text: "parent" }],
+                response_metadata: { next_cursor: "page-2" },
+              },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -190,17 +206,22 @@ test("finds a thread reply beyond the first conversations.replies page", async (
 
 test("a reply past the page cap fails with lookup_incomplete, not message_not_found", async () => {
   let page = 0
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": { ok: true, messages: [] },
-    "conversations.replies": () => {
-      page += 1
-      return {
-        ok: true,
-        messages: [{ ts: tsHoursAgo(1), user: OTHER, text: "parent" }],
-        response_metadata: { next_cursor: `page-${page + 1}` },
-      }
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": { ok: true, messages: [] },
+        "conversations.replies": () => {
+          page += 1
+          return {
+            ok: true,
+            messages: [{ ts: tsHoursAgo(1), user: OTHER, text: "parent" }],
+            response_metadata: { next_cursor: `page-${page + 1}` },
+          }
+        },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -213,10 +234,15 @@ test("a reply past the page cap fails with lookup_incomplete, not message_not_fo
 })
 
 test("an unknown timestamp fails with message_not_found before chat.delete", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": { ok: true, messages: [] },
-    "conversations.replies": { ok: false, error: "thread_not_found" },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": { ok: true, messages: [] },
+        "conversations.replies": { ok: false, error: "thread_not_found" },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -278,9 +304,14 @@ test("SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS widens the age window", async () => {
 
 for (const code of ["cant_delete_message", "no_permission"]) {
   test(`Slack error ${code} maps to a clear error result`, async () => {
-    stub = stubSlackApi(slackWithMessage({}, {
-      "chat.delete": { ok: false, error: code },
-    }))
+    stub = stubSlackApi(
+      slackWithMessage(
+        {},
+        {
+          "chat.delete": { ok: false, error: code },
+        },
+      ),
+    )
 
     const result = await handleDeleteMessage(ARGS)
 
@@ -299,24 +330,27 @@ for (const code of ["cant_delete_message", "no_permission"]) {
 function slackWithRetriedDelete(reread) {
   let historyReads = 0
   let deleteAttempts = 0
-  return slackWithMessage({}, {
-    "conversations.history": () => {
-      historyReads += 1
-      return historyReads === 1
-        ? { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
-        : { ok: true, messages: reread }
+  return slackWithMessage(
+    {},
+    {
+      "conversations.history": () => {
+        historyReads += 1
+        return historyReads === 1
+          ? { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
+          : { ok: true, messages: reread }
+      },
+      "conversations.replies": { ok: false, error: "thread_not_found" },
+      "chat.delete": () => {
+        deleteAttempts += 1
+        if (deleteAttempts === 1) {
+          const err = new Error("socket hang up")
+          err.code = "ECONNRESET"
+          throw err
+        }
+        return { ok: false, error: "message_not_found" }
+      },
     },
-    "conversations.replies": { ok: false, error: "thread_not_found" },
-    "chat.delete": () => {
-      deleteAttempts += 1
-      if (deleteAttempts === 1) {
-        const err = new Error("socket hang up")
-        err.code = "ECONNRESET"
-        throw err
-      }
-      return { ok: false, error: "message_not_found" }
-    },
-  })
+  )
 }
 
 test("message_not_found after a network retry reports probably_deleted", async () => {
@@ -333,14 +367,16 @@ test("message_not_found after a network retry reports probably_deleted", async (
 }, 10_000)
 
 test("a tombstoned thread parent on re-read counts as deleted", async () => {
-  stub = stubSlackApi(slackWithRetriedDelete([
-    {
-      ts: TS,
-      subtype: "tombstone",
-      user: "USLACKBOT",
-      text: "This message was deleted.",
-    },
-  ]))
+  stub = stubSlackApi(
+    slackWithRetriedDelete([
+      {
+        ts: TS,
+        subtype: "tombstone",
+        user: "USLACKBOT",
+        text: "This message was deleted.",
+      },
+    ]),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -349,13 +385,21 @@ test("a tombstoned thread parent on re-read counts as deleted", async () => {
 }, 10_000)
 
 test("refuses with session_changed when the token rotates during the guard", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": () => {
-      // Simulates slackAPI swapping in another Chrome session.
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      return { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": () => {
+          // Simulates slackAPI swapping in another Chrome session.
+          process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          return {
+            ok: true,
+            messages: [{ ts: TS, user: SELF, text: OLD_TEXT }],
+          }
+        },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -369,19 +413,24 @@ test("refuses with session_changed when the token rotates during the guard", asy
 
 test("a landed delete with a lost response, then a session swap, reports outcome_unknown", async () => {
   let landed = false
-  stub = stubSlackApi(slackWithMessage({}, {
-    "chat.delete": () => {
-      // Slack deletes the message, but the response is lost.
-      landed = true
-      // Another call swaps the session while slackAPI sleeps before retrying.
-      setTimeout(() => {
-        process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      }, 50)
-      const err = new Error("socket hang up")
-      err.code = "ECONNRESET"
-      throw err
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "chat.delete": () => {
+          // Slack deletes the message, but the response is lost.
+          landed = true
+          // Another call swaps the session while slackAPI sleeps before retrying.
+          setTimeout(() => {
+            process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          }, 50)
+          const err = new Error("socket hang up")
+          err.code = "ECONNRESET"
+          throw err
+        },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessage(ARGS)
 
@@ -401,9 +450,14 @@ test("a landed delete with a lost response, then a session swap, reports outcome
 }, 10_000)
 
 test("auth errors still throw so the transport can show the Lifeboat message", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "auth.test": { ok: false, error: "account_inactive" },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "auth.test": { ok: false, error: "account_inactive" },
+      },
+    ),
+  )
 
   await expect(handleDeleteMessage(ARGS)).rejects.toThrow("account_inactive")
 })
@@ -415,7 +469,11 @@ const INVALID_INPUTS = [
   ["missing timestamp", { ...ARGS, timestamp: undefined }, "timestamp"],
   ["null timestamp", { ...ARGS, timestamp: null }, "timestamp"],
   ["non-ts timestamp", { ...ARGS, timestamp: "yesterday" }, "timestamp"],
-  ["missing expected_text", { ...ARGS, expected_text: undefined }, "expected_text"],
+  [
+    "missing expected_text",
+    { ...ARGS, expected_text: undefined },
+    "expected_text",
+  ],
   ["no arguments", undefined, "channel_id"],
 ]
 
@@ -498,15 +556,20 @@ test("slack_delete_message_unsafe still requires a matching expected_text", asyn
 })
 
 test("slack_delete_message_unsafe still refuses a session swapped during the guard", async () => {
-  stub = stubSlackApi(slackWithMessage({}, {
-    "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
-      return {
-        ok: true,
-        messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],
-      }
-    },
-  }))
+  stub = stubSlackApi(
+    slackWithMessage(
+      {},
+      {
+        "conversations.history": () => {
+          process.env.SLACK_TOKEN = "xoxc-test-other-session"
+          return {
+            ok: true,
+            messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],
+          }
+        },
+      },
+    ),
+  )
 
   const result = await handleDeleteMessageUnsafe(UNSAFE_ARGS)
 

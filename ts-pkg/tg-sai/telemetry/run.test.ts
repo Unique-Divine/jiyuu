@@ -2,9 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import { MtPeerNotFoundError, tl } from "@mtcute/bun"
-
 import {
   NoopSink,
   openTelemetryDb,
@@ -60,43 +58,40 @@ const CONTEXT = {
 }
 
 describe("startTelemetryRun", () => {
-  test("records run.start/run.end, writes no log files, clears the run",
-    () => {
-      withDir((dir) => {
-        const sink = new ArraySink()
-        const run = startTelemetryRun({
-          subsystem: "worker",
-          command: "worker",
-          argv: ["worker", "--custody-profile", "custody", "--run"],
-          version: "0.0.0-test",
-          env: { TG_SAI_DIR: dir },
-          sink,
-        })
-        expect(activeTelemetryRun()).toBe(run)
-        expect(run.floodMaxWaitMs).toBe(30000)
-        run.log("info", "worker.tick", "tick done", { jobs: 0 })
-        run.markAborted()
-        run.end({ exitCode: 0 })
-        run.end({ exitCode: 0 })
-        run.log("info", "worker.tick", "after end")
-        expect(activeTelemetryRun()).toBeNull()
-
-        expect(sink.events.map((e) => e.event)).toEqual([
-          "run.start",
-          "worker.tick",
-          "run.end",
-        ])
-        expect(
-          sink.events.every((e) => e.runId === run.context.runId),
-        ).toBe(true)
-        expect(sink.events[2]).toMatchObject({
-          outcome: "aborted",
-          errorCode: 0,
-        })
-        expect(sink.closed).toBe(true)
-        expect(existsSync(join(dir, "logs"))).toBe(false)
+  test("records run.start/run.end, writes no log files, clears the run", () => {
+    withDir((dir) => {
+      const sink = new ArraySink()
+      const run = startTelemetryRun({
+        subsystem: "worker",
+        command: "worker",
+        argv: ["worker", "--custody-profile", "custody", "--run"],
+        version: "0.0.0-test",
+        env: { TG_SAI_DIR: dir },
+        sink,
       })
+      expect(activeTelemetryRun()).toBe(run)
+      expect(run.floodMaxWaitMs).toBe(30000)
+      run.log("info", "worker.tick", "tick done", { jobs: 0 })
+      run.markAborted()
+      run.end({ exitCode: 0 })
+      run.end({ exitCode: 0 })
+      run.log("info", "worker.tick", "after end")
+      expect(activeTelemetryRun()).toBeNull()
+
+      expect(sink.events.map((e) => e.event)).toEqual([
+        "run.start",
+        "worker.tick",
+        "run.end",
+      ])
+      expect(sink.events.every((e) => e.runId === run.context.runId)).toBe(true)
+      expect(sink.events[2]).toMatchObject({
+        outcome: "aborted",
+        errorCode: 0,
+      })
+      expect(sink.closed).toBe(true)
+      expect(existsSync(join(dir, "logs"))).toBe(false)
     })
+  })
 
   test("failed runs record the exit code and error", () => {
     const sink = new ArraySink()
@@ -152,25 +147,24 @@ describe("startTelemetryRun", () => {
     }
   })
 
-  test("floodMaxWaitMs option sets the default; the env var still wins",
-    () => {
-      const run = startTelemetryRun({
-        subsystem: "cli",
-        command: "ops sai-bootstrap",
-        argv: [],
-        version: "0.0.0-test",
-        env: {},
-        floodMaxWaitMs: BOOTSTRAP_FLOOD_MAX_WAIT_MS,
-        sink: new NoopSink(),
-      })
-      expect(run.floodMaxWaitMs).toBe(300_000)
-      expect(run.client().floodWaiter).toEqual({ maxWait: 300_000 })
-      run.end({ exitCode: 0 })
-      expect(
-        floodMaxWaitMs("cli", { TG_SAI_FLOOD_MAX_WAIT_MS: "5000" }, 300_000),
-      ).toBe(5000)
-      expect(floodMaxWaitMs("cli", {}, 300_000)).toBe(300_000)
+  test("floodMaxWaitMs option sets the default; the env var still wins", () => {
+    const run = startTelemetryRun({
+      subsystem: "cli",
+      command: "ops sai-bootstrap",
+      argv: [],
+      version: "0.0.0-test",
+      env: {},
+      floodMaxWaitMs: BOOTSTRAP_FLOOD_MAX_WAIT_MS,
+      sink: new NoopSink(),
     })
+    expect(run.floodMaxWaitMs).toBe(300_000)
+    expect(run.client().floodWaiter).toEqual({ maxWait: 300_000 })
+    run.end({ exitCode: 0 })
+    expect(
+      floodMaxWaitMs("cli", { TG_SAI_FLOOD_MAX_WAIT_MS: "5000" }, 300_000),
+    ).toBe(5000)
+    expect(floodMaxWaitMs("cli", {}, 300_000)).toBe(300_000)
+  })
 })
 
 describe("log rows", () => {
@@ -203,20 +197,21 @@ describe("log rows", () => {
   })
 
   test("error level maps to the error outcome", () => {
-    expect(logEventFor(CONTEXT, "error", "log.worker", "tick failed"))
-      .toMatchObject({ outcome: "error", level: "error", attrs: null })
+    expect(
+      logEventFor(CONTEXT, "error", "log.worker", "tick failed"),
+    ).toMatchObject({ outcome: "error", level: "error", attrs: null })
   })
 
-  test("reserved or malformed event names fall back to log.<subsystem>",
-    () => {
-      expect(logEventName("worker.job.claimed", "worker"))
-        .toBe("worker.job.claimed")
-      expect(logEventName("log.worker", "worker")).toBe("log.worker")
-      expect(logEventName("tg.rpc.call", "cli")).toBe("log.cli")
-      expect(logEventName("run.end", "cli")).toBe("log.cli")
-      expect(logEventName("Has Spaces", "health")).toBe("log.health")
-      expect(logEventName("single", "cli")).toBe("log.cli")
-    })
+  test("reserved or malformed event names fall back to log.<subsystem>", () => {
+    expect(logEventName("worker.job.claimed", "worker")).toBe(
+      "worker.job.claimed",
+    )
+    expect(logEventName("log.worker", "worker")).toBe("log.worker")
+    expect(logEventName("tg.rpc.call", "cli")).toBe("log.cli")
+    expect(logEventName("run.end", "cli")).toBe("log.cli")
+    expect(logEventName("Has Spaces", "health")).toBe("log.health")
+    expect(logEventName("single", "cli")).toBe("log.cli")
+  })
 
   test("cleanLogMsg strips control characters and caps length", () => {
     expect(cleanLogMsg("a\nb\tc")).toBe("a b c")

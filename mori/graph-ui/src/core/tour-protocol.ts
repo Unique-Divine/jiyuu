@@ -39,13 +39,13 @@
  * two people on one branch would overwrite each other's place in the walk.
  */
 
-import type { CodeAtlasSymbolKind, SymbolRef } from './focus-protocol';
+import type { CodeAtlasSymbolKind, SymbolRef } from "./focus-protocol"
 
 /** Bump only when the document shape changes in a way older builds cannot read. */
-export const TOUR_SCHEMA_VERSION = 1;
+export const TOUR_SCHEMA_VERSION = 1
 
 /** Id and file stem of the one tour the product generates from the whole project. */
-export const GETTING_STARTED_TOUR_ID = 'getting-started';
+export const GETTING_STARTED_TOUR_ID = "getting-started"
 
 /**
  * How a tour's order was arrived at.
@@ -61,32 +61,32 @@ export const GETTING_STARTED_TOUR_ID = 'getting-started';
  * mode. A surface that has to say where an order came from can then say it
  * without guessing.
  */
-export type TourStrategy = 'topsort' | 'forward-walk';
+export type TourStrategy = "topsort" | "forward-walk"
 
 /** What produced a tour, recorded with the document so it can be read back. */
 export interface TourProvenance {
-    strategy: TourStrategy;
-    /** Version of the analysis backend whose index was read, when it named one. */
-    engineVersion?: string;
-    /**
-     * True when the read the order was derived from stopped at its bound.
-     *
-     * Carried because a reader looking at a tour of a very large repository has
-     * to be able to tell an order derived from the whole graph from one derived
-     * from part of it.
-     */
-    truncated?: boolean;
-    /** How many import edges the order was derived from, after deduplication. */
-    edgeCount?: number;
-    /**
-     * Edges dropped to break a dependency cycle, as `from -> to`.
-     *
-     * Empty for an acyclic project. Recorded rather than silently applied: a
-     * cycle is a fact about the repository, and a tour that had quietly chosen
-     * one of the files in it to come first would be presenting a coin toss as a
-     * reading. See `breakCycle` in ../tours/tour-generator.ts for the rule.
-     */
-    brokenEdges?: string[];
+  strategy: TourStrategy
+  /** Version of the analysis backend whose index was read, when it named one. */
+  engineVersion?: string
+  /**
+   * True when the read the order was derived from stopped at its bound.
+   *
+   * Carried because a reader looking at a tour of a very large repository has
+   * to be able to tell an order derived from the whole graph from one derived
+   * from part of it.
+   */
+  truncated?: boolean
+  /** How many import edges the order was derived from, after deduplication. */
+  edgeCount?: number
+  /**
+   * Edges dropped to break a dependency cycle, as `from -> to`.
+   *
+   * Empty for an acyclic project. Recorded rather than silently applied: a
+   * cycle is a fact about the repository, and a tour that had quietly chosen
+   * one of the files in it to come first would be presenting a coin toss as a
+   * reading. See `breakCycle` in ../tours/tour-generator.ts for the rule.
+   */
+  brokenEdges?: string[]
 }
 
 /**
@@ -100,46 +100,46 @@ export interface TourProvenance {
  * askable-about.
  */
 export type TourStepPrimaryRecord =
-    | { kind: 'file'; filePath: string }
-    | {
-        kind: 'symbol';
-        filePath: string;
-        /** 1-based declaration line, in graph line space. */
-        line: number;
-        name: string;
-        qualifiedName: string;
-        symbolKind: CodeAtlasSymbolKind;
-    };
+  | { kind: "file"; filePath: string }
+  | {
+      kind: "symbol"
+      filePath: string
+      /** 1-based declaration line, in graph line space. */
+      line: number
+      name: string
+      qualifiedName: string
+      symbolKind: CodeAtlasSymbolKind
+    }
 
 /** One step of a stored tour. */
 export interface TourStepRecord {
-    id: string;
-    title: string;
-    /**
-     * Why this step is here, assembled from the index and from the path.
-     *
-     * Every clause of it is traceable: the role comes from a path segment or
-     * from the layer the index placed the file's group in, and the counts come
-     * from the dependency graph. Nothing in a description is a claim about what
-     * the code does.
-     */
-    description: string;
-    /** 0-based position in the walk. Redundant with the array, and read by humans. */
-    order: number;
-    primary: TourStepPrimaryRecord;
-    /** The group the index placed this file's code in, when one matched. */
-    group?: string;
-    /** The layer the index placed that group in, when it named one. */
-    layer?: string;
+  id: string
+  title: string
+  /**
+   * Why this step is here, assembled from the index and from the path.
+   *
+   * Every clause of it is traceable: the role comes from a path segment or
+   * from the layer the index placed the file's group in, and the counts come
+   * from the dependency graph. Nothing in a description is a claim about what
+   * the code does.
+   */
+  description: string
+  /** 0-based position in the walk. Redundant with the array, and read by humans. */
+  order: number
+  primary: TourStepPrimaryRecord
+  /** The group the index placed this file's code in, when one matched. */
+  group?: string
+  /** The layer the index placed that group in, when it named one. */
+  layer?: string
 }
 
 /** A tour as a document: exactly what would be written to `.codeatlas/tours/<id>.json`. */
 export interface TourDocument {
-    schemaVersion: number;
-    id: string;
-    title: string;
-    generated: TourProvenance;
-    steps: TourStepRecord[];
+  schemaVersion: number
+  id: string
+  title: string
+  generated: TourProvenance
+  steps: TourStepRecord[]
 }
 
 /**
@@ -150,35 +150,35 @@ export interface TourDocument {
  * exists.
  */
 export type TourStepTarget =
-    | { kind: 'file'; filePath: string; uri: string }
-    | { kind: 'symbol'; filePath: string; symbol: SymbolRef };
+  | { kind: "file"; filePath: string; uri: string }
+  | { kind: "symbol"; filePath: string; symbol: SymbolRef }
 
 /** One step of a tour, as a surface receives it. */
 export interface TourStepDto {
-    id: string;
-    title: string;
-    description: string;
-    order: number;
-    primary: TourStepTarget;
-    group?: string;
-    layer?: string;
+  id: string
+  title: string
+  description: string
+  order: number
+  primary: TourStepTarget
+  group?: string
+  layer?: string
 }
 
 /** A tour, as a surface receives it. */
 export interface TourDto {
-    schemaVersion: number;
-    id: string;
-    title: string;
-    generated: TourProvenance;
-    steps: TourStepDto[];
-    /**
-     * Workspace-relative path of the file this tour was read from or written
-     * to, so a surface can say where the artefact lives without composing a
-     * path of its own. Empty here: this frontend generates a tour in the
-     * browser and writes nothing, and an invented path would be the claim that
-     * a file exists.
-     */
-    path: string;
+  schemaVersion: number
+  id: string
+  title: string
+  generated: TourProvenance
+  steps: TourStepDto[]
+  /**
+   * Workspace-relative path of the file this tour was read from or written
+   * to, so a surface can say where the artefact lives without composing a
+   * path of its own. Empty here: this frontend generates a tour in the
+   * browser and writes nothing, and an invented path would be the claim that
+   * a file exists.
+   */
+  path: string
 }
 
 /**
@@ -189,9 +189,9 @@ export interface TourDto {
  * to resume puts them back where they were rather than one step past it.
  */
 export interface TourProgressDto {
-    tourId: string;
-    /** 0-based index of the step the reader last arrived at. */
-    stepIndex: number;
-    /** ISO timestamp of the last move. */
-    updatedAt: string;
+  tourId: string
+  /** 0-based index of the step the reader last arrived at. */
+  stepIndex: number
+  /** ISO timestamp of the last move. */
+  updatedAt: string
 }

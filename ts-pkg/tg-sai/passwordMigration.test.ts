@@ -1,5 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { filesContaining, scrubPasswordText } from "./passwordMigration"
@@ -68,7 +80,11 @@ async function fixture(): Promise<Fixture> {
     join(stateDir, "backups", "clean.json"),
     JSON.stringify({ profiles: [{ name: "x", password: "" }] }),
   )
-  return { stateDir, storeDir, cleanup: () => rm(root, { recursive: true, force: true }) }
+  return {
+    stateDir,
+    storeDir,
+    cleanup: () => rm(root, { recursive: true, force: true }),
+  }
 }
 
 interface RunResult {
@@ -122,12 +138,17 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
 
 describe("scrubPasswordText", () => {
   test("removes password keys at any depth and counts non-empty ones", () => {
-    const scrubbed = scrubPasswordText(JSON.stringify({
-      profiles: [{ name: "a", password: "x" }, { name: "b", password: "" }],
-      env: { TELEGRAM_PASSWORD: "y", TELEGRAM_API_ID: "1" },
-      list: [],
-      empty: {},
-    }))
+    const scrubbed = scrubPasswordText(
+      JSON.stringify({
+        profiles: [
+          { name: "a", password: "x" },
+          { name: "b", password: "" },
+        ],
+        env: { TELEGRAM_PASSWORD: "y", TELEGRAM_API_ID: "1" },
+        list: [],
+        empty: {},
+      }),
+    )
     expect(scrubbed.removed).toBe(2)
     expect(JSON.parse(scrubbed.text)).toEqual({
       profiles: [{ name: "a" }, { name: "b" }],
@@ -174,9 +195,15 @@ describe("tg-sai profile migrate-password", () => {
       expect(result.stdout).toContain("profile: alpha")
       expect(result.stdout).toContain("  pass_entry: tg-sai/alpha/telegram-2fa")
       expect(result.stdout).toContain("  pass: insert entry")
-      expect(result.stdout).toContain("backup: backups/profiles-1.json remove 2 password field(s)")
-      expect(result.stdout).toContain("backup: backups/env-copy.json remove 1 password field(s)")
-      expect(result.stdout).toContain("backup: backups/clean.json no password fields")
+      expect(result.stdout).toContain(
+        "backup: backups/profiles-1.json remove 2 password field(s)",
+      )
+      expect(result.stdout).toContain(
+        "backup: backups/env-copy.json remove 1 password field(s)",
+      )
+      expect(result.stdout).toContain(
+        "backup: backups/clean.json no password fields",
+      )
       expect(result.stdout).toContain("next: rerun with --run to apply")
       const after = await snapshot(f.stateDir)
       for (const name of Object.keys(before)) {
@@ -199,10 +226,16 @@ describe("tg-sai profile migrate-password", () => {
       expect(result.stdout).toContain("residual_files: 0")
 
       expect(
-        await readFile(join(f.storeDir, "tg-sai/alpha/telegram-2fa.gpg"), "utf8"),
+        await readFile(
+          join(f.storeDir, "tg-sai/alpha/telegram-2fa.gpg"),
+          "utf8",
+        ),
       ).toBe(`${ALPHA}\n`)
       expect(
-        await readFile(join(f.storeDir, "tg-sai/beta/telegram-2fa.gpg"), "utf8"),
+        await readFile(
+          join(f.storeDir, "tg-sai/beta/telegram-2fa.gpg"),
+          "utf8",
+        ),
       ).toBe(`${BETA}\n`)
 
       const config = JSON.parse(
@@ -219,10 +252,15 @@ describe("tg-sai profile migrate-password", () => {
         await readFile(join(f.stateDir, "backups", "profiles-1.json"), "utf8"),
       )
       expect(backup.profiles[0].sessionString).toBe("session-alpha")
-      const peers = await readFile(join(f.stateDir, "backups", "peers.json"), "utf8")
+      const peers = await readFile(
+        join(f.stateDir, "backups", "peers.json"),
+        "utf8",
+      )
       expect(peers).toContain("9007199254740993123")
       expect(peers).not.toContain("password")
-      expect((await stat(join(f.stateDir, "backups", "env-copy.json"))).mode & 0o777).toBe(0o600)
+      expect(
+        (await stat(join(f.stateDir, "backups", "env-copy.json"))).mode & 0o777,
+      ).toBe(0o600)
 
       // Later commands print no password and keep the state dir clean,
       // including telemetry and state databases they write.
@@ -237,7 +275,9 @@ describe("tg-sai profile migrate-password", () => {
       }
       expect(followUps[0]!.stdout).toContain('"passwordStorage": "pass"')
       expect(followUps[0]!.stderr).toBe("")
-      expect(followUps[2]!.stdout).toContain("profiles: none with a plain-text password")
+      expect(followUps[2]!.stdout).toContain(
+        "profiles: none with a plain-text password",
+      )
       expect(await filesContaining(f.stateDir, SECRETS)).toEqual([])
     } finally {
       await f.cleanup()
@@ -248,17 +288,22 @@ describe("tg-sai profile migrate-password", () => {
     const f = await fixture()
     try {
       const result = runCli(f, [
-        "profile", "migrate-password", "--profile", "beta_handle",
-        "--pass-entry", "custom/beta-2fa", "--run",
+        "profile",
+        "migrate-password",
+        "--profile",
+        "beta_handle",
+        "--pass-entry",
+        "custom/beta-2fa",
+        "--run",
       ])
       expect(result.exitCode).toBe(0)
       expectNoSecrets(result)
       expect(result.stdout).not.toContain("profile: alpha")
       expect(result.stdout).toContain("residual_files: 0")
       expect(await filesContaining(f.stateDir, [BETA])).toEqual([])
-      expect(await readFile(join(f.storeDir, "custom/beta-2fa.gpg"), "utf8")).toBe(
-        `${BETA}\n`,
-      )
+      expect(
+        await readFile(join(f.storeDir, "custom/beta-2fa.gpg"), "utf8"),
+      ).toBe(`${BETA}\n`)
       const config = JSON.parse(
         await readFile(join(f.stateDir, "profiles.json"), "utf8"),
       )
@@ -281,7 +326,10 @@ describe("tg-sai profile migrate-password", () => {
     const f = await fixture()
     try {
       await mkdir(join(f.storeDir, "tg-sai", "alpha"), { recursive: true })
-      await writeFile(join(f.storeDir, "tg-sai/alpha/telegram-2fa.gpg"), "other-value\n")
+      await writeFile(
+        join(f.storeDir, "tg-sai/alpha/telegram-2fa.gpg"),
+        "other-value\n",
+      )
       const before = await readFile(join(f.stateDir, "profiles.json"), "utf8")
       const result = runCli(f, ["profile", "migrate-password", "--run"])
       expect(result.exitCode).not.toBe(0)
@@ -290,7 +338,9 @@ describe("tg-sai profile migrate-password", () => {
         "pass entry tg-sai/alpha/telegram-2fa already holds a different password",
       )
       expect(result.stderr).not.toContain("other-value")
-      expect(await readFile(join(f.stateDir, "profiles.json"), "utf8")).toBe(before)
+      expect(await readFile(join(f.stateDir, "profiles.json"), "utf8")).toBe(
+        before,
+      )
     } finally {
       await f.cleanup()
     }
@@ -312,7 +362,9 @@ describe("tg-sai profile migrate-password", () => {
       const rerun = runCli(f, ["profile", "migrate-password", "--run"])
       expect(rerun.exitCode).toBe(1)
       expectNoSecrets(rerun)
-      expect(rerun.stdout).toContain("profiles: none with a plain-text password")
+      expect(rerun.stdout).toContain(
+        "profiles: none with a plain-text password",
+      )
       expect(rerun.stdout).toContain(
         "residual: .env still contains a migrated password",
       )
@@ -337,7 +389,9 @@ describe("tg-sai profile migrate-password", () => {
       expect(result.stderr).toContain("is not initialised")
       // Telemetry may record the run; credential files stay unchanged.
       const after = await snapshot(f.stateDir)
-      for (const name of Object.keys(before).filter((n) => n.endsWith(".json"))) {
+      for (const name of Object.keys(before).filter((n) =>
+        n.endsWith(".json"),
+      )) {
         expect(after[name]).toBe(before[name]!)
       }
     } finally {
@@ -350,7 +404,10 @@ describe("tg-sai profile migrate-password", () => {
     try {
       const outside = join(f.stateDir, "..", "outside")
       await mkdir(outside)
-      await rename(join(f.stateDir, "profiles.json"), join(outside, "real.json"))
+      await rename(
+        join(f.stateDir, "profiles.json"),
+        join(outside, "real.json"),
+      )
       await symlink("../outside/real.json", join(f.stateDir, "profiles.json"))
       await writeFile(join(outside, "env"), `TELEGRAM_PASSWORD=${BETA}\n`)
       await symlink(join(outside, "env"), join(f.stateDir, ".env"))
@@ -359,11 +416,15 @@ describe("tg-sai profile migrate-password", () => {
 
       const result = runCli(f, ["profile", "migrate-password", "--run"])
       expectNoSecrets(result)
-      expect((await lstat(join(f.stateDir, "profiles.json"))).isSymbolicLink()).toBe(true)
+      expect(
+        (await lstat(join(f.stateDir, "profiles.json"))).isSymbolicLink(),
+      ).toBe(true)
       const real = await readFile(join(outside, "real.json"), "utf8")
       expect(real).not.toContain(ALPHA)
       expect(real).toContain("passwordPassEntry")
-      expect(result.stdout).toContain("residual: .env still contains a migrated password")
+      expect(result.stdout).toContain(
+        "residual: .env still contains a migrated password",
+      )
       expect(result.stdout).toContain(
         "residual: linked-logs is a symlink the scan does not follow; check its target",
       )
@@ -379,10 +440,14 @@ describe("tg-sai profile migrate-password", () => {
     try {
       const other = join(f.stateDir, "..", "otherapp")
       await mkdir(other)
-      const body = '{"db":{"password":"unrelated-db-pw"},"port":9007199254740993123}'
+      const body =
+        '{"db":{"password":"unrelated-db-pw"},"port":9007199254740993123}'
       await writeFile(join(other, "config.json"), body, { mode: 0o644 })
       await chmod(join(other, "config.json"), 0o644)
-      await symlink("../../otherapp/config.json", join(f.stateDir, "backups", "linked.json"))
+      await symlink(
+        "../../otherapp/config.json",
+        join(f.stateDir, "backups", "linked.json"),
+      )
 
       const result = runCli(f, ["profile", "migrate-password", "--run"])
       expectNoSecrets(result)
@@ -392,7 +457,11 @@ describe("tg-sai profile migrate-password", () => {
       expect(result.exitCode).toBe(1)
       expect(await readFile(join(other, "config.json"), "utf8")).toBe(body)
       expect((await stat(join(other, "config.json"))).mode & 0o777).toBe(0o644)
-      expect((await lstat(join(f.stateDir, "backups", "linked.json"))).isSymbolicLink()).toBe(true)
+      expect(
+        (
+          await lstat(join(f.stateDir, "backups", "linked.json"))
+        ).isSymbolicLink(),
+      ).toBe(true)
     } finally {
       await f.cleanup()
     }
@@ -401,9 +470,18 @@ describe("tg-sai profile migrate-password", () => {
   test("--profile limits the scan to that profile's pass entry", async () => {
     const f = await fixture()
     try {
-      expect(runCli(f, ["profile", "migrate-password", "--profile", "beta", "--run"]).exitCode).toBe(0)
+      expect(
+        runCli(f, ["profile", "migrate-password", "--profile", "beta", "--run"])
+          .exitCode,
+      ).toBe(0)
       await rm(join(f.storeDir, ".calls"))
-      const result = runCli(f, ["profile", "migrate-password", "--profile", "alpha", "--run"])
+      const result = runCli(f, [
+        "profile",
+        "migrate-password",
+        "--profile",
+        "alpha",
+        "--run",
+      ])
       expect(result.exitCode).toBe(0)
       expectNoSecrets(result)
       const calls = await readFile(join(f.storeDir, ".calls"), "utf8")
@@ -417,7 +495,12 @@ describe("tg-sai profile migrate-password", () => {
   test("--pass-entry needs --profile", async () => {
     const f = await fixture()
     try {
-      const result = runCli(f, ["profile", "migrate-password", "--pass-entry", "x"])
+      const result = runCli(f, [
+        "profile",
+        "migrate-password",
+        "--pass-entry",
+        "x",
+      ])
       expect(result.exitCode).not.toBe(0)
       expect(result.stderr).toContain("--pass-entry needs --profile")
     } finally {

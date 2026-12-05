@@ -6,6 +6,14 @@
 import { lstat, readdir, readFile, stat } from "node:fs/promises"
 import { join, relative } from "node:path"
 import {
+  assertPassReady,
+  defaultPasswordPassEntry,
+  insertPassPassword,
+  passEntryExists,
+  readPassPassword,
+  validatePassEntry,
+} from "./passwordStore"
+import {
   configDir,
   findProfileIndex,
   plainTextPasswordProfiles,
@@ -15,14 +23,6 @@ import {
   writePrivateFile,
 } from "./profiles"
 import type { ProfileStoreEnv, TgSaiProfile } from "./profiles"
-import {
-  assertPassReady,
-  defaultPasswordPassEntry,
-  insertPassPassword,
-  passEntryExists,
-  readPassPassword,
-  validatePassEntry,
-} from "./passwordStore"
 
 export interface MigratePasswordOptions {
   /** Profile selector; omit to migrate every profile with a plain password. */
@@ -38,7 +38,10 @@ export const PASSWORD_KEYS = ["password", "TELEGRAM_PASSWORD"] as const
 
 /** JSON value with its source text kept for strings, numbers, and literals. */
 type JsonNode =
-  | { kind: "object"; members: Array<{ keyRaw: string; key: string; value: JsonNode }> }
+  | {
+      kind: "object"
+      members: Array<{ keyRaw: string; key: string; value: JsonNode }>
+    }
   | { kind: "array"; items: JsonNode[] }
   | { kind: "raw"; raw: string }
 
@@ -63,7 +66,8 @@ export function parseJsonKeepingScalars(text: string): JsonNode {
     const char = text[i]
     if (char === "{") {
       i++
-      const members: Array<{ keyRaw: string; key: string; value: JsonNode }> = []
+      const members: Array<{ keyRaw: string; key: string; value: JsonNode }> =
+        []
       skip()
       if (text[i] === "}") {
         i++
@@ -113,7 +117,10 @@ export function renderJson(node: JsonNode, depth = 0): string {
   }
   if (node.members.length === 0) return "{}"
   return `{\n${node.members
-    .map((member) => `${pad}${member.keyRaw}: ${renderJson(member.value, depth + 1)}`)
+    .map(
+      (member) =>
+        `${pad}${member.keyRaw}: ${renderJson(member.value, depth + 1)}`,
+    )
     .join(",\n")}\n${end}}`
 }
 
@@ -132,7 +139,10 @@ function scrubNode(node: JsonNode): { node: JsonNode; removed: number } {
   for (const member of node.members) {
     if ((PASSWORD_KEYS as readonly string[]).includes(member.key)) {
       const value = member.value
-      if (value.kind !== "raw" || (value.raw !== '""' && value.raw !== "null")) {
+      if (
+        value.kind !== "raw" ||
+        (value.raw !== '""' && value.raw !== "null")
+      ) {
         removed++
       }
       continue
@@ -149,7 +159,10 @@ function scrubNode(node: JsonNode): { node: JsonNode; removed: number } {
  * text and counts the non-empty ones. Other values keep their exact source
  * text. Throws `SyntaxError` for text that is not JSON.
  */
-export function scrubPasswordText(text: string): { text: string; removed: number } {
+export function scrubPasswordText(text: string): {
+  text: string
+  removed: number
+} {
   JSON.parse(text)
   const scrubbed = scrubNode(parseJsonKeepingScalars(text))
   return { text: `${renderJson(scrubbed.node)}\n`, removed: scrubbed.removed }
@@ -206,7 +219,10 @@ interface ScanFiles {
  * link). Symlinked directories are not followed, to avoid loops, and are
  * listed in `unchecked` with broken links.
  */
-async function filesUnder(dir: string, out: ScanFiles = { files: [], unchecked: [] }): Promise<ScanFiles> {
+async function filesUnder(
+  dir: string,
+  out: ScanFiles = { files: [], unchecked: [] },
+): Promise<ScanFiles> {
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -322,7 +338,8 @@ export async function migrateProfilePasswords(
           (_, index) => index === findProfileIndex(config, options.profile!),
         )
   const passProfiles = scope.filter(
-    (profile) => profile.passwordPassEntry && !targets.some((t) => t.profile === profile),
+    (profile) =>
+      profile.passwordPassEntry && !targets.some((t) => t.profile === profile),
   )
   if (options.run && (targets.length > 0 || passProfiles.length > 0)) {
     await assertPassReady(env)
@@ -354,8 +371,12 @@ export async function migrateProfilePasswords(
       lines.push("  pass: entry already holds this password")
     } else {
       await insertPassPassword(target.entry, target.profile.password, env)
-      if ((await readPassPassword(target.entry, env)) !== target.profile.password) {
-        throw new Error(`pass entry ${target.entry} did not read back the saved password`)
+      if (
+        (await readPassPassword(target.entry, env)) !== target.profile.password
+      ) {
+        throw new Error(
+          `pass entry ${target.entry} did not read back the saved password`,
+        )
       }
       lines.push("  pass: inserted and read back")
     }
@@ -371,7 +392,9 @@ export async function migrateProfilePasswords(
   for (const plan of await backupPlans(dir)) {
     const label = relative(dir, plan.path)
     if (plan.symlink) {
-      lines.push(`backup: ${label} is a symlink; not changed, check its target by hand`)
+      lines.push(
+        `backup: ${label} is a symlink; not changed, check its target by hand`,
+      )
       symlinkedBackups++
       continue
     }
@@ -408,10 +431,14 @@ export async function migrateProfilePasswords(
     }
     const scan = await scanForSecrets(dir, passwords)
     for (const path of scan.hits) {
-      lines.push(`residual: ${relative(dir, path)} still contains a migrated password`)
+      lines.push(
+        `residual: ${relative(dir, path)} still contains a migrated password`,
+      )
     }
     for (const path of scan.unchecked) {
-      lines.push(`residual: ${relative(dir, path)} is a symlink the scan does not follow; check its target`)
+      lines.push(
+        `residual: ${relative(dir, path)} is a symlink the scan does not follow; check its target`,
+      )
     }
     lines.push(`residual_files: ${scan.hits.length + scan.unchecked.length}`)
     if (scan.hits.length + scan.unchecked.length > 0) exitCode = 1

@@ -38,14 +38,13 @@
  * carry its own limit.
  */
 
-import type { CallSite } from '../core/semantic-ir';
-
+import type { CallSite } from "../core/semantic-ir"
 import {
-    insightCalls,
-    insightMore,
-    insightRaises,
-    insightReadsEnv,
-} from './pseudocode-strings';
+  insightCalls,
+  insightMore,
+  insightRaises,
+  insightReadsEnv,
+} from "./pseudocode-strings"
 
 /**
  * One node of the loaded layout, in the shape this module needs it.
@@ -57,25 +56,25 @@ import {
  * satisfy this interface without becoming a galaxy.
  */
 export interface InsightNode {
-    id: number;
-    name: string;
-    qualified_name?: string;
-    label?: string;
-    file_path?: string;
-    start_line?: number;
+  id: number
+  name: string
+  qualified_name?: string
+  label?: string
+  file_path?: string
+  start_line?: number
 }
 
 /** One relation of the loaded layout, in the shape this module needs it. */
 export interface InsightEdge {
-    source: number;
-    target: number;
-    type: string;
+  source: number
+  target: number
+  type: string
 }
 
 /** The graph this window already has. */
 export interface InsightGraph {
-    nodes: readonly InsightNode[];
-    edges: readonly InsightEdge[];
+  nodes: readonly InsightNode[]
+  edges: readonly InsightEdge[]
 }
 
 /**
@@ -85,13 +84,13 @@ export interface InsightGraph {
  * writes for TypeScript (measured against the built index of
  * fixtures/atlas-sample on 2026-08-29: RAISES 3, CALLS 25, CONFIGURES 6).
  */
-export type StepInsightKind = 'raises' | 'calls-on' | 'reads-env';
+export type StepInsightKind = "raises" | "calls-on" | "reads-env"
 
 /** One thing the index records about the symbol a step calls. */
 export interface StepInsight {
-    kind: StepInsightKind;
-    /** The sentence as it stands beside the step. */
-    text: string;
+  kind: StepInsightKind
+  /** The sentence as it stands beside the step. */
+  text: string
 }
 
 /**
@@ -103,14 +102,14 @@ export interface StepInsight {
  * not a rule about which steps are worth showing; the block has no such rule
  * and this cycle deliberately did not introduce one.
  */
-export const STEP_INSIGHT_CAP = 3;
+export const STEP_INSIGHT_CAP = 3
 
 /** What a step's callee is, in the graph's terms. */
 const RELATION = {
-    raises: 'RAISES',
-    calls: 'CALLS',
-    configures: 'CONFIGURES',
-} as const;
+  raises: "RAISES",
+  calls: "CALLS",
+  configures: "CONFIGURES",
+} as const
 
 /**
  * What this block will not say, and why, so the decision stays checkable.
@@ -123,74 +122,76 @@ const RELATION = {
  * the gap.
  */
 export const ENRICHMENT_MISSING: readonly { kind: string; reason: string }[] = [
-    {
-        kind: 'what the callee reads or writes',
-        reason:
-            'The layout carries USAGE edges without a direction and without a kind, so "query goes to the '
-            + 'database" cannot be read off them: a USAGE edge to `rows` says the two are related, not that '
-            + 'the symbol reads it. The `reads` and `writes` families of the callee would answer it, and '
-            + 'those come from a facts request per callee, which is a second server way this block does not '
-            + 'take.',
-    },
-    {
-        kind: 'the callee\'s own steps, in order',
-        reason:
-            'The graph says that the callee calls something, not in which order or under which condition. '
-            + 'The walk behind the flow explainer has the order; reading it here would mean running that walk '
-            + 'for every step of every block.',
-    },
-    {
-        kind: 'whether a raised error escapes through this call',
-        reason:
-            'RAISES records where an error is constructed and thrown, never which caller lets it through. '
-            + 'The note therefore says what the callee can raise and never what this symbol propagates.',
-    },
-    {
-        kind: 'the callee\'s signature and return type',
-        reason:
-            'The layout nodes carry a name, a place, a kind and two call counts. Parameters and return types '
-            + 'are in neither the layout nor the twin\'s IR of the calling symbol.',
-    },
-    {
-        kind: 'anything at all about an unresolved callee',
-        reason:
-            'A call site the index did not resolve carries no qualified name, and this module joins on the '
-            + 'qualified name alone (two functions named `create` in two files are the reason). Such a step '
-            + 'says at its own line that the index records no place for it.',
-    },
-];
+  {
+    kind: "what the callee reads or writes",
+    reason:
+      'The layout carries USAGE edges without a direction and without a kind, so "query goes to the ' +
+      'database" cannot be read off them: a USAGE edge to `rows` says the two are related, not that ' +
+      "the symbol reads it. The `reads` and `writes` families of the callee would answer it, and " +
+      "those come from a facts request per callee, which is a second server way this block does not " +
+      "take.",
+  },
+  {
+    kind: "the callee's own steps, in order",
+    reason:
+      "The graph says that the callee calls something, not in which order or under which condition. " +
+      "The walk behind the flow explainer has the order; reading it here would mean running that walk " +
+      "for every step of every block.",
+  },
+  {
+    kind: "whether a raised error escapes through this call",
+    reason:
+      "RAISES records where an error is constructed and thrown, never which caller lets it through. " +
+      "The note therefore says what the callee can raise and never what this symbol propagates.",
+  },
+  {
+    kind: "the callee's signature and return type",
+    reason:
+      "The layout nodes carry a name, a place, a kind and two call counts. Parameters and return types " +
+      "are in neither the layout nor the twin's IR of the calling symbol.",
+  },
+  {
+    kind: "anything at all about an unresolved callee",
+    reason:
+      "A call site the index did not resolve carries no qualified name, and this module joins on the " +
+      "qualified name alone (two functions named `create` in two files are the reason). Such a step " +
+      "says at its own line that the index records no place for it.",
+  },
+]
 
 /** The measurement AC3 asks for: what the loaded data really gave, and what it cannot give. */
 export interface EnrichmentAvailability {
-    /**
-     * Kinds that produced at least one note here, with how many of the called
-     * symbols carry them.
-     *
-     * Counted per callee and not per step line, because that is what this
-     * module knows: two steps that call the same symbol get the same note from
-     * one reading. The proof run counts the LINES that carry a note separately
-     * (`enrichedSteps`), and the two numbers are allowed to differ.
-     */
-    usable: { kind: StepInsightKind; source: string; symbols: number }[];
-    /**
-     * Kinds this module reads and that had nothing to say about this block.
-     *
-     * The third list exists so that `usable` cannot be read as the whole of
-     * what is in reach. A kind that answered nothing here is not a kind that
-     * cannot answer, and flattening the two would turn a quiet block into a
-     * missing feature in the record.
-     */
-    silent: { kind: StepInsightKind; source: string }[];
-    /** Kinds this block does not show, each with the reason it does not. */
-    missing: { kind: string; reason: string }[];
+  /**
+   * Kinds that produced at least one note here, with how many of the called
+   * symbols carry them.
+   *
+   * Counted per callee and not per step line, because that is what this
+   * module knows: two steps that call the same symbol get the same note from
+   * one reading. The proof run counts the LINES that carry a note separately
+   * (`enrichedSteps`), and the two numbers are allowed to differ.
+   */
+  usable: { kind: StepInsightKind; source: string; symbols: number }[]
+  /**
+   * Kinds this module reads and that had nothing to say about this block.
+   *
+   * The third list exists so that `usable` cannot be read as the whole of
+   * what is in reach. A kind that answered nothing here is not a kind that
+   * cannot answer, and flattening the two would turn a quiet block into a
+   * missing feature in the record.
+   */
+  silent: { kind: StepInsightKind; source: string }[]
+  /** Kinds this block does not show, each with the reason it does not. */
+  missing: { kind: string; reason: string }[]
 }
 
 /** Where a usable kind came from. Named per kind, because the reason differs per kind. */
 const SOURCE: Readonly<Record<StepInsightKind, string>> = {
-    raises: 'RAISES edges of the layout this window already loaded (/api/layout)',
-    'calls-on': 'CALLS edges of the layout this window already loaded (/api/layout)',
-    'reads-env': 'CONFIGURES edges to an environment node of the layout this window already loaded',
-};
+  raises: "RAISES edges of the layout this window already loaded (/api/layout)",
+  "calls-on":
+    "CALLS edges of the layout this window already loaded (/api/layout)",
+  "reads-env":
+    "CONFIGURES edges to an environment node of the layout this window already loaded",
+}
 
 /**
  * The notes for one block's steps, keyed by the callee's qualified name.
@@ -201,48 +202,56 @@ const SOURCE: Readonly<Record<StepInsightKind, string>> = {
  * is a statement about the code.
  */
 export function stepInsightsOf(
-    calls: readonly CallSite[],
-    graph: InsightGraph | undefined,
+  calls: readonly CallSite[],
+  graph: InsightGraph | undefined,
 ): Map<string, StepInsight[]> {
-    const out = new Map<string, StepInsight[]>();
-    if (graph === undefined || graph.nodes.length === 0) {
-        return out;
+  const out = new Map<string, StepInsight[]>()
+  if (graph === undefined || graph.nodes.length === 0) {
+    return out
+  }
+  const byId = new Map<number, InsightNode>()
+  const byQualifiedName = new Map<string, InsightNode>()
+  for (const node of graph.nodes) {
+    byId.set(node.id, node)
+    const qualified = node.qualified_name
+    if (
+      qualified !== undefined &&
+      qualified.length > 0 &&
+      !byQualifiedName.has(qualified)
+    ) {
+      byQualifiedName.set(qualified, node)
     }
-    const byId = new Map<number, InsightNode>();
-    const byQualifiedName = new Map<string, InsightNode>();
-    for (const node of graph.nodes) {
-        byId.set(node.id, node);
-        const qualified = node.qualified_name;
-        if (qualified !== undefined && qualified.length > 0 && !byQualifiedName.has(qualified)) {
-            byQualifiedName.set(qualified, node);
-        }
+  }
+  const outgoing = new Map<number, InsightEdge[]>()
+  for (const edge of graph.edges) {
+    const list = outgoing.get(edge.source)
+    if (list === undefined) {
+      outgoing.set(edge.source, [edge])
+    } else {
+      list.push(edge)
     }
-    const outgoing = new Map<number, InsightEdge[]>();
-    for (const edge of graph.edges) {
-        const list = outgoing.get(edge.source);
-        if (list === undefined) {
-            outgoing.set(edge.source, [edge]);
-        } else {
-            list.push(edge);
-        }
-    }
+  }
 
-    for (const call of calls) {
-        const qualified = call.targetQualifiedName;
-        if (qualified === undefined || qualified.length === 0 || out.has(qualified)) {
-            continue;
-        }
-        const node = byQualifiedName.get(qualified);
-        if (node === undefined) {
-            continue;
-        }
-        const edges = outgoing.get(node.id) ?? [];
-        const notes = notesOf(edges, byId);
-        if (notes.length > 0) {
-            out.set(qualified, notes);
-        }
+  for (const call of calls) {
+    const qualified = call.targetQualifiedName
+    if (
+      qualified === undefined ||
+      qualified.length === 0 ||
+      out.has(qualified)
+    ) {
+      continue
     }
-    return out;
+    const node = byQualifiedName.get(qualified)
+    if (node === undefined) {
+      continue
+    }
+    const edges = outgoing.get(node.id) ?? []
+    const notes = notesOf(edges, byId)
+    if (notes.length > 0) {
+      out.set(qualified, notes)
+    }
+  }
+  return out
 }
 
 /**
@@ -255,84 +264,97 @@ export function stepInsightsOf(
  * this window holds no graph at all.
  */
 export function enrichmentAvailabilityOf(
-    insights: ReadonlyMap<string, StepInsight[]>,
-    graph: InsightGraph | undefined,
+  insights: ReadonlyMap<string, StepInsight[]>,
+  graph: InsightGraph | undefined,
 ): EnrichmentAvailability {
-    const symbols: Record<StepInsightKind, number> = { raises: 0, 'calls-on': 0, 'reads-env': 0 };
-    for (const notes of insights.values()) {
-        for (const kind of new Set(notes.map((note) => note.kind))) {
-            symbols[kind] += 1;
-        }
+  const symbols: Record<StepInsightKind, number> = {
+    raises: 0,
+    "calls-on": 0,
+    "reads-env": 0,
+  }
+  for (const notes of insights.values()) {
+    for (const kind of new Set(notes.map((note) => note.kind))) {
+      symbols[kind] += 1
     }
-    const kinds = Object.keys(symbols) as StepInsightKind[];
-    const usable = kinds
-        .filter((kind) => symbols[kind] > 0)
-        .map((kind) => ({ kind, source: SOURCE[kind], symbols: symbols[kind] }));
-    const silent = kinds
-        .filter((kind) => symbols[kind] === 0)
-        .map((kind) => ({ kind, source: SOURCE[kind] }));
-    const missing = [...ENRICHMENT_MISSING];
-    if (graph === undefined || graph.nodes.length === 0) {
-        missing.unshift({
-            kind: 'every kind below',
-            reason:
-                'This window holds no layout for the project yet, so nothing about a called symbol was in '
-                + 'reach when this block was built. That is a statement about this window and not about the '
-                + 'code.',
-        });
-    }
-    return { usable, silent, missing };
+  }
+  const kinds = Object.keys(symbols) as StepInsightKind[]
+  const usable = kinds
+    .filter((kind) => symbols[kind] > 0)
+    .map((kind) => ({ kind, source: SOURCE[kind], symbols: symbols[kind] }))
+  const silent = kinds
+    .filter((kind) => symbols[kind] === 0)
+    .map((kind) => ({ kind, source: SOURCE[kind] }))
+  const missing = [...ENRICHMENT_MISSING]
+  if (graph === undefined || graph.nodes.length === 0) {
+    missing.unshift({
+      kind: "every kind below",
+      reason:
+        "This window holds no layout for the project yet, so nothing about a called symbol was in " +
+        "reach when this block was built. That is a statement about this window and not about the " +
+        "code.",
+    })
+  }
+  return { usable, silent, missing }
 }
 
 // ---------------------------------------------------------------------------
 
 /** The notes one callee's outgoing edges produce, strongest first. */
-function notesOf(edges: readonly InsightEdge[], byId: ReadonlyMap<number, InsightNode>): StepInsight[] {
-    const raised = named(edges, RELATION.raises, byId);
-    const env = named(edges, RELATION.configures, byId);
-    const calls = edges.filter((edge) => edge.type === RELATION.calls).length;
+function notesOf(
+  edges: readonly InsightEdge[],
+  byId: ReadonlyMap<number, InsightNode>,
+): StepInsight[] {
+  const raised = named(edges, RELATION.raises, byId)
+  const env = named(edges, RELATION.configures, byId)
+  const calls = edges.filter((edge) => edge.type === RELATION.calls).length
 
-    const notes: StepInsight[] = [];
-    // Raised errors first: of the three, it is the one a reader of the calling
-    // code cannot see at all and the one that changes what they do next.
-    if (raised.length > 0) {
-        notes.push({ kind: 'raises', text: listed(raised, insightRaises) });
-    }
-    for (const key of env.slice(0, STEP_INSIGHT_CAP)) {
-        notes.push({ kind: 'reads-env', text: insightReadsEnv(key) });
-    }
-    if (env.length > STEP_INSIGHT_CAP) {
-        notes.push({ kind: 'reads-env', text: insightMore(env.length - STEP_INSIGHT_CAP) });
-    }
-    if (calls > 0) {
-        notes.push({ kind: 'calls-on', text: insightCalls(calls) });
-    }
-    return notes;
+  const notes: StepInsight[] = []
+  // Raised errors first: of the three, it is the one a reader of the calling
+  // code cannot see at all and the one that changes what they do next.
+  if (raised.length > 0) {
+    notes.push({ kind: "raises", text: listed(raised, insightRaises) })
+  }
+  for (const key of env.slice(0, STEP_INSIGHT_CAP)) {
+    notes.push({ kind: "reads-env", text: insightReadsEnv(key) })
+  }
+  if (env.length > STEP_INSIGHT_CAP) {
+    notes.push({
+      kind: "reads-env",
+      text: insightMore(env.length - STEP_INSIGHT_CAP),
+    })
+  }
+  if (calls > 0) {
+    notes.push({ kind: "calls-on", text: insightCalls(calls) })
+  }
+  return notes
 }
 
 /** The names one relation points at, deduplicated, in the graph's order. */
 function named(
-    edges: readonly InsightEdge[],
-    type: string,
-    byId: ReadonlyMap<number, InsightNode>,
+  edges: readonly InsightEdge[],
+  type: string,
+  byId: ReadonlyMap<number, InsightNode>,
 ): string[] {
-    const out: string[] = [];
-    for (const edge of edges) {
-        if (edge.type !== type) {
-            continue;
-        }
-        const name = byId.get(edge.target)?.name;
-        if (name !== undefined && name.length > 0 && !out.includes(name)) {
-            out.push(name);
-        }
+  const out: string[] = []
+  for (const edge of edges) {
+    if (edge.type !== type) {
+      continue
     }
-    return out;
+    const name = byId.get(edge.target)?.name
+    if (name !== undefined && name.length > 0 && !out.includes(name)) {
+      out.push(name)
+    }
+  }
+  return out
 }
 
 /** One sentence over up to {@link STEP_INSIGHT_CAP} names, and a count for the rest. */
-function listed(names: readonly string[], phrase: (name: string) => string): string {
-    const shown = names.slice(0, STEP_INSIGHT_CAP);
-    const rest = names.length - shown.length;
-    const sentence = phrase(shown.join(', '));
-    return rest > 0 ? `${sentence}, ${insightMore(rest)}` : sentence;
+function listed(
+  names: readonly string[],
+  phrase: (name: string) => string,
+): string {
+  const shown = names.slice(0, STEP_INSIGHT_CAP)
+  const rest = names.length - shown.length
+  const sentence = phrase(shown.join(", "))
+  return rest > 0 ? `${sentence}, ${insightMore(rest)}` : sentence
 }

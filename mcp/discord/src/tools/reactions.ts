@@ -1,289 +1,356 @@
-import { z } from "zod";
-import { ToolContext, ToolResponse } from "./types.js";
+import { z } from "zod"
+import { handleDiscordError } from "../errorHandler.js"
 import {
-  AddReactionSchema,
   AddMultipleReactionsSchema,
-  RemoveReactionSchema,
+  AddReactionSchema,
   DeleteMessageSchema,
-  GetReactionUsersSchema
-} from "../schemas.js";
-import { handleDiscordError } from "../errorHandler.js";
+  GetReactionUsersSchema,
+  RemoveReactionSchema,
+} from "../schemas.js"
+import { ToolContext, ToolResponse } from "./types.js"
 
 // Add reaction handler
 export async function addReactionHandler(
-  args: unknown, 
-  context: ToolContext
+  args: unknown,
+  context: ToolContext,
 ): Promise<ToolResponse> {
-  const { channelId, messageId, emoji } = AddReactionSchema.parse(args);
+  const { channelId, messageId, emoji } = AddReactionSchema.parse(args)
   try {
     if (!context.client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await context.client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+    const channel = await context.client.channels.fetch(channelId)
+    if (!channel || !channel.isTextBased() || !("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel with ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot find text channel with ID: ${channelId}`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     // Add the reaction
-    await message.react(emoji);
+    await message.react(emoji)
 
     return {
-      content: [{ 
-        type: "text", 
-        text: `Successfully added reaction ${emoji} to message ID: ${messageId}` 
-      }]
-    };
+      content: [
+        {
+          type: "text",
+          text: `Successfully added reaction ${emoji} to message ID: ${messageId}`,
+        },
+      ],
+    }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
 }
 
 // Add multiple reactions handler
 export async function addMultipleReactionsHandler(
-  args: unknown, 
-  context: ToolContext
+  args: unknown,
+  context: ToolContext,
 ): Promise<ToolResponse> {
-  const { channelId, messageId, emojis } = AddMultipleReactionsSchema.parse(args);
+  const { channelId, messageId, emojis } =
+    AddMultipleReactionsSchema.parse(args)
   try {
     if (!context.client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await context.client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+    const channel = await context.client.channels.fetch(channelId)
+    if (!channel || !channel.isTextBased() || !("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel with ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot find text channel with ID: ${channelId}`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     // Add each reaction sequentially
     for (const emoji of emojis) {
-      await message.react(emoji);
+      await message.react(emoji)
       // Small delay to prevent rate limiting
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, 300))
     }
 
     return {
-      content: [{ 
-        type: "text", 
-        text: `Successfully added ${emojis.length} reactions to message ID: ${messageId}` 
-      }]
-    };
+      content: [
+        {
+          type: "text",
+          text: `Successfully added ${emojis.length} reactions to message ID: ${messageId}`,
+        },
+      ],
+    }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
 }
 
 // Remove reaction handler
 export async function removeReactionHandler(
-  args: unknown, 
-  context: ToolContext
+  args: unknown,
+  context: ToolContext,
 ): Promise<ToolResponse> {
-  const { channelId, messageId, emoji, userId } = RemoveReactionSchema.parse(args);
+  const { channelId, messageId, emoji, userId } =
+    RemoveReactionSchema.parse(args)
   try {
     if (!context.client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await context.client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+    const channel = await context.client.channels.fetch(channelId)
+    if (!channel || !channel.isTextBased() || !("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel with ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot find text channel with ID: ${channelId}`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     // Get the reactions
-    const reactions = message.reactions.cache;
-    
+    const reactions = message.reactions.cache
+
     // Find the specific reaction
-    const reaction = reactions.find(r => r.emoji.toString() === emoji || r.emoji.name === emoji);
-    
+    const reaction = reactions.find(
+      (r) => r.emoji.toString() === emoji || r.emoji.name === emoji,
+    )
+
     if (!reaction) {
       return {
-        content: [{ type: "text", text: `Reaction ${emoji} not found on message ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Reaction ${emoji} not found on message ID: ${messageId}`,
+          },
+        ],
+        isError: true,
+      }
     }
-    
+
     if (userId) {
       // Remove a specific user's reaction
-      await reaction.users.remove(userId);
+      await reaction.users.remove(userId)
       return {
-        content: [{ 
-          type: "text", 
-          text: `Successfully removed reaction ${emoji} from user ID: ${userId} on message ID: ${messageId}` 
-        }]
-      };
+        content: [
+          {
+            type: "text",
+            text: `Successfully removed reaction ${emoji} from user ID: ${userId} on message ID: ${messageId}`,
+          },
+        ],
+      }
     } else {
       // Remove bot's reaction
-      await reaction.users.remove(context.client.user.id);
+      await reaction.users.remove(context.client.user.id)
       return {
-        content: [{ 
-          type: "text", 
-          text: `Successfully removed bot's reaction ${emoji} from message ID: ${messageId}` 
-        }]
-      };
+        content: [
+          {
+            type: "text",
+            text: `Successfully removed bot's reaction ${emoji} from message ID: ${messageId}`,
+          },
+        ],
+      }
     }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
 }
 
 // Get reaction users handler
 export async function getReactionUsersHandler(
   args: unknown,
-  context: ToolContext
+  context: ToolContext,
 ): Promise<ToolResponse> {
-  const { channelId, messageId, emoji, limit } = GetReactionUsersSchema.parse(args);
+  const { channelId, messageId, emoji, limit } =
+    GetReactionUsersSchema.parse(args)
   try {
     if (!context.client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await context.client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+    const channel = await context.client.channels.fetch(channelId)
+    if (!channel || !channel.isTextBased() || !("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel with ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot find text channel with ID: ${channelId}`,
+          },
+        ],
+        isError: true,
+      }
     }
 
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     const reaction = message.reactions.cache.find(
-      r => r.emoji.toString() === emoji || r.emoji.name === emoji
-    );
+      (r) => r.emoji.toString() === emoji || r.emoji.name === emoji,
+    )
 
     if (!reaction) {
       return {
-        content: [{
-          type: "text",
-          text: JSON.stringify({
-            channelId,
-            messageId,
-            emoji,
-            count: 0,
-            users: []
-          }, null, 2)
-        }]
-      };
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                channelId,
+                messageId,
+                emoji,
+                count: 0,
+                users: [],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      }
     }
 
     // REST-based user list fetch; no Gateway intent required.
-    const users = await reaction.users.fetch({ limit: limit ?? 100 });
-    const formattedUsers = users.map(u => ({
+    const users = await reaction.users.fetch({ limit: limit ?? 100 })
+    const formattedUsers = users.map((u) => ({
       id: u.id,
       username: u.username,
-      bot: u.bot
-    }));
+      bot: u.bot,
+    }))
 
     return {
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          channelId,
-          messageId,
-          emoji: { name: reaction.emoji.name, id: reaction.emoji.id },
-          count: reaction.count,
-          me: reaction.me,
-          users: formattedUsers
-        }, null, 2)
-      }]
-    };
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              channelId,
+              messageId,
+              emoji: { name: reaction.emoji.name, id: reaction.emoji.id },
+              count: reaction.count,
+              me: reaction.me,
+              users: formattedUsers,
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
 }
 
 // Delete message handler
 export async function deleteMessageHandler(
-  args: unknown, 
-  context: ToolContext
+  args: unknown,
+  context: ToolContext,
 ): Promise<ToolResponse> {
-  const { channelId, messageId, reason } = DeleteMessageSchema.parse(args);
+  const { channelId, messageId, reason } = DeleteMessageSchema.parse(args)
   try {
     if (!context.client.isReady()) {
       return {
         content: [{ type: "text", text: "Discord client not logged in." }],
-        isError: true
-      };
+        isError: true,
+      }
     }
 
-    const channel = await context.client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+    const channel = await context.client.channels.fetch(channelId)
+    if (!channel || !channel.isTextBased() || !("messages" in channel)) {
       return {
-        content: [{ type: "text", text: `Cannot find text channel with ID: ${channelId}` }],
-        isError: true
-      };
+        content: [
+          {
+            type: "text",
+            text: `Cannot find text channel with ID: ${channelId}`,
+          },
+        ],
+        isError: true,
+      }
     }
 
     // Fetch the message
-    const message = await channel.messages.fetch(messageId);
+    const message = await channel.messages.fetch(messageId)
     if (!message) {
       return {
-        content: [{ type: "text", text: `Cannot find message with ID: ${messageId}` }],
-        isError: true
-      };
+        content: [
+          { type: "text", text: `Cannot find message with ID: ${messageId}` },
+        ],
+        isError: true,
+      }
     }
 
     // Delete the message
-    await message.delete();
+    await message.delete()
 
     return {
-      content: [{ 
-        type: "text", 
-        text: `Successfully deleted message with ID: ${messageId} from channel: ${channelId}` 
-      }]
-    };
+      content: [
+        {
+          type: "text",
+          text: `Successfully deleted message with ID: ${messageId} from channel: ${channelId}`,
+        },
+      ],
+    }
   } catch (error) {
-    return handleDiscordError(error);
+    return handleDiscordError(error)
   }
-} 
+}

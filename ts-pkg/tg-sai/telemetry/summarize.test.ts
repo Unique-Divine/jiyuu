@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { Long } from "@mtcute/bun"
-
 import {
   collectIds,
   isNameOnlyMethod,
@@ -240,7 +239,9 @@ describe("summarizeRequest", () => {
 })
 
 describe("secrets never reach a summary", () => {
-  const json = allSummaries().map((s) => JSON.stringify(s)).join("\n")
+  const json = allSummaries()
+    .map((s) => JSON.stringify(s))
+    .join("\n")
 
   for (const [name, secret] of Object.entries(SECRETS)) {
     test(`${name} value is absent`, () => {

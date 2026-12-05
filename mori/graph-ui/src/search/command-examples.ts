@@ -35,27 +35,27 @@
  * Lauf dieselben.
  */
 
-import type { CodeAtlasSymbolKind } from '../core/focus-protocol';
+import type { CodeAtlasSymbolKind } from "../core/focus-protocol"
 
 /** Wie viele Zeichen die Suche braucht, bevor sie antwortet. Dieselbe Zahl wie in find-by-meaning.ts. */
-export const EXAMPLE_SEARCH_LETTERS = 2;
+export const EXAMPLE_SEARCH_LETTERS = 2
 
 /** Ein Beispiel, wie die Zeile es anbietet. */
 export interface CommandExample {
-    /** Womit der Beweislauf und React es unterscheiden. */
-    id: 'search' | 'at' | 'question';
-    /** Was in die Zeile geschrieben wird, wenn man es anklickt. */
-    text: string;
-    /** Was daneben steht: welchen der beiden Jobs dieses Beispiel zeigt. */
-    note: string;
-    /** Der Name aus dem Index, an dem dieses Beispiel haengt. */
-    symbol: string;
+  /** Womit der Beweislauf und React es unterscheiden. */
+  id: "search" | "at" | "question"
+  /** Was in die Zeile geschrieben wird, wenn man es anklickt. */
+  text: string
+  /** Was daneben steht: welchen der beiden Jobs dieses Beispiel zeigt. */
+  note: string
+  /** Der Name aus dem Index, an dem dieses Beispiel haengt. */
+  symbol: string
 }
 
 /** Ein Kandidat, so viel wie diese Datei davon braucht. */
 export interface ExampleSymbol {
-    name: string;
-    kind: CodeAtlasSymbolKind;
+  name: string
+  kind: CodeAtlasSymbolKind
 }
 
 /**
@@ -66,7 +66,7 @@ export interface ExampleSymbol {
  * Geladenen, wird trotzdem gewaehlt: ein Beispiel mit einem echten Namen dieses
  * Projekts ist besser als keins, und die Frage bleibt beantwortbar.
  */
-const CALLABLE_KINDS: readonly CodeAtlasSymbolKind[] = ['function', 'method'];
+const CALLABLE_KINDS: readonly CodeAtlasSymbolKind[] = ["function", "method"]
 
 /**
  * Namen, die im Index stehen und trotzdem kein gutes Beispiel abgeben.
@@ -80,7 +80,12 @@ const CALLABLE_KINDS: readonly CodeAtlasSymbolKind[] = ['function', 'method'];
  * Als benannte Liste mit Grund und nicht als Bedingung im Code, weil sie eine
  * Aussage ueber diese Sprache ist und nicht ueber diese Funktion.
  */
-export const NOT_AN_EXAMPLE: readonly string[] = ['constructor', 'default', 'anonymous', 'module'];
+export const NOT_AN_EXAMPLE: readonly string[] = [
+  "constructor",
+  "default",
+  "anonymous",
+  "module",
+]
 
 /**
  * Das Symbol, an dem die Beispiele haengen.
@@ -88,17 +93,19 @@ export const NOT_AN_EXAMPLE: readonly string[] = ['constructor', 'default', 'ano
  * Ordinal sortiert und mit Vorzug fuer etwas Aufrufbares. `undefined`, wenn
  * nichts geladen ist: dann gibt es keine Beispiele.
  */
-export function exampleSymbolOf(symbols: readonly ExampleSymbol[]): string | undefined {
-    const usable = symbols
-        .filter((symbol) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(symbol.name))
-        .filter((symbol) => symbol.name.length >= EXAMPLE_SEARCH_LETTERS)
-        .filter((symbol) => !NOT_AN_EXAMPLE.includes(symbol.name))
-        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    if (usable.length === 0) {
-        return undefined;
-    }
-    const callable = usable.find((symbol) => CALLABLE_KINDS.includes(symbol.kind));
-    return (callable ?? usable[0]).name;
+export function exampleSymbolOf(
+  symbols: readonly ExampleSymbol[],
+): string | undefined {
+  const usable = symbols
+    .filter((symbol) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(symbol.name))
+    .filter((symbol) => symbol.name.length >= EXAMPLE_SEARCH_LETTERS)
+    .filter((symbol) => !NOT_AN_EXAMPLE.includes(symbol.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  if (usable.length === 0) {
+    return undefined
+  }
+  const callable = usable.find((symbol) => CALLABLE_KINDS.includes(symbol.kind))
+  return (callable ?? usable[0]).name
 }
 
 /**
@@ -111,26 +118,26 @@ export function exampleSymbolOf(symbols: readonly ExampleSymbol[]): string | und
  * genau dieser Unterschied ist die Sache, die man an einem Beispiel lernt.
  */
 export function commandExamplesFor(symbol: string): CommandExample[] {
-    return [
-        {
-            id: 'search',
-            text: symbol.slice(0, EXAMPLE_SEARCH_LETTERS),
-            note: 'find by meaning',
-            symbol,
-        },
-        {
-            id: 'at',
-            text: `@${symbol} what does it do?`,
-            note: 'ask about one symbol',
-            symbol,
-        },
-        {
-            id: 'question',
-            text: `Who calls ${symbol}?`,
-            note: 'ask CBM Lens',
-            symbol,
-        },
-    ];
+  return [
+    {
+      id: "search",
+      text: symbol.slice(0, EXAMPLE_SEARCH_LETTERS),
+      note: "find by meaning",
+      symbol,
+    },
+    {
+      id: "at",
+      text: `@${symbol} what does it do?`,
+      note: "ask about one symbol",
+      symbol,
+    },
+    {
+      id: "question",
+      text: `Who calls ${symbol}?`,
+      note: "ask CBM Lens",
+      symbol,
+    },
+  ]
 }
 
 /**
@@ -140,9 +147,12 @@ export function commandExamplesFor(symbol: string): CommandExample[] {
  * Rueckfall: ein Platzhalter mit einem erfundenen Namen wuerde behaupten, es
  * gebe dieses Symbol.
  */
-export function commandPlaceholderFor(symbol: string | undefined, fallback: string): string {
-    return symbol === undefined ? fallback : `@${symbol} what does it do?`;
+export function commandPlaceholderFor(
+  symbol: string | undefined,
+  fallback: string,
+): string {
+  return symbol === undefined ? fallback : `@${symbol} what does it do?`
 }
 
 /** Was ueber der Liste steht. Eine Zeile, weil die Beispiele fuer sich sprechen. */
-export const COMMAND_EXAMPLES_LABEL = 'this line does two things:';
+export const COMMAND_EXAMPLES_LABEL = "this line does two things:"

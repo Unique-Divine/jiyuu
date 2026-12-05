@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
 import {
   createHttpToolHandlers,
   isUnsafeTool,
   UNSAFE_TOOLS_ENV,
 } from "../lib/http-tools.js"
+import { clearSelfUserIdCache } from "../lib/message-ownership.js"
 import { TOOLS } from "../lib/tools.js"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
@@ -32,8 +32,17 @@ function slackWithOldMessage() {
       ok: true,
       messages: [{ ts: TS, user: SELF, text: TEXT }],
     },
-    "chat.delete": (params) => ({ ok: true, channel: params.channel, ts: params.ts }),
-    "chat.update": (params) => ({ ok: true, channel: params.channel, ts: params.ts, text: params.text }),
+    "chat.delete": (params) => ({
+      ok: true,
+      channel: params.channel,
+      ts: params.ts,
+    }),
+    "chat.update": (params) => ({
+      ok: true,
+      channel: params.channel,
+      ts: params.ts,
+      text: params.text,
+    }),
   }
 }
 

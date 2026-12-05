@@ -32,39 +32,39 @@
 
 /** What pressing Enter should do. */
 export type CommandIntent =
-    /** Open the selected search hit. The behaviour W3 proved. */
-    | 'search-hit'
-    /** Send the line to the atlas as a question. */
-    | 'ask'
-    /** Do nothing: nothing is typed, or the search has not answered yet. */
-    | 'nothing';
+  /** Open the selected search hit. The behaviour W3 proved. */
+  | "search-hit"
+  /** Send the line to the atlas as a question. */
+  | "ask"
+  /** Do nothing: nothing is typed, or the search has not answered yet. */
+  | "nothing"
 
 /** What the command line knows about itself at the moment Enter is pressed. */
 export interface CommandState {
-    line: string;
-    /** How many hits the meaning search has for this line. */
-    hitCount: number;
-    /** True when the search has finished for exactly this line. */
-    answered: boolean;
+  line: string
+  /** How many hits the meaning search has for this line. */
+  hitCount: number
+  /** True when the search has finished for exactly this line. */
+  answered: boolean
 }
 
 /** Whether the shape of the line marks it as a question on its own. */
 export function looksLikeQuestion(line: string): boolean {
-    const trimmed = line.trim();
-    return trimmed.endsWith('?') || trimmed.startsWith('@');
+  const trimmed = line.trim()
+  return trimmed.endsWith("?") || trimmed.startsWith("@")
 }
 
 /** Decide what Enter does. Pure, and the only place that decides it. */
 export function commandIntent(state: CommandState): CommandIntent {
-    const trimmed = state.line.trim();
-    if (trimmed.length === 0) {
-        return 'nothing';
-    }
-    if (looksLikeQuestion(trimmed)) {
-        return 'ask';
-    }
-    if (state.hitCount > 0) {
-        return 'search-hit';
-    }
-    return state.answered ? 'ask' : 'nothing';
+  const trimmed = state.line.trim()
+  if (trimmed.length === 0) {
+    return "nothing"
+  }
+  if (looksLikeQuestion(trimmed)) {
+    return "ask"
+  }
+  if (state.hitCount > 0) {
+    return "search-hit"
+  }
+  return state.answered ? "ask" : "nothing"
 }

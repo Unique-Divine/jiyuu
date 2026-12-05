@@ -14,9 +14,16 @@
  */
 
 export const RICH_MESSAGE_KEYS = [
-  "attachments", "blocks", "metadata", "files", "reactions",
-  "subtype", "bot_id", "app_id", "team"
-];
+  "attachments",
+  "blocks",
+  "metadata",
+  "files",
+  "reactions",
+  "subtype",
+  "bot_id",
+  "app_id",
+  "team",
+]
 
 /**
  * Merge present rich fields from a raw Slack message onto a formatted output.
@@ -26,13 +33,13 @@ export const RICH_MESSAGE_KEYS = [
  * falsy value such as `[]` is still copied).
  */
 export function withRichMessageFields(output, msg, includeRichMessageFields) {
-  if (!includeRichMessageFields || !msg) return output;
+  if (!includeRichMessageFields || !msg) return output
 
   for (const key of RICH_MESSAGE_KEYS) {
     if (msg[key] !== undefined) {
-      output[key] = msg[key];
+      output[key] = msg[key]
     }
   }
 
-  return output;
+  return output
 }

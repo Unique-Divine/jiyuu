@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readFileSync } from "node:fs"
 
 const packageJson = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8")
-);
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+)
 
-export const RELEASE_VERSION = packageJson.version;
+export const RELEASE_VERSION = packageJson.version
 
 export const PUBLIC_METADATA = Object.freeze({
   projectName: "slack-mcp-server",
@@ -19,4 +19,4 @@ export const PUBLIC_METADATA = Object.freeze({
   cloudStatusUrl: "https://mcp.revasserlabs.com/status",
   supportEmail: "support@revasserlabs.com",
   selfHostedToolCount: 25,
-});
+})

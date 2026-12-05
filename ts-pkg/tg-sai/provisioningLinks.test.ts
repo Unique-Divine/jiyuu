@@ -63,10 +63,14 @@ describe("provisioning completion links", () => {
     const fail = async (): Promise<never> => {
       throw new Error("unavailable")
     }
-    expect(await readProvisioningLinks(chatId, { ...reader(), history: fail })).toEqual({
+    expect(
+      await readProvisioningLinks(chatId, { ...reader(), history: fail }),
+    ).toEqual({
       primaryInviteLink: primary.link,
     })
-    expect(await readProvisioningLinks(chatId, { ...reader(), primaryInvite: fail })).toEqual({
+    expect(
+      await readProvisioningLinks(chatId, { ...reader(), primaryInvite: fail }),
+    ).toEqual({
       openGroupUrl: "https://t.me/c/4387376666/47",
     })
   })
@@ -77,10 +81,18 @@ describe("provisioning completion links", () => {
       signals.push(signal)
       return new Promise(() => {})
     }
-    expect(await readProvisioningLinks(chatId, { ...reader(), history: stuck }, 5)).toEqual({
+    expect(
+      await readProvisioningLinks(chatId, { ...reader(), history: stuck }, 5),
+    ).toEqual({
       primaryInviteLink: primary.link,
     })
-    expect(await readProvisioningLinks(chatId, { history: stuck, primaryInvite: stuck }, 5)).toEqual({})
+    expect(
+      await readProvisioningLinks(
+        chatId,
+        { history: stuck, primaryInvite: stuck },
+        5,
+      ),
+    ).toEqual({})
     expect(signals).toHaveLength(3)
     expect(signals.every((signal) => signal.aborted)).toBe(true)
   })
@@ -89,9 +101,11 @@ describe("provisioning completion links", () => {
     const unexpected = async (): Promise<never> => {
       throw new Error("must not read")
     }
-    expect(await readProvisioningLinks(-123, {
-      history: unexpected,
-      primaryInvite: unexpected,
-    })).toEqual({})
+    expect(
+      await readProvisioningLinks(-123, {
+        history: unexpected,
+        primaryInvite: unexpected,
+      }),
+    ).toEqual({})
   })
 })

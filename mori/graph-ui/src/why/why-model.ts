@@ -35,19 +35,19 @@
  * that lands before its panel does will need it.
  */
 
-import { Facet } from '../twin/presentation-profile';
-import type { PresentationProfile } from '../twin/presentation-profile';
+import { Facet } from "../twin/presentation-profile"
+import type { PresentationProfile } from "../twin/presentation-profile"
 
 /** What a reader can answer. `none` is the decline, and it is a real answer. */
-export type WhyIntent = 'bug' | 'change' | 'understand' | 'entry';
+export type WhyIntent = "bug" | "change" | "understand" | "entry"
 
 /** What the panel asks. */
-export const WHY_HEADLINE = 'Choose a starting point';
+export const WHY_HEADLINE = "Choose a starting point"
 
 /** The sentence under the headline: where the answer goes and what it costs. */
 export const WHY_SUBLINE =
-    'Open a repository map, inspect a change, or follow indexed calls. '
-    + 'Select code to see Selection context with its graph evidence and recorded activity.';
+  "Open a repository map, inspect a change, or follow indexed calls. " +
+  "Select code to see Selection context with its graph evidence and recorded activity."
 
 /**
  * What the button under the cards says, and why it stopped saying "Not now".
@@ -61,12 +61,12 @@ export const WHY_SUBLINE =
  * The other three causes are fixed in App.tsx: opening a file, choosing a
  * symbol or asking a question closes it, and Escape closes it too.
  */
-export const WHY_DECLINE_LABEL = 'Continue exploring';
+export const WHY_DECLINE_LABEL = "Continue exploring"
 
 /** What the button says when it is touched: what closing costs, which is nothing. */
 export const WHY_DECLINE_TOOLTIP =
-    'Close this panel and read. The question is not asked again for this project in this browser; '
-    + 'the atlas menu brings it back whenever you want it.';
+  "Close this panel and read. The question is not asked again for this project in this browser; " +
+  "the atlas menu brings it back whenever you want it."
 
 /**
  * What the [a]tlas menu calls the way back to this panel.
@@ -77,16 +77,16 @@ export const WHY_DECLINE_TOOLTIP =
  * its shortcut, and a keyboard-first surface with four mouse-only entries is
  * keyboard-first for the top row only.
  */
-export const WHY_MENU_LABEL = '[w]here to start';
+export const WHY_MENU_LABEL = "[w]here to start"
 
 /** One card. `stub` is the honest sentence a card that does not open anything owes. */
 export interface WhyCard {
-    intent: WhyIntent;
-    label: string;
-    /** One sentence about what the answer is for. */
-    detail: string;
-    /** What the card does now, when that is less than its label suggests. */
-    stub?: string;
+  intent: WhyIntent
+  label: string
+  /** One sentence about what the answer is for. */
+  detail: string
+  /** What the card does now, when that is less than its label suggests. */
+  stub?: string
 }
 
 /**
@@ -97,27 +97,31 @@ export interface WhyCard {
  * that is not built yet.
  */
 export const WHY_CARDS: readonly WhyCard[] = [
-    {
-        intent: 'bug',
-        label: 'Hunt a bug',
-        detail: 'Something is wrong and you want the error paths and what ran, not the shape of the design.',
-    },
-    {
-        intent: 'change',
-        label: 'Scope a change',
-        detail: 'You are about to touch something and want what it reaches and what covers it.',
-    },
-    {
-        intent: 'understand',
-        label: 'Understand the project',
-        detail: 'Open the repository map, find an entry point, and follow relationships to their source.',
-    },
-    {
-        intent: 'entry',
-        label: 'Pick my own entry point',
-        detail: 'You already know a name. Start there and walk forward over the calls the index recorded.',
-    },
-];
+  {
+    intent: "bug",
+    label: "Hunt a bug",
+    detail:
+      "Something is wrong and you want the error paths and what ran, not the shape of the design.",
+  },
+  {
+    intent: "change",
+    label: "Scope a change",
+    detail:
+      "You are about to touch something and want what it reaches and what covers it.",
+  },
+  {
+    intent: "understand",
+    label: "Understand the project",
+    detail:
+      "Open the repository map, find an entry point, and follow relationships to their source.",
+  },
+  {
+    intent: "entry",
+    label: "Pick my own entry point",
+    detail:
+      "You already know a name. Start there and walk forward over the calls the index recorded.",
+  },
+]
 
 /**
  * How an answer changes the twin, and why each mapping is what it is.
@@ -142,45 +146,48 @@ export const WHY_CARDS: readonly WhyCard[] = [
  *   point has said where to go and nothing about how much to show, and inventing
  *   a narrower reading from that would be putting words in their mouth.
  */
-export function profileFor(intent: WhyIntent, fallback: PresentationProfile): PresentationProfile {
-    switch (intent) {
-        case 'bug':
-            return {
-                id: 'custom:why-bug',
-                label: 'Bug hunt',
-                depth: 2,
-                facets: [Facet.Logic, Facet.Calls, Facet.Errors, Facet.Runtime],
-                terminology: 'technical',
-                conceptCallouts: false,
-                panels: [],
-                aiChangeWatcher: false,
-            };
-        case 'change':
-            return {
-                id: 'custom:why-change',
-                label: 'Change scope',
-                depth: 2,
-                facets: [Facet.Calls, Facet.Data, Facet.Tests, Facet.Changes],
-                terminology: 'technical',
-                conceptCallouts: false,
-                panels: [],
-                aiChangeWatcher: false,
-            };
-        case 'understand':
-            return {
-                id: 'custom:why-understand',
-                label: 'Project walk',
-                depth: 1,
-                facets: [Facet.Logic, Facet.Calls, Facet.Tests],
-                terminology: 'plain',
-                conceptCallouts: false,
-                panels: [],
-                aiChangeWatcher: false,
-            };
-        case 'entry':
-        default:
-            return fallback;
-    }
+export function profileFor(
+  intent: WhyIntent,
+  fallback: PresentationProfile,
+): PresentationProfile {
+  switch (intent) {
+    case "bug":
+      return {
+        id: "custom:why-bug",
+        label: "Bug hunt",
+        depth: 2,
+        facets: [Facet.Logic, Facet.Calls, Facet.Errors, Facet.Runtime],
+        terminology: "technical",
+        conceptCallouts: false,
+        panels: [],
+        aiChangeWatcher: false,
+      }
+    case "change":
+      return {
+        id: "custom:why-change",
+        label: "Change scope",
+        depth: 2,
+        facets: [Facet.Calls, Facet.Data, Facet.Tests, Facet.Changes],
+        terminology: "technical",
+        conceptCallouts: false,
+        panels: [],
+        aiChangeWatcher: false,
+      }
+    case "understand":
+      return {
+        id: "custom:why-understand",
+        label: "Project walk",
+        depth: 1,
+        facets: [Facet.Logic, Facet.Calls, Facet.Tests],
+        terminology: "plain",
+        conceptCallouts: false,
+        panels: [],
+        aiChangeWatcher: false,
+      }
+    case "entry":
+    default:
+      return fallback
+  }
 }
 
 /**
@@ -189,10 +196,16 @@ export function profileFor(intent: WhyIntent, fallback: PresentationProfile): Pr
  * Kept here as data rather than in the browser run alone, so the rule is visible
  * where the strings are written and not only where they are checked.
  */
-export const AVOIDED_WORDS: readonly string[] = ['learn', 'lesson', 'course', 'tutorial', 'student'];
+export const AVOIDED_WORDS: readonly string[] = [
+  "learn",
+  "lesson",
+  "course",
+  "tutorial",
+  "student",
+]
 
 /** Which avoided words a piece of visible text contains. Empty is the passing answer. */
 export function avoidedWordsIn(text: string): string[] {
-    const lower = text.toLowerCase();
-    return AVOIDED_WORDS.filter((word) => lower.includes(word));
+  const lower = text.toLowerCase()
+  return AVOIDED_WORDS.filter((word) => lower.includes(word))
 }

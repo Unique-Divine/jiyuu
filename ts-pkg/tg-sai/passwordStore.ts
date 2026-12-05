@@ -38,7 +38,9 @@ export function validatePassEntry(entry: string): string {
     trimmed.startsWith("-") ||
     trimmed.startsWith("/") ||
     trimmed.endsWith("/") ||
-    trimmed.split("/").some((part) => part === "" || part === "." || part === "..") ||
+    trimmed
+      .split("/")
+      .some((part) => part === "" || part === "." || part === "..") ||
     /[\r\n\0]/.test(trimmed)
   ) {
     throw new Error(`Invalid pass entry name: ${JSON.stringify(entry)}`)
@@ -48,7 +50,9 @@ export function validatePassEntry(entry: string): string {
 
 /** Password store directory that `pass` uses for `env`. */
 export function passwordStoreDir(env: PassEnv = process.env): string {
-  return env.PASSWORD_STORE_DIR ?? join(env.HOME ?? homedir(), ".password-store")
+  return (
+    env.PASSWORD_STORE_DIR ?? join(env.HOME ?? homedir(), ".password-store")
+  )
 }
 
 /** True when the store has an encrypted file for `entry`. Never decrypts. */
@@ -81,7 +85,9 @@ function passBinary(env: PassEnv): string {
  * Throws unless `pass` is on PATH and the store was initialised with
  * `pass init` (its `.gpg-id` file exists). Never decrypts anything.
  */
-export async function assertPassReady(env: PassEnv = process.env): Promise<void> {
+export async function assertPassReady(
+  env: PassEnv = process.env,
+): Promise<void> {
   passBinary(env)
   const gpgId = join(passwordStoreDir(env), ".gpg-id")
   try {
@@ -133,7 +139,9 @@ async function runPass(
       child.exited,
     ])
     if (timedOut) {
-      throw new Error(`${options.failure}: pass timed out; unlock the GPG agent and retry`)
+      throw new Error(
+        `${options.failure}: pass timed out; unlock the GPG agent and retry`,
+      )
     }
     if (exitCode !== 0) {
       throw new Error(`${options.failure}; unlock the GPG agent and retry`)
@@ -205,7 +213,9 @@ export async function readPasswordFromStdin(): Promise<string> {
 export async function promptHiddenPassword(label: string): Promise<string> {
   const stdin = process.stdin
   if (!stdin.isTTY) {
-    throw new Error("--password-prompt needs a terminal; pipe the password with --password-stdin")
+    throw new Error(
+      "--password-prompt needs a terminal; pipe the password with --password-stdin",
+    )
   }
   process.stderr.write(label)
   stdin.setRawMode(true)

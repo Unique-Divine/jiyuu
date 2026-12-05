@@ -22,22 +22,22 @@
  * narrative says how many.
  */
 
-import { buildComplexityLookup, mapChangeImpact } from './impact-model';
-import type { ImpactModel, ImpactTestLookup } from './impact-model';
-import { mergeRoutes, scanRoutes } from './route-scan';
-import type { ScannedSource } from './route-scan';
-import { impactRouteScanNote } from './impact-strings';
-import { twinTargetOf } from '../twin/twin-target';
+import type { SymbolRef } from "../core/focus-protocol"
 import type {
-    ArchitectureOverviewDto,
-    ChangeImpactDto,
-    ChangeImpactSymbol,
-    ProviderQueryOptions,
-    SymbolComplexity,
-    SymbolFacts,
-} from '../core/intelligence-provider';
-import type { SymbolRef } from '../core/focus-protocol';
-import type { TestRef } from '../core/semantic-ir';
+  ArchitectureOverviewDto,
+  ChangeImpactDto,
+  ChangeImpactSymbol,
+  ProviderQueryOptions,
+  SymbolComplexity,
+  SymbolFacts,
+} from "../core/intelligence-provider"
+import type { TestRef } from "../core/semantic-ir"
+import { twinTargetOf } from "../twin/twin-target"
+import { buildComplexityLookup, mapChangeImpact } from "./impact-model"
+import type { ImpactModel, ImpactTestLookup } from "./impact-model"
+import { impactRouteScanNote } from "./impact-strings"
+import { mergeRoutes, scanRoutes } from "./route-scan"
+import type { ScannedSource } from "./route-scan"
 
 /**
  * How many affected symbols are asked about their test callers.
@@ -46,51 +46,72 @@ import type { TestRef } from '../core/semantic-ir';
  * change that touched a hundred symbols. Twelve is the size of a list somebody
  * reads before deciding what to run.
  */
-export const IMPACT_TEST_LOOKUP_CAP = 12;
+export const IMPACT_TEST_LOOKUP_CAP = 12
 
 /** What this reading needs from a provider. A slice, so a test needs no server. */
 export interface ImpactSource {
-    changeImpact(root: string, sinceRef?: string, opts?: ProviderQueryOptions): Promise<ChangeImpactDto>;
-    architectureOverview(root: string, opts?: ProviderQueryOptions): Promise<ArchitectureOverviewDto>;
-    getComplexity(root: string, qualifiedNames: string[], opts?: ProviderQueryOptions): Promise<SymbolComplexity[]>;
-    getFacts(root: string, symbol: SymbolRef, kinds: 'testedBy'[], opts?: ProviderQueryOptions): Promise<SymbolFacts>;
+  changeImpact(
+    root: string,
+    sinceRef?: string,
+    opts?: ProviderQueryOptions,
+  ): Promise<ChangeImpactDto>
+  architectureOverview(
+    root: string,
+    opts?: ProviderQueryOptions,
+  ): Promise<ArchitectureOverviewDto>
+  getComplexity(
+    root: string,
+    qualifiedNames: string[],
+    opts?: ProviderQueryOptions,
+  ): Promise<SymbolComplexity[]>
+  getFacts(
+    root: string,
+    symbol: SymbolRef,
+    kinds: "testedBy"[],
+    opts?: ProviderQueryOptions,
+  ): Promise<SymbolFacts>
 }
 
 export interface ImpactReadOptions extends ProviderQueryOptions {
-    /** The comparison point, already checked for its shape. Absent means the working tree. */
-    sinceRef?: string;
-    /** Reads one workspace file, or answers undefined when it cannot be read. */
-    readSource: (filePath: string) => Promise<ScannedSource | undefined>;
-    testCap?: number;
+  /** The comparison point, already checked for its shape. Absent means the working tree. */
+  sinceRef?: string
+  /** Reads one workspace file, or answers undefined when it cannot be read. */
+  readSource: (filePath: string) => Promise<ScannedSource | undefined>
+  testCap?: number
 }
 
 export interface ImpactReading {
-    model: ImpactModel;
-    /** What the route scan opened and what it did not. Empty when nothing was scanned. */
-    routeNote: string;
-    /** The change set as it arrived, for a caller that wants to say what it asked. */
-    change: ChangeImpactDto;
+  model: ImpactModel
+  /** What the route scan opened and what it did not. Empty when nothing was scanned. */
+  routeNote: string
+  /** The change set as it arrived, for a caller that wants to say what it asked. */
+  change: ChangeImpactDto
 }
 
 /** The symbols worth asking about, in the order the change set reported them. */
 export function testCandidates(
-    symbols: readonly ChangeImpactSymbol[],
-    cap: number,
+  symbols: readonly ChangeImpactSymbol[],
+  cap: number,
 ): ChangeImpactSymbol[] {
-    const seen = new Set<string>();
-    const out: ChangeImpactSymbol[] = [];
-    for (const symbol of symbols) {
-        const key = symbol.qualifiedName;
-        if (symbol.changeKind === 'module' || symbol.isTest === true || key === undefined || seen.has(key)) {
-            continue;
-        }
-        seen.add(key);
-        out.push(symbol);
-        if (out.length >= cap) {
-            break;
-        }
+  const seen = new Set<string>()
+  const out: ChangeImpactSymbol[] = []
+  for (const symbol of symbols) {
+    const key = symbol.qualifiedName
+    if (
+      symbol.changeKind === "module" ||
+      symbol.isTest === true ||
+      key === undefined ||
+      seen.has(key)
+    ) {
+      continue
     }
-    return out;
+    seen.add(key)
+    out.push(symbol)
+    if (out.length >= cap) {
+      break
+    }
+  }
+  return out
 }
 
 /**
@@ -102,84 +123,102 @@ export function testCandidates(
  * repository.
  */
 async function testLookup(
-    source: ImpactSource,
-    root: string,
-    symbols: readonly ChangeImpactSymbol[],
-    cap: number,
-    opts: ProviderQueryOptions,
+  source: ImpactSource,
+  root: string,
+  symbols: readonly ChangeImpactSymbol[],
+  cap: number,
+  opts: ProviderQueryOptions,
 ): Promise<ImpactTestLookup> {
-    const candidates = testCandidates(symbols, cap);
-    const bySymbol = new Map<string, TestRef[]>();
-    const checked = new Set<string>();
-    for (const symbol of candidates) {
-        const ref = twinTargetOf({
-            name: symbol.name,
-            qualifiedName: symbol.qualifiedName,
-            kind: symbol.kind,
-            filePath: symbol.filePath,
-            startLine: symbol.line,
-        });
-        if (ref === undefined) {
-            continue;
-        }
-        const facts = await source.getFacts(root, ref, ['testedBy'], opts).catch(() => undefined);
-        const fact = facts?.testedBy;
-        if (fact === undefined || (fact.state !== 'known' && fact.state !== 'inferred')) {
-            continue;
-        }
-        checked.add(symbol.qualifiedName!);
-        bySymbol.set(symbol.qualifiedName!, fact.value);
+  const candidates = testCandidates(symbols, cap)
+  const bySymbol = new Map<string, TestRef[]>()
+  const checked = new Set<string>()
+  for (const symbol of candidates) {
+    const ref = twinTargetOf({
+      name: symbol.name,
+      qualifiedName: symbol.qualifiedName,
+      kind: symbol.kind,
+      filePath: symbol.filePath,
+      startLine: symbol.line,
+    })
+    if (ref === undefined) {
+      continue
     }
-    const more = symbols.some(
-        (symbol) =>
-            symbol.changeKind !== 'module'
-            && symbol.isTest !== true
-            && symbol.qualifiedName !== undefined
-            && !candidates.some((candidate) => candidate.qualifiedName === symbol.qualifiedName),
-    );
-    return { bySymbol, checked, ...(more ? { cappedAt: cap } : {}) };
+    const facts = await source
+      .getFacts(root, ref, ["testedBy"], opts)
+      .catch(() => undefined)
+    const fact = facts?.testedBy
+    if (
+      fact === undefined ||
+      (fact.state !== "known" && fact.state !== "inferred")
+    ) {
+      continue
+    }
+    checked.add(symbol.qualifiedName!)
+    bySymbol.set(symbol.qualifiedName!, fact.value)
+  }
+  const more = symbols.some(
+    (symbol) =>
+      symbol.changeKind !== "module" &&
+      symbol.isTest !== true &&
+      symbol.qualifiedName !== undefined &&
+      !candidates.some(
+        (candidate) => candidate.qualifiedName === symbol.qualifiedName,
+      ),
+  )
+  return { bySymbol, checked, ...(more ? { cappedAt: cap } : {}) }
 }
 
 /** The whole assessment, from the four readings. */
 export async function readImpact(
-    source: ImpactSource,
-    root: string,
-    options: ImpactReadOptions,
+  source: ImpactSource,
+  root: string,
+  options: ImpactReadOptions,
 ): Promise<ImpactReading> {
-    const opts: ProviderQueryOptions = {
-        ...(options.projectName === undefined ? {} : { projectName: options.projectName }),
-        ...(options.generation === undefined ? {} : { generation: options.generation }),
-    };
-    const cap = options.testCap ?? IMPACT_TEST_LOOKUP_CAP;
+  const opts: ProviderQueryOptions = {
+    ...(options.projectName === undefined
+      ? {}
+      : { projectName: options.projectName }),
+    ...(options.generation === undefined
+      ? {}
+      : { generation: options.generation }),
+  }
+  const cap = options.testCap ?? IMPACT_TEST_LOOKUP_CAP
 
-    const change = await source.changeImpact(root, options.sinceRef, opts);
-    const overview = await source.architectureOverview(root, opts);
+  const change = await source.changeImpact(root, options.sinceRef, opts)
+  const overview = await source.architectureOverview(root, opts)
 
-    const scan = await scanRoutes(overview.files, options.readSource);
-    const architecture: ArchitectureOverviewDto = {
-        ...overview,
-        routes: mergeRoutes(scan.routes, overview.routes),
-    };
+  const scan = await scanRoutes(overview.files, options.readSource)
+  const architecture: ArchitectureOverviewDto = {
+    ...overview,
+    routes: mergeRoutes(scan.routes, overview.routes),
+  }
 
-    const qualifiedNames = [
-        ...new Set(
-            change.symbols
-                .filter((symbol) => symbol.changeKind !== 'module')
-                .map((symbol) => symbol.qualifiedName)
-                .filter((name): name is string => name !== undefined),
-        ),
-    ];
-    const complexity = qualifiedNames.length === 0
-        ? []
-        : await source.getComplexity(root, qualifiedNames, opts).catch(() => []);
+  const qualifiedNames = [
+    ...new Set(
+      change.symbols
+        .filter((symbol) => symbol.changeKind !== "module")
+        .map((symbol) => symbol.qualifiedName)
+        .filter((name): name is string => name !== undefined),
+    ),
+  ]
+  const complexity =
+    qualifiedNames.length === 0
+      ? []
+      : await source.getComplexity(root, qualifiedNames, opts).catch(() => [])
 
-    const tests = await testLookup(source, root, change.symbols, cap, opts);
+  const tests = await testLookup(source, root, change.symbols, cap, opts)
 
-    return {
-        model: mapChangeImpact(change, architecture, buildComplexityLookup(complexity, architecture), tests),
-        routeNote: scan.scanned === 0 && scan.cappedAt === undefined
-            ? ''
-            : impactRouteScanNote(scan.scanned, scan.cappedAt, scan.truncatedFiles),
-        change,
-    };
+  return {
+    model: mapChangeImpact(
+      change,
+      architecture,
+      buildComplexityLookup(complexity, architecture),
+      tests,
+    ),
+    routeNote:
+      scan.scanned === 0 && scan.cappedAt === undefined
+        ? ""
+        : impactRouteScanNote(scan.scanned, scan.cappedAt, scan.truncatedFiles),
+    change,
+  }
 }
