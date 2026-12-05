@@ -28017,7 +28017,7 @@ TEST(project_name_uniqueness) {
     PASS();
 }
 
-/* ── Git diff helpers (pass_gitdiff.c) ─────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ────────────────────────────── */
 
 TEST(gitdiff_parse_range_with_count) {
     int start, count;
@@ -28557,7 +28557,7 @@ TEST(decorator_tags_java_class_methods) {
     PASS();
 }
 
-/* ── Compile commands helpers (pass_compile_commands.c) ────────── */
+/* ── Compile commands helpers (compile_commands.rs) ────────────── */
 
 TEST(compile_commands_split_command) {
     char *args[16];
