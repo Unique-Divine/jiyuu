@@ -968,18 +968,6 @@ static const CBMRegisteredFunc *lookup_method_self(const CBMTypeRegistry *reg,
     return NULL;
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_method(const CBMTypeRegistry *reg,
-                                                    const char *receiver_qn,
-                                                    const char *method_name) {
-    if (!reg || !receiver_qn || !method_name)
-        return NULL;
-    const CBMRegisteredFunc *r = lookup_method_self(reg, receiver_qn, method_name);
-    if (!r && reg->fallback) {
-        return cbm_registry_lookup_method(reg->fallback, receiver_qn, method_name);
-    }
-    return r;
-}
-
 static const CBMRegisteredType *lookup_type_self(const CBMTypeRegistry *reg,
                                                  const char *qualified_name) {
     if (reg->type_qn_buckets && reg->type_qn_bucket_count > 0) {
@@ -1005,17 +993,6 @@ static const CBMRegisteredType *lookup_type_self(const CBMTypeRegistry *reg,
     return row >= 0 ? &reg->types[row] : NULL;
 }
 
-const CBMRegisteredType *cbm_registry_lookup_type(const CBMTypeRegistry *reg,
-                                                  const char *qualified_name) {
-    if (!reg || !qualified_name)
-        return NULL;
-    const CBMRegisteredType *r = lookup_type_self(reg, qualified_name);
-    if (!r && reg->fallback) {
-        return cbm_registry_lookup_type(reg->fallback, qualified_name);
-    }
-    return r;
-}
-
 static const CBMRegisteredFunc *lookup_func_self(const CBMTypeRegistry *reg,
                                                  const char *qualified_name) {
     if (reg->func_qn_buckets && reg->func_qn_bucket_count > 0) {
@@ -1039,53 +1016,6 @@ static const CBMRegisteredFunc *lookup_func_self(const CBMTypeRegistry *reg,
 
     int row = tail_first_func(reg, 0, qualified_name);
     return row >= 0 ? &reg->funcs[row] : NULL;
-}
-
-const CBMRegisteredFunc *cbm_registry_lookup_func(const CBMTypeRegistry *reg,
-                                                  const char *qualified_name) {
-    if (!reg || !qualified_name)
-        return NULL;
-    const CBMRegisteredFunc *r = lookup_func_self(reg, qualified_name);
-    if (!r && reg->fallback) {
-        return cbm_registry_lookup_func(reg->fallback, qualified_name);
-    }
-    return r;
-}
-
-const CBMRegisteredType *cbm_registry_resolve_alias(const CBMTypeRegistry *reg,
-                                                    const char *type_qn) {
-    if (!reg || !type_qn)
-        return NULL;
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(reg, type_qn);
-    for (int i = 0; i < 16 && rt && rt->alias_of; i++) {
-        const CBMRegisteredType *next = cbm_registry_lookup_type(reg, rt->alias_of);
-        if (!next)
-            return rt;
-        rt = next;
-    }
-    return rt;
-}
-
-const CBMRegisteredFunc *cbm_registry_lookup_method_aliased(const CBMTypeRegistry *reg,
-                                                            const char *receiver_qn,
-                                                            const char *method_name) {
-    if (!reg || !receiver_qn || !method_name)
-        return NULL;
-
-    // Direct lookup first
-    const CBMRegisteredFunc *f = cbm_registry_lookup_method(reg, receiver_qn, method_name);
-    if (f)
-        return f;
-
-    // Follow alias chain
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(reg, receiver_qn);
-    for (int i = 0; i < 16 && rt && rt->alias_of; i++) {
-        f = cbm_registry_lookup_method(reg, rt->alias_of, method_name);
-        if (f)
-            return f;
-        rt = cbm_registry_lookup_type(reg, rt->alias_of);
-    }
-    return NULL;
 }
 
 /* Binary search of a sorted string array; -1 when absent. The key is `prefix`
@@ -1119,34 +1049,118 @@ static int registry_bsearch_qn(const char *const *arr, int count, const char *pr
     return -1;
 }
 
-bool cbm_registry_is_module(const CBMTypeRegistry *reg, const char *module_qn) {
-    if (!module_qn)
+const CBMRegisteredType *cbm_registry_local_type(const CBMTypeRegistry *reg,
+                                                 const char *qn) {
+    return lookup_type_self(reg, qn);
+}
+
+const CBMRegisteredFunc *cbm_registry_local_func(const CBMTypeRegistry *reg, const char *qn) {
+    return lookup_func_self(reg, qn);
+}
+
+const CBMRegisteredFunc *cbm_registry_local_method(const CBMTypeRegistry *reg,
+                                                   const char *receiver, const char *name) {
+    return lookup_method_self(reg, receiver, name);
+}
+
+const char *cbm_registry_type_alias(const CBMRegisteredType *row) {
+    return row->alias_of;
+}
+
+bool cbm_registry_local_module(const CBMTypeRegistry *reg, const char *qn) {
+    CBM_LSP_WORK(1);
+    return reg->module_qns && registry_bsearch_qn(reg->module_qns, reg->module_count, qn, NULL) >= 0;
+}
+
+bool cbm_registry_local_export(const CBMTypeRegistry *reg, const char *module_qn,
+                               const char *name, const char **target) {
+    CBM_LSP_WORK(1);
+    if (!reg->export_keys)
         return false;
-    for (const CBMTypeRegistry *r = reg; r; r = r->fallback) {
-        CBM_LSP_WORK(1);
-        if (r->module_qns &&
-            registry_bsearch_qn(r->module_qns, r->module_count, module_qn, NULL) >= 0)
-            return true;
-    }
-    return false;
+    int i = registry_bsearch_qn(reg->export_keys, reg->export_count, module_qn, name);
+    if (i < 0)
+        return false;
+    *target = reg->export_targets[i];
+    return true;
+}
+
+const CBMRegisteredType *cbm_registry_lookup_type(const CBMTypeRegistry *reg,
+                                                  const char *qualified_name) {
+    return cbm_registry_rust_lookup_type(reg, qualified_name);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_func(const CBMTypeRegistry *reg,
+                                                  const char *qualified_name) {
+    return cbm_registry_rust_lookup_func(reg, qualified_name);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_method(const CBMTypeRegistry *reg,
+                                                    const char *receiver_qn,
+                                                    const char *method_name) {
+    return cbm_registry_rust_lookup_method(reg, receiver_qn, method_name);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_symbol(const CBMTypeRegistry *reg,
+                                                    const char *package_qn, const char *name) {
+    return cbm_registry_rust_lookup_symbol(reg, package_qn, name);
+}
+
+const CBMRegisteredType *cbm_registry_resolve_alias(const CBMTypeRegistry *reg,
+                                                    const char *type_qn) {
+    return cbm_registry_rust_resolve_alias(reg, type_qn);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_method_aliased(const CBMTypeRegistry *reg,
+                                                            const char *receiver_qn,
+                                                            const char *method_name) {
+    return cbm_registry_rust_lookup_method_aliased(reg, receiver_qn, method_name);
+}
+
+bool cbm_registry_is_module(const CBMTypeRegistry *reg, const char *module_qn) {
+    return cbm_registry_rust_is_module(reg, module_qn);
 }
 
 const char *cbm_registry_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
                                        const char *name) {
-    if (!module_qn || !name)
-        return NULL;
-    for (const CBMTypeRegistry *r = reg; r; r = r->fallback) {
-        CBM_LSP_WORK(1);
-        if (!r->export_keys)
-            continue;
-        int i = registry_bsearch_qn(r->export_keys, r->export_count, module_qn, name);
-        if (i >= 0)
-            return r->export_targets[i];
-    }
-    return NULL;
+    return cbm_registry_rust_lookup_export(reg, module_qn, name);
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_symbol(const CBMTypeRegistry *reg,
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMRegisteredType *cbm_registry_test_native_lookup_type(const CBMTypeRegistry *reg,
+                                                  const char *qualified_name) {
+    if (!reg || !qualified_name)
+        return NULL;
+    const CBMRegisteredType *r = lookup_type_self(reg, qualified_name);
+    if (!r && reg->fallback) {
+        return cbm_registry_test_native_lookup_type(reg->fallback, qualified_name);
+    }
+    return r;
+}
+
+const CBMRegisteredFunc *cbm_registry_test_native_lookup_func(const CBMTypeRegistry *reg,
+                                                  const char *qualified_name) {
+    if (!reg || !qualified_name)
+        return NULL;
+    const CBMRegisteredFunc *r = lookup_func_self(reg, qualified_name);
+    if (!r && reg->fallback) {
+        return cbm_registry_test_native_lookup_func(reg->fallback, qualified_name);
+    }
+    return r;
+}
+
+const CBMRegisteredFunc *cbm_registry_test_native_lookup_method(const CBMTypeRegistry *reg,
+                                                    const char *receiver_qn,
+                                                    const char *method_name) {
+    if (!reg || !receiver_qn || !method_name)
+        return NULL;
+    const CBMRegisteredFunc *r = lookup_method_self(reg, receiver_qn, method_name);
+    if (!r && reg->fallback) {
+        return cbm_registry_test_native_lookup_method(reg->fallback, receiver_qn, method_name);
+    }
+    return r;
+}
+
+const CBMRegisteredFunc *cbm_registry_test_native_lookup_symbol(const CBMTypeRegistry *reg,
                                                     const char *package_qn, const char *name) {
     if (!reg || !package_qn || !name)
         return NULL;
@@ -1165,8 +1179,72 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol(const CBMTypeRegistry *reg,
     memcpy(buf + pkg_len + 1, name, name_len);
     buf[total_len] = '\0';
 
-    return cbm_registry_lookup_func(reg, buf);
+    return cbm_registry_test_native_lookup_func(reg, buf);
 }
+
+const CBMRegisteredType *cbm_registry_test_native_resolve_alias(const CBMTypeRegistry *reg,
+                                                    const char *type_qn) {
+    if (!reg || !type_qn)
+        return NULL;
+    const CBMRegisteredType *rt = cbm_registry_test_native_lookup_type(reg, type_qn);
+    for (int i = 0; i < 16 && rt && rt->alias_of; i++) {
+        const CBMRegisteredType *next = cbm_registry_test_native_lookup_type(reg, rt->alias_of);
+        if (!next)
+            return rt;
+        rt = next;
+    }
+    return rt;
+}
+
+const CBMRegisteredFunc *cbm_registry_test_native_lookup_method_aliased(const CBMTypeRegistry *reg,
+                                                            const char *receiver_qn,
+                                                            const char *method_name) {
+    if (!reg || !receiver_qn || !method_name)
+        return NULL;
+
+    // Direct lookup first
+    const CBMRegisteredFunc *f = cbm_registry_test_native_lookup_method(reg, receiver_qn, method_name);
+    if (f)
+        return f;
+
+    // Follow alias chain
+    const CBMRegisteredType *rt = cbm_registry_test_native_lookup_type(reg, receiver_qn);
+    for (int i = 0; i < 16 && rt && rt->alias_of; i++) {
+        f = cbm_registry_test_native_lookup_method(reg, rt->alias_of, method_name);
+        if (f)
+            return f;
+        rt = cbm_registry_test_native_lookup_type(reg, rt->alias_of);
+    }
+    return NULL;
+}
+
+bool cbm_registry_test_native_is_module(const CBMTypeRegistry *reg, const char *module_qn) {
+    if (!module_qn)
+        return false;
+    for (const CBMTypeRegistry *r = reg; r; r = r->fallback) {
+        CBM_LSP_WORK(1);
+        if (r->module_qns &&
+            registry_bsearch_qn(r->module_qns, r->module_count, module_qn, NULL) >= 0)
+            return true;
+    }
+    return false;
+}
+
+const char *cbm_registry_test_native_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
+                                       const char *name) {
+    if (!module_qn || !name)
+        return NULL;
+    for (const CBMTypeRegistry *r = reg; r; r = r->fallback) {
+        CBM_LSP_WORK(1);
+        if (!r->export_keys)
+            continue;
+        int i = registry_bsearch_qn(r->export_keys, r->export_count, module_qn, name);
+        if (i >= 0)
+            return r->export_targets[i];
+    }
+    return NULL;
+}
+#endif
 
 /* A stable total order, independent of qsort's treatment of equal keys. */
 static int registry_qn_entry_cmp(const void *left, const void *right) {
@@ -1461,6 +1539,80 @@ int cbm_qn_prefix_iter_next(CBMQNPrefixIter *it) {
     return -1;
 }
 
+const CBMTypeRegistry *cbm_registry_fallback(const CBMTypeRegistry *reg) {
+    return reg->fallback;
+}
+
+void cbm_registry_visit_overloads(const CBMTypeRegistry *reg, const char *receiver,
+                                  const char *key, CBMRegistryOverloadVisitor visit, void *ctx) {
+    if (receiver) {
+        CBMMethodIter it;
+        cbm_registry_methods(reg, receiver, key, &it);
+        bool indexed = reg->method_buckets && reg->method_bucket_count > 0;
+        for (int i = method_next_local(&it); i >= 0; i = method_next_local(&it)) {
+            const CBMRegisteredFunc *f = &reg->funcs[i];
+            if (visit(ctx, i, f, f->signature, f->min_params) && !indexed)
+                return;
+        }
+        return;
+    }
+
+    bool indexed = reg->func_qn_buckets && reg->func_qn_bucket_count > 0;
+    if (indexed) {
+        uint64_t hash = fnv1a(key);
+        int slot = (int)(hash & (uint64_t)(reg->func_qn_bucket_count - 1));
+        for (int idx = reg->func_qn_buckets[slot]; idx >= 0;
+             idx = reg->func_qn_entries[idx].next_index) {
+            const CBMRegistryHashEntry *entry = &reg->func_qn_entries[idx];
+            if (entry->hash != hash)
+                continue;
+            int i = entry->payload_index;
+            const CBMRegisteredFunc *f = &reg->funcs[i];
+            if (f->qualified_name && strcmp(f->qualified_name, key) == 0)
+                visit(ctx, i, f, f->signature, f->min_params);
+        }
+    }
+    for (int i = indexed ? reg->func_qn_entry_count : 0; i < reg->func_count; i++) {
+        const CBMRegisteredFunc *f = &reg->funcs[i];
+        if ((!indexed || f->qualified_name) && strcmp(f->qualified_name, key) == 0 &&
+            visit(ctx, i, f, f->signature, f->min_params) && !indexed)
+            return;
+    }
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistry *reg,
+                                                           const char *receiver_qn,
+                                                           const char *name, int arg_count) {
+    return cbm_registry_rust_method_overload(reg, receiver_qn, name, NULL, arg_count);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_method_by_types(const CBMTypeRegistry *reg,
+                                                            const char *receiver_qn,
+                                                            const char *name,
+                                                            const CBMType **arg_types,
+                                                            int arg_count) {
+    return cbm_registry_rust_method_overload(reg, receiver_qn, name, arg_types, arg_count);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_args(const CBMTypeRegistry *reg,
+                                                           const char *package_qn,
+                                                           const char *name, int arg_count) {
+    return cbm_registry_rust_symbol_overload(reg, package_qn, name, NULL, arg_count);
+}
+
+const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_types(const CBMTypeRegistry *reg,
+                                                            const char *package_qn,
+                                                            const char *name,
+                                                            const CBMType **arg_types,
+                                                            int arg_count) {
+    return cbm_registry_rust_symbol_overload(reg, package_qn, name, arg_types, arg_count);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMRegisteredFunc *registry_native_symbol_by_args(const CBMTypeRegistry *reg,
+                                                               const char *package_qn,
+                                                               const char *name, int arg_count);
+
 // Count parameters in a FUNC signature.
 static int count_func_params(const CBMRegisteredFunc *f) {
     if (!f || !f->signature || f->signature->kind != CBM_TYPE_FUNC)
@@ -1473,7 +1625,7 @@ static int count_func_params(const CBMRegisteredFunc *f) {
     return count;
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistry *reg,
+static const CBMRegisteredFunc *registry_native_method_by_args(const CBMTypeRegistry *reg,
                                                             const char *receiver_qn,
                                                             const char *method_name,
                                                             int arg_count) {
@@ -1545,7 +1697,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistr
         if (sel >= 0)
             return &reg->funcs[sel];
         if (reg->fallback) {
-            return cbm_registry_lookup_method_by_args(reg->fallback, receiver_qn, method_name,
+            return registry_native_method_by_args(reg->fallback, receiver_qn, method_name,
                                                       arg_count);
         }
         return NULL;
@@ -1569,7 +1721,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistr
     }
     const CBMRegisteredFunc *res = range_match ? range_match : first_match;
     if (!res && reg->fallback) {
-        return cbm_registry_lookup_method_by_args(reg->fallback, receiver_qn, method_name,
+        return registry_native_method_by_args(reg->fallback, receiver_qn, method_name,
                                                   arg_count);
     }
     return res;
@@ -1668,7 +1820,7 @@ static int score_overload_match(const CBMRegisteredFunc *f, const CBMType **arg_
     return score;
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_method_by_types(const CBMTypeRegistry *reg,
+static const CBMRegisteredFunc *registry_native_method_by_types(const CBMTypeRegistry *reg,
                                                              const char *receiver_qn,
                                                              const char *method_name,
                                                              const CBMType **arg_types,
@@ -1677,7 +1829,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_by_types(const CBMTypeRegist
         return NULL;
     // If no type info, fall back to arg-count matching
     if (!arg_types)
-        return cbm_registry_lookup_method_by_args(reg, receiver_qn, method_name, arg_count);
+        return registry_native_method_by_args(reg, receiver_qn, method_name, arg_count);
 
     const CBMRegisteredFunc *best = NULL;
     int best_score = 0;
@@ -1732,7 +1884,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_by_types(const CBMTypeRegist
         if (sel >= 0)
             return &reg->funcs[sel];
         if (reg->fallback) {
-            return cbm_registry_lookup_method_by_types(reg->fallback, receiver_qn, method_name,
+            return registry_native_method_by_types(reg->fallback, receiver_qn, method_name,
                                                        arg_types, arg_count);
         }
         return NULL;
@@ -1753,13 +1905,13 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_by_types(const CBMTypeRegist
     }
     const CBMRegisteredFunc *res = best ? best : first_match;
     if (!res && reg->fallback) {
-        return cbm_registry_lookup_method_by_types(reg->fallback, receiver_qn, method_name,
+        return registry_native_method_by_types(reg->fallback, receiver_qn, method_name,
                                                    arg_types, arg_count);
     }
     return res;
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_types(const CBMTypeRegistry *reg,
+static const CBMRegisteredFunc *registry_native_symbol_by_types(const CBMTypeRegistry *reg,
                                                              const char *package_qn,
                                                              const char *name,
                                                              const CBMType **arg_types,
@@ -1767,7 +1919,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_types(const CBMTypeRegist
     if (!reg || !package_qn || !name)
         return NULL;
     if (!arg_types)
-        return cbm_registry_lookup_symbol_by_args(reg, package_qn, name, arg_count);
+        return registry_native_symbol_by_args(reg, package_qn, name, arg_count);
 
     size_t pkg_len = strlen(package_qn);
     size_t name_len = strlen(name);
@@ -1823,7 +1975,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_types(const CBMTypeRegist
         if (sel >= 0)
             return &reg->funcs[sel];
         if (reg->fallback) {
-            return cbm_registry_lookup_symbol_by_types(reg->fallback, package_qn, name, arg_types,
+            return registry_native_symbol_by_types(reg->fallback, package_qn, name, arg_types,
                                                        arg_count);
         }
         return NULL;
@@ -1843,13 +1995,13 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_types(const CBMTypeRegist
     }
     const CBMRegisteredFunc *res = best ? best : first_match;
     if (!res && reg->fallback) {
-        return cbm_registry_lookup_symbol_by_types(reg->fallback, package_qn, name, arg_types,
+        return registry_native_symbol_by_types(reg->fallback, package_qn, name, arg_types,
                                                    arg_count);
     }
     return res;
 }
 
-const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_args(const CBMTypeRegistry *reg,
+static const CBMRegisteredFunc *registry_native_symbol_by_args(const CBMTypeRegistry *reg,
                                                             const char *package_qn,
                                                             const char *name, int arg_count) {
     if (!reg || !package_qn || !name)
@@ -1870,7 +2022,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_args(const CBMTypeRegistr
     const CBMRegisteredFunc *range_match = NULL;
 
     // Hashed path when finalized: walk only the QN overload chain (see
-    // cbm_registry_lookup_symbol_by_types). O(overloads) not O(func_count).
+    // registry_native_symbol_by_types). O(overloads) not O(func_count).
     if (reg->func_qn_buckets && reg->func_qn_bucket_count > 0) {
         int exact_pi = -1, range_pi = -1, first_pi = -1;
         uint64_t h = fnv1a(buf);
@@ -1918,7 +2070,7 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_args(const CBMTypeRegistr
         if (sel >= 0)
             return &reg->funcs[sel];
         if (reg->fallback) {
-            return cbm_registry_lookup_symbol_by_args(reg->fallback, package_qn, name, arg_count);
+            return registry_native_symbol_by_args(reg->fallback, package_qn, name, arg_count);
         }
         return NULL;
     }
@@ -1939,10 +2091,20 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol_by_args(const CBMTypeRegistr
     }
     const CBMRegisteredFunc *res = range_match ? range_match : first_match;
     if (!res && reg->fallback) {
-        return cbm_registry_lookup_symbol_by_args(reg->fallback, package_qn, name, arg_count);
+        return registry_native_symbol_by_args(reg->fallback, package_qn, name, arg_count);
     }
     return res;
 }
+
+const CBMRegisteredFunc *cbm_registry_test_native_overload(const CBMTypeRegistry *reg,
+                                                            const char *owner, const char *name,
+                                                            const CBMType **types, int count,
+                                                            bool method) {
+    if (method)
+        return registry_native_method_by_types(reg, owner, name, types, count);
+    return registry_native_symbol_by_types(reg, owner, name, types, count);
+}
+#endif
 
 // --- TS-specific helpers ---
 
