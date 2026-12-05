@@ -1,3 +1,0 @@
-{"layer": "L3", "key": "index_coverage_meta.coverage_version", "group": "{{project}}", "repos": ["fx-polyglot", "fx-lib"], "reason": "Issue #222 advances the index version from 14 to 15 to rebuild stored semantic inputs"}
-{"layer": "counts", "key": "token_vectors.count", "group": "-", "repos": ["fx-polyglot"], "reason": "Issue #222 removes the checkout-derived project prefix from semantic tokens"}
-{"layer": "L4", "key": "check_index_coverage:$.out{coverage_version}", "group": "call:f70b6776e093", "repos": ["fx-lib"], "reason": "The fixture response reports the new index version instead of the pinned release version"}
