@@ -215,6 +215,7 @@ You can use agent skill `nibiru-cli` to pull any of this information.
 {"get_market_trading_state":{"market_index":"MarketIndex(0)"}}
 {"get_collateral_price":{"collateral_index":"TokenIndex(1)","vault_address":null}}
 {"get_trading_credit_params":{}}
+{"get_ref_code":{"ref_code":"EXAMPLE"}}
 {"get_affiliate_claimable_rewards":{"address":"nibi1..."}}
 {"get_oi_windows_settings":{}}
 {"get_windows":{"windows_duration":3600,"market_index":0,"current_window_id":0}}
@@ -222,6 +223,9 @@ You can use agent skill `nibiru-cli` to pull any of this information.
 {"get_user_deposit":{"user":"nibi1...","collateral_index":1}}
 {"list_user_deposits":{"user":"nibi1..."}}
 ```
+
+`get_ref_code` takes `ref_code` and returns the code owner, rates, discount,
+and parent link. Replace `EXAMPLE` with the recorded referral code.
 
 `get_trade` returns a complete `TradeData` record. `get_trade_raw` returns only
 the stored `Trade`. `get_trades` is the batch form of `get_trade`: it preserves input order

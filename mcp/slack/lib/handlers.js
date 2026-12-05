@@ -15,6 +15,7 @@ import {
 } from "fs"
 import { homedir, platform } from "os"
 import { join } from "path"
+import { activityHandlers } from "./activity.ts"
 import { isAuthDeath, lifeboatResponse } from "./lifeboat.js"
 import {
   checkOwnMessage,
@@ -1307,6 +1308,7 @@ export async function handleTriage(args) {
 // list and the dispatch surface cannot drift apart.
 
 export const TOOL_HANDLERS = Object.freeze({
+  ...activityHandlers,
   slack_token_status: handleTokenStatus,
   slack_health_check: handleHealthCheck,
   slack_refresh_tokens: handleRefreshTokens,
