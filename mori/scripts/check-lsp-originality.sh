@@ -84,8 +84,9 @@ REFS=(
   "bash|https://github.com/bash-lsp/bash-language-server|server/src"
 )
 
-# Infrastructure hybrid LSP sources outside internal/cbm/lsp/ (scanned too).
-INFRA_SRC=(internal/cbm/extract_k8s.c src/pipeline/pass_k8s.c src/pipeline/pass_operator.c
+# Infrastructure extractor and pipeline sources outside internal/cbm/lsp/.
+INFRA_SRC=(internal/cbm/extract_k8s.rs internal/cbm/extract_k8s_refs.rs
+           src/pipeline/pass_k8s.c src/pipeline/pass_operator.c
            src/pipeline/pass_shell.c src/pipeline/pass_terraform.c src/pipeline/pass_ansible.c
            src/pipeline/pass_ci.c src/pipeline/pass_docker.c src/pipeline/pass_envjoin.c)
 

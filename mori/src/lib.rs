@@ -51,6 +51,12 @@ mod docker_image;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/explicit_override/mod.rs"]
 mod explicit_override;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_channels.rs"]
+mod extract_channels;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_k8s.rs"]
+mod extract_k8s;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/extraction_schedule.rs"]
 mod extraction_schedule;
@@ -120,6 +126,9 @@ mod semantic_admission;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/semantic_candidates.rs"]
 mod semantic_candidates;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/service_patterns.rs"]
+mod service_patterns;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/shell_pass.rs"]
 mod shell_pass;

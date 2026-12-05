@@ -394,8 +394,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/extract_type_refs.c \
     $(CBM_DIR)/extract_type_assigns.c \
     $(CBM_DIR)/extract_env_accesses.c \
-    $(CBM_DIR)/extract_channels.c \
-    $(CBM_DIR)/extract_k8s.c \
     $(CBM_DIR)/extract_dbt.c \
     $(CBM_DIR)/doclink.c \
     $(CBM_DIR)/doclink_cs.c \
@@ -429,7 +427,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/result_spill.c \
     $(CBM_DIR)/macro_table.c \
     $(CBM_DIR)/iris_export_xml.c \
-    $(CBM_DIR)/service_patterns.c \
     $(CBM_DIR)/resolve_stats.c
 
 # LSP resolvers (compiled as one unit via lsp_all.c)
