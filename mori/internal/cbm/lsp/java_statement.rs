@@ -82,7 +82,10 @@ pub(crate) unsafe fn process_block(
     unsafe {
         let saved = *scope;
         *scope = cbm_scope_push(arena, saved);
-        for child in BorrowedNode::from_root(node).named_children() {
+        for child in BorrowedNode::from_root(node)
+            .indexed_children()
+            .filter(|child| child.is_named())
+        {
             cbm_java_process_block_child(ctx, child.as_raw());
         }
         *scope = saved;

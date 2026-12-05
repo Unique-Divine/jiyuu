@@ -5,6 +5,7 @@ use std::ptr::null;
 use std::slice;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::native_scope::{Scope, cbm_scope_lookup, cbm_scope_lookup_local};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_func,
@@ -16,26 +17,6 @@ use crate::ts_relater::{INTERSECTION, NAMED, TEMPLATE, UNION, ViewType};
 use crate::ts_type_text::ffi::{
     cbm_type_intersection, cbm_type_template, cbm_type_union, mark_written,
 };
-
-#[repr(C)]
-pub(crate) struct Scope {
-    pub(crate) parent: *const Scope,
-}
-
-// The PHP resolver modules declare cbm_scope_lookup with an untyped
-// `*const c_void` scope; this module names the same C `CBMScope` as `Scope`.
-// Both are pointers to one C struct, so the ABI is identical.
-#[allow(clashing_extern_declarations)]
-unsafe extern "C" {
-    pub(crate) fn cbm_scope_lookup(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> Type;
-    pub(crate) fn cbm_scope_lookup_local(
-        scope: *const Scope,
-        name: *const c_char,
-    ) -> *const c_void;
-}
 
 type Join = unsafe extern "C" fn(
     *mut c_void,
@@ -179,8 +160,7 @@ impl Context {
 
     pub(crate) fn identifier(&self, name: &CStr) -> Type {
         // SAFETY: The caller lends the live lexical scopes and input name.
-        let scoped =
-            unsafe { cbm_scope_lookup(self.scope.cast(), name.as_ptr()) };
+        let scoped = unsafe { cbm_scope_lookup(self.scope, name.as_ptr()) };
         if !unsafe { scope_binding_owner(self.scope, name.as_ptr()) }.is_null() {
             return if scoped.is_null() {
                 unsafe { cbm_type_unknown() }

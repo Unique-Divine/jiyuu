@@ -3,13 +3,13 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 
-use crate::java_call::CallArray;
 use crate::java_cross_defs::cbm_java_register_cross_defs;
 use crate::java_type_node::JavaContext;
 use crate::java_walk::{
     ImportKind, WalkView, cbm_java_walk_file, java_lsp_add_import,
     process_file_root,
 };
+use crate::native_calls::CallArray;
 use crate::native_parser::{
     ParseOptions, RawLanguage, RawTree, cbm_parse_source, ts_parser_delete,
     ts_parser_new, ts_parser_set_language, ts_tree_delete,

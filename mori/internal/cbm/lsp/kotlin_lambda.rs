@@ -67,10 +67,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
         } else if has_receiver {
             *it_type = receiver_type;
         }
-        for statement in lambda
-            .named_children()
-            .filter(|child| child.kind() != c"lambda_parameters")
-        {
+        for statement in lambda.indexed_children().filter(|child| {
+            child.is_named() && child.kind() != c"lambda_parameters"
+        }) {
             cbm_kotlin_visit_lambda_statement(ctx, statement.as_raw());
         }
         *it_type = previous_it;

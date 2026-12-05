@@ -2,6 +2,7 @@
 
 use super::super::{RemovedName, scope_delta_records};
 use super::files::{ScopeRead, cbm_msb_is_project_scope};
+use super::read_scope;
 use super::rejected::is_rejected_scope;
 use super::transactions::Transaction;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -31,13 +32,13 @@ unsafe extern "C" fn mori_cs_doclink_validate_scope(
     // SAFETY: The checker owns a scratch scope index and has validated the input pointer.
     let (scope, transaction) = unsafe { (CStr::from_ptr(scope), &*transaction) };
     transaction.begin();
-    let mut work = ScopeRead {
+    let work = ScopeRead {
         index,
         transaction,
         allocate,
         test: false,
     };
-    let parsed = work.read(scope).is_some();
+    let parsed = read_scope(&work, scope).is_some();
     if unsafe { *oom } {
         -1
     } else {

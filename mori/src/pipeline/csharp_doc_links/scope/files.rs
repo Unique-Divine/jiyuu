@@ -3,8 +3,7 @@
 use super::rejected::{is_rejected_scope, quarantine_refused};
 use super::transactions::Transaction;
 use super::{
-    Member, NONE, Reader, Region, Span, Tables, Type, TypeParameter, Using,
-    read_scope,
+    Member, NONE, Region, Span, Tables, Type, TypeParameter, Using, read_scope,
 };
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_create, cbm_ht_free};
@@ -103,40 +102,10 @@ pub(super) struct ScopeRead<'a> {
 }
 
 impl ScopeRead<'_> {
-    pub(super) fn read(&mut self, scope: &CStr) -> Option<Tables> {
-        let reader = Reader {
-            work: (&raw mut *self).cast(),
-            alloc: allocate_scope,
-            declare_namespace: namespace,
-            quarantine,
-        };
-        read_scope(&reader, scope)
+    pub(super) fn allocate(&self, bytes: usize) -> *mut c_void {
+        // SAFETY: The caller lends the index and its allocator for this read.
+        unsafe { (self.allocate)(self.index, bytes) }
     }
-}
-
-unsafe extern "C" fn allocate_scope(
-    work: *mut c_void,
-    bytes: usize,
-) -> *mut c_void {
-    let work = unsafe { &*work.cast::<ScopeRead<'_>>() };
-    unsafe { (work.allocate)(work.index, bytes) }
-}
-
-unsafe extern "C" fn namespace(
-    work: *mut c_void,
-    parent: c_int,
-    path: *const c_char,
-) -> c_int {
-    let work = unsafe { &*work.cast::<ScopeRead<'_>>() };
-    let path = unsafe { CStr::from_ptr(path) };
-    work.transaction
-        .publish_namespace(parent, path, work.test)
-        .unwrap_or(NONE)
-}
-
-unsafe extern "C" fn quarantine(work: *mut c_void, name: *const c_char) -> bool {
-    let work = unsafe { &*work.cast::<ScopeRead<'_>>() };
-    work.transaction.quarantine(name, work.test).is_some()
 }
 
 impl File {
@@ -202,7 +171,7 @@ impl FileBuild {
         let marked = unsafe { is_rejected_scope(scope) };
         let transaction = unsafe { &*self.transaction };
         transaction.begin();
-        let mut work = ScopeRead {
+        let work = ScopeRead {
             index: self.index,
             transaction,
             allocate: api.allocate,
@@ -212,7 +181,8 @@ impl FileBuild {
             true
         } else if marked {
             false
-        } else if let Some(tables) = work.read(unsafe { CStr::from_ptr(scope) })
+        } else if let Some(tables) =
+            read_scope(&work, unsafe { CStr::from_ptr(scope) })
         {
             unsafe { (&mut *file).publish(tables) };
             true
@@ -240,9 +210,8 @@ impl FileBuild {
                 ffi_output::written(file, 1);
                 *self.rejected += 1;
             }
-            if !unsafe {
-                quarantine_refused(scope, (&raw mut work).cast(), quarantine)
-            } {
+            // SAFETY: A rejected scope is a non-null input C string.
+            if !quarantine_refused(unsafe { CStr::from_ptr(scope) }, &work) {
                 return ffi_output::c_str(c"");
             }
             scope = ptr::null();

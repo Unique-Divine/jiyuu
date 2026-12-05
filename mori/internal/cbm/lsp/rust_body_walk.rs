@@ -6,9 +6,8 @@ use std::ptr::null;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_sprintf};
 use crate::node_helpers::cbm_node_text;
-use crate::php_names::cbm_arena_sprintf;
 use crate::php_scopes::cbm_scope_push;
 use crate::rust_call_output::{
     cbm_rust_emit_resolved, cbm_rust_ensure_macro_carrier,

@@ -3,12 +3,11 @@
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-use crate::kotlin_expression_nodes::{
-    cbm_kotlin_exact_callable_reference_target, cbm_scope_contains,
-};
+use crate::kotlin_expression_nodes::cbm_kotlin_exact_callable_reference_target;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
+use crate::native_scope::cbm_scope_contains;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::TypeRegistry;
 
@@ -78,7 +77,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_assignment(
     // SAFETY: The scope slot, names, and nodes all borrow the caller's context.
     unsafe {
         let name = cbm_kotlin_type_node_text(ctx, left.as_raw());
-        if name.is_null() || !cbm_scope_contains(*scope, name) {
+        if name.is_null() || !cbm_scope_contains((*scope).cast(), name) {
             return;
         }
         let callable = cbm_kotlin_exact_callable_reference_target(

@@ -57,10 +57,13 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
         }
         _ => return,
     }
-    let Some(left) = condition.named_children().next() else {
+    let Some(left) = condition.indexed_children().find(|child| child.is_named())
+    else {
         return;
     };
-    let Some(right) = condition.named_children().last() else {
+    let Some(right) =
+        condition.indexed_children().rfind(|child| child.is_named())
+    else {
         return;
     };
     if !matches!(left.kind().to_bytes(), b"identifier" | b"simple_identifier") {

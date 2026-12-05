@@ -4,11 +4,11 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{RegisteredFunc, cbm_registry_lookup_func};
-use crate::php_call_rows::emit_call;
-use crate::php_names::{
-    ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
+use crate::native_type_registry::{
+    RegisteredFunc, cbm_arena_sprintf, cbm_registry_lookup_func,
 };
+use crate::php_call_rows::emit_call;
+use crate::php_names::{ScopeView, cbm_php_scope_view, php_resolve_class_name};
 use crate::php_resolver::native::{
     PhpContext, cbm_php_external_qn, cbm_php_node_text, php_lookup_method,
 };

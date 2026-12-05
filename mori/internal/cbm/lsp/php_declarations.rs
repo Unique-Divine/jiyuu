@@ -4,9 +4,8 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_names::{
-    cbm_arena_sprintf, cbm_php_scope_view, cbm_php_short_name, dotted,
-};
+use crate::native_type_registry::cbm_arena_sprintf;
+use crate::php_names::{cbm_php_scope_view, cbm_php_short_name, dotted};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_use_table::php_lsp_add_use;
 

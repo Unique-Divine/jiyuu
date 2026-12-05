@@ -7,6 +7,7 @@ use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_slice, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::{cbm_arena_sprintf, cbm_arena_strndup};
 
 const MAX_TYPE_ARGUMENTS: usize = 16;
 
@@ -17,10 +18,6 @@ pub(crate) struct JavaContext {
 
 type Arena = *mut c_void;
 
-// The PHP name module declares cbm_arena_sprintf with a typed `*mut Arena` and
-// a `*mut c_char` result; this module keeps the untyped arena pointer. Both
-// name the same C function and pass pointers, so the ABI is identical.
-#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_java_type_node_text(
         ctx: *mut JavaContext,
@@ -34,16 +31,6 @@ unsafe extern "C" {
     pub(crate) fn java_resolve_type_name(
         ctx: *mut JavaContext,
         name: *const c_char,
-    ) -> *const c_char;
-    pub(crate) fn cbm_arena_strndup(
-        arena: Arena,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
-    pub(crate) fn cbm_arena_sprintf(
-        arena: Arena,
-        format: *const c_char,
-        ...
     ) -> *const c_char;
     fn cbm_type_type_param(arena: Arena, name: *const c_char) -> Type;
     pub(crate) fn cbm_type_template(
@@ -143,13 +130,13 @@ impl TypeParser {
             else {
                 return text;
             };
-            let head = cbm_arena_strndup(self.arena, text, dot);
+            let head = cbm_arena_strndup(self.arena.cast(), text, dot);
             let resolved = java_resolve_type_name(self.ctx, head);
             if resolved.is_null() {
                 return text;
             }
             cbm_arena_sprintf(
-                self.arena,
+                self.arena.cast(),
                 c"%s%s".as_ptr(),
                 resolved,
                 text.add(dot),
@@ -158,7 +145,8 @@ impl TypeParser {
     }
 
     fn generic(&self, node: BorrowedNode<'_>) -> Type {
-        let mut children = node.named_children();
+        let mut children =
+            node.indexed_children().filter(|child| child.is_named());
         let base = self.parse(children.next());
         // SAFETY: The base and its name live for the arena borrow. The template
         // constructor copies exactly the initialized arguments before returning.
@@ -173,7 +161,11 @@ impl TypeParser {
                 .next()
                 .filter(|node| node.kind() == c"type_arguments")
             {
-                for arg in arguments.named_children().take(MAX_TYPE_ARGUMENTS) {
+                for arg in arguments
+                    .indexed_children()
+                    .filter(|child| child.is_named())
+                    .take(MAX_TYPE_ARGUMENTS)
+                {
                     args[count] = self.parse(Some(arg));
                     count += 1;
                 }

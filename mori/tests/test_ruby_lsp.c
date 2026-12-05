@@ -36,6 +36,7 @@
  * Substring helpers remain for rows where only presence/absence matters.
  */
 #include "test_framework.h"
+#include "test_resolver_occurrences.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include "lsp/ruby_lsp.h"
@@ -1740,7 +1741,12 @@ TEST(rubylsp_port_ancestor_depth) {
 
 /* ── suite ──────────────────────────────────────────────────────── */
 
+TEST(rubylsp_fixture_occurrences_resolve_by_site) {
+    return assert_resolver_fixture_occurrences(CBM_LANG_RUBY, ".rb");
+}
+
 void suite_ruby_lsp(void) {
+    RUN_TEST(rubylsp_fixture_occurrences_resolve_by_site);
     RUN_TEST(rubylsp_qn_contract);
     RUN_TEST(rubylsp_method_via_constructor_assignment);
     RUN_TEST(rubylsp_constructor_edge_targets_class);

@@ -6,10 +6,10 @@ use std::slice;
 
 use crate::ffi_output::c_str;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::java_type_node::cbm_arena_sprintf;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
+    cbm_registry_lookup_type,
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_type_text::ffi::mark_written;
@@ -48,7 +48,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_parse_qualified_type(
                         cbm_node_text(native_arena, *name.as_raw(), source);
                     if !name.is_null() {
                         text = cbm_arena_sprintf(
-                            native_arena,
+                            arena,
                             c_str(c"%s::%s"),
                             alias,
                             name,

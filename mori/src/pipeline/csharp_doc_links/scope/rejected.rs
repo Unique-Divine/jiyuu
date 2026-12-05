@@ -3,6 +3,7 @@
 use super::super::{
     NAME_CAPACITY, identifier, scope_field, scope_lines, write_string,
 };
+use super::files::ScopeRead;
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
@@ -89,19 +90,18 @@ unsafe extern "C" fn mori_cs_doclink_rejected_scope(
     output.cast()
 }
 
-pub(super) unsafe fn quarantine_refused(
-    scope: *const c_char,
-    work: *mut c_void,
-    quarantine: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
-) -> bool {
-    // SAFETY: The resolver provides the rejected blob and a live callback.
-    let scope = unsafe { CStr::from_ptr(scope) }.to_bytes();
+pub(super) fn quarantine_refused(scope: &CStr, work: &ScopeRead<'_>) -> bool {
+    let scope = scope.to_bytes();
     let mut buffer = [0; NAME_CAPACITY];
     for name in rejected_names(scope) {
         write_string(&mut buffer, name);
         let name = CStr::from_bytes_with_nul(&buffer[..=name.len()])
             .expect("a name from a scope string contains no NUL");
-        if !unsafe { quarantine(work, ffi_output::c_str(name)) } {
+        if work
+            .transaction
+            .quarantine(ffi_output::c_str(name), work.test)
+            .is_none()
+        {
             return false;
         }
     }

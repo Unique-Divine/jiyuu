@@ -25,16 +25,16 @@
 
 /* docs/guide.md, line by line (the line numbers are asserted below). */
 static const char MD_GUIDE[] =
-    "Intro names `pkg/config.go` before any heading.\n"      /* 1 */
-    "\n"                                                     /* 2 */
-    "# Guide\n"                                              /* 3 */
-    "\n"                                                     /* 4 */
-    "See [the config](../pkg/config.go) and [routing][r].\n" /* 5 */
-    "\n"                                                     /* 6 */
-    "[r]: ../app/routing.py\n"                               /* 7 */
-    "\n"                                                     /* 8 */
-    "## Paths\n"                                             /* 9 */
-    "\n"                                                     /* 10 */
+    "Intro names `pkg/config.go` before any heading.\n"        /* 1 */
+    "\n"                                                       /* 2 */
+    "# Guide\n"                                                /* 3 */
+    "\n"                                                       /* 4 */
+    "[\\[The config\\]](../pkg/config.go) and [routing][r].\n" /* 5 */
+    "\n"                                                       /* 6 */
+    "[r]: ../app/routing.py\n"                                 /* 7 */
+    "\n"                                                       /* 8 */
+    "## Paths\n"                                               /* 9 */
+    "\n"                                                       /* 10 */
     "Range `app/routing.py#L4-L5`, span `app/routing.py:1-9`, bare "
     "app/applications.py.\n" /* 11 */
     "Dir `app/middleware/`, route `/docs`, ![x](img/a.png) and "
@@ -158,6 +158,51 @@ TEST(doc_links_md_extract_tokens) {
     ASSERT_NOT_NULL(t);
     ASSERT_EQ(t->line, 23);
     cbm_free_result(r);
+    PASS();
+}
+
+TEST(doc_links_md_escaped_brackets_keep_coverage) {
+    const char *local_links[] = {
+        "# Guide\n\n[\\[Sample link\\]](example.py)\n",
+        "# Guide\n\n[Sample link\\]](example.py)\n",
+        "# Guide\n\n[\\[Sample link](example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"quoted title\")\n",
+    };
+    for (size_t i = 0; i < sizeof(local_links) / sizeof(local_links[0]); i++) {
+        CBMFileResult *r = dm_extract(local_links[i], CBM_LANG_MARKDOWN, "guide.md");
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->parse_incomplete);
+        ASSERT_FALSE(r->parse_unusable);
+        ASSERT_FALSE(r->doc_links.failed);
+        const CBMDocLink *link = md_token(r, "example.py");
+        ASSERT_NOT_NULL(link);
+        ASSERT_EQ(link->syntax, CBM_DOCLINK_MD_LINK);
+        ASSERT_EQ(link->line, 3);
+        ASSERT_TRUE(md_ends_with(link->source_qn, "Guide"));
+        cbm_free_result(r);
+    }
+
+    CBMFileResult *r = dm_extract("# Guide\n\n[\\[Sample link\\]](https://example.com)\n",
+                                  CBM_LANG_MARKDOWN, "guide.md");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_NULL(md_token(r, "https://example.com"));
+    cbm_free_result(r);
+
+    const char *invalid_links[] = {
+        "# Guide\n\n[\\[Sample link\\]](example.py\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py\\)\n",
+        "# Guide\n\n[\\[Sample link\\]](outer(example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"text with )\"\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py invalid title)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"title\" trailing)\n",
+    };
+    for (size_t i = 0; i < sizeof(invalid_links) / sizeof(invalid_links[0]); i++) {
+        r = dm_extract(invalid_links[i], CBM_LANG_MARKDOWN, "guide.md");
+        ASSERT_NOT_NULL(r);
+        ASSERT_TRUE(r->parse_incomplete);
+        cbm_free_result(r);
+    }
     PASS();
 }
 
@@ -1707,6 +1752,7 @@ TEST(doc_links_md_resolver_shared_helpers) {
 SUITE(doc_links_md) {
     dm_ship_held_families();
     RUN_TEST(doc_links_md_extract_tokens);
+    RUN_TEST(doc_links_md_escaped_brackets_keep_coverage);
     RUN_TEST(doc_links_md_repeated_headings);
     RUN_TEST(doc_links_md_repeated_bare_name_priority);
     RUN_TEST(doc_links_md_heading_suffix_reservations);

@@ -3,7 +3,9 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
-use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strndup,
+};
 use crate::php_resolver::native::PhpContext;
 use crate::php_use_table::{CLASS, cbm_php_find_use};
 
@@ -19,23 +21,8 @@ pub(crate) struct ScopeView {
     pub(crate) namespace: *const c_char,
 }
 
-// The Java type-node module declares cbm_arena_sprintf with an untyped arena
-// pointer and a `*const c_char` result. Both name the same variadic C function
-// and pass pointers, so the ABI is identical. Rust reports the clash on
-// whichever declaration it sees second, so both blocks carry the allowance.
-#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_php_scope_view(ctx: *const PhpContext) -> ScopeView;
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
-    pub(crate) fn cbm_arena_sprintf(
-        arena: *mut Arena,
-        format: *const c_char,
-        ...
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 

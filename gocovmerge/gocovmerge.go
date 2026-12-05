@@ -239,7 +239,7 @@ func mergeProfileBlock(p *cover.Profile, pb cover.ProfileBlock, start int) int {
 		return pi.StartLine > pb.StartLine || (pi.StartLine == pb.StartLine && pi.StartCol >= pb.StartCol)
 	}
 	i := 0
-	if !find(i) {
+	if start < len(p.Blocks) && !find(i) {
 		i = sort.Search(len(p.Blocks)-start, find)
 	}
 	i += start

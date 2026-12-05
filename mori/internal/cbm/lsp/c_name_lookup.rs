@@ -10,14 +10,13 @@ use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
 use crate::java_access::cbm_type_is_unknown;
-use crate::java_type_node::cbm_arena_sprintf;
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_arena_strndup,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_sprintf, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
     cbm_registry_lookup_symbol, cbm_registry_lookup_type,
 };
 use crate::ts_conditional::{ALIAS, cbm_type_resolve_alias};
-use crate::ts_symbols::cbm_scope_lookup;
 use crate::ts_type_text::ffi::cbm_type_type_param;
 
 /// Matches `CLSPNameLookup`. All pointers are borrowed for one lookup.
@@ -67,7 +66,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
             return cbm_type_builtin(arena, name);
         }
 
-        let scoped = cbm_scope_lookup(names.scope, name);
+        let scoped = cbm_scope_lookup(names.scope.cast(), name);
         if !scoped.is_null() && (*scoped).kind == ALIAS {
             let resolved = cbm_type_resolve_alias(scoped);
             if !resolved.is_null() && !cbm_type_is_unknown(resolved) {
@@ -113,7 +112,8 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
             names.module_qn,
         ] {
             if !prefix.is_null() {
-                let qualified = cbm_arena_sprintf(arena, format, prefix, name);
+                let qualified =
+                    cbm_arena_sprintf(names.arena, format, prefix, name);
                 if !cbm_registry_lookup_type(names.registry, qualified).is_null()
                 {
                     return cbm_type_named(arena, qualified);
@@ -123,7 +123,8 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
         for i in 0..names.using_ns_count {
             let prefix = names.using_namespaces.add(i as usize).read();
             if !prefix.is_null() {
-                let qualified = cbm_arena_sprintf(arena, format, prefix, name);
+                let qualified =
+                    cbm_arena_sprintf(names.arena, format, prefix, name);
                 if !cbm_registry_lookup_type(names.registry, qualified).is_null()
                 {
                     return cbm_type_named(arena, qualified);
@@ -132,7 +133,8 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
         }
 
         if ctx.cpp_mode {
-            let qualified = cbm_arena_sprintf(arena, c_str(c"std.%s"), name);
+            let qualified =
+                cbm_arena_sprintf(names.arena, c_str(c"std.%s"), name);
             if !cbm_registry_lookup_type(names.registry, qualified).is_null() {
                 return cbm_type_named(arena, qualified);
             }
@@ -141,7 +143,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
         let fallback = if names.module_qn.is_null() {
             name
         } else {
-            cbm_arena_sprintf(arena, format, names.module_qn, name)
+            cbm_arena_sprintf(names.arena, format, names.module_qn, name)
         };
         cbm_type_named(arena, fallback)
     }
@@ -206,7 +208,7 @@ unsafe extern "C" fn cbm_rust_c_resolve_scope_class(
         }
         if !module.is_null() {
             let prefixed =
-                cbm_arena_sprintf(arena.cast(), c_str(c"%s.%s"), module, scope);
+                cbm_arena_sprintf(arena, c_str(c"%s.%s"), module, scope);
             if !cbm_registry_lookup_type(registry, prefixed).is_null() {
                 return prefixed;
             }
@@ -257,7 +259,8 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_name(
     // SAFETY: The caller lends the scope, registry, arrays and names. The
     // arena owns each parent namespace copied for a native registry lookup.
     unsafe {
-        if check_scope && !cbm_type_is_unknown(cbm_scope_lookup(ctx.scope, name))
+        if check_scope
+            && !cbm_type_is_unknown(cbm_scope_lookup(ctx.scope.cast(), name))
         {
             return null();
         }

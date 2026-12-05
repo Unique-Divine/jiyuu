@@ -8,10 +8,11 @@ use crate::go_eval::native::{
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_strndup, cbm_java_type_node_text,
-    java_resolve_type_name,
+    JavaContext, cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::cbm_arena_strndup;
 
 pub(crate) const STATIC_IMPORT: c_int = 1;
 
@@ -34,10 +35,6 @@ struct FieldReceiver {
 }
 
 unsafe extern "C" {
-    pub(crate) fn cbm_scope_lookup(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> Type;
     pub(crate) fn cbm_type_is_unknown(ty: Type) -> bool;
     fn java_lookup_field_type(
         ctx: *mut JavaContext,
@@ -65,7 +62,7 @@ pub(crate) unsafe extern "C" fn cbm_java_resolve_identifier(
     // SAFETY: The scope, enclosing classes, import rows, and arena belong to
     // the same context. Import iteration updates its index without moving rows.
     unsafe {
-        if let Some(ty) = known(cbm_scope_lookup(view.scope, name)) {
+        if let Some(ty) = known(cbm_scope_lookup(view.scope.cast(), name)) {
             return ty;
         }
         if let Some(ty) = known(java_lookup_field_type(ctx, view.class_qn, name))
@@ -93,7 +90,8 @@ pub(crate) unsafe extern "C" fn cbm_java_resolve_identifier(
                         .iter()
                         .rposition(|&b| b == b'.')
                 {
-                    let owner = cbm_arena_strndup(view.arena, target, dot);
+                    let owner =
+                        cbm_arena_strndup(view.arena.cast(), target, dot);
                     if let Some(ty) =
                         known(java_lookup_field_type(ctx, owner, name))
                     {
@@ -174,7 +172,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_field_access(
             return cbm_type_builtin(arena, c"int".as_ptr());
         }
         if object.is_some_and(|node| node.kind() == c"this")
-            && let Some(ty) = known(cbm_scope_lookup(scope, name))
+            && let Some(ty) = known(cbm_scope_lookup(scope.cast(), name))
         {
             return ty;
         }
@@ -184,7 +182,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_field_access(
             return ty;
         }
         if object.is_some()
-            && let Some(ty) = known(cbm_scope_lookup(scope, name))
+            && let Some(ty) = known(cbm_scope_lookup(scope.cast(), name))
         {
             return ty;
         }

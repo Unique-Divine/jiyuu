@@ -4,14 +4,13 @@ use std::ffi::{CStr, c_int};
 use std::ptr::null;
 
 use crate::go_eval::native::Type;
-use crate::java_access::{cbm_scope_lookup, cbm_type_is_unknown};
+use crate::java_access::cbm_type_is_unknown;
 use crate::java_call::{
     CallSink, DispatchView, INVOCATION, cbm_java_dispatch_func,
     cbm_java_resolve_invocation,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_bind_lambda_args;
-use crate::java_member_lookup::cbm_registry_lookup_method_by_args;
 use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
 use crate::java_reference::{
     cbm_java_bind_method_ref_args, cbm_java_resolve_method_reference,
@@ -20,9 +19,11 @@ use crate::java_statement::{Scope, cbm_scope_push, java_process_statement};
 use crate::java_type_node::{
     JavaContext, cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, cbm_registry_lookup_method,
+    cbm_registry_lookup_method_by_args,
 };
 
 const MAX_WALK_DEPTH: c_int = 512;
@@ -79,7 +80,8 @@ unsafe fn lookup_for_arguments(
                 let spelling = cbm_java_type_node_text(ctx, object.as_raw());
                 if !spelling.is_null()
                     && cbm_type_is_unknown(cbm_scope_lookup(
-                        view.scope, spelling,
+                        view.scope.cast(),
+                        spelling,
                     ))
                 {
                     let method = lookup(java_resolve_type_name(ctx, spelling));
@@ -152,16 +154,15 @@ unsafe fn walk(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: All frames share the same live depth slot.
     unsafe {
-        if *depth >= limit {
+        if *depth >= MAX_WALK_DEPTH {
             return;
         }
         *depth += 1;
-        walk_node(ctx, arena, scope, depth, limit, node);
+        walk_node(ctx, arena, scope, depth, node);
         *depth -= 1;
     }
 }
@@ -172,13 +173,12 @@ unsafe fn walk_node(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: The context and tree outlive resolution, and the scope slot
     // stays raw while nested callbacks may mutate it.
     unsafe {
-        let child = move |node| walk(ctx, arena, scope, depth, limit, node);
+        let child = move |node| walk(ctx, arena, scope, depth, node);
         let kind = node.kind();
         match kind.to_bytes() {
             b"method_reference" => {
@@ -276,7 +276,6 @@ pub(crate) unsafe extern "C" fn cbm_java_resolve_calls_in_node(
             state.arena,
             state.scope,
             state.depth,
-            MAX_WALK_DEPTH,
             BorrowedNode::from_root(node),
         );
     }

@@ -6,7 +6,7 @@ use std::ptr::null;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_type_registry::{
     RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_method,
-    cbm_registry_lookup_type,
+    cbm_registry_lookup_method_by_args, cbm_registry_lookup_type,
 };
 
 #[repr(C)]
@@ -18,12 +18,6 @@ struct TypeMembers {
 
 unsafe extern "C" {
     fn cbm_java_type_members(row: *const RegisteredType) -> TypeMembers;
-    pub(crate) fn cbm_registry_lookup_method_by_args(
-        registry: *const TypeRegistry,
-        qn: *const c_char,
-        method: *const c_char,
-        arg_count: c_int,
-    ) -> *const RegisteredFunc;
 }
 
 /// # Safety
