@@ -18646,7 +18646,65 @@ TEST(clsp_issue1527_depth_failure_reports_all_entry_points) {
     PASS();
 }
 
+static TSTree *parse_clsp_type_declarations(const char *source) {
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    TSTree *tree = NULL;
+    if (ts_parser_set_language(parser, tree_sitter_cpp()))
+        tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    return tree;
+}
+
+static TSNode clsp_declared_type_at(TSTree *tree, uint32_t index) {
+    TSNode decl = ts_node_named_child(ts_tree_root_node(tree), index);
+    return ts_node_child_by_field_name(decl, "type", 4);
+}
+
+static int check_clsp_template_type(CLSPContext *ctx, TSNode node, const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    const CBMType *resolved = c_parse_type_node(ctx, node);
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    if (resolved->kind == CBM_TYPE_TEMPLATE) {
+        ASSERT_NOT_NULL(resolved->data.template_type.template_args);
+        ASSERT_NULL(resolved->data.template_type.template_args[resolved->data.template_type.arg_count]);
+    }
+    return 0;
+}
+
+TEST(clsp_template_type_arguments_and_limit) {
+    const char *source = "Mixed<Inner<int>, 3, double> a; "
+                         "Pack<int, int, int, int, int, int, int, int, int, int, "
+                         "int, int, int, int, int, double> b;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *inner[] = {integer, NULL};
+    const CBMType *mixed[] = {
+        cbm_type_template(&arena, "Inner", inner, 1),
+        cbm_type_unknown(),
+        cbm_type_builtin(&arena, "double"),
+        NULL,
+    };
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 0),
+                                       cbm_type_template(&arena, "Mixed", mixed, 3)), 0);
+    const CBMType *pack[16] = {NULL};
+    for (int i = 0; i < 15; i++)
+        pack[i] = integer;
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 1),
+                                       cbm_type_template(&arena, "Pack", pack, 15)), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 SUITE(c_lsp) {
+    RUN_TEST(clsp_template_type_arguments_and_limit);
     RUN_TEST(clsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(scope_issue1527_recovery_sizes_from_all_bindings);
     RUN_TEST(clsp_issue1527_memo_allocation_failure_is_reported);
