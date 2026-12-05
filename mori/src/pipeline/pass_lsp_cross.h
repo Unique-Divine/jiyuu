@@ -254,4 +254,10 @@ void cbm_pxc_dispatch_file_with_php_bindings(
     CBMTypeRegistry *(*rust_shared_get)(void *), void *rust_shared_ctx,
     const CBMPHPImportBindings *bindings, const _Atomic int *cancelled);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Fail the next Go result copy after this many successful copies on this thread.
+ * Returns the previous countdown. A negative count disables the failure. */
+int cbm_pxc_test_go_copy_fail_after(int rows);
+#endif
+
 #endif /* CBM_PIPELINE_PASS_LSP_CROSS_H */
