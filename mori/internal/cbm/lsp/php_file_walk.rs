@@ -1,18 +1,12 @@
 //! Walk top-level PHP declarations in the order used by the LSP.
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_declarations::cbm_php_collect_declaration;
 use crate::php_resolver::native::PhpContext;
 use crate::php_scopes::{
     cbm_php_process_class_scope, cbm_php_process_function_scope,
 };
-
-unsafe extern "C" {
-    pub(crate) fn cbm_php_visit_file_statement(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-    );
-}
 
 fn collect_declarations(ctx: *mut PhpContext, root: Node<'_>) {
     for node in root.children() {
@@ -84,7 +78,7 @@ fn visit_namespace(ctx: *mut PhpContext, namespace: Node<'_>) {
 /// # Safety
 /// The context and the tree parsed from its source are live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_file_declarations(
+pub(crate) unsafe extern "C" fn cbm_php_collect_file_declarations(
     ctx: *mut PhpContext,
     root: &RawNode,
 ) {
@@ -96,7 +90,10 @@ unsafe extern "C" fn cbm_php_collect_file_declarations(
 /// # Safety
 /// The context and the tree parsed from its source are live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_process_file(ctx: *mut PhpContext, root: &RawNode) {
+pub(crate) unsafe extern "C" fn cbm_php_process_file(
+    ctx: *mut PhpContext,
+    root: &RawNode,
+) {
     if root.is_null() {
         return;
     }

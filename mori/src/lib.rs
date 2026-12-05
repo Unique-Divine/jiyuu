@@ -13,6 +13,9 @@ pub mod cypher_scalar;
 mod stdio;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/adoc_doc_links.rs"]
+mod adoc_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/ansible/mod.rs"]
 mod ansible;
 #[cfg(feature = "native-engine-abi")]
@@ -112,6 +115,9 @@ mod msbuild_expand;
 #[path = "pipeline/msbuild_import.rs"]
 mod msbuild_import;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/native_doc_links.rs"]
+mod native_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/native_graph_buffer.rs"]
 mod native_graph_buffer;
 #[cfg(feature = "native-engine-abi")]
@@ -129,6 +135,9 @@ mod pdf_doc_links;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/pkgmap/mod.rs"]
 mod pkgmap;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rst_doc_links.rs"]
+mod rst_doc_links;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_bindings.rs"]
 mod rust_doc_bindings;
@@ -397,6 +406,162 @@ mod go_types_native;
 mod native_tree;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
+mod kotlin_builtins;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_expression_nodes.rs"]
+mod kotlin_expression_nodes;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_import_binding.rs"]
+mod kotlin_import_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_member_lookup.rs"]
+mod kotlin_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_method_returns.rs"]
+mod kotlin_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_names.rs"]
+mod kotlin_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]
+mod kotlin_ast_signature;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_declarations.rs"]
+mod kotlin_declarations;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_inheritance.rs"]
+mod kotlin_inheritance;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_class_fields.rs"]
+mod kotlin_class_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_declaration.rs"]
+mod kotlin_type_declaration;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_local_types.rs"]
+mod kotlin_local_types;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_dsl_receiver.rs"]
+mod kotlin_dsl_receiver;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_declaration.rs"]
+mod kotlin_function_declaration;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_property.rs"]
+mod kotlin_top_level_property;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_parameters.rs"]
+mod kotlin_function_parameters;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_assignments.rs"]
+mod kotlin_assignments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_if_smart_cast.rs"]
+mod kotlin_if_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_when_smart_cast.rs"]
+mod kotlin_when_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_statement.rs"]
+mod kotlin_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_walk.rs"]
+mod kotlin_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_dispatch.rs"]
+mod kotlin_call_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_navigation.rs"]
+mod kotlin_navigation;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_bare_call.rs"]
+mod kotlin_bare_call;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
+mod kotlin_function_body;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_walk.rs"]
+mod kotlin_top_level_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_process_file.rs"]
+mod kotlin_process_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_file.rs"]
+mod kotlin_run_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_cross.rs"]
+mod kotlin_run_cross;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_cross_def.rs"]
+mod kotlin_cross_def;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
+mod kotlin_for_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
+mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
+mod kotlin_trailing_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_property_delegate.rs"]
+mod kotlin_property_delegate;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_destructuring.rs"]
+mod kotlin_destructuring;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_single_property.rs"]
+mod kotlin_single_property;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
+mod kotlin_signature_types;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_source_repair.rs"]
+mod kotlin_source_repair;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_node.rs"]
+mod kotlin_type_node;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_cargo.rs"]
 mod rust_cargo;
 #[cfg(feature = "native-engine-abi")]
@@ -406,6 +571,50 @@ mod rust_rustdoc;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_access.rs"]
+mod java_access;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call.rs"]
+mod java_call;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_expression.rs"]
+mod java_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_lambda.rs"]
+mod java_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_member_lookup.rs"]
+mod java_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_method.rs"]
+mod java_method;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_text.rs"]
+mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_statement.rs"]
+mod java_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_name.rs"]
+mod java_type_name;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_node.rs"]
+mod java_type_node;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_walk.rs"]
+mod java_walk;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
@@ -459,6 +668,66 @@ mod php_callable_sites;
 #[path = "../internal/cbm/lsp/php_body_walk.rs"]
 mod php_body_walk;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_expr.rs"]
+mod php_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_statement_bindings.rs"]
+mod php_statement_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_narrowing.rs"]
+mod php_narrowing;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_property_types.rs"]
+mod php_property_types;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_class.rs"]
+mod php_doc_class;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_aliases.rs"]
+mod php_doc_aliases;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_trait_uses.rs"]
+mod php_trait_uses;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_trait_flatten.rs"]
+mod php_trait_flatten;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_method_returns.rs"]
+mod php_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_class_refinement.rs"]
+mod php_class_refinement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_field_storage.rs"]
+mod php_field_storage;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_registry_seed.rs"]
+mod php_registry_seed;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_batch.rs"]
+mod php_batch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_run.rs"]
+mod php_run;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_use_table.rs"]
+mod php_use_table;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
@@ -475,6 +744,34 @@ mod node_helpers;
 #[path = "../internal/cbm/lsp/rust_path.rs"]
 mod rust_path;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_builtins.rs"]
+mod rust_builtins;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_imports.rs"]
+mod rust_imports;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_type_parse.rs"]
+mod rust_type_parse;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_dispatch.rs"]
+mod rust_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_macro_text.rs"]
+mod rust_macro_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_call_output.rs"]
+mod rust_call_output;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_statement.rs"]
+mod rust_statement;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/c_field_lookup/mod.rs"]
 mod c_field_lookup;
@@ -490,6 +787,86 @@ mod perl_resolver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ts_type_text.rs"]
 mod ts_type_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_import_aliases.rs"]
+mod ts_import_aliases;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_signature_updates.rs"]
+mod ts_signature_updates;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_registry_population.rs"]
+mod ts_registry_population;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_relater.rs"]
+mod ts_relater;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_eval_memo.rs"]
+mod ts_eval_memo;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_conditional.rs"]
+mod ts_conditional;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_stdlib.rs"]
+mod ts_stdlib;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_emit.rs"]
+mod ts_emit;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_signature_index.rs"]
+mod ts_signature_index;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_import_storage.rs"]
+mod ts_import_storage;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_bindings.rs"]
+mod ts_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_narrowing.rs"]
+mod ts_narrowing;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_process_node.rs"]
+mod ts_process_node;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_process_file.rs"]
+mod ts_process_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_symbols.rs"]
+mod ts_symbols;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_walk.rs"]
+mod ts_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_member_lookup.rs"]
+mod ts_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_expression.rs"]
+mod ts_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_resolve_call.rs"]
+mod ts_resolve_call;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_overload.rs"]
+mod ts_overload;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
@@ -583,8 +960,52 @@ mod stage_publish;
 mod python_annotation;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_builtins.rs"]
+mod python_builtins;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_call_output.rs"]
+mod python_call_output;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_calls.rs"]
 mod python_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_definitions.rs"]
+mod python_definitions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_dispatch.rs"]
+mod python_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_eval_cache.rs"]
+mod python_eval_cache;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_expression.rs"]
+mod python_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_fields.rs"]
+mod python_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_import_binding.rs"]
+mod python_import_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_globals.rs"]
+mod python_module_globals;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_lookup.rs"]
+mod python_module_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_scope.rs"]
+mod python_module_scope;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_mro.rs"]
@@ -593,6 +1014,14 @@ mod python_mro;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_namespace.rs"]
 mod python_namespace;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_registry_text.rs"]
+mod python_registry_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_statements.rs"]
+mod python_statements;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_walk.rs"]

@@ -6,10 +6,10 @@ use std::ptr;
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::Arena;
+use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_doc_comments::{
     cbm_php_bind_doc_tags, cbm_php_fetch_leading_doc,
 };
-use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::{
     cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -59,7 +59,10 @@ unsafe fn qualified_name(
 
 /// # Safety
 /// The node borrows the source tree for the live PHP context.
-unsafe fn variable_name(ctx: *mut PhpContext, node: Node<'_>) -> *const c_char {
+pub(crate) unsafe fn variable_name(
+    ctx: *mut PhpContext,
+    node: Node<'_>,
+) -> *const c_char {
     let name = unsafe { cbm_php_node_text(ctx, node.as_raw()) };
     if !name.is_null() && unsafe { *name } == b'$' as c_char {
         unsafe { name.add(1) }
