@@ -539,7 +539,7 @@ PIPELINE_SRCS = \
     src/pipeline/doc_links_md.c \
     src/pipeline/doc_links_pdf_abi.c \
     src/pipeline/doc_links_rst_abi.c \
-    src/pipeline/doc_links_adoc.c \
+    src/pipeline/doc_links_adoc_abi.c \
     src/pipeline/doc_links_go.c \
     src/pipeline/doc_links_jvm_host.c \
     src/pipeline/doc_links_rs.c \

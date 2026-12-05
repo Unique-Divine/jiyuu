@@ -245,7 +245,7 @@ extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;
 /* reStructuredText documents and the Python scope they read (rst_doc_links.rs):
  * via "rst". */
 extern const cbm_doclink_resolver_t cbm_doclink_rst_resolver;
-/* AsciiDoc documents and the Antora YAML scope they read (doc_links_adoc.c):
+/* AsciiDoc documents and the Antora YAML scope they read (adoc_doc_links.rs):
  * via "asciidoc". */
 extern const cbm_doclink_resolver_t cbm_doclink_adoc_resolver;
 

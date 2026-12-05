@@ -573,9 +573,11 @@ TEST(doclinks_emits_in_file_then_target_id_order) {
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 int test_rst_resolver_regression(void);
+int test_adoc_resolver_regression(void);
 
 SUITE(doclinks) {
     RUN_TEST(rst_resolver_regression);
+    RUN_TEST(adoc_resolver_regression);
     /* Markdown strategies */
     RUN_TEST(doclinks_md_inline_link);
     RUN_TEST(doclinks_md_backtick_path);
