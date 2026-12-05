@@ -121,6 +121,9 @@ mod semantic_admission;
 #[path = "pipeline/semantic_candidates.rs"]
 mod semantic_candidates;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/semantic_edges/mod.rs"]
+mod semantic_edges;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/shell_pass.rs"]
 mod shell_pass;
 #[cfg(any(feature = "native-engine-abi", test))]
