@@ -20,4 +20,9 @@ unsafe extern "C" {
         key: *const c_char,
         value: *mut c_void,
     ) -> *mut c_void;
+    pub(super) fn cbm_ht_foreach(
+        table: *const HashTable,
+        visit: unsafe extern "C" fn(*const c_char, *mut c_void, *mut c_void),
+        context: *mut c_void,
+    );
 }

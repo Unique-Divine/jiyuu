@@ -48,7 +48,7 @@ fn first_named(node: Node<'_>) -> Option<Node<'_>> {
     node.named_children().next()
 }
 
-fn dunder(op: &CStr) -> Option<&'static CStr> {
+pub(crate) fn dunder(op: &CStr) -> Option<&'static CStr> {
     Some(match op.to_bytes() {
         b"+" => c"__add__",
         b"-" => c"__sub__",

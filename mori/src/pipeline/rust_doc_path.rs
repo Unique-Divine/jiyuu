@@ -6,27 +6,27 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
 
-const TYPE: i32 = 1;
-const VALUE: i32 = 2;
-const MACRO: i32 = 4;
+pub(super) const TYPE: i32 = 1;
+pub(super) const VALUE: i32 = 2;
+pub(super) const MACRO: i32 = 4;
 const NAMESPACES: [i32; 3] = [TYPE, VALUE, MACRO];
-const NONE: u8 = 0;
-const MODULE: u8 = 2;
-const EXTERNAL: u8 = 5;
-const GAP: u8 = 6;
+pub(super) const NONE: u8 = 0;
+pub(super) const MODULE: u8 = 2;
+pub(super) const EXTERNAL: u8 = 5;
+pub(super) const GAP: u8 = 6;
 const CAPACITY: usize = 8;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub(crate) struct Entity {
-    kind: u8,
-    via_import: bool,
-    weak: bool,
-    id: i32,
+    pub(super) kind: u8,
+    pub(super) via_import: bool,
+    pub(super) weak: bool,
+    pub(super) id: i32,
 }
 
 impl Entity {
-    fn new(kind: u8, id: i32) -> Self {
+    pub(super) fn new(kind: u8, id: i32) -> Self {
         Self {
             kind,
             id,
@@ -34,7 +34,7 @@ impl Entity {
         }
     }
 
-    fn weak(kind: u8) -> Self {
+    pub(super) fn weak(kind: u8) -> Self {
         Self {
             kind,
             weak: true,
@@ -42,7 +42,7 @@ impl Entity {
         }
     }
 
-    fn same(self, other: Self) -> bool {
+    pub(super) fn same(self, other: Self) -> bool {
         self.kind == other.kind
             && (matches!(self.kind, EXTERNAL | GAP) || self.id == other.id)
     }
@@ -51,21 +51,21 @@ impl Entity {
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub(crate) struct Candidates {
-    entities: [Entity; CAPACITY],
-    count: i32,
-    overflow: bool,
+    pub(super) entities: [Entity; CAPACITY],
+    pub(super) count: i32,
+    pub(super) overflow: bool,
 }
 
 impl Candidates {
-    fn entries(&self) -> &[Entity] {
+    pub(super) fn entries(&self) -> &[Entity] {
         &self.entities[..self.count as usize]
     }
 
-    fn empty(&self) -> bool {
+    pub(super) fn empty(&self) -> bool {
         self.count == 0 && !self.overflow
     }
 
-    fn add(&mut self, entity: Entity) {
+    pub(super) fn add(&mut self, entity: Entity) {
         if entity.kind == NONE {
             return;
         }
@@ -83,7 +83,7 @@ impl Candidates {
         }
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         for &entity in other.entries() {
             self.add(entity);
         }
@@ -104,18 +104,18 @@ impl Candidates {
 #[derive(Default)]
 #[repr(C)]
 pub(crate) struct Found {
-    namespaces: [Candidates; 3],
-    owners: Candidates,
-    ambiguous: bool,
+    pub(super) namespaces: [Candidates; 3],
+    pub(super) owners: Candidates,
+    pub(super) ambiguous: bool,
 }
 
 #[repr(C)]
 pub(crate) struct Context {
-    module: i32,
-    root: i32,
-    package: i32,
-    edition: i32,
-    import: bool,
+    pub(super) module: i32,
+    pub(super) root: i32,
+    pub(super) package: i32,
+    pub(super) edition: i32,
+    pub(super) import: bool,
 }
 
 type Name = *const c_char;
@@ -125,30 +125,33 @@ type NamePredicate = unsafe extern "C" fn(Name) -> bool;
 
 #[repr(C)]
 pub(crate) struct PathOps {
-    own: ScopeLookup,
-    textual_macro: unsafe extern "C" fn(*const c_void, Name, &mut Candidates),
-    globs: unsafe extern "C" fn(
+    pub(super) own: ScopeLookup,
+    pub(super) textual_macro:
+        unsafe extern "C" fn(*const c_void, Name, &mut Candidates),
+    pub(super) globs: unsafe extern "C" fn(
         *const c_void,
         Name,
         i32,
         &mut Candidates,
     ) -> GlobFlags,
-    external: unsafe extern "C" fn(*const c_void, Name, &mut Candidates) -> bool,
-    prelude: unsafe extern "C" fn(Name, i32) -> bool,
-    builtin: NamePredicate,
-    primitive: NamePredicate,
-    parents: unsafe extern "C" fn(*const c_void, i32, &mut Candidates),
-    root_member: ScopeLookup,
-    member:
+    pub(super) external:
+        unsafe extern "C" fn(*const c_void, Name, &mut Candidates) -> bool,
+    pub(super) prelude: unsafe extern "C" fn(Name, i32) -> bool,
+    pub(super) builtin: NamePredicate,
+    pub(super) primitive: NamePredicate,
+    pub(super) parents:
+        unsafe extern "C" fn(*const c_void, i32, &mut Candidates),
+    pub(super) root_member: ScopeLookup,
+    pub(super) member:
         unsafe extern "C" fn(*const c_void, Entity, Name, i32, &mut Candidates),
-    collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
-    block_import: unsafe extern "C" fn(*const c_void),
+    pub(super) collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
+    pub(super) block_import: unsafe extern "C" fn(*const c_void),
 }
 
 #[repr(C)]
-struct GlobFlags {
-    open: bool,
-    pending: bool,
+pub(super) struct GlobFlags {
+    pub(super) open: bool,
+    pub(super) pending: bool,
 }
 
 struct Lookup<'a> {
@@ -534,8 +537,8 @@ const VALUE_NS: i32 = 15;
 const MACRO_NS: i32 = 16;
 const PRIMITIVE: i32 = 17;
 
-const ITEM: u8 = 1;
-const MEMBER: u8 = 3;
+pub(super) const ITEM: u8 = 1;
+pub(super) const MEMBER: u8 = 3;
 
 fn namespaces(dis: i32) -> i32 {
     match dis {
@@ -576,45 +579,46 @@ fn matches_disambiguator(dis: i32, entity: Entity, kind: u8) -> bool {
 }
 
 #[repr(C)]
-struct TargetFacts {
-    path: Name,
-    prefix: Name,
-    suffix: Name,
-    label: Name,
-    product: bool,
-    external: bool,
+pub(super) struct TargetFacts {
+    pub(super) path: Name,
+    pub(super) prefix: Name,
+    pub(super) suffix: Name,
+    pub(super) label: Name,
+    pub(super) product: bool,
+    pub(super) external: bool,
 }
 
 #[repr(C)]
-struct GraphNode {
-    node: *const c_void,
-    path: Name,
-    label: Name,
+pub(super) struct GraphNode {
+    pub(super) node: *const c_void,
+    pub(super) path: Name,
+    pub(super) label: Name,
 }
 
 #[repr(C)]
 pub(crate) struct LinkContext {
-    dis: i32,
-    single: bool,
-    product: bool,
-    first: Name,
-    last: Name,
+    pub(super) dis: i32,
+    pub(super) single: bool,
+    pub(super) product: bool,
+    pub(super) first: Name,
+    pub(super) last: Name,
 }
 
 #[repr(C)]
 pub(crate) struct LinkOps {
-    find: unsafe extern "C" fn(*const c_void, i32, &mut Found),
-    collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
-    entity_kind: unsafe extern "C" fn(*const c_void, Entity) -> u8,
-    target: unsafe extern "C" fn(*const c_void, Entity) -> TargetFacts,
-    by_qn: unsafe extern "C" fn(*const c_void, Name) -> GraphNode,
-    hidden: unsafe extern "C" fn(*const c_void, i32, Name) -> bool,
-    local: unsafe extern "C" fn(*const c_void, Name) -> bool,
-    unowned: unsafe extern "C" fn(*const c_void) -> bool,
+    pub(super) find: unsafe extern "C" fn(*const c_void, i32, &mut Found),
+    pub(super) collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
+    pub(super) entity_kind: unsafe extern "C" fn(*const c_void, Entity) -> u8,
+    pub(super) target:
+        unsafe extern "C" fn(*const c_void, Entity) -> TargetFacts,
+    pub(super) by_qn: unsafe extern "C" fn(*const c_void, Name) -> GraphNode,
+    pub(super) hidden: unsafe extern "C" fn(*const c_void, i32, Name) -> bool,
+    pub(super) local: unsafe extern "C" fn(*const c_void, Name) -> bool,
+    pub(super) unowned: unsafe extern "C" fn(*const c_void) -> bool,
 }
 
 #[repr(i32)]
-enum Reason {
+pub(super) enum Reason {
     Missing = 0,
     Ambiguous = 1,
     External = 2,
@@ -624,10 +628,10 @@ enum Reason {
 
 #[repr(C)]
 pub(crate) struct Outcome {
-    target: *const c_void,
-    reason: Reason,
-    exact: bool,
-    local: bool,
+    pub(super) target: *const c_void,
+    pub(super) reason: Reason,
+    pub(super) exact: bool,
+    pub(super) local: bool,
 }
 
 impl Outcome {

@@ -4,7 +4,8 @@
 use super::{HashTable, c_bytes, cbm_ht_get, free, mark_cstr};
 pub(super) use crate::native_graph_buffer::Node;
 use crate::native_graph_buffer::{
-    cbm_gbuf_find_by_id, cbm_gbuf_find_by_name, cbm_gbuf_find_by_qn,
+    Edge, cbm_gbuf_find_by_id, cbm_gbuf_find_by_name, cbm_gbuf_find_by_qn,
+    cbm_gbuf_find_edges_by_source_type, cbm_pipeline_file_node,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::{null, null_mut};
@@ -33,15 +34,6 @@ impl Node {
     pub fn other_than(&self, source: Option<&[u8]>) -> bool {
         source.is_none() || self.qn() != source
     }
-}
-
-#[repr(C)]
-pub(crate) struct Edge {
-    id: i64,
-    source: i64,
-    pub target: i64,
-    kind: *const c_char,
-    pub properties: *const c_char,
 }
 
 #[repr(C)]
@@ -82,7 +74,7 @@ impl Buffer {
         let mut count = 0;
         let result = unsafe {
             cbm_gbuf_find_edges_by_source_type(
-                self,
+                std::ptr::from_ref(self).cast(),
                 id,
                 c"IMPORTS".as_ptr(),
                 &mut hits,
@@ -300,7 +292,7 @@ impl<'a> Resolution<'a> {
     pub fn file(&self, path: &[u8]) -> Option<&'a Node> {
         with_c_string(path, |path| unsafe {
             cbm_pipeline_file_node(
-                self.graph,
+                self.graph_ptr.cast(),
                 self.modules.project,
                 path.as_ptr(),
             )
@@ -379,11 +371,6 @@ unsafe extern "C" {
         path: *const c_char,
         name: *const c_char,
     ) -> *mut c_char;
-    pub(super) fn cbm_pipeline_file_node(
-        graph: *const Buffer,
-        project: *const c_char,
-        path: *const c_char,
-    ) -> *const Node;
     pub(super) fn cbm_gbuf_insert_edge(
         graph: *mut c_void,
         src: i64,
@@ -416,11 +403,4 @@ unsafe extern "C" {
     ) -> bool;
     fn cbm_node_props_generated(properties: *const c_char) -> bool;
     fn cbm_label_is_type_like(label: *const c_char) -> bool;
-    fn cbm_gbuf_find_edges_by_source_type(
-        graph: *const Buffer,
-        src: i64,
-        kind: *const c_char,
-        out: *mut *const *const Edge,
-        count: *mut c_int,
-    ) -> c_int;
 }

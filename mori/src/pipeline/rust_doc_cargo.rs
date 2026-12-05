@@ -19,44 +19,44 @@ const SOURCE: u8 = 1;
 const MANIFEST: u8 = 2;
 
 #[repr(C)]
-struct FileView {
-    path: *const c_char,
-    scope: *const c_char,
-    kind: u8,
-    test_path: bool,
-    first_module: i32,
-    module_count: i32,
-    first_decl: i32,
-    decl_count: i32,
+pub(super) struct FileView {
+    pub(super) path: *const c_char,
+    pub(super) scope: *const c_char,
+    pub(super) kind: u8,
+    pub(super) test_path: bool,
+    pub(super) first_module: i32,
+    pub(super) module_count: i32,
+    pub(super) first_decl: i32,
+    pub(super) decl_count: i32,
 }
 
 #[repr(C)]
-struct ModuleView {
-    name: *const c_char,
-    file: i32,
-    parent: i32,
-    path_attr: bool,
-    cfg_test: bool,
+pub(super) struct ModuleView {
+    pub(super) name: *const c_char,
+    pub(super) file: i32,
+    pub(super) parent: i32,
+    pub(super) path_attr: bool,
+    pub(super) cfg_test: bool,
 }
 
 #[repr(C)]
-struct DeclView {
-    name: *const c_char,
-    path: *const c_char,
-    module: i32,
-    cond_path: bool,
-    cfg_test: bool,
+pub(super) struct DeclView {
+    pub(super) name: *const c_char,
+    pub(super) path: *const c_char,
+    pub(super) module: i32,
+    pub(super) cond_path: bool,
+    pub(super) cfg_test: bool,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Reach {
-    root_package: i32,
-    package: i32,
-    roots: [i32; ROOTS_KEPT],
-    count: i32,
-    overflow: bool,
-    in_lib: bool,
+pub(super) struct Reach {
+    pub(super) root_package: i32,
+    pub(super) package: i32,
+    pub(super) roots: [i32; ROOTS_KEPT],
+    pub(super) count: i32,
+    pub(super) overflow: bool,
+    pub(super) in_lib: bool,
 }
 
 impl Default for Reach {
@@ -74,35 +74,36 @@ impl Default for Reach {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-enum DepKind {
+pub(super) enum DepKind {
     Module = 1,
     External,
     Gap,
 }
 
 #[repr(C)]
-struct DepView {
-    key: *const u8,
-    key_len: usize,
-    kind: DepKind,
-    module: i32,
+pub(super) struct DepView {
+    pub(super) key: *const u8,
+    pub(super) key_len: usize,
+    pub(super) kind: DepKind,
+    pub(super) module: i32,
 }
 
 #[repr(C)]
-struct Attachment {
-    child: i32,
-    decl: i32,
+pub(super) struct Attachment {
+    pub(super) child: i32,
+    pub(super) decl: i32,
 }
 
 #[repr(C)]
 pub(crate) struct CargoOps {
-    file: unsafe extern "C" fn(*const c_void, i32) -> FileView,
-    module: unsafe extern "C" fn(*const c_void, i32) -> ModuleView,
-    decl: unsafe extern "C" fn(*const c_void, i32) -> DeclView,
-    set_reach: unsafe extern "C" fn(*mut c_void, i32, Reach),
-    set_product: unsafe extern "C" fn(*mut c_void, i32, bool),
-    set_attachments: unsafe extern "C" fn(*mut c_void, *const Attachment, usize),
-    set_package: unsafe extern "C" fn(
+    pub(super) file: unsafe extern "C" fn(*const c_void, i32) -> FileView,
+    pub(super) module: unsafe extern "C" fn(*const c_void, i32) -> ModuleView,
+    pub(super) decl: unsafe extern "C" fn(*const c_void, i32) -> DeclView,
+    pub(super) set_reach: unsafe extern "C" fn(*mut c_void, i32, Reach),
+    pub(super) set_product: unsafe extern "C" fn(*mut c_void, i32, bool),
+    pub(super) set_attachments:
+        unsafe extern "C" fn(*mut c_void, *const Attachment, usize),
+    pub(super) set_package: unsafe extern "C" fn(
         *mut c_void,
         i32,
         i32,

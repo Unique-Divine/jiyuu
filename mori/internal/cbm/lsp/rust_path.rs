@@ -78,6 +78,13 @@ fn separator(path: &[u8]) -> Option<usize> {
     path.windows(2).position(|part| part == b"::")
 }
 
+pub(super) fn leaf(mut path: &[u8]) -> &[u8] {
+    while let Some(split) = separator(path) {
+        path = &path[split + 2..];
+    }
+    path
+}
+
 fn normalized(path: &[u8]) -> impl Iterator<Item = u8> + '_ {
     let mut bytes = path.iter().copied().peekable();
     std::iter::from_fn(move || match bytes.next()? {
@@ -311,7 +318,7 @@ unsafe extern "C" fn cbm_rust_path_resolve(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_normalize(
+pub(super) unsafe extern "C" fn cbm_rust_path_normalize(
     arena: *mut Arena,
     path: *const c_char,
 ) -> *const c_char {
@@ -340,15 +347,9 @@ unsafe extern "C" fn cbm_rust_path_leaf(path: *const c_char) -> *const c_char {
         return null();
     }
     // SAFETY: C supplies a terminated path and the result borrows that path.
-    let mut remain = unsafe { CStr::from_ptr(path) }.to_bytes();
-    let mut offset = 0;
-    while let Some(split) = separator(remain) {
-        let end = split + 2;
-        remain = &remain[end..];
-        offset += end;
-    }
-    // SAFETY: offset never advances past the terminator.
-    unsafe { path.add(offset) }
+    leaf(unsafe { CStr::from_ptr(path) }.to_bytes())
+        .as_ptr()
+        .cast()
 }
 
 fn skip_type_arguments(bytes: &[u8]) -> usize {

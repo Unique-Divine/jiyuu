@@ -66,7 +66,7 @@ fn materialized(
     edges
         .iter()
         .filter_map(|&edge| unsafe { edge.as_ref() })
-        .filter_map(|edge| unsafe { c_bytes(edge.properties) })
+        .filter_map(|edge| unsafe { c_bytes(edge.properties_json) })
         .any(|props| find(props, needle).is_some())
 }
 

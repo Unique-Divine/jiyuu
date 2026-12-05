@@ -1,6 +1,6 @@
 /*
  * doclink_py.c — the doc-link scope of a Python file: what the reST resolver
- * (src/pipeline/doc_links_rst.c) needs from Python sources to resolve Sphinx
+ * (src/pipeline/rst_doc_links.rs) needs from Python sources to resolve Sphinx
  * references the way Sphinx does.
  *
  *   I \t level \t module \t name \t alias   a package `__init__.py`'s top-level

@@ -13,48 +13,51 @@ const MAX_MEMBERS: usize = 63;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-enum NameRows {
+pub(crate) enum NameRows {
     Embeds,
     Methods,
 }
 
 #[repr(C)]
-struct RegistryOps {
-    name: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *const c_char,
-    find_type: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
-    alias: unsafe extern "C" fn(
+pub(crate) struct RegistryOps {
+    pub(crate) name:
+        unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *const c_char,
+    pub(crate) find_type:
+        unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    pub(crate) alias: unsafe extern "C" fn(
         *mut c_void,
         c_int,
         *const c_char,
         *const c_char,
         *const c_char,
     ),
-    names: unsafe extern "C" fn(
+    pub(crate) names: unsafe extern "C" fn(
         *mut c_void,
         c_int,
         NameRows,
         *const *const c_char,
         usize,
     ),
-    fields: unsafe extern "C" fn(
+    pub(crate) fields: unsafe extern "C" fn(
         *mut c_void,
         c_int,
         *const *const c_char,
         *const Type,
         usize,
     ),
-    parse_type: unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type,
+    pub(crate) parse_type:
+        unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type,
 }
 
 #[repr(C)]
-struct Input {
-    root: RawNode,
-    source: *const u8,
-    source_len: usize,
-    package: *const c_char,
-    context: *mut c_void,
-    ops: *const RegistryOps,
-    refine_interfaces: bool,
+pub(crate) struct Input {
+    pub(crate) root: RawNode,
+    pub(crate) source: *const u8,
+    pub(crate) source_len: usize,
+    pub(crate) package: *const c_char,
+    pub(crate) context: *mut c_void,
+    pub(crate) ops: *const RegistryOps,
+    pub(crate) refine_interfaces: bool,
 }
 
 struct Registry<'a> {
@@ -258,8 +261,7 @@ fn refine(registry: &Registry<'_>, root: Node<'_>, refine_interfaces: bool) {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_refine_registry_ast(input: *const Input) {
+pub(crate) unsafe fn mori_go_refine_registry_ast(input: *const Input) {
     // SAFETY: C lends the tree, source, package and callbacks for this call.
     let input = unsafe { &*input };
     let root = unsafe { BorrowedNode::from_root(&input.root) };

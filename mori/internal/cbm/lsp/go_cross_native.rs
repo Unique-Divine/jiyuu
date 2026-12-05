@@ -11,28 +11,28 @@ use crate::resolver::{
 
 // CBMResolvedCall from cbm.h.
 #[repr(C)]
-struct NativeCall {
-    caller: *const c_char,
-    callee: *const c_char,
-    strategy: *const c_char,
-    confidence: f32,
-    reason: *const c_char,
-    kind: u32,
-    site: SourceSite,
-    signature: *const c_char,
+pub(crate) struct NativeCall {
+    pub(crate) caller: *const c_char,
+    pub(crate) callee: *const c_char,
+    pub(crate) strategy: *const c_char,
+    pub(crate) confidence: f32,
+    pub(crate) reason: *const c_char,
+    pub(crate) kind: u32,
+    pub(crate) site: SourceSite,
+    pub(crate) signature: *const c_char,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct NativeIdentity {
-    qualified_name: *const c_char,
-    signature: *const c_char,
+pub(crate) struct NativeIdentity {
+    pub(crate) qualified_name: *const c_char,
+    pub(crate) signature: *const c_char,
 }
 
 #[repr(C)]
-struct Bytes {
-    data: *const u8,
-    len: usize,
+pub(crate) struct Bytes {
+    pub(crate) data: *const u8,
+    pub(crate) len: usize,
 }
 
 impl From<&CStr> for Bytes {
@@ -45,14 +45,14 @@ impl From<&CStr> for Bytes {
 }
 
 #[repr(C)]
-struct OutputRow {
-    caller: Bytes,
-    callee: Bytes,
-    strategy: Bytes,
-    signature: Bytes,
-    confidence: f32,
-    kind: u32,
-    site: SourceSite,
+pub(crate) struct OutputRow {
+    pub(crate) caller: Bytes,
+    pub(crate) callee: Bytes,
+    pub(crate) strategy: Bytes,
+    pub(crate) signature: Bytes,
+    pub(crate) confidence: f32,
+    pub(crate) kind: u32,
+    pub(crate) site: SourceSite,
 }
 
 impl From<&ResolvedCall> for OutputRow {
@@ -187,8 +187,7 @@ unsafe fn native_slice<'a, T>(items: *const T, count: usize) -> &'a [T] {
     unsafe { slice::from_raw_parts(items, count) }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_resolve_metadata(
+pub(crate) unsafe extern "C" fn mori_go_resolve_metadata(
     rows: *const NativeCall,
     count: usize,
     package: *const c_char,

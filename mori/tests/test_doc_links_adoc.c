@@ -1,6 +1,6 @@
 /*
  * test_doc_links_adoc.c — AsciiDoc documents -> Sections and MENTIONS edges
- * (doc_adoc.c, doc_links_adoc.c).
+ * (doc_adoc.c, adoc_doc_links.rs).
  *
  * Headings and delimited blocks, the tokens (include with the page's
  * attributes, attribute references, monospace spans), the Antora scope blob,
@@ -275,6 +275,73 @@ TEST(adoc_links_incremental) {
                   "    javadoc-root: \"xref:attachment$api\"\n"
                   "    Assertions: '{javadoc-root}/org.x/org/x/Calc.html[Calc]'\n");
     ASSERT_EQ(dm_step(repo, db, full_db, "attribute change", CBM_INCREMENTAL_ROUTE_FORCED_FULL), 0);
+    th_cleanup(tmp);
+    PASS();
+}
+
+int test_adoc_resolver_regression(void) {
+    char tmp[] = "/tmp/cbm_dladoc_parity_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char repo[512];
+    char rust_db[512];
+    snprintf(repo, sizeof(repo), "%s/repo", tmp);
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    adoc_write_repo(repo, FIRST_TESTS);
+    th_write_file(TH_PATH(repo, "docs/modules/ROOT/pages/empty.adoc"), "");
+    char attribute[2201];
+    memset(attribute, 'x', sizeof(attribute) - 1);
+    attribute[sizeof(attribute) - 1] = '\0';
+    char page[4096];
+    snprintf(page, sizeof(page),
+             "= Parity\n\n"
+             "include::example$java/example/FirstTests.java[tag=user_guide]\n"
+             "include::example$java/example/FirstTests.java[tags=!skip;user_guide;*]\n"
+             "include::example$java/example/FirstTests.java[tag=missing]\n"
+             "include::example$java/example/FirstTests.java[lines=4..-1]\n"
+             "include::example$java/example/FirstTests.java[lines=5..3]\n"
+             "include::example$java/example/FirstTests.java[role=%s]\n"
+             "include::example$java/example/Missing.java[]\n"
+             "include::../../../../../../outside.java[]\n"
+             "Include {Assertions} and {assertEquals}.\n",
+             attribute);
+    th_write_file(TH_PATH(repo, "docs/modules/ROOT/pages/parity.adoc"), page);
+
+    dm_ship_held_families();
+    int rust_result = dm_index(repo, rust_db, NULL);
+    cbm_doclink_test_reset_ships();
+    ASSERT_EQ(rust_result, 0);
+
+    char *state = dm_doclink_state_in_order(rust_db, true);
+    ASSERT_NOT_NULL(state);
+    const char *inverted = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:7 include");
+    const char *oversized = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:8 include");
+    const char *missing = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:9 include");
+    ASSERT_NOT_NULL(inverted);
+    ASSERT_NOT_NULL(oversized);
+    ASSERT_NOT_NULL(missing);
+    ASSERT_TRUE(inverted < oversized && oversized < missing);
+    free(state);
+
+    const char *src = "docs.modules.ROOT.pages.parity.Parity";
+    ASSERT_TRUE(adoc_edge(rust_db, src, "example.FirstTests.addition",
+                          "\"line\":3,\"count\":2,\"target_lines\":[7,9]"));
+    ASSERT_TRUE(adoc_edge(rust_db, src, "docs.src.test.java.example.FirstTests.java.__file__",
+                          "\"line\":5"));
+    ASSERT_TRUE(adoc_edge(rust_db, src, "org.x.Assertions.assertEquals",
+                          "\"syntax\":\"attribute\""));
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/modules/ROOT/pages/parity.adoc' "
+                               "AND reason='unparseable'"), 2);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/modules/ROOT/pages/parity.adoc' "
+                               "AND reason='unparseable' AND length(raw)>=2048"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/modules/ROOT/pages/parity.adoc' "
+                               "AND reason='missing'"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/modules/ROOT/pages/empty.adoc'"), 0);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"), 11);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"), 3);
     th_cleanup(tmp);
     PASS();
 }

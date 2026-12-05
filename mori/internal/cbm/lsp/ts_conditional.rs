@@ -334,7 +334,7 @@ unsafe extern "C" fn cbm_rust_ts_eval_conditional(
     .evaluate(ty, depth)
 }
 
-const ALIAS: u32 = 15;
+pub(crate) const ALIAS: u32 = 15;
 const CONDITIONAL: u32 = 26;
 const MAX_REGISTRY_ALIASES: usize = 16;
 
@@ -343,7 +343,7 @@ type EvaluateConditional =
 type ReadAlias = unsafe extern "C" fn(*const RegisteredType) -> *const c_char;
 
 unsafe extern "C" {
-    fn cbm_type_resolve_alias(ty: Type) -> Type;
+    pub(crate) fn cbm_type_resolve_alias(ty: Type) -> Type;
 }
 
 /// # Safety

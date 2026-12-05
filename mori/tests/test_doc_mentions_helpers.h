@@ -176,7 +176,7 @@ static inline void dm_row(const char *db, const char *rel, const char *raw, char
  * of the same tree (full and incremental, one worker and several) must agree
  * on byte for byte. The caller frees it; NULL when the database cannot be
  * read. */
-static inline char *dm_doclink_state(const char *db) {
+static inline char *dm_doclink_state_in_order(const char *db, bool emission_order) {
     sqlite3 *h = NULL;
     if (sqlite3_open_v2(db, &h, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
         sqlite3_close(h);
@@ -186,13 +186,16 @@ static inline char *dm_doclink_state(const char *db) {
     size_t len = 0;
     char *buf = malloc(cap);
     buf[0] = '\0';
-    const char *queries[] = {
-        "SELECT 'E ' || s.qualified_name || ' -> ' || t.qualified_name || ' ' || e.properties "
-        "FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
-        "WHERE e.type = 'MENTIONS' ORDER BY 1",
-        "SELECT 'R ' || rel_path || ':' || line || ' ' || syntax || ' [' || raw || '] ' || reason "
-        "FROM doc_link_unresolved ORDER BY 1",
-    };
+    char edge_query[256];
+    char row_query[256];
+    snprintf(edge_query, sizeof(edge_query),
+             "SELECT 'E ' || s.qualified_name || ' -> ' || t.qualified_name || ' ' || e.properties "
+             "FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+             "WHERE e.type = 'MENTIONS' ORDER BY %s", emission_order ? "e.id" : "1");
+    snprintf(row_query, sizeof(row_query),
+             "SELECT 'R ' || rel_path || ':' || line || ' ' || syntax || ' [' || raw || '] ' || reason "
+             "FROM doc_link_unresolved ORDER BY %s", emission_order ? "rowid" : "1");
+    const char *queries[] = {edge_query, row_query};
     for (size_t q = 0; q < sizeof(queries) / sizeof(queries[0]); q++) {
         sqlite3_stmt *st = NULL;
         if (sqlite3_prepare_v2(h, queries[q], -1, &st, NULL) != SQLITE_OK) {
@@ -214,6 +217,10 @@ static inline char *dm_doclink_state(const char *db) {
     }
     sqlite3_close(h);
     return buf;
+}
+
+static inline char *dm_doclink_state(const char *db) {
+    return dm_doclink_state_in_order(db, false);
 }
 
 /* Remove a database and its sidecars. */

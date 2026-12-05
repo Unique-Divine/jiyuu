@@ -1,0 +1,172 @@
+//! Extract signatures from Kotlin function and constructor declarations.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::{mem, ptr};
+
+use crate::go_eval::native::{Type, cbm_type_func, cbm_type_unknown};
+use crate::kotlin_type_node::{
+    KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
+};
+use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
+
+unsafe extern "C" {
+    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
+    fn cbm_type_is_unknown(ty: Type) -> bool;
+}
+
+pub(crate) fn child_kind<'tree>(
+    parent: BorrowedNode<'tree>,
+    kind: &CStr,
+) -> Option<BorrowedNode<'tree>> {
+    parent.indexed_children().find(|child| child.kind() == kind)
+}
+
+pub(crate) fn type_kind(node: BorrowedNode<'_>) -> bool {
+    matches!(
+        node.kind().to_bytes(),
+        b"user_type"
+            | b"nullable_type"
+            | b"non_nullable_type"
+            | b"parenthesized_type"
+            | b"type"
+    )
+}
+
+/// # Safety
+///
+/// The caller lends a live context and two nodes from its source tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_kotlin_extension_receiver_text(
+    ctx: *mut KotlinContext,
+    function: &RawNode,
+    name: &RawNode,
+) -> *mut c_char {
+    if function.is_null() || name.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: Both nodes belong to the live declaration tree.
+    let (function, name) = unsafe {
+        (
+            BorrowedNode::from_root(function),
+            BorrowedNode::from_root(name),
+        )
+    };
+    let receiver = function.field(c"receiver").or_else(|| {
+        // The pinned grammar inlines the receiver before the function name.
+        let name_start = name.range().start;
+        function
+            .named_children()
+            .take_while(|child| child.range().start < name_start)
+            .find(|&child| type_kind(child))
+    });
+    receiver.map_or(ptr::null_mut(), |node| {
+        // SAFETY: The receiver borrows the same tree and source context.
+        unsafe { cbm_kotlin_type_node_text(ctx, node.as_raw()) }
+    })
+}
+
+fn return_type_node(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    function.field(c"type").or_else(|| {
+        let after_parameters =
+            child_kind(function, c"function_value_parameters")
+                .map_or(0, |node| node.range().end);
+        function
+            .named_children()
+            .skip_while(|child| child.range().start < after_parameters)
+            .take_while(|child| {
+                !matches!(child.kind().to_bytes(), b"function_body" | b"block")
+            })
+            .find(|&child| type_kind(child) || child.kind() == c"function_type")
+    })
+}
+
+// The context and arena are live. The function borrows the context's tree.
+unsafe fn parameter_types(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    function: BorrowedNode<'_>,
+) -> *mut Type {
+    let Some(parameters) = function
+        .field(c"parameters")
+        .or_else(|| child_kind(function, c"function_value_parameters"))
+    else {
+        return ptr::null_mut();
+    };
+    let count = parameters.named_child_count() as usize;
+    if count == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: One slot per child and one terminator fit in this allocation.
+    unsafe {
+        let types = cbm_arena_alloc(arena, (count + 1) * mem::size_of::<Type>())
+            .cast::<Type>();
+        if types.is_null() {
+            return types;
+        }
+        let mut written = 0;
+        for parameter in parameters.named_children().filter(|child| {
+            matches!(child.kind().to_bytes(), b"parameter" | b"class_parameter")
+        }) {
+            // The grammar variants use a field or one of these direct children.
+            let node = parameter.field(c"type").or_else(|| {
+                [c"type", c"nullable_type", c"user_type", c"function_type"]
+                    .into_iter()
+                    .find_map(|kind| child_kind(parameter, kind))
+            });
+            let ty = node.map_or_else(
+                || cbm_type_unknown(),
+                |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
+            );
+            types.add(written).write(ty);
+            written += 1;
+        }
+        if written == 0 {
+            return ptr::null_mut();
+        }
+        types.add(written).write(ptr::null());
+        cbm_ffi_mark_written(
+            types.cast(),
+            (written + 1) * mem::size_of::<Type>(),
+        );
+        types
+    }
+}
+
+/// # Safety
+///
+/// The caller lends the context and its arena. A non-null declaration
+/// belongs to the live tree parsed from the context's source.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_kotlin_ast_signature(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    declaration: &RawNode,
+) -> Type {
+    // SAFETY: The node borrows the live tree. All allocated type records and
+    // arrays belong to the context's arena.
+    unsafe {
+        let mut params = ptr::null_mut();
+        let mut returns = ptr::null_mut();
+        if !declaration.is_null() {
+            let function = BorrowedNode::from_root(declaration);
+            params = parameter_types(ctx, arena, function);
+            if function.kind() != c"secondary_constructor"
+                && let Some(node) = return_type_node(function)
+            {
+                let ty = cbm_kotlin_parse_type_node(ctx, arena, node.as_raw());
+                if !cbm_type_is_unknown(ty) {
+                    let bytes = 2 * mem::size_of::<Type>();
+                    returns = cbm_arena_alloc(arena, bytes).cast::<Type>();
+                    if returns.is_null() {
+                        return ptr::null();
+                    }
+                    returns.write(ty);
+                    returns.add(1).write(ptr::null());
+                    cbm_ffi_mark_written(returns.cast(), bytes);
+                }
+            }
+        }
+        cbm_type_func(arena.cast(), ptr::null(), params, returns)
+    }
+}

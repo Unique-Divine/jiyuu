@@ -1,6 +1,6 @@
 /*
  * doclink_rst.c — reStructuredText documents: their sections, and the code
- * their text names (the extraction half; src/pipeline/doc_links_rst.c
+ * their text names (the extraction half; src/pipeline/rst_doc_links.rs
  * resolves).
  *
  * Structure: the field test's line model (H3 RstDoc) with CPython's str

@@ -242,10 +242,10 @@ extern const cbm_doclink_resolver_t cbm_doclink_cs_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_md_resolver;
 /* PDF documents (doc_links_pdf.c): via "pdf". */
 extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;
-/* reStructuredText documents and the Python scope they read (doc_links_rst.c):
+/* reStructuredText documents and the Python scope they read (rst_doc_links.rs):
  * via "rst". */
 extern const cbm_doclink_resolver_t cbm_doclink_rst_resolver;
-/* AsciiDoc documents and the Antora YAML scope they read (doc_links_adoc.c):
+/* AsciiDoc documents and the Antora YAML scope they read (adoc_doc_links.rs):
  * via "asciidoc". */
 extern const cbm_doclink_resolver_t cbm_doclink_adoc_resolver;
 
@@ -274,8 +274,7 @@ bool cbm_doclink_md_test_path(const char *path);
  * without a clock. Test builds only. */
 void cbm_doclink_cs_test_work_reset(void);
 uint64_t cbm_doclink_cs_test_work(void);
-/* The buckets the index build walked to empty its per-file scratch table
- * (reset with the work above). */
+/* The node pass's scratch-table work (reset with the work above). */
 uint64_t cbm_doclink_cs_test_scratch_work(void);
 /* Test seam (doc_links.c): the nth MENTIONS edge insert from now on fails as
  * if memory ran out (0: none). */

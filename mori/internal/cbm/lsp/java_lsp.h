@@ -102,7 +102,7 @@ typedef struct {
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
 
-    /* java_receiver_is_external's answers for the packages probed so far
+    /* External receiver classification results for the packages probed so far
      * (a few per file), so each costs one registry walk. */
     const char *ext_memo_pkg[JAVA_EXT_MEMO];
     bool ext_memo_val[JAVA_EXT_MEMO];
@@ -130,6 +130,10 @@ const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node);
  * scoped_type_identifier, void_type, integral_type, ...) into a CBMType. */
 const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node);
 
+/* Parse a type spelling stored in a Java definition's signature. */
+const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const char *parent_class,
+                                         const char *module_qn, const CBMTypeRegistry *reg);
+
 /* Process a Java statement, binding any declared variables/parameters into
  * the current scope. */
 void java_process_statement(JavaLSPContext *ctx, TSNode node);
@@ -137,7 +141,6 @@ void java_process_statement(JavaLSPContext *ctx, TSNode node);
 /* Resolve a Java type name (bare or qualified) against the current scope
  * (imports + java.lang + same package). Returns the registered FQN or NULL. */
 const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name);
-
 /* Lookup a method on a class, walking the super-chain and implemented
  * interfaces. Returns the matched function or NULL. */
 const CBMRegisteredFunc *java_lookup_method(JavaLSPContext *ctx, const char *class_qn,

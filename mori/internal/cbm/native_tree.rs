@@ -124,6 +124,10 @@ impl Drop for TreeCursor {
 }
 
 impl RawNode {
+    pub(crate) fn identity(self) -> *const c_void {
+        self.id
+    }
+
     pub(crate) const NULL: Self = Self {
         context: [0; 4],
         id: std::ptr::null(),
@@ -198,6 +202,11 @@ impl RawNode {
         unsafe { cbm_ffi_ts_node_named_child_count(&self) }
     }
 
+    pub(crate) unsafe fn is_named(self) -> bool {
+        // SAFETY: The caller lends a node in a live tree.
+        unsafe { cbm_ffi_ts_node_is_named(&self) }
+    }
+
     pub(crate) unsafe fn named_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The count and yielded children belong to the same live tree.
         // Avoid allocating a cursor stack for leaf nodes.
@@ -206,7 +215,7 @@ impl RawNode {
                 .then(|| self.children())
                 .into_iter()
                 .flatten()
-                .filter(|child| cbm_ffi_ts_node_is_named(child))
+                .filter(|child| child.is_named())
         }
     }
 
@@ -350,6 +359,11 @@ impl<'tree> BorrowedNode<'tree> {
         &self.raw
     }
 
+    pub(crate) fn child_count(self) -> u32 {
+        // SAFETY: This node belongs to the live tree borrow.
+        unsafe { cbm_ffi_ts_node_child_count(self.as_raw()) }
+    }
+
     pub(crate) fn is_named(self) -> bool {
         // SAFETY: This node belongs to the live tree borrow.
         unsafe { cbm_ffi_ts_node_is_named(self.as_raw()) }
@@ -357,6 +371,11 @@ impl<'tree> BorrowedNode<'tree> {
 
     pub(crate) fn unnamed_children(self) -> impl Iterator<Item = Self> {
         self.children().filter(|child| !child.is_named())
+    }
+
+    pub(crate) fn named_child_count(self) -> u32 {
+        // SAFETY: The node belongs to the live tree borrow.
+        unsafe { cbm_ffi_ts_node_named_child_count(self.as_raw()) }
     }
 
     pub(crate) fn named_children(self) -> impl Iterator<Item = Self> {

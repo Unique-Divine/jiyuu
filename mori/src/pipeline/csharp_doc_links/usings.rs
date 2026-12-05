@@ -1,10 +1,13 @@
 //! Select and visit namespace and static using directives in declaration order.
 
+mod index;
+
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::slice;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct NameScope {
     name: *const c_char,
     scope: c_int,

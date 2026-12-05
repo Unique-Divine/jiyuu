@@ -7,7 +7,7 @@
  * callable (pass_complexity), edge certainty (CALLS vs CALL_REFERENCE vs
  * USAGE), dead code, TESTS linkage, SIMILAR_TO duplication, missed files.
  * Tier 1 (computed here, cached): per-file churn from `git log` (same
- * bounds as pass_githistory: 1 year, ≤10k commits), churn × complexity.
+ * bounds as git_history.rs: 1 year, ≤10k commits), churn × complexity.
  * History: one snapshot per indexed_at appended to a sidecar JSONL in the
  * cache dir, so the dashboard can show trends across reindexes.
  */

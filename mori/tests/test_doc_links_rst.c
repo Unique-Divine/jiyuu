@@ -1,6 +1,6 @@
 /*
  * test_doc_links_rst.c — reStructuredText documents -> Sections and MENTIONS
- * edges (doclink_rst.c, doclink_py.c, doc_links_rst.c).
+ * edges (doclink_rst.c, doclink_py.c, rst_doc_links.rs).
  *
  * The line model (titles, literal blocks, directives, comments), the tokens
  * and their resolution contexts, the Python scope blob (package re-exports,
@@ -593,6 +593,67 @@ TEST(rst_section_text_cut) {
         ASSERT_STR_EQ(t->docstring, want);
         cbm_free_result(r);
     }
+    PASS();
+}
+
+int test_rst_resolver_regression(void) {
+    char tmp[] = "/tmp/cbm_dlrst_parity_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char repo[512];
+    char rust_db[512];
+    snprintf(repo, sizeof(repo), "%s/repo", tmp);
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    rst_write_repo(repo, "from .base import Model\n"
+                         "from .other import Model\n"
+                         "from .sub.thing import helper as aid\n");
+    th_write_file(TH_PATH(repo, "docs/empty.rst"), "");
+    char target[2201];
+    memset(target, 'x', sizeof(target) - 1);
+    target[sizeof(target) - 1] = '\0';
+    char page[4096];
+    snprintf(page, sizeof(page),
+             "Parity\n======\n\n"
+             ":func:`pkg.aid`, :class:`pkg.Model`, :class:`pkg.Model`.\n\n"
+             ":class:`Model`, :class:`pkg.Missing`, :class:`!pkg.Model`.\n\n"
+             ".. literalinclude:: ../pkg/views.py\n"
+             "   :lines: 2-\n\n"
+             ":class:`pkg.%.1024s`\n\n"
+             ":class:`pkg.%s`\n", target, target);
+    th_write_file(TH_PATH(repo, "docs/parity.rst"), page);
+
+    dm_ship_held_families();
+    int rust_result = dm_index(repo, rust_db, NULL);
+    cbm_doclink_test_reset_ships();
+    ASSERT_EQ(rust_result, 0);
+
+    char *state = dm_doclink_state_in_order(rust_db, true);
+    ASSERT_NOT_NULL(state);
+    const char *ambiguous = strstr(state, "R docs/parity.rst:6 role [:class:`Model`");
+    const char *bounded = strstr(state, "R docs/parity.rst:11 role [:class:`pkg.x");
+    const char *oversized = strstr(state, "R docs/parity.rst:13 role [:class:`pkg.x");
+    ASSERT_NOT_NULL(ambiguous);
+    ASSERT_NOT_NULL(bounded);
+    ASSERT_NOT_NULL(oversized);
+    ASSERT_TRUE(ambiguous < bounded && bounded < oversized);
+    free(state);
+
+    ASSERT_TRUE(rst_edge(rust_db, "docs.parity.Parity", "pkg.base.Model",
+                         "\"line\":4,\"count\":2"));
+    ASSERT_TRUE(rst_edge(rust_db, "docs.parity.Parity", "pkg.views.View.dispatch",
+                         "\"target_lines\":[2,3]"));
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='ambiguous'"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='unparseable' "
+                               "AND length(raw)>=4096"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='missing' "
+                               "AND length(raw)>2048"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/empty.rst'"), 0);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"), 16);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"), 6);
+    th_cleanup(tmp);
     PASS();
 }
 

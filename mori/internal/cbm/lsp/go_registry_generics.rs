@@ -15,38 +15,39 @@ type Node<'tree> = BorrowedNode<'tree>;
 const MAX_TYPE_PARAMS: usize = 15;
 
 #[repr(C)]
-struct Function {
-    row: c_int,
-    signature: Type,
+pub(crate) struct Function {
+    pub(crate) row: c_int,
+    pub(crate) signature: Type,
 }
 
 #[repr(C)]
-struct Replacement {
-    names: Names,
-    name_count: usize,
-    params: Types,
-    param_count: usize,
-    returns: Types,
-    return_count: usize,
+pub(crate) struct Replacement {
+    pub(crate) names: Names,
+    pub(crate) name_count: usize,
+    pub(crate) params: Types,
+    pub(crate) param_count: usize,
+    pub(crate) returns: Types,
+    pub(crate) return_count: usize,
 }
 
 #[repr(C)]
-struct Operations {
-    find: unsafe extern "C" fn(*mut c_void, *const c_char) -> Function,
-    parse:
+pub(crate) struct Operations {
+    pub(crate) find:
+        unsafe extern "C" fn(*mut c_void, *const c_char) -> Function,
+    pub(crate) parse:
         unsafe extern "C" fn(*mut c_void, *const RawNode, Names, usize) -> Type,
-    set: unsafe extern "C" fn(*mut c_void, c_int, *const Replacement),
+    pub(crate) set: unsafe extern "C" fn(*mut c_void, c_int, *const Replacement),
 }
 
 #[repr(C)]
-struct Input {
-    root: RawNode,
-    source: *const u8,
-    source_len: usize,
-    module: *const c_char,
-    arena: *mut c_void,
-    context: *mut c_void,
-    ops: *const Operations,
+pub(crate) struct Input {
+    pub(crate) root: RawNode,
+    pub(crate) source: *const u8,
+    pub(crate) source_len: usize,
+    pub(crate) module: *const c_char,
+    pub(crate) arena: *mut c_void,
+    pub(crate) context: *mut c_void,
+    pub(crate) ops: *const Operations,
 }
 
 struct Registry<'a> {
@@ -277,8 +278,7 @@ fn refine(registry: &Registry<'_>, root: Node<'_>) {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_refine_generics(input: *const Input) {
+pub(crate) unsafe fn mori_go_refine_generics(input: *const Input) {
     // SAFETY: The host lends this input, source, and AST for the call.
     let input = unsafe { &*input };
     let root = unsafe { BorrowedNode::from_root(&input.root) };

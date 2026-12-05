@@ -4332,6 +4332,26 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     return 0;
 }
 
+int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
+    return mori_pipeline_githistory_apply(ctx->gbuf, ctx->project_name, result);
+}
+
+int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
+    cbm_log_info("pass.start", "pass", "githistory");
+
+    cbm_githistory_result_t result = {0};
+    cbm_pipeline_githistory_compute(ctx->repo_path, &result);
+    int edge_count = 0;
+    if (result.count > 0 || result.file_temporal_count > 0) {
+        edge_count = cbm_pipeline_githistory_apply(ctx, &result);
+    }
+    free(result.couplings);
+    free(result.file_temporal);
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result.commit_count),
+                 "edges", itoa_buf(edge_count));
+    return 0;
+}
+
 /* Run githistory pass. */
 static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     if (p->frozen) {

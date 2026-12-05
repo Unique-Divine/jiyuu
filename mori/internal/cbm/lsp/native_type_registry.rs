@@ -32,10 +32,30 @@ pub(crate) struct RegisteredFunc {
     _opaque: [u8; 0],
 }
 
+// Other modules still declare cbm_arena_strndup with an untyped `*mut c_void`
+// arena; this block names the same C arena as `Arena`. Both pass a pointer to
+// one C struct, so the ABI is identical. Issues 790 and 864 track declaring
+// each shared extern once and dropping these allowances.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     /// Returns `n` bytes from `arena`, or NULL for a NULL arena, a zero size,
     /// or a failed allocation.
     pub(crate) fn cbm_arena_alloc(arena: *mut Arena, n: usize) -> *mut c_void;
+    pub(crate) fn cbm_arena_strndup(
+        arena: *mut Arena,
+        text: *const c_char,
+        len: usize,
+    ) -> *mut c_char;
+
+    pub(crate) fn cbm_arena_strdup(
+        arena: *mut Arena,
+        name: *const c_char,
+    ) -> *mut c_char;
+
+    pub(crate) fn cbm_registry_finalize_into(
+        registry: *mut TypeRegistry,
+        arena: *mut Arena,
+    );
 
     // The registry owns the returned rows; callers keep it alive while they
     // borrow them.
@@ -52,6 +72,14 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         qn: *const c_char,
     ) -> *const RegisteredFunc;
+    pub(crate) fn cbm_registry_first_own_func(
+        registry: *mut TypeRegistry,
+        qn: *const c_char,
+    ) -> *mut RegisteredFunc;
+    pub(crate) fn cbm_registry_first_own_type(
+        registry: *mut TypeRegistry,
+        qn: *const c_char,
+    ) -> *mut RegisteredType;
     pub(crate) fn cbm_registry_lookup_symbol(
         registry: *const TypeRegistry,
         package: *const c_char,

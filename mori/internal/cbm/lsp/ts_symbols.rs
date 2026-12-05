@@ -19,15 +19,19 @@ use crate::ts_type_text::ffi::{
 
 #[repr(C)]
 pub(crate) struct Scope {
-    parent: *const Scope,
+    pub(crate) parent: *const Scope,
 }
 
+// The PHP resolver modules declare cbm_scope_lookup with an untyped
+// `*const c_void` scope; this module names the same C `CBMScope` as `Scope`.
+// Both are pointers to one C struct, so the ABI is identical.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_scope_lookup(
         scope: *const c_void,
         name: *const c_char,
     ) -> Type;
-    fn cbm_scope_lookup_local(
+    pub(crate) fn cbm_scope_lookup_local(
         scope: *const Scope,
         name: *const c_char,
     ) -> *const c_void;

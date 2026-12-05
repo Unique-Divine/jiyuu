@@ -1776,6 +1776,332 @@ TEST(clsp_lambda_body_inference) {
     PASS();
 }
 
+static int check_clsp_builtin_names(const char *const *names, bool expected,
+                                    bool (*check)(const char *)) {
+    for (int i = 0; names[i]; i++) {
+        ASSERT_EQ(check(names[i]), expected);
+    }
+    return 0;
+}
+
+TEST(clsp_builtin_type_spellings) {
+    const char *known[] = {
+        "int", "char", "short", "long", "float", "double", "void", "bool",
+        "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+        "wchar_t", "char16_t", "char32_t", "char8_t", "unsigned", "signed", NULL,
+    };
+    const char *other[] = {"", "_Bool", "const int", "unsigned int", "std::size_t", "int128_t",
+                           "SIZE_T", "int ", "int8_typedef", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_type), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_type);
+}
+
+TEST(clsp_builtin_function_spellings) {
+    const char *known[] = {
+        "__builtin_expect", "__builtin_unreachable", "__builtin_offsetof",
+        "__builtin_va_start", "__builtin_va_end", "__builtin_va_arg",
+        "sizeof", "alignof", "_Alignof", "typeof", "decltype", "static_assert",
+        "_Static_assert", NULL,
+    };
+    const char *other[] = {"", "strlen", "memcpy", "__builtin_memcpy", "__builtin_expect_with_probability",
+                           "va_start", "Sizeof", "scope.typeof", "sizeof ", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_func), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_func);
+}
+
+typedef struct {
+    const char *input;
+    const char *expected;
+} CQnCase;
+
+static int check_clsp_qualified_names(const CQnCase *cases, size_t count) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < count; i++) {
+        ASSERT_STR_EQ(cbm_c_lsp_test_build_qn(&arena, cases[i].input), cases[i].expected);
+    }
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(clsp_qualified_name_separators) {
+    const CQnCase cases[] = {
+        {NULL, NULL}, {"", ""}, {"leaf", "leaf"}, {"ns::item::leaf", "ns.item.leaf"},
+        {"::root::Name", ".root.Name"}, {"A:::B:C", "A.:B:C"}, {"\xff::Name", "\xff.Name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_inline_abi_names) {
+    const CQnCase cases[] = {
+        {"std::__1::string", "stdstring"},
+        {"std::__cxx11::basic_string", "stdbasic_string"},
+        {"std::__gnu_cxx::iterator", "stditerator"},
+        {"std::__detail::node", "std.__detail.node"},
+        {"std::__11::string", "std.__11.string"},
+        {"std::__1", "std.__1"},
+        {"__1::leaf", "__1.leaf"},
+        {"std::__1::", "std"},
+        {"std::__1::__cxx11::name", "std__cxx11.name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_unavailable_arena) {
+    const char *input = "ns::item";
+    CBMArena closed = {0};
+    ASSERT(cbm_c_lsp_test_build_qn(&closed, input) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(NULL, input) == input);
+    PASS();
+}
+
+TEST(clsp_dedup_hashes) {
+    const struct {
+        const char *caller;
+        const char *type;
+        const char *member;
+        uint64_t hash;
+    } cases[] = {
+        {NULL, "", "", UINT64_C(0x44bd24d473ccebb4)},
+        {NULL, "project.Ops", "open", UINT64_C(0xecfd964f309de6f3)},
+        {"", "", "", UINT64_C(0x6b3d2f4f170b614a)},
+        {"f\xff", "Ty", "field", UINT64_C(0xf94e83388ed0b34e)},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint64_t hash = cbm_c_lsp_test_dedup_hash(cases[i].caller, cases[i].type, cases[i].member);
+        ASSERT(hash == cases[i].hash);
+    }
+    PASS();
+}
+
+TEST(clsp_dedup_collision_and_growth) {
+    CBMCLSPTestSet set = {0};
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023));
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1023 + i * 1024, false));
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 716);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
+
+    // A duplicate can trigger growth before lookup without adding a row.
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1023, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 716);
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, 1023 + i * 1024));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
+    cbm_c_lsp_test_dedup_free(&set);
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
+    PASS();
+}
+
+TEST(clsp_dedup_failed_allocation) {
+    CBMCLSPTestSet set = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1));
+    for (uint64_t hash = 1; hash <= 716; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, hash, false));
+
+    uint64_t *original = set.slots;
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 717, true));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT(set.slots == original);
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 717);
+    for (uint64_t hash = 1; hash <= 717; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash));
+
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 718, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 718);
+    cbm_c_lsp_test_dedup_free(&set);
+    PASS();
+}
+
+TEST(clsp_type_first_duplicate_and_growth) {
+    char duplicate[] = "A";
+    CBMRegisteredType types[] = {
+        {.qualified_name = "A"}, {.qualified_name = "I"},
+        {.qualified_name = duplicate}, {.qualified_name = "Q"},
+    };
+    CBMTypeRegistry reg = {.types = types, .type_count = 4};
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), -1);
+
+    // A, I, Q, and Y share their low hash bits at both capacities.
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 4);
+    ASSERT_EQ(index.count, 2);
+
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 2);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 8);
+    ASSERT_EQ(index.count, 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "I"), 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(index.count, 3);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 3);
+    cbm_arena_destroy(&scratch);
+    PASS();
+}
+
+TEST(clsp_type_first_allocation_fallback) {
+    CBMRegisteredType types[] = {
+        {.qualified_name = "A"}, {.qualified_name = "I"},
+        {.qualified_name = "A"}, {.qualified_name = "Q"},
+    };
+    CBMTypeRegistry reg = {.types = types, .type_count = 4};
+    CBMArena closed = {0};
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
+
+    ASSERT_FALSE(cbm_c_lsp_test_type_first_alloc(&index, &closed, 4));
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    cbm_c_lsp_test_type_first_note(&index, &closed, &reg, 2);
+    ASSERT_EQ(index.cap, 0);
+    ASSERT_EQ(index.count, 2);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    cbm_arena_destroy(&scratch);
+    PASS();
+}
+
+static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
+                                  const CBMType *expected) {
+    ASSERT(cbm_type_equal(cbm_c_lsp_test_parse_return_type_text(arena, text, module), expected));
+    return 0;
+}
+
+TEST(clsp_return_type_text_scalars_and_wrappers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *char_ptr = cbm_type_pointer(&arena, cbm_type_builtin(&arena, "char"));
+    const CBMType *project_ops = cbm_type_named(&arena, "project.Ops");
+    const CBMType *api_ops = cbm_type_named(&arena, "api.Ops");
+    const struct {
+        const char *text;
+        const char *module;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, NULL, unknown},
+        {"", "project", unknown},
+        {"const ", "project", cbm_type_named(&arena, "project.")},
+        {"enum volatile const int", "project", integer},
+        {"char *const __restrict", "project", char_ptr},
+        {"const struct Ops *", "project", cbm_type_pointer(&arena, project_ops)},
+        {"char *[4]", "project", cbm_type_slice(&arena, char_ptr)},
+        {"api::Ops &", "project", cbm_type_reference(&arena, api_ops)},
+        {"api::Ops & &", "project", cbm_type_rvalue_ref(&arena, api_ops)},
+        {"decltype(Ops())", "project", project_ops},
+        {"decltype(auto)", "project", unknown},
+        {"decltype()", NULL, cbm_type_named(&arena, "decltype()")},
+        {"T1", "project", cbm_type_type_param(&arena, "T1")},
+        {"A", "project", cbm_type_named(&arena, "project.A")},
+        {"A:::B", "project", cbm_type_named(&arena, "A.:B")},
+        {"\xff::Kind", "", cbm_type_named(&arena, "\xff.Kind")},
+        {"std::__1::string", "project", cbm_type_named(&arena, "std.__1.string")},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_clsp_return_type(&arena, cases[i].text, cases[i].module, cases[i].type), 0);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_templates) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *letter = cbm_type_builtin(&arena, "char");
+    const CBMType *inner_args[] = {integer, letter};
+    const CBMType *outer_args[] = {
+        cbm_type_reference(&arena, cbm_type_named(&arena, "api.Ops")),
+        cbm_type_template(&arena, "std.Pair", inner_args, 2),
+        cbm_type_type_param(&arena, "T"),
+    };
+    const CBMType *outer = cbm_type_template(&arena, "project.Holder", outer_args, 3);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Holder <api::Ops &, std::Pair<int, char>, , T>",
+                                     "project", outer), 0);
+    const CBMType *dotted = cbm_type_template(&arena, "api.Empty", NULL, 0);
+    ASSERT_EQ(check_clsp_return_type(&arena, "api.Empty<>", "project", dotted), 0);
+
+    const CBMType *capped_args[16];
+    for (size_t i = 0; i < sizeof(capped_args) / sizeof(capped_args[0]); i++)
+        capped_args[i] = integer;
+    const CBMType *capped = cbm_type_template(&arena, "Packed", capped_args, 16);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Packed<int,int,int,int,int,int,int,int,"
+                                             "int,int,int,int,int,int,int,int,char>",
+                                     NULL, capped), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_function_pointers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *named_ptr = cbm_type_pointer(&arena, cbm_type_named(&arena, "api.Ops"));
+    const struct {
+        const char *text;
+        const CBMType *result;
+    } cases[] = {
+        {"int (*)(void)", integer},
+        {"api::Ops * (*[4])(int, char)", named_ptr},
+        {"decltype(int (*)(char))", integer},
+        {" (*)(int)", cbm_type_unknown()},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMType *parsed = cbm_c_lsp_test_parse_return_type_text(
+            &arena, cases[i].text, "project");
+        ASSERT_NOT_NULL(parsed);
+        ASSERT_EQ(parsed->kind, CBM_TYPE_FUNC);
+        ASSERT_NULL(parsed->data.func.param_names);
+        ASSERT_NULL(parsed->data.func.param_types);
+        ASSERT_NOT_NULL(parsed->data.func.return_types);
+        ASSERT(cbm_type_equal(parsed->data.func.return_types[0], cases[i].result));
+        ASSERT_NULL(parsed->data.func.return_types[1]);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_inline_namespace_libc) {
     CBMFileResult *r = extract_cpp("\n"
                                    "namespace std {\n"
@@ -16085,6 +16411,434 @@ TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences) {
     return assert_cpp_family_repeated_method_occurrences(CBM_LANG_CUDA);
 }
 
+static int check_clsp_name_lookup(CLSPContext *ctx, const char *name, bool check_scope,
+                                  const char *expected) {
+    ASSERT_STR_EQ(cbm_c_lsp_test_resolve_name(ctx, name, check_scope), expected);
+    return 0;
+}
+
+TEST(clsp_name_lookup_shadowing_and_using) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "mod.Class.run", .short_name = "run", .receiver_type = "mod.Class"},
+        {.qualified_name = "first.run", .short_name = "run"},
+        {.qualified_name = "second.run", .short_name = "run"},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++)
+        cbm_registry_add_func(&registry, functions[i]);
+    cbm_registry_finalize(&registry);
+
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    cbm_scope_bind(scope, "run", cbm_type_unknown());
+    const char *using_names[] = {"run", "run"};
+    const char *using_qns[] = {"imported.first", "imported.second"};
+    const char *namespaces[] = {"absent", "first", "second"};
+    CLSPContext ctx = {
+        .arena = &arena,
+        .registry = &registry,
+        .current_scope = scope,
+        .using_decl_names = using_names,
+        .using_decl_qns = using_qns,
+        .using_decl_count = 2,
+        .enclosing_class_qn = "mod.Class",
+        .using_namespaces = namespaces,
+        .using_ns_count = 3,
+    };
+
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, "imported.first"), 0);
+    using_qns[0] = NULL;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
+    using_qns[0] = "imported.first";
+    cbm_scope_bind(scope, "run", cbm_type_named(&arena, "Local"));
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", false, "imported.first"), 0);
+    ctx.current_scope = NULL;
+    ctx.using_decl_count = 0;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, "mod.Class.run"), 0);
+    ctx.enclosing_class_qn = NULL;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, "first.run"), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_name_lookup_namespace_and_fallback) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "mod.outer.inner.near", .short_name = "near"},
+        {.qualified_name = "mod.outer.near", .short_name = "near"},
+        {.qualified_name = "mod.outer.parent", .short_name = "parent"},
+        {.qualified_name = "mod.parent", .short_name = "parent"},
+        {.qualified_name = "mod.fallback", .short_name = "fallback"},
+        {.qualified_name = "fallback", .short_name = "fallback"},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++)
+        cbm_registry_add_func(&registry, functions[i]);
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx = {.arena = &arena, .registry = &registry,
+                       .current_namespace = "mod.outer.inner", .module_qn = "mod"};
+
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "near", false, "mod.outer.inner.near"), 0);
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "parent", true, "mod.outer.parent"), 0);
+    ctx.arena = NULL; // Parent extraction fails, so lookup continues in the module.
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "parent", false, "mod.parent"), 0);
+    ctx.current_namespace = "";
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "fallback", true, "mod.fallback"), 0);
+    ctx.module_qn = NULL;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "fallback", false, "fallback"), 0);
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "missing", false, NULL), 0);
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, NULL, true, NULL), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_clsp_type_name(CLSPContext *ctx, const char *name, const CBMType *expected) {
+    ASSERT_TRUE(cbm_type_equal(cbm_c_lsp_test_resolve_type_name(ctx, name), expected));
+    return 0;
+}
+
+TEST(clsp_type_name_local_precedence) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    const CBMType *concrete = cbm_type_named(&arena, "mod.Value");
+    const CBMType *default_type = cbm_type_named(&arena, "mod.Default");
+    cbm_scope_bind(scope, "int", cbm_type_alias(&arena, "int", concrete));
+    cbm_scope_bind(scope, "Alias", cbm_type_alias(
+        &arena, "Alias", cbm_type_alias(&arena, "Inner", concrete)));
+    cbm_scope_bind(scope, "T", cbm_type_alias(&arena, "T", cbm_type_unknown()));
+    cbm_scope_bind(scope, "U", concrete);
+    const char *params[] = {NULL, "Alias", "T", "U"};
+    const CBMType *defaults[] = {NULL, default_type, default_type, NULL};
+    CLSPContext ctx = {
+        .arena = &arena,
+        .current_scope = scope,
+        .template_param_names = params,
+        .template_param_defaults = defaults,
+        .template_param_count = 4,
+        .in_template = true,
+    };
+    ASSERT_EQ(check_clsp_type_name(&ctx, "int", cbm_type_builtin(&arena, "int")), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Alias", concrete), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "T", default_type), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "U", cbm_type_type_param(&arena, "U")), 0);
+    ctx.template_param_defaults = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "T", cbm_type_type_param(&arena, "T")), 0);
+    ctx.in_template = false;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "U", cbm_type_named(&arena, "U")), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_type_name_registry_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *qualified[] = {
+        "imported.Type", "mod.Class.Type", "mod.ns.Type", "mod.Type",
+        "first.Type", "second.Type", "std.Type",
+    };
+    for (size_t i = 0; i < sizeof(qualified) / sizeof(qualified[0]); i++) {
+        cbm_registry_add_type(&registry,
+                              (CBMRegisteredType){.qualified_name = qualified[i], .short_name = "Type"});
+    }
+    cbm_registry_finalize(&registry);
+
+    const char *imports[] = {"Type", "Type"};
+    const char *import_qns[] = {"missing.Type", "imported.Type"};
+    const char *namespaces[] = {"missing", "first", "second"};
+    CLSPContext ctx = {
+        .arena = &arena,
+        .registry = &registry,
+        .using_decl_names = imports,
+        .using_decl_qns = import_qns,
+        .using_decl_count = 2,
+        .enclosing_class_qn = "mod.Class",
+        .current_namespace = "mod.ns",
+        .module_qn = "mod",
+        .using_namespaces = namespaces,
+        .using_ns_count = 3,
+        .cpp_mode = true,
+    };
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "imported.Type")), 0);
+    ctx.using_decl_count = 0;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.Class.Type")), 0);
+    ctx.enclosing_class_qn = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.ns.Type")), 0);
+    ctx.current_namespace = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.Type")), 0);
+    ctx.module_qn = "app";
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "first.Type")), 0);
+    ctx.using_ns_count = 0;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "std.Type")), 0);
+    ctx.cpp_mode = false;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "app.Type")), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_type_name_fallback) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .module_qn = "mod"};
+    ASSERT_EQ(check_clsp_type_name(&ctx, NULL, cbm_type_unknown()), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_named(&arena, "mod.Absent")), 0);
+    ctx.module_qn = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_named(&arena, "Absent")), 0);
+    ctx.arena = NULL;
+    ctx.module_qn = "mod";
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_unknown()), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static void add_clsp_scope_class(CBMTypeRegistry *registry, const char *qualified_name) {
+    const char *dot = strrchr(qualified_name, '.');
+    cbm_registry_add_type(registry, (CBMRegisteredType){
+                                      .qualified_name = qualified_name,
+                                      .short_name = dot ? dot + 1 : qualified_name,
+                                  });
+}
+
+static int check_clsp_scope_class(CLSPContext *ctx, const char *scope, const char *expected) {
+    ASSERT_STR_EQ(cbm_c_lsp_test_resolve_scope_class(ctx, scope), expected);
+    return 0;
+}
+
+TEST(clsp_scope_class_exact_and_module_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "Exact");
+    add_clsp_scope_class(&registry, "mod.Exact");
+    add_clsp_scope_class(&registry, "lib.Exact");
+    add_clsp_scope_class(&registry, "mod.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.Fallback");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx = {.arena = &arena, .registry = &registry, .module_qn = "mod"};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Exact", "Exact"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "mod.ns.Widget"), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Fallback", "lib.Fallback"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, NULL, NULL), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "", NULL), 0);
+    ctx.registry = NULL;
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Exact", NULL), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_scope_class_segment_suffix) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "wrong.notns.Widget");
+    add_clsp_scope_class(&registry, "other.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, ".Edge");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx = {.arena = &arena, .registry = &registry};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "wrong.ns.Widget", NULL), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Edge", ".Edge"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Widget", NULL), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_scope_class_overlay_ambiguity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry base;
+    cbm_registry_init(&base, &arena);
+    add_clsp_scope_class(&base, "lib.ns.Widget");
+    add_clsp_scope_class(&base, "lib.Other");
+    cbm_registry_finalize(&base);
+    base.read_only = true;
+
+    CBMTypeRegistry overlay;
+    cbm_registry_init(&overlay, &arena);
+    overlay.fallback = &base;
+    ASSERT_NOT_NULL(cbm_registry_type_for_update(&overlay, "lib.ns.Widget"));
+    CLSPContext ctx = {.arena = &arena, .registry = &overlay};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Other", "lib.Other"), 0);
+    cbm_registry_finalize(&overlay);
+    add_clsp_scope_class(&overlay, "new.ns.Widget");
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", NULL), 0);
+    ctx.module_qn = "lib";
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, name), expected);
+    return 0;
+}
+
+TEST(clsp_fp_binding_latest_visible_row) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inner = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, inner);
+    ASSERT_NOT_NULL(current);
+    cbm_scope_bind(outer, "fp", cbm_type_unknown());
+    cbm_scope_bind(inner, "fp", cbm_type_unknown());
+    const char *names[] = {"fp", "fp", "fp", NULL, "other"};
+    const char *targets[] = {"outer", "inner", NULL, NULL, "other"};
+    const CBMScope *scopes[] = {outer, inner, inner, inner, inner};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .targets = targets, .scopes = scopes,
+                                       .count = 5}};
+    // A newer unresolved row still wins over the older exact target.
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 2), 0);
+
+    ctx.current_scope = outer;
+    ctx.fp_bindings.count = 1;
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_binding_ordinary_shadow) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *middle = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, middle);
+    ASSERT_NOT_NULL(current);
+    cbm_scope_bind(outer, "fp", cbm_type_unknown());
+    cbm_scope_bind(middle, "other", cbm_type_unknown());
+    const char *names[] = {"fp"};
+    const CBMScope *scopes[] = {outer};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .scopes = scopes, .count = 1}};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    cbm_scope_bind(middle, "fp", cbm_type_unknown());
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_binding_inactive_scope) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inactive = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, outer);
+    ASSERT_NOT_NULL(current);
+    const char *names[] = {"fp", "fp", "fp"};
+    const CBMScope *scopes[] = {outer, inactive, NULL};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .scopes = scopes, .count = 3}};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, NULL, -1), 0);
+    ASSERT_EQ(check_clsp_fp_binding(NULL, "fp", -1), 0);
+
+    ctx.current_scope = NULL;
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    ctx = (CLSPContext){0};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_targets_grow) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    CLSPContext ctx = {.arena = &arena, .current_scope = scope};
+    for (int i = 0; i < 33; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "fp%d", i);
+        cbm_c_lsp_test_add_fp_target(&ctx, name, i % 2 ? "callee" : NULL);
+    }
+    const CBMCLSPFunctionPointers *stored = &ctx.fp_bindings;
+    ASSERT_EQ(stored->count, 33);
+    ASSERT_EQ(stored->capacity, 64);
+    for (int i = 0; i < stored->count; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "fp%d", i);
+        ASSERT_STR_EQ(stored->names[i], name);
+        if (i % 2)
+            ASSERT_STR_EQ(stored->targets[i], "callee");
+        else
+            ASSERT_NULL(stored->targets[i]);
+        ASSERT_TRUE(stored->scopes[i] == scope);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_targets_reassign_visible) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inner = cbm_scope_push(&arena, outer);
+    ASSERT_NOT_NULL(inner);
+    CLSPContext ctx = {.arena = &arena, .current_scope = outer};
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "outer");
+    ctx.current_scope = inner;
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "inner");
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", "reassigned");
+    ASSERT_EQ(ctx.fp_bindings.count, 2);
+    ASSERT_STR_EQ(ctx.fp_bindings.targets[1], "reassigned");
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", NULL);
+    cbm_c_lsp_test_update_fp_target(&ctx, "missing", "ignored");
+    cbm_c_lsp_test_update_fp_target(&ctx, NULL, "ignored");
+    ASSERT_STR_EQ(ctx.fp_bindings.targets[0], "outer");
+    ASSERT_NULL(ctx.fp_bindings.targets[1]);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 1);
+    ctx.current_scope = outer;
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_targets_failed_growth) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    CLSPContext ctx = {.arena = &arena, .current_scope = scope};
+    for (int i = 0; i < 16; i++)
+        cbm_c_lsp_test_add_fp_target(&ctx, "fp", "first");
+    CBMCLSPFunctionPointers old = ctx.fp_bindings;
+    ctx.arena = NULL;
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "discarded");
+    ASSERT_EQ(ctx.fp_bindings.count, 16);
+    ASSERT_EQ(ctx.fp_bindings.capacity, 16);
+    ASSERT_TRUE(ctx.fp_bindings.names == old.names);
+    ASSERT_TRUE(ctx.fp_bindings.targets == old.targets);
+    ASSERT_TRUE(ctx.fp_bindings.scopes == old.scopes);
+    ASSERT_STR_EQ(ctx.fp_bindings.targets[15], "first");
+
+    ctx.arena = &arena;
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "retried");
+    ASSERT_EQ(ctx.fp_bindings.count, 17);
+    ASSERT_STR_EQ(ctx.fp_bindings.targets[16], "retried");
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences) {
     static const char source[] = "static int alpha_target(void) { return 1; }\n"
                                  "static int bravo_target(void) { return 2; }\n"
@@ -16967,6 +17721,77 @@ TEST(scope_issue1527_recovery_sizes_from_all_bindings) {
     PASS();
 }
 
+TEST(clsp_eval_memo_growth_and_reset) {
+    uint64_t keys[33][64] = {{0}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]));
+    for (int i = 0; i < 33; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 33);
+    for (int i = 0; i < 33; i++)
+        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+
+    cbm_c_lsp_test_eval_memo_reset(&ctx);
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 0);
+    for (int i = 0; i < 33; i++)
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]));
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], value));
+    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == value);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_eval_memo_failed_initial_allocation) {
+    uint64_t key = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena};
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+        ASSERT_NULL(ctx.eval_memo);
+        ASSERT_NULL(ctx.eval_memo_used);
+        ASSERT_EQ(ctx.eval_memo_cap, 0);
+        ASSERT_EQ(ctx.eval_memo_count, 0);
+    }
+    ctx.test_memo_allocations_left = -1;
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+    ASSERT_EQ(ctx.eval_memo_cap, 64);
+    ASSERT_EQ(ctx.eval_memo_count, 1);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_eval_memo_failed_growth_keeps_entries) {
+    uint64_t keys[33][64] = {{0}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    for (int i = 0; i < 32; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    struct CLSPEvalMemoSlot *slots = ctx.eval_memo;
+    int *used = ctx.eval_memo_used;
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[32], value));
+        ASSERT(ctx.eval_memo == slots);
+        ASSERT(ctx.eval_memo_used == used);
+        ASSERT_EQ(ctx.eval_memo_cap, 64);
+        ASSERT_EQ(ctx.eval_memo_count, 32);
+        for (int i = 0; i < 32; i++)
+            ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[32]));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Initial allocation, second allocation, and later growth fail independently
  * of the arena. The failure must be explicit, not an uncached exponential walk. */
 TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
@@ -17002,6 +17827,834 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 }
 
 extern const TSLanguage *tree_sitter_cpp(void);
+
+static TSTree *parse_clsp_type_declarations(const char *source) {
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    TSTree *tree = NULL;
+    if (ts_parser_set_language(parser, tree_sitter_cpp()))
+        tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    return tree;
+}
+
+static TSNode clsp_declared_type_at(TSTree *tree, uint32_t index) {
+    TSNode decl = ts_node_named_child(ts_tree_root_node(tree), index);
+    return ts_node_child_by_field_name(decl, "type", 4);
+}
+
+static TSNode clsp_declarator_at(TSTree *tree, uint32_t index) {
+    TSNode declaration = ts_node_named_child(ts_tree_root_node(tree), index);
+    return ts_node_child_by_field_name(declaration, "declarator", 10);
+}
+
+static int check_clsp_declarator_type(CLSPContext *ctx, TSNode node, const char *kind,
+                                      const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    ASSERT_STR_EQ(ts_node_type(node), kind);
+    const CBMType *resolved = c_parse_type_node(ctx, node);
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    return 0;
+}
+
+TEST(clsp_declarator_type_pointer_and_reference) {
+    const char *source = "int *ptr; int **nested; int &ref = value;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *pointer = cbm_type_pointer(&arena, unknown);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0),
+                                         "pointer_declarator", pointer), 0);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 1),
+                                         "pointer_declarator",
+                                         cbm_type_pointer(&arena, pointer)), 0);
+    TSNode ref = ts_node_child_by_field_name(clsp_declarator_at(tree, 2), "declarator", 10);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, ref, "reference_declarator",
+                                         cbm_type_reference(&arena, unknown)), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0),
+                                         "pointer_declarator", unknown), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_declarator_type_array_and_function) {
+    const char *source = "int items[4]; int call(double);";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0), "array_declarator",
+                                         cbm_type_slice(&arena, cbm_type_unknown())), 0);
+    TSNode function = clsp_declarator_at(tree, 1);
+    ASSERT_FALSE(ts_node_is_null(function));
+    ASSERT_STR_EQ(ts_node_type(function), "function_declarator");
+    // Function types compare by identity, so inspect the signature fields.
+    const CBMType *resolved = c_parse_type_node(&ctx, function);
+    ASSERT_NOT_NULL(resolved);
+    ASSERT_EQ(resolved->kind, CBM_TYPE_FUNC);
+    ASSERT_NULL(resolved->data.func.param_names);
+    ASSERT_NULL(resolved->data.func.param_types);
+    ASSERT_NULL(resolved->data.func.return_types);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    const CBMType *native = cbm_c_lsp_test_parse_type_ast(ctx, node, true);
+    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(ctx, node, false);
+    ASSERT_TRUE(cbm_type_equal(native, rust));
+    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    return 0;
+}
+
+TEST(clsp_type_ast_spelling_and_wrappers) {
+    const char *source = "int number; unsigned long sized; Widget object;"
+                         "decltype(1.5) inferred; using Alias = const volatile int;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "mod", true, NULL);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 0), integer), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 1),
+                                 cbm_type_builtin(&arena, "unsigned long")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 2),
+                                 cbm_type_named(&arena, "mod.Widget")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 3),
+                                 cbm_type_builtin(&arena, "double")), 0);
+    TSNode wrapped = clsp_declared_type_at(tree, 4);
+    ASSERT_FALSE(ts_node_is_null(wrapped));
+    ASSERT_STR_EQ(ts_node_type(wrapped), "type_descriptor");
+    ASSERT_EQ(check_clsp_type_ast(&ctx, wrapped, integer), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_type_ast_record_and_enum) {
+    const char *source = "struct Record { int field; } record;"
+                         "struct { int field; } anonymous;"
+                         "enum Color { red } color; enum { blue } unnamed;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 0),
+                                 cbm_type_named(&arena, "mod.Record")), 0);
+    TSNode anonymous = clsp_declared_type_at(tree, 1);
+    ASSERT_FALSE(ts_node_is_null(anonymous));
+    ASSERT_STR_EQ(ts_node_type(anonymous), "struct_specifier");
+    const CBMType *native = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, true);
+    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, false);
+    ASSERT_NOT_NULL(native);
+    ASSERT_NOT_NULL(rust);
+    // Struct types compare by identity, so check the layout fields.
+    ASSERT_EQ(native->kind, CBM_TYPE_STRUCT);
+    ASSERT_EQ(rust->kind, native->kind);
+    ASSERT_NULL(native->data.struct_type.field_names);
+    ASSERT_NULL(native->data.struct_type.field_types);
+    ASSERT_NULL(rust->data.struct_type.field_names);
+    ASSERT_NULL(rust->data.struct_type.field_types);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 2),
+                                 cbm_type_named(&arena, "mod.Color")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 3),
+                                 cbm_type_builtin(&arena, "int")), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_declaration_type_selection) {
+    const char *source = "static /* comment */ const unsigned long mask = 0;"
+                         "auto inferred = 1;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *expected[] = {cbm_type_builtin(&arena, "unsigned long"), cbm_type_unknown()};
+    TSNode root = ts_tree_root_node(tree);
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        TSNode declaration = ts_node_named_child(root, i);
+        ASSERT_FALSE(ts_node_is_null(declaration));
+        ASSERT_STR_EQ(ts_node_type(declaration), "declaration");
+        const CBMType *native = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, true);
+        const CBMType *rust = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, false);
+        ASSERT_TRUE(cbm_type_equal(native, rust));
+        ASSERT_TRUE(cbm_type_equal(rust, expected[i]));
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+static int check_clsp_qualified_type(CLSPContext *ctx, TSNode node,
+                                     const CBMType *expected, uint64_t work) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    (void)cbm_lsp_work_take();
+    const CBMType *resolved = c_parse_type_node(ctx, node);
+    ASSERT_EQ(cbm_lsp_work_take(), work);
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    return 0;
+}
+
+TEST(clsp_qualified_type_registry_probe) {
+    const char *source = "lib::Found a; lib::Missing b;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    // One unindexed row makes both the hit and the miss cost one probe.
+    add_clsp_scope_class(&registry, "lib.Found");
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 0),
+                                        cbm_type_named(&arena, "lib.Found"), 1), 0);
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 1),
+                                        cbm_type_named(&arena, "lib.Missing"), 1), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 0),
+                                        cbm_type_unknown(), 0), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_qualified_type_alias_and_inline_namespace) {
+    const char *source = "alias::Leaf a; alias::inner::Nested b; std::__1::String c;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const char *aliases[] = {"alias"};
+    const char *targets[] = {"lib::v2"};
+    ctx.ns_alias_names = aliases;
+    ctx.ns_alias_qns = targets;
+    ctx.ns_alias_count = 1;
+
+    const char *expected[] = {"lib.v2.Leaf", "lib.v2.inner.Nested", "stdString"};
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, i),
+                                            cbm_type_named(&arena, expected[i]), 0), 0);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+static int check_clsp_template_type(CLSPContext *ctx, TSNode node, const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    const CBMType *rust = c_parse_type_node(ctx, node);
+    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    if (rust->kind == CBM_TYPE_TEMPLATE) {
+        ASSERT_NOT_NULL(rust->data.template_type.template_args);
+        ASSERT_NULL(rust->data.template_type.template_args[rust->data.template_type.arg_count]);
+    }
+    return 0;
+}
+
+TEST(clsp_template_type_bare_registry_order) {
+    const char *source =
+        "Exact<int> a; Local<int> b; Nearby<int> c; Combined<int> d; "
+        "Standard<int> e; Missing<int> f; Empty<> g;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "Exact");
+    add_clsp_scope_class(&registry, "mod.Exact");
+    add_clsp_scope_class(&registry, "mod.Local");
+    add_clsp_scope_class(&registry, "ns.Local");
+    add_clsp_scope_class(&registry, "ns.Nearby");
+    add_clsp_scope_class(&registry, "mod.ns.Nearby");
+    add_clsp_scope_class(&registry, "mod.ns.Combined");
+    add_clsp_scope_class(&registry, "std.Combined");
+    add_clsp_scope_class(&registry, "std.Standard");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ctx.current_namespace = "ns";
+    const CBMType *args[] = {cbm_type_builtin(&arena, "int"), NULL};
+    const char *expected[] = {"Exact", "mod.Local", "ns.Nearby", "mod.ns.Combined",
+                              "std.Standard", "Missing"};
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, i),
+                                           cbm_type_template(&arena, expected[i], args, 1)), 0);
+    }
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 6),
+                                       cbm_type_named(&arena, "Empty")), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_template_type_qualified_registry_order) {
+    const char *source = "lib::Exact<int> a; alias::Box<int> b; missing::Box<int> c;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "lib.Exact");
+    add_clsp_scope_class(&registry, "mod.lib.Exact");
+    add_clsp_scope_class(&registry, "mod.lib.Box");
+    add_clsp_scope_class(&registry, "ns.missing.Box");
+    add_clsp_scope_class(&registry, "std.missing.Box");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ctx.current_namespace = "ns";
+    const char *aliases[] = {"alias"};
+    const char *targets[] = {"lib"};
+    ctx.ns_alias_names = aliases;
+    ctx.ns_alias_qns = targets;
+    ctx.ns_alias_count = 1;
+
+    const CBMType *args[] = {cbm_type_builtin(&arena, "int"), NULL};
+    const char *expected[] = {"lib.Exact", "mod.lib.Box", "missing.Box"};
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, i),
+                                           cbm_type_template(&arena, expected[i], args, 1)), 0);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_template_type_arguments_and_limit) {
+    const char *source = "Mixed<Inner<int>, 3, double> a; "
+                         "Pack<int, int, int, int, int, int, int, int, int, int, "
+                         "int, int, int, int, int, double> b;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *inner[] = {integer, NULL};
+    const CBMType *mixed[] = {
+        cbm_type_template(&arena, "Inner", inner, 1),
+        cbm_type_unknown(),
+        cbm_type_builtin(&arena, "double"),
+        NULL,
+    };
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 0),
+                                       cbm_type_template(&arena, "Mixed", mixed, 3)), 0);
+    const CBMType *pack[16] = {NULL};
+    for (int i = 0; i < 15; i++)
+        pack[i] = integer;
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 1),
+                                       cbm_type_template(&arena, "Pack", pack, 15)), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+static int check_clsp_exact_target(CLSPContext *ctx, TSNode expr, const char *expected) {
+    ASSERT_STR_EQ(cbm_c_lsp_test_exact_function_target(ctx, expr), expected);
+    return 0;
+}
+
+TEST(clsp_exact_target_expression_shapes) {
+    const char *source =
+        "void f() { handler; &handler; *handler; (handler); &(handler); handler();"
+        "1 ? handler : handler; (handler, handler); (void *)handler; &ns::handler; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    const char *expected[] = {
+        "mod.handler", "mod.handler", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    };
+    ASSERT_EQ(ts_node_named_child_count(body), sizeof(expected) / sizeof(expected[0]));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "mod.handler", .short_name = "handler"});
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expr = ts_node_named_child(statement, 0);
+        ASSERT_FALSE(ts_node_is_null(expr));
+        ASSERT_EQ(check_clsp_exact_target(&ctx, expr, expected[i]), 0);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_exact_target_lexical_bindings) {
+    const char *source = "void f(void) { fp; &fp; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode identifier = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode address = ts_node_named_child(ts_node_named_child(body, 1), 0);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "mod.fp", .short_name = "fp"});
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.fp"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "mod.exact");
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.exact"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", NULL);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", "mod.exact");
+
+    ctx.current_scope = cbm_scope_push(&arena, ctx.current_scope);
+    ASSERT_NOT_NULL(ctx.current_scope);
+    cbm_scope_bind(ctx.current_scope, "fp", cbm_type_unknown());
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, NULL), 0);
+    ctx.current_scope = cbm_scope_pop(ctx.current_scope);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.exact"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, (TSNode){0}, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(NULL, identifier, NULL), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, NULL), 0);
+
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_adl_namespace_extraction) {
+    static const struct {
+        const char *qualified;
+        const char *expected;
+    } cases[] = {
+        {NULL, NULL},
+        {"Widget", NULL},
+        {".Widget", NULL},
+        {"lib.Widget", "lib"},
+        {"lib.detail.Widget", "lib.detail"},
+        {"lib.", "lib"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *namespace_qn = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified);
+        ASSERT_STR_EQ(namespace_qn, cases[i].expected);
+    }
+    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_clsp_adl_lookup(CLSPContext *ctx, TSNode call, const char *name,
+                               const char *expected) {
+    ASSERT_STR_EQ(cbm_c_lsp_test_adl_resolve(ctx, name, call), expected);
+    return 0;
+}
+
+TEST(clsp_adl_namespace_order) {
+    const char *source = "void f() { invoke(missing, local, first, second); invoke(); }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode call = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode empty_call = ts_node_named_child(ts_node_named_child(body, 1), 0);
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+    ASSERT_STR_EQ(ts_node_type(empty_call), "call_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "one.run", .short_name = "run"},
+        {.qualified_name = "mod.one.run", .short_name = "run"},
+        {.qualified_name = "mod.one.retry", .short_name = "retry"},
+        {.qualified_name = "two.retry", .short_name = "retry"},
+        {.qualified_name = "two.later", .short_name = "later"},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++)
+        cbm_registry_add_func(&registry, functions[i]);
+    cbm_registry_finalize(&registry);
+
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    cbm_scope_bind(ctx.current_scope, "local", cbm_type_named(&arena, "Unqualified"));
+    const CBMType *first = cbm_type_named(&arena, "one.First");
+    cbm_scope_bind(ctx.current_scope, "first", cbm_type_reference(&arena, first));
+    cbm_scope_bind(ctx.current_scope, "second", cbm_type_named(&arena, "two.Second"));
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", "one.run"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "retry", "mod.one.retry"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "later", "two.later"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, NULL, NULL), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, empty_call, "run", NULL), 0);
+    ctx.cpp_mode = false;
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", NULL), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_adl_unique_namespace_limit) {
+    const char *source = "void f() { invoke(a, a, b, c, d, e, f, g, h, i); }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode call = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "n7.run", .short_name = "run"});
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "n8.extra", .short_name = "extra"});
+    cbm_registry_finalize(&registry);
+
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"};
+    for (int i = 0; i < 9; i++) {
+        const char *qn = cbm_arena_sprintf(&arena, "n%d.Type", i);
+        cbm_scope_bind(ctx.current_scope, names[i], cbm_type_named(&arena, qn));
+    }
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", "n7.run"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "extra", NULL), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_chain_stack_growth) {
+    uint8_t identities[130] = {0};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena};
+    for (uint32_t i = 0; i < 129; i++) {
+        TSNode link = {.context = {i, i + 1, i + 2, i + 3}, .id = &identities[i]};
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
+        ASSERT_EQ(ctx.eval_chain_len, (int)i + 1);
+        ASSERT_EQ(ctx.eval_chain_cap, i < 64 ? 64 : i < 128 ? 128 : 256);
+    }
+    for (uint32_t i = 0; i < 129; i++) {
+        TSNode saved = ctx.eval_chain[i];
+        ASSERT(saved.id == &identities[i]);
+        ASSERT_NULL(saved.tree);
+        for (uint32_t j = 0; j < 4; j++)
+            ASSERT_EQ(saved.context[j], i + j);
+    }
+
+    // A nested evaluation can reuse slots above the pending prefix.
+    TSNode *storage = ctx.eval_chain;
+    ctx.eval_chain_len = 64;
+    TSNode link = {.id = &identities[129]};
+    ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
+    ASSERT(ctx.eval_chain == storage);
+    ASSERT_EQ(ctx.eval_chain_cap, 256);
+    ASSERT_EQ(ctx.eval_chain_len, 65);
+    ASSERT(ctx.eval_chain[63].id == &identities[63]);
+    ASSERT(ctx.eval_chain[64].id == &identities[129]);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_chain_stack_allocation_failure) {
+    uint8_t identities[65] = {0};
+    CBMArena closed = {0};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &closed};
+    TSNode pending = {.id = &identities[64]};
+    ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT_NULL(ctx.eval_chain);
+    ASSERT_EQ(ctx.eval_chain_len, 0);
+    ASSERT_EQ(ctx.eval_chain_cap, 0);
+
+    ctx.arena = &arena;
+    for (int i = 0; i < 64; i++) {
+        TSNode link = {.id = &identities[i]};
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
+    }
+    TSNode *storage = ctx.eval_chain;
+    ctx.arena = &closed;
+    ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT(ctx.eval_chain == storage);
+    ASSERT_EQ(ctx.eval_chain_len, 64);
+    ASSERT_EQ(ctx.eval_chain_cap, 64);
+    for (int i = 0; i < 64; i++)
+        ASSERT(ctx.eval_chain[i].id == &identities[i]);
+
+    ctx.arena = &arena;
+    ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT_EQ(ctx.eval_chain_cap, 128);
+    ASSERT_EQ(ctx.eval_chain_len, 65);
+    ASSERT(ctx.eval_chain[64].id == &identities[64]);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_clsp_chain_walk(bool cached, bool fail, uint64_t expected_work,
+                                  int expected_memo_count) {
+    const char *source = "void f() { 1 + 2 + 3 + 4; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode fn = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+    TSNode root = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode long_sum = ts_node_child_by_field_name(root, "left", 4);
+    TSNode short_sum = ts_node_child_by_field_name(long_sum, "left", 4);
+    TSNode leaf = ts_node_child_by_field_name(short_sum, "left", 4);
+    ASSERT(!ts_node_is_null(leaf));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "test", true, NULL);
+    ctx.test_memo_allocations_left = fail ? 0 : -1;
+    if (cached) {
+        const CBMType *type = cbm_type_builtin(&arena, "int");
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, short_sum.id, type));
+    }
+
+    // Start at the capacity boundary so collecting a link moves the buffer.
+    for (int i = 0; i < 64; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, root));
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_chain_operands(&ctx, root);
+    ASSERT_EQ(cbm_lsp_work_take(), expected_work);
+    ASSERT_EQ(ctx.eval_failure, fail ? CBM_LSP_MEMO_FAILED : CBM_LSP_COMPLETE);
+    ASSERT_EQ(ctx.eval_chain_len, 64);
+    ASSERT_EQ(ctx.eval_chain_cap, 128);
+    for (int i = 0; i < 64; i++)
+        ASSERT(ts_node_eq(ctx.eval_chain[i], root));
+    ASSERT_EQ(ctx.eval_memo_count, expected_memo_count);
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, root.id));
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, long_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, short_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, leaf.id) != NULL, !fail && !cached);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    return 0;
+}
+
+TEST(clsp_chain_walk_innermost_first) {
+    return check_clsp_chain_walk(false, false, 3, 3);
+}
+
+TEST(clsp_chain_walk_cached_operand) {
+    return check_clsp_chain_walk(true, false, 1, 2);
+}
+
+TEST(clsp_chain_walk_memo_failure) {
+    return check_clsp_chain_walk(false, true, 1, 0);
+}
+
+typedef struct {
+    const char *operand;
+    bool truncated_source;
+} CChainOperandCase;
+
+static int check_clsp_chain_operands(const char *source, const CChainOperandCase *cases,
+                                      uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        int source_len = cases[i].truncated_source ? 0 : (int)strlen(source);
+        TSNode selected = cbm_c_lsp_test_chain_operand(expression, source, source_len);
+        if (cases[i].operand) {
+            ASSERT(!ts_node_is_null(selected));
+            uint32_t start = ts_node_start_byte(selected);
+            uint32_t length = ts_node_end_byte(selected) - start;
+            ASSERT_EQ(length, strlen(cases[i].operand));
+            ASSERT(memcmp(source + start, cases[i].operand, length) == 0);
+        } else {
+            ASSERT(ts_node_is_null(selected));
+        }
+    }
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_chain_operand_expression_shapes) {
+    const char *source = "void f() { x.field; x.field(); direct(x); ns::direct(x);"
+                         "direct<int>(x); a[i]; p ? a : b; (a); a, b; -a; }";
+    const CChainOperandCase cases[] = {
+        {"x", false}, {"x.field", false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {"a", false}, {"a", false},       {"a", false},  {"b", false},  {NULL, false},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_chain_operand_binary_operators) {
+    // A numeric left operand keeps expressions such as && unambiguous in C++.
+    const char *source = "void f() { 1 == b; 1 != b; 1 < b; 1 > b; 1 <= b; 1 >= b;"
+                         "1 && b; 1 || b; 1 << b; 1 /* comment */ + b; 1 + b; }";
+    const CChainOperandCase cases[] = {
+        {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {NULL, false}, {NULL, false}, {NULL, false}, {"1", false},  {"1", false},
+        {NULL, true},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+typedef struct {
+    const char *name;
+    bool has_cast;
+} CDynamicNameCase;
+
+static int check_clsp_dynamic_names(const char *source, const CDynamicNameCase *cases,
+                                    uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        bool has_cast = !cases[i].has_cast;
+        const char *name = cbm_c_lsp_test_dll_resolve_name(
+            &arena, source, expression, &has_cast);
+        ASSERT_EQ(has_cast, cases[i].has_cast);
+        if (cases[i].name) {
+            ASSERT_NOT_NULL(name);
+            ASSERT_STR_EQ(name, cases[i].name);
+        } else {
+            ASSERT_NULL(name);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_dynamic_resolver_name_literals) {
+    const char *source = "void f() {"
+                         "resolve(0, \"bad name\", \"bad/path\", \"bad\\\\path\", \"bad.dot\","
+                         "        \"\", \"First\", \"Second\");"
+                         "resolve(R\"tag(Ghost)tag\", \"Plain\");"
+                         "resolve(0, \"only.invalid\");"
+                         "resolve();"
+                         "(resolve(\"Parenthesized\"));"
+                         "symbol;"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"First", false}, {"Plain", false}, {NULL, false},
+        {NULL, false},    {NULL, false},   {NULL, false},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_casts) {
+    const char *source = "void f() {"
+                         "(int)resolve(0, \"CStyle\");"
+                         "static_cast<int>(resolve(\"Named\"));"
+                         "static_cast<int>();"
+                         "(int)symbol;"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Eighth\");"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Ninth\");"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"CStyle", true}, {"Named", true},   {NULL, true},
+        {NULL, true},     {"Eighth", true}, {NULL, true},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_null_expression) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    bool has_cast = true;
+    ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
+        &arena, NULL, (TSNode){0}, &has_cast));
+    ASSERT_TRUE(has_cast);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
 
 TEST(clsp_issue1527_memo_and_depth_failures_are_sticky) {
     const char *src = "void f() { x; }";
@@ -17343,7 +18996,20 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(scope_issue1527_recovery_sizes_from_all_bindings);
     RUN_TEST(clsp_issue1527_memo_allocation_failure_is_reported);
+    RUN_TEST(clsp_eval_memo_growth_and_reset);
+    RUN_TEST(clsp_eval_memo_failed_initial_allocation);
+    RUN_TEST(clsp_eval_memo_failed_growth_keeps_entries);
     RUN_TEST(clsp_issue1527_memo_and_depth_failures_are_sticky);
+    RUN_TEST(clsp_dynamic_resolver_name_literals);
+    RUN_TEST(clsp_dynamic_resolver_name_casts);
+    RUN_TEST(clsp_dynamic_resolver_name_null_expression);
+    RUN_TEST(clsp_chain_operand_expression_shapes);
+    RUN_TEST(clsp_chain_operand_binary_operators);
+    RUN_TEST(clsp_chain_stack_growth);
+    RUN_TEST(clsp_chain_stack_allocation_failure);
+    RUN_TEST(clsp_chain_walk_innermost_first);
+    RUN_TEST(clsp_chain_walk_cached_operand);
+    RUN_TEST(clsp_chain_walk_memo_failure);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
@@ -17351,6 +19017,32 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_issue1527_long_binary_chain_is_not_nesting);
     RUN_TEST(clsp_issue1527_long_receiver_chain_is_not_nesting);
     RUN_TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences);
+    RUN_TEST(clsp_name_lookup_shadowing_and_using);
+    RUN_TEST(clsp_name_lookup_namespace_and_fallback);
+    RUN_TEST(clsp_type_name_local_precedence);
+    RUN_TEST(clsp_type_name_registry_order);
+    RUN_TEST(clsp_type_name_fallback);
+    RUN_TEST(clsp_scope_class_exact_and_module_order);
+    RUN_TEST(clsp_scope_class_segment_suffix);
+    RUN_TEST(clsp_scope_class_overlay_ambiguity);
+    RUN_TEST(clsp_fp_binding_latest_visible_row);
+    RUN_TEST(clsp_fp_binding_ordinary_shadow);
+    RUN_TEST(clsp_fp_binding_inactive_scope);
+    RUN_TEST(clsp_declarator_type_pointer_and_reference);
+    RUN_TEST(clsp_declarator_type_array_and_function);
+    RUN_TEST(clsp_type_ast_spelling_and_wrappers);
+    RUN_TEST(clsp_type_ast_record_and_enum);
+    RUN_TEST(clsp_declaration_type_selection);
+    RUN_TEST(clsp_qualified_type_registry_probe);
+    RUN_TEST(clsp_qualified_type_alias_and_inline_namespace);
+    RUN_TEST(clsp_template_type_bare_registry_order);
+    RUN_TEST(clsp_template_type_qualified_registry_order);
+    RUN_TEST(clsp_template_type_arguments_and_limit);
+    RUN_TEST(clsp_exact_target_expression_shapes);
+    RUN_TEST(clsp_exact_target_lexical_bindings);
+    RUN_TEST(clsp_fp_targets_grow);
+    RUN_TEST(clsp_fp_targets_reassign_visible);
+    RUN_TEST(clsp_fp_targets_failed_growth);
     RUN_TEST(clsp_c_nested_function_pointer_shadow_restores_outer_target);
     RUN_TEST(clsp_cpp_repeated_same_leaf_calls_join_exact_occurrences);
     RUN_TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences);
@@ -17455,6 +19147,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_abseil_status_or);
     RUN_TEST(clsp_spdlog_logger);
     RUN_TEST(clsp_qtqstring);
+    RUN_TEST(clsp_adl_namespace_extraction);
+    RUN_TEST(clsp_adl_namespace_order);
+    RUN_TEST(clsp_adl_unique_namespace_limit);
     RUN_TEST(clsp_adl_swap);
     RUN_TEST(clsp_adl_operator_free_func);
     RUN_TEST(clsp_adl_std_sort);
@@ -17464,6 +19159,19 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_lambda_trailing_return);
     RUN_TEST(clsp_lambda_body_inference);
     RUN_TEST(clsp_inline_namespace_libc);
+    RUN_TEST(clsp_builtin_type_spellings);
+    RUN_TEST(clsp_builtin_function_spellings);
+    RUN_TEST(clsp_qualified_name_separators);
+    RUN_TEST(clsp_qualified_name_inline_abi_names);
+    RUN_TEST(clsp_qualified_name_unavailable_arena);
+    RUN_TEST(clsp_dedup_hashes);
+    RUN_TEST(clsp_dedup_collision_and_growth);
+    RUN_TEST(clsp_dedup_failed_allocation);
+    RUN_TEST(clsp_type_first_duplicate_and_growth);
+    RUN_TEST(clsp_type_first_allocation_fallback);
+    RUN_TEST(clsp_return_type_text_scalars_and_wrappers);
+    RUN_TEST(clsp_return_type_text_templates);
+    RUN_TEST(clsp_return_type_text_function_pointers);
     RUN_TEST(clsp_inline_namespace_gcc);
     RUN_TEST(clsp_implicit_string_conversion);
     RUN_TEST(clsp_numeric_promotion);

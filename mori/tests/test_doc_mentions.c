@@ -9945,12 +9945,8 @@ TEST(doc_mentions_msbuild_malformed_props_opens) {
     PASS();
 }
 
-/* Sized so that the large file parses far within the extraction budget on
- * the slowest sanitizer leg, under load too (20,000 fields were cut there,
- * and 4,000 beside five other suites, leaving the test without its large
- * file). Every small file costs at least the scratch table's minimum size:
- * these 20 and the large file come to 3,008 steps, within the bound, while
- * the regression, DM_SMALL_FILES x 2 x DM_BIG_MEMBERS, is ten times it. */
+/* Keep the wide file within the extraction budget under sanitizers. Larger
+ * fixtures can be cut before they reach the node pass. */
 enum { DM_BIG_MEMBERS = 1000, DM_SMALL_FILES = 20 };
 
 /* What the resolver looks at to build its index over one file of
@@ -10001,12 +9997,9 @@ static uint64_t dm_scratch_work(void) {
     return rows == 1 && fields == DM_BIG_MEMBERS ? work : 0;
 }
 
-/* The per-file scratch table of the index build is not emptied at the size
- * one large file grew it to: after a file of DM_BIG_MEMBERS names, every one
- * of DM_SMALL_FILES small files costs about the table's minimum size. The
- * work stays within a small multiple of all the names the files declare
- * (emptying the large table for every small file cost DM_SMALL_FILES times
- * its size). */
+/* One wide file followed by small files should cost a small multiple of
+ * their total declarations. The old scratch table could walk the wide
+ * file's capacity for every later file. */
 TEST(doc_mentions_cs_scratch_table_work) {
     uint64_t names = (uint64_t)DM_BIG_MEMBERS + (uint64_t)DM_SMALL_FILES * 2;
     uint64_t work = dm_scratch_work();

@@ -17,59 +17,62 @@ const MAX_FIELDS: usize = 63;
 const LOCAL: u32 = 0;
 
 #[repr(C)]
-struct Definition {
-    qualified: *const c_char,
-    name: *const c_char,
-    label: *const c_char,
-    module: *const c_char,
-    receiver_qn: *const c_char,
-    receiver_spelling: *const c_char,
-    return_types: Names,
-    return_text: *const c_char,
-    ordered_params: Names,
-    ordered_count: c_int,
-    legacy_params: Names,
-    parameter_names: Names,
-    base_classes: Names,
-    embedded_names: *const c_char,
-    field_defs: *const c_char,
-    method_names: *const c_char,
-    alias_target: *const c_char,
-    interface: bool,
+pub(crate) struct Definition {
+    pub(crate) qualified: *const c_char,
+    pub(crate) name: *const c_char,
+    pub(crate) label: *const c_char,
+    pub(crate) module: *const c_char,
+    pub(crate) receiver_qn: *const c_char,
+    pub(crate) receiver_spelling: *const c_char,
+    pub(crate) return_types: Names,
+    pub(crate) return_text: *const c_char,
+    pub(crate) ordered_params: Names,
+    pub(crate) ordered_count: c_int,
+    pub(crate) legacy_params: Names,
+    pub(crate) parameter_names: Names,
+    pub(crate) base_classes: Names,
+    pub(crate) embedded_names: *const c_char,
+    pub(crate) field_defs: *const c_char,
+    pub(crate) method_names: *const c_char,
+    pub(crate) alias_target: *const c_char,
+    pub(crate) interface: bool,
 }
 
 #[repr(C)]
-struct TypeInput {
-    qualified: *const c_char,
-    name: *const c_char,
-    alias_of: *const c_char,
-    embeds: Names,
-    embed_count: usize,
-    methods: Names,
-    method_count: usize,
-    interface: bool,
+pub(crate) struct TypeInput {
+    pub(crate) qualified: *const c_char,
+    pub(crate) name: *const c_char,
+    pub(crate) alias_of: *const c_char,
+    pub(crate) embeds: Names,
+    pub(crate) embed_count: usize,
+    pub(crate) methods: Names,
+    pub(crate) method_count: usize,
+    pub(crate) interface: bool,
 }
 
 #[repr(C)]
-struct FunctionInput {
-    qualified: *const c_char,
-    name: *const c_char,
-    receiver: *const c_char,
-    parameter_names: Names,
-    parameters: Types,
-    parameter_count: usize,
-    returns: Types,
-    return_count: usize,
+pub(crate) struct FunctionInput {
+    pub(crate) qualified: *const c_char,
+    pub(crate) name: *const c_char,
+    pub(crate) receiver: *const c_char,
+    pub(crate) parameter_names: Names,
+    pub(crate) parameters: Types,
+    pub(crate) parameter_count: usize,
+    pub(crate) returns: Types,
+    pub(crate) return_count: usize,
 }
 
 #[repr(C)]
-struct Operations {
-    read: unsafe extern "C" fn(*mut c_void, usize, *mut Definition) -> bool,
-    has_type: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
-    add_type: unsafe extern "C" fn(*mut c_void, *const TypeInput),
-    fields:
+pub(crate) struct Operations {
+    pub(crate) read:
+        unsafe extern "C" fn(*mut c_void, usize, *mut Definition) -> bool,
+    pub(crate) has_type:
+        unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
+    pub(crate) add_type: unsafe extern "C" fn(*mut c_void, *const TypeInput),
+    pub(crate) fields:
         unsafe extern "C" fn(*mut c_void, *const c_char, Names, Types, usize),
-    add_function: unsafe extern "C" fn(*mut c_void, *const FunctionInput),
+    pub(crate) add_function:
+        unsafe extern "C" fn(*mut c_void, *const FunctionInput),
 }
 
 unsafe extern "C" {
@@ -404,8 +407,7 @@ impl Build<'_> {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_register_definitions(
+pub(crate) unsafe fn mori_go_register_definitions(
     context: *mut c_void,
     arena: *mut c_void,
     ops: *const Operations,

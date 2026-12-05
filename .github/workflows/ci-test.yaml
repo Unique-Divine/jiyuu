@@ -520,6 +520,7 @@ jobs:
         store_graph_digest pipeline_frozen httpd ts_lsp c_lsp diagrams enrichment
         edge_structural importance
         configlink config_passes
+        git_passes
     steps:
       - name: Unaffected project
         if: needs.changes.outputs.mori != 'true'
@@ -619,7 +620,7 @@ jobs:
         working-directory: mori
         run: >-
           scripts/test.sh --suites
-          "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp"
+          "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
         id: standalone-smoke

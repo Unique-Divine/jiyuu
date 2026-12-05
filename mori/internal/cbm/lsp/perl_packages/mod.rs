@@ -12,20 +12,25 @@ struct Package {
 }
 
 #[derive(Default)]
-struct Packages(HashMap<CString, Package>);
+pub(crate) struct Packages(HashMap<CString, Package>);
 
 impl Packages {
     fn package_mut(&mut self, name: &CStr) -> &mut Package {
         self.0.entry(name.to_owned()).or_default()
     }
 
-    fn add_parent(&mut self, package: &CStr, parent: &CStr) {
+    pub(crate) fn add_parent(&mut self, package: &CStr, parent: &CStr) {
         if !package.is_empty() && !parent.is_empty() {
             self.package_mut(package).parents.push(parent.to_owned());
         }
     }
 
-    fn add_sub(&mut self, package: &CStr, name: &CStr, module: Option<&CStr>) {
+    pub(crate) fn add_sub(
+        &mut self,
+        package: &CStr,
+        name: &CStr,
+        module: Option<&CStr>,
+    ) {
         if name.is_empty() {
             return;
         }
@@ -48,7 +53,7 @@ impl Packages {
             });
     }
 
-    fn lookup<T>(
+    pub(crate) fn lookup<T>(
         &self,
         package: &CStr,
         method: &CStr,
@@ -94,8 +99,6 @@ impl Packages {
         None
     }
 }
-
-mod ffi;
 
 #[cfg(test)]
 mod tests {

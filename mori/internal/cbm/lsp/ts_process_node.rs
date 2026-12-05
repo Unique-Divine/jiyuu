@@ -3,13 +3,17 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
-use crate::go_eval::native::Type;
+use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::RawNode;
 use crate::node_helpers::cbm_node_text;
 use crate::ts_relater::{FUNC, ViewType, terminated};
 
 type Native = *mut c_void;
 type Scope = *mut c_void;
+
+unsafe extern "C" {
+    fn cbm_type_is_unknown(ty: Type) -> bool;
+}
 
 #[repr(C)]
 struct Input {
@@ -34,12 +38,13 @@ struct Operations {
     resolve_call: unsafe extern "C" fn(Native, RawNode, bool),
     signature_for_call: unsafe extern "C" fn(Native, RawNode, RawNode) -> Type,
     view_type: ViewType,
-    process_callback: unsafe extern "C" fn(Native, RawNode, Type),
     resolve_jsx: unsafe extern "C" fn(Native, RawNode),
     process_flow: unsafe extern "C" fn(Native, RawNode, bool),
     bind_parameter: unsafe extern "C" fn(Native, RawNode),
     process_function:
         unsafe extern "C" fn(Native, RawNode, *const c_char, *const c_char),
+    parse_type: unsafe extern "C" fn(Native, RawNode) -> Type,
+    bind: unsafe extern "C" fn(Native, *const c_char, Type),
 }
 
 struct Context<'a> {
@@ -89,14 +94,78 @@ impl Context<'_> {
                 let ty = expected.next().unwrap_or(null());
                 if (arg.is(c"arrow_function") || arg.is(c"function_expression"))
                     && !ty.is_null()
-                    && (self.ops.view_type)(ty).kind == FUNC
                 {
-                    (self.ops.process_callback)(native, arg, ty);
-                } else {
-                    self.process(arg);
+                    let shape = (self.ops.view_type)(ty);
+                    if shape.kind == FUNC {
+                        self.callback(arg, shape.children);
+                        continue;
+                    }
                 }
+                self.process(arg);
             }
             true
+        }
+    }
+
+    unsafe fn callback(&self, node: RawNode, expected: *const Type) {
+        // SAFETY: The callback AST and parameter types live for the scoped walk.
+        unsafe {
+            let native = self.input.native;
+            let saved = (self.ops.push_scope)(native);
+            let mut expected = terminated(expected);
+            if let Some(param) = node.field(c"parameter") {
+                if param.is(c"identifier") {
+                    let name = self.text(param);
+                    if !name.is_null() {
+                        let ty = expected
+                            .next()
+                            .unwrap_or_else(|| cbm_type_unknown());
+                        (self.ops.bind)(native, name, ty);
+                    }
+                }
+            } else if let Some(params) = node.field(c"parameters") {
+                for param in params.named_children() {
+                    let mut ty = expected.next();
+                    let name = if param.is(c"identifier") {
+                        self.text(param)
+                    } else {
+                        let name = param
+                            .field(c"pattern")
+                            .or_else(|| param.field(c"name"))
+                            .filter(|name| name.is(c"identifier"))
+                            .map_or(null(), |name| self.text(name));
+                        if let Some(annotation) = param.field(c"type") {
+                            let ty_node = if annotation.is(c"type_annotation") {
+                                annotation.named_children().next()
+                            } else {
+                                Some(annotation)
+                            };
+                            if let Some(ty_node) = ty_node {
+                                let annotated =
+                                    (self.ops.parse_type)(native, ty_node);
+                                if !cbm_type_is_unknown(annotated) {
+                                    ty = Some(annotated);
+                                }
+                            }
+                        }
+                        name
+                    };
+                    if !name.is_null() {
+                        let ty = ty.unwrap_or_else(|| cbm_type_unknown());
+                        (self.ops.bind)(native, name, ty);
+                    }
+                }
+            }
+            if let Some(body) = node.field(c"body") {
+                if body.is(c"statement_block") {
+                    for child in body.children() {
+                        self.process(child);
+                    }
+                } else {
+                    self.process(body);
+                }
+            }
+            (self.ops.restore_scope)(native, saved);
         }
     }
 

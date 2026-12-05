@@ -10,9 +10,9 @@ use crate::native_tree::{BorrowedNode, RawNode};
 type TypeId = *const c_void;
 
 #[repr(C)]
-struct Bytes {
-    data: *const u8,
-    len: usize,
+pub(crate) struct Bytes {
+    pub(crate) data: *const u8,
+    pub(crate) len: usize,
 }
 
 impl From<&[u8]> for Bytes {
@@ -25,7 +25,7 @@ impl From<&[u8]> for Bytes {
 }
 
 #[repr(C)]
-enum Kind {
+pub(crate) enum Kind {
     Unknown,
     Builtin,
     Named,
@@ -178,8 +178,7 @@ impl TypeContext for NativeContext<'_> {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_parse_type(
+pub(crate) unsafe fn mori_go_parse_type(
     root: RawNode,
     source: Bytes,
     package: *const c_char,

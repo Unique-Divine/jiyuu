@@ -1669,7 +1669,7 @@ static void row_dep_visitor(const char *key, void *value, void *userdata) {
 /* Files whose unresolved doc-link rows mention a removed name as an
  * identifier token. Keys are borrowed from `rows`. */
 /* A byte of an identifier as the resolvers read one: a letter, a digit, '_',
- * and every byte of a multi-byte character (doc_links_cs.c ident_ok). */
+ * and every byte of a multi-byte character (csharp_doc_links identifier). */
 static bool doc_row_ident_byte(unsigned char c) {
     return isalnum(c) || c == '_' || c >= CBM_SZ_128;
 }
