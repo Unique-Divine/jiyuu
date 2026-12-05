@@ -1739,10 +1739,7 @@ TEST(golsp_rust_walk_stages_results_until_complete) {
     PASS();
 }
 
-/* Past the walk depth limit, only the deep subtree goes unresolved, as in the
- * C walker. A 2000-term `+` chain nests both the walk and the expression
- * evaluator past the default limit of 512; the call beside it must resolve
- * and the file must not report a Go resolution error. */
+/* The left-associative chain puts Deep() past the default depth limit of 512. */
 TEST(golsp_depth_limit_skips_only_deep_subtree) {
     const int terms = 2000;
     size_t size = (size_t)terms * 4 + 512;
@@ -1753,7 +1750,7 @@ TEST(golsp_depth_limit_skips_only_deep_subtree) {
                   "package main\n\n"
                   "type Database struct{}\n\n"
                   "func (d *Database) Query() int { return 1 }\n\n"
-                  "func doWork(db *Database, a int) int {\n\tx := a");
+                  "func doWork(db *Database, a int) int {\n\tdb.Query()\n\tx := Deep()");
     for (int i = 1; i < terms; i++) {
         memcpy(p, " + a", 4);
         p += 4;
@@ -1761,12 +1758,59 @@ TEST(golsp_depth_limit_skips_only_deep_subtree) {
     snprintf(p, size - (size_t)(p - source), "\n\tdb.Query()\n\treturn x\n}\n");
 
     CBMFileResult *r = extract_go(source);
-    free(source);
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
     ASSERT_FALSE(r->lsp_skipped);
-    ASSERT_GTE(require_resolved(r, "doWork", "Query"), 0);
+    ASSERT_EQ(count_resolved(r, "doWork", "Query"), 2);
+    ASSERT_EQ(find_resolved(r, "doWork", "Deep"), -1);
+
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Database",
+         .short_name = "Database",
+         .label = "Struct",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_GO},
+        {.qualified_name = "test.main.Database.Query",
+         .short_name = "Query",
+         .label = "Method",
+         .def_module_qn = "test.main",
+         .receiver_type = "test.main.Database",
+         .return_types = "int",
+         .lang = CBM_LANG_GO},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *registry = cbm_go_build_cross_registry(&arena, defs, 2);
+    ASSERT_NOT_NULL(registry);
+    int source_len = (int)strlen(source);
+    for (int shared = 0; shared <= 1; shared++) {
+        CBMResolvedCallArray out = {0};
+        CBMGoResolveStatus status =
+            shared ? cbm_run_go_lsp_cross_with_registry_status(
+                         &arena, source, source_len, "test.main", "main.go", registry, NULL, NULL,
+                         0, r->cached_tree, &out, NULL)
+                   : cbm_run_go_lsp_cross_status(&arena, source, source_len, "test.main", "main.go",
+                                                defs, 2, NULL, NULL, 0, NULL, &out, NULL);
+        ASSERT_EQ(status, CBM_GO_RESOLVE_COMPLETE);
+        ASSERT_EQ(out.count, 2);
+        static const char call[] = "db.Query()";
+        const char *site = source;
+        for (int i = 0; i < out.count; i++) {
+            site = strstr(site, call);
+            ASSERT_NOT_NULL(site);
+            const CBMResolvedCall *row = &out.items[i];
+            ASSERT_STR_EQ(row->caller_qn, "test.main.doWork");
+            ASSERT_STR_EQ(row->callee_qn, "test.main.Database.Query");
+            ASSERT_STR_EQ(row->strategy, "lsp_type_dispatch");
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, start + sizeof(call) - 1);
+            site += sizeof(call) - 1;
+        }
+    }
+    cbm_arena_destroy(&arena);
     cbm_free_result(r);
+    free(source);
     PASS();
 }
 
@@ -1866,27 +1910,39 @@ TEST(golsp_bridge_metadata_site_order) {
     ASSERT_NOT_NULL(target);
     CBMLSPDef def = {.qualified_name = target, .short_name = "Ping", .label = "Function",
                      .def_module_qn = r->module_qn, .lang = CBM_LANG_GO};
-    ASSERT_EQ(r->resolved_calls.count, 2);
+    const CBMResolvedCallArray original = r->resolved_calls;
+    ASSERT_EQ(original.count, 2);
     CBMTypeRegistry *reg = cbm_go_build_cross_registry(&r->arena, &def, 1);
     ASSERT_NOT_NULL(reg);
     CBMResolvedCallArray staged = {0};
     ASSERT_EQ(cbm_go_stage_cross_metadata(r, reg, NULL, NULL, 0, NULL, &staged),
               CBM_GO_RESOLVE_COMPLETE);
-    ASSERT_EQ(r->resolved_calls.count, 2);
-    ASSERT_EQ(staged.count, 4);
-    ASSERT_TRUE(staged.items != r->resolved_calls.items);
-    for (int i = 0; i < 2; i++) {
-        const CBMResolvedCall *prior = &r->resolved_calls.items[i];
-        const CBMResolvedCall *row = &staged.items[i + 2];
-        ASSERT_STR_EQ(prior->strategy, "lsp_unresolved");
-        ASSERT_STR_EQ(row->caller_qn, prior->caller_qn);
-        ASSERT_STR_EQ(row->callee_qn, target);
-        ASSERT_STR_EQ(row->strategy, "lsp_strategy_cross_file");
-        ASSERT_TRUE(row->confidence == 0.92f);
-        ASSERT_EQ(row->kind, prior->kind);
-        ASSERT_EQ(row->source_origin, prior->source_origin);
-        ASSERT_EQ(row->site_start_byte, prior->site_start_byte);
-        ASSERT_EQ(row->site_end_byte, prior->site_end_byte);
+    ASSERT_EQ(r->resolved_calls.count, original.count);
+    ASSERT_TRUE(r->resolved_calls.items == original.items);
+
+    const CBMCrossLspRegistries registries = {.go = reg};
+    cbm_pxc_dispatch_file(CBM_LANG_GO, r, NULL, 0, "main.go", r->module_qn, &registries, NULL,
+                          &def, 1, NULL, NULL, 0, NULL, NULL);
+    ASSERT_FALSE(r->has_error);
+
+    const CBMResolvedCallArray *outputs[] = {&staged, &r->resolved_calls};
+    for (size_t j = 0; j < sizeof(outputs) / sizeof(outputs[0]); j++) {
+        const CBMResolvedCallArray *out = outputs[j];
+        ASSERT_EQ(out->count, 4);
+        ASSERT_TRUE(out->items != original.items);
+        for (int i = 0; i < original.count; i++) {
+            const CBMResolvedCall *prior = &original.items[i];
+            const CBMResolvedCall *row = &out->items[i + original.count];
+            ASSERT_STR_EQ(out->items[i].strategy, "lsp_unresolved");
+            ASSERT_STR_EQ(row->caller_qn, prior->caller_qn);
+            ASSERT_STR_EQ(row->callee_qn, target);
+            ASSERT_STR_EQ(row->strategy, "lsp_strategy_cross_file");
+            ASSERT_TRUE(row->confidence == 0.92f);
+            ASSERT_EQ(row->kind, prior->kind);
+            ASSERT_EQ(row->source_origin, prior->source_origin);
+            ASSERT_EQ(row->site_start_byte, prior->site_start_byte);
+            ASSERT_EQ(row->site_end_byte, prior->site_end_byte);
+        }
     }
     cbm_free_result(r);
     PASS();
@@ -1974,8 +2030,7 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
     ASSERT_NOT_NULL(result);
     CBMResolvedCallArray original = result->resolved_calls;
     ASSERT_EQ(original.count, 2);
-    CBMResolvedCall original_rows[2];
-    memcpy(original_rows, original.items, sizeof(original_rows));
+    const CBMResolvedCall first_unresolved = original.items[0];
     char *target = cbm_arena_sprintf(&result->arena, "%s.Other", result->module_qn);
     ASSERT_NOT_NULL(target);
     CBMLSPDef definition = {.qualified_name = target,
@@ -1992,10 +2047,19 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
     CBMResolvedCallArray metadata = {0};
     ASSERT_EQ(cbm_go_stage_cross_metadata(result, registries.go, NULL, NULL, 0, NULL, &metadata),
               CBM_GO_RESOLVE_COMPLETE);
-    ASSERT_GT(metadata.count, original.count);
+    ASSERT_EQ(metadata.count, 4);
 
     const CBMCrossLspRegistries *routes[] = {NULL, &registries};
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        const bool prebuilt = routes[i] != NULL;
+        // Make the first fallback copy replace an existing key.
+        if (!prebuilt) {
+            original.items[0] = metadata.items[original.count];
+            original.items[0].callee_sig = "()";
+        }
+        CBMResolvedCall original_rows[2];
+        memcpy(original_rows, original.items, sizeof(original_rows));
+
         cbm_pxc_test_go_copy_fail_after(1);
         cbm_pxc_dispatch_file(CBM_LANG_GO, result, source, (int)sizeof(source) - 1, "app.go",
                               result->module_qn, routes[i], NULL, &definition, 1, NULL, NULL, 0,
@@ -2014,8 +2078,26 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
                               result->module_qn, routes[i], NULL, &definition, 1, NULL, NULL, 0,
                               NULL, NULL);
         ASSERT_FALSE(result->has_error);
-        ASSERT_GT(result->resolved_calls.count, original.count);
-        ASSERT_GTE(find_resolved_arr_confident(&result->resolved_calls, "Run", "Other"), 0);
+        const int resolved_rows[] = {prebuilt ? 2 : 0, prebuilt ? 3 : 2};
+        ASSERT_EQ(result->resolved_calls.count, resolved_rows[1] + 1);
+        static const char call[] = "Other()";
+        const char *site = source;
+        for (int j = 0; j < original.count; j++) {
+            site = strstr(site, call);
+            ASSERT_NOT_NULL(site);
+            const CBMResolvedCall *row = &result->resolved_calls.items[resolved_rows[j]];
+            ASSERT_STR_EQ(row->caller_qn, original_rows[j].caller_qn);
+            ASSERT_STR_EQ(row->callee_qn, target);
+            ASSERT_STR_EQ(row->strategy, "lsp_direct");
+            ASSERT_TRUE(row->confidence == 0.95f);
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, start + sizeof(call) - 1);
+            site += sizeof(call) - 1;
+        }
+        if (!prebuilt)
+            ASSERT_STR_EQ(result->resolved_calls.items[0].callee_sig, "()");
+        original.items[0] = first_unresolved;
         result->resolved_calls = original;
     }
     cbm_arena_destroy(&project);
