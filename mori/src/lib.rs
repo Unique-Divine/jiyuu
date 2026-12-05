@@ -389,6 +389,90 @@ mod rust_rustdoc;
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_access.rs"]
+mod java_access;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call.rs"]
+mod java_call;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call_walk.rs"]
+mod java_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_defs.rs"]
+mod java_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_file.rs"]
+mod java_cross_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_registry.rs"]
+mod java_cross_registry;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_expression.rs"]
+mod java_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_fields.rs"]
+mod java_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_file_defs.rs"]
+mod java_file_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_lsp_imports.rs"]
+mod java_lsp_imports;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_lambda.rs"]
+mod java_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_member_lookup.rs"]
+mod java_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_method.rs"]
+mod java_method;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_reference.rs"]
+mod java_reference;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_patch.rs"]
+mod java_signature_patch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_text.rs"]
+mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_single_file.rs"]
+mod java_single_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_statement.rs"]
+mod java_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_name.rs"]
+mod java_type_name;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_node.rs"]
+mod java_type_node;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_walk.rs"]
+mod java_walk;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
 mod php_resolver;
