@@ -265,7 +265,10 @@ impl Context {
             let mut byte = self.text(node);
             if !byte.is_null() {
                 while *byte != 0 {
-                    if matches!(*byte as u8, b'.' | b'f' | b'F' | b'e' | b'E') {
+                    if matches!(
+                        (*byte).to_ne_bytes()[0],
+                        b'.' | b'f' | b'F' | b'e' | b'E'
+                    ) {
                         return self.builtin(c"double");
                     }
                     byte = byte.add(1);
