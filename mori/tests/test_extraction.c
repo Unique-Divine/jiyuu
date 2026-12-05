@@ -15810,8 +15810,6 @@ TEST(python_namespace_facts_capture_regressions) {
          "    from runtime import *\n"
          "from . import final\n",
          8, type_checking_bindings},
-        {"rollback after a partial statement", "mod.py",
-         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3, NULL},
         {"future imports and evaluated strings", "pkg/__init__.py",
          "\"\"\"module docstring\"\"\"\n"
          "from __future__ import (annotations as ann, generator_stop)\n"
@@ -15914,6 +15912,30 @@ TEST(python_namespace_facts_preserve_order_and_import_provenance) {
     if (r)
         cbm_free_result(r);
     ASSERT_TRUE(ok);
+    PASS();
+}
+
+TEST(python_namespace_facts_rollback_partial_statements) {
+    CBMFileResult *r = extract("import valid, caf\xc3\xa9\n"
+                               "del keep, holder.field\n"
+                               "from . import after\n",
+                               CBM_LANG_PYTHON, "t", "mod.py");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->py_namespace.status, CBM_PY_NS_COMPLETE);
+    ASSERT_EQ(r->py_namespace.count, 3);
+    ASSERT_TRUE(cbm_py_namespace_facts_valid(&r->py_namespace));
+    ASSERT_TRUE(py_facts_owned(&r->arena, &r->py_namespace));
+    const CBMPyNamespaceFact *facts = r->py_namespace.items;
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ(facts[i].kind, CBM_PY_NS_UNKNOWN);
+        ASSERT_EQ(facts[i].reason, CBM_PY_NS_REASON_UNSUPPORTED);
+    }
+    ASSERT_EQ(facts[2].kind, CBM_PY_NS_IMPORT_NAME);
+    ASSERT_EQ(facts[2].relative_level, 1);
+    ASSERT_STR_EQ(facts[2].module_name, "");
+    ASSERT_STR_EQ(facts[2].member_name, "after");
+    ASSERT_STR_EQ(facts[2].local_name, "after");
+    cbm_free_result(r);
     PASS();
 }
 
@@ -16730,6 +16752,7 @@ SUITE(extraction) {
 
     RUN_TEST(python_namespace_facts_capture_regressions);
     RUN_TEST(python_namespace_facts_preserve_order_and_import_provenance);
+    RUN_TEST(python_namespace_facts_rollback_partial_statements);
     RUN_TEST(python_namespace_facts_distinguish_all_operations_and_unknowns);
     RUN_TEST(python_namespace_facts_unknown_effects_and_body_stability);
     RUN_TEST(python_namespace_facts_parse_errors_are_complete_unknown);

@@ -432,7 +432,18 @@ unsafe extern "C" fn mori_py_import_join_items(
     let (statement, bytes) =
         unsafe { (Node::from_root(statement), source_bytes(source)) };
     let module = if from { module(statement) } else { None };
-    for item in statement.named_children() {
+    let narrow = statement.named_child_count() < 64;
+    let indexed = narrow.then(|| {
+        statement
+            .indexed_children()
+            .filter(|child| child.is_named())
+    });
+    let wide = (!narrow).then(|| statement.named_children());
+    for item in indexed
+        .into_iter()
+        .flatten()
+        .chain(wide.into_iter().flatten())
+    {
         if module.is_some_and(|module| item.same_as(module)) {
             continue;
         }
