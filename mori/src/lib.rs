@@ -429,6 +429,38 @@ mod native_import;
 mod native_tree;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_type_names.rs"]
+mod csharp_type_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_member_lookup.rs"]
+mod csharp_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_expression_types.rs"]
+mod csharp_expression_types;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_call_dispatch.rs"]
+mod csharp_call_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_body_bindings.rs"]
+mod csharp_body_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_file_bodies.rs"]
+mod csharp_file_bodies;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_registry_definitions.rs"]
+mod csharp_registry_definitions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_ast_refinement.rs"]
+mod csharp_ast_refinement;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
 mod kotlin_builtins;
 
