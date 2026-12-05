@@ -7,6 +7,7 @@ use std::slice;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func};
 use crate::go_registry_defs::cbm_label_is_type_like;
+use crate::lang_specs::lang;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
     cbm_registry_finalize,
@@ -28,7 +29,7 @@ type Name = *const c_char;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Definition {
+pub(super) struct Definition {
     qualified: Name,
     name: Name,
     label: Name,
@@ -57,12 +58,16 @@ struct Registry {
 
 unsafe extern "C" {
     fn cbm_rust_cross_alloc_registry(arena: *mut Arena) -> *mut TypeRegistry;
+    fn cbm_rust_cross_definition_language(
+        records: *const c_void,
+        index: c_int,
+    ) -> c_int;
     fn cbm_rust_cross_project_def(
         records: *const c_void,
         index: c_int,
         out: *mut Definition,
-    ) -> bool;
-    fn cbm_rust_cross_populate(
+    );
+    pub(super) fn cbm_rust_cross_populate(
         registry: *mut TypeRegistry,
         arena: *mut Arena,
         definitions: *const Definition,
@@ -349,11 +354,14 @@ unsafe extern "C" fn cbm_rust_build_shared_registry(
                 return null_mut();
             }
             for index in 0..count {
-                if cbm_rust_cross_project_def(
-                    records,
-                    index,
-                    definitions.add(rust_count),
-                ) {
+                if cbm_rust_cross_definition_language(records, index)
+                    == lang::RUST
+                {
+                    cbm_rust_cross_project_def(
+                        records,
+                        index,
+                        definitions.add(rust_count),
+                    );
                     rust_count += 1;
                 }
             }

@@ -3,14 +3,19 @@
 use std::ffi::c_void;
 
 use crate::go_eval::native::{
-    Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
+    Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
+    view_type,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 
-unsafe extern "C" {
-    fn cbm_php_type_is_concrete(ty: Type) -> bool;
+fn is_concrete(ty: Type) -> bool {
+    match unsafe { view_type(ty) } {
+        TypeView::Unknown => false,
+        TypeView::Builtin(name) => name != c"null",
+        _ => true,
+    }
 }
 
 struct TypeParser {
@@ -35,7 +40,7 @@ impl TypeParser {
                 // The resolver uses the first concrete member, skipping null.
                 for child in node.named_children() {
                     let ty = self.parse(child);
-                    if unsafe { cbm_php_type_is_concrete(ty) } {
+                    if is_concrete(ty) {
                         return ty;
                     }
                 }

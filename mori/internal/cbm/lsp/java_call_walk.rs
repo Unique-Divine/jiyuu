@@ -11,7 +11,7 @@ use crate::java_call::{
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_bind_lambda_args;
-use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
+use crate::java_method::{java_lookup_method, method_receiver};
 use crate::java_reference::{
     cbm_java_bind_method_ref_args, cbm_java_resolve_method_reference,
 };
@@ -97,7 +97,7 @@ unsafe fn lookup_for_arguments(
             object.as_raw(),
             Action::Evaluate as c_int,
         );
-        (lookup(cbm_java_method_receiver(receiver).qn), receiver)
+        (lookup(method_receiver(receiver).qn), receiver)
     }
 }
 
@@ -117,7 +117,7 @@ unsafe fn constructor(
             ty.as_raw(),
             Action::ParseType as c_int,
         );
-        let owner = cbm_java_method_receiver(ty).qn;
+        let owner = method_receiver(ty).qn;
         if owner.is_null() {
             return;
         }

@@ -4,7 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::ptr::null;
 
 use crate::ffi_output;
-use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::go_eval::native::{
+    TYPE_BUILTIN, TYPE_FUNC, TYPE_PARAM, TYPE_POINTER, TYPE_SLICE, Type,
+    cbm_type_unknown,
+};
 use crate::java_access::cbm_type_is_unknown;
 use crate::java_statement::{Scope, cbm_scope_bind};
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
@@ -42,6 +45,44 @@ pub(super) struct TypeView {
     pub(super) kind: c_uint,
 }
 
+/// The type and its children must stay live while this view is borrowed.
+pub(super) unsafe fn cbm_rust_type_view(ty: Type) -> TypeView {
+    let mut view = TypeView {
+        name: null(),
+        inner: null(),
+        children: null(),
+        count: 0,
+        kind: 0,
+    };
+    // SAFETY: A live native type's discriminator identifies its active payload.
+    unsafe {
+        let Some(ty) = ty.as_ref() else {
+            return view;
+        };
+        view.kind = ty.kind;
+        match ty.kind {
+            NAMED | TYPE_BUILTIN | TYPE_PARAM => view.name = ty.data.name,
+            TYPE_POINTER | TYPE_SLICE | REFERENCE => {
+                view.inner = ty.data.element
+            }
+            TYPE_FUNC => view.children = ty.data.signature.returns,
+            TUPLE => {
+                let tuple = ty.data.tuple;
+                view.children = tuple.elems;
+                view.count = tuple.count;
+            }
+            TEMPLATE => {
+                let template = ty.data.template;
+                view.name = template.name;
+                view.children = template.args;
+                view.count = template.count;
+            }
+            _ => {}
+        }
+    }
+    view
+}
+
 unsafe extern "C" {
     fn cbm_scope_bind_callable(
         scope: Scope,
@@ -55,7 +96,6 @@ unsafe extern "C" {
         callable: Name,
     ) -> bool;
     pub(super) fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
-    pub(super) fn cbm_rust_type_view(ty: Type) -> TypeView;
     pub(super) fn cbm_rust_statement_parse_type(
         ctx: *mut c_void,
         node: &RawNode,

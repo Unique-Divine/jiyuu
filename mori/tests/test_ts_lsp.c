@@ -1759,6 +1759,34 @@ TEST(tslsp_jsdoc_returns_propagation) {
     PASS();
 }
 
+TEST(tslsp_driver_jsdoc_before_implicit_returns) {
+    const char *source =
+        "class Conn { ping() {} }\n"
+        "class Other { ping() {} }\n"
+        "/** @returns {Conn} */\n"
+        "function make() { return new Other(); }\n"
+        "function relay() { return make(); }\n"
+        "function run() { relay().ping(); }\n";
+    CBMFileResult *result = extract_js(source);
+    ASSERT_NOT_NULL(result);
+    const char *site = strstr(source, "relay().ping()");
+    uint32_t start = (uint32_t)(site - source), end = start + sizeof("relay().ping()") - 1;
+    int matched = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (row->site_start_byte == start && row->site_end_byte == end &&
+            row->callee_qn && strcmp(row->callee_qn, "test.main.Conn.ping") == 0 &&
+            row->caller_qn && strcmp(row->caller_qn, "test.main.run") == 0 &&
+            row->strategy && strcmp(row->strategy, "lsp_ts_method") == 0 &&
+            row->confidence == 0.95f && !row->reason && !row->callee_sig &&
+            row->kind == CBM_RESOLVED_INVOCATION && row->source_origin == CBM_SOURCE_ORIGIN_RAW)
+            matched++;
+    }
+    cbm_free_result(result);
+    ASSERT_EQ(matched, 1);
+    PASS();
+}
+
 TEST(tslsp_jsdoc_multi_param) {
     CBMFileResult *r = extract_js("class Logger { info(s) {} }\n"
                                   "class Cache { put(k) {} }\n"
@@ -4141,13 +4169,35 @@ static int ts_renamed_import_return_chain(bool shared_registry) {
         cbm_run_ts_lsp_cross(&arena, source, (int)strlen(source), "test.main", false, false, false,
                              defs, NDEFS, imp_names, imp_qns, 1, NULL, &out);
     }
-    bool direct = has_exact_resolved(&out, "test.main.go", "test.lib.make", "lsp_import_alias");
-    bool good = has_exact_resolved(&out, "test.main.go", "test.lib.Good.read", "lsp_ts_method");
-    bool bad = has_exact_resolved(&out, "test.main.go", "test.lib.Bad.read", "lsp_ts_method");
+    const char *site = strstr(source, "alias().read()");
+    const char *callees[] = {"test.lib.Good.read", "test.lib.make"};
+    const char *strategies[] = {"lsp_ts_method", "lsp_import_alias"};
+    const char *reasons[] = {NULL, "alias"};
+    const uint32_t lengths[] = {sizeof("alias().read()") - 1, sizeof("alias()") - 1};
+    bool ordered = site && out.count == 2;
+    if (!ordered)
+        printf("\n  TS alias chain returned %d rows, expected 2\n", out.count);
+    for (int i = 0; ordered && i < out.count; i++) {
+        const CBMResolvedCall *row = &out.items[i];
+        ordered = row->callee_qn && strcmp(row->callee_qn, callees[i]) == 0 &&
+                  row->caller_qn && strcmp(row->caller_qn, "test.main.go") == 0 &&
+                  row->strategy && strcmp(row->strategy, strategies[i]) == 0 &&
+                  (reasons[i] ? row->reason && strcmp(row->reason, reasons[i]) == 0 : !row->reason) &&
+                  !row->callee_sig && row->confidence == 0.95f &&
+                  row->kind == CBM_RESOLVED_INVOCATION &&
+                  row->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                  row->site_start_byte == (uint32_t)(site - source) &&
+                  row->site_end_byte == row->site_start_byte + lengths[i];
+        if (!ordered)
+            printf("\n  TS alias chain row %d: %s -> %s, %s %.2f, reason %s, signature %s, span %u:%u\n",
+                   i, row->caller_qn ? row->caller_qn : "(null)",
+                   row->callee_qn ? row->callee_qn : "(null)",
+                   row->strategy ? row->strategy : "(null)", row->confidence,
+                   row->reason ? row->reason : "(null)", row->callee_sig ? row->callee_sig : "(null)",
+                   row->site_start_byte, row->site_end_byte);
+    }
     cbm_arena_destroy(&arena);
-    ASSERT_TRUE(direct);
-    ASSERT_FALSE(bad);
-    ASSERT_TRUE(good);
+    ASSERT_TRUE(ordered);
     PASS();
 }
 
@@ -5021,6 +5071,44 @@ TEST(tslsp_signature_index_duplicates_and_fallback) {
     ASSERT_EQ(check_signature_index(&reg, "test.base.f", false, -1, 11), 0);
     ASSERT_EQ(check_signature_index(&reg, "test.module.same", true, 1, 2), 0);
     ASSERT_EQ(check_signature_index(&reg, "test.base.f", true, -1, 5), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+extern int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                              CBMArena *arena, const char **receivers,
+                                              const char *owner, int row);
+
+TEST(tslsp_receiver_fallback_keeps_duplicate_signature_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMType *number_args[] = {number, NULL};
+    const CBMType *string_args[] = {string, NULL};
+    const CBMType *first = cbm_type_func(&arena, NULL, number_args, string_args);
+    const CBMType *last = cbm_type_func(&arena, NULL, string_args, number_args);
+    const char *receivers[] = {"test.Conn", "test.Other", "test.Conn"};
+    CBMRegisteredFunc functions[] = {
+        {.qualified_name = "test.Conn.send", .receiver_type = receivers[0], .signature = first},
+        {.qualified_name = "test.Other.send", .receiver_type = receivers[1], .signature = first},
+        {.qualified_name = "test.Conn.send", .receiver_type = receivers[2], .signature = last},
+    };
+    const CBMTypeRegistry registry = {.funcs = functions, .func_count = 3};
+    CBMNameRows rows = {0};
+    for (int indexed = 0; indexed < 2; indexed++) {
+        const char **names = indexed ? receivers : NULL;
+        int first_row =
+            cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, "test.Conn", -1);
+        ASSERT_EQ(first_row, 0);
+        ASSERT(registry.funcs[first_row].signature == first);
+        int last_row = cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names,
+                                                          "test.Conn", first_row);
+        ASSERT_EQ(last_row, 2);
+        ASSERT(registry.funcs[last_row].signature == last);
+        ASSERT_EQ(cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, "test.Conn",
+                                                     last_row), -1);
+    }
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -7910,7 +7998,7 @@ TEST(tslsp_jsx_port_unresolved_imports) {
 
 TEST(tslsp_jsx_port_renamed_import) {
     const char *source = "import { Widget as Card } from './lib';\n"
-                         "function App() { return <Card/>; }";
+                         "function App() { return <div><Card/><Missing/><Card/></div>; }";
     CBMLSPDef defs[] = {
         {.qualified_name = "test.lib.Widget", .short_name = "Widget", .label = "Function",
          .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib"},
@@ -7921,21 +8009,37 @@ TEST(tslsp_jsx_port_renamed_import) {
     const char *modules[] = {"test.lib"};
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray resolved = {0};
+    CBMTypeRegistry *shared = cbm_ts_build_cross_registry(&arena, defs, 2);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray fallback = {0}, overlay = {0};
     cbm_run_ts_lsp_cross(&arena, source, (int)strlen(source), "test.main", false, true, false,
-                         defs, 2, names, modules, 1, NULL, &resolved);
-    ASSERT_EQ(resolved.count, 1);
-    const CBMResolvedCall *row = &resolved.items[0];
-    const char *site = strstr(source, "<Card/>");
-    ASSERT_NOT_NULL(site);
-    ASSERT_STR_EQ(row->caller_qn, "test.main.App");
-    ASSERT_STR_EQ(row->callee_qn, "test.lib.Widget");
-    ASSERT_STR_EQ(row->strategy, "lsp_import_alias");
-    ASSERT_STR_EQ(row->reason, "Card");
-    ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
-    ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
-    ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
-    ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen("<Card/>"));
+                         defs, 2, names, modules, 1, NULL, &fallback);
+    cbm_run_ts_lsp_cross_with_registry(&arena, source, (int)strlen(source), "test.main", false,
+                                       true, false, shared, defs, 2, names, modules, 1,
+                                       NULL, &overlay);
+    const CBMResolvedCallArray arrays[] = {fallback, overlay};
+    for (int mode = 0; mode < 2; mode++) {
+        ASSERT_EQ(arrays[mode].count, 3);
+        const char *cursor = source;
+        for (int i = 0; i < arrays[mode].count; i++) {
+            const CBMResolvedCall *row = &arrays[mode].items[i];
+            bool missing = i == 1;
+            const char *tag = missing ? "<Missing/>" : "<Card/>";
+            const char *site = strstr(cursor, tag);
+            ASSERT_NOT_NULL(site);
+            cursor = site + strlen(tag);
+            ASSERT_STR_EQ(row->caller_qn, "test.main.App");
+            ASSERT_STR_EQ(row->callee_qn, missing ? "Missing" : "test.lib.Widget");
+            ASSERT_STR_EQ(row->strategy, missing ? "lsp_unresolved" : "lsp_import_alias");
+            ASSERT_STR_EQ(row->reason, missing ? "jsx_component_not_in_registry" : "Card");
+            ASSERT_NULL(row->callee_sig);
+            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+            ASSERT_FLOAT_EQ(row->confidence, missing ? 0.0f : 0.95f, 0.0);
+            ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+            ASSERT_EQ(row->site_end_byte, (uint32_t)(cursor - source));
+        }
+    }
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -8584,6 +8688,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_jsdoc_scan_unclosed_type);
     RUN_TEST(tslsp_jsdoc_scan_param_limit);
     RUN_TEST(tslsp_jsdoc_returns_propagation);
+    RUN_TEST(tslsp_driver_jsdoc_before_implicit_returns);
     RUN_TEST(tslsp_jsdoc_multi_param);
     RUN_TEST(tslsp_jsdoc_array_generic);
     RUN_TEST(tslsp_jsdoc_promise_returns);
@@ -8780,6 +8885,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_signature_walk_keeps_first_local_registration);
     RUN_TEST(tslsp_signature_index_empty);
     RUN_TEST(tslsp_signature_index_duplicates_and_fallback);
+    RUN_TEST(tslsp_receiver_fallback_keeps_duplicate_signature_order);
     RUN_TEST(tslsp_signature_index_capacity_and_collision);
     RUN_TEST(tslsp_rebuild_signature_optional_parameter);
     RUN_TEST(tslsp_rebuild_signature_export);

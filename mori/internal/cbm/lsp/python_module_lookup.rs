@@ -18,13 +18,13 @@ type Qualify = unsafe extern "C" fn(*mut Arena, Name, Name) -> Name;
 type QualifyPrefix = unsafe extern "C" fn(*mut Arena, Name, usize, Name) -> Name;
 
 unsafe extern "C" {
-    fn cbm_fqn_symbol_scope_len(module: Name) -> usize;
+    pub(super) fn cbm_fqn_symbol_scope_len(module: Name) -> usize;
     fn cbm_registry_lookup_export(
         registry: *const TypeRegistry,
         scope: Name,
         name: Name,
     ) -> Name;
-    fn cbm_registry_is_module(
+    pub(super) fn cbm_registry_is_module(
         registry: *const TypeRegistry,
         module: Name,
     ) -> bool;
@@ -177,9 +177,9 @@ unsafe extern "C" fn mori_py_module_member(
 }
 
 #[repr(C)]
-struct CanonicalImport {
-    target: Name,
-    module: bool,
+pub(super) struct CanonicalImport {
+    pub(super) target: Name,
+    pub(super) module: bool,
 }
 
 impl CanonicalImport {
@@ -189,8 +189,7 @@ impl CanonicalImport {
     };
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_canonical_import(
+pub(super) unsafe fn canonical_import(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     qn: Name,

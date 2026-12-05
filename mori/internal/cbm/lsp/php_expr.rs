@@ -4,9 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 use std::slice;
 
+use crate::ffi_output;
 use crate::go_eval::native::{
-    Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
-    view_type,
+    TYPE_NAMED, Template, Type, TypeView, cbm_type_builtin, cbm_type_named,
+    cbm_type_unknown, view_template, view_type,
 };
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
@@ -15,6 +16,7 @@ use crate::native_type_registry::{
     cbm_registry_lookup_func,
 };
 use crate::php_callable_sites::is_first_class_callable;
+use crate::php_calls::first_short_function;
 use crate::php_doc_type::cbm_type_template;
 use crate::php_field_storage::cbm_php_field_type;
 use crate::php_names::{ScopeView, cbm_php_scope_view, php_resolve_class_name};
@@ -23,14 +25,6 @@ use crate::php_resolver::native::{
 };
 use crate::php_type_node::cbm_php_parse_type_node;
 use crate::php_use_table::{FUNCTION, cbm_php_find_use};
-
-#[repr(C)]
-pub(crate) struct Template {
-    pub(crate) name: *const c_char,
-    args: *const Type,
-    present: bool,
-    count: c_int,
-}
 
 impl Template {
     fn value(&self) -> Option<Type> {
@@ -49,22 +43,54 @@ impl Template {
 /// # Safety
 /// A non-null type must belong to the live file arena or registry.
 pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
-    unsafe { cbm_php_template_view(ty) }.value()
+    unsafe { view_template(ty) }?.value()
 }
 
 unsafe extern "C" {
     fn cbm_php_eval_depth(ctx: *mut PhpContext) -> *mut c_int;
-    fn cbm_php_first_short_function(
-        ctx: *const PhpContext,
-        name: *const c_char,
-    ) -> *const RegisteredFunc;
     fn cbm_php_function_signature(row: *const RegisteredFunc) -> Type;
-    pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
     fn cbm_php_template_parameters(
         ctx: *mut PhpContext,
         class: *const c_char,
     ) -> *const *const c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
+}
+
+unsafe fn named_receiver(ty: Type) -> Option<*const c_char> {
+    // SAFETY: The named discriminator permits the name read, including a null name.
+    unsafe {
+        (!ty.is_null() && (*ty).kind == TYPE_NAMED).then(|| (*ty).data.name)
+    }
+}
+
+/// # Safety
+/// The context and node must belong to the same live source file.
+pub(super) unsafe fn eval_receiver(
+    ctx: *mut PhpContext,
+    node: &RawNode,
+) -> *const c_char {
+    // SAFETY: Evaluation borrows the node and returns a file- or registry-owned type.
+    unsafe {
+        ffi_output::written(node, 1);
+        let ty = cbm_php_eval_expression(ctx, node);
+        named_receiver(ty).unwrap_or_else(|| {
+            view_template(ty).map_or(ptr::null(), |row| row.name)
+        })
+    }
+}
+
+/// # Safety
+/// The context and node must belong to the same live source file.
+pub(super) unsafe fn eval_named_receiver(
+    ctx: *mut PhpContext,
+    node: &RawNode,
+) -> Option<*const c_char> {
+    // SAFETY: A named result lends its qualified name to the caller.
+    unsafe {
+        ffi_output::written(node, 1);
+        let ty = cbm_php_eval_expression(ctx, node);
+        named_receiver(ty)
+    }
 }
 
 const EVAL_MAX_DEPTH: c_int = 32;
@@ -118,8 +144,10 @@ unsafe fn substitute(
         }
         return ty;
     }
-    let template = unsafe { cbm_php_template_view(ty) };
-    if !template.present || template.args.is_null() || template.count <= 0 {
+    let Some(template) = (unsafe { view_template(ty) }) else {
+        return ty;
+    };
+    if template.args.is_null() || template.count <= 0 {
         return ty;
     }
     let count = template.count as usize;
@@ -259,7 +287,7 @@ impl Eval {
             row = unsafe { cbm_registry_lookup_func(self.view.registry, qn) };
         }
         if row.is_null() && !self.view.registry.is_null() {
-            row = unsafe { cbm_php_first_short_function(self.ctx, name) };
+            row = unsafe { first_short_function(self.ctx, name) };
         }
         unsafe { first_return(row) }
     }
@@ -290,8 +318,7 @@ impl Eval {
         }
 
         let receiver = self.eval(call.field(c"object"));
-        let template = unsafe { cbm_php_template_view(receiver) };
-        if template.present {
+        if let Some(template) = unsafe { view_template(receiver) } {
             let result = self.method(template.name, name);
             if !result.is_null() {
                 return unsafe {
@@ -354,8 +381,7 @@ impl Eval {
             .field(c"dereferencable")
             .or_else(|| node.named_children().next());
         let receiver = self.eval(object);
-        let template = unsafe { cbm_php_template_view(receiver) };
-        if template.present {
+        if let Some(template) = unsafe { view_template(receiver) } {
             return template.value().unwrap_or(ptr::null());
         }
         if let TypeView::Named(class) = unsafe { view_type(receiver) } {

@@ -22,6 +22,28 @@ struct ImportTable {
 
 unsafe extern "C" {
     fn cbm_rust_import_table(ctx: *mut c_void) -> ImportTable;
+    fn cbm_rust_use_first_row(ctx: *mut c_void, name: *const c_char) -> c_int;
+}
+
+/// # Safety
+/// A non-null context lends its ordered import table and a live alias string.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_resolve_use(
+    ctx: *mut c_void,
+    alias: *const c_char,
+) -> *const c_char {
+    if ctx.is_null() || alias.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: A nonnegative native index names the first matching table row.
+    unsafe {
+        let row = cbm_rust_use_first_row(ctx, alias);
+        if row < 0 {
+            return ptr::null();
+        }
+        let table = cbm_rust_import_table(ctx);
+        *(*table.module_paths).add(row as usize)
+    }
 }
 
 /// # Safety

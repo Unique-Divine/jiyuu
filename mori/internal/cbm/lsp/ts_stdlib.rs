@@ -600,7 +600,7 @@ impl Registry<'_> {
 
 /// A non-null registry and arena must remain live through seeding.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_ts_stdlib_register(
+pub(crate) unsafe extern "C" fn cbm_ts_stdlib_register(
     native: *mut TypeRegistry,
     arena: *mut Arena,
 ) {

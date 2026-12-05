@@ -17,31 +17,33 @@ type GoContext = c_void;
 type Scope = c_void;
 
 const TYPE_UNKNOWN: u32 = 0;
-const TYPE_NAMED: u32 = 1;
-const TYPE_POINTER: u32 = 2;
-const TYPE_SLICE: u32 = 3;
+pub(crate) const TYPE_NAMED: u32 = 1;
+pub(crate) const TYPE_POINTER: u32 = 2;
+pub(crate) const TYPE_SLICE: u32 = 3;
 const TYPE_MAP: u32 = 4;
 const TYPE_CHANNEL: u32 = 5;
-const TYPE_FUNC: u32 = 6;
+pub(crate) const TYPE_FUNC: u32 = 6;
 const TYPE_INTERFACE: u32 = 7;
-const TYPE_BUILTIN: u32 = 9;
+pub(crate) const TYPE_BUILTIN: u32 = 9;
 const TYPE_TUPLE: u32 = 10;
-const TYPE_PARAM: u32 = 11;
+pub(crate) const TYPE_PARAM: u32 = 11;
+pub(crate) const TYPE_TEMPLATE: u32 = 14;
 
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
 pub(crate) struct RawType {
     pub(crate) kind: u32,
-    data: Data,
+    pub(crate) data: Data,
 }
 
 #[repr(C)]
-union Data {
-    name: *const c_char,
-    element: Type,
+pub(crate) union Data {
+    pub(crate) name: *const c_char,
+    pub(crate) element: Type,
     map: Map,
-    signature: Signature,
-    tuple: Tuple,
+    pub(crate) signature: Signature,
+    pub(crate) tuple: Tuple,
+    pub(crate) template: Template,
 }
 
 #[derive(Clone, Copy)]
@@ -53,9 +55,9 @@ struct Map {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Tuple {
-    elems: TypeList,
-    count: c_int,
+pub(crate) struct Tuple {
+    pub(crate) elems: TypeList,
+    pub(crate) count: c_int,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +66,23 @@ pub(crate) struct Signature {
     pub(crate) param_names: *const *const c_char,
     pub(crate) params: TypeList,
     pub(crate) returns: TypeList,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Template {
+    pub(crate) name: *const c_char,
+    pub(crate) args: *const Type,
+    pub(crate) count: c_int,
+}
+
+/// The caller keeps the native type and its template arguments live.
+pub(crate) unsafe fn view_template(ty: Type) -> Option<Template> {
+    // SAFETY: Only the template tag permits reading the template union field.
+    unsafe {
+        (!ty.is_null() && (*ty).kind == TYPE_TEMPLATE)
+            .then(|| (*ty).data.template)
+    }
 }
 
 pub(crate) type Type = *const RawType;

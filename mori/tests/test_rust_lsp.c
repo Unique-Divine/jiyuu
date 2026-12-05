@@ -4453,10 +4453,51 @@ TEST(rustlsp_cov_xf_trait_impl) {
     defs[2].short_name = "beep"; defs[2].label = "Method";
     defs[2].receiver_type = "p.demo.Foo"; defs[2].trait_qn = "p.demo.Beep";
     defs[2].def_module_qn = "p.demo";
+    defs[2].return_types = "u64";
     const char *imp_n[] = {"demo"}; const char *imp_q[] = {"p::demo"};
-    CBMResolvedCallArray out; memset(&out, 0, sizeof(out));
-    cbm_run_rust_lsp_cross(&a, src, (int)strlen(src), "p.caller", defs, 3, imp_n, imp_q, 1, NULL, &out);
-    ASSERT_GTE(find_confident(&out, "run", "Foo.beep"), 0);
+    CBMLSPDef shared_defs[4] = {{
+        .qualified_name = "p.demo.Foo.beep", .short_name = "beep", .label = "Method",
+        .receiver_type = "p.demo.Foo", .def_module_qn = "p.demo", .return_types = "bool",
+        .lang = CBM_LANG_GO,
+    }};
+    for (int i = 0; i < 3; i++) {
+        shared_defs[i + 1] = (CBMLSPDef){
+            .qualified_name = defs[i].qualified_name, .short_name = defs[i].short_name,
+            .label = defs[i].label, .receiver_type = defs[i].receiver_type,
+            .def_module_qn = defs[i].def_module_qn, .return_types = defs[i].return_types,
+            .trait_qn = defs[i].trait_qn, .lang = CBM_LANG_RUST,
+        };
+    }
+    CBMTypeRegistry *shared = cbm_rust_build_cross_registry(&a, shared_defs, 4);
+    ASSERT_NOT_NULL(shared);
+    ASSERT_TRUE(shared->read_only);
+    CBMResolvedCallArray fallback = {0}, overlay = {0};
+    const int length = (int)strlen(src);
+    cbm_run_rust_lsp_cross(&a, src, length, "p.caller", defs, 3, imp_n, imp_q, 1, NULL, &fallback);
+    cbm_run_rust_lsp_cross_with_registry(&a, src, length, "p.caller", shared, imp_n, imp_q, 1,
+                                         NULL, NULL, &overlay, NULL);
+    const CBMResolvedCallArray arrays[] = {fallback, overlay};
+    const uint32_t start = (uint32_t)(strstr(src, "t.beep()") - src);
+    for (int mode = 0; mode < 2; mode++) {
+        ASSERT_EQ(arrays[mode].count, 1);
+        const CBMResolvedCall *row = &arrays[mode].items[0];
+        ASSERT_STR_EQ(row->caller_qn, "p.caller.run");
+        ASSERT_STR_EQ(row->callee_qn, "p.demo.Foo.beep");
+        ASSERT_STR_EQ(row->strategy, "lsp_trait_dispatch");
+        ASSERT_FLOAT_EQ(row->confidence, CBM_RUST_CONF_TRAIT_SOLE, 0.0f);
+        ASSERT_NULL(row->reason);
+        ASSERT_NULL(row->callee_sig);
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_EQ(row->site_start_byte, start);
+        ASSERT_EQ(row->site_end_byte, start + sizeof("t.beep()") - 1);
+    }
+    const CBMRegisteredFunc *method = cbm_registry_lookup_method(shared, "p.demo.Foo", "beep");
+    ASSERT_NOT_NULL(method);
+    ASSERT_NOT_NULL(method->signature);
+    ASSERT_EQ(method->signature->kind, CBM_TYPE_FUNC);
+    ASSERT_NOT_NULL(method->signature->data.func.return_types);
+    ASSERT(cbm_type_equal(method->signature->data.func.return_types[0], cbm_type_builtin(&a, "u64")));
     cbm_arena_destroy(&a); PASS();
 }
 TEST(rustlsp_cov_xf_free_function_chain) {
@@ -9771,6 +9812,44 @@ TEST(rustlsp_shared_registry_regression) {
     PASS();
 }
 
+static int rustlsp_check_cross_macro_rows(const char *source, const CBMResolvedCallArray *resolved,
+                                          const CBMCallArray *synthetic) {
+    const char *first = strstr(source, "imported()");
+    const char *macro = strstr(source, "println!");
+    ASSERT_NOT_NULL(first);
+    ASSERT_NOT_NULL(macro);
+    const char *nested = strstr(macro, "imported()");
+    ASSERT_NOT_NULL(nested);
+    const char *sites[] = {first, nested, macro};
+    const char *callees[] = {"external.fetch", "external.fetch", "std.macros.println"};
+    const uint32_t macro_len = (uint32_t)(strchr(macro, ';') - macro);
+    const uint32_t lengths[] = {sizeof("imported()") - 1, sizeof("imported()") - 1, macro_len};
+    ASSERT_EQ(resolved->count, 3);
+    for (int i = 0; i < resolved->count; i++) {
+        const CBMResolvedCall *row = &resolved->items[i];
+        ASSERT_STR_EQ(row->caller_qn, "demo.main.run");
+        ASSERT_STR_EQ(row->callee_qn, callees[i]);
+        ASSERT_STR_EQ(row->strategy, i == 2 ? "lsp_macro" : "lsp_direct");
+        ASSERT_FLOAT_EQ(row->confidence, i == 2 ? 0.85f : CBM_RUST_CONF_DIRECT, 0.0f);
+        ASSERT_NULL(row->reason);
+        ASSERT_NULL(row->callee_sig);
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(sites[i] - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + lengths[i]);
+    }
+    ASSERT_EQ(synthetic->count, 2);
+    for (int i = 0; i < synthetic->count; i++) {
+        const CBMCall *carrier = &synthetic->items[i];
+        ASSERT_STR_EQ(carrier->enclosing_func_qn, "demo.main.run");
+        ASSERT_STR_EQ(carrier->callee_name, i == 0 ? "fetch" : "println");
+        ASSERT_TRUE(carrier->requires_lsp_resolution);
+        ASSERT_EQ(carrier->site_start_byte, resolved->items[i + 1].site_start_byte);
+        ASSERT_EQ(carrier->site_end_byte, resolved->items[i + 1].site_end_byte);
+    }
+    PASS();
+}
+
 TEST(rustlsp_entry_points_regression) {
     const char *sources[] = {
         "",
@@ -9868,6 +9947,8 @@ TEST(rustlsp_entry_points_regression) {
             ASSERT_EQ(row_counts[i], rust_rows.count);
             ASSERT_EQ(target ? 2 : 0, targets);
             ASSERT_EQ(i == 2 ? (mode == 0 ? 1 : 2) : 0, rust_synthetic.count);
+            if (i == 2 && mode > 0)
+                ASSERT_EQ(rustlsp_check_cross_macro_rows(source, &rust_rows, &rust_synthetic), 0);
             for (int j = 0; j < rust_synthetic.count; j++) {
                 const CBMCall *call = &rust_synthetic.items[j];
                 ASSERT_TRUE(call->site_end_byte > call->site_start_byte);

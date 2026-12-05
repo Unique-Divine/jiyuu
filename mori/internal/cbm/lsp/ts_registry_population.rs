@@ -576,6 +576,59 @@ struct MethodRows {
         c_int,
     ) -> c_int,
     set_methods: unsafe extern "C" fn(*mut RegisteredType, Names, Names),
+    count_probe: unsafe extern "C" fn(),
+}
+
+#[repr(C)]
+struct ReceiverRows<'a> {
+    registry: *const TypeRegistry,
+    rows: *mut c_void,
+    scratch: *mut Arena,
+    receivers: Names,
+    func_count: c_int,
+    ops: &'a MethodRows,
+}
+
+impl ReceiverRows<'_> {
+    unsafe fn next(&self, owner: *const c_char, row: c_int) -> c_int {
+        // SAFETY: The registry rows, optional index, and owner stay live.
+        unsafe {
+            if !self.receivers.is_null() {
+                return (self.ops.next)(
+                    self.registry,
+                    self.rows,
+                    self.scratch,
+                    self.receivers,
+                    owner,
+                    row,
+                );
+            }
+            let owner = CStr::from_ptr(owner);
+            for index in row + 1..self.func_count {
+                (self.ops.count_probe)();
+                let receiver =
+                    (self.ops.function)(self.registry, index).receiver;
+                if !receiver.is_null() && CStr::from_ptr(receiver) == owner {
+                    return index;
+                }
+            }
+            -1
+        }
+    }
+}
+
+/// # Safety
+/// The test caller lends the registry and index storage, an owner string,
+/// and the previous row for that owner or -1.
+#[cfg(feature = "native-engine-test-seams")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_next_receiver(
+    rows: &ReceiverRows<'_>,
+    owner: *const c_char,
+    row: c_int,
+) -> c_int {
+    // SAFETY: The native test lends the same inputs as the production scan.
+    unsafe { rows.next(owner, row) }
 }
 
 #[unsafe(no_mangle)]
@@ -603,14 +656,20 @@ unsafe extern "C" fn cbm_rust_ts_attach_file_methods(
             }
             mark_written(slice::from_raw_parts(receivers, func_count as usize));
         }
+        let receiver_rows = ReceiverRows {
+            registry,
+            rows,
+            scratch,
+            receivers,
+            func_count,
+            ops,
+        };
         for i in 0..type_count {
             let owner = (ops.type_name)(registry, i);
             if owner.qn.is_null() {
                 continue;
             }
-            let next = |row| {
-                (ops.next)(registry, rows, scratch, receivers, owner.qn, row)
-            };
+            let next = |row| receiver_rows.next(owner.qn, row);
             let mut count = 0;
             let mut index = next(-1);
             while index >= 0 {
