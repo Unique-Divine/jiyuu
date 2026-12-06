@@ -13,8 +13,9 @@ link:
 test:
     bun test ./test
 
-# Validate entrypoint imports and syntax in an ignored build cache.
+# Type-check Activity tools and validate entrypoint imports and syntax.
 check:
+    bun check --strict --target esnext --module preserve lib/activity.ts
     bun build --target bun --packages external ./src/cli.js ./src/server.js ./src/server-http.js ./src/web-server.js --outdir ./node_modules/.cache/mcp-check
 
 # Launch the existing stdio server without changing its tool surface.

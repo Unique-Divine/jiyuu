@@ -4,7 +4,7 @@
   "description": "Slack MCP server by Unique Divine. Reads and writes Slack through your browser session.",
   "repository": "https://github.com/Unique-Divine/jiyuu",
   "homepage": "https://github.com/Unique-Divine/jiyuu/tree/main/mcp/slack",
-  "version": "4.6.1",
+  "version": "4.7.0",
   "license": "MIT",
   "maintainers": [
     "Unique-Divine"
@@ -14,7 +14,7 @@
     "productivity"
   ],
   "features": {
-    "tools": 25,
+    "tools": 27,
     "resources": 2,
     "prompts": 3,
     "transports": [

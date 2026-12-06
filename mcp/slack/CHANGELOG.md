@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-06
+
+### Added
+- Read the Slack Activity inbox with previews, filters, and pagination using `slack_activity_feed`. Use `slack_activity_action` to mark a notification read, unread, or done. Marking it done clears it from Activity.
+
 ## [4.6.1] - 2026-12-02
 
 ### Changed

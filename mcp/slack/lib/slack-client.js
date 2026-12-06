@@ -35,6 +35,11 @@ const RETRYABLE_NETWORK_ERRORS = [
 
 // Slack API methods that require form-encoded params instead of JSON
 const FORM_ENCODED_METHODS = new Set([
+  "activity.feed",
+  "activity.archive",
+  "activity.markRead",
+  "activity.markUnread",
+  "messages.list",
   "conversations.replies",
   "search.messages",
   "search.all",
