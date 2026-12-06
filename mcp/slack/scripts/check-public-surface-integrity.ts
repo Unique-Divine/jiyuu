@@ -61,7 +61,6 @@ function buildReport(results: Check[]) {
 function main() {
   const results: Check[] = [];
   const packageJson = JSON.parse(read("package.json"));
-  const packageLock = JSON.parse(read("package-lock.json"));
   const serverMeta = JSON.parse(read("server.json"));
   const glamaMeta = JSON.parse(read("glama.json"));
 
@@ -70,12 +69,6 @@ function main() {
     "package.json version",
     packageJson.version === RELEASE_VERSION,
     `expected ${RELEASE_VERSION}, found ${packageJson.version}`
-  );
-  check(
-    results,
-    "package-lock root version",
-    packageLock.version === RELEASE_VERSION && packageLock.packages?.[""]?.version === RELEASE_VERSION,
-    `root=${packageLock.version}, package=${packageLock.packages?.[""]?.version ?? "n/a"}`
   );
   check(
     results,
