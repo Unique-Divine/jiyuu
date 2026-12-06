@@ -1,10 +1,26 @@
 # API Reference
 
-Parameters, results, and errors for the 25 Slack tools in
+Parameters, results, and errors for the Slack tools in
 `@uniquedivine/mcp-slack`, plus tool `mcp_info`. Over HTTP, the `_unsafe`
 tools need `SLACK_MCP_ENABLE_UNSAFE_TOOLS=true`.
 
 ## Tools
+
+### slack_activity_feed
+
+Read a page of the signed-in user's Slack Activity inbox. Set `view` to `all`,
+`mentions`, `dms`, `threads`, `reactions`, or `reminders`. Set `state` to `inbox`,
+`unread`, or `cleared`. `limit` defaults to 20 and accepts 1 through 50. Pass
+`next_cursor` back as `cursor` with the same view and state to continue.
+
+Each item has an `entry` reference for inbox actions. Message-backed items
+include message coordinates and a preview when available.
+
+### slack_activity_action
+
+Pass an `entry` from `slack_activity_feed` and one `action`. `markRead` marks the
+notification read, `markUnread` makes it unread, and `markDone` clears it from
+the inbox. Cleared entries are available with `state: "cleared"`.
 
 ### slack_health_check
 

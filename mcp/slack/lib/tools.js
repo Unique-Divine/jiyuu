@@ -5,6 +5,8 @@
  * Includes MCP annotations for better tool discovery and safety hints.
  */
 
+import { activityTools } from "./activity.ts"
+
 // Shared by slack_delete_message and slack_delete_message_unsafe.
 const DELETE_MESSAGE_INPUT_SCHEMA = {
   type: "object",
@@ -50,6 +52,7 @@ const UPDATE_MESSAGE_INPUT_SCHEMA = {
 };
 
 export const TOOLS = [
+  ...activityTools,
   {
     name: "slack_token_status",
     description: "Check token health, age, auto-refresh status, and cache stats",
