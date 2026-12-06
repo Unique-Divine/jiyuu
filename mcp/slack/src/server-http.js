@@ -15,7 +15,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { createHttpToolHandlers } from "../lib/http-tools.js";
+import { createHttpToolHandlers } from "../lib/http-tools.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.js";
 
 const SERVER_NAME = "slack-mcp-server";
@@ -72,7 +72,7 @@ const server = new Server(
 );
 
 // Tool list and dispatch. The _unsafe tools stay hidden over HTTP unless
-// SLACK_MCP_ENABLE_UNSAFE_TOOLS=true (see lib/http-tools.js).
+// SLACK_MCP_ENABLE_UNSAFE_TOOLS=true (see lib/http-tools.ts).
 const httpTools = createHttpToolHandlers(process.env);
 server.setRequestHandler(ListToolsRequestSchema, httpTools.listTools);
 server.setRequestHandler(CallToolRequestSchema, httpTools.callTool);

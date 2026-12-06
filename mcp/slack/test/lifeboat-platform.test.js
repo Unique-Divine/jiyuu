@@ -5,7 +5,7 @@ import {
 } from "../lib/lifeboat.js"
 import { clearSelfUserIdCache } from "../lib/message-ownership.js"
 import { setWriteLogSink } from "../lib/write-log.js"
-import { callTool } from "../src/server.js"
+import { callTool } from "../src/server.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub

@@ -8,8 +8,8 @@ import {
   clearSelfUserIdCache,
   MAX_REPLY_PAGES,
 } from "../lib/message-ownership.js"
-import { TOOLS } from "../lib/tools.js"
-import { callTool } from "../src/server.js"
+import { TOOLS } from "../lib/tools.ts"
+import { callTool } from "../src/server.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 const AGE_ENV = "SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS"

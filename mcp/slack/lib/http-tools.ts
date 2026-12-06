@@ -8,13 +8,14 @@
  * dispatched unless the operator sets SLACK_MCP_ENABLE_UNSAFE_TOOLS=true.
  */
 
-import { TOOLS } from "./tools.js";
-import { TOOL_HANDLERS } from "./handlers.js";
+import { TOOLS } from "./tools.ts";
+import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { lookupTool } from "./handlers.js";
 import { isAuthDeath, lifeboatResponse } from "./lifeboat.js";
 
 export const UNSAFE_TOOLS_ENV = "SLACK_MCP_ENABLE_UNSAFE_TOOLS";
 
-export function isUnsafeTool(name) {
+export function isUnsafeTool(name: unknown) {
   return typeof name === "string" && name.endsWith("_unsafe");
 }
 
@@ -22,7 +23,7 @@ export function unsafeToolsEnabled(env = process.env) {
   return env[UNSAFE_TOOLS_ENV] === "true";
 }
 
-function errorResult(code, message, nextAction) {
+function errorResult(code: string, message: string, nextAction: string): CallToolResult {
   return {
     content: [{
       type: "text",
@@ -49,13 +50,13 @@ export function createHttpToolHandlers(env = process.env) {
     return { tools };
   }
 
-  async function callTool(request) {
+  async function callTool(request: CallToolRequest): Promise<CallToolResult> {
     const { name, arguments: args } = request.params;
 
     try {
       // Shared dispatch map keeps this transport in lockstep with the stdio
       // server and the advertised TOOLS list.
-      const handler = TOOL_HANDLERS[name];
+      const handler = lookupTool(name);
       if (!handler || (isUnsafeTool(name) && !allowUnsafe)) {
         return errorResult(
           "unknown_tool",
@@ -63,15 +64,15 @@ export function createHttpToolHandlers(env = process.env) {
           "Call tools/list to inspect available tool names."
         );
       }
-      return await handler(args);
+      return await handler(args) as CallToolResult;
     } catch (error) {
       // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
       if (isAuthDeath(error)) {
-        return lifeboatResponse(error);
+        return lifeboatResponse(error) as CallToolResult;
       }
       return errorResult(
         "tool_call_failed",
-        String(error?.message || error),
+        error instanceof Error ? error.message : String(error),
         "Retry with validated input payload."
       );
     }

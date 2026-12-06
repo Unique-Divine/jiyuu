@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { TOOL_HANDLERS } from "../lib/handlers.js"
-import { TOOLS } from "../lib/tools.js"
+import { TOOLS } from "../lib/tools.ts"
 
 const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t]))
 function props(name) {
@@ -29,7 +29,7 @@ test("every advertised tool has a dispatch handler and vice versa (drift guard, 
   const dispatchable = Object.keys(TOOL_HANDLERS).sort()
   expect(
     dispatchable,
-    "TOOLS (lib/tools.js) and TOOL_HANDLERS (lib/handlers.js) must list the same tool names",
+    "TOOLS (lib/tools.ts) and TOOL_HANDLERS (lib/handlers.js) must list the same tool names",
   ).toStrictEqual(advertised)
   for (const name of advertised) {
     expect(typeof TOOL_HANDLERS[name], `${name} handler is a function`).toBe(

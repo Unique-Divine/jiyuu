@@ -4,11 +4,11 @@
   "version": "5.0.1",
   "description": "Slack MCP server by Unique Divine. Reads and writes Slack through your browser session.",
   "type": "module",
-  "main": "src/server.js",
+  "main": "src/server.ts",
   "bin": {
     "mcp-slack": "src/cli.js",
     "slack-mcp": "src/cli.js",
-    "slack-mcp-server": "src/server.js",
+    "slack-mcp-server": "src/server.ts",
     "slack-mcp-http": "src/server-http.js",
     "slack-mcp-web": "src/web-server.js",
     "slack-mcp-setup": "scripts/setup-wizard.ts"
@@ -16,7 +16,7 @@
   "scripts": {
     "test": "bun test ./test",
     "check:credentials": "bun check --strict --module preserve --moduleResolution bundler --target esnext lib/encrypted-credentials.ts lib/jiyuuMcpInfo.ts lib/setup-prompts.ts scripts/setup-wizard.ts scripts/token-cli.ts test/encrypted-credentials.test.ts",
-    "start": "bun src/server.js",
+    "start": "bun src/server.ts",
     "http": "bun src/server-http.js",
     "web": "bun src/web-server.js",
     "setup": "bun scripts/setup-wizard.ts --setup",
@@ -146,7 +146,7 @@
     },
     "site": {
       "tools": [
-        "lib/tools.js#TOOLS",
+        "lib/tools.ts#TOOLS",
         "lib/jiyuuMcpInfo.ts#MCP_INFO_TOOL"
       ],
       "env": [

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { JiyuuMcpInfo, formatNotice } from "../lib/jiyuuMcpInfo.ts"
-import { callTool } from "../src/server.js"
+import { callTool } from "../src/server.ts"
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url))
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))

@@ -5,7 +5,7 @@ import {
   slackWriteErrorResult,
   validateTargetArgs,
 } from "./message-ownership.js";
-import { slackAPI } from "./slack-client.js";
+import { slackAPI } from "./slack-client.ts";
 import { withWriteLog } from "./write-log.js";
 
 export const ADMIN_DELETE_TOOL = {

@@ -16,7 +16,7 @@
  * The _unsafe tools skip only that age check, for deliberate cleanup.
  */
 
-import { slackAPI } from "./slack-client.js";
+import { slackAPI } from "./slack-client.ts";
 import { loadTokensReadOnly } from "./token-store.js";
 
 // Signed-in user ID per session token, so a token swap re-runs auth.test.

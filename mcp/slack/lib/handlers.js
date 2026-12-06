@@ -14,7 +14,7 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.js";
-import { slackAPI, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice } from "./slack-client.js";
+import { slackAPI, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
@@ -1094,8 +1094,8 @@ export async function handleTriage(args) {
 }
 
 // ============ Shared Tool Dispatch Map ============
-// Single source of truth mapping every advertised tool name (lib/tools.js)
-// to its handler. Both transports — stdio (src/server.js) and HTTP
+// Single source of truth mapping every advertised tool name (lib/tools.ts)
+// to its handler. Both transports — stdio (src/server.ts) and HTTP
 // (src/server-http.js) — dispatch through this map so the advertised tool
 // list and the dispatch surface cannot drift apart.
 
@@ -1129,3 +1129,8 @@ export const TOOL_HANDLERS = Object.freeze({
   slack_catch_me_up: handleCatchMeUp,
   slack_triage: handleTriage,
 });
+
+// Dynamic names come from MCP clients, so only own registry entries are tools.
+export function lookupTool(name) {
+  return Object.hasOwn(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : undefined;
+}

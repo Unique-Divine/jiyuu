@@ -18,6 +18,32 @@ import {
   isAutoRefreshAvailable,
 } from "./token-store.js";
 import { platform as osPlatform } from "node:os";
+import { decodeSlackEnvelope, decodeSlackSuccess, isSlackObject, type SlackMethod, type SlackParams, type SlackSuccess } from "./slack-api-types.ts";
+
+type Logger = Partial<Pick<Console, "error">>;
+type TokenHealthOptions = {
+  autoHealAvailable?: boolean;
+  platformName?: string;
+  creds?: Partial<NonNullable<ReturnType<typeof loadTokensReadOnly>>>;
+  extractTokens?: typeof extractFromChrome;
+  persistTokens?: typeof saveVerifiedTokens;
+};
+
+export interface SlackRequestOptions {
+  retryOnAuthFail?: boolean;
+  retryCount?: number;
+  maxRetries?: number;
+  logger?: Logger;
+  expectedToken?: string;
+  allowAutoRefresh?: boolean;
+}
+
+interface SlackAuthError extends Error {
+  code: "token_auth_failed";
+  slack_error: string;
+  extraction_error: { code: string; message: string; detail?: string | null };
+  next_action: string;
+}
 
 // ============ Configuration ============
 
@@ -51,14 +77,12 @@ let lastRefreshAttempt = 0;
 
 // ============ LRU Cache with TTL ============
 
-class LRUCache {
-  constructor(maxSize = 500, ttlMs = 60 * 60 * 1000) {
-    this.maxSize = maxSize;
-    this.ttlMs = ttlMs;
-    this.cache = new Map();
-  }
+class LRUCache<K, V> {
+  private readonly cache = new Map<K, { value: V; expiry: number }>();
 
-  get(key) {
+  constructor(private readonly maxSize: number, private readonly ttlMs: number) {}
+
+  get(key: K) {
     const entry = this.cache.get(key);
     if (!entry) return null;
     if (Date.now() > entry.expiry) {
@@ -71,22 +95,18 @@ class LRUCache {
     return entry.value;
   }
 
-  set(key, value) {
+  set(key: K, value: V) {
     // Delete if exists (to update position)
     this.cache.delete(key);
     // Evict oldest if at capacity
     if (this.cache.size >= this.maxSize) {
       const firstKey = this.cache.keys().next().value;
-      this.cache.delete(firstKey);
+      if (firstKey !== undefined) this.cache.delete(firstKey);
     }
     this.cache.set(key, {
       value,
       expiry: Date.now() + this.ttlMs
     });
-  }
-
-  has(key) {
-    return this.get(key) !== null;
   }
 
   get size() { return this.cache.size; }
@@ -99,7 +119,7 @@ class LRUCache {
 }
 
 // User cache with LRU + TTL
-const userCache = new LRUCache(USER_CACHE_MAX_SIZE, USER_CACHE_TTL);
+const userCache = new LRUCache<string, string>(USER_CACHE_MAX_SIZE, USER_CACHE_TTL);
 
 // ============ Token Health ============
 
@@ -107,7 +127,7 @@ const userCache = new LRUCache(USER_CACHE_MAX_SIZE, USER_CACHE_TTL);
  * How to refresh the session token by hand, for platforms where Chrome
  * auto-heal can't run.
  */
-export function manualRefreshAdvice(platformName = osPlatform()) {
+export function manualRefreshAdvice(platformName: string = osPlatform()) {
   return `Auto-refresh only runs on macOS, not ${platformName}. To refresh by hand, sign in to Slack in your browser, then run bunx @uniquedivine/mcp-slack --setup.`;
 }
 
@@ -138,7 +158,7 @@ async function refreshFromChrome(extract = extractFromChrome, persist = saveVeri
  * skips the Chrome refresh, never reports auto-heal as failing or stuck, and
  * gives manual-refresh advice with the token-age warning.
  */
-export async function checkTokenHealth(logger = console, options = {}) {
+export async function checkTokenHealth(logger: Logger = console, options: TokenHealthOptions = {}) {
   const {
     autoHealAvailable = isAutoRefreshAvailable(),
     platformName = osPlatform(),
@@ -151,7 +171,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
       healthy: false,
       reason: 'no_tokens',
       age_known: false,
-      age_state: 'missing',
+      age_state: 'missing' as const,
       message: 'No credentials found'
     };
   }
@@ -159,7 +179,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
   const updatedAtMs = creds.updatedAt ? new Date(creds.updatedAt).getTime() : Number.NaN;
   const hasKnownAge = Number.isFinite(updatedAtMs);
   const tokenAge = hasKnownAge ? Date.now() - updatedAtMs : null;
-  const ageHours = hasKnownAge
+  const ageHours = tokenAge !== null
     ? Math.round(tokenAge / (60 * 60 * 1000) * 10) / 10
     : null;
 
@@ -171,7 +191,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
   let stuckSince = autoHealAvailable ? creds.stuckSince || null : null;
 
   // Attempt proactive refresh if token is getting old
-  if (autoHealAvailable && hasKnownAge && tokenAge > TOKEN_WARNING_AGE && Date.now() - lastRefreshAttempt > REFRESH_COOLDOWN) {
+  if (autoHealAvailable && tokenAge !== null && tokenAge > TOKEN_WARNING_AGE && Date.now() - lastRefreshAttempt > REFRESH_COOLDOWN) {
     lastRefreshAttempt = Date.now();
     const attemptAt = new Date().toISOString();
     logger.error?.(`Token is ${ageHours}h old, attempting proactive refresh...`);
@@ -185,7 +205,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
         refreshed: true,
         age_hours: 0,
         age_known: true,
-        age_state: 'fresh',
+        age_state: 'fresh' as const,
         source: 'chrome-auto',
         last_auto_heal_attempt: attemptAt,
         last_auto_heal_error: null,
@@ -211,20 +231,20 @@ export async function checkTokenHealth(logger = console, options = {}) {
     && !!lastAutoHealError;
 
   return {
-    healthy: !hasKnownAge || tokenAge < TOKEN_CRITICAL_AGE,
+    healthy: tokenAge === null || tokenAge < TOKEN_CRITICAL_AGE,
     age_hours: ageHours,
     age_known: hasKnownAge,
     age_state: isStuck
       ? 'stuck'
-      : !hasKnownAge
+      : tokenAge === null
         ? 'unknown'
         : tokenAge > TOKEN_CRITICAL_AGE
           ? 'critical'
           : tokenAge > TOKEN_WARNING_AGE
             ? 'warning'
             : 'healthy',
-    warning: hasKnownAge && tokenAge > TOKEN_WARNING_AGE,
-    critical: hasKnownAge && tokenAge > TOKEN_CRITICAL_AGE,
+    warning: tokenAge !== null && tokenAge > TOKEN_WARNING_AGE,
+    critical: tokenAge !== null && tokenAge > TOKEN_CRITICAL_AGE,
     stuck: isStuck,
     source: creds.source,
     updated_at: creds.updatedAt,
@@ -234,7 +254,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
     auto_heal_available: autoHealAvailable,
     message: isStuck
       ? `Auto-heal has been failing since ${stuckSince} (last error: ${lastAutoHealError}). Open Chrome > View > Developer > Allow JavaScript from Apple Events, then run npm run tokens:auto.`
-      : !hasKnownAge
+      : tokenAge === null
         ? 'Token age unknown (missing timestamp) - auth can still be valid'
         : tokenAge > TOKEN_CRITICAL_AGE
           ? (autoHealAvailable
@@ -256,7 +276,9 @@ export async function checkTokenHealth(logger = console, options = {}) {
  * retries included, throws Error("session_changed") without sending when
  * the loaded token differs.
  */
-export async function slackAPI(method, params = {}, options = {}) {
+export async function slackAPI<M extends SlackMethod>(
+  method: M, params: SlackParams<M>, options: SlackRequestOptions = {},
+): Promise<SlackSuccess<M>> {
   const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken, allowAutoRefresh = true } = options;
 
   const creds = loadTokensReadOnly();
@@ -264,9 +286,7 @@ export async function slackAPI(method, params = {}, options = {}) {
     throw new Error("No credentials available. Run bunx @uniquedivine/mcp-slack --setup or open Slack in Chrome.");
   }
   if (expectedToken !== undefined && creds.token !== expectedToken) {
-    const err = new Error("session_changed");
-    err.code = "session_changed";
-    throw err;
+    throw Object.assign(new Error("session_changed"), { code: "session_changed" });
   }
 
   // Proactive token health check (non-blocking, only on first attempt)
@@ -276,18 +296,18 @@ export async function slackAPI(method, params = {}, options = {}) {
 
   const useForm = FORM_ENCODED_METHODS.has(method);
 
-  let response;
+  let response: Response;
   try {
-    const headers = {
+    const headers: Record<string, string> = {
       "Authorization": `Bearer ${creds.token}`,
       "Cookie": `d=${creds.cookie}`,
     };
 
-    let body;
+    let body: string | undefined;
     if (useForm) {
       // URLSearchParams coerces non-primitives to "[object Object]",
       // so stringify any arrays/objects before encoding.
-      const safeParams = {};
+      const safeParams: Record<string, string> = {};
       for (const [key, value] of Object.entries(params)) {
         if (value === undefined || value === null) continue;
         safeParams[key] = (typeof value === "object")
@@ -309,15 +329,17 @@ export async function slackAPI(method, params = {}, options = {}) {
   } catch (networkError) {
     // Retry on network errors with exponential backoff + jitter
     if (retryCount < maxRetries) {
+      const message = networkError instanceof Error ? networkError.message : "";
+      const cause = networkError instanceof Error ? networkError.cause : undefined;
       const isRetryable = RETRYABLE_NETWORK_ERRORS.some(e =>
-        networkError.message?.includes(e) ||
-        networkError.code === e ||
-        networkError.cause?.code === e
+        message.includes(e) ||
+        (isSlackObject(networkError) && networkError.code === e) ||
+        (isSlackObject(cause) && cause.code === e)
       );
-      if (isRetryable || networkError.message?.includes('fetch')) {
+      if (isRetryable || message.includes('fetch')) {
         const backoff = Math.min(1000 * Math.pow(2, retryCount), 10000);
         const jitter = Math.random() * 1000;
-        logger.error?.(`Network error on ${method}: ${networkError.message}, retry ${retryCount + 1}/${maxRetries} in ${Math.round(backoff + jitter)}ms`);
+        logger.error?.(`Network error on ${method}: ${message}, retry ${retryCount + 1}/${maxRetries} in ${Math.round(backoff + jitter)}ms`);
         await sleep(backoff + jitter);
         return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
       }
@@ -325,12 +347,14 @@ export async function slackAPI(method, params = {}, options = {}) {
     throw networkError;
   }
 
-  let data;
+  let body: unknown;
   try {
-    data = await response.json();
-  } catch (parseError) {
-    throw new Error(`Slack API ${method} returned non-JSON (HTTP ${response.status}): ${parseError.message}`);
+    body = await response.json();
+  } catch {
+    throw new Error(`Slack API ${method} returned non-JSON (HTTP ${response.status})`);
   }
+  const data = decodeSlackEnvelope(body);
+  if (!data) throw new Error(`Slack API ${method} returned an invalid response`);
 
   if (!data.ok) {
     // Handle rate limiting with exponential backoff
@@ -347,15 +371,18 @@ export async function slackAPI(method, params = {}, options = {}) {
     if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
       // Chrome auto-heal can't run here, so don't try it or record it as a
       // failure; point to the manual refresh instead.
-      const err = new Error(`Slack auth failed (${data.error}). ${manualRefreshAdvice()}`);
-      err.code = 'token_auth_failed';
-      err.slack_error = data.error;
-      err.extraction_error = {
+      const err: SlackAuthError = Object.assign(
+        new Error(`Slack auth failed (${data.error}). ${manualRefreshAdvice()}`), {
+          code: "token_auth_failed" as const,
+          slack_error: data.error,
+          extraction_error: {
         code: 'unsupported_platform',
         message: 'Chrome auto-extraction is only available on macOS.',
-        detail: null
-      };
-      err.next_action = manualRefreshAdvice();
+            detail: null,
+          },
+          next_action: manualRefreshAdvice(),
+        },
+      );
       throw err;
     }
     if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail) {
@@ -368,25 +395,26 @@ export async function slackAPI(method, params = {}, options = {}) {
         return slackAPI(method, params, { ...options, retryOnAuthFail: false });
       }
       saveAutoHealTelemetry({ attemptAt, error: extractionError.code });
-      const err = new Error(
+      const err: SlackAuthError = Object.assign(new Error(
         `Slack auth failed (${data.error}) and auto-heal could not refresh tokens: ${extractionError.message}`
-      );
-      err.code = 'token_auth_failed';
-      err.slack_error = data.error;
-      err.extraction_error = extractionError;
-      err.next_action = 'Open http://localhost:3000 and click Refresh, OR run `npm run tokens:auto` with Slack open in Chrome, OR check Chrome > View > Developer > Allow JavaScript from Apple Events.';
+      ), {
+        code: "token_auth_failed" as const,
+        slack_error: data.error,
+        extraction_error: extractionError,
+        next_action: "Run bun run tokens:auto with Slack open in Chrome, or check Chrome > View > Developer > Allow JavaScript from Apple Events.",
+      });
       throw err;
     }
     throw new Error(data.error || "Slack API error");
   }
 
-  return data;
+  return decodeSlackSuccess(method, data);
 }
 
 /**
  * Resolve user ID to real name (with LRU caching)
  */
-export async function resolveUser(userId, options = {}) {
+export async function resolveUser(userId: string | undefined, options: SlackRequestOptions = {}) {
   if (!userId) return "unknown";
 
   const cached = userCache.get(userId);
@@ -421,8 +449,8 @@ export function getUserCacheStats() {
 /**
  * Format a Slack timestamp to ISO string
  */
-export function formatTimestamp(ts) {
-  const parsed = parseFloat(ts);
+export function formatTimestamp(ts: string | undefined) {
+  const parsed = parseFloat(ts ?? "");
   if (!Number.isFinite(parsed)) return null;
   return new Date(parsed * 1000).toISOString();
 }
@@ -430,13 +458,13 @@ export function formatTimestamp(ts) {
 /**
  * Convert ISO date to Slack timestamp
  */
-export function toSlackTimestamp(isoDate) {
+export function toSlackTimestamp(isoDate: string) {
   return (new Date(isoDate).getTime() / 1000).toString();
 }
 
 /**
  * Sleep for rate limiting
  */
-export function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+export function sleep(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
 }

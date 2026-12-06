@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { handleAdminDeleteMessage } from "../lib/admin-delete.js";
-import { createHttpToolHandlers } from "../lib/http-tools.js";
-import { callTool } from "../src/server.js";
+import { createHttpToolHandlers } from "../lib/http-tools.ts";
+import { callTool } from "../src/server.ts";
 import { stubSlackApi } from "./helpers/slack-api-stub.js";
 
 const self = "U0SELF0001";

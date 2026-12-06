@@ -78,7 +78,7 @@ async function testServerExit() {
   console.log("\n[TEST 2] Server Clean Exit (No Zombie)");
   console.log("─".repeat(40));
 
-  const serverPath = join(__dirname, "../src/server.js");
+  const serverPath = join(__dirname, "../src/server.ts");
 
   return new Promise((resolve) => {
     const timeout = 5000; // 5 second timeout

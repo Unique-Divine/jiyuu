@@ -4,8 +4,8 @@ import {
   createHttpToolHandlers,
   isUnsafeTool,
   UNSAFE_TOOLS_ENV,
-} from "../lib/http-tools.js"
-import { TOOLS } from "../lib/tools.js"
+} from "../lib/http-tools.ts"
+import { TOOLS } from "../lib/tools.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub

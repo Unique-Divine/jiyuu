@@ -5,8 +5,8 @@ import {
   TOOL_HANDLERS,
 } from "../lib/handlers.js"
 import { clearSelfUserIdCache } from "../lib/message-ownership.js"
-import { TOOLS } from "../lib/tools.js"
-import { callTool } from "../src/server.js"
+import { TOOLS } from "../lib/tools.ts"
+import { callTool } from "../src/server.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub

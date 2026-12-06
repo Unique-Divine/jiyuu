@@ -110,7 +110,7 @@ function main() {
     cliVersionResult.stdout || cliVersionResult.stderr || "no output"
   );
 
-  for (const runtimePath of ["src/server.js", "src/server-http.js", "src/web-server.js", "scripts/setup-wizard.ts"]) {
+  for (const runtimePath of ["src/server.ts", "src/server-http.js", "src/web-server.js", "scripts/setup-wizard.ts"]) {
     const source = read(runtimePath);
     check(
       results,

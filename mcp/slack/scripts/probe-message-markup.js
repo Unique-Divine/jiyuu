@@ -21,7 +21,7 @@
  */
 
 import { writeFileSync } from "node:fs"
-import { slackAPI } from "../lib/slack-client.js"
+import { slackAPI } from "../lib/slack-client.ts"
 
 export const CHANNEL_PLACEHOLDER = "D_SELF_DM"
 export const USER_PLACEHOLDER = "U0SELF0001"

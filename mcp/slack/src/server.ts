@@ -18,6 +18,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  type CallToolRequest,
+  type CallToolResult,
   CallToolRequestSchema,
   ListToolsRequestSchema,
   ListPromptsRequestSchema,
@@ -28,11 +30,11 @@ import {
 
 import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.js";
 import { RELEASE_VERSION } from "../lib/public-metadata.js";
-import { checkTokenHealth } from "../lib/slack-client.js";
-import { TOOLS } from "../lib/tools.js";
+import { checkTokenHealth } from "../lib/slack-client.ts";
+import { TOOLS } from "../lib/tools.ts";
 import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "../lib/admin-delete.js";
 import {
-  TOOL_HANDLERS,
+  lookupTool,
   handleHealthCheck,
   handleListConversations,
 } from "../lib/handlers.js";
@@ -157,7 +159,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     }
     case "summarize-channel": {
       const channelId = args?.channel_id || "";
-      const days = parseInt(args?.days, 10) || 7;
+      const days = parseInt(args?.days ?? "", 10) || 7;
       const since = Math.floor(Date.now() / 1000) - (days * 24 * 60 * 60);
       return {
         messages: [
@@ -232,14 +234,14 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
  * Run one tool call. The first successful result after the background update
  * check finds a newer release carries a one-line notice.
  */
-export async function callTool(request, info = mcpInfo) {
+export async function callTool(request: CallToolRequest, info = mcpInfo): Promise<CallToolResult> {
   const result = request.params.name === MCP_INFO_TOOL.name
     ? await info.callTool()
     : await dispatchTool(request);
   return withUpdateNotice(result, info.notifier);
 }
 
-async function dispatchTool(request) {
+async function dispatchTool(request: CallToolRequest): Promise<CallToolResult> {
   const { name, arguments: args } = request.params;
 
   try {
@@ -247,7 +249,7 @@ async function dispatchTool(request) {
     // with the HTTP server and the advertised TOOLS list.
     const handler = name === ADMIN_DELETE_TOOL.name
       ? handleAdminDeleteMessage
-      : TOOL_HANDLERS[name];
+      : lookupTool(name);
     if (!handler) {
       return {
         content: [{
@@ -262,11 +264,11 @@ async function dispatchTool(request) {
         isError: true
       };
     }
-    return await handler(args);
+    return await handler(args) as CallToolResult;
   } catch (error) {
     // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
     if (isAuthDeath(error)) {
-      return lifeboatResponse(error);
+      return lifeboatResponse(error) as CallToolResult;
     }
     return {
       content: [{
@@ -274,7 +276,7 @@ async function dispatchTool(request) {
         text: JSON.stringify({
           status: "error",
           code: "tool_call_failed",
-          message: String(error?.message || error),
+          message: error instanceof Error ? error.message : String(error),
           next_action: "Retry the call and include full arguments."
         }, null, 2)
       }],
@@ -317,7 +319,7 @@ async function main() {
         console.error("Background: tokens critical - open Slack in Chrome");
       }
     } catch (err) {
-      console.error(`Background health check failed: ${err.message}`);
+      console.error(`Background health check failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, BACKGROUND_REFRESH_INTERVAL);
   backgroundTimer.unref();
@@ -326,7 +328,7 @@ async function main() {
   // when Claude Code or another MCP client disconnected without signalling.
   // StdioServerTransport doesn't exit the event loop on its own when stdin EOFs.
   let shuttingDown = false;
-  const shutdown = (reason) => {
+  const shutdown = (reason: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     try { clearInterval(backgroundTimer); } catch {}
