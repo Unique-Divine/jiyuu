@@ -33,7 +33,7 @@ EXPECTED_EMAIL_UNSET=0
 if [[ -z "$EXPECTED_EMAIL" ]]; then
   if [[ "${IS_FORK_PR:-}" == "true" || "${IS_FORK_PR:-}" == "1" ]]; then
     echo "NOTE: owner git email not provided -- expected for external fork PRs (repo variables are withheld on forks)." >&2
-    echo "      Authorship lands under maintainer identity when the PR is merged; no contributor action needed. See CONTRIBUTING.md." >&2
+    echo "      Authorship lands under maintainer identity when the PR is merged; no contributor action needed." >&2
     EXPECTED_EMAIL_UNSET=1
   else
     die "Missing EXPECTED_GIT_EMAIL or repo-local git user.email"
