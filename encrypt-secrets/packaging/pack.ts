@@ -69,4 +69,3 @@ await writeManifest(cli, {
 for (const target of [...targets, "cli"]) {
   await run(["bun", "pm", "pack", "--destination", dist], join(stage, target));
 }
-await run(["python3", join(import.meta.dir, "wheels.py"), version, stage, dist]);
