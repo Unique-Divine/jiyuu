@@ -5,8 +5,10 @@ export function isSlackTimestamp(value: unknown): value is SlackTimestamp {
   return typeof value === "string" && /^\d+\.\d{6}$/.test(value);
 }
 
+export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
+
 export function isSlackConversationId(value: unknown): value is SlackConversationId {
-  return typeof value === "string" && /^[CDG][A-Z0-9]+$/.test(value);
+  return typeof value === "string" && SLACK_CONVERSATION_ID_PATTERN.test(value);
 }
 
 export type SlackObject = Record<string, unknown>;
@@ -75,7 +77,7 @@ type ActivityRef = { type: string; key: string; feed_ts: string; ts?: string };
 type ChatTarget = { channel: string; ts: string };
 type UpdateMessage = ChatTarget & {
   text: string;
-  parse?: "none" | "full";
+  parse?: "none" | "full" | "client";
   link_names?: boolean;
   blocks?: unknown[];
   attachments?: unknown[];
@@ -83,6 +85,7 @@ type UpdateMessage = ChatTarget & {
 
 interface SlackMethods {
   "auth.test": [Empty, { user_id?: string; team_id?: string; user?: string; team?: string; url?: string }];
+  "users.conversations": [{ types?: string; limit?: number; exclude_archived?: boolean; cursor?: string }, CursorPage & { channels?: SlackConversation[] }];
   "conversations.list": [{ types?: string; limit?: number; exclude_archived?: boolean; cursor?: string }, CursorPage & { channels?: SlackConversation[] }];
   "conversations.open": [{ users: string }, { channel?: SlackConversation }];
   "conversations.history": [HistoryParams, MessagePage];
@@ -91,9 +94,9 @@ interface SlackMethods {
   "search.messages": [{ query: string; count?: number; sort?: "score" | "timestamp"; sort_dir?: "asc" | "desc"; page?: number }, { messages?: { matches?: SlackMessage[]; total?: number } }];
   "users.info": [{ user: string }, { user: SlackUser }];
   "users.list": [{ limit?: number; cursor?: string }, CursorPage & { members?: SlackUser[] }];
-  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
+  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; parse?: "none" | "full" | "client"; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
   "chat.delete": [ChatTarget, Empty];
-  "chat.update": [UpdateMessage, { channel?: string; ts?: string; text?: string }];
+  "chat.update": [UpdateMessage, { channel?: string; ts?: string; text?: string; message?: SlackMessage }];
   "reactions.add": [{ channel: string; name: string; timestamp: string }, Empty];
   "reactions.remove": [{ channel: string; name: string; timestamp: string }, Empty];
   "activity.feed": [{ limit: number; types: string; mode: "chrono_v1"; is_activity_inbox: true; archive_only: boolean; unread_only: boolean; cursor?: string }, CursorPage & { items?: unknown[] }];
@@ -143,6 +146,7 @@ export function decodeSlackSuccess<M extends SlackMethod>(
     case "conversations.replies":
       valid = optionalArray(value.messages, isSlackMessage);
       break;
+    case "users.conversations":
     case "conversations.list":
       valid = optionalArray(value.channels, hasId);
       break;

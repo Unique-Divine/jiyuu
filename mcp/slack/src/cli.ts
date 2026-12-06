@@ -35,7 +35,7 @@ if (firstArg === "web") {
   scriptPath = join(__dirname, "server-http.ts");
   scriptArgs = args.slice(1);
 } else if (firstArg === "--apply-template" || firstArg === "apply-template") {
-  scriptPath = join(__dirname, "../scripts/apply-template.js");
+  scriptPath = join(__dirname, "../scripts/apply-template.ts");
   scriptArgs = args.slice(1);
 } else if (firstArg === "--refresh-tokens" || firstArg === "refresh-tokens") {
   scriptPath = join(__dirname, "../scripts/token-cli.ts");

@@ -52,7 +52,7 @@ export function createHttpToolHandlers(env = process.env) {
     return { tools };
   }
 
-  async function callTool(request: CallToolRequest): Promise<CallToolResult> {
+  async function callTool(request: Pick<CallToolRequest, "params">): Promise<CallToolResult> {
     const { name, arguments: args } = request.params;
 
     try {

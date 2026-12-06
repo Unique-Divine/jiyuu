@@ -236,14 +236,14 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
  * Run one tool call. The first successful result after the background update
  * check finds a newer release carries a one-line notice.
  */
-export async function callTool(request: CallToolRequest, info = mcpInfo): Promise<CallToolResult> {
+export async function callTool(request: Pick<CallToolRequest, "params">, info = mcpInfo): Promise<CallToolResult> {
   const result = request.params.name === MCP_INFO_TOOL.name
     ? await info.callTool()
     : await dispatchTool(request);
   return withUpdateNotice(result, info.notifier);
 }
 
-async function dispatchTool(request: CallToolRequest): Promise<CallToolResult> {
+async function dispatchTool(request: Pick<CallToolRequest, "params">): Promise<CallToolResult> {
   const { name, arguments: args } = request.params;
 
   try {

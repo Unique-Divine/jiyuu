@@ -125,7 +125,19 @@ export function isAuthDeath(err: unknown) {
  * First call within the throttle window returns the long form; later calls
  * return the one-line form. Honors SLACK_MCP_NO_UPSELL.
  */
-export function buildLifeboatPayload(err: unknown, options: { now?: number; platformName?: string } = {}) {
+interface LifeboatPayload {
+  status: "error";
+  code: "slack_auth_expired";
+  slack_error: string | null;
+  throttled: boolean;
+  message: string;
+  next_action?: string;
+  self_fix?: string;
+  extraction_error?: unknown;
+  hosted_option?: string;
+}
+
+export function buildLifeboatPayload(err: unknown, options: { now?: number; platformName?: string } = {}): LifeboatPayload {
   const now = options?.now ?? Date.now();
   const slackError = authDeathCode(err);
   const upsell = upsellEnabled();
@@ -162,7 +174,7 @@ export function buildLifeboatPayload(err: unknown, options: { now?: number; plat
 
   lastLongFormAt = now;
 
-  const payload: Record<string, unknown> = {
+  const payload: LifeboatPayload = {
     status: "error",
     code: "slack_auth_expired",
     slack_error: slackError,

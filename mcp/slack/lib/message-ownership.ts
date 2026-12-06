@@ -21,7 +21,7 @@ import { loadTokensReadOnly } from "./token-store.ts";
 
 // Signed-in user ID per session token, so a token swap re-runs auth.test.
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { isSlackObject, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
+import { isSlackConversationId, isSlackObject, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
 import type { VerifiedTarget } from "./write-log.ts";
 
 const selfUserIdByToken = new Map<string, string>();
@@ -112,7 +112,7 @@ const SLACK_TS_PATTERN = /^\d+\.\d+$/;
 
 // Slack conversation IDs: C (channel), D (DM), or G (private channel or
 // group DM), then at least 8 uppercase letters or digits.
-export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
+export { SLACK_CONVERSATION_ID_PATTERN } from "./slack-api-types.ts";
 
 /**
  * Build an invalid_argument error result for one input field.
@@ -139,7 +139,7 @@ export function invalidArgument(field: string, message: string) {
 export function validateTargetArgs(args: unknown, { requireExpectedText = true } = {}) {
   const input = isSlackObject(args) ? args : {};
   const { channel_id: channelId, timestamp, expected_text: expectedText } = input;
-  if (typeof channelId !== "string" || !SLACK_CONVERSATION_ID_PATTERN.test(channelId)) {
+  if (!isSlackConversationId(channelId)) {
     return invalidArgument("channel_id", "channel_id must be a Slack channel or DM ID, such as C0123456789 or D0123456789.");
   }
   if (typeof timestamp !== "string" || !SLACK_TS_PATTERN.test(timestamp)) {

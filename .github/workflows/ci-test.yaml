@@ -445,7 +445,7 @@ jobs:
         run: bun install --frozen-lockfile
         if: needs.changes.outputs.slack == 'true'
       - name: Run bun:test suite
-        run: bun test ./test
+        run: bun test ./lib ./src ./scripts
         if: needs.changes.outputs.slack == 'true'
       - name: Check entrypoint imports
         run:
