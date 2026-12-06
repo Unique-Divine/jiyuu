@@ -11,7 +11,7 @@ Maintained by [Unique Divine](https://uniquedivine.com) in
 
 Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Slack account
 signed in through a browser. The published package installs the matching
-`encrypt-secrets` executable for macOS or Linux. Store credentials once on each machine, then launch the server:
+[`encrypt-secrets`](../../encrypt-secrets) executable for macOS or Linux. Store credentials once on each machine, then launch the server:
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest --setup

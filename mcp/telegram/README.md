@@ -30,7 +30,7 @@ updates.
 
 Set up the encrypted profile from a private terminal. The command prompts
 for the API credentials and opens Telegram sign-in. The published package
-supplies the matching `encrypt-secrets` executable.
+supplies the matching [`encrypt-secrets`](../../encrypt-secrets) executable.
 
 ```sh
 uvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr
