@@ -80,7 +80,8 @@ Rust callers create a `Store` for the application's directory and call
 buffer that clears its bytes when dropped. Applications choose their own store directory.
 
 Use the same `encrypt-secrets` executable from Python or another runtime.
-`put NAME` reads bytes from the caller's stdin pipe, and `get NAME` sends bytes
+`put NAME` reads bytes from the caller's stdin pipe. Add `--if-absent` to
+refuse to replace an existing entry. `get NAME` sends bytes
 back through the caller's stdout pipe. `remove NAME` deletes only that
 entry and succeeds if it is already absent. The application supplies the directory
 with `--store` and passes credentials in the pipe. Keep the returned bytes out

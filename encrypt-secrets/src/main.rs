@@ -24,7 +24,12 @@ enum Command {
     /// Write the decrypted entry to the calling process through stdout.
     Get { name: String },
     /// Store bytes piped from the calling process through stdin.
-    Put { name: String },
+    Put {
+        name: String,
+        /// Refuse to replace an existing entry.
+        #[arg(long)]
+        if_absent: bool,
+    },
     /// Remove one entry without exposing its contents.
     Remove { name: String },
     /// List entry names without decrypting values.
@@ -121,7 +126,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             output.write_all(&payload)?;
             output.flush()?;
         }
-        Command::Put { name } => {
+        Command::Put { name, if_absent } => {
             let stdin = io::stdin();
             require_pipe(&stdin)?;
             let mut payload = Zeroizing::new(Vec::new());
@@ -129,7 +134,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .lock()
                 .take((MAX_SECRET_BYTES + 1) as u64)
                 .read_to_end(&mut payload)?;
-            store.write(&name, &payload)?;
+            if if_absent {
+                store.create(&name, &payload)?;
+            } else {
+                store.write(&name, &payload)?;
+            }
         }
         Command::Remove { name } => {
             store.remove(&name)?;
