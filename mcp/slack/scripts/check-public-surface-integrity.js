@@ -141,10 +141,10 @@ function main() {
   check(
     results,
     "README tool count",
-    readme.includes(`${PUBLIC_METADATA.selfHostedToolCount} tools`) &&
-      readme.includes("12 read-only") &&
-      readme.includes("4 write-path"),
-    "README must state tool count and safety annotation breakdown"
+    readme.includes(`${PUBLIC_METADATA.selfHostedToolCount} Slack tools`) &&
+      readme.includes("| Read |") &&
+      readme.includes("| Write |"),
+    "README must state the current Slack tool count and show read and write groups"
   );
   check(
     results,

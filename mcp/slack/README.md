@@ -68,9 +68,9 @@ version, such as `@uniquedivine/mcp-slack@4.5.3`, and keeps running that
 version. Replace the version with `@latest` once, then restart. In Claude Code,
 run `claude mcp remove slack`, then rerun the `claude mcp add` command above.
 
-The token store and workflow files live in your home directory, so an update
-needs no new credentials. Tool `mcp_info` reports the running version and
-whether a newer release exists.
+When moving from the plaintext token file, run setup once on each machine.
+Later updates reuse the encrypted profile. Tool `mcp_info` reports the
+running version and whether that profile is available.
 
 ## Tools
 
