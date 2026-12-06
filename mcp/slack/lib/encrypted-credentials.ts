@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { storeCommand } from "./encrypt-secrets.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -22,38 +22,9 @@ type AuthResult =
   | { valid: true; user?: string; team?: string; userId?: string }
   | { valid: false; error: string };
 
-const bridge = {
-  get: 'local-secret-store --store "$1" get "$2" | cat',
-  put: 'cat | local-secret-store --store "$1" put "$2"',
-  remove: 'local-secret-store --store "$1" remove "$2"',
-};
-
 export function tokenStoreDirectory(): string {
   return join(process.env.BOKU_HOME || join(homedir(), ".boku"),
     "slack-mcp", "secrets");
-}
-
-function storeCommand(
-  action: keyof typeof bridge,
-  entry: "default" | "health",
-  input?: Buffer,
-): Buffer | null {
-  // Bun uses socket pairs for child stdio. The pipeline gives Rust a FIFO.
-  const result = spawnSync("bash", ["-o", "pipefail", "-c", bridge[action],
-    "slack-secret-store", tokenStoreDirectory(), entry], {
-    input,
-    env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
-    stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
-    timeout: 5000,
-  });
-  if (result.status === 0) return result.stdout;
-  const message = result.stderr?.toString().trim();
-  if (action === "get" && message ===
-      "local-secret-store: encrypted entry does not exist") return null;
-  if (result.status === 127 || (isRecord(result.error) && result.error.code === "ENOENT")) {
-    throw new Error("Install bash and local-secret-store on PATH to use Slack MCP");
-  }
-  throw new Error(`Could not ${action} the encrypted Slack profile`);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,7 +32,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function getEntry(entry: "default" | "health"): Record<string, unknown> | null {
-  const bytes = storeCommand("get", entry);
+  const bytes = storeCommand("get", tokenStoreDirectory(), entry);
   if (!bytes) return null;
   try {
     const data: unknown = JSON.parse(bytes.toString("utf8"));
@@ -80,7 +51,7 @@ function writeEntry(
 ): void {
   const input = Buffer.from(JSON.stringify(profile));
   try {
-    storeCommand("put", entry, input);
+    storeCommand("put", tokenStoreDirectory(), entry, input);
   } finally {
     input.fill(0);
   }
@@ -133,8 +104,8 @@ export function saveTokens(token: string, cookie: string): void {
 }
 
 export function clearTokens(): void {
-  storeCommand("remove", "default");
-  storeCommand("remove", "health");
+  storeCommand("remove", tokenStoreDirectory(), "default");
+  storeCommand("remove", tokenStoreDirectory(), "health");
 }
 
 export function saveAutoHealTelemetry(

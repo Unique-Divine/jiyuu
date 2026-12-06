@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { credentialFixture } from './test-support/encryptedCredentials.js';
 import { startHttpEntrypoint } from './test-support/httpEntrypoint.js';
 
 const entry = join(import.meta.dir, 'index.ts');
@@ -19,7 +20,7 @@ it('keeps runtime login on the stdio entrypoint', async () => {
             command: process.execPath,
             args: ['--no-env-file', entry],
             cwd,
-            env: { JIYUU_MCP_NO_UPDATE_CHECK: '1' },
+            env: { ...credentialFixture(cwd), JIYUU_MCP_NO_UPDATE_CHECK: '1' },
             stderr: 'ignore'
         }));
         const { tools } = await client.listTools();
@@ -32,7 +33,7 @@ it('keeps runtime login on the stdio entrypoint', async () => {
 });
 
 describe('shared HTTP CLI', () => {
-    it('requires an environment token and rejects a command-line override or non-loopback host', async () => {
+    it('requires an encrypted profile and rejects a command-line override or non-loopback host', async () => {
         const invalid = [
             startHttpEntrypoint(entry, {}, ['--shared']),
             startHttpEntrypoint(entry, {}, ['--shared', '--config', dummyToken]),
@@ -41,7 +42,7 @@ describe('shared HTTP CLI', () => {
         try {
             for (const server of invalid) {
                 expect(await server.exitCode).toBe(1);
-                await server.waitFor(/DISCORD_TOKEN in the environment/);
+                await server.waitFor(/encrypted Discord profile|--setup/);
                 expect(server.stderr()).not.toContain(dummyToken);
             }
         } finally {
@@ -52,8 +53,8 @@ describe('shared HTTP CLI', () => {
     it('keeps one startup identity and changes readiness as the gateway connects and disconnects', async () => {
         const invocationId = '0123456789abcdef0123456789abcdef';
         const server = startHttpEntrypoint(entry, {
-            DISCORD_TOKEN: dummyToken, INVOCATION_ID: invocationId
-        }, ['--shared'], ['--preload', preload]);
+            INVOCATION_ID: invocationId
+        }, ['--shared'], ['--preload', preload], dummyToken);
         const first = new Client({ name: 'first', version: '1' });
         const second = new Client({ name: 'second', version: '1' });
         const endpoint = `http://127.0.0.1:${server.port}`;
@@ -106,8 +107,8 @@ describe('shared HTTP CLI', () => {
 
     it('omits a malformed systemd invocation ID from readiness responses', async () => {
         const server = startHttpEntrypoint(entry, {
-            DISCORD_TOKEN: dummyToken, INVOCATION_ID: 'invalid-invocation'
-        }, ['--shared'], ['--preload', preload]);
+            INVOCATION_ID: 'invalid-invocation'
+        }, ['--shared'], ['--preload', preload], dummyToken);
         try {
             await server.waitFor(/fixture login started/);
             const res = await fetch(`http://127.0.0.1:${server.port}/healthz`);
@@ -121,9 +122,8 @@ describe('shared HTTP CLI', () => {
 
     it('exits on failed startup login without logging the token', async () => {
         const server = startHttpEntrypoint(entry, {
-            DISCORD_TOKEN: dummyToken,
             FIXTURE_LOGIN_FAIL: '1'
-        }, ['--shared'], ['--preload', preload]);
+        }, ['--shared'], ['--preload', preload], dummyToken);
         try {
             expect(await server.exitCode).toBe(1);
             await server.waitFor(/fixture client destroyed/);

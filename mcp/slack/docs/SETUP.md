@@ -9,7 +9,8 @@ short version.
 - Bun 1.4.3 or newer.
 - A Slack account signed in at `app.slack.com` in a browser.
 - On macOS only: Google Chrome, for automatic token extraction and refresh.
-- Bash and the current Boku `local-secret-store` executable on PATH.
+- The published package includes the native `encrypt-secrets` dependency. A
+  source checkout can use a locally built helper on PATH.
 
 ## 1. Install
 

@@ -30,7 +30,8 @@ credentials.
 one to two weeks.
 
 Use `--doctor` to check the encrypted Slack profile and verify Slack auth.
-Install the current Boku `local-secret-store` executable before running setup.
+Reinstall the package with optional dependencies enabled if the native
+`encrypt-secrets` executable is missing.
 
 **Fix on macOS:** With Slack open in a Chrome tab, call tool
 `slack_refresh_tokens`, or run

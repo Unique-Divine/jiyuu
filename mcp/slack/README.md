@@ -9,9 +9,9 @@ Maintained by [Unique Divine](https://uniquedivine.com) in
 
 ## Install
 
-Requirements: [Bun](https://bun.sh) 1.4.3 or newer, Bash, Boku's
-`local-secret-store` on PATH, and a Slack account signed in through a
-browser. Store credentials once on each machine, then launch the server:
+Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Slack account
+signed in through a browser. The published package installs the matching
+`encrypt-secrets` executable for macOS or Linux. Store credentials once on each machine, then launch the server:
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest --setup
@@ -132,7 +132,7 @@ source tree:
 bunx @uniquedivine/mcp-slack@latest --setup
 ```
 
-Install the current Boku helper on PATH. The encrypted profile lives at
+The encrypted profile lives at
 `${BOKU_HOME:-~/.boku}/slack-mcp/secrets`. After setup and a successful Slack
 read, remove the legacy `~/.slack-mcp-tokens.json` if present.
 

@@ -6,7 +6,7 @@
 # Usage:
 #   docker build -t slack-mcp-server .
 #   docker run --rm slack-mcp-server --version
-# For authenticated use, mount a Linux Alpine-compatible local-secret-store
+# For authenticated use, mount a Linux Alpine-compatible encrypt-secrets
 # executable on PATH and the provisioned encrypted Slack profile into BOKU_HOME.
 
 FROM node:26-alpine

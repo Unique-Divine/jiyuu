@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [5.0.0]
 
-- Store browser credentials with Boku's `local-secret-store`. Run setup
+- Store browser credentials with Boku's `encrypt-secrets`. Run setup
   on each machine before updating clients to this release.
 - Report encrypted profile availability through `mcp_info`.
 

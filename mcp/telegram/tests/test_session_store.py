@@ -74,13 +74,13 @@ def test_helper_uses_pipes_and_discards_its_diagnostics(monkeypatch, tmp_path):
         seen.append((arguments, options))
         return SimpleNamespace(stdout=demo_profile(), stderr=b"", returncode=0)
 
-    monkeypatch.setattr(store.shutil, "which", lambda _: "/private/local-secret-store")
+    monkeypatch.setattr(store.shutil, "which", lambda _: "/private/encrypt-secrets")
     monkeypatch.setattr(store.subprocess, "run", helper)
     account = store.read_profile(state, "test")
     assert account.user_id == 42
     store._helper(state, "put", "test", demo_profile())
     assert seen[0][0] == [
-        "/private/local-secret-store",
+        "/private/encrypt-secrets",
         "--store",
         str(state.tool / "secrets"),
         "get",

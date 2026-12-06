@@ -5,6 +5,7 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -136,10 +137,20 @@ def validate_identity(user: object, expected: int) -> None:
         raise StoreError("Telegram authorization does not match the approved human profile")
 
 
+def bundled_helper() -> Path | None:
+    try:
+        module = import_module("uniquedivine_encrypt_secrets")
+    except ModuleNotFoundError as exc:
+        if exc.name == "uniquedivine_encrypt_secrets":
+            return None
+        raise
+    return Path(module.binary_path())
+
+
 def _helper(state: State, operation: str, name: str, data: bytes = b"") -> bytes:
-    helper = shutil.which("local-secret-store")
+    helper = bundled_helper() or shutil.which("encrypt-secrets")
     if helper is None:
-        raise StoreError("Install the local-secret-store executable before using saved profiles")
+        raise StoreError("Install encrypt-secrets when running from a source checkout")
     try:
         result = subprocess.run(
             [
@@ -161,7 +172,7 @@ def _helper(state: State, operation: str, name: str, data: bytes = b"") -> bytes
     if result.returncode != 0:
         if (
             operation == "get"
-            and result.stderr == b"local-secret-store: encrypted entry does not exist\n"
+            and result.stderr == b"encrypt-secrets: encrypted entry does not exist\n"
         ):
             raise ProfileMissing("Encrypted Telegram MCP profile does not exist")
         raise StoreError("Encrypted profile operation failed")

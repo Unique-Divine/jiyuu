@@ -52,9 +52,9 @@ describe('app.ts HTTP entrypoint', () => {
     });
 
     it('keeps the original gateway intents and listens during login', async () => {
-        const legacy = startHttpEntrypoint(join(import.meta.dir, 'app.ts'), { DISCORD_TOKEN: 'fixture' }, [], [
+        const legacy = startHttpEntrypoint(join(import.meta.dir, 'app.ts'), {}, [], [
             '--preload', join(import.meta.dir, 'test-support/discordLogin.ts')
-        ]);
+        ], 'fixture');
         try {
             await legacy.waitFor(/listening on/);
             await legacy.waitFor(/fixture GuildMembers intent: false/);

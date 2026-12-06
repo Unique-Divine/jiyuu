@@ -128,13 +128,18 @@ def test_encrypted_only_launch_does_not_load_dotenv(tmp_path):
     result = subprocess.run(
         [sys.executable, "-c", "import telegram_mcp.runtime"],
         cwd=tmp_path,
-        env={"TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1", "TELEGRAM_API_HASH": sentinel},
+        env={
+            "BOKU_HOME": str(tmp_path / "boku"),
+            "PATH": str(tmp_path),
+            "TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1",
+            "TELEGRAM_API_HASH": sentinel,
+        },
         capture_output=True,
         text=True,
         timeout=10,
     )
     assert result.returncode != 0
-    assert "Set TELEGRAM_STORED_ACCOUNTS to start in encrypted-only mode" in result.stderr
+    assert "Install encrypt-secrets" in result.stderr
     assert sentinel not in result.stdout + result.stderr
 
 

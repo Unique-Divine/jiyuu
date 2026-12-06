@@ -317,7 +317,8 @@ for an unlabeled Telethon SQLite session, or replace `default` with the account
 label for a suffixed session setting. Add `--cwd` with the old launch directory
 if the legacy session setting is a relative path.
 
-Install the `local-secret-store` executable on `PATH` and stop clients using
+Published packages include `encrypt-secrets`. For a source checkout, put
+the executable on `PATH`. Stop clients using
 the selected Telegram authorizations. Rerun the preview command with `--apply`.
 The command checks each legacy authorization with Telegram, saves the human
 account profile in `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/secrets`, and verifies
@@ -339,12 +340,12 @@ Revoke an exposed session in Telegram and enroll a fresh session.
 ### Launch With a Stored Profile
 
 To use the published server with an existing encrypted `default` profile,
-install `local-secret-store` on `PATH` and add this to Codex's MCP configuration.
+add this to Codex's MCP configuration. The package supplies the helper.
 
 ```toml
 [mcp_servers.telegram-mcp]
 command = "uvx"
-args = ["uniquedivine-telegram-mcp@2.0.6"]
+args = ["uniquedivine-telegram-mcp@3.0.0"]
 
 [mcp_servers.telegram-mcp.env]
 TELEGRAM_STORED_ACCOUNTS = "default"
@@ -380,7 +381,7 @@ The local broker lets Telegram MCP and a managed fill worker use the same
 Telethon connection. It is opt-in and currently requires Linux Unix sockets.
 The ordinary MCP entrypoint and environment-based profiles still work.
 
-1. Install Boku's `local-secret-store` executable on `PATH`. Supply one
+1. Install Boku's `encrypt-secrets` executable on `PATH`. Supply one
    existing Telethon profile through a private stdin pipe to
    `python -m telegram_mcp.session_store PROFILE`. The profile object has
    `apiId`, `apiHash`, `sessionString`, and numeric `userId` fields. The
