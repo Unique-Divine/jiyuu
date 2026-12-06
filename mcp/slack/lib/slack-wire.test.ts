@@ -49,6 +49,28 @@ for (const [transport, call] of transports) {
     } finally { api.restore(); }
   });
 
+  for (const [tool, example] of [
+    ["slack_search_messages", fixtures.search],
+    ["slack_activity_feed", fixtures.activity],
+  ] as const) {
+    test(`${transport} replays the golden ${tool} request and response`, async () => {
+      clearUserCache();
+      const api = stubSlackApi(example.providers);
+      try {
+        const result = await call(request(tool, example.arguments));
+        expect(result.isError).toBeUndefined();
+        expect(payload(result)).toEqual(example.response);
+        expect(api.calls).toEqual(example.requests);
+        expect(api.wireCalls.map(call => call.contentType)).toEqual(
+          example.requests.map(() => "application/x-www-form-urlencoded; charset=utf-8"),
+        );
+      } finally {
+        api.restore();
+        clearUserCache();
+      }
+    });
+  }
+
   test(`${transport} points a missing profile to doctor`, async () => {
     const restore = fixtureCredentialStore();
     try {

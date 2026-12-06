@@ -52,30 +52,349 @@
     }
   },
   "thread": {
-    "arguments": { "channel_id": "C000000001", "thread_ts": "1700000000.000001" },
+    "arguments": {
+      "channel_id": "C000000001",
+      "thread_ts": "1700000000.000001",
+      "include_rich_message_fields": true,
+      "include_all_metadata": true
+    },
     "firstPage": {
       "ok": true,
       "has_more": true,
-      "response_metadata": { "next_cursor": "next-fixture-page" },
-      "messages": [{ "ts": "1700000000.000001", "text": "Synthetic parent", "reply_count": 1 }]
+      "response_metadata": {
+        "next_cursor": "next-fixture-page"
+      },
+      "messages": [
+        {
+          "ts": "1700000000.000001",
+          "text": "Synthetic parent",
+          "reply_count": 1,
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "plain_text",
+                "text": "Synthetic notice"
+              }
+            }
+          ],
+          "files": [
+            {
+              "id": "F000000001",
+              "name": "fixture.txt",
+              "mimetype": "text/plain"
+            }
+          ]
+        }
+      ]
     },
     "nextPage": {
       "ok": true,
       "has_more": false,
-      "messages": [{ "ts": "1700000001.000002", "thread_ts": "1700000000.000001", "text": "Synthetic reply" }]
+      "messages": [
+        {
+          "ts": "1700000001.000002",
+          "thread_ts": "1700000000.000001",
+          "text": "Synthetic reply",
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "plain_text",
+                "text": "Synthetic notice"
+              }
+            }
+          ],
+          "team": "T000000001"
+        }
+      ]
     },
     "requests": [
-      { "method": "conversations.replies", "params": { "channel": "C000000001", "ts": "1700000000.000001", "include_all_metadata": "false" } },
-      { "method": "conversations.replies", "params": { "channel": "C000000001", "ts": "1700000000.000001", "include_all_metadata": "false", "cursor": "next-fixture-page" } }
+      {
+        "method": "conversations.replies",
+        "params": {
+          "channel": "C000000001",
+          "ts": "1700000000.000001",
+          "include_all_metadata": "true"
+        }
+      },
+      {
+        "method": "conversations.replies",
+        "params": {
+          "channel": "C000000001",
+          "ts": "1700000000.000001",
+          "include_all_metadata": "true",
+          "cursor": "next-fixture-page"
+        }
+      }
     ],
     "response": {
       "channel": "C000000001",
       "thread_ts": "1700000000.000001",
       "message_count": 2,
       "messages": [
-        { "ts": "1700000000.000001", "user": "unknown", "text": "Synthetic parent", "datetime": "2023-11-14T22:13:20.000Z", "is_parent": true },
-        { "ts": "1700000001.000002", "user": "unknown", "text": "Synthetic reply", "datetime": "2023-11-14T22:13:21.000Z", "is_parent": false }
+        {
+          "ts": "1700000000.000001",
+          "user": "unknown",
+          "text": "Synthetic parent",
+          "datetime": "2023-11-14T22:13:20.000Z",
+          "is_parent": true,
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "plain_text",
+                "text": "Synthetic notice"
+              }
+            }
+          ],
+          "files": [
+            {
+              "id": "F000000001",
+              "name": "fixture.txt",
+              "mimetype": "text/plain"
+            }
+          ]
+        },
+        {
+          "ts": "1700000001.000002",
+          "user": "unknown",
+          "text": "Synthetic reply",
+          "datetime": "2023-11-14T22:13:21.000Z",
+          "is_parent": false,
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "plain_text",
+                "text": "Synthetic notice"
+              }
+            }
+          ],
+          "team": "T000000001"
+        }
       ]
+    }
+  },
+  "search": {
+    "arguments": {
+      "query": "in:fixture synthetic",
+      "count": 2,
+      "include_rich_message_fields": true
+    },
+    "providers": {
+      "search.messages": {
+        "ok": true,
+        "messages": {
+          "total": 2,
+          "matches": [
+            {
+              "ts": "1700000000.000001",
+              "channel": {
+                "id": "C000000001",
+                "name": "fixture"
+              },
+              "user": "U000000001",
+              "text": "Synthetic search hit",
+              "permalink": "https://fictional.example/archives/C000000001/p1700000000000001",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Synthetic notice"
+                  }
+                }
+              ],
+              "team": "T000000001"
+            },
+            {
+              "ts": "1700000001.000002",
+              "channel": {
+                "id": "C000000001"
+              },
+              "text": "Synthetic fallback"
+            }
+          ]
+        }
+      },
+      "users.info": {
+        "ok": true,
+        "user": {
+          "id": "U000000001",
+          "real_name": "Fixture User"
+        }
+      }
+    },
+    "requests": [
+      {
+        "method": "search.messages",
+        "params": {
+          "query": "in:fixture synthetic",
+          "count": "2",
+          "sort": "timestamp",
+          "sort_dir": "desc"
+        }
+      },
+      {
+        "method": "users.info",
+        "params": {
+          "user": "U000000001"
+        }
+      }
+    ],
+    "response": {
+      "query": "in:fixture synthetic",
+      "total": 2,
+      "matches": [
+        {
+          "ts": "1700000000.000001",
+          "channel": "fixture",
+          "channel_id": "C000000001",
+          "user": "Fixture User",
+          "text": "Synthetic search hit",
+          "datetime": "2023-11-14T22:13:20.000Z",
+          "permalink": "https://fictional.example/archives/C000000001/p1700000000000001",
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "plain_text",
+                "text": "Synthetic notice"
+              }
+            }
+          ],
+          "team": "T000000001"
+        },
+        {
+          "ts": "1700000001.000002",
+          "channel": "C000000001",
+          "channel_id": "C000000001",
+          "user": "unknown",
+          "text": "Synthetic fallback",
+          "datetime": "2023-11-14T22:13:21.000Z"
+        }
+      ]
+    }
+  },
+  "activity": {
+    "arguments": {
+      "view": "all",
+      "state": "inbox",
+      "limit": 2,
+      "cursor": "activity-previous-cursor"
+    },
+    "providers": {
+      "activity.feed": {
+        "ok": true,
+        "items": [
+          {
+            "key": "fixture-thread",
+            "feed_ts": "1700000002.000003",
+            "is_unread": true,
+            "is_archived": false,
+            "item": {
+              "type": "thread_v2",
+              "bundle_info": {
+                "payload": {
+                  "thread_entry": {
+                    "channel_id": "C000000001",
+                    "latest_ts": "1700000001.000002",
+                    "thread_ts": "1700000000.000001"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "key": "fixture-mention",
+            "feed_ts": "1700000003.000004",
+            "is_unread": false,
+            "is_archived": false,
+            "item": {
+              "type": "at_user",
+              "message": {
+                "channel": "C000000001",
+                "ts": "1700000000.000001",
+                "author_user_id": "U000000001"
+              }
+            }
+          }
+        ],
+        "response_metadata": {
+          "next_cursor": "activity-next-cursor"
+        }
+      },
+      "messages.list": {
+        "ok": true,
+        "messages_data": {
+          "C000000001": {
+            "messages": [
+              {
+                "ts": "1700000001.000002",
+                "text": "Synthetic thread preview"
+              },
+              {
+                "ts": "1700000000.000001",
+                "text": "Synthetic mention preview"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "requests": [
+      {
+        "method": "activity.feed",
+        "params": {
+          "limit": "2",
+          "types": "at_user,at_user_group,at_channel,at_everyone,keyword,unjoined_channel_mention,list_user_mentioned,dm,bot_dm_bundle,thread_v2,message_reaction,channel,saved_reminder,internal_channel_invite,external_channel_invite,external_dm_invite",
+          "mode": "chrono_v1",
+          "is_activity_inbox": "true",
+          "archive_only": "false",
+          "unread_only": "false",
+          "cursor": "activity-previous-cursor"
+        }
+      },
+      {
+        "method": "messages.list",
+        "params": {
+          "message_ids": "[{\"channel\":\"C000000001\",\"timestamps\":[\"1700000001.000002\",\"1700000000.000001\"]}]",
+          "org_wide_aware": "true",
+          "cached_latest_updates": "{}"
+        }
+      }
+    ],
+    "response": {
+      "items": [
+        {
+          "entry": {
+            "type": "thread_v2",
+            "key": "fixture-thread",
+            "feed_ts": "1700000002.000003"
+          },
+          "is_unread": true,
+          "is_cleared": false,
+          "channel_id": "C000000001",
+          "message_ts": "1700000001.000002",
+          "thread_ts": "1700000000.000001",
+          "preview": "Synthetic thread preview"
+        },
+        {
+          "entry": {
+            "type": "at_user",
+            "key": "fixture-mention",
+            "feed_ts": "1700000003.000004"
+          },
+          "is_unread": false,
+          "is_cleared": false,
+          "channel_id": "C000000001",
+          "message_ts": "1700000000.000001",
+          "actor_id": "U000000001",
+          "preview": "Synthetic mention preview"
+        }
+      ],
+      "next_cursor": "activity-next-cursor"
     }
   }
 }
