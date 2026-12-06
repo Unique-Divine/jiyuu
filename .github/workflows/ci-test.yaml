@@ -413,6 +413,9 @@ jobs:
       - name: Typecheck
         run: bun check
         if: needs.changes.outputs.discord == 'true'
+      - name: Type-check Slack MCP
+        run: bun check
+        if: needs.changes.outputs.slack == 'true'
       - name: Check entrypoint imports
         run:
           bun build --target bun --packages external ./src/index.ts ./src/app.ts

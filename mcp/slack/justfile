@@ -13,9 +13,9 @@ link:
 test:
     bun test ./test
 
-# Type-check Activity tools and validate entrypoint imports and syntax.
+# Type-check the Slack package and validate entrypoint imports.
 check:
-    bun check --strict --target esnext --module preserve lib/activity.ts
+    bun check
     bun build --target bun --packages external ./src/cli.js ./src/server.js ./src/server-http.js ./src/web-server.js --outdir ./node_modules/.cache/mcp-check
 
 # Launch the existing stdio server without changing its tool surface.
