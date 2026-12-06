@@ -6,19 +6,19 @@
   "type": "module",
   "main": "src/server.ts",
   "bin": {
-    "mcp-slack": "src/cli.js",
-    "slack-mcp": "src/cli.js",
+    "mcp-slack": "src/cli.ts",
+    "slack-mcp": "src/cli.ts",
     "slack-mcp-server": "src/server.ts",
-    "slack-mcp-http": "src/server-http.js",
-    "slack-mcp-web": "src/web-server.js",
+    "slack-mcp-http": "src/server-http.ts",
+    "slack-mcp-web": "src/web-server.ts",
     "slack-mcp-setup": "scripts/setup-wizard.ts"
   },
   "scripts": {
     "test": "bun test ./test",
     "check:credentials": "bun check --strict --module preserve --moduleResolution bundler --target esnext lib/encrypted-credentials.ts lib/jiyuuMcpInfo.ts lib/setup-prompts.ts scripts/setup-wizard.ts scripts/token-cli.ts test/encrypted-credentials.test.ts",
     "start": "bun src/server.ts",
-    "http": "bun src/server-http.js",
-    "web": "bun src/web-server.js",
+    "http": "bun src/server-http.ts",
+    "web": "bun src/web-server.ts",
     "setup": "bun scripts/setup-wizard.ts --setup",
     "hooks:setup": "bash scripts/setup-git-hooks.sh",
     "verify:owner-attribution": "bash scripts/check-owner-attribution.sh",
@@ -123,6 +123,7 @@
   ],
   "devDependencies": {
     "@types/bun": "1.4.3",
+    "@types/express": "5.0.6",
     "playwright": "^1.57.0"
   },
   "overrides": {

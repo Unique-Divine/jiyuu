@@ -26,8 +26,10 @@ const DEFAULT_CHROME_BASE = join(homedir(), 'Library', 'Application Support', 'G
 const XOXC_TOKEN_RE = /xoxc-[0-9]+-[0-9]+-[0-9]+-[a-f0-9]{20,}/g;
 
 // Refresh lock to prevent concurrent extraction attempts
-let refreshInProgress = null;
-let lastExtractionError = null;
+type SlackTokens = { token: string; cookie: string };
+type ExtractionError = { code: string; message: string; detail?: string | null };
+let refreshInProgress = false;
+let lastExtractionError: ExtractionError | null = null;
 
 // ============ Chrome Extraction ============
 
@@ -59,9 +61,9 @@ function getChromeBase() {
  *   "leveldb"    - On-disk only, never touch AppleScript (CI-safe, headless-safe)
  *   "applescript"- Legacy AppleScript-only path
  */
-function getExtractionMode() {
+function getExtractionMode(): "auto" | "leveldb" | "applescript" {
   const mode = (process.env.SLACK_MCP_EXTRACTION_MODE || 'auto').toLowerCase();
-  return ['auto', 'leveldb', 'applescript'].includes(mode) ? mode : 'auto';
+  return mode === 'leveldb' || mode === 'applescript' ? mode : 'auto';
 }
 
 /**
@@ -100,8 +102,8 @@ function enumerateChromeProfiles() {
 // Chrome profile directories to search (legacy helper retained for back-compat)
 const CHROME_PROFILES = ['Default', 'Profile 1', 'Profile 2', 'Profile 3'];
 
-function normalizeExtractionError(error) {
-  const raw = String(error?.message || error || "");
+function normalizeExtractionError(error: unknown): ExtractionError {
+  const raw = String(error instanceof Error ? error.message : error || "");
 
   if (raw.includes("Executing JavaScript through AppleScript is turned off")) {
     return {
@@ -149,7 +151,7 @@ function normalizeExtractionError(error) {
  *
  * Chrome holds a WAL lock on the live DB; we copy-then-query for safety.
  */
-function extractCookieForProfile(profileDir) {
+function extractCookieForProfile(profileDir: string) {
   const cookiesPath = join(profileDir, 'Cookies');
   if (!existsSync(cookiesPath)) return null;
 
@@ -234,7 +236,7 @@ function extractCookieFromChromeDB() {
  *
  * We scan .ldb and .log files newest-first so the freshest cached token wins.
  */
-function extractTokenFromLevelDB(profileDir) {
+function extractTokenFromLevelDB(profileDir: string) {
   const ldbDir = join(profileDir, 'Local Storage', 'leveldb');
   if (!existsSync(ldbDir)) return null;
 
@@ -428,7 +430,7 @@ function extractFromChromeInternal() {
  * Extract tokens from Chrome with mutex lock
  * Prevents concurrent extraction attempts (race condition fix)
  */
-export function extractFromChrome() {
+export function extractFromChrome(): SlackTokens | null {
   // Simple mutex: if another extraction is running, skip this one
   // This prevents race conditions from background + foreground refresh
   if (refreshInProgress) {

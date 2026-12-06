@@ -1,11 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PUBLIC_METADATA, RELEASE_VERSION } from "../lib/public-metadata.js";
+import { PUBLIC_METADATA, RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -20,7 +20,7 @@ function semverLiterals(text) {
 }
 
 function runNode(args) {
-  const result = spawnSync("node", args, {
+  const result = spawnSync(process.execPath, args, {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 120000,
@@ -102,7 +102,7 @@ function main() {
     `expected ${PUBLIC_METADATA.selfHostedToolCount}, found ${glamaMeta.features?.tools ?? "n/a"}`
   );
 
-  const cliVersionResult = runNode(["src/cli.js", "--version"]);
+  const cliVersionResult = runNode(["src/cli.ts", "--version"]);
   check(
     results,
     "CLI version output",
@@ -110,7 +110,7 @@ function main() {
     cliVersionResult.stdout || cliVersionResult.stderr || "no output"
   );
 
-  for (const runtimePath of ["src/server.ts", "src/server-http.js", "src/web-server.js", "scripts/setup-wizard.ts"]) {
+  for (const runtimePath of ["src/server.ts", "src/server-http.ts", "src/web-server.ts", "scripts/setup-wizard.ts"]) {
     const source = read(runtimePath);
     check(
       results,

@@ -22,7 +22,7 @@ import { join } from "path";
 const STORE_FILE = join(homedir(), ".slack-mcp-workflows.json");
 const STORE_VERSION = 1;
 
-const ALLOWED_WORKFLOW_KINDS = new Set([
+const ALLOWED_WORKFLOW_KINDS = new Set<unknown>([
   "support_inbox",
   "incident_room",
   "exec_brief",
@@ -30,8 +30,8 @@ const ALLOWED_WORKFLOW_KINDS = new Set([
   "custom",
 ]);
 
-const ALLOWED_RETENTION_MODES = new Set(["ephemeral", "persistent"]);
-const ALLOWED_SUMMARY_CADENCES = new Set(["on_demand", "daily_8am", "weekly_monday"]);
+const ALLOWED_RETENTION_MODES = new Set<unknown>(["ephemeral", "persistent"]);
+const ALLOWED_SUMMARY_CADENCES = new Set<unknown>(["on_demand", "daily_8am", "weekly_monday"]);
 
 const STRUCTURED_KEYS_BY_KIND = {
   support_inbox: ["open_threads", "ack_lag", "owner_gaps", "escalations", "next_actions"],
@@ -41,11 +41,26 @@ const STRUCTURED_KEYS_BY_KIND = {
   custom: ["summary", "highlights", "open_questions", "next_actions"],
 };
 
-function emptyStore() {
+type WorkflowKind = keyof typeof STRUCTURED_KEYS_BY_KIND;
+type RetentionMode = "ephemeral" | "persistent";
+type SummaryCadence = "on_demand" | "daily_8am" | "weekly_monday";
+type WorkflowProfile = {
+  workflow_kind: WorkflowKind;
+  channels: string[];
+  priority_people: string[];
+  retention_mode: RetentionMode;
+  summary_cadence: SummaryCadence;
+  structured_keys: string[];
+  created_at: string;
+  updated_at: string;
+};
+type Store = { version: number; profiles: Record<string, WorkflowProfile> };
+
+function emptyStore(): Store {
   return { version: STORE_VERSION, profiles: {} };
 }
 
-function atomicWriteSync(filePath, content) {
+function atomicWriteSync(filePath: string, content: string) {
   const tempPath = `${filePath}.${process.pid}.tmp`;
   try {
     writeFileSync(tempPath, content);
@@ -59,7 +74,7 @@ function atomicWriteSync(filePath, content) {
   }
 }
 
-export function loadStore() {
+export function loadStore(): Store {
   if (!existsSync(STORE_FILE)) return emptyStore();
   let raw;
   try {
@@ -93,7 +108,7 @@ export function loadStore() {
  * their profiles, and repeated loads don't spawn one backup per call.
  * Warns on stderr (stdout belongs to the MCP stdio protocol).
  */
-function quarantineCorruptStore(reasonTag) {
+function quarantineCorruptStore(reasonTag: string) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const quarantinePath = `${STORE_FILE}.corrupt-${stamp}`;
   try {
@@ -109,20 +124,21 @@ function quarantineCorruptStore(reasonTag) {
     // Quarantine is best-effort; never let it break loadStore.
     console.error(
       `[slack-mcp] WARNING: workflow store ${STORE_FILE} is unreadable (${reasonTag}) ` +
-      `and could not be quarantined: ${e?.message || e}`
+      `and could not be quarantined: ${e instanceof Error ? e.message : String(e)}`
     );
   }
 }
 
-export function saveStore(store) {
+export function saveStore(store: Store) {
   atomicWriteSync(STORE_FILE, JSON.stringify(store, null, 2));
 }
 
-export function structuredKeysFor(workflowKind) {
-  return STRUCTURED_KEYS_BY_KIND[workflowKind] || STRUCTURED_KEYS_BY_KIND.custom;
+export function structuredKeysFor(workflowKind: unknown) {
+  return typeof workflowKind === "string" && Object.hasOwn(STRUCTURED_KEYS_BY_KIND, workflowKind)
+    ? STRUCTURED_KEYS_BY_KIND[workflowKind as WorkflowKind] : STRUCTURED_KEYS_BY_KIND.custom;
 }
 
-export function validateProfile(input) {
+export function validateProfile(input: Record<string, unknown>) {
   const errors = [];
   if (!input || typeof input !== "object") {
     return { valid: false, errors: ["profile must be an object"] };
@@ -148,56 +164,56 @@ export function validateProfile(input) {
   return { valid: errors.length === 0, errors };
 }
 
-export function saveProfile(input) {
+export function saveProfile(input: Record<string, unknown>) {
   const { valid, errors } = validateProfile(input);
-  if (!valid) {
-    return { ok: false, errors };
+  if (!valid || typeof input.profile_name !== "string") {
+    return { ok: false as const, errors };
   }
   const store = loadStore();
   const now = new Date().toISOString();
   const existing = store.profiles[input.profile_name];
-  const profile = {
-    workflow_kind: input.workflow_kind,
+  const profile: WorkflowProfile = {
+    workflow_kind: input.workflow_kind as WorkflowKind,
     channels: Array.isArray(input.channels) ? [...input.channels] : [],
     priority_people: Array.isArray(input.priority_people) ? [...input.priority_people] : [],
-    retention_mode: input.retention_mode || "ephemeral",
-    summary_cadence: input.summary_cadence || "on_demand",
+    retention_mode: (input.retention_mode || "ephemeral") as RetentionMode,
+    summary_cadence: (input.summary_cadence || "on_demand") as SummaryCadence,
     structured_keys: structuredKeysFor(input.workflow_kind),
     created_at: existing && existing.created_at ? existing.created_at : now,
     updated_at: now,
   };
   store.profiles[input.profile_name] = profile;
   saveStore(store);
-  return { ok: true, profile_name: input.profile_name, profile };
+  return { ok: true as const, profile_name: input.profile_name, profile };
 }
 
-export function listProfiles({ workflow_kind } = {}) {
+export function listProfiles({ workflow_kind }: { workflow_kind?: unknown } = {}) {
   const store = loadStore();
   const entries = Object.entries(store.profiles).map(([name, profile]) => ({ profile_name: name, ...profile }));
   if (workflow_kind) {
     if (!ALLOWED_WORKFLOW_KINDS.has(workflow_kind)) {
-      return { ok: false, errors: [`workflow_kind filter must be one of: ${Array.from(ALLOWED_WORKFLOW_KINDS).join(", ")}`] };
+      return { ok: false as const, errors: [`workflow_kind filter must be one of: ${Array.from(ALLOWED_WORKFLOW_KINDS).join(", ")}`] };
     }
-    return { ok: true, profiles: entries.filter((p) => p.workflow_kind === workflow_kind) };
+    return { ok: true as const, profiles: entries.filter((p) => p.workflow_kind === workflow_kind) };
   }
-  return { ok: true, profiles: entries };
+  return { ok: true as const, profiles: entries };
 }
 
-export function deleteProfile(profile_name) {
+export function deleteProfile(profile_name: string) {
   const store = loadStore();
   if (!store.profiles[profile_name]) {
-    return { ok: false, errors: [`profile_name "${profile_name}" not found`] };
+    return { ok: false as const, errors: [`profile_name "${profile_name}" not found`] };
   }
   delete store.profiles[profile_name];
   saveStore(store);
-  return { ok: true, profile_name };
+  return { ok: true as const, profile_name };
 }
 
-export function getProfile(profile_name) {
+export function getProfile(profile_name: string) {
   const store = loadStore();
   const profile = store.profiles[profile_name];
   if (!profile) return null;
   return { profile_name, ...profile };
 }
 
-export const ALLOWED_WORKFLOW_KINDS_LIST = Array.from(ALLOWED_WORKFLOW_KINDS);
+export const ALLOWED_WORKFLOW_KINDS_LIST = Object.keys(STRUCTURED_KEYS_BY_KIND) as WorkflowKind[];

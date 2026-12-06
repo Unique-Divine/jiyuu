@@ -115,7 +115,7 @@ messages that you ask for by name. Keep both off your client's auto-allow list
 so that you confirm each call.
 
 The stdio server lists the `_unsafe` tools. The HTTP server
-(`bun src/cli.js http`) hides them unless environment variable
+(`bun src/cli.ts http`) hides them unless environment variable
 `SLACK_MCP_ENABLE_UNSAFE_TOOLS` is `true`, because HTTP clients may not prompt
 before a call.
 
@@ -192,7 +192,7 @@ package executables at this checkout. Then configure the client:
 }
 ```
 
-For a direct source launch, run `bun` with the absolute path to `src/cli.js`.
+For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
 Restart the MCP connection after you relink or change code. Check the
 connected Slack identity with `slack_health_check` before you write.
 
@@ -210,8 +210,8 @@ handler parity, rich message fields, edit and delete guards, the write log,
 and authentication errors without sending Slack messages. Recipe `check`
 builds the entrypoints to an ignored cache to catch import and syntax errors.
 
-HTTP and web modes run through `bun src/cli.js http` and
-`bun src/cli.js web`. [docs/WEB-API.md](docs/WEB-API.md) covers the web mode.
+HTTP and web modes run through `bun src/cli.ts http` and
+`bun src/cli.ts web`. [docs/WEB-API.md](docs/WEB-API.md) covers the web mode.
 The Dockerfile targets a Node image and is not a supported install path.
 
 Report issues in [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu/issues)

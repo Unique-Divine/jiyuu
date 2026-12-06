@@ -13,10 +13,12 @@
  * large (especially `blocks`), so callers opt in per request.
  */
 
+import type { SlackObject } from "./slack-api-types.ts";
+
 export const RICH_MESSAGE_KEYS = [
   "attachments", "blocks", "metadata", "files", "reactions",
   "subtype", "bot_id", "app_id", "team"
-];
+] as const;
 
 /**
  * Merge present rich fields from a raw Slack message onto a formatted output.
@@ -25,12 +27,12 @@ export const RICH_MESSAGE_KEYS = [
  * actually present on `msg` are copied; `undefined` keys are skipped (a present
  * falsy value such as `[]` is still copied).
  */
-export function withRichMessageFields(output, msg, includeRichMessageFields) {
+export function withRichMessageFields<T extends SlackObject>(output: T, msg: SlackObject | null | undefined, includeRichMessageFields: boolean) {
   if (!includeRichMessageFields || !msg) return output;
 
   for (const key of RICH_MESSAGE_KEYS) {
     if (msg[key] !== undefined) {
-      output[key] = msg[key];
+      Object.assign(output, { [key]: msg[key] });
     }
   }
 

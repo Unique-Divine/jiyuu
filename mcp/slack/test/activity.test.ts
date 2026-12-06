@@ -41,7 +41,9 @@ test("reads a filtered page, preserves the notification reference and resolves t
     state: "unread",
     cursor: "previous",
   })
-  expect(JSON.parse(response.content[0].text)).toEqual({
+  const first = response.content[0]
+  if (first?.type !== "text") throw new Error("Expected text tool content")
+  expect(JSON.parse(first.text)).toEqual({
     items: [
       {
         entry,

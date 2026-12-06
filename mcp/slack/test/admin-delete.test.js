@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { handleAdminDeleteMessage } from "../lib/admin-delete.js";
+import { handleAdminDeleteMessage } from "../lib/admin-delete.ts";
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
 import { callTool } from "../src/server.ts";
 import { stubSlackApi } from "./helpers/slack-api-stub.js";

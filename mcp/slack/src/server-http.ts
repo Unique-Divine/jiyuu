@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import type { IncomingMessage, ServerResponse } from "node:http";
 /**
  * Slack MCP Server - HTTP Transport
  *
@@ -16,7 +17,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
-import { RELEASE_VERSION } from "../lib/public-metadata.js";
+import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const SERVER_NAME = "slack-mcp-server";
 const SERVER_VERSION = RELEASE_VERSION;
@@ -30,8 +31,8 @@ const HTTP_ALLOWED_ORIGINS = new Set(
     .filter(Boolean)
 );
 
-function structuredError(code, message, nextAction = null, details = null) {
-  const payload = {
+function structuredError(code: string, message: string, nextAction: string | null = null, details: unknown = null) {
+  const payload: Record<string, unknown> = {
     status: "error",
     code,
     message,
@@ -41,7 +42,7 @@ function structuredError(code, message, nextAction = null, details = null) {
   return payload;
 }
 
-function parseBearerToken(req) {
+function parseBearerToken(req: IncomingMessage) {
   const auth = req.headers?.authorization;
   if (!auth) return null;
   const [scheme, token] = String(auth).split(" ");
@@ -49,7 +50,7 @@ function parseBearerToken(req) {
   return token.trim();
 }
 
-function applyCors(req, res) {
+function applyCors(req: IncomingMessage, res: ServerResponse) {
   const origin = String(req.headers?.origin || "");
   const allowOrigin =
     HTTP_INSECURE

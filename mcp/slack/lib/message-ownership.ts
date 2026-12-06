@@ -17,10 +17,14 @@
  */
 
 import { slackAPI } from "./slack-client.ts";
-import { loadTokensReadOnly } from "./token-store.js";
+import { loadTokensReadOnly } from "./token-store.ts";
 
 // Signed-in user ID per session token, so a token swap re-runs auth.test.
-const selfUserIdByToken = new Map();
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { isSlackObject, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
+import type { VerifiedTarget } from "./write-log.ts";
+
+const selfUserIdByToken = new Map<string, string>();
 
 /**
  * Slack errors from chat.delete and chat.update that have a clear meaning
@@ -68,16 +72,17 @@ export const SLACK_WRITE_ERRORS = Object.freeze({
 /**
  * Build an MCP error result for a message write.
  */
-export function messageWriteError(code, details = {}, overrides = {}) {
-  const known = SLACK_WRITE_ERRORS[code] || {};
+export function messageWriteError(code: string, details: Record<string, unknown> = {}, overrides: {message?: string; next_action?: string} = {}): CallToolResult {
+  const known = Object.hasOwn(SLACK_WRITE_ERRORS, code)
+    ? SLACK_WRITE_ERRORS[code as keyof typeof SLACK_WRITE_ERRORS] : undefined;
   return {
     content: [{
       type: "text",
       text: JSON.stringify({
         status: "error",
         code,
-        message: overrides.message || known.message || code,
-        next_action: overrides.next_action || known.next_action,
+        message: overrides.message || known?.message || code,
+        next_action: overrides.next_action || known?.next_action,
         ...details
       }, null, 2)
     }],
@@ -89,8 +94,8 @@ export function messageWriteError(code, details = {}, overrides = {}) {
  * Map a thrown Slack error to an MCP error result, or return null when the
  * error has no mapping and should propagate (auth death, rate limits, etc.).
  */
-export function slackWriteErrorResult(error, details = {}) {
-  const code = error?.message;
+export function slackWriteErrorResult(error: unknown, details: Record<string, unknown> = {}) {
+  const code = error instanceof Error ? error.message : "";
   if (!Object.hasOwn(SLACK_WRITE_ERRORS, code)) return null;
   return messageWriteError(code, details);
 }
@@ -112,7 +117,7 @@ export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
 /**
  * Build an invalid_argument error result for one input field.
  */
-export function invalidArgument(field, message) {
+export function invalidArgument(field: string, message: string) {
   return messageWriteError("invalid_argument", { field }, {
     message,
     next_action: "Fix the argument and call the tool again."
@@ -124,8 +129,8 @@ export function invalidArgument(field, message) {
  * and expected_text. Returns null when they are valid, otherwise an MCP
  * error result. Runs before any Slack call.
  */
-export function validateTargetArgs(args, { requireExpectedText = true } = {}) {
-  const input = args && typeof args === "object" ? args : {};
+export function validateTargetArgs(args: unknown, { requireExpectedText = true } = {}) {
+  const input = isSlackObject(args) ? args : {};
   const { channel_id: channelId, timestamp, expected_text: expectedText } = input;
   if (typeof channelId !== "string" || !SLACK_CONVERSATION_ID_PATTERN.test(channelId)) {
     return invalidArgument("channel_id", "channel_id must be a Slack channel or DM ID, such as C0123456789 or D0123456789.");
@@ -164,8 +169,8 @@ export function currentSessionToken() {
  * means the first attempt may have landed, so the result reports status
  * outcome_unknown instead of claiming nothing changed.
  */
-export function writeFailureResult(error, details, tracker) {
-  if (error?.message === "session_changed") {
+export function writeFailureResult(error: unknown, details: Record<string, unknown>, tracker?: {retried: boolean}) {
+  if (error instanceof Error && error.message === "session_changed") {
     clearSelfUserIdCache();
     if (tracker?.retried) {
       return messageWriteError("session_changed", { status: "outcome_unknown", ...details }, {
@@ -204,7 +209,7 @@ export function clearSelfUserIdCache() {
  * returns the parent and the target. It still follows next_cursor, and
  * throws Error("lookup_incomplete") if the page cap runs out first.
  */
-export async function findMessage(channelId, timestamp) {
+export async function findMessage(channelId: string, timestamp: string): Promise<SlackMessage | null> {
   const history = await slackAPI("conversations.history", {
     channel: channelId,
     latest: timestamp,
@@ -214,9 +219,9 @@ export async function findMessage(channelId, timestamp) {
   const top = (history.messages || []).find((m) => m.ts === timestamp);
   if (top) return top;
 
-  let cursor;
+  let cursor: string | undefined;
   for (let page = 0; page < MAX_REPLY_PAGES; page += 1) {
-    let replies;
+    let replies: SlackSuccess<"conversations.replies">;
     try {
       replies = await slackAPI("conversations.replies", {
         channel: channelId,
@@ -228,7 +233,7 @@ export async function findMessage(channelId, timestamp) {
         cursor
       });
     } catch (error) {
-      if (error?.message === "thread_not_found" || error?.message === "message_not_found") {
+      if (error instanceof Error && error.message === "thread_not_found" || error instanceof Error && error.message === "message_not_found") {
         return null;
       }
       throw error;
@@ -245,7 +250,7 @@ export async function findMessage(channelId, timestamp) {
  * True when a re-read shows the message is no longer the user's live
  * message: absent, a "This message was deleted." tombstone, or not theirs.
  */
-export function isGoneForSelf(message, selfId) {
+export function isGoneForSelf(message: SlackMessage | null, selfId: string) {
   return !message || message.subtype === "tombstone" || message.user !== selfId;
 }
 
@@ -269,7 +274,19 @@ export function isGoneForSelf(message, selfId) {
 const CHANNEL_VERIFIED = Object.freeze({ channel: true, timestamp: false });
 const MESSAGE_VERIFIED = Object.freeze({ channel: true, timestamp: true });
 
-export async function checkOwnMessage(channelId, timestamp, options = {}) {
+type Ownership =
+  | { ok: true; verified: VerifiedTarget; message: SlackMessage; selfId: string; sessionToken: string }
+  | { ok: false; verified?: VerifiedTarget; result: CallToolResult };
+
+type OwnMessageOptions = {
+  expectedText?: unknown;
+  ignoreAge?: boolean;
+  unsafeTool?: "slack_delete_message_unsafe" | "slack_update_message_unsafe";
+  now?: number;
+  env?: NodeJS.ProcessEnv;
+};
+
+export async function checkOwnMessage(channelId: string, timestamp: string, options: OwnMessageOptions = {}): Promise<Ownership> {
   const {
     expectedText,
     ignoreAge = false,
@@ -306,7 +323,7 @@ export async function checkOwnMessage(channelId, timestamp, options = {}) {
       findMessage(channelId, timestamp)
     ]);
   } catch (error) {
-    if (error?.message === "lookup_incomplete") {
+    if (error instanceof Error && error.message === "lookup_incomplete") {
       return { ok: false, verified: CHANNEL_VERIFIED, result: messageWriteError("lookup_incomplete", details) };
     }
     throw error;
@@ -351,7 +368,7 @@ export async function checkOwnMessage(channelId, timestamp, options = {}) {
  * for example because slackAPI swapped in another Chrome session on
  * invalid_auth. Returns null when the session is unchanged.
  */
-export function sessionChangedResult(ownership, details = {}) {
+export function sessionChangedResult(ownership: { sessionToken: string }, details: Record<string, unknown> = {}) {
   if (currentSessionToken() === ownership.sessionToken) return null;
   clearSelfUserIdCache();
   return messageWriteError("session_changed", details);
@@ -362,12 +379,12 @@ export function sessionChangedResult(ownership, details = {}) {
  * error, so a later message_not_found can be read as "the first attempt
  * probably landed".
  */
-export function createRetryTracker(base = console) {
+export function createRetryTracker(base: Partial<Pick<Console, "error">> = console) {
   const tracker = {
     retried: false,
     logger: {
       ...base,
-      error: (...args) => {
+      error: (...args: unknown[]) => {
         if (String(args[0]).startsWith("Network error on")) {
           tracker.retried = true;
         }

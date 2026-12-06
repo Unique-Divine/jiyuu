@@ -16,7 +16,7 @@ import {
   getLastExtractionError,
   saveAutoHealTelemetry,
   isAutoRefreshAvailable,
-} from "./token-store.js";
+} from "./token-store.ts";
 import { platform as osPlatform } from "node:os";
 import { decodeSlackEnvelope, decodeSlackSuccess, isSlackObject, type SlackMethod, type SlackParams, type SlackSuccess } from "./slack-api-types.ts";
 

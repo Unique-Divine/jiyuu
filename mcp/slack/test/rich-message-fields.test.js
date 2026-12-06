@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import {
   RICH_MESSAGE_KEYS,
   withRichMessageFields,
-} from "../lib/rich-message-fields.js"
+} from "../lib/rich-message-fields.ts"
 
 test("disabled: base output is returned unchanged (no rich keys added)", () => {
   const base = { ts: "1", text: "hi" }

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PUBLIC_METADATA } from "./public-metadata.js";
+import { PUBLIC_METADATA } from "./public-metadata.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -17,11 +17,11 @@ const RELEASES_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/releases/latest`;
 const SETUP_URL = `${PUBLIC_METADATA.canonicalRepoUrl}/blob/main/docs/SETUP.md`;
 const DEMO_VIDEO_URL = `${GITHUB_PAGES_ROOT}/docs/videos/demo-slack-mcp-mobile-20s.mp4`;
 
-function template(name) {
+function template(name: string) {
   return readFileSync(resolve(TEMPLATE_DIR, name), "utf8");
 }
 
-function replaceTokens(source, replacements) {
+function replaceTokens(source: string, replacements: Record<string, string>) {
   return source.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key) => {
     if (!(key in replacements)) {
       throw new Error(`Missing template token: ${key}`);

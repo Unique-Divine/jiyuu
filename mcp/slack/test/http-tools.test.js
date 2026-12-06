@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
+import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
 import {
   createHttpToolHandlers,
   isUnsafeTool,

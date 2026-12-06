@@ -1,8 +1,8 @@
 import { PLACEHOLDER_TOKEN, PLACEHOLDER_COOKIE } from "./helpers/slack-api-stub.js"
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { TOOL_HANDLERS } from "../lib/handlers.js"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
-import { formatWriteLogLine, setWriteLogSink } from "../lib/write-log.js"
+import { TOOL_HANDLERS } from "../lib/handlers.ts"
+import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
+import { formatWriteLogLine, setWriteLogSink } from "../lib/write-log.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
 let stub

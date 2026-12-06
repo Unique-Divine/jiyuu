@@ -17,7 +17,7 @@
 import { readFileSync, existsSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { saveProfile } from "../lib/workflow-store.js";
+import { saveProfile } from "../lib/workflow-store.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATES_DIR = join(__dirname, "..", "templates", "workflow-profiles");

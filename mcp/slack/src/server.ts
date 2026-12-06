@@ -28,17 +28,19 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.js";
-import { RELEASE_VERSION } from "../lib/public-metadata.js";
+import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.ts";
+import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { checkTokenHealth } from "../lib/slack-client.ts";
 import { TOOLS } from "../lib/tools.ts";
-import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "../lib/admin-delete.js";
+import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "../lib/admin-delete.ts";
 import {
   lookupTool,
+  SlackToolInputError,
   handleHealthCheck,
   handleListConversations,
-} from "../lib/handlers.js";
-import { isAuthDeath, lifeboatResponse } from "../lib/lifeboat.js";
+} from "../lib/handlers.ts";
+import { invalidArgument } from "../lib/message-ownership.ts";
+import { isAuthDeath, lifeboatResponse } from "../lib/lifeboat.ts";
 import {
   JiyuuMcpInfo,
   MCP_INFO_INSTRUCTIONS,
@@ -208,7 +210,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
           {
             uri,
             mimeType: "application/json",
-            text: result.content[0].text
+            text: result.content[0]?.type === "text" ? result.content[0].text : "{}"
           }
         ]
       };
@@ -220,7 +222,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
           {
             uri,
             mimeType: "application/json",
-            text: result.content[0].text
+            text: result.content[0]?.type === "text" ? result.content[0].text : "{}"
           }
         ]
       };
@@ -245,7 +247,7 @@ async function dispatchTool(request: CallToolRequest): Promise<CallToolResult> {
   const { name, arguments: args } = request.params;
 
   try {
-    // Shared dispatch map (lib/handlers.js) keeps this transport in lockstep
+    // Shared dispatch map (lib/handlers.ts) keeps this transport in lockstep
     // with the HTTP server and the advertised TOOLS list.
     const handler = name === ADMIN_DELETE_TOOL.name
       ? handleAdminDeleteMessage
@@ -264,11 +266,14 @@ async function dispatchTool(request: CallToolRequest): Promise<CallToolResult> {
         isError: true
       };
     }
-    return await handler(args) as CallToolResult;
+    return await handler(args);
   } catch (error) {
     // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
+    if (error instanceof SlackToolInputError) {
+      return invalidArgument(error.field, error.message);
+    }
     if (isAuthDeath(error)) {
-      return lifeboatResponse(error) as CallToolResult;
+      return lifeboatResponse(error);
     }
     return {
       content: [{

@@ -3,8 +3,8 @@ import {
   handleUpdateMessage,
   handleUpdateMessageUnsafe,
   TOOL_HANDLERS,
-} from "../lib/handlers.js"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
+} from "../lib/handlers.ts"
+import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
 import { TOOLS } from "../lib/tools.ts"
 import { callTool } from "../src/server.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"

@@ -41,6 +41,7 @@ interface SlackUser {
   name?: string;
   real_name?: string;
   is_admin?: boolean;
+  is_owner?: boolean;
   is_bot?: boolean;
   deleted?: boolean;
   tz?: string;
@@ -74,6 +75,8 @@ type ActivityRef = { type: string; key: string; feed_ts: string; ts?: string };
 type ChatTarget = { channel: string; ts: string };
 type UpdateMessage = ChatTarget & {
   text: string;
+  parse?: "none" | "full";
+  link_names?: boolean;
   blocks?: unknown[];
   attachments?: unknown[];
 };

@@ -1,3 +1,5 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { isSlackObject } from "./slack-api-types.ts";
 /**
  * OAuth Lifeboat
  *
@@ -53,7 +55,7 @@ export function resetLifeboatThrottle() {
  * Recovery advice for this platform and credential source, or null for the
  * default macOS wording.
  */
-export function recoveryAdvice({ platformName }) {
+export function recoveryAdvice({ platformName }: { platformName: string }) {
   if (platformName !== "darwin") {
     return {
       selfFix:
@@ -72,7 +74,7 @@ function upsellEnabled() {
  * Pull the specific Slack auth-death code out of an error, if present.
  * Returns the code string (e.g. "token_revoked") or null.
  */
-export function authDeathCode(err) {
+export function authDeathCode(err: unknown) {
   if (!err) return null;
 
   if (typeof err === "string") {
@@ -80,11 +82,12 @@ export function authDeathCode(err) {
     return AUTH_DEATH_SLACK_CODES.has(s) ? s : null;
   }
 
+  if (!isSlackObject(err)) return null;
   const slackCode =
     typeof err?.slack_error === "string" ? err.slack_error.trim().toLowerCase() : null;
   if (slackCode && AUTH_DEATH_SLACK_CODES.has(slackCode)) return slackCode;
 
-  const msg = typeof err?.message === "string" ? err.message.trim().toLowerCase() : "";
+  const msg = isSlackObject(err) && typeof err.message === "string" ? err.message.trim().toLowerCase() : "";
   if (AUTH_DEATH_SLACK_CODES.has(msg)) return msg;
   for (const code of AUTH_DEATH_SLACK_CODES) {
     if (msg.includes(code)) return code;
@@ -98,11 +101,11 @@ export function authDeathCode(err) {
  * Accepts a thrown Error (optionally carrying `.slack_error`, `.code`,
  * `.status`), a raw Slack error-code string, or an HTTP-401 signal.
  */
-export function isAuthDeath(err) {
+export function isAuthDeath(err: unknown) {
   if (!err) return false;
 
   // The wrapped auth-failure lib/slack-client.js throws after a failed auto-heal.
-  if (typeof err === "object" && err.code === "token_auth_failed") return true;
+  if (isSlackObject(err) && err.code === "token_auth_failed") return true;
 
   if (authDeathCode(err)) return true;
 
@@ -111,9 +114,9 @@ export function isAuthDeath(err) {
     const s = err.trim().toLowerCase();
     return s === "401" || s.includes("http 401") || s.includes("status 401");
   }
-  const status = typeof err === "number" ? err : (err?.status ?? err?.statusCode ?? err?.httpStatus ?? null);
+  const status = typeof err === "number" ? err : (isSlackObject(err) ? err.status ?? err.statusCode ?? err.httpStatus : null);
   if (status === 401) return true;
-  const msg = typeof err?.message === "string" ? err.message.toLowerCase() : "";
+  const msg = isSlackObject(err) && typeof err.message === "string" ? err.message.toLowerCase() : "";
   return msg.includes("http 401") || msg.includes("status 401");
 }
 
@@ -122,7 +125,7 @@ export function isAuthDeath(err) {
  * First call within the throttle window returns the long form; later calls
  * return the one-line form. Honors SLACK_MCP_NO_UPSELL.
  */
-export function buildLifeboatPayload(err, options = {}) {
+export function buildLifeboatPayload(err: unknown, options: { now?: number; platformName?: string } = {}) {
   const now = options?.now ?? Date.now();
   const slackError = authDeathCode(err);
   const upsell = upsellEnabled();
@@ -159,7 +162,7 @@ export function buildLifeboatPayload(err, options = {}) {
 
   lastLongFormAt = now;
 
-  const payload = {
+  const payload: Record<string, unknown> = {
     status: "error",
     code: "slack_auth_expired",
     slack_error: slackError,
@@ -171,7 +174,7 @@ export function buildLifeboatPayload(err, options = {}) {
   };
 
   // Preserve the auto-heal diagnostic when the wrapped error carried one.
-  if (err && typeof err === "object" && err.extraction_error) {
+  if (err && isSlackObject(err) && err.extraction_error) {
     payload.extraction_error = err.extraction_error;
   }
 
@@ -198,7 +201,7 @@ export function buildLifeboatPayload(err, options = {}) {
  * Wrap the recovery payload as an MCP tool-error response.
  * Used by both transports (stdio + HTTP) so the recovery surface is identical.
  */
-export function lifeboatResponse(err) {
+export function lifeboatResponse(err: unknown): CallToolResult {
   return {
     content: [
       {

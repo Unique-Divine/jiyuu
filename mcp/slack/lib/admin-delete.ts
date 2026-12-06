@@ -1,12 +1,13 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import {
   currentSessionToken,
   messageWriteError,
   slackWriteErrorResult,
   validateTargetArgs,
-} from "./message-ownership.js";
+} from "./message-ownership.ts";
 import { slackAPI } from "./slack-client.ts";
-import { withWriteLog } from "./write-log.js";
+import { withWriteLog } from "./write-log.ts";
 
 export const ADMIN_DELETE_TOOL = {
   name: "slack_admin_delete_message",
@@ -27,20 +28,21 @@ export const ADMIN_DELETE_TOOL = {
   annotations: { destructiveHint: true, readOnlyHint: false, idempotentHint: false, openWorldHint: true }
 };
 
-function result(status, details) {
+function result(status: "preview" | "probably_deleted" | "deleted", details: Record<string, unknown>): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify({ status, ...details }) }] };
 }
 
-export function handleAdminDeleteMessage(args) {
+export function handleAdminDeleteMessage(args: Record<string, unknown> = {}) {
   return withWriteLog(ADMIN_DELETE_TOOL.name, args, async (recorder) => {
     const invalid = validateTargetArgs(args, { requireExpectedText: false });
     if (invalid) return invalid;
     const { workspace_id, channel_id: channel, timestamp, expected_author, expected_sha256, apply = false } = args;
-    if (!/^T[A-Z0-9]+$/.test(workspace_id ?? "") ||
+    if (typeof timestamp !== "string" || typeof channel !== "string" ||
+        typeof workspace_id !== "string" || !/^T[A-Z0-9]+$/.test(workspace_id) ||
         !/^[CG][A-Z0-9]+$/.test(channel) ||
-        !/^[UW][A-Z0-9]+$/.test(expected_author ?? "") ||
+        (typeof expected_author !== "string" || !/^[UW][A-Z0-9]+$/.test(expected_author)) ||
         typeof apply !== "boolean" ||
-        ((apply || expected_sha256 !== undefined) && !/^[a-f0-9]{64}$/.test(expected_sha256 ?? ""))) {
+        ((apply || expected_sha256 !== undefined) && (typeof expected_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(expected_sha256)))) {
       return messageWriteError("invalid_argument");
     }
 
@@ -49,6 +51,7 @@ export function handleAdminDeleteMessage(args) {
     const options = { expectedToken, allowAutoRefresh: false, maxRetries: 0 };
     const { team_id, user_id } = await slackAPI("auth.test", {}, options);
     if (team_id !== workspace_id) return messageWriteError("workspace_mismatch");
+    if (!user_id) return messageWriteError("admin_required");
     const { user } = await slackAPI("users.info", { user: user_id }, options);
     if (user?.id !== user_id || user.is_bot !== false ||
         !(user.is_admin === true || user.is_owner === true)) {
@@ -88,20 +91,21 @@ export function handleAdminDeleteMessage(args) {
     try {
       await slackAPI("chat.delete", { channel, ts: timestamp }, options);
     } catch (error) {
-      const refusal = error.message !== "message_not_found" && slackWriteErrorResult(error, details);
+      const code = error instanceof Error ? error.message : "";
+      const refusal = code !== "message_not_found" && slackWriteErrorResult(error, details);
       if (refusal) return refusal;
-      if (["missing_scope", "not_allowed_token_type", "access_denied", "invalid_auth", "token_expired", "token_revoked", "ratelimited"].includes(error.message)) {
-        return messageWriteError(error.message, details);
+      if (["missing_scope", "not_allowed_token_type", "access_denied", "invalid_auth", "token_expired", "token_revoked", "ratelimited"].includes(code)) {
+        return messageWriteError(code, details);
       }
       const readback = await readTarget().catch(() => false);
-      if (readback === undefined || readback?.subtype === "tombstone") {
+      if (readback === undefined || (typeof readback === "object" && readback.subtype) === "tombstone") {
         return result("probably_deleted", details);
       }
       return messageWriteError("outcome_unknown", { ...details, status: "outcome_unknown" });
     }
 
     const readback = await readTarget().catch(() => false);
-    if (readback === undefined || readback?.subtype === "tombstone") {
+    if (readback === undefined || (typeof readback === "object" && readback.subtype) === "tombstone") {
       return result("deleted", details);
     }
     return messageWriteError("outcome_unknown", { ...details, status: "outcome_unknown" });

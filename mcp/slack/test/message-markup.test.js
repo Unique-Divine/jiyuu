@@ -11,8 +11,8 @@ import { afterEach, expect, test } from "bun:test"
 import {
   handleUpdateMessage,
   handleUpdateMessageUnsafe,
-} from "../lib/handlers.js"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
+} from "../lib/handlers.ts"
+import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
 import {
   sanitizeMessage,
   scrubIds,

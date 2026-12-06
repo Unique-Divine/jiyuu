@@ -9,7 +9,7 @@ import {
   saveVerifiedTokens,
   validateTokens,
 } from "../lib/encrypted-credentials.ts";
-import { extractFromChrome } from "../lib/token-store.js";
+import { extractFromChrome } from "../lib/token-store.ts";
 import { createSetupPrompts } from "../lib/setup-prompts.ts";
 
 const command = process.argv[2];

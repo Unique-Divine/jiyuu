@@ -416,7 +416,7 @@ async function handleToolCall(name, args, env, queryParams) {
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       }
       case "slack_conversations_unreads": {
-        // Mirrors the stdio implementation (lib/handlers.js
+        // Mirrors the stdio implementation (lib/handlers.ts
         // handleConversationsUnreads): list conversations, keep the ones
         // with unreads, resolve DM display names, sort by unread count
         // descending, and honor `limit`.
@@ -476,7 +476,7 @@ async function handleToolCall(name, args, env, queryParams) {
         }, null, 2) }] };
       }
       case "slack_users_search": {
-        // Mirrors the stdio implementation (lib/handlers.js
+        // Mirrors the stdio implementation (lib/handlers.ts
         // handleUsersSearch): paginate users.list, filter client-side,
         // explicit scan cap + truncated flag, slice to `limit`
         //.

@@ -1,5 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js"
-import { invalidArgument } from "./message-ownership.js"
+import { invalidArgument } from "./message-ownership.ts"
 import { slackAPI } from "./slack-client.ts"
 import { isSlackObject, isSlackTimestamp } from "./slack-api-types.ts"
 

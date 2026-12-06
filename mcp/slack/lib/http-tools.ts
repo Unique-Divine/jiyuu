@@ -3,15 +3,16 @@
  *
  * The stdio server runs inside a local client such as Claude Code, which asks
  * the user before each call to a tool it hasn't been told to allow. HTTP
- * clients of src/server-http.js may never prompt. So over HTTP the _unsafe
+ * clients of src/server-http.ts may never prompt. So over HTTP the _unsafe
  * tools, which skip the edit and delete age window, are neither listed nor
  * dispatched unless the operator sets SLACK_MCP_ENABLE_UNSAFE_TOOLS=true.
  */
 
 import { TOOLS } from "./tools.ts";
 import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { lookupTool } from "./handlers.js";
-import { isAuthDeath, lifeboatResponse } from "./lifeboat.js";
+import { lookupTool, SlackToolInputError } from "./handlers.ts";
+import { invalidArgument } from "./message-ownership.ts";
+import { isAuthDeath, lifeboatResponse } from "./lifeboat.ts";
 
 export const UNSAFE_TOOLS_ENV = "SLACK_MCP_ENABLE_UNSAFE_TOOLS";
 
@@ -64,11 +65,14 @@ export function createHttpToolHandlers(env = process.env) {
           "Call tools/list to inspect available tool names."
         );
       }
-      return await handler(args) as CallToolResult;
+      return await handler(args);
     } catch (error) {
       // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
-      if (isAuthDeath(error)) {
-        return lifeboatResponse(error) as CallToolResult;
+      if (error instanceof SlackToolInputError) {
+      return invalidArgument(error.field, error.message);
+    }
+    if (isAuthDeath(error)) {
+        return lifeboatResponse(error);
       }
       return errorResult(
         "tool_call_failed",

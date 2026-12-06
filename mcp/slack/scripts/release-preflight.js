@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 import { spawnSync } from "child_process";
 import { mkdirSync, writeFileSync } from "fs";
@@ -137,10 +137,10 @@ function markerScanStep() {
 }
 
 function runNodeStep(name, scriptPath, extraArgs = []) {
-  const result = run("node", [scriptPath, ...extraArgs]);
+  const result = run(process.execPath, [scriptPath, ...extraArgs]);
   return stepResult(
     name,
-    `node ${scriptPath}${extraArgs.length ? ` ${extraArgs.join(" ")}` : ""}`,
+    `bun ${scriptPath}${extraArgs.length ? ` ${extraArgs.join(" ")}` : ""}`,
     result.status === 0,
     result.status === 0 ? "Passed." : "Failed.",
     `${result.stdout}${result.stderr}`

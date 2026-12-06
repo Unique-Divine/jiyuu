@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import {
   buildLifeboatPayload,
   resetLifeboatThrottle,
-} from "../lib/lifeboat.js"
-import { clearSelfUserIdCache } from "../lib/message-ownership.js"
-import { setWriteLogSink } from "../lib/write-log.js"
+} from "../lib/lifeboat.ts"
+import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
+import { setWriteLogSink } from "../lib/write-log.ts"
 import { callTool } from "../src/server.ts"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 

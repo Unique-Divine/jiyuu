@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Web UI Verification Script
  *
@@ -15,7 +15,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const SERVER_PATH = join(__dirname, "../src/web-server.js");
+const SERVER_PATH = join(__dirname, "../src/web-server.ts");
 const TEST_PORT = process.env.TEST_WEB_PORT || "3456";
 const TIMEOUT = 15000;
 
@@ -43,7 +43,7 @@ async function startServer() {
     let baseUrl = null;
     let output = "";
 
-    serverProc = spawn("node", [SERVER_PATH], {
+    serverProc = spawn(process.execPath, [SERVER_PATH], {
       env: { ...process.env, PORT: TEST_PORT },
       stdio: ["pipe", "pipe", "pipe"]
     });

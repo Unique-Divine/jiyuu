@@ -6,7 +6,7 @@ import {
   isAuthDeath,
   lifeboatResponse,
   resetLifeboatThrottle,
-} from "../lib/lifeboat.js"
+} from "../lib/lifeboat.ts"
 
 const AUTH_CODES = [
   "invalid_auth",

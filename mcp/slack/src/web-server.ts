@@ -8,14 +8,15 @@
  */
 
 import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts";
-import express from "express";
+import express, { type Request, type Response, type NextFunction } from "express";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes } from "crypto";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { existsSync, readFileSync, writeFileSync, chmodSync } from "fs";
 import { homedir } from "os";
-import { loadTokensReadOnly } from "../lib/token-store.js";
-import { PUBLIC_METADATA, RELEASE_VERSION } from "../lib/public-metadata.js";
+import { loadTokensReadOnly } from "../lib/token-store.ts";
+import { PUBLIC_METADATA, RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 import {
@@ -35,7 +36,7 @@ import {
   handleConversationsMark,
   handleConversationsUnreads,
   handleUsersSearch,
-} from "../lib/handlers.js";
+} from "../lib/handlers.ts";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -87,7 +88,7 @@ const ALLOWED_ORIGINS = [
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (ALLOWED_ORIGINS.includes(origin)) {
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
     res.header("Access-Control-Allow-Origin", origin);
   }
   res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -98,14 +99,14 @@ app.use((req, res, next) => {
   next();
 });
 
-function safeParseInt(value, fallback, max = 10000) {
-  const n = parseInt(value, 10);
+function safeParseInt(value: unknown, fallback: number, max = 10000) {
+  const n = parseInt(String(value), 10);
   if (isNaN(n) || n < 1) return fallback;
   return Math.min(n, max);
 }
 
 // API Key authentication
-function authenticate(req, res, next) {
+function authenticate(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   const providedKey = authHeader?.replace("Bearer ", "");
 
@@ -120,8 +121,8 @@ function authenticate(req, res, next) {
   next();
 }
 
-function sendStructuredError(res, statusCode, code, message, nextAction = null, details = null) {
-  const payload = {
+function sendStructuredError(res: Response, statusCode: number, code: string, message: string, nextAction: string | null = null, details: unknown = null) {
+  const payload: Record<string, unknown> = {
     status: "error",
     code,
     message,
@@ -132,12 +133,13 @@ function sendStructuredError(res, statusCode, code, message, nextAction = null, 
 }
 
 // Helper to extract response content
-function extractContent(result) {
-  if (result.content && result.content[0] && result.content[0].text) {
+function extractContent(result: CallToolResult): unknown {
+  const first = result.content[0];
+  if (first?.type === "text" && first.text) {
     try {
-      return JSON.parse(result.content[0].text);
+      return JSON.parse(first.text);
     } catch {
-      return { text: result.content[0].text };
+      return { text: first.text };
     }
   }
   return result;
@@ -178,7 +180,7 @@ app.get("/token-status", authenticate, async (req, res) => {
     const result = await handleTokenStatus();
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "token_status_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "token_status_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -192,7 +194,7 @@ app.get("/health", authenticate, async (req, res) => {
     }
     res.json(payload);
   } catch (e) {
-    sendStructuredError(res, 500, "health_check_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "health_check_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -206,7 +208,7 @@ app.post("/refresh", authenticate, async (req, res) => {
     }
     res.json(payload);
   } catch (e) {
-    sendStructuredError(res, 500, "refresh_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "refresh_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -219,7 +221,7 @@ app.get("/conversations", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "list_conversations_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "list_conversations_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -232,7 +234,7 @@ app.get("/conversations/unreads", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "unreads_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "unreads_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -248,7 +250,7 @@ app.get("/conversations/:id/history", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "history_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "history_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -265,7 +267,7 @@ app.get("/conversations/:id/full", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "full_export_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "full_export_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -278,7 +280,7 @@ app.get("/conversations/:id/thread/:ts", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "thread_fetch_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "thread_fetch_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -300,7 +302,7 @@ app.post("/conversations/:id/mark", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "mark_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "mark_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -322,7 +324,7 @@ app.get("/search", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "search_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "search_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -345,7 +347,7 @@ app.post("/messages", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "send_message_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "send_message_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -357,7 +359,7 @@ app.get("/users", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "list_users_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "list_users_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -379,7 +381,7 @@ app.get("/users/search", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "user_search_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "user_search_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -391,7 +393,7 @@ app.get("/users/:id", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "user_info_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "user_info_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -414,7 +416,7 @@ app.post("/reactions", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "add_reaction_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "add_reaction_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -437,7 +439,7 @@ app.delete("/reactions", authenticate, async (req, res) => {
     });
     res.json(extractContent(result));
   } catch (e) {
-    sendStructuredError(res, 500, "remove_reaction_failed", String(e?.message || e));
+    sendStructuredError(res, 500, "remove_reaction_failed", e instanceof Error ? e.message : String(e));
   }
 });
 
@@ -454,7 +456,7 @@ async function main() {
   }
 
   // Bind to localhost only - prevents access from other devices on the network
-  app.listen(PORT, '127.0.0.1', () => {
+  app.listen(Number(PORT), '127.0.0.1', () => {
     // Print to stderr to keep logs clean (stdout reserved for JSON in some setups)
     console.error(`\n${"═".repeat(60)}`);
     console.error(`  Slack Web API Server v${RELEASE_VERSION}`);

@@ -7,7 +7,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import playwright from "playwright";
-import { RELEASE_VERSION, PUBLIC_METADATA } from "../lib/public-metadata.js";
+import { RELEASE_VERSION, PUBLIC_METADATA } from "../lib/public-metadata.ts";
 
 const { chromium } = playwright;
 
