@@ -90,10 +90,10 @@ test("slack_update_message is advertised as a destructive, idempotent write", ()
   expect(TOOL_HANDLERS.slack_update_message).toBe(handleUpdateMessage)
 })
 
-test("edits your own message, sends text with parse=none, and returns old and new text", async () => {
+test("replays the own-message edit checks and exact Slack write", async () => {
   stub = stubSlackApi(slackWithMessage())
 
-  const result = await handleUpdateMessage(ARGS)
+  const result = await callTool({ params: { name: "slack_update_message", arguments: ARGS } })
 
   expect(result.isError).toBeUndefined()
   expect(parsePayload(result)).toStrictEqual({
@@ -103,13 +103,15 @@ test("edits your own message, sends text with parse=none, and returns old and ne
     old_text: OLD_TEXT,
     text: NEW_TEXT,
   })
-  const update = stub!.calls.find((c) => c.method === "chat.update")!
-  expect(update.params).toStrictEqual({
-    channel: CHANNEL,
-    ts: TS,
-    text: NEW_TEXT,
-    parse: "none",
-  })
+  expect(stub!.calls).toStrictEqual([
+    { method: "auth.test", params: {} },
+    {
+      method: "conversations.history",
+      params: { channel: CHANNEL, latest: TS, inclusive: true, limit: 1 },
+    },
+    { method: "chat.update", params: { channel: CHANNEL, ts: TS, text: NEW_TEXT, parse: "none" } },
+  ])
+  expect(stub!.wireCalls[2].contentType).toStartWith("application/json")
 })
 
 test("refuses someone else's message locally with not_own_message", async () => {

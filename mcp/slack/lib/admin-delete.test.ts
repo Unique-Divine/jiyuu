@@ -59,26 +59,85 @@ test("HTTP does not expose admin deletion", async () => {
   expect(JSON.parse(resultText(await http.callTool(request))).code).toBe("unknown_tool");
 });
 
-test("admin previews the fingerprint, then deletes and verifies exact absence", async () => {
+const targetRead = {
+  method: "conversations.history",
+  params: {
+    channel: preview.channel_id,
+    oldest: preview.timestamp,
+    latest: preview.timestamp,
+    inclusive: true,
+    limit: 1,
+  },
+};
+const verifyTarget = [
+  { method: "auth.test", params: {} },
+  { method: "users.info", params: { user: self } },
+  targetRead,
+];
+const offlineInfo = new JiyuuMcpInfo("slack", ".", [], { startup: async () => null, live: async () => null });
+
+function callAdminDelete(args: Record<string, unknown>) {
+  return callTool({ params: { name: "slack_admin_delete_message", arguments: args } }, offlineInfo);
+}
+
+test("replays admin preview, fingerprint validation, delete, and readback", async () => {
   mock();
-  const request = { params: { name: "slack_admin_delete_message", arguments: preview } };
-  const info = new JiyuuMcpInfo("slack", ".", [], { startup: async () => null, live: async () => null });
-  const reply = await callTool(request, info);
-  expect(JSON.parse(resultText(reply))).toMatchObject({ status: "preview", content: { text }, sha256 });
-  expect(deletes()).toHaveLength(0);
-  expect((await payload({ ...preview, apply: true })).code).toBe("invalid_argument");
-  expect(deletes()).toHaveLength(0);
-  expect(await payload(apply)).toEqual({
-    status: "deleted", channel: preview.channel_id, timestamp: preview.timestamp
+  const reply = await callAdminDelete(preview);
+  expect(reply.isError).toBeUndefined();
+  expect(JSON.parse(resultText(reply))).toStrictEqual({
+    status: "preview",
+    channel: preview.channel_id,
+    timestamp: preview.timestamp,
+    author: preview.expected_author,
+    content: { text, blocks: [], attachments: [], files: [] },
+    sha256,
   });
-  expect(deletes().map((call) => call.params)).toEqual([{ channel: preview.channel_id, ts: preview.timestamp }]);
+  expect(stub!.calls).toStrictEqual(verifyTarget);
+
+  const invalid = await callAdminDelete({ ...preview, apply: true });
+  expect(invalid.isError).toBe(true);
+  expect(JSON.parse(resultText(invalid))).toStrictEqual({
+    status: "error", code: "invalid_argument", message: "invalid_argument",
+  });
+  expect(stub!.calls).toStrictEqual(verifyTarget);
+
+  const removed = await callAdminDelete(apply);
+  expect(removed.isError).toBeUndefined();
+  expect(JSON.parse(resultText(removed))).toStrictEqual({
+    status: "deleted", channel: preview.channel_id, timestamp: preview.timestamp,
+  });
+  expect(stub!.calls).toStrictEqual([
+    ...verifyTarget,
+    ...verifyTarget,
+    { method: "chat.delete", params: { channel: preview.channel_id, ts: preview.timestamp } },
+    targetRead,
+  ]);
+  expect(stub!.wireCalls.at(-2)?.contentType).toStartWith("application/json");
+});
+
+test("replays the admin refusal when the target changes after preview", async () => {
+  const message = { text };
+  mock({}, message);
+  const reviewed = await callAdminDelete(preview);
+  expect(JSON.parse(resultText(reviewed)).sha256).toBe(sha256);
+  message.text = "Synthetic text changed after review";
+
+  const refused = await callAdminDelete(apply);
+  expect(refused.isError).toBe(true);
+  expect(JSON.parse(resultText(refused))).toStrictEqual({
+    status: "error",
+    code: "content_mismatch",
+    message: "content_mismatch",
+    channel: preview.channel_id,
+    timestamp: preview.timestamp,
+  });
+  expect(stub!.calls).toStrictEqual([...verifyTarget, ...verifyTarget]);
 });
 
 test.each([
   ["non-admin", { "users.info": { ok: true, user: { id: self, is_bot: false } } }, {}, "admin_required"],
   ["different workspace", { "auth.test": { ok: true, team_id: "T9999999999", user_id: self } }, {}, "workspace_mismatch"],
   ["different author", {}, { user: self }, "author_mismatch"],
-  ["changed text", {}, { text: text + " updated" }, "content_mismatch"],
   ["parent with replies", {}, { reply_count: 1 }, "thread_has_replies"],
   ["reply", {}, { thread_ts: "1796146430.000001" }, "thread_has_replies"],
 ])("refuses %s before sending chat.delete", async (_scenario, overrides, message, code) => {
