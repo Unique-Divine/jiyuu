@@ -76,7 +76,7 @@ whether a newer release exists.
 
 ## Tools
 
-The server has 25 Slack tools. The stdio server also lists tool `mcp_info`.
+The server has 27 Slack tools. The stdio server also lists tool `mcp_info`.
 [docs/API.md](docs/API.md) documents parameters, results, and errors.
 
 | Group | Tools |
@@ -84,6 +84,7 @@ The server has 25 Slack tools. The stdio server also lists tool `mcp_info`.
 | Session | `slack_health_check`, `slack_token_status`, `slack_refresh_tokens` |
 | Read | `slack_list_conversations`, `slack_conversations_history`, `slack_get_full_conversation`, `slack_get_thread`, `slack_search_messages`, `slack_conversations_unreads`, `slack_users_info`, `slack_list_users`, `slack_users_search` |
 | Write | `slack_send_message`, `slack_update_message`, `slack_update_message_unsafe`, `slack_delete_message`, `slack_delete_message_unsafe`, `slack_add_reaction`, `slack_remove_reaction`, `slack_conversations_mark` |
+| Activity inbox | `slack_activity_feed`, `slack_activity_action` |
 | Workflow profiles | `slack_workflow_save`, `slack_workflows` |
 | Hosted only | `slack_smart_search`, `slack_catch_me_up`, `slack_triage` |
 
