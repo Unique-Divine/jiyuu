@@ -6,6 +6,7 @@
  * Tokens provided via environment variables.
  */
 
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts";
 import http from 'node:http';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -155,6 +156,7 @@ const httpServer = http.createServer(async (req, res) => {
   res.end('Not found');
 });
 
+await migrateSlackAtStartup();
 httpServer.listen(PORT, () => {
   console.log(`${SERVER_NAME} v${SERVER_VERSION} HTTP server running on port ${PORT}`);
   console.log(`MCP endpoint: http://localhost:${PORT}/mcp`);

@@ -7,9 +7,21 @@ export function fixtureCredentialStore(): () => void {
   const root = mkdtempSync(join(tmpdir(), "slack-mcp-credential-test-"));
   writeFileSync(join(root, "encrypt-secrets"), `#!/bin/sh
 set -eu
+if [ "$1" = put ] && [ "$2" = --help ]; then
+  printf '%s\n' '--if-absent'
+  exit
+fi
 [ "$1" = "--store" ]
 case "$3" in
-  put) test -p /dev/stdin; mkdir -p "$2"; cat > "$2/$4";;
+  put) test -p /dev/stdin; mkdir -p "$2"
+       if [ "$4" = "--if-absent" ]; then
+         if [ -f "$2/$5" ]; then
+           echo "encrypt-secrets: encrypted entry already exists" >&2; exit 1
+         fi
+         cat > "$2/$5"
+       else
+         cat > "$2/$4"
+       fi;;
   get) test -p /dev/stdout
        if [ ! -f "$2/$4" ]; then
          echo "encrypt-secrets: encrypted entry does not exist" >&2; exit 1

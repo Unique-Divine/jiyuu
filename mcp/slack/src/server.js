@@ -13,6 +13,7 @@
  *
  */
 
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -287,6 +288,7 @@ server.setRequestHandler(CallToolRequestSchema, (request) => callTool(request));
 
 // Main entry point
 async function main() {
+  await migrateSlackAtStartup();
   // Check for credentials at startup
   const credentials = loadTokensReadOnly();
   if (!credentials) {

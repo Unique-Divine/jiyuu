@@ -121,6 +121,11 @@ uses `bun link` and points the command at this source checkout.
 
 ## Configure
 
+When the encrypted profile is missing, Discord MCP can import a bot token
+from the launch environment or the old stdio `--config` argument. It verifies
+the bot with Discord before creating the encrypted profile. Run `--doctor`
+to check the profile, then remove the old token from your client configuration.
+
 Run `--setup` in a private terminal and enter the bot token at the hidden
 prompt. If the npm helper is missing, Discord checks PATH and then downloads and verifies the pinned Jiyuu binary. Discord uses the npm [`encrypt-secrets`](../../encrypt-secrets) helper to load
 the token from the encrypted profile. The `discord_login` tool reconnects

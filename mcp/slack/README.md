@@ -71,6 +71,14 @@ version. Replace the version with `@latest` once, then restart. In Claude Code,
 run `claude mcp remove slack`, then rerun the `claude mcp add` command above.
 
 When moving from the plaintext token file, run setup once on each machine.
+When the encrypted profile is missing, Slack MCP checks the launch environment
+and `~/.slack-mcp-tokens.json`. It verifies the login with Slack before writing
+the encrypted profile. An unchanged standalone legacy token file is removed
+after encrypted readback. Use `--doctor` to see which sources are present and
+`--migrate --from file` or `--migrate --from environment` if they disagree.
+On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
+items on request. Remove credentials from your client launcher after migration.
+
 Later updates reuse the encrypted profile. Tool `mcp_info` reports the
 running version and whether that profile is available.
 

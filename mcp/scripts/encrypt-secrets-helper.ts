@@ -124,21 +124,26 @@ async function download(path: string, asset: Asset): Promise<void> {
 
 export class HelperUnavailableError extends Error {}
 
-export function resolveHelper(): string {
-  const packageBinary = npmHelper();
-  if (packageBinary) return packageBinary;
-  const local = pathHelper();
-  if (local) return local;
+function supportsCreate(path: string): boolean {
+  const result = spawnSync(path, ["put", "--help"], { timeout: 3000, env: {} });
+  return result.status === 0 && Boolean(result.stdout?.includes("--if-absent"));
+}
+
+export function resolveHelper(create = false): string {
+  for (const find of [npmHelper, pathHelper]) {
+    const path = find();
+    if (path && (!create || supportsCreate(path))) return path;
+  }
   const asset = release.assets[target];
   if (!asset) throw new HelperUnavailableError(`encrypt-secrets is unavailable for ${target}`);
   const path = cachePath();
-  if (cached(path, asset)) return path;
+  if (cached(path, asset) && (!create || supportsCreate(path))) return path;
 
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     stdio: ["ignore", "ignore", "pipe"],
     timeout: 20000,
   });
-  if (result.status !== 0 || !cached(path, asset)) {
+  if (result.status !== 0 || !cached(path, asset) || (create && !supportsCreate(path))) {
     const reason = result.stderr?.toString().trim() || "Download timed out or could not start";
     throw new HelperUnavailableError(`Could not install encrypt-secrets for ${target}: ${reason}`);
   }

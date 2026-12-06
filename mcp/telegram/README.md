@@ -274,6 +274,13 @@ baseline.
 
 ## Migrate Legacy Telegram MCP Credentials
 
+When a selected encrypted profile is missing, the published MCP imports an
+existing session string inherited from its launcher, including named sessions.
+It verifies the Telegram authorization before storing the profile. Run
+`uvx uniquedivine-telegram-mcp --doctor` to check the helper and profiles.
+Use the explicit migrator below to clean up saved client settings or import
+from an old file.
+
 Before applying the migration, update the Telegram MCP command you will
 restart to 2.0.6 or later. For a pinned `uvx` command, change its package
 version while the existing credentials are still in place. The migrator
@@ -324,7 +331,7 @@ add this to Codex's MCP configuration. The package supplies the helper.
 ```toml
 [mcp_servers.telegram-mcp]
 command = "uvx"
-args = ["uniquedivine-telegram-mcp@3.0.0"]
+args = ["uniquedivine-telegram-mcp@3.0.1"]
 
 [mcp_servers.telegram-mcp.env]
 TELEGRAM_STORED_ACCOUNTS = "default"

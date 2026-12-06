@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.1]
+
+- Import an existing Slack login on first launch when the encrypted profile is missing.
+
 ## [5.0.0]
 
 - Store browser credentials with Boku's `encrypt-secrets`. Run setup
