@@ -134,7 +134,6 @@ async def test_import_only_stores_live_verified_account(monkeypatch, tmp_path):
     assert events[2:] == ["connect", "disconnect", "put"]
 
 
-
 @pytest.mark.asyncio
 async def test_import_keeps_existing_profile_for_a_different_user(monkeypatch, tmp_path):
     monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
