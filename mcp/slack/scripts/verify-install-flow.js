@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,7 +91,8 @@ function runLocalSetupStatus(options = {}) {
 }
 
 function runLocalDoctor(options = {}) {
-  const result = spawnSync("bun", [join(repoRoot, "scripts/setup-wizard.ts"), "--doctor"], {
+  const preload = options.preload ? ["--preload", options.preload] : [];
+  const result = spawnSync("bun", [...preload, join(repoRoot, "scripts/setup-wizard.ts"), "--doctor"], {
     cwd: repoRoot,
     env: options.env,
     encoding: "utf8",
@@ -197,11 +198,9 @@ function main() {
     );
 
     saveTokens("xoxc-synthetic-token", "xoxd-synthetic-cookie");
-    const runtimeEnv = {
-      ...env,
-      SLACK_MCP_AUTH_TEST_URL: "http://127.0.0.1:9/auth.test"
-    };
-    const localDoctorRuntimeResult = runLocalDoctor({ env: runtimeEnv });
+    const preload = join(testHome, "disable-network.ts");
+    writeFileSync(preload, 'globalThis.fetch = async () => { throw new Error("test offline"); };');
+    const localDoctorRuntimeResult = runLocalDoctor({ env, preload });
     printResult("local-doctor-runtime", localDoctorRuntimeResult);
     assert(
       localDoctorRuntimeResult.status === 3,

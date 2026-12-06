@@ -120,6 +120,10 @@ async def test_import_only_stores_live_verified_account(monkeypatch, tmp_path):
         async def disconnect(self):
             events.append("disconnect")
 
+    def missing_profile(*_args):
+        raise store.ProfileMissing("missing")
+
+    monkeypatch.setattr(store, "read_profile", missing_profile)
     monkeypatch.setattr(store, "TelegramClient", Client)
     monkeypatch.setattr(store, "_helper", lambda *_: events.append("put"))
     with pytest.raises(store.StoreError, match="does not match"):
@@ -128,3 +132,18 @@ async def test_import_only_stores_live_verified_account(monkeypatch, tmp_path):
     user.id = 42
     await store.import_profile(state, "test", profile)
     assert events[2:] == ["connect", "disconnect", "put"]
+
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_existing_profile_for_a_different_user(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
+    state = store.State.discover()
+    existing = store.Profile.parse(demo_profile())
+    events = []
+    monkeypatch.setattr(store, "read_profile", lambda *_args: existing)
+    monkeypatch.setattr(store, "verify_authorization", lambda *_args: events.append("verify"))
+    monkeypatch.setattr(store, "write_profile", lambda *_args: events.append("write"))
+    with pytest.raises(store.StoreError, match="different Telegram user"):
+        await store.import_profile(state, "default", store.Profile.parse(demo_profile(99)))
+    assert events == []

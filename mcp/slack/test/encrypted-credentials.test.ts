@@ -43,26 +43,24 @@ test("legacy credential variables and file cannot satisfy a missing profile", ()
 });
 
 test("a verified pair replaces the profile and removes both entries on clear", async () => {
-  using api = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      if (request.headers.get("Authorization") !== "Bearer xoxc-new" ||
-          request.headers.get("Cookie") !== "d=xoxd-new") {
-        return Response.json({ ok: false, error: "invalid_auth" });
-      }
-      return Response.json({ ok: true, user: "synthetic" });
-    },
-  });
+  const request = async (url: string, init: RequestInit) => {
+    expect(url).toBe("https://slack.com/api/auth.test");
+    const headers = new Headers(init.headers);
+    if (headers.get("Authorization") !== "Bearer xoxc-new" ||
+        headers.get("Cookie") !== "d=xoxd-new") {
+      return Response.json({ ok: false, error: "invalid_auth" });
+    }
+    return Response.json({ ok: true, user: "synthetic" });
+  };
   const prior = process.env.SLACK_MCP_AUTH_TEST_URL;
-  process.env.SLACK_MCP_AUTH_TEST_URL = new URL("/auth.test", api.url).href;
+  process.env.SLACK_MCP_AUTH_TEST_URL = "http://127.0.0.1:9/auth.test";
   try {
     saveTokens("xoxc-old", "xoxd-old");
-    await expect(saveVerifiedTokens("xoxc-bad", "xoxd-bad"))
+    await expect(saveVerifiedTokens("xoxc-bad", "xoxd-bad", request))
       .rejects.toThrow("invalid_auth");
     expect(loadTokensReadOnly()?.token).toBe("xoxc-old");
 
-    await expect(saveVerifiedTokens("xoxc-new", "xoxd-new"))
+    await expect(saveVerifiedTokens("xoxc-new", "xoxd-new", request))
       .resolves.toMatchObject({ user: "synthetic" });
     expect(loadTokensReadOnly()).toMatchObject({
       source: "encrypted", token: "xoxc-new", cookie: "xoxd-new",

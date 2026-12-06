@@ -263,6 +263,14 @@ async def import_profile(state: State, name: str, profile: Profile) -> None:
     valid_name(name)
     session = profile.session()
     with lock_profile_writes(state), lock_authorization(state, session):
+        try:
+            existing = read_profile(state, name)
+        except ProfileMissing:
+            existing = None
+        if existing is not None and existing.user_id != profile.user_id:
+            raise StoreError(
+                "This name belongs to a different Telegram user. Choose another profile name."
+            )
         if (
             await verify_authorization(session, profile.api_id, profile.api_hash)
             != profile.user_id

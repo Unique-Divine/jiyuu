@@ -126,18 +126,16 @@ export function saveAutoHealTelemetry(
   }
 }
 
-export async function validateTokens(token: string, cookie: string): Promise<AuthResult> {
+type AuthFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+export async function validateTokens(
+  token: string,
+  cookie: string,
+  request: AuthFetch = fetch,
+): Promise<AuthResult> {
   try {
-    const endpoint = new URL(
-      process.env.SLACK_MCP_AUTH_TEST_URL || "https://slack.com/api/auth.test",
-    );
-    const slack = endpoint.origin === "https://slack.com" &&
-      endpoint.pathname === "/api/auth.test";
-    const loopback = endpoint.protocol === "http:" &&
-      ["127.0.0.1", "::1", "[::1]", "localhost"].includes(endpoint.hostname);
-    if (!slack && !loopback) return { valid: false, error: "auth.test_unavailable" };
-    const response = await fetch(
-      endpoint,
+    const response = await request(
+      "https://slack.com/api/auth.test",
       {
         method: "POST",
         redirect: "error",
@@ -167,8 +165,12 @@ export async function validateTokens(token: string, cookie: string): Promise<Aut
   }
 }
 
-export async function saveVerifiedTokens(token: string, cookie: string): Promise<AuthResult & { valid: true }> {
-  const result = await validateTokens(token, cookie);
+export async function saveVerifiedTokens(
+  token: string,
+  cookie: string,
+  request: AuthFetch = fetch,
+): Promise<AuthResult & { valid: true }> {
+  const result = await validateTokens(token, cookie, request);
   if (!result.valid) throw new Error(`Slack auth failed: ${result.error}`);
   saveTokens(token, cookie);
   return result;

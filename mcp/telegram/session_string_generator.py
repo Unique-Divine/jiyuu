@@ -14,7 +14,7 @@ from telethon.sessions import StringSession
 from telethon import TelegramClient
 from telegram_mcp.client_identity import client_identity_kwargs
 from telegram_mcp.install_guard import UnsafeInstallationError, assert_safe_distribution
-from telegram_mcp.session_store import Profile, State, import_profile, valid_name
+from telegram_mcp.session_store import Profile, State, StoreError, import_profile, valid_name
 
 
 class ExpiringToken(Protocol):
@@ -210,6 +210,8 @@ async def _main() -> None:
         finally:
             await client.disconnect()
         await import_profile(State.discover(), profile_name, profile)
+    except StoreError as exc:
+        raise SystemExit(str(exc)) from None
     except Exception:
         raise SystemExit("Telegram setup could not verify and save the profile") from None
     print("Telegram profile verified and saved encrypted.")

@@ -2,6 +2,9 @@ import { afterEach, expect, test } from "bun:test"
 import { checkTokenHealth, manualRefreshAdvice, slackAPI } from "../lib/slack-client.js"
 import { stubSlackApi } from "./helpers/slack-api-stub.js"
 
+import { saveTokens } from "../lib/encrypted-credentials.ts"
+import { fixtureCredentialStore } from "./helpers/credential-store.ts"
+
 let stub
 afterEach(() => {
   stub?.restore()
@@ -16,7 +19,7 @@ function creds({ ageDays, lastAutoHealError = null, stuckDaysAgo = null }) {
   return {
     token: "xoxc-test-placeholder",
     cookie: "xoxd-test-placeholder",
-    source: "file",
+    source: "encrypted",
     updatedAt: new Date(now - ageDays * DAY_MS).toISOString(),
     lastAutoHealAttempt: stuckDaysAgo === null ? null : new Date(now - DAY_MS).toISOString(),
     lastAutoHealError,
@@ -82,6 +85,27 @@ test("macOS: a healthy token says so", async () => {
     creds: creds({ ageDays: 1 }),
   })
   expect(health.message).toBe("Token is healthy")
+})
+
+test("macOS: failed proactive verification keeps the saved credentials usable", async () => {
+  const restore = fixtureCredentialStore()
+  const messages = []
+  try {
+    saveTokens("xoxc-old", "xoxd-old")
+    const health = await checkTokenHealth({ error: (message) => messages.push(message) }, {
+      autoHealAvailable: true,
+      platformName: "darwin",
+      creds: creds({ ageDays: 11 }),
+      extractTokens: () => ({ token: "xoxc-new", cookie: "xoxd-new" }),
+      persistTokens: async () => { throw new Error("sensitive diagnostic") },
+    })
+    expect(health).toMatchObject({
+      healthy: true, source: "encrypted", last_auto_heal_error: "credential_refresh_failed",
+    })
+    expect(messages.join(" ")).not.toContain("sensitive diagnostic")
+  } finally {
+    restore()
+  }
 })
 
 test.skipIf(process.platform === "darwin")(
