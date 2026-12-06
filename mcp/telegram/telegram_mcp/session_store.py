@@ -5,15 +5,18 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
-from importlib import import_module
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -137,24 +140,68 @@ def validate_identity(user: object, expected: int) -> None:
         raise StoreError("Telegram authorization does not match the approved human profile")
 
 
-def bundled_helper() -> Path | None:
+def resolve_helper(state: State) -> Path:
+    local = shutil.which("encrypt-secrets")
+    if local:
+        return Path(local)
+    machine = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}.get(
+        platform.machine().lower()
+    )
+    target = f"{platform.system().lower()}-{machine}"
+    manifest = json.loads(Path(__file__).with_name("encrypt-secrets-version.json").read_bytes())
+    asset = manifest["assets"].get(target)
+    version = manifest["version"]
+    if asset is None:
+        raise StoreError(
+            f"encrypt-secrets is unavailable for {platform.system()} {platform.machine()}"
+        )
+
+    cache = _state_dir(state.tool.parent / "encrypt-secrets-cache")
+    path = cache / f"encrypt-secrets-v{version}-{target}"
+
+    def matches(data: bytes) -> bool:
+        return len(data) == asset["size"] and hashlib.sha256(data).hexdigest() == asset["sha256"]
+
     try:
-        module = import_module("uniquedivine_encrypt_secrets")
-    except ModuleNotFoundError as exc:
-        if exc.name == "uniquedivine_encrypt_secrets":
-            return None
-        raise
-    return Path(module.binary_path())
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700
+                and info.st_size == asset["size"]
+                and matches(path.read_bytes())
+            ):
+                return path
+        url = (
+            "https://github.com/Unique-Divine/jiyuu/releases/download/"
+            f"encrypt-secrets/v{version}/encrypt-secrets-{target}.bin"
+        )
+        with urlopen(url, timeout=15) as response:
+            if urlsplit(response.geturl()).scheme != "https":
+                raise StoreError("GitHub redirected the helper download outside HTTPS")
+            data = response.read(asset["size"] + 1)
+        if not matches(data):
+            raise StoreError("Helper checksum does not match the release")
+        with TemporaryDirectory(prefix=".download-", dir=cache) as directory:
+            candidate = Path(directory) / "encrypt-secrets"
+            candidate.write_bytes(data)
+            candidate.chmod(0o700)
+            candidate.replace(path)
+    except OSError:
+        raise StoreError(f"Could not download or cache encrypt-secrets for {target}") from None
+    return path
 
 
 def _helper(state: State, operation: str, name: str, data: bytes = b"") -> bytes:
-    helper = bundled_helper() or shutil.which("encrypt-secrets")
-    if helper is None:
-        raise StoreError("Install encrypt-secrets when running from a source checkout")
+    helper = resolve_helper(state)
     try:
         result = subprocess.run(
             [
-                helper,
+                os.fspath(helper),
                 "--store",
                 os.fspath(state.tool / "secrets"),
                 operation,

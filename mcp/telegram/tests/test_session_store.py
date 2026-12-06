@@ -146,3 +146,54 @@ async def test_import_keeps_existing_profile_for_a_different_user(monkeypatch, t
     with pytest.raises(store.StoreError, match="different Telegram user"):
         await store.import_profile(state, "default", store.Profile.parse(demo_profile(99)))
     assert events == []
+
+
+def test_missing_helper_downloads_verified_asset_and_reuses_it_offline(monkeypatch, tmp_path):
+    from hashlib import sha256
+    from io import BytesIO
+
+    binary = b"fixture executable"
+    manifest = {
+        "version": "0.1.0",
+        "assets": {"linux-x64": {"size": len(binary), "sha256": sha256(binary).hexdigest()}},
+    }
+    path = tmp_path / "session_store.py"
+    path.with_name("encrypt-secrets-version.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(store, "__file__", str(path))
+    monkeypatch.setattr(store.shutil, "which", lambda _: None)
+    monkeypatch.setattr(store.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(store.platform, "machine", lambda: "x86_64")
+    state = store.State(tmp_path / "telegram-mcp")
+    requests = []
+
+    class Response(BytesIO):
+        def geturl(self):
+            return "https://example.com/verified-fixture"
+
+    def request(url, timeout):
+        requests.append(url)
+        return Response(binary)
+
+    monkeypatch.setattr(store, "urlopen", request)
+    downloaded = store.resolve_helper(state)
+    assert downloaded.read_bytes() == binary
+    assert stat.S_IMODE(downloaded.stat().st_mode) == 0o700
+    assert requests == [
+        "https://github.com/Unique-Divine/jiyuu/releases/download/"
+        "encrypt-secrets/v0.1.0/encrypt-secrets-linux-x64.bin"
+    ]
+
+    def offline(*args, **kwargs):
+        raise OSError("private transport message")
+
+    monkeypatch.setattr(store, "urlopen", offline)
+    assert store.resolve_helper(state) == downloaded
+    downloaded.write_bytes(b"corrupt")
+    with pytest.raises(store.StoreError, match="Could not download or cache encrypt-secrets"):
+        store.resolve_helper(state)
+    assert downloaded.read_bytes() == b"corrupt"
+
+    monkeypatch.setattr(store, "urlopen", lambda *a, **k: Response(b"x" * len(binary)))
+    with pytest.raises(store.StoreError, match="checksum"):
+        store.resolve_helper(state)
+    assert downloaded.read_bytes() == b"corrupt"

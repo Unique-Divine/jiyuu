@@ -130,7 +130,13 @@ def test_encrypted_only_launch_does_not_load_dotenv(tmp_path, stored_mode):
     sentinel = "fixture_dotenv_value"
     (tmp_path / ".env").write_text(f"TELEGRAM_STORED_ACCOUNTS={sentinel}\n")
     result = subprocess.run(
-        [sys.executable, "-c", "import telegram_mcp.runtime"],
+        [
+            sys.executable,
+            "-c",
+            "from telegram_mcp import session_store; "
+            "session_store.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError()); "
+            "import telegram_mcp.runtime",
+        ],
         cwd=tmp_path,
         env={
             "BOKU_HOME": str(tmp_path / "boku"),
@@ -143,7 +149,7 @@ def test_encrypted_only_launch_does_not_load_dotenv(tmp_path, stored_mode):
         timeout=10,
     )
     assert result.returncode != 0
-    assert "Install encrypt-secrets" in result.stderr
+    assert "Could not download or cache encrypt-secrets" in result.stderr
     assert sentinel not in result.stdout + result.stderr
 
 

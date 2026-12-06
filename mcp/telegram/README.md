@@ -29,8 +29,9 @@ and runs the newest release. Keep the suffix: plain
 updates.
 
 Set up the encrypted profile from a private terminal. The command prompts
-for the API credentials and opens Telegram sign-in. The published package
-supplies the matching [`encrypt-secrets`](../../encrypt-secrets) executable.
+for the API credentials and opens Telegram sign-in. Telegram uses
+[`encrypt-secrets`](../../encrypt-secrets) from PATH or downloads the matching
+Jiyuu release binary, verifies its checksum, and caches it on first use.
 
 ```sh
 uvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr
@@ -104,7 +105,7 @@ Without Just, run `uv sync --frozen --group dev` inside `mcp/telegram`.
 Create Telegram API credentials at <https://my.telegram.org/apps>, then run
 the profile setup command from a private terminal. Pass `--profile work`
 to save a named profile and set `TELEGRAM_STORED_ACCOUNTS=work` when launching
-the server. Source checkouts use a locally built `encrypt-secrets` on PATH.
+the server. Source checkouts can use a locally built `encrypt-secrets` on PATH.
 
 ## Configure an MCP Client From Source
 
@@ -296,8 +297,7 @@ for an unlabeled Telethon SQLite session, or replace `default` with the account
 label for a suffixed session setting. Add `--cwd` with the old launch directory
 if the legacy session setting is a relative path.
 
-Published packages include `encrypt-secrets`. For a source checkout, put
-the executable on `PATH`. Stop clients using
+The migration command uses the same helper lookup as setup. Stop clients using
 the selected Telegram authorizations. Rerun the preview command with `--apply`.
 The command checks each legacy authorization with Telegram, saves the human
 account profile in `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/secrets`, and verifies

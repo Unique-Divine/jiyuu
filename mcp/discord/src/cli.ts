@@ -2,6 +2,7 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import { readDiscordToken, setupDiscordCredentials } from './credentials.js';
 import { DiscordMCPServer, isDiscordReady } from './server.js';
 import { StdioTransport, StreamableHttpTransport } from './transport.js';
+import { HelperUnavailableError } from './encrypt-secrets-helper.js';
 import { info, error } from './logger.js';
 import { isLoopbackHost, resolveHttpHost } from './httpHost.js';
 
@@ -35,8 +36,10 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
     let token: string | undefined;
     try {
         token = readDiscordToken();
-    } catch {
-        error('Could not load the encrypted Discord profile. Check encrypt-secrets and run --setup.');
+    } catch (cause) {
+        error(cause instanceof HelperUnavailableError
+            ? cause.message
+            : 'Could not load the encrypted Discord profile. Check encrypt-secrets and run --setup.');
         process.exit(1);
     }
     const host = resolveHttpHost(args, process.env);

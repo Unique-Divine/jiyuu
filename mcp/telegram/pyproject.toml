@@ -54,7 +54,7 @@ py-modules = ["main", "sanitize", "session_string_generator"]
 packages = ["telegram_mcp", "telegram_mcp.tools"]
 
 [tool.setuptools.package-data]
-telegram_mcp = ["sai-chat-photo.jpg"]
+telegram_mcp = ["sai-chat-photo.jpg", "encrypt-secrets-version.json"]
 
 [project.scripts]
 telegram-mcp = "main:main"

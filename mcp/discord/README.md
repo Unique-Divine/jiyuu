@@ -122,7 +122,7 @@ uses `bun link` and points the command at this source checkout.
 ## Configure
 
 Run `--setup` in a private terminal and enter the bot token at the hidden
-prompt. The server uses its bundled [`encrypt-secrets`](../../encrypt-secrets) dependency to load
+prompt. If the npm helper is missing, Discord checks PATH and then downloads and verifies the pinned Jiyuu binary. Discord uses the npm [`encrypt-secrets`](../../encrypt-secrets) helper to load
 the token from the encrypted profile. The `discord_login` tool reconnects
 using that profile.
 

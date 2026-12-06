@@ -1,24 +1,5 @@
-import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
-
-function helperPath(): string {
-  const require = createRequire(import.meta.url);
-  let packagePath: string;
-  try {
-    packagePath = require.resolve("@uniquedivine/encrypt-secrets");
-  } catch {
-    // Source checkouts can use a local Cargo build on PATH.
-    return "encrypt-secrets";
-  }
-  const helper: unknown = require(packagePath);
-  if (typeof helper !== "object" || helper === null ||
-      !("resolveBinary" in helper) || typeof helper.resolveBinary !== "function") {
-    throw new Error("Invalid encrypt-secrets package");
-  }
-  const binary: unknown = helper.resolveBinary();
-  if (typeof binary !== "string") throw new Error("Invalid encrypt-secrets executable path");
-  return binary;
-}
+import { resolveHelper } from "./encrypt-secrets-helper.ts";
 
 export function storeCommand(
   action: "get" | "put" | "remove",
@@ -33,7 +14,7 @@ export function storeCommand(
   };
   // The Unix pipeline supplies FIFOs even when Bun uses socket pairs for stdio.
   const result = spawnSync("/bin/bash", ["-o", "pipefail", "-c", bridge[action],
-    "encrypt-secrets", helperPath(), store, entry], {
+    "encrypt-secrets", resolveHelper(), store, entry], {
     input,
     env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
     stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],

@@ -149,18 +149,24 @@ jobs:
             - mcp/discord/**
             - mcp/encrypt-secrets-version.json
             - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             slack:
             - mcp/slack/**
             - mcp/encrypt-secrets-version.json
             - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             telegram:
             - mcp/telegram/**
             - mcp/encrypt-secrets-version.json
             - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             python_mcp:
@@ -1038,6 +1044,7 @@ jobs:
       - name: Pack
         if: steps.version.outputs.publish == 'true'
         run: |
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
           python3 "$GITHUB_WORKSPACE/mcp/scripts/stage-encrypt-secrets.py" discord
           bun pm pack
       # A publish that fails because an earlier run already published this
@@ -1102,6 +1109,7 @@ jobs:
       - name: Pack
         if: steps.version.outputs.publish == 'true'
         run: |
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
           python3 "$GITHUB_WORKSPACE/mcp/scripts/stage-encrypt-secrets.py" slack
           bun pm pack
       # A publish that fails because an earlier run already published this
@@ -1145,7 +1153,7 @@ jobs:
       # version with only some of its files uploaded still publishes.
       - name: Build sdist and wheel
         run: |
-          uv run --no-project python "$GITHUB_WORKSPACE/mcp/scripts/stage-encrypt-secrets.py" telegram
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
           uv build --out-dir dist
       - name: Check whether this version is already on PyPI
         id: version

@@ -55,11 +55,11 @@ from sanitize import (
     sanitize_user_content,
 )
 from telegram_mcp import call_history
+from telegram_mcp.install_guard import _project_root_declares_distribution_name
 from telegram_mcp.session_store import (
     Profile,
     State,
     StoreError,
-    bundled_helper,
     read_profile,
     valid_name,
 )
@@ -132,7 +132,7 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
 # Published wheels always load encrypted profiles. Source checkouts retain the
 # existing environment fixtures and explicit opt-in for migration testing.
 STORED_ONLY = (
-    bundled_helper() is not None
+    not _project_root_declares_distribution_name(Path(__file__).resolve().parents[1])
     or bool(os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip())
     or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
 )
