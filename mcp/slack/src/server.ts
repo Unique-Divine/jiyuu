@@ -30,7 +30,7 @@ import {
 
 import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
-import { checkTokenHealth } from "../lib/slack-client.ts";
+import { checkTokenHealth, SlackCredentialsMissing } from "../lib/slack-client.ts";
 import { TOOLS } from "../lib/tools.ts";
 import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "../lib/admin-delete.ts";
 import {
@@ -39,7 +39,7 @@ import {
   handleHealthCheck,
   handleListConversations,
 } from "../lib/handlers.ts";
-import { invalidArgument } from "../lib/message-ownership.ts";
+import { invalidArgument, missingCredentialsResult } from "../lib/message-ownership.ts";
 import { isAuthDeath, lifeboatResponse } from "../lib/lifeboat.ts";
 import {
   JiyuuMcpInfo,
@@ -269,6 +269,7 @@ async function dispatchTool(request: CallToolRequest): Promise<CallToolResult> {
     return await handler(args);
   } catch (error) {
     // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
+    if (error instanceof SlackCredentialsMissing) return missingCredentialsResult();
     if (error instanceof SlackToolInputError) {
       return invalidArgument(error.field, error.message);
     }

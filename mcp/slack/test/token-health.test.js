@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { checkTokenHealth, manualRefreshAdvice, slackAPI } from "../lib/slack-client.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 import { saveTokens } from "../lib/encrypted-credentials.ts"
 import { fixtureCredentialStore } from "./helpers/credential-store.ts"

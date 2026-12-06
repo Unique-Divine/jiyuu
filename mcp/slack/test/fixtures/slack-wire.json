@@ -1,0 +1,78 @@
+{
+  "history": {
+    "arguments": {
+      "channel_id": "C000000001",
+      "limit": 2,
+      "oldest": "1700000000.000001",
+      "include_rich_message_fields": true,
+      "resolve_users": false
+    },
+    "requests": [
+      {
+        "method": "conversations.history",
+        "params": {
+          "channel": "C000000001",
+          "limit": 2,
+          "oldest": "1700000000.000001",
+          "include_all_metadata": false,
+          "inclusive": true
+        }
+      }
+    ],
+    "provider": {
+      "ok": true,
+      "has_more": true,
+      "response_metadata": { "next_cursor": "cursor-fixture" },
+      "messages": [
+        {
+          "ts": "1700000000.000001",
+          "user": "U000000001",
+          "blocks": [{ "type": "section", "text": { "type": "plain_text", "text": "Synthetic notice" } }]
+        }
+      ]
+    },
+    "response": {
+      "channel": "C000000001",
+      "message_count": 1,
+      "has_more": true,
+      "messages": [
+        {
+          "ts": "1700000000.000001",
+          "user": "U000000001",
+          "user_id": "U000000001",
+          "text": "",
+          "datetime": "2023-11-14T22:13:20.000Z",
+          "has_thread": false,
+          "blocks": [{ "type": "section", "text": { "type": "plain_text", "text": "Synthetic notice" } }]
+        }
+      ]
+    }
+  },
+  "thread": {
+    "arguments": { "channel_id": "C000000001", "thread_ts": "1700000000.000001" },
+    "firstPage": {
+      "ok": true,
+      "has_more": true,
+      "response_metadata": { "next_cursor": "next-fixture-page" },
+      "messages": [{ "ts": "1700000000.000001", "text": "Synthetic parent", "reply_count": 1 }]
+    },
+    "nextPage": {
+      "ok": true,
+      "has_more": false,
+      "messages": [{ "ts": "1700000001.000002", "thread_ts": "1700000000.000001", "text": "Synthetic reply" }]
+    },
+    "requests": [
+      { "method": "conversations.replies", "params": { "channel": "C000000001", "ts": "1700000000.000001", "include_all_metadata": "false" } },
+      { "method": "conversations.replies", "params": { "channel": "C000000001", "ts": "1700000000.000001", "include_all_metadata": "false", "cursor": "next-fixture-page" } }
+    ],
+    "response": {
+      "channel": "C000000001",
+      "thread_ts": "1700000000.000001",
+      "message_count": 2,
+      "messages": [
+        { "ts": "1700000000.000001", "user": "unknown", "text": "Synthetic parent", "datetime": "2023-11-14T22:13:20.000Z", "is_parent": true },
+        { "ts": "1700000001.000002", "user": "unknown", "text": "Synthetic reply", "datetime": "2023-11-14T22:13:21.000Z", "is_parent": false }
+      ]
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { TOOL_HANDLERS } from "../lib/handlers.ts"
 import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 let stub
 afterEach(() => {

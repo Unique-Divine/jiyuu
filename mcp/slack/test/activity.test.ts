@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { activityHandlers } from "../lib/activity.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 const entry = {
   type: "at_user",
@@ -60,7 +60,7 @@ test("reads a filtered page, preserves the notification reference and resolves t
     method: "activity.feed",
     params: { unread_only: "true", archive_only: "false", cursor: "previous" },
   })
-  expect(JSON.parse(stub.calls[1].params.message_ids)).toEqual([
+  expect(JSON.parse(String(stub.calls[1].params.message_ids))).toEqual([
     { channel, timestamps: [messageTs] },
   ])
 })

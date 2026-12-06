@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { handleAdminDeleteMessage } from "../lib/admin-delete.ts";
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
 import { callTool } from "../src/server.ts";
-import { stubSlackApi } from "./helpers/slack-api-stub.js";
+import { stubSlackApi } from "./helpers/slack-api-stub.ts";
 
 const self = "U0SELF0001";
 const workspace = "T0123456789";

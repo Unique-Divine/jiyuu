@@ -38,6 +38,12 @@ export interface SlackRequestOptions {
   allowAutoRefresh?: boolean;
 }
 
+export class SlackCredentialsMissing extends Error {
+  constructor() {
+    super("No encrypted Slack profile is available.");
+  }
+}
+
 interface SlackAuthError extends Error {
   code: "token_auth_failed";
   slack_error: string;
@@ -283,7 +289,7 @@ export async function slackAPI<M extends SlackMethod>(
 
   const creds = loadTokensReadOnly();
   if (!creds) {
-    throw new Error("No credentials available. Run bunx @uniquedivine/mcp-slack --setup or open Slack in Chrome.");
+    throw new SlackCredentialsMissing();
   }
   if (expectedToken !== undefined && creds.token !== expectedToken) {
     throw Object.assign(new Error("session_changed"), { code: "session_changed" });
@@ -347,6 +353,12 @@ export async function slackAPI<M extends SlackMethod>(
     throw networkError;
   }
 
+  if (response.status === 429) {
+    if (retryCount >= maxRetries) throw new Error("ratelimited");
+    await waitForRateLimit(response);
+    return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
+  }
+
   let body: unknown;
   try {
     body = await response.json();
@@ -357,13 +369,8 @@ export async function slackAPI<M extends SlackMethod>(
   if (!data) throw new Error(`Slack API ${method} returned an invalid response`);
 
   if (!data.ok) {
-    // Handle rate limiting with exponential backoff
     if (data.error === "ratelimited" && retryCount < maxRetries) {
-      const retryAfter = parseInt(response.headers.get("Retry-After") || "5", 10);
-      const backoff = Math.min(retryAfter * 1000, 30000) * (retryCount + 1);
-      const jitter = Math.random() * 1000;
-      logger.error?.(`Rate limited on ${method}, waiting ${Math.round(backoff + jitter)}ms before retry ${retryCount + 1}/${maxRetries}`);
-      await sleep(backoff + jitter);
+      await waitForRateLimit(response);
       return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
     }
 
@@ -408,6 +415,16 @@ export async function slackAPI<M extends SlackMethod>(
     throw new Error(data.error || "Slack API error");
   }
 
+  async function waitForRateLimit(rateLimited: Response): Promise<void> {
+    const value = rateLimited.headers.get("Retry-After");
+    const parsed = value === null ? NaN : Number(value);
+    const delay = Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
+    const backoff = Math.min(delay * 1000, 30_000) * (retryCount + 1);
+    const jitter = Math.random() * 1000;
+    logger.error?.(`Rate limited on ${method}, waiting ${Math.round(backoff + jitter)}ms before retry ${retryCount + 1}/${maxRetries}`);
+    await sleep(backoff + jitter);
+  }
+
   return decodeSlackSuccess(method, data);
 }
 
@@ -426,8 +443,6 @@ export async function resolveUser(userId: string | undefined, options: SlackRequ
     userCache.set(userId, name);
     return name;
   } catch (e) {
-    // Cache the ID itself to avoid repeated failed lookups
-    userCache.set(userId, userId);
     return userId;
   }
 }

@@ -117,6 +117,13 @@ export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
 /**
  * Build an invalid_argument error result for one input field.
  */
+export function missingCredentialsResult(): CallToolResult {
+  return messageWriteError("missing_credentials", {}, {
+    message: "No encrypted Slack profile is available.",
+    next_action: "Run bunx @uniquedivine/mcp-slack --doctor to find the existing login or start setup.",
+  });
+}
+
 export function invalidArgument(field: string, message: string) {
   return messageWriteError("invalid_argument", { field }, {
     message,

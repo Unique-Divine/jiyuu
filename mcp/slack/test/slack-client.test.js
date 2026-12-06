@@ -1,7 +1,7 @@
-import { PLACEHOLDER_TOKEN } from "./helpers/slack-api-stub.js"
+import { PLACEHOLDER_TOKEN } from "./helpers/slack-api-stub.ts"
 import { afterEach, expect, test } from "bun:test"
 import { slackAPI } from "../lib/slack-client.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 let stub
 afterEach(() => {

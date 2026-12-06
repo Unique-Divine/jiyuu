@@ -6,7 +6,7 @@ import {
 import { clearSelfUserIdCache } from "../lib/message-ownership.ts"
 import { setWriteLogSink } from "../lib/write-log.ts"
 import { callTool } from "../src/server.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 let stub
 let previousSink

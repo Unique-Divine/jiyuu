@@ -36,7 +36,7 @@ import {
 } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { isSlackObject, type HistoryParams, type SlackSuccess } from "./slack-api-types.ts";
+import { isSlackObject, type HistoryParams, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
 import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
@@ -431,6 +431,7 @@ export async function handleConversationsHistory(args: ToolArguments = {}) {
  */
 export async function handleGetFullConversation(args: ToolArguments = {}) {
   const maxMessages = Math.min(numericLimit(args.max_messages, 2000), 10000);
+  const incompleteThreads: string[] = [];
   const includeThreads = args.include_threads !== false;
   const includeRichMessageFields = parseBool(args.include_rich_message_fields);
   const allMessages = [];
@@ -466,13 +467,11 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
       // Fetch thread replies if present
       if (includeThreads && (msg.reply_count ?? 0) > 0) {
         try {
-          const threadResult = await slackAPI("conversations.replies", {
-            channel: requiredString(args.channel_id, "channel_id"),
-            ts: msg.ts,
-            include_all_metadata: parseBool(args.include_all_metadata)
-          });
-          // Skip first message (parent)
-          for (const reply of (threadResult.messages || []).slice(1)) {
+          const thread = await readThread(
+            historyParams.channel, msg.ts, Boolean(historyParams.include_all_metadata),
+          );
+          for (const reply of thread) {
+            if (reply.ts === msg.ts) continue;
             const replyUserName = await resolveUser(reply.user);
             message.replies.push(withRichMessageFields({
               ts: reply.ts,
@@ -483,7 +482,7 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
           }
           await sleep(50); // Rate limit
         } catch (e) {
-          // Skip thread on error
+          incompleteThreads.push(msg.ts);
         }
       }
 
@@ -507,7 +506,8 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
       oldest: optionalString(args.oldest) ? formatTimestamp(optionalString(args.oldest)) : "beginning",
       latest: optionalString(args.latest) ? formatTimestamp(optionalString(args.latest)) : "now"
     },
-    messages: allMessages
+    messages: allMessages,
+    ...(incompleteThreads.length ? { incomplete_threads: incompleteThreads } : {})
   };
 
   // Save to file if requested (restricted to ~/.slack-mcp-exports/ for security)
@@ -787,15 +787,34 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
 /**
  * Get thread handler
  */
+async function readThread(channel: string, ts: string, includeMetadata: boolean): Promise<SlackMessage[]> {
+  const messages = new Map<string, SlackMessage>();
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page: SlackSuccess<"conversations.replies"> = await slackAPI("conversations.replies", {
+      channel, ts, include_all_metadata: includeMetadata, cursor,
+    });
+    for (const message of page.messages ?? []) messages.set(message.ts, message);
+    cursor = page.response_metadata?.next_cursor || undefined;
+    if (cursor) {
+      if (seen.has(cursor) || seen.size === 49) throw new Error("thread_pagination_incomplete");
+      seen.add(cursor);
+    } else if (page.has_more) {
+      throw new Error("thread_pagination_incomplete");
+    }
+  } while (cursor);
+  return [...messages.values()];
+}
+
 export async function handleGetThread(args: ToolArguments = {}) {
   const includeRichMessageFields = parseBool(args.include_rich_message_fields);
-  const result = await slackAPI("conversations.replies", {
-    channel: requiredString(args.channel_id, "channel_id"),
-    ts: requiredString(args.thread_ts, "thread_ts"),
-    include_all_metadata: parseBool(args.include_all_metadata)
-  });
-
-  const messages = await Promise.all((result.messages || []).map(async (msg) => withRichMessageFields({
+  const messagesFromSlack = await readThread(
+    requiredString(args.channel_id, "channel_id"),
+    requiredString(args.thread_ts, "thread_ts"),
+    parseBool(args.include_all_metadata),
+  );
+  const messages = await Promise.all(messagesFromSlack.map(async (msg) => withRichMessageFields({
     ts: msg.ts,
     user: await resolveUser(msg.user),
     user_id: msg.user,

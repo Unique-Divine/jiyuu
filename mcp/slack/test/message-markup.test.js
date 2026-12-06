@@ -17,7 +17,7 @@ import {
   sanitizeMessage,
   scrubIds,
 } from "../scripts/probe-message-markup.js"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 import live from "./fixtures/message-markup-live.json"
 
 let stub

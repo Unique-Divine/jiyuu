@@ -1,3 +1,4 @@
+import { SlackCredentialsMissing } from "./slack-client.ts";
 /**
  * Tool Surface for the HTTP Transport
  *
@@ -11,7 +12,7 @@
 import { TOOLS } from "./tools.ts";
 import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { lookupTool, SlackToolInputError } from "./handlers.ts";
-import { invalidArgument } from "./message-ownership.ts";
+import { invalidArgument, missingCredentialsResult } from "./message-ownership.ts";
 import { isAuthDeath, lifeboatResponse } from "./lifeboat.ts";
 
 export const UNSAFE_TOOLS_ENV = "SLACK_MCP_ENABLE_UNSAFE_TOOLS";
@@ -68,7 +69,8 @@ export function createHttpToolHandlers(env = process.env) {
       return await handler(args);
     } catch (error) {
       // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
-      if (error instanceof SlackToolInputError) {
+      if (error instanceof SlackCredentialsMissing) return missingCredentialsResult();
+    if (error instanceof SlackToolInputError) {
       return invalidArgument(error.field, error.message);
     }
     if (isAuthDeath(error)) {

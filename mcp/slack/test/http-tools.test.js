@@ -6,7 +6,7 @@ import {
   UNSAFE_TOOLS_ENV,
 } from "../lib/http-tools.ts"
 import { TOOLS } from "../lib/tools.ts"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import { stubSlackApi } from "./helpers/slack-api-stub.ts"
 
 let stub
 afterEach(() => {
