@@ -122,7 +122,11 @@ async def test_two_stdio_bridges_share_one_private_service(monkeypatch, tmp_path
         await asyncio.wait_for(service, 5)
 
 
-def test_encrypted_only_launch_does_not_load_dotenv(tmp_path):
+@pytest.mark.parametrize(
+    "stored_mode",
+    [{"TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1"}, {"TELEGRAM_STORED_ACCOUNTS": "default"}],
+)
+def test_encrypted_only_launch_does_not_load_dotenv(tmp_path, stored_mode):
     sentinel = "fixture_dotenv_value"
     (tmp_path / ".env").write_text(f"TELEGRAM_STORED_ACCOUNTS={sentinel}\n")
     result = subprocess.run(
@@ -131,7 +135,7 @@ def test_encrypted_only_launch_does_not_load_dotenv(tmp_path):
         env={
             "BOKU_HOME": str(tmp_path / "boku"),
             "PATH": str(tmp_path),
-            "TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1",
+            **stored_mode,
             "TELEGRAM_API_HASH": sentinel,
         },
         capture_output=True,

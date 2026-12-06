@@ -132,7 +132,9 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
 # Published wheels always load encrypted profiles. Source checkouts retain the
 # existing environment fixtures and explicit opt-in for migration testing.
 STORED_ONLY = (
-    bundled_helper() is not None or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
+    bundled_helper() is not None
+    or bool(os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip())
+    or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
 )
 if not STORED_ONLY:
     load_dotenv()
