@@ -9,18 +9,18 @@ Maintained by [Unique Divine](https://uniquedivine.com) in
 
 ## Install
 
-Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Slack account signed
-in through a browser. Store credentials once, then run the latest published
-package:
+Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Slack account
+signed in through a browser. The published package installs the matching
+[`encrypt-secrets`](../../encrypt-secrets) executable for macOS or Linux.
+If the npm helper is missing, Slack checks PATH and then downloads and verifies the pinned Jiyuu binary.
+Store credentials once on each machine, then launch the server:
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest --setup
 bunx @uniquedivine/mcp-slack@latest
 ```
 
-Flag `--setup` writes file `~/.slack-mcp-tokens.json`. To pass environment
-variables `SLACK_TOKEN` and `SLACK_COOKIE` instead, see
-[Authenticate](#authenticate). CI in
+Setup stores credentials in the encrypted Slack MCP profile. CI in
 [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu) builds and
 publishes `@uniquedivine/mcp-slack` to npm from this directory when its version
 changes on `main`. With tag `@latest`, command `bunx` checks npm at each
@@ -70,9 +70,9 @@ version, such as `@uniquedivine/mcp-slack@4.5.3`, and keeps running that
 version. Replace the version with `@latest` once, then restart. In Claude Code,
 run `claude mcp remove slack`, then rerun the `claude mcp add` command above.
 
-The token store and workflow files live in your home directory, so an update
-needs no new credentials. Tool `mcp_info` reports the running version and
-whether a newer release exists.
+When moving from the plaintext token file, run setup once on each machine.
+Later updates reuse the encrypted profile. Tool `mcp_info` reports the
+running version and whether that profile is available.
 
 ## Tools
 
@@ -134,9 +134,9 @@ source tree:
 bunx @uniquedivine/mcp-slack@latest --setup
 ```
 
-Environment variables `SLACK_TOKEN` and `SLACK_COOKIE` take precedence over
-file `~/.slack-mcp-tokens.json`. Do not commit tokens, cookies, browser
-profiles, or local exports.
+The encrypted profile lives at
+`${BOKU_HOME:-~/.boku}/slack-mcp/secrets`. After setup and a successful Slack
+read, remove the legacy `~/.slack-mcp-tokens.json` if present.
 
 Slack rotates session tokens every one to two weeks. On macOS, the server
 reads fresh tokens from Chrome in three cases:
@@ -145,16 +145,12 @@ reads fresh tokens from Chrome in three cases:
   extracts new tokens and retries the call once. Edit and delete tools skip
   this retry on purpose, so that a write never runs under a different
   session. Refresh the tokens, then call the tool again.
-- A health check, which runs every 4 hours, finds that the tokens in file
-  `~/.slack-mcp-tokens.json` are more than 10 days old. The server tries at
-  most once an hour. Tokens from environment variables have no recorded age,
-  so this check never refreshes them.
+- A health check, which runs every 4 hours, finds credentials older than
+  10 days. The server tries at most once an hour.
 - You call tool `slack_refresh_tokens` or run `--refresh-tokens`.
 
 Each case needs Chrome running with a signed-in Slack tab at `app.slack.com`.
-Extraction writes file `~/.slack-mcp-tokens.json`. If you set `SLACK_TOKEN`
-and `SLACK_COOKIE`, the server keeps using them, so none of these cases
-helps. Update both variables or unset both.
+Fresh credentials replace the encrypted profile after Slack verifies them.
 
 Chrome auto-refresh runs only on macOS. On Linux, Windows, and WSL, refresh by
 hand when a tool returns `invalid_auth` or `slack_auth_expired`:
@@ -163,9 +159,7 @@ hand when a tool returns `invalid_auth` or `slack_auth_expired`:
 2. Run `bunx @uniquedivine/mcp-slack@latest --setup` and paste the token and
    cookie when it asks. [Manual Extraction](docs/SETUP.md#manual-extraction)
    shows where to find them.
-3. If you set `SLACK_TOKEN` and `SLACK_COOKIE`, update both or unset both.
-   Setup alone has no effect while they are set.
-4. Reconnect the MCP server.
+3. Reconnect the MCP server.
 
 ## Install From Source
 

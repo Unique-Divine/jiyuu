@@ -439,6 +439,7 @@ export interface JiyuuMcpInfoChecks {
   startup?: () => Promise<UpdateStatus | null>;
   /** The check each mcp_info call runs; default checkLatest. */
   live?: (env: Env) => Promise<UpdateStatus | null>;
+  details?: () => Record<string, unknown>;
 }
 
 /** Wire-up for one server process: identity, notifier and the tool body. */
@@ -451,7 +452,7 @@ export class JiyuuMcpInfo {
     private readonly server: string,
     packageRoot: string,
     private readonly envPrefixes: string[],
-    checks: JiyuuMcpInfoChecks = {},
+    private readonly checks: JiyuuMcpInfoChecks = {},
   ) {
     this.identity = readPackageIdentity(packageRoot);
     const { name, version } = this.identity;
@@ -472,6 +473,6 @@ export class JiyuuMcpInfo {
       env,
       envPrefixes: this.envPrefixes,
     });
-    return { content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }] };
+    return { content: [{ type: "text" as const, text: JSON.stringify({ ...report, ...this.checks.details?.() }, null, 2) }] };
   }
 }

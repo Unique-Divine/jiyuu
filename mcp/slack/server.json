@@ -18,12 +18,12 @@
     "source": "github",
     "subfolder": "mcp/slack"
   },
-  "version": "4.7.0",
+  "version": "5.0.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@uniquedivine/mcp-slack",
-      "version": "4.7.0",
+      "version": "5.0.0",
       "transport": {
         "type": "stdio"
       },

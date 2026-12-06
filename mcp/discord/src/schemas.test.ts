@@ -29,9 +29,8 @@ import {
 describe('Discord Schemas Validation Tests', () => {
 
     describe('DiscordLoginSchema', () => {
-        test('should validate with token', () => {
-            const data = { token: 'valid_token' };
-            expect(DiscordLoginSchema.parse(data)).toEqual(data);
+        test('rejects credentials in MCP arguments', () => {
+            expect(DiscordLoginSchema.safeParse({ token: 'fixture' }).success).toBeFalse();
         });
 
         test('should validate without token (optional)', () => {

@@ -1,10 +1,8 @@
 import { z } from "zod";
 
-export const DiscordLoginSchema = z.object({
-    token: z.string({ description: "The bot token to use for login." }).optional()
-}, {
-    description: "Login to Discord using a bot token. If no token is provided, the bot will attempt to use the token from the environment variable DISCORD_TOKEN."
-});
+export const DiscordLoginSchema = z.object({}).strict().describe(
+    "Reconnect Discord using the saved encrypted bot profile."
+);
 
 export const SendMessageSchema = z.object({
     channelId: z.string({ description: "The ID of the channel to send the message to." }),

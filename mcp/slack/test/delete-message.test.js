@@ -352,7 +352,7 @@ test("refuses with session_changed when the token rotates during the guard", asy
   stub = stubSlackApi(slackWithMessage({}, {
     "conversations.history": () => {
       // Simulates slackAPI swapping in another Chrome session.
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
+      stub.setToken("xoxc-test-other-session")
       return { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
     },
   }))
@@ -375,7 +375,7 @@ test("a landed delete with a lost response, then a session swap, reports outcome
       landed = true
       // Another call swaps the session while slackAPI sleeps before retrying.
       setTimeout(() => {
-        process.env.SLACK_TOKEN = "xoxc-test-other-session"
+        stub.setToken("xoxc-test-other-session")
       }, 50)
       const err = new Error("socket hang up")
       err.code = "ECONNRESET"
@@ -500,7 +500,7 @@ test("slack_delete_message_unsafe still requires a matching expected_text", asyn
 test("slack_delete_message_unsafe still refuses a session swapped during the guard", async () => {
   stub = stubSlackApi(slackWithMessage({}, {
     "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
+      stub.setToken("xoxc-test-other-session")
       return {
         ok: true,
         messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],

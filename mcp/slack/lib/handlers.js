@@ -9,7 +9,7 @@ import { homedir, platform } from "os";
 import { join } from "path";
 import {
   loadTokensReadOnly,
-  saveTokens,
+  saveVerifiedTokens,
   extractFromChrome,
   isAutoRefreshAvailable,
   getLastExtractionError
@@ -208,15 +208,14 @@ export async function handleRefreshTokens() {
       status: "error",
       code: "unsupported_platform",
       message: "Auto-refresh is only available on macOS.",
-      next_action: "Manually update ~/.slack-mcp-tokens.json with SLACK_TOKEN and SLACK_COOKIE."
+      next_action: "Run bunx @uniquedivine/mcp-slack --setup to save a fresh encrypted profile."
     }, true);
   }
 
   const chromeTokens = extractFromChrome();
   if (chromeTokens) {
-    saveTokens(chromeTokens.token, chromeTokens.cookie);
     try {
-      const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false });
+      const result = await saveVerifiedTokens(chromeTokens.token, chromeTokens.cookie);
       return asMcpJson({
         status: "ok",
         code: "refreshed",

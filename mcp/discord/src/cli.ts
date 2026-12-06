@@ -1,7 +1,8 @@
 import { Client, GatewayIntentBits } from 'discord.js';
-import { config as dotenvConfig } from 'dotenv';
+import { readDiscordToken, setupDiscordCredentials } from './credentials.js';
 import { DiscordMCPServer, isDiscordReady } from './server.js';
 import { StdioTransport, StreamableHttpTransport } from './transport.js';
+import { HelperUnavailableError } from './encrypt-secrets-helper.js';
 import { info, error } from './logger.js';
 import { isLoopbackHost, resolveHttpHost } from './httpHost.js';
 
@@ -12,32 +13,40 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
         return index === -1 ? undefined : args[index + 1];
     }
 
+    if (args.includes('--setup')) {
+        try {
+            await setupDiscordCredentials();
+        } catch (cause) {
+            error(cause instanceof Error ? cause.message : 'Discord setup failed');
+            process.exitCode = 1;
+        }
+        return;
+    }
     const transportName = (option('--transport') ?? 'stdio').toLowerCase();
     const shared = args.includes('--shared');
-    if (shared && (transportName !== 'http' || args.includes('--config'))) {
-        error('--shared requires --transport http and DISCORD_TOKEN in the environment');
+    if (args.includes('--config')) {
+        error('Use --setup to save the Discord bot token');
+        process.exit(1);
+    }
+    if (shared && transportName !== 'http') {
+        error('--shared requires --transport http');
         process.exit(1);
     }
 
-    if (!shared) dotenvConfig();
-    const configuredToken = option('--config');
-    function discordToken(): string | undefined {
-        if (configuredToken !== undefined) {
-            try {
-                return JSON.parse(configuredToken).DISCORD_TOKEN;
-            } catch {
-                return configuredToken;
-            }
-        }
-        return process.env.DISCORD_TOKEN;
+    let token: string | undefined;
+    try {
+        token = readDiscordToken();
+    } catch (cause) {
+        error(cause instanceof HelperUnavailableError
+            ? cause.message
+            : 'Could not load the encrypted Discord profile. Check encrypt-secrets and run --setup.');
+        process.exit(1);
     }
-
-    const token = discordToken();
     const host = resolveHttpHost(args, process.env);
     const requestedPort = Number.parseInt(option('--port') ?? '8080', 10);
     const port = legacyApp && !shared ? requestedPort || 8080 : requestedPort;
     if (shared && (!token?.trim() || !isLoopbackHost(host))) {
-        error('Shared HTTP requires DISCORD_TOKEN in the environment and a loopback host');
+        error('Shared HTTP requires an encrypted Discord profile and a loopback host');
         process.exit(1);
     }
     if (transportName === 'http' && (!Number.isInteger(port) || port < 1 || port > 65535)) {
@@ -86,7 +95,7 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
 
     async function login() {
         if (!token) {
-            info('No Discord token found in config, skipping auto-login');
+            info('No encrypted Discord profile. Run the local CLI with --setup.');
             return;
         }
         client.token = token;

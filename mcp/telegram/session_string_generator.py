@@ -1,40 +1,20 @@
 #!/usr/bin/env python3
-"""
-Telegram Session String Generator
-
-This script generates a session string that can be used for Telegram authentication
-with the Telegram MCP server. The session string allows for portable authentication
-without storing session files.
-
-Usage:
-    python session_string_generator.py
-    python session_string_generator.py --qr
-
-Requirements:
-    - telethon
-    - python-dotenv
-
-Note on ID Formats:
-When using the MCP server, please be aware that all `chat_id` and `user_id`
-parameters support integer IDs, string representations of IDs (e.g., "123456"),
-and usernames (e.g., "@mychannel").
-"""
+"""Enroll a Telegram user account in a local encrypted profile."""
 
 import argparse
 import asyncio
 import getpass
 import io
-import os
 import sys
 from datetime import datetime, timezone
 from typing import Awaitable, Protocol
 
-from dotenv import load_dotenv
 from telethon import errors
 from telethon.sessions import StringSession
 from telethon import TelegramClient
 from telegram_mcp.client_identity import client_identity_kwargs
 from telegram_mcp.install_guard import UnsafeInstallationError, assert_safe_distribution
+from telegram_mcp.session_store import Profile, State, StoreError, import_profile, valid_name
 
 
 class ExpiringToken(Protocol):
@@ -74,13 +54,10 @@ class PhoneClient(SignInClient, Protocol):
 # How many times the QR code is regenerated after expiry before giving up.
 _QR_MAX_REFRESHES = 10
 
-load_dotenv()
-
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Generate a Telegram session string for telegram-mcp."
-    )
+    parser = argparse.ArgumentParser(description="Save an encrypted Telegram MCP profile.")
+    parser.add_argument("--profile", default="default", help="Profile name to save.")
     login_group = parser.add_mutually_exclusive_group()
     login_group.add_argument(
         "--qr",
@@ -117,7 +94,6 @@ def _render_qr(qr: QRToken) -> None:
 
     print("Scan the QR code above with your Telegram app:")
     print("  Open Telegram > Settings > Devices > Link Desktop Device\n")
-    print(f"Or open this link on a device where you're logged in:\n  {qr.url}\n")
     print(f"Expires at: {qr.expires.strftime('%H:%M:%S')}")
     print("Waiting for you to scan...")
 
@@ -156,7 +132,7 @@ async def _qr_login(client: QRClient) -> None:
 
 
 async def _phone_login(client: PhoneClient) -> None:
-    phone = input("Please enter your phone (or bot token): ")
+    phone = input("Phone number: ")
 
     try:
         await client.send_code_request(phone)
@@ -168,12 +144,12 @@ async def _phone_login(client: PhoneClient) -> None:
         print("\nThe phone number is invalid.")
         await client.disconnect()
         sys.exit(1)
-    except Exception as e:
-        print(f"\nError sending code: {e}")
+    except Exception:
+        print("\nCould not send the verification code.")
         await client.disconnect()
         sys.exit(1)
 
-    code = input("\nPlease enter the code you received: ")
+    code = getpass.getpass("Verification code: ")
     try:
         await client.sign_in(phone, code)
     except errors.SessionPasswordNeededError:
@@ -189,32 +165,20 @@ async def _main() -> None:
     args = _parse_args()
     _check_installation()
 
-    API_ID = os.getenv("TELEGRAM_API_ID")
-    API_HASH = os.getenv("TELEGRAM_API_HASH")
-
-    if not API_ID or not API_HASH:
-        print("Error: TELEGRAM_API_ID and TELEGRAM_API_HASH must be set in .env file")
-        print("Create an .env file with your credentials from https://my.telegram.org/apps")
-        sys.exit(1)
-
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise SystemExit("Run Telegram setup in a private terminal")
     try:
-        API_ID = int(API_ID)
-    except ValueError:
-        print("Error: TELEGRAM_API_ID must be an integer")
-        sys.exit(1)
-
-    print("\n----- Telegram Session String Generator -----\n")
-    print("This script will generate a session string for your Telegram account.")
-    print("The generated session string can be added to your .env file.")
-    print(
-        "\nYour credentials will NOT be stored on any server and are only used for local authentication.\n"
-    )
-
-    label = (
-        input("Account label (optional, e.g. 'work', 'personal'; leave empty for default): ")
-        .strip()
-        .lower()
-    )
+        profile_name = valid_name(args.profile)
+        api_id = int(input("Telegram API ID from my.telegram.org/apps: ").strip())
+        api_hash = getpass.getpass("Telegram API hash: ").strip()
+    except (EOFError, ValueError):
+        raise SystemExit("Enter a valid Telegram API ID and hash") from None
+    if (
+        not 0 < api_id < 2**31
+        or len(api_hash) != 32
+        or not all(character in "0123456789abcdefABCDEF" for character in api_hash)
+    ):
+        raise SystemExit("Enter a valid Telegram API ID and hash")
 
     if args.qr:
         method = "1"
@@ -227,64 +191,30 @@ async def _main() -> None:
         method = input("\nEnter 1 or 2 [default: 1]: ").strip() or "1"
 
     session = StringSession()
-    client: TelegramClient | None = None
     try:
-        client = TelegramClient(session, API_ID, API_HASH, **client_identity_kwargs())
-        await client.connect()
-
-        if not await client.is_user_authorized():
-            if method == "1":
-                await _qr_login(client)
-            else:
-                await _phone_login(client)
-
-        session_string = StringSession.save(session)
-
-        if label:
-            env_var = f"TELEGRAM_SESSION_STRING_{label.upper()}"
-        else:
-            env_var = "TELEGRAM_SESSION_STRING"
-
-        print("\nAuthentication successful!")
-        print("\n----- Your Session String -----")
-        print(f"\n{session_string}\n")
-        print("Add this to your .env file as:")
-        print(f"{env_var}={session_string}")
-        print("\nIMPORTANT: Keep this string private and never share it with anyone!")
-
-        choice = input(
-            "\nWould you like to automatically update your .env file with this session string? (y/N): "
-        )
-        if choice.lower() == "y":
-            try:
-                with open(".env", "r") as file:
-                    env_contents = file.readlines()
-
-                session_string_line_found = False
-                for i, line in enumerate(env_contents):
-                    if line.startswith(f"{env_var}="):
-                        env_contents[i] = f"{env_var}={session_string}\n"
-                        session_string_line_found = True
-                        break
-
-                if not session_string_line_found:
-                    env_contents.append(f"{env_var}={session_string}\n")
-
-                with open(".env", "w") as file:
-                    file.writelines(env_contents)
-
-                print("\n.env file updated successfully!")
-            except Exception as e:
-                print(f"\nError updating .env file: {e}")
-                print("Please manually add the session string to your .env file.")
-
-    except Exception as e:
-        print(f"\nError: {e}")
-        print("Failed to generate session string. Please try again.")
-        sys.exit(1)
-    finally:
-        if client is not None:
+        client = TelegramClient(session, api_id, api_hash, **client_identity_kwargs())
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                if method == "1":
+                    await _qr_login(client)
+                else:
+                    await _phone_login(client)
+            user = await client.get_me()
+            user_id = getattr(user, "id", None)
+            if not isinstance(user_id, int) or getattr(user, "bot", True):
+                raise ValueError("Expected a Telegram user")
+            profile = Profile.parse(
+                Profile(api_id, api_hash, StringSession.save(session), user_id).encoded()
+            )
+        finally:
             await client.disconnect()
+        await import_profile(State.discover(), profile_name, profile)
+    except StoreError as exc:
+        raise SystemExit(str(exc)) from None
+    except Exception:
+        raise SystemExit("Telegram setup could not verify and save the profile") from None
+    print("Telegram profile verified and saved encrypted.")
 
 
 if __name__ == "__main__":

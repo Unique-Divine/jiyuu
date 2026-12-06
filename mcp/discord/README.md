@@ -15,7 +15,8 @@ Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Discord bot token.
 latest published package:
 
 ```sh
-DISCORD_TOKEN=your_discord_bot_token bunx @uniquedivine/mcp-discord@latest
+bunx @uniquedivine/mcp-discord@latest --setup
+bunx @uniquedivine/mcp-discord@latest
 ```
 
 CI in [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu) builds and
@@ -26,8 +27,7 @@ each launch and runs the newest release.
 ### Claude Code
 
 ```sh
-claude mcp add discord --env DISCORD_TOKEN=your_discord_bot_token \
-  -- bunx @uniquedivine/mcp-discord@latest
+claude mcp add discord -- bunx @uniquedivine/mcp-discord@latest
 ```
 
 ### Codex
@@ -38,7 +38,6 @@ Add this entry to file `~/.codex/config.toml`:
 [mcp_servers.discord]
 command = "bunx"
 args = ["@uniquedivine/mcp-discord@latest"]
-env = { DISCORD_TOKEN = "your_discord_bot_token" }
 ```
 
 ### Cursor
@@ -51,8 +50,7 @@ a project:
   "mcpServers": {
     "discord": {
       "command": "bunx",
-      "args": ["@uniquedivine/mcp-discord@latest"],
-      "env": { "DISCORD_TOKEN": "your_discord_bot_token" }
+      "args": ["@uniquedivine/mcp-discord@latest"]
     }
   }
 }
@@ -123,11 +121,10 @@ uses `bun link` and points the command at this source checkout.
 
 ## Configure
 
-The server reads the bot token from `DISCORD_TOKEN`, from a `.env` file in the
-working directory, or from `--config <token>`. Prefer the environment: command
-line arguments are visible to other local processes. Do not commit tokens or
-`.env` files. Without a token the server starts, reports that it skipped
-auto-login, and `discord_login` can supply one later.
+Run `--setup` in a private terminal and enter the bot token at the hidden
+prompt. If the npm helper is missing, Discord checks PATH and then downloads and verifies the pinned Jiyuu binary. Discord uses the npm [`encrypt-secrets`](../../encrypt-secrets) helper to load
+the token from the encrypted profile. The `discord_login` tool reconnects
+using that profile.
 
 ### Stdio Transport
 
@@ -139,8 +136,7 @@ source checkout:
   "mcpServers": {
     "discord": {
       "command": "bun",
-      "args": ["/path/to/jiyuu/mcp/discord/src/index.ts"],
-      "env": { "DISCORD_TOKEN": "your_discord_bot_token" }
+      "args": ["/path/to/jiyuu/mcp/discord/src/index.ts"]
     }
   }
 }
@@ -152,16 +148,15 @@ uses the published package by default.
 
 ### Streamable HTTP Transport
 
-For a shared process, inject `DISCORD_TOKEN` into the process environment
-before running:
+Set up the encrypted bot profile before starting a shared process:
 
 ```sh
 bun --no-env-file x @uniquedivine/mcp-discord@latest --transport http --shared --host 127.0.0.1 --port 8123
 ```
 
 Point clients at `http://127.0.0.1:8123/mcp`. All HTTP sessions share one
-Discord client and bot identity. The shared process takes its token from
-the environment and omits `discord_login`. `GET /healthz` returns 200 when
+Discord client and bot identity. The shared process loads the encrypted
+profile and omits `discord_login`. `GET /healthz` returns 200 when
 the Discord client is ready and 503 while it is connecting or disconnected.
 When systemd supplies a valid `INVOCATION_ID`, readiness responses include
 `X-Discord-MCP-Invocation-ID` so the service manager can identify the instance.

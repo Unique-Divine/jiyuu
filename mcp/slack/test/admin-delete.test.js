@@ -97,7 +97,7 @@ test.each(["blocks", "attachments", "files"])("refuses changed %s after preview"
 
 test("a session swap after target read cannot reach chat.delete", async () => {
   mock({ "conversations.history": () => {
-    process.env.SLACK_TOKEN = "xoxc-test-replacement";
+    stub.setToken("xoxc-test-replacement");
     return { ok: true, messages: [{ ts: preview.timestamp, user: preview.expected_author, text }] };
   } });
   expect((await payload(apply)).code).toBe("session_changed");

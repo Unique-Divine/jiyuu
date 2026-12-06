@@ -142,7 +142,7 @@ describe('toolList', () => {
 
     if (discordLoginTool) {
       expect(discordLoginTool.inputSchema.required).toEqual([]);
-      expect(discordLoginTool.inputSchema.properties).toHaveProperty('token');
+      expect(discordLoginTool.inputSchema.properties).not.toHaveProperty('token');
     }
   });
 

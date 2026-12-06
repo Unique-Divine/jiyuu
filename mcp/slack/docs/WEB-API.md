@@ -312,8 +312,8 @@ search, and send messages.
 |----------|---------|-------------|
 | `PORT` | 3000 | Server port |
 | `SLACK_API_KEY` | Generated | API key for requests |
-| `SLACK_TOKEN` | None | Slack `xoxc-` token |
-| `SLACK_COOKIE` | None | Slack `xoxd-` cookie |
+
+Set up the encrypted Slack profile with `bunx @uniquedivine/mcp-slack@latest --setup` before starting the web UI.
 
 ## Security Notes
 
