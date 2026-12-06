@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "encrypt-secrets",
   "evolve-sqlite",
   "gh-rev",
   "jiyuu-abi",
