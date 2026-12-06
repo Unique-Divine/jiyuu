@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uniquedivine-telegram-mcp"
-version = "3.0.0"
+version = "3.0.1"
 description = "Telegram MCP server maintained in Jiyuu. Reads and manages chats, messages, contacts, folders, and media through your Telegram user account."
 readme = "README.md"
 authors = [
@@ -57,8 +57,8 @@ packages = ["telegram_mcp", "telegram_mcp.tools"]
 telegram_mcp = ["sai-chat-photo.jpg", "encrypt-secrets-version.json"]
 
 [project.scripts]
-telegram-mcp = "main:main"
-uniquedivine-telegram-mcp = "main:main"
+telegram-mcp = "telegram_mcp.entrypoint:main"
+uniquedivine-telegram-mcp = "telegram_mcp.entrypoint:main"
 telegram-mcp-generate-session = "session_string_generator:main"
 telegram-mcp-migrate = "telegram_mcp.migrate:main"
 telegram-mcp-bridge = "telegram_mcp.stdio_bridge:main"

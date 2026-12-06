@@ -126,7 +126,7 @@ export function saveAutoHealTelemetry(
   }
 }
 
-type AuthFetch = (url: string, init: RequestInit) => Promise<Response>;
+export type AuthFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export async function validateTokens(
   token: string,
@@ -174,4 +174,19 @@ export async function saveVerifiedTokens(
   if (!result.valid) throw new Error(`Slack auth failed: ${result.error}`);
   saveTokens(token, cookie);
   return result;
+}
+
+export async function importVerifiedTokens(token: string, cookie: string, request?: AuthFetch): Promise<void> {
+  const result = await validateTokens(token, cookie, request);
+  if (!result.valid) throw new Error(`Slack credential migration failed: ${result.error}`);
+  const input = Buffer.from(JSON.stringify({ token, cookie, updatedAt: new Date().toISOString() }));
+  try {
+    storeCommand("create", tokenStoreDirectory(), "default", input);
+  } finally {
+    input.fill(0);
+  }
+  const profile = readPair();
+  if (!profile || profile.token !== token || profile.cookie !== cookie) {
+    throw new Error("Encrypted Slack profile differs from the legacy login");
+  }
 }

@@ -20,7 +20,7 @@ const firstArg = args[0];
 const WIZARD_ARGS = new Set([
   "--setup", "setup",
   "--status", "status",
-  "--doctor", "doctor",
+  "--doctor", "doctor", "--migrate",
   "--version", "-v",
   "--help", "-h", "help",
 ]);

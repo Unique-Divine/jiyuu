@@ -1,7 +1,7 @@
 {
   "name": "@uniquedivine/mcp-slack",
   "mcpName": "io.github.unique-divine/mcp-slack",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "description": "Slack MCP server by Unique Divine. Reads and writes Slack through your browser session.",
   "type": "module",
   "main": "src/server.js",

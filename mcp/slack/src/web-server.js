@@ -7,6 +7,7 @@
  *
  */
 
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts";
 import express from "express";
 import { randomBytes } from "crypto";
 import { fileURLToPath } from "url";
@@ -442,6 +443,7 @@ app.delete("/reactions", authenticate, async (req, res) => {
 
 // Start server
 async function main() {
+  await migrateSlackAtStartup();
   // Check for credentials
   const credentials = loadTokensReadOnly();
   if (!credentials) {

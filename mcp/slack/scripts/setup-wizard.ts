@@ -21,6 +21,7 @@ import {
   loadTokensReadOnly,
   validateTokens,
 } from "../lib/token-store.js";
+import { legacySlackSources, migrateLegacySlack } from "../lib/legacy-credentials.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.js";
 
 const IS_MACOS = platform() === 'darwin';
@@ -329,10 +330,12 @@ async function runDoctor() {
   const creds = loadTokensReadOnly();
   if (!creds) {
     error("Credentials: not found");
+    const legacy = legacySlackSources();
+    if (legacy.length) print(`Legacy sources: ${legacy.join(", ")}`);
     print("Code: missing_credentials");
     print();
     print("Next action:");
-    print("  bunx @uniquedivine/mcp-slack --setup");
+    print(`  bunx @uniquedivine/mcp-slack ${legacy.length ? "--migrate" : "--setup"}`);
     print();
     print(`${colors.dim}Prefer no local tokens? Hosted tier uses OAuth:${colors.reset}`);
     print(`${colors.dim}  https://mcp.revasserlabs.com${colors.reset}`);
@@ -411,6 +414,13 @@ async function main() {
     case '--status':
     case 'status':
       await showStatus();
+      return;
+    case '--migrate':
+      if (args.length > 1 && (args.length !== 3 || args[1] !== "--from" ||
+          !["file", "environment", "keychain"].includes(args[2]))) {
+        throw new Error("Usage: --migrate [--from file|environment|keychain]");
+      }
+      if (!await migrateLegacySlack(args[2])) print("No Slack credential migration was needed");
       return;
     case '--doctor':
     case 'doctor':
