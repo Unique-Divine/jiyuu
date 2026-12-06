@@ -197,3 +197,30 @@ fn migrates_the_default_directory_without_decrypting_or_overwriting() {
         SYNTHETIC
     );
 }
+
+#[test]
+fn put_if_absent_preserves_an_existing_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_encrypt-secrets"));
+    let directory = root.path().join("store");
+    let store = encrypt_secrets::Store::new(directory.clone());
+    for (bytes, success) in [(SYNTHETIC, true), (b"other".as_slice(), false)] {
+        let mut child = command(binary, &directory)
+            .args(["put", "--if-absent", "default"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), success);
+        if !success {
+            assert_eq!(
+                result.stderr,
+                b"encrypt-secrets: encrypted entry already exists\n"
+            );
+        }
+    }
+    assert_eq!(store.read("default").unwrap().as_slice(), SYNTHETIC);
+}
