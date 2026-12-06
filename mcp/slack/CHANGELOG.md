@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.2]
+
+- Port the Slack MCP server and its tooling to Bun TypeScript.
+- Add anonymized request and response fixtures for Slack reads and guarded writes.
+- Document CLI onboarding, encrypted profiles, and updates through `@latest`.
+
 ## [5.0.1]
 
 - Import an existing Slack login on first launch when the encrypted profile is missing.
