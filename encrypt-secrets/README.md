@@ -15,13 +15,12 @@ place.
 
 ## CLI
 
-The npm and Python packages install the native command for ARM64 and x86-64
+The npm package installs the native command for ARM64 and x86-64
 on macOS and Linux.
 
 ```sh
 bunx --package @uniquedivine/encrypt-secrets encrypt-secrets list
 npx --package @uniquedivine/encrypt-secrets encrypt-secrets list
-uvx --from uniquedivine-encrypt-secrets encrypt-secrets list
 ```
 
 The standalone command defaults to `$XDG_STATE_HOME/encrypt-secrets` or
@@ -40,15 +39,13 @@ verify it against `SHA256SUMS`, and install it as `encrypt-secrets` on your PATH
 
 Tag the merged commit as `encrypt-secrets/vVERSION`, matching the crate
 version. GitHub Actions builds and smoke-tests all four targets before
-publishing the native binaries, npm tarballs, wheels, and checksums.
+publishing the native binaries, npm tarballs and checksums.
 
 ### Registry Setup
 
 Use owner `Unique-Divine`, repository `jiyuu`, and workflow
-`encrypt-secrets-release.yml` for both registries. Leave the environment blank.
+`encrypt-secrets-release.yml` for npm. Leave the environment blank.
 
-- On [PyPI](https://pypi.org/manage/account/publishing/), add a pending trusted
-  publisher for `uniquedivine-encrypt-secrets`. Then dispatch `publish-pypi`.
 - For the first npm release, create a short-lived, stage-only token scoped to
   `@uniquedivine`. Add it to Jiyuu as the Actions secret
   `ENCRYPT_SECRETS_NPM_STAGE_TOKEN` and dispatch `stage-npm`. Approve the four
@@ -69,12 +66,11 @@ five packages. On a partial failure, dispatch only the missing packages using
 
 ```sh
 gh workflow run encrypt-secrets-release.yml --ref encrypt-secrets/v0.1.0 -f mode=stage-npm
-gh workflow run encrypt-secrets-release.yml --ref encrypt-secrets/v0.1.0 -f mode=publish-pypi
 gh workflow run encrypt-secrets-release.yml --ref encrypt-secrets/v0.1.0 -f mode=publish-npm
 ```
 
 The npm publish step skips versions that match the release tarball and fails
-if an existing version has different bytes. PyPI skips wheels already uploaded.
+if an existing version has different bytes.
 Keep the release assets for retries.
 
 ## Rust and Python
