@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool as stdioCall } from "../src/server.ts";
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
-import { slackAPI } from "../lib/slack-client.ts";
+import { clearUserCache, resolveUser, slackAPI } from "../lib/slack-client.ts";
 import fixtures from "./slack-wire.fixture.json";
 import { stubSlackApi } from "./slack-api-stub-fixture.ts";
 import { fixtureCredentialStore } from "./credential-store-fixture.ts";
@@ -92,5 +92,54 @@ test("full export reports threads that fail instead of implying completeness", a
     const result = await stdioCall(request("slack_get_full_conversation", { channel_id: channel }));
     expect(result.isError).toBeUndefined();
     expect(payload(result)).toMatchObject({ incomplete_threads: [ts], messages: [{ ts, replies: [] }] });
+  } finally { api.restore(); }
+});
+
+test("a transient user lookup cannot poison the display-name cache", async () => {
+  clearUserCache();
+  let attempts = 0;
+  const api = stubSlackApi({
+    "users.info": () => (++attempts === 1
+      ? { ok: false, error: "temporarily_unavailable" }
+      : { ok: true, user: { id: "U000000001", real_name: "Fixture User" } }),
+  });
+  try {
+    expect(await resolveUser("U000000001", { allowAutoRefresh: false })).toBe("U000000001");
+    expect(await resolveUser("U000000001", { allowAutoRefresh: false })).toBe("Fixture User");
+    expect(await resolveUser("U000000001", { allowAutoRefresh: false })).toBe("Fixture User");
+    expect(api.calls.length).toBe(2);
+  } finally {
+    api.restore();
+    clearUserCache();
+  }
+});
+
+test("a top-level send returns the result of its single Slack write", async () => {
+  const channel = fixtures.history.arguments.channel_id;
+  const ts = fixtures.thread.arguments.thread_ts;
+  const api = stubSlackApi({ "chat.postMessage": { ok: true, channel, ts, message: { ts, text: "Synthetic message" } } });
+  try {
+    const result = await stdioCall(request("slack_send_message", { channel_id: channel, text: "Synthetic message" }));
+    expect(result.isError).toBeUndefined();
+    expect(payload(result)).toEqual({ status: "sent", channel, ts, message: "Synthetic message" });
+    expect(api.calls).toEqual([{ method: "chat.postMessage", params: { channel, text: "Synthetic message" } }]);
+  } finally { api.restore(); }
+});
+
+test("full export follows a cursor without has_more and reports a repeated cursor", async () => {
+  const channel = fixtures.history.arguments.channel_id;
+  const api = stubSlackApi({
+    "conversations.history": params => ({
+      ok: true,
+      messages: params.cursor ? [] : [fixtures.thread.firstPage.messages[0]],
+      response_metadata: { next_cursor: "fixture-cursor" },
+    }),
+  });
+  try {
+    const result = await stdioCall(request("slack_get_full_conversation", {
+      channel_id: channel, include_threads: false,
+    }));
+    expect(payload(result)).toMatchObject({ incomplete_history: true, total_messages: 1 });
+    expect(api.calls.map(call => call.params.cursor)).toEqual([undefined, "fixture-cursor"]);
   } finally { api.restore(); }
 });

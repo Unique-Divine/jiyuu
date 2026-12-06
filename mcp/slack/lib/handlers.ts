@@ -391,6 +391,7 @@ export async function handleConversationsHistory(args: ToolArguments = {}) {
   const historyParams: HistoryParams = {
     channel: requiredString(args.channel_id, "channel_id"),
     limit: numericLimit(args.limit, 50),
+    cursor: optionalString(args.cursor),
     oldest: optionalString(args.oldest),
     latest: optionalString(args.latest),
     include_all_metadata: parseBool(args.include_all_metadata)
@@ -420,6 +421,7 @@ export async function handleConversationsHistory(args: ToolArguments = {}) {
         channel: requiredString(args.channel_id, "channel_id"),
         message_count: messages.length,
         has_more: result.has_more,
+        next_cursor: result.response_metadata?.next_cursor || undefined,
         messages
       }, null, 2)
     }]
@@ -437,6 +439,8 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
   const allMessages = [];
   let cursor: string | undefined;
   let hasMore = true;
+  let incompleteHistory = false;
+  const historyCursors = new Set<string>();
 
   // Fetch all messages with pagination
   while (hasMore && allMessages.length < maxMessages) {
@@ -489,9 +493,14 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
       allMessages.push(message);
     }
 
-    hasMore = Boolean(result.has_more && result.response_metadata?.next_cursor);
-    cursor = result.response_metadata?.next_cursor;
-    if (hasMore) await sleep(100);
+    cursor = result.response_metadata?.next_cursor || undefined;
+    if (cursor && historyCursors.has(cursor) || !cursor && result.has_more) {
+      incompleteHistory = true;
+      break;
+    }
+    if (cursor) historyCursors.add(cursor);
+    hasMore = Boolean(cursor);
+    if (hasMore && allMessages.length < maxMessages) await sleep(100);
   }
 
   // Sort chronologically
@@ -507,7 +516,8 @@ export async function handleGetFullConversation(args: ToolArguments = {}) {
       latest: optionalString(args.latest) ? formatTimestamp(optionalString(args.latest)) : "now"
     },
     messages: allMessages,
-    ...(incompleteThreads.length ? { incomplete_threads: incompleteThreads } : {})
+    ...(incompleteThreads.length ? { incomplete_threads: incompleteThreads } : {}),
+    ...(incompleteHistory ? { incomplete_history: true } : {})
   };
 
   // Save to file if requested (restricted to ~/.slack-mcp-exports/ for security)
@@ -595,10 +605,11 @@ export async function handleUsersInfo(args: ToolArguments = {}) {
  * Send message handler
  */
 export async function handleSendMessage(args: ToolArguments = {}) {
+  const threadTs = optionalString(args.thread_ts);
   const result = await slackAPI("chat.postMessage", {
     channel: requiredString(args.channel_id, "channel_id"),
     text: requiredString(args.text, "text"),
-    thread_ts: optionalString(args.thread_ts)
+    thread_ts: threadTs
   });
 
   return {
@@ -608,7 +619,7 @@ export async function handleSendMessage(args: ToolArguments = {}) {
         status: "sent",
         channel: result.channel,
         ts: result.ts,
-        thread_ts: requiredString(args.thread_ts, "thread_ts"),
+        thread_ts: threadTs,
         message: result.message?.text
       }, null, 2)
     }]

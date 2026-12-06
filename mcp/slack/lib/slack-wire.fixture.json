@@ -3,6 +3,7 @@
     "arguments": {
       "channel_id": "C000000001",
       "limit": 2,
+      "cursor": "previous-fixture-page",
       "oldest": "1700000000.000001",
       "include_rich_message_fields": true,
       "resolve_users": false
@@ -13,6 +14,7 @@
         "params": {
           "channel": "C000000001",
           "limit": 2,
+          "cursor": "previous-fixture-page",
           "oldest": "1700000000.000001",
           "include_all_metadata": false,
           "inclusive": true
@@ -35,6 +37,7 @@
       "channel": "C000000001",
       "message_count": 1,
       "has_more": true,
+      "next_cursor": "cursor-fixture",
       "messages": [
         {
           "ts": "1700000000.000001",

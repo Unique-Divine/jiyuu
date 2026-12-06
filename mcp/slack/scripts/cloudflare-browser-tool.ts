@@ -19,8 +19,8 @@ const ENDPOINTS = new Map([
 
 function usage() {
   console.error(`Usage:
-  node scripts/cloudflare-browser-tool.ts verify
-  node scripts/cloudflare-browser-tool.ts <mode> <url> [options]
+  bun scripts/cloudflare-browser-tool.ts verify
+  bun scripts/cloudflare-browser-tool.ts <mode> <url> [options]
 
 Modes:
   content     Rendered HTML

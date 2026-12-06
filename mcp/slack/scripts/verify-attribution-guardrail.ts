@@ -1,6 +1,6 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,18 @@ const ROOT = resolve(__dirname, "..");
 const WORKFLOW_PATH = resolve(ROOT, ".github", "workflows", "attribution-guardrail.yml");
 const REPORT_PATH = resolve(ROOT, "output", "release-health", "attribution-guardrail-check.md");
 
+const workflowRelativePath = ".github/workflows/attribution-guardrail.yml";
+if (!existsSync(WORKFLOW_PATH)) {
+  const importMetadataPath = resolve(ROOT, "IMPORT.json");
+  if (existsSync(importMetadataPath)) {
+    const metadata: unknown = JSON.parse(readFileSync(importMetadataPath, "utf8"));
+    if (metadata && typeof metadata === "object" && "excludedSourceFiles" in metadata &&
+        Array.isArray(metadata.excludedSourceFiles) && metadata.excludedSourceFiles.includes(workflowRelativePath)) {
+      console.log("The upstream attribution workflow is listed as excluded in IMPORT.json.");
+      process.exit(0);
+    }
+  }
+}
 const workflow = readFileSync(WORKFLOW_PATH, "utf8");
 
 const checks = [

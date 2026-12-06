@@ -212,7 +212,7 @@ builds the entrypoints to an ignored cache to catch import and syntax errors.
 
 HTTP and web modes run through `bun src/cli.ts http` and
 `bun src/cli.ts web`. [docs/WEB-API.md](docs/WEB-API.md) covers the web mode.
-The Dockerfile targets a Node image and is not a supported install path.
+The Dockerfile uses Bun. Build it from this directory with `docker build .`.
 
 Report issues in [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu/issues)
 with `mcp/slack` in the title.

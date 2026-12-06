@@ -7,6 +7,6 @@ startCommand:
     additionalProperties: false
   commandFunction: |-
     () => ({
-      command: 'node',
+      command: 'bun',
       args: ['src/server.ts']
     })

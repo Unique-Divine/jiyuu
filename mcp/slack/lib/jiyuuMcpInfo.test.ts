@@ -1,8 +1,8 @@
-import { resultText } from "../lib/tool-result-fixture.ts";
+import { resultText } from "./tool-result-fixture.ts";
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { JiyuuMcpInfo, formatNotice } from "../lib/jiyuuMcpInfo.ts"
+import { JiyuuMcpInfo, formatNotice } from "./jiyuuMcpInfo.ts"
 import { callTool } from "../src/server.ts"
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url))
@@ -56,7 +56,7 @@ test("the update notice rides on the first successful result only", async () => 
 })
 
 test("the Slack and Discord copies of jiyuuMcpInfo.ts are identical", () => {
-  const slack = fileURLToPath(new URL("../lib/jiyuuMcpInfo.ts", import.meta.url))
+  const slack = fileURLToPath(new URL("./jiyuuMcpInfo.ts", import.meta.url))
   const discord = fileURLToPath(new URL("../../discord/src/jiyuuMcpInfo.ts", import.meta.url))
   if (!existsSync(discord)) return // Outside the Jiyuu monorepo.
   expect(readFileSync(slack, "utf8")).toBe(readFileSync(discord, "utf8"))

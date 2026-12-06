@@ -6,13 +6,13 @@
  * applies each variant below, reads every message back with
  * conversations.history, deletes it, and writes the sanitized stored
  * `text` and `blocks` per variant as JSON. Used to capture
- * test/fixtures/message-markup-live.json (jiyuu issue 138).
+ * lib/message-markup-live.fixture.json (jiyuu issue 138).
  *
  * Dry run by default: prints the plan and touches nothing.
  *
  *   bun scripts/probe-message-markup.ts            # dry run
  *   bun scripts/probe-message-markup.ts --run      # post, read, delete
- *   bun scripts/probe-message-markup.ts --run --out test/fixtures/x.json
+ *   bun scripts/probe-message-markup.ts --run --out lib/message-markup.fixture.json
  *
  * The probe mentions the signed-in user (from auth.test) and one public
  * channel they belong to (from users.conversations). The saved JSON

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
@@ -21,7 +21,7 @@ for (const [relativePath, generated] of Object.entries(buildPublicPages())) {
 }
 
 if (hasMismatch) {
-  console.error("Run `node scripts/generate-public-pages.ts` and commit the updated outputs.");
+  console.error("Run `bun scripts/generate-public-pages.ts` and commit the updated outputs.");
   process.exit(1);
 }
 

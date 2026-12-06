@@ -246,6 +246,7 @@ app.get("/conversations/:id/history", authenticate, async (req, res) => {
       limit: safeParseInt(req.query.limit, 50),
       oldest: req.query.oldest,
       latest: req.query.latest,
+      cursor: req.query.cursor,
       resolve_users: req.query.resolve_users !== "false"
     });
     res.json(extractContent(result));

@@ -143,6 +143,10 @@ export const TOOLS = [
           type: "number",
           description: "Messages to fetch (max 100, default 50)"
         },
+        cursor: {
+          type: "string",
+          description: "Continue with the next_cursor returned by the previous history call"
+        },
         oldest: {
           type: "string",
           description: "Unix timestamp - get messages after this time (boundary timestamp included)"

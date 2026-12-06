@@ -14,7 +14,7 @@
     "slack-mcp-setup": "scripts/setup-wizard.ts"
   },
   "scripts": {
-    "test": "bun test ./lib ./src ./scripts",
+    "test": "bun test --isolate ./lib ./src ./scripts",
     "check:credentials": "bun check --strict --module preserve --moduleResolution bundler --target esnext lib/encrypted-credentials.ts lib/jiyuuMcpInfo.ts lib/setup-prompts.ts scripts/setup-wizard.ts scripts/token-cli.ts lib/encrypted-credentials.test.ts",
     "start": "bun src/server.ts",
     "http": "bun src/server-http.ts",

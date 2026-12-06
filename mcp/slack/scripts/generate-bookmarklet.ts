@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Prints a Chrome DevTools Console one-liner that extracts
  * Slack session tokens and copies them to clipboard as JSON.

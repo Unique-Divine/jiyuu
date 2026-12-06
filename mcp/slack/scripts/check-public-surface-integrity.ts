@@ -19,7 +19,7 @@ function semverLiterals(text: string) {
   return Array.from(text.matchAll(/\bv\d+\.\d+\.\d+\b/g), (match) => match[0]);
 }
 
-function runNode(args: string[]) {
+function runBun(args: string[]) {
   const result = spawnSync(process.execPath, args, {
     cwd: ROOT,
     encoding: "utf8",
@@ -104,7 +104,7 @@ function main() {
     `expected ${PUBLIC_METADATA.selfHostedToolCount}, found ${glamaMeta.features?.tools ?? "n/a"}`
   );
 
-  const cliVersionResult = runNode(["src/cli.ts", "--version"]);
+  const cliVersionResult = runBun(["src/cli.ts", "--version"]);
   check(
     results,
     "CLI version output",

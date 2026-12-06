@@ -97,6 +97,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        cursor: { type: "string", description: "Continue with Slack's next_cursor" },
         channel_id: { type: "string", description: "Channel or DM ID (e.g., D063M4403MW)" },
         limit: { type: "number", description: "Messages to fetch (max 100, default 50)" },
         oldest: { type: "string", description: "Unix timestamp - get messages after this time" },
@@ -355,7 +356,8 @@ async function handleToolCall(name: string, args: SlackObject, env: WorkerEnv, q
         const channelId = args.channel_id || args.channel;
         const result = await slackApi('conversations.history', {
           channel: channelId,
-          limit: numericLimit(args.limit, 50)
+          limit: numericLimit(args.limit, 50),
+          cursor: typeof args.cursor === "string" ? args.cursor : undefined
         }, token, cookie);
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       }

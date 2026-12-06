@@ -4,7 +4,6 @@
     "module": "Preserve",
     "moduleResolution": "Bundler",
     "strict": true,
-    "allowJs": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true,

@@ -12,7 +12,7 @@ link:
 
 # Run the Slack MCP tests with Bun.
 test:
-    bun test ./lib ./src ./scripts
+    bun test --isolate ./lib ./src ./scripts
 
 # Type-check the Slack package and validate entrypoint imports.
 check:

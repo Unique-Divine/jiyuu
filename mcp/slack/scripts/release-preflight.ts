@@ -136,7 +136,7 @@ function markerScanStep() {
   );
 }
 
-function runNodeStep(name: string, scriptPath: string, extraArgs: string[] = []) {
+function runBunStep(name: string, scriptPath: string, extraArgs: string[] = []) {
   const result = run(process.execPath, [scriptPath, ...extraArgs]);
   return stepResult(
     name,
@@ -237,16 +237,16 @@ function main() {
   const steps = [
     gitIdentityStep(),
     ownerAttributionStep(),
-    runNodeStep("Attribution guardrail regression", "scripts/verify-attribution-guardrail.ts"),
+    runBunStep("Attribution guardrail regression", "scripts/verify-attribution-guardrail.ts"),
     publicLanguageStep(),
     markerScanStep(),
-    runNodeStep("Generated public pages", "scripts/verify-generated-public-pages.ts"),
-    runNodeStep("Public surface integrity", "scripts/check-public-surface-integrity.ts"),
-    runNodeStep("Core verification", "scripts/verify-core.ts"),
-    runNodeStep("Web verification", "scripts/verify-web.ts"),
-    runNodeStep("Browser smoke", "scripts/browser-smoke.ts"),
-    runNodeStep("Install-flow verification", "scripts/verify-install-flow.ts"),
-    runNodeStep("Version parity", "scripts/check-version-parity.ts", ["--allow-propagation"])
+    runBunStep("Generated public pages", "scripts/verify-generated-public-pages.ts"),
+    runBunStep("Public surface integrity", "scripts/check-public-surface-integrity.ts"),
+    runBunStep("Core verification", "scripts/verify-core.ts"),
+    runBunStep("Web verification", "scripts/verify-web.ts"),
+    runBunStep("Browser smoke", "scripts/browser-smoke.ts"),
+    runBunStep("Install-flow verification", "scripts/verify-install-flow.ts"),
+    runBunStep("Version parity", "scripts/check-version-parity.ts", ["--allow-propagation"])
   ];
 
   const packSnapshot = npmPackSnapshot();
