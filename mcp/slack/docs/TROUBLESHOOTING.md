@@ -87,7 +87,7 @@ calls.
 
 ## HTTP Server Returns 503 or 401
 
-Endpoint `/mcp` on the HTTP server (`bun src/cli.js http`) requires a bearer
+Endpoint `/mcp` on the HTTP server (`bun src/cli.ts http`) requires a bearer
 token.
 
 - `503 http_auth_token_missing`: set `SLACK_MCP_HTTP_AUTH_TOKEN`.

@@ -20,9 +20,9 @@ import {
   tokenStoreDirectory,
   loadTokensReadOnly,
   validateTokens,
-} from "../lib/token-store.js";
+} from "../lib/token-store.ts";
 import { legacySlackSources, migrateLegacySlack } from "../lib/legacy-credentials.ts";
-import { RELEASE_VERSION } from "../lib/public-metadata.js";
+import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const IS_MACOS = platform() === 'darwin';
 const VERSION = RELEASE_VERSION;

@@ -9,22 +9,27 @@ Maintained by [Unique Divine](https://uniquedivine.com) in
 
 ## Install
 
-Requirements: [Bun](https://bun.sh) 1.4.3 or newer and a Slack account
-signed in through a browser. The published package installs the matching
-[`encrypt-secrets`](../../encrypt-secrets) executable for macOS or Linux.
-If the npm helper is missing, Slack checks PATH and then downloads and verifies the pinned Jiyuu binary.
-Store credentials once on each machine, then launch the server:
+On macOS or Linux, install [Bun](https://bun.sh) 1.4.3 or newer and sign in
+at <https://app.slack.com>. On macOS, leave Slack open in Chrome so the setup
+wizard can read the session. On Linux, the wizard prompts for the token and
+cookie. See [Manual Extraction](docs/SETUP.md#manual-extraction) for where to
+find them.
+
+For a fresh install, run setup once on each machine. If you're upgrading,
+see [Migrate an Existing Login](#migrate-an-existing-login).
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest --setup
-bunx @uniquedivine/mcp-slack@latest
 ```
 
-Setup stores credentials in the encrypted Slack MCP profile. CI in
-[Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu) builds and
-publishes `@uniquedivine/mcp-slack` to npm from this directory when its version
-changes on `main`. With tag `@latest`, command `bunx` checks npm at each
-launch and runs the newest release.
+The wizard verifies your Slack sign-in and saves the session in a local
+encrypted profile using [`encrypt-secrets`](../../encrypt-secrets). Slack MCP
+resolves the helper automatically. Your client config only needs the launch
+command below.
+
+Configure your client with `@latest` so `bunx` picks up new releases when the
+server restarts. After connecting, call `slack_health_check` to verify the Slack
+user and workspace.
 
 ### Claude Code
 
@@ -60,27 +65,22 @@ a project:
 
 ### Update
 
-Restart the MCP server in the client, or restart the client. In Claude Code,
-run `/mcp` and reconnect the server. Because the configuration names
-`@latest`, command `bunx` downloads any newer release on that launch, so the
-configuration needs no edit.
+Restart the MCP server in your client to pick up the latest release. In
+Claude Code, run `/mcp` and reconnect the server. Updates reuse your encrypted
+profile. Tool `mcp_info` reports the running version and profile availability.
 
-A configuration copied from an older version of this README names an exact
-version, such as `@uniquedivine/mcp-slack@4.5.3`, and keeps running that
-version. Replace the version with `@latest` once, then restart. In Claude Code,
+If your config pins a version, replace it with `@latest` once. In Claude Code,
 run `claude mcp remove slack`, then rerun the `claude mcp add` command above.
 
-When moving from the plaintext token file, run setup once on each machine.
-When the encrypted profile is missing, Slack MCP checks the launch environment
-and `~/.slack-mcp-tokens.json`. It verifies the login with Slack before writing
-the encrypted profile. An unchanged standalone legacy token file is removed
-after encrypted readback. Use `--doctor` to see which sources are present and
+### Migrate an Existing Login
+
+If the encrypted profile is missing at startup, Slack MCP checks the launch
+environment and `~/.slack-mcp-tokens.json`. It verifies the login with Slack
+before writing the encrypted profile. It reads back the profile before removing
+an unchanged legacy token file. Use `--doctor` to see which sources are present and
 `--migrate --from file` or `--migrate --from environment` if they disagree.
 On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
 items on request. Remove credentials from your client launcher after migration.
-
-Later updates reuse the encrypted profile. Tool `mcp_info` reports the
-running version and whether that profile is available.
 
 ## Tools
 
@@ -115,7 +115,7 @@ messages that you ask for by name. Keep both off your client's auto-allow list
 so that you confirm each call.
 
 The stdio server lists the `_unsafe` tools. The HTTP server
-(`bun src/cli.js http`) hides them unless environment variable
+(`bun src/cli.ts http`) hides them unless environment variable
 `SLACK_MCP_ENABLE_UNSAFE_TOOLS` is `true`, because HTTP clients may not prompt
 before a call.
 
@@ -132,19 +132,11 @@ with the tool, channel, timestamp, status, error code, and message age. The
 line never holds tokens, cookies, or message text.
 [Write Log](docs/API.md#write-log) lists the fields.
 
-## Authenticate
+## Refresh Your Slack Session
 
-The server uses your browser session tokens: an `xoxc-` token and the `xoxd-`
-value of cookie `d`. Run the setup helper, which stores them outside the
-source tree:
-
-```sh
-bunx @uniquedivine/mcp-slack@latest --setup
-```
-
-The encrypted profile lives at
-`${BOKU_HOME:-~/.boku}/slack-mcp/secrets`. After setup and a successful Slack
-read, remove the legacy `~/.slack-mcp-tokens.json` if present.
+The encrypted profile lives at `${BOKU_HOME:-~/.boku}/slack-mcp/secrets`.
+It holds the `xoxc-` token and the `xoxd-` value of cookie `d` from your Slack
+browser session.
 
 Slack rotates session tokens every one to two weeks. On macOS, the server
 reads fresh tokens from Chrome in three cases:
@@ -160,7 +152,7 @@ reads fresh tokens from Chrome in three cases:
 Each case needs Chrome running with a signed-in Slack tab at `app.slack.com`.
 Fresh credentials replace the encrypted profile after Slack verifies them.
 
-Chrome auto-refresh runs only on macOS. On Linux, Windows, and WSL, refresh by
+Chrome auto-refresh runs only on macOS. On Linux, including WSL, refresh by
 hand when a tool returns `invalid_auth` or `slack_auth_expired`:
 
 1. Sign in to Slack at <https://app.slack.com> in a browser.
@@ -192,7 +184,7 @@ package executables at this checkout. Then configure the client:
 }
 ```
 
-For a direct source launch, run `bun` with the absolute path to `src/cli.js`.
+For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
 Restart the MCP connection after you relink or change code. Check the
 connected Slack identity with `slack_health_check` before you write.
 
@@ -210,9 +202,9 @@ handler parity, rich message fields, edit and delete guards, the write log,
 and authentication errors without sending Slack messages. Recipe `check`
 builds the entrypoints to an ignored cache to catch import and syntax errors.
 
-HTTP and web modes run through `bun src/cli.js http` and
-`bun src/cli.js web`. [docs/WEB-API.md](docs/WEB-API.md) covers the web mode.
-The Dockerfile targets a Node image and is not a supported install path.
+HTTP and web modes run through `bun src/cli.ts http` and
+`bun src/cli.ts web`. [docs/WEB-API.md](docs/WEB-API.md) covers the web mode.
+The Dockerfile uses Bun. Build it from this directory with `docker build .`.
 
 Report issues in [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu/issues)
 with `mcp/slack` in the title.

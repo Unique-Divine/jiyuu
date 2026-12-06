@@ -1,9 +1,9 @@
 # Web API Reference
 
-The web server (`bun src/cli.js web`) serves a local dashboard and REST
+The web server (`bun src/cli.ts web`) serves a local dashboard and REST
 endpoints for reading Slack, sending messages, marking conversations read,
 and adding or removing reactions. It doesn't expose the edit and delete tools.
-For MCP over HTTP, use `bun src/cli.js http` instead.
+For MCP over HTTP, use `bun src/cli.ts http` instead.
 
 ## Start the Server
 
