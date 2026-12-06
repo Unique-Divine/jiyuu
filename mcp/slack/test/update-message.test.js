@@ -169,7 +169,7 @@ test("refuses an 8-day-old message before any Slack call and names the unsafe to
 test("refuses with session_changed when the token rotates during the guard", async () => {
   stub = stubSlackApi(slackWithMessage({}, {
     "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
+      stub.setToken("xoxc-test-other-session")
       return { ok: true, messages: [{ ts: TS, user: SELF, text: OLD_TEXT }] }
     },
   }))
@@ -192,7 +192,7 @@ test("a landed edit with a lost response, then a session swap, reports outcome_u
       landed = true
       // Another call swaps the session while slackAPI sleeps before retrying.
       setTimeout(() => {
-        process.env.SLACK_TOKEN = "xoxc-test-other-session"
+        stub.setToken("xoxc-test-other-session")
       }, 50)
       const err = new Error("socket hang up")
       err.code = "ECONNRESET"
@@ -342,7 +342,7 @@ test("slack_update_message_unsafe still requires a matching expected_text", asyn
 test("slack_update_message_unsafe still refuses a session swapped during the guard", async () => {
   stub = stubSlackApi(slackWithMessage({}, {
     "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-other-session"
+      stub.setToken("xoxc-test-other-session")
       return {
         ok: true,
         messages: [{ ts: UNSAFE_OLD_TS, user: SELF, text: OLD_TEXT }],

@@ -25,7 +25,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { loadTokensReadOnly } from "../lib/token-store.js";
+import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.js";
 import { RELEASE_VERSION } from "../lib/public-metadata.js";
 import { checkTokenHealth } from "../lib/slack-client.js";
 import { TOOLS } from "../lib/tools.js";
@@ -113,6 +113,7 @@ export const mcpInfo = new JiyuuMcpInfo(
   "slack",
   fileURLToPath(new URL("..", import.meta.url)),
   ["SLACK_"],
+  { details: () => ({ credentials: credentialStatus() }) },
 );
 
 // Initialize server

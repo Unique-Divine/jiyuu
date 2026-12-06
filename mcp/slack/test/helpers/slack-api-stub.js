@@ -1,16 +1,8 @@
-/**
- * Slack Web API stub for handler tests.
- *
- * Function `slackAPI` in lib/slack-client.js reads credentials from
- * SLACK_TOKEN and SLACK_COOKIE, then POSTs to https://slack.com/api/<method>
- * with the global `fetch`. This stub sets placeholder credentials and swaps
- * `fetch` for one that answers each Slack method from a table, so handler
- * tests run the real client code without network access. Call `restore` in
- * `afterEach` to put the original `fetch` and environment back.
- */
+import { saveTokens } from "../../lib/encrypted-credentials.ts"
+import { fixtureCredentialStore } from "./credential-store.ts"
 
-const PLACEHOLDER_TOKEN = "xoxc-test-placeholder"
-const PLACEHOLDER_COOKIE = "xoxd-test-placeholder"
+export const PLACEHOLDER_TOKEN = "xoxc-test-placeholder"
+export const PLACEHOLDER_COOKIE = "xoxd-test-placeholder"
 
 /**
  * @param {Record<string, object | ((params: object) => object)>} responses
@@ -19,12 +11,10 @@ const PLACEHOLDER_COOKIE = "xoxd-test-placeholder"
  */
 export function stubSlackApi(responses) {
   const originalFetch = globalThis.fetch
-  const originalToken = process.env.SLACK_TOKEN
-  const originalCookie = process.env.SLACK_COOKIE
+  const restoreStore = fixtureCredentialStore()
   const calls = []
 
-  process.env.SLACK_TOKEN = PLACEHOLDER_TOKEN
-  process.env.SLACK_COOKIE = PLACEHOLDER_COOKIE
+  saveTokens(PLACEHOLDER_TOKEN, PLACEHOLDER_COOKIE)
 
   globalThis.fetch = async (url, init = {}) => {
     const method = String(url).replace("https://slack.com/api/", "")
@@ -43,10 +33,10 @@ export function stubSlackApi(responses) {
 
   return {
     calls,
+    setToken(token) { saveTokens(token, PLACEHOLDER_COOKIE) },
     restore() {
       globalThis.fetch = originalFetch
-      restoreEnv("SLACK_TOKEN", originalToken)
-      restoreEnv("SLACK_COOKIE", originalCookie)
+      restoreStore()
     },
   }
 }
@@ -57,12 +47,4 @@ function parseBody(init) {
     return JSON.parse(init.body || "{}")
   }
   return Object.fromEntries(new URLSearchParams(init.body || ""))
-}
-
-function restoreEnv(key, value) {
-  if (value === undefined) {
-    delete process.env[key]
-  } else {
-    process.env[key] = value
-  }
 }

@@ -9,8 +9,7 @@ short version.
 - Bun 1.4.3 or newer.
 - A Slack account signed in at `app.slack.com` in a browser.
 - On macOS only: Google Chrome, for automatic token extraction and refresh.
-  The server also stores tokens in the macOS Keychain. Other platforms use the
-  token file.
+- Bash and the current Boku `local-secret-store` executable on PATH.
 
 ## 1. Install
 
@@ -75,8 +74,8 @@ checkout, `bun run tokens:auto` runs the macOS extraction and
    ```
 
 5. Copy the result. It starts with `xoxc-`.
-6. Paste both values into `--setup`, or set environment variables
-   `SLACK_TOKEN` and `SLACK_COOKIE`.
+6. Paste both values into the hidden prompts in `--setup`. The wizard saves
+   the validated pair in the encrypted profile for this machine.
 
 Slack rotates these tokens every one to two weeks. Off macOS, repeat these
 steps when a tool returns `invalid_auth` or `slack_auth_expired`.
@@ -115,10 +114,9 @@ Call tool `slack_health_check`. It returns your user and team names.
 ## Keep Tokens Fresh While the Client Is Closed (macOS)
 
 While it runs on macOS, the server checks token health every 4 hours. It reads
-new tokens from Chrome only when the token file is more than 10 days old, or
+new tokens from Chrome when the stored credentials are more than 10 days old, or
 when a read or send fails with `invalid_auth` or `token_expired`; edit and
-delete tools don't retry. Neither path helps when `SLACK_TOKEN` and
-`SLACK_COOKIE` are set, because those win over the token file. If no client
+delete tools don't retry. If no client
 runs the server for a week or two, the tokens can expire before either case
 happens. A LaunchAgent can run the refresh twice a day
 whenever Chrome is open with a Slack tab.

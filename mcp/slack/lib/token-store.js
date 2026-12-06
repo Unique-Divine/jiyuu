@@ -1,21 +1,20 @@
-/**
- * Token Storage Module
- *
- * Multi-layer token persistence:
- * 1. Environment variables (highest priority)
- * 2. Token file (~/.slack-mcp-tokens.json)
- * 3. macOS Keychain (most secure)
- * 4. Chrome auto-extraction (fallback)
- */
-
-import { readFileSync, writeFileSync, existsSync, renameSync, unlinkSync, rmSync, chmodSync, copyFileSync, mkdtempSync, statSync, readdirSync } from "fs";
-import { homedir, platform, tmpdir } from "os";
-import { join } from "path";
+/** Slack browser credentials and encrypted persistence. */
+import { readFileSync, existsSync, rmSync, copyFileSync, mkdtempSync, statSync, readdirSync } from "node:fs";
+import { homedir, platform, tmpdir } from "node:os";
+import { join } from "node:path";
 import { execFileSync } from "child_process";
 import { pbkdf2Sync, createDecipheriv } from "crypto";
 
-const TOKEN_FILE = join(homedir(), ".slack-mcp-tokens.json");
-const KEYCHAIN_SERVICE = "slack-mcp-server";
+export {
+  clearTokens,
+  credentialStatus,
+  loadTokensReadOnly,
+  saveAutoHealTelemetry,
+  saveTokens,
+  saveVerifiedTokens,
+  tokenStoreDirectory,
+  validateTokens,
+} from "./encrypted-credentials.ts";
 
 // Platform detection
 const IS_MACOS = platform() === 'darwin';
@@ -29,113 +28,6 @@ const XOXC_TOKEN_RE = /xoxc-[0-9]+-[0-9]+-[0-9]+-[a-f0-9]{20,}/g;
 // Refresh lock to prevent concurrent extraction attempts
 let refreshInProgress = null;
 let lastExtractionError = null;
-
-// ============ Keychain Storage (macOS only) ============
-
-export function getFromKeychain(key) {
-  if (!IS_MACOS) return null; // Keychain is macOS-only
-  try {
-    const result = execFileSync(
-      "security",
-      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", key, "-w"],
-      { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-    );
-    return result.trim();
-  } catch (e) {
-    return null;
-  }
-}
-
-export function saveToKeychain(key, value) {
-  if (!IS_MACOS) return false; // Keychain is macOS-only
-  try {
-    // Delete existing entry
-    try {
-      execFileSync("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", key], { stdio: 'pipe' });
-    } catch (e) { /* ignore */ }
-
-    // Add new entry
-    execFileSync("security", ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", key, "-w", value], { stdio: 'pipe' });
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-// ============ File Storage ============
-
-export function getFromFile() {
-  if (!existsSync(TOKEN_FILE)) return null;
-  try {
-    const data = JSON.parse(readFileSync(TOKEN_FILE, "utf-8"));
-    return {
-      token: data.SLACK_TOKEN,
-      cookie: data.SLACK_COOKIE,
-      updatedAt: data.updated_at || data.UPDATED_AT || null,
-      lastAutoHealAttempt: data.last_auto_heal_attempt || null,
-      lastAutoHealError: data.last_auto_heal_error || null,
-      stuckSince: data.stuck_since || null
-    };
-  } catch (e) {
-    return null;
-  }
-}
-
-/**
- * Persist auto-heal telemetry into the token file.
- * Best-effort: silent on failure (tokens are more important than metadata).
- * error === null indicates a successful auto-heal; any non-null string is an
- * error code (e.g. "apple_events_javascript_disabled"). When the error code
- * changes, stuck_since is reset; when it stays the same across attempts,
- * stuck_since is preserved so downstream consumers can detect a long-running
- * stuck state.
- */
-export function saveAutoHealTelemetry({ attemptAt, error }) {
-  if (!existsSync(TOKEN_FILE)) return;
-  try {
-    const data = JSON.parse(readFileSync(TOKEN_FILE, "utf-8"));
-    data.last_auto_heal_attempt = attemptAt;
-    if (error) {
-      if (data.last_auto_heal_error !== error) {
-        data.stuck_since = attemptAt;
-      }
-      data.last_auto_heal_error = error;
-    } else {
-      data.last_auto_heal_error = null;
-      data.stuck_since = null;
-    }
-    atomicWriteSync(TOKEN_FILE, JSON.stringify(data, null, 2));
-  } catch (e) {
-    // Silent: telemetry must never break the auto-heal hot path.
-  }
-}
-
-/**
- * Atomic write to prevent file corruption from concurrent writes
- */
-function atomicWriteSync(filePath, content) {
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tempPath, content);
-    if (IS_MACOS || platform() === 'linux') {
-      try { chmodSync(tempPath, 0o600); } catch {}
-    }
-    renameSync(tempPath, filePath); // Atomic on POSIX systems
-  } catch (e) {
-    // Clean up temp file on error
-    try { unlinkSync(tempPath); } catch {}
-    throw e;
-  }
-}
-
-export function saveToFile(token, cookie) {
-  const data = {
-    SLACK_TOKEN: token,
-    SLACK_COOKIE: cookie,
-    updated_at: new Date().toISOString()
-  };
-  atomicWriteSync(TOKEN_FILE, JSON.stringify(data, null, 2));
-}
 
 // ============ Chrome Extraction ============
 
@@ -451,7 +343,7 @@ function extractFromChromeInternal() {
     lastExtractionError = {
       code: "unsupported_platform",
       message: "Chrome auto-extraction is only available on macOS.",
-      detail: "Use manual token setup on this platform, or set SLACK_TOKEN and SLACK_COOKIE env vars."
+      detail: "Run slack-mcp --setup to save fresh credentials."
     };
     return null;
   }
@@ -561,81 +453,3 @@ export function getLastExtractionError() {
 export function isAutoRefreshAvailable() {
   return IS_MACOS;
 }
-
-// ============ Main Token Loader ============
-
-function getStoredTokens() {
-  if (process.env.SLACK_TOKEN && process.env.SLACK_COOKIE) {
-    return {
-      token: process.env.SLACK_TOKEN,
-      cookie: process.env.SLACK_COOKIE,
-      source: "environment"
-    };
-  }
-
-  const fileTokens = getFromFile();
-  if (fileTokens?.token && fileTokens?.cookie) {
-    return {
-      token: fileTokens.token,
-      cookie: fileTokens.cookie,
-      source: "file",
-      updatedAt: fileTokens.updatedAt,
-      lastAutoHealAttempt: fileTokens.lastAutoHealAttempt,
-      lastAutoHealError: fileTokens.lastAutoHealError,
-      stuckSince: fileTokens.stuckSince
-    };
-  }
-
-  const keychainToken = getFromKeychain("token");
-  const keychainCookie = getFromKeychain("cookie");
-  if (keychainToken && keychainCookie) {
-    return {
-      token: keychainToken,
-      cookie: keychainCookie,
-      source: "keychain"
-    };
-  }
-
-  return null;
-}
-
-export function loadTokensReadOnly() {
-  return getStoredTokens();
-}
-
-export function loadTokens(forceRefresh = false, logger = console, options = {}) {
-  const { autoExtract = true } = options;
-  if (!forceRefresh) {
-    const storedTokens = getStoredTokens();
-    if (storedTokens) return storedTokens;
-  }
-
-  if (!autoExtract) return null;
-
-  logger.error?.("Attempting Chrome auto-extraction...");
-  const chromeTokens = extractFromChrome();
-  if (chromeTokens) {
-    logger.error?.("Successfully extracted tokens from Chrome!");
-    saveTokens(chromeTokens.token, chromeTokens.cookie);
-    return {
-      token: chromeTokens.token,
-      cookie: chromeTokens.cookie,
-      source: "chrome-auto"
-    };
-  }
-
-  if (lastExtractionError?.code === "apple_events_javascript_disabled") {
-    logger.error?.(lastExtractionError.message);
-    logger.error?.(lastExtractionError.detail);
-  }
-
-  return null;
-}
-
-export function saveTokens(token, cookie) {
-  saveToFile(token, cookie);
-  saveToKeychain("token", token);
-  saveToKeychain("cookie", cookie);
-}
-
-export { TOKEN_FILE, KEYCHAIN_SERVICE };

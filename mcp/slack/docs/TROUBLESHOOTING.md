@@ -29,12 +29,8 @@ credentials.
 **Cause:** Slack rotates browser session tokens (`xoxc-` and `xoxd-`) every
 one to two weeks.
 
-The server looks for tokens in this order:
-
-1. Environment variables `SLACK_TOKEN` and `SLACK_COOKIE`.
-2. File `~/.slack-mcp-tokens.json`.
-3. The macOS Keychain.
-4. Chrome extraction, on macOS only.
+Use `--doctor` to check the encrypted Slack profile and verify Slack auth.
+Install the current Boku `local-secret-store` executable before running setup.
 
 **Fix on macOS:** With Slack open in a Chrome tab, call tool
 `slack_refresh_tokens`, or run
@@ -44,9 +40,6 @@ The server looks for tokens in this order:
 Slack in a browser, run `bunx @uniquedivine/mcp-slack@latest --setup`, and paste
 fresh values. [Manual Extraction](SETUP.md#manual-extraction) shows where to
 find them. Then reconnect the MCP server.
-
-If `SLACK_TOKEN` and `SLACK_COOKIE` are set, they win over the token file.
-Update both or unset both; `--setup` alone has no effect while they are set.
 
 ## Edit or Delete Refused
 

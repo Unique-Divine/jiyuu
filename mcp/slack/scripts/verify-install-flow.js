@@ -5,8 +5,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { saveTokens } from "../lib/encrypted-credentials.ts";
+import { fixtureCredentialStore } from "../test/helpers/credential-store.ts";
 
-const PKG = "@jtalk22/slack-mcp";
+const PKG = "@uniquedivine/mcp-slack";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const strictPublished = process.argv.includes("--strict-published");
 const PUBLISHED_SPEC = `${PKG}@latest`;
@@ -72,7 +74,7 @@ function printResult(label, result) {
 }
 
 function runLocalSetupStatus(options = {}) {
-  const result = spawnSync("node", [join(repoRoot, "scripts/setup-wizard.js"), "--status"], {
+  const result = spawnSync("bun", [join(repoRoot, "scripts/setup-wizard.ts"), "--status"], {
     cwd: repoRoot,
     env: options.env,
     encoding: "utf8",
@@ -80,7 +82,7 @@ function runLocalSetupStatus(options = {}) {
   });
 
   return {
-    args: "node scripts/setup-wizard.js --status",
+    args: "bun scripts/setup-wizard.ts --status",
     status: result.status,
     stdout: (result.stdout || "").trim(),
     stderr: (result.stderr || "").trim(),
@@ -89,7 +91,7 @@ function runLocalSetupStatus(options = {}) {
 }
 
 function runLocalDoctor(options = {}) {
-  const result = spawnSync("node", [join(repoRoot, "scripts/setup-wizard.js"), "--doctor"], {
+  const result = spawnSync("bun", [join(repoRoot, "scripts/setup-wizard.ts"), "--doctor"], {
     cwd: repoRoot,
     env: options.env,
     encoding: "utf8",
@@ -97,7 +99,7 @@ function runLocalDoctor(options = {}) {
   });
 
   return {
-    args: "node scripts/setup-wizard.js --doctor",
+    args: "bun scripts/setup-wizard.ts --doctor",
     status: result.status,
     stdout: (result.stdout || "").trim(),
     stderr: (result.stderr || "").trim(),
@@ -107,6 +109,7 @@ function runLocalDoctor(options = {}) {
 
 function main() {
   const testHome = mkdtempSync(join(tmpdir(), "slack-mcp-install-check-"));
+  const restoreStore = fixtureCredentialStore();
 
   // Force a clean environment so --status reflects missing credentials.
   const env = { ...process.env, HOME: testHome, USERPROFILE: testHome };
@@ -188,13 +191,14 @@ function main() {
     const localDoctorInvalidResult = runLocalDoctor({ env: invalidEnv });
     printResult("local-doctor-invalid", localDoctorInvalidResult);
     assert(
-      localDoctorInvalidResult.status === 2,
-      "Expected local --doctor to exit 2 when credentials are invalid",
+      localDoctorInvalidResult.status === 1,
+      "Expected local --doctor to ignore legacy environment credentials",
       localDoctorInvalidResult.stderr || localDoctorInvalidResult.stdout,
     );
 
+    saveTokens("xoxc-synthetic-token", "xoxd-synthetic-cookie");
     const runtimeEnv = {
-      ...invalidEnv,
+      ...env,
       SLACK_MCP_AUTH_TEST_URL: "http://127.0.0.1:9/auth.test"
     };
     const localDoctorRuntimeResult = runLocalDoctor({ env: runtimeEnv });
@@ -207,6 +211,7 @@ function main() {
 
     console.log("\nInstall flow verification passed.");
   } finally {
+    restoreStore();
     rmSync(testHome, { recursive: true, force: true });
   }
 }

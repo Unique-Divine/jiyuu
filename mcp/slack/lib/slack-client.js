@@ -10,8 +10,8 @@
  */
 
 import {
-  loadTokens,
-  saveTokens,
+  loadTokensReadOnly,
+  saveVerifiedTokens,
   extractFromChrome,
   getLastExtractionError,
   saveAutoHealTelemetry,
@@ -108,7 +108,7 @@ const userCache = new LRUCache(USER_CACHE_MAX_SIZE, USER_CACHE_TTL);
  * auto-heal can't run.
  */
 export function manualRefreshAdvice(platformName = osPlatform()) {
-  return `Auto-refresh only runs on macOS, not ${platformName}. To refresh by hand, sign in to Slack in your browser, then run bunx @uniquedivine/mcp-slack --setup, or update SLACK_TOKEN and SLACK_COOKIE.`;
+  return `Auto-refresh only runs on macOS, not ${platformName}. To refresh by hand, sign in to Slack in your browser, then run bunx @uniquedivine/mcp-slack --setup.`;
 }
 
 /**
@@ -125,8 +125,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
     platformName = osPlatform(),
     creds: injectedCreds
   } = options;
-  const silentLogger = { error: () => {}, warn: () => {}, log: () => {} };
-  const creds = injectedCreds ?? loadTokens(false, silentLogger, { autoExtract: false });
+  const creds = injectedCreds ?? loadTokensReadOnly({ telemetry: true });
 
   if (!creds) {
     return {
@@ -145,7 +144,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
     ? Math.round(tokenAge / (60 * 60 * 1000) * 10) / 10
     : null;
 
-  // Read auto-heal telemetry (only populated when source is "file"). Where
+  // Read auto-heal telemetry (populated when credential health has been checked). Where
   // auto-heal can't run, older telemetry such as unsupported_platform isn't
   // a failure, so it's ignored.
   let lastAutoHealAttempt = autoHealAvailable ? creds.lastAutoHealAttempt || null : null;
@@ -160,7 +159,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
 
     const newTokens = extractFromChrome();
     if (newTokens) {
-      saveTokens(newTokens.token, newTokens.cookie);
+      await saveVerifiedTokens(newTokens.token, newTokens.cookie);
       saveAutoHealTelemetry({ attemptAt, error: null });
       logger.error?.('Proactively refreshed tokens from Chrome');
       return {
@@ -243,7 +242,7 @@ export async function checkTokenHealth(logger = console, options = {}) {
 export async function slackAPI(method, params = {}, options = {}) {
   const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken, allowAutoRefresh = true } = options;
 
-  const creds = loadTokens(false, logger, { autoExtract: allowAutoRefresh });
+  const creds = loadTokensReadOnly();
   if (!creds) {
     throw new Error("No credentials available. Run bunx @uniquedivine/mcp-slack --setup or open Slack in Chrome.");
   }
@@ -347,7 +346,7 @@ export async function slackAPI(method, params = {}, options = {}) {
       const attemptAt = new Date().toISOString();
       const chromeTokens = extractFromChrome();
       if (chromeTokens) {
-        saveTokens(chromeTokens.token, chromeTokens.cookie);
+        await saveVerifiedTokens(chromeTokens.token, chromeTokens.cookie);
         saveAutoHealTelemetry({ attemptAt, error: null });
         // Retry the request
         return slackAPI(method, params, { ...options, retryOnAuthFail: false });
