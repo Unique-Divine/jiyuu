@@ -55,7 +55,14 @@ from sanitize import (
     sanitize_user_content,
 )
 from telegram_mcp import call_history
-from telegram_mcp.session_store import Profile, State, StoreError, read_profile, valid_name
+from telegram_mcp.install_guard import _project_root_declares_distribution_name
+from telegram_mcp.session_store import (
+    Profile,
+    State,
+    StoreError,
+    read_profile,
+    valid_name,
+)
 from telegram_mcp.client_identity import client_identity_kwargs
 from telegram_mcp.request_policy import (
     CLIENT_FLOOD_SLEEP_THRESHOLD,
@@ -122,13 +129,19 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
     return None
 
 
-STORED_ONLY = os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
+# Published wheels always load encrypted profiles. Source checkouts retain the
+# existing environment fixtures and explicit opt-in for migration testing.
+STORED_ONLY = (
+    not _project_root_declares_distribution_name(Path(__file__).resolve().parents[1])
+    or bool(os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip())
+    or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
+)
 if not STORED_ONLY:
     load_dotenv()
 
 _stored_names = os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip()
 if STORED_ONLY and not _stored_names:
-    raise StoreError("Set TELEGRAM_STORED_ACCOUNTS to start in encrypted-only mode")
+    _stored_names = "default"
 STORED_STATE: State | None = State.discover() if _stored_names else None
 STORED_PROFILES: dict[str, Profile] = {}
 if STORED_STATE is not None:

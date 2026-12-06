@@ -4,6 +4,7 @@
 import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
+import { credentialFixture } from "./encryptedCredentials.js"
 
 export interface RunningEntrypoint {
   port: number
@@ -36,6 +37,7 @@ export function startHttpEntrypoint(
   env: Record<string, string> = {},
   args: string[] = [],
   bunArgs: string[] = [],
+  token?: string,
 ): RunningEntrypoint {
   const workDir = mkdtempSync(join(tmpdir(), "mcp-discord-http-"))
   const port = freePort()
@@ -54,7 +56,7 @@ export function startHttpEntrypoint(
     {
       cwd: workDir,
       env: {
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...credentialFixture(workDir, token),
         HOME: workDir,
         // Keep tests off the npm registry.
         JIYUU_MCP_NO_UPDATE_CHECK: "1",

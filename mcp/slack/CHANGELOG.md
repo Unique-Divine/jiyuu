@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.1]
+
+- Import an existing Slack login on first launch when the encrypted profile is missing.
+
+## [5.0.0]
+
+- Store browser credentials with Boku's `encrypt-secrets`. Run setup
+  on each machine before updating clients to this release.
+- Report encrypted profile availability through `mcp_info`.
+
 ## [4.7.0] - 2026-12-06
 
 ### Added

@@ -147,14 +147,26 @@ jobs:
             - justfile
             discord:
             - mcp/discord/**
+            - mcp/encrypt-secrets-version.json
+            - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             slack:
             - mcp/slack/**
+            - mcp/encrypt-secrets-version.json
+            - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             telegram:
             - mcp/telegram/**
+            - mcp/encrypt-secrets-version.json
+            - mcp/scripts/stage-encrypt-secrets.py
+            - mcp/scripts/encrypt-secrets-helper.ts
+            - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
             - justfile
             python_mcp:
@@ -1031,7 +1043,10 @@ jobs:
       # tarball with npm, which handles the trusted-publishing exchange.
       - name: Pack
         if: steps.version.outputs.publish == 'true'
-        run: bun pm pack
+        run: |
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/stage-encrypt-secrets.py" discord
+          bun pm pack
       # A publish that fails because an earlier run already published this
       # version passes; registry_release.py asks the registry to decide.
       - name: Publish
@@ -1093,7 +1108,10 @@ jobs:
       # tarball with npm, which handles the trusted-publishing exchange.
       - name: Pack
         if: steps.version.outputs.publish == 'true'
-        run: bun pm pack
+        run: |
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/stage-encrypt-secrets.py" slack
+          bun pm pack
       # A publish that fails because an earlier run already published this
       # version passes; registry_release.py asks the registry to decide.
       - name: Publish
@@ -1134,7 +1152,9 @@ jobs:
       # Build first: the check compares these filenames with PyPI's, so a
       # version with only some of its files uploaded still publishes.
       - name: Build sdist and wheel
-        run: uv build --out-dir dist
+        run: |
+          python3 "$GITHUB_WORKSPACE/mcp/scripts/sync-encrypt-secrets.py" --check
+          uv build --out-dir dist
       - name: Check whether this version is already on PyPI
         id: version
         run: |

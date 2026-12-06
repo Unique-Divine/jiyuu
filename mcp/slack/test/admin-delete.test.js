@@ -158,7 +158,7 @@ test.each(["blocks", "attachments", "files"])(
 test("a session swap after target read cannot reach chat.delete", async () => {
   mock({
     "conversations.history": () => {
-      process.env.SLACK_TOKEN = "xoxc-test-replacement"
+      stub.setToken("xoxc-test-replacement")
       return {
         ok: true,
         messages: [

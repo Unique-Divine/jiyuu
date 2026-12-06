@@ -5,7 +5,9 @@
 #
 # Usage:
 #   docker build -t slack-mcp-server .
-#   docker run -e SLACK_TOKEN=xoxc-... -e SLACK_COOKIE=xoxd-... slack-mcp-server --version
+#   docker run --rm slack-mcp-server --version
+# For authenticated use, mount a Linux Alpine-compatible encrypt-secrets
+# executable on PATH and the provisioned encrypted Slack profile into BOKU_HOME.
 
 FROM node:26-alpine
 
@@ -24,7 +26,8 @@ WORKDIR /app
 
 # Install production dependencies for the exact checked-out source
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN apk add --no-cache bash \
+    && npm ci --omit=dev && npm cache clean --force
 
 # Copy runtime sources
 COPY src ./src
@@ -37,7 +40,7 @@ COPY smithery.yaml ./smithery.yaml
 COPY README.md ./README.md
 COPY LICENSE ./LICENSE
 
-# Runtime env (credentials passed via docker run -e)
+# Runtime mode
 ENV NODE_ENV="production"
 
 # MCP servers communicate via stdio

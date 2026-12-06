@@ -7,26 +7,28 @@
  * - Auto-extracts tokens on macOS
  * - Guides manual entry on Linux/Windows
  * - Validates tokens against Slack API
- * - Saves to ~/.slack-mcp-tokens.json
+ * - Saves to the encrypted local store
  */
 import { platform } from "os"
-import * as readline from "readline"
+import {
+  legacySlackSources,
+  migrateLegacySlack,
+} from "../lib/legacy-credentials.ts"
 import { RELEASE_VERSION } from "../lib/public-metadata.js"
+import { createSetupPrompts, type SetupPrompts } from "../lib/setup-prompts.ts"
 import {
   extractFromChrome,
-  getFromFile,
-  getFromKeychain,
   getLastExtractionError,
   isAutoRefreshAvailable,
+  loadTokensReadOnly,
   saveTokens,
-  TOKEN_FILE,
+  tokenStoreDirectory,
+  validateTokens,
 } from "../lib/token-store.js"
 
 const IS_MACOS = platform() === "darwin"
 const VERSION = RELEASE_VERSION
 const MIN_NODE_MAJOR = 20
-const AUTH_TEST_URL =
-  process.env.SLACK_MCP_AUTH_TEST_URL || "https://slack.com/api/auth.test"
 
 // ANSI colors
 const colors = {
@@ -44,7 +46,7 @@ function print(msg = "") {
   console.log(msg)
 }
 
-function printBox(lines, width = 60) {
+function printBox(lines: string[], width = 60) {
   const border = "─".repeat(width)
   print(`┌${border}┐`)
   for (const line of lines) {
@@ -54,62 +56,34 @@ function printBox(lines, width = 60) {
   print(`└${border}┘`)
 }
 
-function success(msg) {
+function success(msg: string) {
   print(`${colors.green}✓${colors.reset} ${msg}`)
 }
 
-function warn(msg) {
+function warn(msg: string) {
   print(`${colors.yellow}⚠${colors.reset} ${msg}`)
 }
 
-function error(msg) {
+function error(msg: string) {
   print(`${colors.red}✗${colors.reset} ${msg}`)
 }
 
-function info(msg) {
+function info(msg: string) {
   print(`${colors.blue}ℹ${colors.reset} ${msg}`)
 }
 
-async function question(rl, prompt) {
-  return new Promise((resolve) => rl.question(prompt, resolve))
+async function question(rl: SetupPrompts, prompt: string): Promise<string> {
+  return new Promise<string>((resolve) => rl.question(prompt, resolve))
 }
 
-async function pressEnterToContinue(rl) {
+async function pressEnterToContinue(rl: SetupPrompts) {
   await question(
     rl,
     `\n${colors.dim}[Press Enter to continue, Ctrl+C to cancel]${colors.reset}`,
   )
 }
 
-async function validateTokens(token, cookie) {
-  try {
-    const response = await fetch(AUTH_TEST_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Cookie: `d=${cookie}`,
-        "Content-Type": "application/json; charset=utf-8",
-      },
-      body: JSON.stringify({}),
-    })
-
-    const result = await response.json()
-    if (!result.ok) {
-      return { valid: false, error: result.error || "auth.test_failed" }
-    }
-
-    return {
-      valid: true,
-      user: result.user,
-      team: result.team,
-      userId: result.user_id,
-    }
-  } catch (e) {
-    return { valid: false, error: e.message }
-  }
-}
-
-async function runMacOSSetup(rl) {
+async function runMacOSSetup(rl: SetupPrompts) {
   print()
   info("Detected platform: macOS")
   info("Auto-extraction available via AppleScript")
@@ -193,14 +167,14 @@ async function runMacOSSetup(rl) {
   success(`User: ${validation.user}`)
 
   print()
-  print(`Writing to ${TOKEN_FILE}...`)
+  print(`Writing to ${tokenStoreDirectory()}...`)
   saveTokens(tokens.token, tokens.cookie)
-  success("Tokens saved with chmod 600")
+  success("Tokens saved to the encrypted store")
 
   return true
 }
 
-async function runManualSetup(rl) {
+async function runManualSetup(rl: SetupPrompts) {
   print()
   if (IS_MACOS) {
     info("Switching to manual token entry...")
@@ -234,35 +208,14 @@ async function runManualSetup(rl) {
     )
   }
   print()
-  print(
-    `${colors.dim}(Or paste a JSON object with token+cookie, or a raw xoxc- token)${colors.reset}`,
-  )
-  print()
-
-  const input = await question(rl, `${colors.bold}Paste token:${colors.reset} `)
-  const trimmed = input.trim()
-
-  let token, cookie
-
-  // Try JSON parse first (legacy one-liner output or manual JSON)
-  if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed)
-      if (parsed.token) token = parsed.token
-      if (parsed.cookie) cookie = parsed.cookie
-    } catch (_) {
-      // Not valid JSON — fall through to raw token
-    }
+  const token = (
+    await rl.secret(`${colors.bold}Paste token:${colors.reset} `)
+  ).trim()
+  if (!token.startsWith("xoxc-")) {
+    error("Expected a token starting with 'xoxc-'")
+    return false
   }
-
-  // Treat as raw token
-  if (!token) {
-    token = trimmed
-    if (!token.startsWith("xoxc-")) {
-      error("Invalid input. Expected a token starting with 'xoxc-'")
-      return false
-    }
-  }
+  let cookie: string | undefined
 
   // On macOS, try to extract cookie from Chrome's cookie database automatically
   if (!cookie && IS_MACOS) {
@@ -278,8 +231,7 @@ async function runManualSetup(rl) {
         `  Paste the cookie manually. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`,
       )
       print()
-      const cookieInput = await question(
-        rl,
+      const cookieInput = await rl.secret(
         `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `,
       )
       cookie = cookieInput.trim()
@@ -293,8 +245,7 @@ async function runManualSetup(rl) {
       `Paste the cookie. In Chrome: ${colors.cyan}Application${colors.reset} tab → ${colors.cyan}Cookies${colors.reset} → find '${colors.cyan}d${colors.reset}'`,
     )
     print()
-    const cookieInput = await question(
-      rl,
+    const cookieInput = await rl.secret(
       `${colors.bold}Paste cookie (xoxd-...):${colors.reset} `,
     )
     cookie = cookieInput.trim()
@@ -329,31 +280,26 @@ async function runManualSetup(rl) {
   success(`User: ${validation.user}`)
 
   print()
-  print(`Writing to ${TOKEN_FILE}...`)
+  print(`Writing to ${tokenStoreDirectory()}...`)
   saveTokens(token, cookie)
-  success("Tokens saved with chmod 600")
+  success("Tokens saved to the encrypted store")
 
   return true
 }
 
 async function showStatus() {
-  const creds = getDoctorCredentials()
+  const creds = loadTokensReadOnly()
 
   if (!creds) {
     error("No tokens found")
     print("Code: missing_credentials")
-    print(
-      "Message: No credentials available from environment, file, or keychain.",
-    )
+    print("Message: Set up the encrypted Slack profile on this machine.")
     print()
     print("Run setup wizard: bunx @uniquedivine/mcp-slack --setup")
     process.exit(1)
   }
 
   print(`Token source: ${creds.source}`)
-  if (creds.path) {
-    print(`Token file: ${creds.path}`)
-  }
   if (creds.updatedAt) {
     print(`Last updated: ${creds.updatedAt}`)
   }
@@ -377,42 +323,7 @@ async function showStatus() {
   print(`User ID: ${result.userId}`)
 }
 
-function getDoctorCredentials() {
-  if (process.env.SLACK_TOKEN && process.env.SLACK_COOKIE) {
-    return {
-      token: process.env.SLACK_TOKEN,
-      cookie: process.env.SLACK_COOKIE,
-      source: "environment",
-    }
-  }
-
-  const fileTokens = getFromFile()
-  if (fileTokens?.token && fileTokens?.cookie) {
-    return {
-      token: fileTokens.token,
-      cookie: fileTokens.cookie,
-      source: "file",
-      path: TOKEN_FILE,
-      updatedAt: fileTokens.updatedAt,
-    }
-  }
-
-  if (IS_MACOS) {
-    const keychainToken = getFromKeychain("token")
-    const keychainCookie = getFromKeychain("cookie")
-    if (keychainToken && keychainCookie) {
-      return {
-        token: keychainToken,
-        cookie: keychainCookie,
-        source: "keychain",
-      }
-    }
-  }
-
-  return null
-}
-
-function classifyAuthError(rawError) {
+function classifyAuthError(rawError: string) {
   const msg = String(rawError || "").toLowerCase()
   if (
     msg.includes("invalid_auth") ||
@@ -448,13 +359,17 @@ async function runDoctor() {
   }
   success(`Node.js ${process.versions.node} (supported)`)
 
-  const creds = getDoctorCredentials()
+  const creds = loadTokensReadOnly()
   if (!creds) {
     error("Credentials: not found")
+    const legacy = legacySlackSources()
+    if (legacy.length) print(`Legacy sources: ${legacy.join(", ")}`)
     print("Code: missing_credentials")
     print()
     print("Next action:")
-    print("  bunx @uniquedivine/mcp-slack --setup")
+    print(
+      `  bunx @uniquedivine/mcp-slack ${legacy.length ? "--migrate" : "--setup"}`,
+    )
     print()
     print(
       `${colors.dim}Prefer no local tokens? Hosted tier uses OAuth:${colors.reset}`,
@@ -464,9 +379,6 @@ async function runDoctor() {
   }
 
   success(`Credentials loaded from: ${creds.source}`)
-  if (creds.path) {
-    print(`Path: ${creds.path}`)
-  }
   if (creds.updatedAt) {
     print(`Last updated: ${creds.updatedAt}`)
   }
@@ -547,6 +459,18 @@ async function main() {
     case "status":
       await showStatus()
       return
+    case "--migrate":
+      if (
+        args.length > 1 &&
+        (args.length !== 3 ||
+          args[1] !== "--from" ||
+          !["file", "environment", "keychain"].includes(args[2]))
+      ) {
+        throw new Error("Usage: --migrate [--from file|environment|keychain]")
+      }
+      if (!(await migrateLegacySlack(args[2])))
+        print("No Slack credential migration was needed")
+      return
     case "--doctor":
     case "doctor":
       await runDoctor()
@@ -570,10 +494,7 @@ async function main() {
   }
 
   // Run setup wizard
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  })
+  const rl = createSetupPrompts()
 
   print()
   printBox(
@@ -584,7 +505,7 @@ async function main() {
       "from Chrome and configure slack-mcp-server.",
       "",
       "Your tokens will be stored locally at:",
-      `  ${TOKEN_FILE}`,
+      `  ${tokenStoreDirectory()}`,
     ],
     58,
   )
@@ -623,6 +544,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  error(`Error: ${e.message}`)
+  error(e instanceof Error ? e.message : "Slack setup failed")
   process.exit(1)
 })

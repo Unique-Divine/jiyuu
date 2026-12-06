@@ -8,11 +8,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -136,17 +140,87 @@ def validate_identity(user: object, expected: int) -> None:
         raise StoreError("Telegram authorization does not match the approved human profile")
 
 
+def _supports_create(binary: Path) -> bool:
+    try:
+        result = subprocess.run([binary, "put", "--help"], capture_output=True, timeout=3, env={})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and b"--if-absent" in result.stdout
+
+
+def resolve_helper(state: State, *, create: bool = False, download: bool = True) -> Path:
+    local = shutil.which("encrypt-secrets")
+    if local and (not create or _supports_create(Path(local))):
+        return Path(local)
+    machine = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}.get(
+        platform.machine().lower()
+    )
+    target = f"{platform.system().lower()}-{machine}"
+    manifest = json.loads(Path(__file__).with_name("encrypt-secrets-version.json").read_bytes())
+    asset = manifest["assets"].get(target)
+    version = manifest["version"]
+    if asset is None:
+        raise StoreError(
+            f"encrypt-secrets is unavailable for {platform.system()} {platform.machine()}"
+        )
+
+    cache = state.tool.parent / "encrypt-secrets-cache"
+    if download or cache.exists():
+        _state_dir(cache)
+    path = cache / f"encrypt-secrets-v{version}-{target}"
+
+    def matches(data: bytes) -> bool:
+        return len(data) == asset["size"] and hashlib.sha256(data).hexdigest() == asset["sha256"]
+
+    try:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700
+                and info.st_size == asset["size"]
+                and matches(path.read_bytes())
+                and (not create or _supports_create(path))
+            ):
+                return path
+        if not download:
+            raise StoreError("encrypt-secrets is not installed. Launch Telegram MCP to fetch it.")
+        url = (
+            "https://github.com/Unique-Divine/jiyuu/releases/download/"
+            f"encrypt-secrets/v{version}/encrypt-secrets-{target}.bin"
+        )
+        with urlopen(url, timeout=15) as response:
+            if urlsplit(response.geturl()).scheme != "https":
+                raise StoreError("GitHub redirected the helper download outside HTTPS")
+            data = response.read(asset["size"] + 1)
+        if not matches(data):
+            raise StoreError("Helper checksum does not match the release")
+        with TemporaryDirectory(prefix=".download-", dir=cache) as directory:
+            candidate = Path(directory) / "encrypt-secrets"
+            candidate.write_bytes(data)
+            candidate.chmod(0o700)
+            if create and not _supports_create(candidate):
+                raise StoreError("The pinned encrypt-secrets release does not support migration")
+            candidate.replace(path)
+    except OSError:
+        raise StoreError(f"Could not download or cache encrypt-secrets for {target}") from None
+    return path
+
+
 def _helper(state: State, operation: str, name: str, data: bytes = b"") -> bytes:
-    helper = shutil.which("local-secret-store")
-    if helper is None:
-        raise StoreError("Install the local-secret-store executable before using saved profiles")
+    helper = resolve_helper(state, create=operation == "create")
+    command = ["put", "--if-absent"] if operation == "create" else [operation]
     try:
         result = subprocess.run(
             [
-                helper,
+                os.fspath(helper),
                 "--store",
                 os.fspath(state.tool / "secrets"),
-                operation,
+                *command,
                 f"telegram-{valid_name(name)}",
             ],
             input=data,
@@ -160,8 +234,13 @@ def _helper(state: State, operation: str, name: str, data: bytes = b"") -> bytes
         raise StoreError("Encrypted profile operation failed") from None
     if result.returncode != 0:
         if (
+            operation == "create"
+            and result.stderr == b"encrypt-secrets: encrypted entry already exists\n"
+        ):
+            return b""
+        if (
             operation == "get"
-            and result.stderr == b"local-secret-store: encrypted entry does not exist\n"
+            and result.stderr == b"encrypt-secrets: encrypted entry does not exist\n"
         ):
             raise ProfileMissing("Encrypted Telegram MCP profile does not exist")
         raise StoreError("Encrypted profile operation failed")
@@ -248,10 +327,22 @@ def write_profile(state: State, name: str, profile: Profile) -> None:
     _helper(state, "put", name, profile.encoded())
 
 
+def create_profile(state: State, name: str, profile: Profile) -> None:
+    _helper(state, "create", name, profile.encoded())
+
+
 async def import_profile(state: State, name: str, profile: Profile) -> None:
     valid_name(name)
     session = profile.session()
     with lock_profile_writes(state), lock_authorization(state, session):
+        try:
+            existing = read_profile(state, name)
+        except ProfileMissing:
+            existing = None
+        if existing is not None and existing.user_id != profile.user_id:
+            raise StoreError(
+                "This name belongs to a different Telegram user. Choose another profile name."
+            )
         if (
             await verify_authorization(session, profile.api_id, profile.api_hash)
             != profile.user_id

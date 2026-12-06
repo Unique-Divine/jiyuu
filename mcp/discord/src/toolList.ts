@@ -56,13 +56,12 @@ export const toolList = [
   },
   {
     name: "discord_login",
-    description: "Logs in to Discord using the configured token",
+    description: "Reconnects using the encrypted Discord bot profile",
     inputSchema: {
       type: "object",
-      properties: {
-        token: { type: "string" },
-      },
+      properties: {},
       required: [],
+      additionalProperties: false,
     },
     annotations: {
       title: "Log In",

@@ -122,19 +122,34 @@ async def test_two_stdio_bridges_share_one_private_service(monkeypatch, tmp_path
         await asyncio.wait_for(service, 5)
 
 
-def test_encrypted_only_launch_does_not_load_dotenv(tmp_path):
+@pytest.mark.parametrize(
+    "stored_mode",
+    [{"TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1"}, {"TELEGRAM_STORED_ACCOUNTS": "default"}],
+)
+def test_encrypted_only_launch_does_not_load_dotenv(tmp_path, stored_mode):
     sentinel = "fixture_dotenv_value"
     (tmp_path / ".env").write_text(f"TELEGRAM_STORED_ACCOUNTS={sentinel}\n")
     result = subprocess.run(
-        [sys.executable, "-c", "import telegram_mcp.runtime"],
+        [
+            sys.executable,
+            "-c",
+            "from telegram_mcp import session_store; "
+            "session_store.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError()); "
+            "import telegram_mcp.runtime",
+        ],
         cwd=tmp_path,
-        env={"TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1", "TELEGRAM_API_HASH": sentinel},
+        env={
+            "BOKU_HOME": str(tmp_path / "boku"),
+            "PATH": str(tmp_path),
+            **stored_mode,
+            "TELEGRAM_API_HASH": sentinel,
+        },
         capture_output=True,
         text=True,
         timeout=10,
     )
     assert result.returncode != 0
-    assert "Set TELEGRAM_STORED_ACCOUNTS to start in encrypted-only mode" in result.stderr
+    assert "Could not download or cache encrypt-secrets" in result.stderr
     assert sentinel not in result.stdout + result.stderr
 
 

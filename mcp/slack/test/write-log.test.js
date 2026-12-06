@@ -2,7 +2,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { TOOL_HANDLERS } from "../lib/handlers.js"
 import { clearSelfUserIdCache } from "../lib/message-ownership.js"
 import { formatWriteLogLine, setWriteLogSink } from "../lib/write-log.js"
-import { stubSlackApi } from "./helpers/slack-api-stub.js"
+import {
+  PLACEHOLDER_COOKIE,
+  PLACEHOLDER_TOKEN,
+  stubSlackApi,
+} from "./helpers/slack-api-stub.js"
 
 let stub
 let lines
@@ -133,8 +137,8 @@ for (const name of [
     for (const line of lines) {
       expect(line).not.toContain("Payment")
       expect(line).not.toContain("Corrected")
-      expect(line).not.toContain(process.env.SLACK_TOKEN)
-      expect(line).not.toContain(process.env.SLACK_COOKIE)
+      expect(line).not.toContain(PLACEHOLDER_TOKEN)
+      expect(line).not.toContain(PLACEHOLDER_COOKIE)
     }
   })
 }

@@ -28,25 +28,21 @@ and runs the newest release. Keep the suffix: plain
 `uvx uniquedivine-telegram-mcp` reuses the version it cached first and never
 updates.
 
-Generate a session string with console script `telegram-mcp-generate-session`
-from the same package:
+Set up the encrypted profile from a private terminal. The command prompts
+for the API credentials and opens Telegram sign-in. Telegram uses
+[`encrypt-secrets`](../../encrypt-secrets) from PATH or downloads the matching
+Jiyuu release binary, verifies its checksum, and caches it on first use.
 
 ```sh
-TELEGRAM_API_ID=123456 TELEGRAM_API_HASH=your_api_hash \
-  uvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr
+uvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr
 ```
 
-The examples below pass credentials as environment variables. Keep the real
-values out of version control.
+The standard server command loads the encrypted `default` profile.
 
 ### Claude Code
 
 ```sh
-claude mcp add telegram \
-  --env TELEGRAM_API_ID=123456 \
-  --env TELEGRAM_API_HASH=your_api_hash \
-  --env TELEGRAM_SESSION_STRING=your_session_string \
-  -- uvx uniquedivine-telegram-mcp@latest
+claude mcp add telegram -- uvx uniquedivine-telegram-mcp@latest
 ```
 
 ### Codex
@@ -58,10 +54,6 @@ Add this entry to file `~/.codex/config.toml`:
 command = "uvx"
 args = ["uniquedivine-telegram-mcp@latest"]
 
-[mcp_servers.telegram.env]
-TELEGRAM_API_ID = "123456"
-TELEGRAM_API_HASH = "your_api_hash"
-TELEGRAM_SESSION_STRING = "your_session_string"
 ```
 
 ### Cursor
@@ -74,12 +66,7 @@ a project:
   "mcpServers": {
     "telegram": {
       "command": "uvx",
-      "args": ["uniquedivine-telegram-mcp@latest"],
-      "env": {
-        "TELEGRAM_API_ID": "123456",
-        "TELEGRAM_API_HASH": "your_api_hash",
-        "TELEGRAM_SESSION_STRING": "your_session_string"
-      }
+      "args": ["uniquedivine-telegram-mcp@latest"]
     }
   }
 }
@@ -115,42 +102,35 @@ Without Just, run `uv sync --frozen --group dev` inside `mcp/telegram`.
 
 ## Authenticate
 
-Create Telegram API credentials at https://my.telegram.org/apps. Provide
-`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` through your environment or an ignored
-local `.env` file. Generate a session outside the MCP server:
-
-```sh
-cd mcp/telegram
-uv run session_string_generator.py --qr
-```
-
-Store the resulting session privately as `TELEGRAM_SESSION_STRING`. Treat it as
-an account credential. Do not commit it, a `.env` file, or a `.session` database.
-See [.env.example](.env.example) for configuration names and optional settings.
+Create Telegram API credentials at <https://my.telegram.org/apps>, then run
+the profile setup command from a private terminal. Pass `--profile work`
+to save a named profile and set `TELEGRAM_STORED_ACCOUNTS=work` when launching
+the server. Source checkouts can use a locally built `encrypt-secrets` on PATH.
 
 ## Configure an MCP Client From Source
 
-Use an absolute checkout path and supply credentials through your client's
-private environment configuration:
+Use an absolute checkout path and select the encrypted profile:
 
 ```json
 {
   "mcpServers": {
     "telegram-mcp": {
       "command": "uv",
-      "args": ["--directory", "/absolute/path/to/jiyuu/mcp/telegram", "run", "main.py"]
+      "args": ["--directory", "/absolute/path/to/jiyuu/mcp/telegram", "run", "main.py"],
+      "env": { "TELEGRAM_STORED_ACCOUNTS": "default" }
     }
   }
 }
 ```
 
-Keep existing credential values when changing only the launch directory.
-Restart the MCP connection after changing the path or server code.
+Restart the MCP connection after changing the path or server code. The
+profile remains in the application state directory.
 
-An unsuffixed `TELEGRAM_SESSION_STRING` creates the account label `default`.
+The published server uses the saved account label `default` unless you
+select another profile.
 Pass `account: "default"` or omit it in single-account mode. A profile name
 from another Telegram CLI, such as `unique`, is not automatically an MCP label.
-Suffixed session variables create additional account labels.
+Select multiple encrypted account labels with a comma-separated list.
 
 Set `TELEGRAM_EXPOSED_TOOLS=read-only` to expose only read tools, or `all` when
 you need write tools. This controls the tool surface, not the session's actual
@@ -294,6 +274,13 @@ baseline.
 
 ## Migrate Legacy Telegram MCP Credentials
 
+When a selected encrypted profile is missing, the published MCP imports an
+existing session string inherited from its launcher, including named sessions.
+It verifies the Telegram authorization before storing the profile. Run
+`uvx uniquedivine-telegram-mcp --doctor` to check the helper and profiles.
+Use the explicit migrator below to clean up saved client settings or import
+from an old file.
+
 Before applying the migration, update the Telegram MCP command you will
 restart to 2.0.6 or later. For a pinned `uvx` command, change its package
 version while the existing credentials are still in place. The migrator
@@ -317,7 +304,7 @@ for an unlabeled Telethon SQLite session, or replace `default` with the account
 label for a suffixed session setting. Add `--cwd` with the old launch directory
 if the legacy session setting is a relative path.
 
-Install the `local-secret-store` executable on `PATH` and stop clients using
+The migration command uses the same helper lookup as setup. Stop clients using
 the selected Telegram authorizations. Rerun the preview command with `--apply`.
 The command checks each legacy authorization with Telegram, saves the human
 account profile in `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/secrets`, and verifies
@@ -339,12 +326,12 @@ Revoke an exposed session in Telegram and enroll a fresh session.
 ### Launch With a Stored Profile
 
 To use the published server with an existing encrypted `default` profile,
-install `local-secret-store` on `PATH` and add this to Codex's MCP configuration.
+add this to Codex's MCP configuration. The package supplies the helper.
 
 ```toml
 [mcp_servers.telegram-mcp]
 command = "uvx"
-args = ["uniquedivine-telegram-mcp@2.0.6"]
+args = ["uniquedivine-telegram-mcp@3.0.1"]
 
 [mcp_servers.telegram-mcp.env]
 TELEGRAM_STORED_ACCOUNTS = "default"
@@ -378,9 +365,9 @@ check that each account reports `sessionKind` as `encrypted`.
 
 The local broker lets Telegram MCP and a managed fill worker use the same
 Telethon connection. It is opt-in and currently requires Linux Unix sockets.
-The ordinary MCP entrypoint and environment-based profiles still work.
+The ordinary MCP entrypoint can use the same encrypted profiles.
 
-1. Install Boku's `local-secret-store` executable on `PATH`. Supply one
+1. Supply one
    existing Telethon profile through a private stdin pipe to
    `python -m telegram_mcp.session_store PROFILE`. The profile object has
    `apiId`, `apiHash`, `sessionString`, and numeric `userId` fields. The

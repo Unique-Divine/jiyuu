@@ -261,8 +261,8 @@ def test_ambiguous_dotenv_is_left_alone(monkeypatch, tmp_path, isolated, assignm
 
 
 def test_real_store_round_trip_when_helper_installed(monkeypatch, tmp_path):
-    if not shutil.which("local-secret-store"):
-        pytest.skip("local-secret-store executable is not on PATH")
+    if not shutil.which("encrypt-secrets"):
+        pytest.skip("encrypt-secrets executable is not on PATH")
     monkeypatch.setenv("BOKU_HOME", str(tmp_path / "boku"))
     env = dotenv(tmp_path / ".env")
 

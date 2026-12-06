@@ -17,15 +17,9 @@
  *   in retry loops do not spam.
  * - Never reads or logs token values — it only inspects error codes and
  *   the credential source label.
- * - The self-fix fits the setup. Credentials from SLACK_TOKEN/SLACK_COOKIE
- *   take precedence over the file --setup writes, so env users are told to
- *   update or unset those variables. Off macOS, where Chrome auto-heal and
- *   slack_refresh_tokens can't run, the advice is a manual refresh. macOS
- *   with file or keychain credentials keeps the original wording.
  */
 
 import { platform as osPlatform } from "node:os"
-import { loadTokensReadOnly } from "./token-store.js"
 
 // Slack API error codes (and the HTTP 401 case) that mean the session token
 // is dead and cannot be auto-healed — the point where the Lifeboat fires.
@@ -59,13 +53,7 @@ export function resetLifeboatThrottle() {
  * Recovery advice for this platform and credential source, or null for the
  * default macOS wording.
  */
-export function recoveryAdvice({ platformName, credentialSource }) {
-  if (credentialSource === "environment") {
-    return {
-      selfFix: `Your Slack credentials come from the SLACK_TOKEN and SLACK_COOKIE environment variables, which take precedence over the file \`${SETUP_CMD}\` writes. Update both with fresh values from a signed-in browser session, or unset both and run \`${SETUP_CMD}\`. Full steps: ${README_ANCHOR_URL}`,
-      nextAction: `Update SLACK_TOKEN and SLACK_COOKIE with fresh values, or unset both and run \`${SETUP_CMD}\`. Running setup alone won't help while they're set.`,
-    }
-  }
+export function recoveryAdvice({ platformName }) {
   if (platformName !== "darwin") {
     return {
       selfFix: `Auto-refresh only runs on macOS, not ${platformName}. Sign in to Slack in your browser, then run \`${SETUP_CMD}\` to save fresh tokens. Full steps: ${README_ANCHOR_URL}`,
@@ -73,14 +61,6 @@ export function recoveryAdvice({ platformName, credentialSource }) {
     }
   }
   return null
-}
-
-function currentCredentialSource() {
-  try {
-    return loadTokensReadOnly()?.source ?? null
-  } catch {
-    return null
-  }
 }
 
 function upsellEnabled() {
@@ -153,10 +133,6 @@ export function buildLifeboatPayload(err, options = {}) {
   const upsell = upsellEnabled()
   const advice = recoveryAdvice({
     platformName: options?.platformName ?? osPlatform(),
-    credentialSource:
-      options?.credentialSource !== undefined
-        ? options.credentialSource
-        : currentCredentialSource(),
   })
 
   const throttled =

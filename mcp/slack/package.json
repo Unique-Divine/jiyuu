@@ -1,7 +1,7 @@
 {
   "name": "@uniquedivine/mcp-slack",
   "mcpName": "io.github.unique-divine/mcp-slack",
-  "version": "4.7.0",
+  "version": "5.0.1",
   "description": "Slack MCP server by Unique Divine. Reads and writes Slack through your browser session.",
   "type": "module",
   "main": "src/server.js",
@@ -11,20 +11,21 @@
     "slack-mcp-server": "src/server.js",
     "slack-mcp-http": "src/server-http.js",
     "slack-mcp-web": "src/web-server.js",
-    "slack-mcp-setup": "scripts/setup-wizard.js"
+    "slack-mcp-setup": "scripts/setup-wizard.ts"
   },
   "scripts": {
     "test": "bun test ./test",
+    "check:credentials": "bun check --strict --module preserve --moduleResolution bundler --target esnext lib/encrypted-credentials.ts lib/jiyuuMcpInfo.ts lib/setup-prompts.ts scripts/setup-wizard.ts scripts/token-cli.ts test/encrypted-credentials.test.ts",
     "start": "bun src/server.js",
     "http": "bun src/server-http.js",
     "web": "bun src/web-server.js",
-    "setup": "bun scripts/setup-wizard.js --setup",
+    "setup": "bun scripts/setup-wizard.ts --setup",
     "hooks:setup": "bash scripts/setup-git-hooks.sh",
     "verify:owner-attribution": "bash scripts/check-owner-attribution.sh",
-    "tokens:status": "bun scripts/token-cli.js status",
-    "tokens:refresh": "bun scripts/token-cli.js refresh",
-    "tokens:auto": "bun scripts/token-cli.js auto",
-    "tokens:clear": "bun scripts/token-cli.js clear",
+    "tokens:status": "bun scripts/token-cli.ts status",
+    "tokens:refresh": "bun scripts/token-cli.ts refresh",
+    "tokens:auto": "bun scripts/token-cli.ts auto",
+    "tokens:clear": "bun scripts/token-cli.ts clear",
     "screenshot": "bun scripts/capture-screenshots.js",
     "build:social-preview": "bun scripts/build-social-preview.js",
     "build:public-pages": "bun scripts/generate-public-pages.js",
@@ -106,8 +107,8 @@
     "lib/",
     "public/index.html",
     "public/share.html",
-    "scripts/setup-wizard.js",
-    "scripts/token-cli.js",
+    "scripts/setup-wizard.ts",
+    "scripts/token-cli.ts",
     "scripts/apply-template.js",
     "templates/workflow-profiles/",
     "docs/SETUP.md",
@@ -121,6 +122,7 @@
     "server.json"
   ],
   "devDependencies": {
+    "@types/bun": "1.4.3",
     "playwright": "^1.57.0"
   },
   "overrides": {

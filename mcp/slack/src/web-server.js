@@ -30,6 +30,7 @@ import {
   handleUsersInfo,
   handleUsersSearch,
 } from "../lib/handlers.js"
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts"
 import { PUBLIC_METADATA, RELEASE_VERSION } from "../lib/public-metadata.js"
 import { loadTokensReadOnly } from "../lib/token-store.js"
 
@@ -483,6 +484,7 @@ app.delete("/reactions", authenticate, async (req, res) => {
 
 // Start server
 async function main() {
+  await migrateSlackAtStartup()
   // Check for credentials
   const credentials = loadTokensReadOnly()
   if (!credentials) {

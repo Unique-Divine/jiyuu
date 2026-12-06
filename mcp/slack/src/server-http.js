@@ -13,6 +13,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { createHttpToolHandlers } from "../lib/http-tools.js"
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts"
 import { RELEASE_VERSION } from "../lib/public-metadata.js"
 
 const SERVER_NAME = "slack-mcp-server"
@@ -166,6 +167,7 @@ const httpServer = http.createServer(async (req, res) => {
   res.end("Not found")
 })
 
+await migrateSlackAtStartup()
 httpServer.listen(PORT, () => {
   console.log(
     `${SERVER_NAME} v${SERVER_VERSION} HTTP server running on port ${PORT}`,

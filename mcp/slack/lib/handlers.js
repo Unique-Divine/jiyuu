@@ -42,7 +42,7 @@ import {
   getLastExtractionError,
   isAutoRefreshAvailable,
   loadTokensReadOnly,
-  saveTokens,
+  saveVerifiedTokens,
 } from "./token-store.js"
 import {
   ALLOWED_WORKFLOW_KINDS_LIST,
@@ -253,7 +253,7 @@ export async function handleRefreshTokens() {
         code: "unsupported_platform",
         message: "Auto-refresh is only available on macOS.",
         next_action:
-          "Manually update ~/.slack-mcp-tokens.json with SLACK_TOKEN and SLACK_COOKIE.",
+          "Run bunx @uniquedivine/mcp-slack --setup to save a fresh encrypted profile.",
       },
       true,
     )
@@ -261,9 +261,11 @@ export async function handleRefreshTokens() {
 
   const chromeTokens = extractFromChrome()
   if (chromeTokens) {
-    saveTokens(chromeTokens.token, chromeTokens.cookie)
     try {
-      const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false })
+      const result = await saveVerifiedTokens(
+        chromeTokens.token,
+        chromeTokens.cookie,
+      )
       return asMcpJson({
         status: "ok",
         code: "refreshed",

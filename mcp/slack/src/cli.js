@@ -23,6 +23,7 @@ const WIZARD_ARGS = new Set([
   "status",
   "--doctor",
   "doctor",
+  "--migrate",
   "--version",
   "-v",
   "--help",
@@ -43,10 +44,10 @@ if (firstArg === "web") {
   scriptPath = join(__dirname, "../scripts/apply-template.js")
   scriptArgs = args.slice(1)
 } else if (firstArg === "--refresh-tokens" || firstArg === "refresh-tokens") {
-  scriptPath = join(__dirname, "../scripts/token-cli.js")
+  scriptPath = join(__dirname, "../scripts/token-cli.ts")
   scriptArgs = ["auto"]
 } else if (WIZARD_ARGS.has(firstArg)) {
-  scriptPath = join(__dirname, "../scripts/setup-wizard.js")
+  scriptPath = join(__dirname, "../scripts/setup-wizard.ts")
   scriptArgs = args
 }
 

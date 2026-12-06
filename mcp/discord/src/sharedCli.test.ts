@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { credentialFixture } from "./test-support/encryptedCredentials.js"
 import { startHttpEntrypoint } from "./test-support/httpEntrypoint.js"
 
 const entry = join(import.meta.dir, "index.ts")
@@ -20,7 +21,7 @@ it("keeps runtime login on the stdio entrypoint", async () => {
         command: process.execPath,
         args: ["--no-env-file", entry],
         cwd,
-        env: { JIYUU_MCP_NO_UPDATE_CHECK: "1" },
+        env: { ...credentialFixture(cwd), JIYUU_MCP_NO_UPDATE_CHECK: "1" },
         stderr: "ignore",
       }),
     )
@@ -34,7 +35,7 @@ it("keeps runtime login on the stdio entrypoint", async () => {
 })
 
 describe("shared HTTP CLI", () => {
-  it("requires an environment token and rejects a command-line override or non-loopback host", async () => {
+  it("requires an encrypted profile and rejects a command-line override or non-loopback host", async () => {
     const invalid = [
       startHttpEntrypoint(entry, {}, ["--shared"]),
       startHttpEntrypoint(entry, {}, ["--shared", "--config", dummyToken]),
@@ -47,7 +48,7 @@ describe("shared HTTP CLI", () => {
     try {
       for (const server of invalid) {
         expect(await server.exitCode).toBe(1)
-        await server.waitFor(/DISCORD_TOKEN in the environment/)
+        await server.waitFor(/encrypted Discord profile|--setup/)
         expect(server.stderr()).not.toContain(dummyToken)
       }
     } finally {
@@ -60,11 +61,11 @@ describe("shared HTTP CLI", () => {
     const server = startHttpEntrypoint(
       entry,
       {
-        DISCORD_TOKEN: dummyToken,
         INVOCATION_ID: invocationId,
       },
       ["--shared"],
       ["--preload", preload],
+      dummyToken,
     )
     const first = new Client({ name: "first", version: "1" })
     const second = new Client({ name: "second", version: "1" })
@@ -136,11 +137,11 @@ describe("shared HTTP CLI", () => {
     const server = startHttpEntrypoint(
       entry,
       {
-        DISCORD_TOKEN: dummyToken,
         INVOCATION_ID: "invalid-invocation",
       },
       ["--shared"],
       ["--preload", preload],
+      dummyToken,
     )
     try {
       await server.waitFor(/fixture login started/)
@@ -157,11 +158,11 @@ describe("shared HTTP CLI", () => {
     const server = startHttpEntrypoint(
       entry,
       {
-        DISCORD_TOKEN: dummyToken,
         FIXTURE_LOGIN_FAIL: "1",
       },
       ["--shared"],
       ["--preload", preload],
+      dummyToken,
     )
     try {
       expect(await server.exitCode).toBe(1)

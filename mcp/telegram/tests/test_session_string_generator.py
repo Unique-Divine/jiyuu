@@ -125,7 +125,7 @@ def test_phone_login_uses_hidden_password_prompt_for_2fa(monkeypatch):
 
     client = _Client()
     prompted = []
-    entered = iter(["+10000000000", "12345"])
+    entered = iter(["+10000000000"])
 
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(entered))
     monkeypatch.setattr("getpass.getpass", lambda prompt: prompted.append(prompt) or "secret")
@@ -133,7 +133,10 @@ def test_phone_login_uses_hidden_password_prompt_for_2fa(monkeypatch):
     asyncio.run(session_string_generator._phone_login(client))
 
     assert client.phone == "+10000000000"
-    assert prompted == ["Two-factor authentication enabled. Please enter your password: "]
+    assert prompted == [
+        "Verification code: ",
+        "Two-factor authentication enabled. Please enter your password: ",
+    ]
     assert client.sign_in_calls == ["secret"]
 
 
@@ -184,12 +187,63 @@ def test_main_disconnects_when_authentication_fails(monkeypatch):
         async def disconnect(self):
             disconnected.append(True)
 
-    monkeypatch.setenv("TELEGRAM_API_ID", "123")
-    monkeypatch.setenv("TELEGRAM_API_HASH", "fake-app-hash")
     monkeypatch.setattr("sys.argv", ["session_string_generator.py", "--qr"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "123")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "a" * 32)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
     monkeypatch.setattr(session_string_generator, "TelegramClient", Client)
     monkeypatch.setattr(session_string_generator, "_check_installation", lambda: None)
     with pytest.raises(SystemExit):
         session_string_generator.main()
     assert disconnected == [True]
+
+
+def test_setup_saves_the_session_without_printing_it(monkeypatch, capsys, tmp_path):
+    from types import SimpleNamespace
+
+    from telethon.crypto import AuthKey
+
+    from telegram_mcp.session_store import Profile
+
+    saved: list[Profile] = []
+
+    class Client:
+        def __init__(self, session, *args, **kwargs):
+            session.set_dc(2, "192.0.2.1", 443)
+            session.auth_key = AuthKey(b"a" * 256)
+
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            return SimpleNamespace(id=123, bot=False)
+
+    async def save(state, name, profile):
+        assert state.tool.parent == tmp_path
+        assert name == "default"
+        saved.append(profile)
+
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["session_string_generator.py", "--qr"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "123")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "a" * 32)
+    monkeypatch.setattr(session_string_generator, "_check_installation", lambda: None)
+    monkeypatch.setattr(session_string_generator, "TelegramClient", Client)
+    monkeypatch.setattr(session_string_generator, "import_profile", save)
+
+    session_string_generator.main()
+
+    (profile,) = saved
+    assert profile.user_id == 123
+    output = capsys.readouterr()
+    assert profile.session_string not in output.out + output.err
+    assert profile.api_hash not in output.out + output.err

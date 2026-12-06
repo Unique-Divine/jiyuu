@@ -38,10 +38,11 @@ import {
   MCP_INFO_TOOL,
   withUpdateNotice,
 } from "../lib/jiyuuMcpInfo.ts"
+import { migrateSlackAtStartup } from "../lib/legacy-credentials.ts"
 import { isAuthDeath, lifeboatResponse } from "../lib/lifeboat.js"
 import { RELEASE_VERSION } from "../lib/public-metadata.js"
 import { checkTokenHealth } from "../lib/slack-client.js"
-import { loadTokensReadOnly } from "../lib/token-store.js"
+import { credentialStatus, loadTokensReadOnly } from "../lib/token-store.js"
 import { TOOLS } from "../lib/tools.js"
 
 // Background refresh interval (4 hours)
@@ -114,6 +115,7 @@ export const mcpInfo = new JiyuuMcpInfo(
   "slack",
   fileURLToPath(new URL("..", import.meta.url)),
   ["SLACK_"],
+  { details: () => ({ credentials: credentialStatus() }) },
 )
 
 // Initialize server
@@ -304,6 +306,7 @@ server.setRequestHandler(CallToolRequestSchema, (request) => callTool(request))
 
 // Main entry point
 async function main() {
+  await migrateSlackAtStartup()
   // Check for credentials at startup
   const credentials = loadTokensReadOnly()
   if (!credentials) {

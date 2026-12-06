@@ -31,6 +31,7 @@ from .session_store import (
     ProfileMissing,
     State,
     StoreError,
+    create_profile,
     lock_authorization,
     lock_profile_writes,
     read_profile,
@@ -82,18 +83,27 @@ def _selected_sessions(pairs: list[str]) -> dict[str, Path]:
     return selected
 
 
-def plan(sources: list[ConfigSource], selected: dict[str, Path], cwd: Path) -> Migration:
+def plan(
+    sources: list[ConfigSource],
+    selected: dict[str, Path],
+    cwd: Path,
+    *,
+    inherited: dict[str, str] | None = None,
+) -> Migration:
     stored: set[str] = set()
     api: dict[str, str] = {}
     strings: dict[str, str] = {}
     names: dict[str, str] = {}
-    for source in sources:
+    inputs = [source.values for source in sources]
+    if inherited is not None:
+        inputs.append(inherited)
+    for values in inputs:
         stored.update(
             valid_name(label.strip())
-            for label in source.values.get(STORED, "").split(",")
+            for label in values.get(STORED, "").split(",")
             if label.strip()
         )
-        for key, value in source.values.items():
+        for key, value in values.items():
             if key in API_KEYS:
                 _record(api, key, value)
             elif match := SESSION_KEY.fullmatch(key):
@@ -168,7 +178,9 @@ def _same_authorization(left: StringSession, right: StringSession) -> bool:
     )
 
 
-async def _verified_profiles(state: State, migration: Migration, locks: ExitStack) -> None:
+async def _verified_profiles(
+    state: State, migration: Migration, locks: ExitStack, *, create_only: bool = False
+) -> None:
     expected: dict[str, Profile] = {}
     pending: dict[str, Profile] = {}
     seen: set[bytes] = set()
@@ -216,8 +228,9 @@ async def _verified_profiles(state: State, migration: Migration, locks: ExitStac
         seen.add(auth_key.key)
         expected[label] = profile
 
+    save = create_profile if create_only else write_profile
     for label, profile in pending.items():
-        write_profile(state, label, profile)
+        save(state, label, profile)
     for label, profile in expected.items():
         if read_profile(state, label) != profile:
             raise StoreError("An encrypted profile could not be verified after reopening")

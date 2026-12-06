@@ -96,9 +96,9 @@ async function testServerExit() {
     let timedOut = false
 
     // Spawn server process
-    const proc = spawn("node", [serverPath], {
+    const proc = spawn("bun", [serverPath], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, SLACK_TOKEN: "test", SLACK_COOKIE: "test" },
+      env: { ...process.env, BOKU_HOME: TEST_DIR },
     })
 
     // Set timeout - if process doesn't exit after stdin closes, it's a zombie
