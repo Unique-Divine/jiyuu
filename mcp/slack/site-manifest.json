@@ -6,7 +6,7 @@
   "description": "Slack MCP server by Unique Divine. Reads and writes Slack through your browser session.",
   "registry": "npm",
   "package": "@uniquedivine/mcp-slack",
-  "version": "5.0.2",
+  "version": "5.0.3",
   "installCommand": "bunx @uniquedivine/mcp-slack@latest",
   "runtime": "Bun >= 1.4.3",
   "license": "MIT",
@@ -679,6 +679,6 @@
   ],
   "installMarkdown": "On macOS or Linux, install [Bun](https://bun.sh) 1.4.3 or newer and sign in\nat <https://app.slack.com>. On macOS, leave Slack open in Chrome so the setup\nwizard can read the session. On Linux, the wizard prompts for the token and\ncookie. See [Manual Extraction](docs/SETUP.md#manual-extraction) for where to\nfind them.\n\nFor a fresh install, run setup once on each machine. If you're upgrading,\nsee [Migrate an Existing Login](#migrate-an-existing-login).\n\n```sh\nbunx @uniquedivine/mcp-slack@latest --setup\n```\n\nThe wizard verifies your Slack sign-in and saves the session in a local\nencrypted profile using [`encrypt-secrets`](../../encrypt-secrets). Slack MCP\nresolves the helper automatically. Your client config only needs the launch\ncommand below.\n\nConfigure your client with `@latest` so `bunx` picks up new releases when the\nserver restarts. After connecting, call `slack_health_check` to verify the Slack\nuser and workspace.\n\n### Claude Code\n\n```sh\nclaude mcp add slack -- bunx @uniquedivine/mcp-slack@latest\n```\n\n### Codex\n\nAdd this entry to file `~/.codex/config.toml`:\n\n```toml\n[mcp_servers.slack]\ncommand = \"bunx\"\nargs = [\"@uniquedivine/mcp-slack@latest\"]\n```\n\n### Cursor\n\nAdd this entry to file `~/.cursor/mcp.json`, or to file `.cursor/mcp.json` in\na project:\n\n```json\n{\n  \"mcpServers\": {\n    \"slack\": {\n      \"command\": \"bunx\",\n      \"args\": [\"@uniquedivine/mcp-slack@latest\"]\n    }\n  }\n}\n```\n\n### Update\n\nRestart the MCP server in your client to pick up the latest release. In\nClaude Code, run `/mcp` and reconnect the server. Updates reuse your encrypted\nprofile. Tool `mcp_info` reports the running version and profile availability.\n\nIf your config pins a version, replace it with `@latest` once. In Claude Code,\nrun `claude mcp remove slack`, then rerun the `claude mcp add` command above.\n\n### Migrate an Existing Login\n\nIf the encrypted profile is missing at startup, Slack MCP checks the launch\nenvironment and `~/.slack-mcp-tokens.json`. It verifies the login with Slack\nbefore writing the encrypted profile. It reads back the profile before removing\nan unchanged legacy token file. Use `--doctor` to see which sources are present and\n`--migrate --from file` or `--migrate --from environment` if they disagree.\nOn macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain\nitems on request. Remove credentials from your client launcher after migration.",
   "generatedFrom": {
-    "revision": "411e7bfb01223f6f9f213877b466aa0a91f20e69"
+    "revision": "daa3cc6f09b969af0e14348b46ff4f080391745d"
   }
 }
