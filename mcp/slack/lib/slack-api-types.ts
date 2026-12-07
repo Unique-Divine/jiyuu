@@ -22,6 +22,8 @@ export interface SlackMessage extends SlackObject {
   text?: string;
   thread_ts?: string;
   reply_count?: number;
+  latest_reply?: string;
+  subtype?: string;
   permalink?: string;
   channel?: { id?: string; name?: string };
 }
@@ -122,7 +124,8 @@ export function decodeSlackEnvelope(value: unknown): SlackEnvelope | undefined {
 export function isSlackMessage(value: unknown): value is SlackMessage {
   return isSlackObject(value) && typeof value.ts === "string" &&
     optionalType(value, "user", "string") && optionalType(value, "text", "string") &&
-    optionalType(value, "thread_ts", "string") && optionalType(value, "reply_count", "number");
+    optionalType(value, "thread_ts", "string") && optionalType(value, "reply_count", "number") &&
+    optionalType(value, "latest_reply", "string") && optionalType(value, "subtype", "string");
 }
 
 function optionalType(value: SlackObject, key: string, type: "string" | "number" | "boolean"): boolean {
@@ -144,7 +147,10 @@ export function decodeSlackSuccess<M extends SlackMethod>(
   switch (method) {
     case "conversations.history":
     case "conversations.replies":
-      valid = optionalArray(value.messages, isSlackMessage);
+      valid = optionalArray(value.messages, isSlackMessage) &&
+        optionalType(value, "has_more", "boolean") &&
+        (value.response_metadata === undefined ||
+          isSlackObject(value.response_metadata) && optionalType(value.response_metadata, "next_cursor", "string"));
       break;
     case "users.conversations":
     case "conversations.list":

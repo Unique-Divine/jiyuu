@@ -141,6 +141,33 @@ const parent = { ts: parentTs, user: self, text: "Parent", reply_count: 2 };
 const sibling = { ts: "1796146499.000001", thread_ts: parentTs, user: self, text: "Sibling" };
 const targetReply = { ts: preview.timestamp, thread_ts: parentTs, user: preview.expected_author, text };
 
+// Live exact-range conversations.replies responses with synthetic IDs and content.
+// Slack keeps returning the parent even when the requested reply is absent.
+const capturedParent = {
+  ...parent, type: "message", thread_ts: parentTs, latest_reply: sibling.ts, blocks: [],
+};
+const capturedPage = { ok: true, has_more: false, response_metadata: { next_cursor: "" } };
+const capturedExisting = {
+  ...capturedPage, messages: [capturedParent, { ...targetReply, type: "message", blocks: [] }],
+};
+const capturedDeleted = { ...capturedPage, messages: [capturedParent] };
+
+test("replays live-shaped exact reply preview and parent-only readback", async () => {
+  let removed = false;
+  mock({
+    "conversations.replies": () => removed ? capturedDeleted : capturedExisting,
+    "chat.delete": () => {
+      removed = true;
+      return { ok: true };
+    },
+  });
+  const reviewed = await payload(replyPreview);
+  expect(reviewed).toMatchObject({ status: "preview", timestamp: targetReply.ts, sha256 });
+  expect(await payload({ ...replyApply, expected_sha256: reviewed.sha256 })).toMatchObject({ status: "deleted" });
+  expect(stub!.wireCalls.filter((call) => call.method === "conversations.replies")).toHaveLength(3);
+  expect(deletes()).toHaveLength(1);
+});
+
 test("previews and deletes another author's exact reply across pages", async () => {
   const messages = [parent, targetReply, sibling];
   mock({
@@ -192,13 +219,15 @@ test("preserves a Slack refusal when deleting a reply", async () => {
   expect(deletes()).toHaveLength(1);
 });
 
-test("reports uncertain deletion when a reply readback is incomplete", async () => {
+test.each([
+  ["more pages without a cursor", { has_more: true }],
+  ["a malformed cursor", { response_metadata: { next_cursor: 7 } }],
+  ["a malformed pagination flag", { has_more: "false" }],
+])("reports uncertain deletion when reply readback has %s", async (_scenario, pagination) => {
   let attempted = false;
   mock({
     "conversations.replies": () => ({
-      ok: true,
-      messages: attempted ? [parent] : [parent, targetReply],
-      has_more: attempted,
+      ...(attempted ? { ...capturedDeleted, ...pagination } : capturedExisting),
     }),
     "chat.delete": () => {
       attempted = true;
