@@ -120,12 +120,14 @@ The stdio server lists the `_unsafe` tools. The HTTP server
 before a call.
 
 The local stdio server includes tool `slack_admin_delete_message` for workspace
-admins. It previews one top-level message identified by workspace, channel, timestamp,
-and expected author. Review the text, blocks, attachments, and files in
-the preview. Pass its SHA-256 fingerprint as `expected_sha256` with
-`apply: true`. The tool checks workspace admin authority and the target
-again before deleting, and reads back the result. It refuses threads with
-replies. HTTP does not expose this tool.
+admins. It previews one message identified by workspace, channel, timestamp,
+and expected author. To target a reply, pass its timestamp in `timestamp` and
+its parent's timestamp in `thread_ts`. Omit `thread_ts` for a top-level message
+with no replies. Review the text, blocks, attachments, and files in the preview.
+Pass the same target and its SHA-256 fingerprint as `expected_sha256` with
+`apply: true`. The tool checks workspace admin authority and the target again
+before deleting, then reads back the result. The tool is available through
+local stdio.
 
 Each edit or delete attempt writes one `slack-mcp write` JSON line to stderr
 with the tool, channel, timestamp, status, error code, and message age. The
