@@ -1,5 +1,7 @@
-import { invalidArgument } from "./message-ownership.js"
-import { slackAPI } from "./slack-client.js"
+import type { Tool } from "@modelcontextprotocol/sdk/types.js"
+import { invalidArgument } from "./message-ownership.ts"
+import { slackAPI } from "./slack-client.ts"
+import { isSlackObject, isSlackTimestamp } from "./slack-api-types.ts"
 
 const mentions =
   "at_user,at_user_group,at_channel,at_everyone,keyword,unjoined_channel_mention,list_user_mentioned"
@@ -69,18 +71,15 @@ type ActivityEntry = {
   }
 }
 
-type FeedPage = {
-  items?: ActivityEntry[]
-  response_metadata?: { next_cursor?: string }
+function isActivityEntry(value: unknown): value is ActivityEntry {
+  return isSlackObject(value) && typeof value.key === "string" &&
+    isSlackTimestamp(value.feed_ts) && isSlackObject(value.item) &&
+    typeof value.item.type === "string";
 }
 
-type MessagePreviews = {
-  messages_data?: Record<string, { messages?: { ts: string; text?: string }[] }>
-}
-
-export const activityTools = [
+export const activityTools: (Tool & { name: keyof typeof activityHandlers })[] = [
   {
-    name: "slack_activity_feed",
+    name: "slack_activity_feed" as const,
     description:
       "Read your Slack Activity inbox with notification state, message previews and cursors. Use its entry reference for read, unread or done actions.",
     inputSchema: {
@@ -106,7 +105,7 @@ export const activityTools = [
     },
   },
   {
-    name: "slack_activity_action",
+    name: "slack_activity_action" as const,
     description:
       "Update one Slack Activity notification: markRead leaves it in the inbox, markUnread makes it unread, and markDone clears it. Use the entry reference returned by slack_activity_feed.",
     inputSchema: {
@@ -135,7 +134,7 @@ export const activityTools = [
 ]
 
 function result(payload: object) {
-  return { content: [{ type: "text", text: JSON.stringify(payload) }] }
+  return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] }
 }
 
 function toActivityItem(raw: ActivityEntry) {
@@ -183,7 +182,7 @@ async function readFeed(args: Record<string, unknown> = {}) {
     )
   }
 
-  const page = (await slackAPI("activity.feed", {
+  const page = await slackAPI("activity.feed", {
     limit,
     types: feedTypes[view as keyof typeof feedTypes],
     mode: "chrono_v1",
@@ -191,16 +190,11 @@ async function readFeed(args: Record<string, unknown> = {}) {
     archive_only: state === "cleared",
     unread_only: state === "unread",
     cursor,
-  })) as FeedPage
+  })
   if (!Array.isArray(page.items))
     throw new Error("Slack returned an invalid Activity page")
   const items = page.items
-    .filter(
-      (raw) =>
-        typeof raw?.item?.type === "string" &&
-        typeof raw.key === "string" &&
-        typeof raw.feed_ts === "string",
-    )
+    .filter(isActivityEntry)
     .map(toActivityItem)
   const refs = new Map<string, Set<string>>()
   for (const item of items) {
@@ -217,11 +211,11 @@ async function readFeed(args: Record<string, unknown> = {}) {
   // Slack limits messages.list by channel count.
   for (let start = 0; start < groups.length; start += 8) {
     try {
-      const data = (await slackAPI("messages.list", {
+      const data = await slackAPI("messages.list", {
         message_ids: groups.slice(start, start + 8),
         org_wide_aware: true,
         cached_latest_updates: {},
-      })) as MessagePreviews
+      })
       for (const [channel, group] of Object.entries(data.messages_data ?? {})) {
         for (const message of group.messages ?? []) {
           if (typeof message.text === "string")
@@ -255,8 +249,7 @@ async function updateEntry(args: Record<string, unknown> = {}) {
     !/^[a-z0-9_]+$/.test(entry.type) ||
     typeof entry.key !== "string" ||
     !entry.key.trim() ||
-    typeof entry.feed_ts !== "string" ||
-    !/^\d+\.\d{6}$/.test(entry.feed_ts)
+    !isSlackTimestamp(entry.feed_ts)
   ) {
     return invalidArgument(
       "entry",

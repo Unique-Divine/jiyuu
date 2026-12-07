@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.3]
+
+- Let workspace admins preview and delete a thread reply by any author. Pass
+  the parent timestamp in `thread_ts` and the reply timestamp in `timestamp`.
+
+## [5.0.2]
+
+- Port the Slack MCP server and its tooling to Bun TypeScript.
+- Add anonymized request and response fixtures for Slack reads and guarded writes.
+- Document CLI onboarding, encrypted profiles, and updates through `@latest`.
+
 ## [5.0.1]
 
 - Import an existing Slack login on first launch when the encrypted profile is missing.
@@ -58,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.5.1] - 2026-11-18
 
 ### Fixed
-- `slack_update_message` and `slack_update_message_unsafe` stored `<url|label>` links as literal `&lt;url|label&gt;` text, because `chat.update` defaults to `parse=client`. `<@U…>` and `<#C…>` mentions already survived. Edits now send `parse: "none"`, so links work as they do in `slack_send_message`. Slack doesn't auto-link bare URLs or domains in an edit; write `<https://…>` to make a link. A live probe (`scripts/probe-message-markup.js`) recorded what Slack stores for each variant in `test/fixtures/message-markup-live.json`, and the tests replay it ([jiyuu#138](https://github.com/Unique-Divine/jiyuu/issues/138)).
+- `slack_update_message` and `slack_update_message_unsafe` stored `<url|label>` links as literal `&lt;url|label&gt;` text, because `chat.update` defaults to `parse=client`. `<@U…>` and `<#C…>` mentions already survived. Edits now send `parse: "none"`, so links work as they do in `slack_send_message`. Slack doesn't auto-link bare URLs or domains in an edit; write `<https://…>` to make a link. A live probe (`scripts/probe-message-markup.ts`) recorded what Slack stores for each variant in `test/fixtures/message-markup-live.json`, and the tests replay it ([jiyuu#138](https://github.com/Unique-Divine/jiyuu/issues/138)).
 
 ### Changed
 - The `slack_send_message` description and `docs/API.md` note what the live probe saw: Slack linked `discord.gg/saidotfun` inside inline code, and in ``(`discord.gg/saidotfun`).`` the link took the closing backtick.
@@ -75,9 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.4.3] - 2026-07-03
 
 ### Added
-- **OAuth Lifeboat — token-death detection + recovery guidance** (`lib/lifeboat.js`). When a tool call fails because the Slack session token has expired or been revoked (`invalid_auth`, `not_authed`, `token_expired`, `token_revoked`, `account_inactive`, or an HTTP 401), the server now returns a helpful recovery message instead of a raw Slack error. The message names what happened, gives the self-fix first (re-extract via `npx -y @jtalk22/slack-mcp --setup`, or `slack_refresh_tokens` on macOS), and offers the permanent fix second (hosted OAuth, which does not rotate — free tier, no card). Wired into both transports (stdio + HTTP) and the `slack_health_check` connectivity test.
+- **OAuth Lifeboat — token-death detection + recovery guidance** (`lib/lifeboat.ts`). When a tool call fails because the Slack session token has expired or been revoked (`invalid_auth`, `not_authed`, `token_expired`, `token_revoked`, `account_inactive`, or an HTTP 401), the server now returns a helpful recovery message instead of a raw Slack error. The message names what happened, gives the self-fix first (re-extract via `npx -y @jtalk22/slack-mcp --setup`, or `slack_refresh_tokens` on macOS), and offers the permanent fix second (hosted OAuth, which does not rotate — free tier, no card). Wired into both transports (stdio + HTTP) and the `slack_health_check` connectivity test.
 - **Throttle + opt-out** — the long-form message appears at most once per process per hour; subsequent auth failures in that window return a one-line version so agents in retry loops do not spam. `SLACK_MCP_NO_UPSELL=1` drops the hosted-option paragraph while keeping the self-fix guidance.
-- Unit tests (`test/lifeboat.test.js`) covering the classifier (every auth-death code, non-auth errors, HTTP 401, the wrapped `token_auth_failed`), the hourly throttle, and the opt-out env var.
+- Unit tests (`test/lifeboat.test.ts`) covering the classifier (every auth-death code, non-auth errors, HTTP 401, the wrapped `token_auth_failed`), the hourly throttle, and the opt-out env var.
 
 ## [4.4.2] - 2026-07-02
 
@@ -297,7 +308,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Improved
 - Added concise issue/release follow-up templates and communication style guidance for faster post-publish bug handling.
 - Added free local-first proof surfaces: README 30-second proof, HN launch kit, docs index, and demo CTA alignment.
-- Added clean-room install verifier script (`scripts/verify-install-flow.js`) and CI coverage on Node 20.
+- Added clean-room install verifier script (`scripts/verify-install-flow.ts`) and CI coverage on Node 20.
 - Added `--doctor` CLI diagnostics with deterministic exit codes and next-step guidance.
 
 ### Compatibility
@@ -404,7 +415,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Interactive Simulator**: Split-screen MCP client + Slack demo with 3 scenarios
 - **Auth Modal**: Secure key entry with localStorage persistence
 - **Reset Demo** button for simulator restart
-- `scripts/verify-web.js` for automated Web UI testing
+- `scripts/verify-web.ts` for automated Web UI testing
 - URL parameter detection (`?key=`) with auto-save to localStorage
 - Key stripped from URL after save (security polish)
 - 401/403 handling clears invalid keys and re-prompts

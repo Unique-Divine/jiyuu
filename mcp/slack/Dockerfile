@@ -1,5 +1,3 @@
-# Legacy upstream Node image. Use the Bun source installation in README.md.
-# Conversion of this deployment artifact is tracked in the ingestion epic.
 # Slack MCP Server
 # Deterministic image build from repository source for release-tag parity.
 #
@@ -9,7 +7,7 @@
 # For authenticated use, mount a Linux Alpine-compatible encrypt-secrets
 # executable on PATH and the provisioned encrypted Slack profile into BOKU_HOME.
 
-FROM node:26-alpine
+FROM oven/bun:1.4.3-alpine
 
 # OCI Image Labels for registry discoverability
 LABEL maintainer="jtalk22"
@@ -25,9 +23,9 @@ LABEL org.opencontainers.image.authors="jtalk22"
 WORKDIR /app
 
 # Install production dependencies for the exact checked-out source
-COPY package.json package-lock.json ./
+COPY package.json bun.lock ./
 RUN apk add --no-cache bash \
-    && npm ci --omit=dev && npm cache clean --force
+    && bun install --frozen-lockfile --production
 
 # Copy runtime sources
 COPY src ./src
@@ -44,4 +42,4 @@ COPY LICENSE ./LICENSE
 ENV NODE_ENV="production"
 
 # MCP servers communicate via stdio
-ENTRYPOINT ["node", "src/cli.js"]
+ENTRYPOINT ["bun", "src/cli.ts"]
