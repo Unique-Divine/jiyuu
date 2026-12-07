@@ -134,6 +134,81 @@ test("replays the admin refusal when the target changes after preview", async ()
   expect(stub!.calls).toStrictEqual([...verifyTarget, ...verifyTarget]);
 });
 
+const parentTs = "1796146430.000001";
+const replyPreview = { ...preview, thread_ts: parentTs };
+const replyApply = { ...apply, thread_ts: parentTs };
+const parent = { ts: parentTs, user: self, text: "Parent", reply_count: 2 };
+const sibling = { ts: "1796146499.000001", thread_ts: parentTs, user: self, text: "Sibling" };
+const targetReply = { ts: preview.timestamp, thread_ts: parentTs, user: preview.expected_author, text };
+
+test("previews and deletes another author's exact reply across pages", async () => {
+  const messages = [parent, targetReply, sibling];
+  mock({
+    "conversations.replies": (params: Record<string, unknown>) => ({
+      ok: true,
+      messages: params.cursor ? messages.slice(1) : [messages[0]],
+      response_metadata: { next_cursor: params.cursor ? "" : "next-page" },
+    }),
+    "chat.delete": (params: Record<string, unknown>) => {
+      messages.splice(messages.findIndex((message) => message.ts === params.ts), 1);
+      return { ok: true };
+    },
+  });
+  expect(await payload(replyPreview)).toMatchObject({
+    status: "preview", thread_ts: parentTs, author: preview.expected_author, sha256,
+  });
+  expect(deletes()).toHaveLength(0);
+  expect(await payload(replyApply)).toMatchObject({ status: "deleted", thread_ts: parentTs });
+  expect(deletes().map((call) => call.params)).toStrictEqual([{ channel: preview.channel_id, ts: preview.timestamp }]);
+  expect(messages).toStrictEqual([parent, sibling]);
+  const reads = stub!.calls.filter((call) => call.method === "conversations.replies");
+  expect(reads).toHaveLength(6);
+  expect(reads.every((call) => call.params.ts === parentTs)).toBe(true);
+  expect(stub!.calls.some((call) => call.method === "conversations.history")).toBe(false);
+});
+
+test.each([
+  ["wrong thread", { thread_ts: "1796146420.000001" }, "thread_mismatch"],
+  ["wrong author", { user: self }, "author_mismatch"],
+  ["changed text", { text: "Edited" }, "content_mismatch"],
+])("refuses a reply with %s", async (_scenario, overrides, code) => {
+  mock({ "conversations.replies": { ok: true, messages: [parent, { ...targetReply, ...overrides }] } });
+  expect((await payload(replyApply)).code).toBe(code);
+  expect(deletes()).toHaveLength(0);
+});
+
+test("rejects the parent timestamp as the delete target in reply mode", async () => {
+  mock();
+  expect((await payload({ ...replyApply, timestamp: parentTs })).code).toBe("invalid_argument");
+  expect(stub!.calls).toHaveLength(0);
+});
+
+test("preserves a Slack refusal when deleting a reply", async () => {
+  mock({
+    "conversations.replies": { ok: true, messages: [parent, targetReply] },
+    "chat.delete": { ok: false, error: "cant_delete_message" },
+  });
+  expect((await payload(replyApply)).code).toBe("cant_delete_message");
+  expect(deletes()).toHaveLength(1);
+});
+
+test("reports uncertain deletion when a reply readback is incomplete", async () => {
+  let attempted = false;
+  mock({
+    "conversations.replies": () => ({
+      ok: true,
+      messages: attempted ? [parent] : [parent, targetReply],
+      has_more: attempted,
+    }),
+    "chat.delete": () => {
+      attempted = true;
+      return { ok: true };
+    },
+  });
+  expect((await payload(replyApply)).code).toBe("outcome_unknown");
+  expect(deletes()).toHaveLength(1);
+});
+
 test.each([
   ["non-admin", { "users.info": { ok: true, user: { id: self, is_bot: false } } }, {}, "admin_required"],
   ["different workspace", { "auth.test": { ok: true, team_id: "T9999999999", user_id: self } }, {}, "workspace_mismatch"],
