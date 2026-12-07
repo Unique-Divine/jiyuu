@@ -4,8 +4,7 @@ Read Slack channels, DMs, threads, and search results through your own
 browser session, and send, edit, or delete your messages when you ask. The
 server needs no Slack app and no admin approval.
 
-Maintained by [Unique Divine](https://uniquedivine.com) in
-[Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu).
+Maintained by [Unique Divine](https://uniquedivine.com) in the [Unique-Divine/jiyuu repo](https://github.com/Unique-Divine/jiyuu).
 
 ## Install
 
