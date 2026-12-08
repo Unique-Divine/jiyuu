@@ -1,6 +1,6 @@
 # Mori package previews, daily checks, and tagged releases share the same
 # per-target build and parity workflow.
-name: Mori release
+name: Mori Graph
 
 on:
   schedule:
