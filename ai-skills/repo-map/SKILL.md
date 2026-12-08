@@ -91,7 +91,8 @@ frontend and API integrations. This uses the "sai-keeper" GraphQL interface.
 
 ### Personal, Blog, Boku Workspace
 - `~/boku`: **Personal knowledge base and project hub.** Monorepo for sandboxing, backups, and external brain. Use when working on epics, specs, Nibiru notes, focustime, or scripts that span nibiru, sai-perps, sai-web. Contains: `epics/`, `nibi/` (addr-book, cook), `free/` (todos, journal), `sde/`, `jiyuu/` (focustime, mdtoc), `scripts/`. Bun/TS + Go + Rust. Run `just test`, `just install`.
-  - Boku, its `dotfiles` submodule, and Jiyuu keep one branch per machine: `ud/main` on the laptop and `ud/homebox` on homebox. Commit work in progress there, merge `origin/main` into it after a PR merges, and never check out `main` in the main checkouts. To move work to the other machine, merge one machine branch into the other.
+  - Boku, its `dotfiles` submodule, and Jiyuu keep one branch per machine: `ud/userbox` on the laptop, `ud/homebox` on homebox, and `ud/googlebox` on googlebox. Commit work in progress there, merge `origin/main` into it after a PR merges, and never check out `main` in the main checkouts. To move work to the other machine, merge one machine branch into the other.
+- `~/boku/jiyuu/mcp`: **Discord, Slack, and Telegram MCP servers.** Source for npm packages `@uniquedivine/mcp-slack` and `@uniquedivine/mcp-discord` and PyPI package `uniquedivine-telegram-mcp`, one directory each (`slack/`, `discord/`, `telegram/`). Read `mcp/README.md` for installs and releases. A tool missing from a running server usually means an older installed version: call its `mcp_info` tool, then restart the client to pick up the latest release.
 - `~/boku/jiyuu/mori`: **Mori.** Code graph source and release tooling. Use agent skill `mori-graph`.
   The older C fork checkout at `~/codebase-memory-mcp` is available for rollback and reference.
 - `~/codex`: **OpenAI Codex CLI upstream source**, `openai/codex`. Use
