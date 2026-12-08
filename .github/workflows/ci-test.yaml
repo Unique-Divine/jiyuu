@@ -1,5 +1,5 @@
 # Shared monorepo checks. Keep required PR check names stable.
-name: ⚡Tests
+name: CI
 "on":
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
