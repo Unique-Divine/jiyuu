@@ -15,6 +15,11 @@ sai --json account overview --as 0x0000000000000000000000000000000000000001
 a connected account. Account reads can use a public address without a session.
 Supply a command when invoking Sai from an agent. A bare `sai` opens a shell.
 
+Use `sai market list` to see the symbol, market ID, collateral token, and
+price. The `trade open --market` option accepts a case-insensitive symbol
+such as `BTC` or a numeric ID. If a symbol matches multiple market IDs,
+choose the ID from the table.
+
 ## Read Markets and Accounts
 
 ```bash
@@ -26,15 +31,21 @@ sai --json account history 0x0000000000000000000000000000000000000001
 sai --json watch price 3
 ```
 
-- `market list` returns Keeper's borrowing markets, and `market prices` the
-  current indexed prices.
+- `market list` returns Keeper's borrowing markets. The `market prices` command
+  and MCP tool `market_prices` return indexed prices. The
+  `lastUpdatedBlock.block_ts` field is `string | null`. A `null` timestamp means
+  the block time is unknown. The `lastUpdatedBlock.block` field still reports
+  the height.
 - `account overview` reads the active account unless you pass `--as ADDR`.
   Without either, it exits 1 with `SESSION_UNAVAILABLE`. The result has
   `addr`, `addrSource`, and sections such as `balances`, `positions`,
   and `queuedMarketOrders`. Check each section's fetch time, source age,
   and `error`. A section can fail when the command exits 0.
 - `account positions ADDR` returns `perp.trades`, including pending orders.
-  `account balances ADDR` returns one snapshot in `data.userBalances`.
+  `account balances ADDR` shows source block and age in text mode and returns
+  one snapshot in JSON field `data.userBalances`. Both balance reads mark a
+  source more than five minutes old as stale. An unverifiable block time has
+  an unknown age.
   `account history ADDR` returns `perp.tradeHistory`.
 - `watch price TOKEN_ID`, `watch positions ADDR`, and `watch balances
   ADDR` stream JSON lines until interrupted. A stream reconnects after a
@@ -306,13 +317,26 @@ sai --json skill source
 sai skill install
 ```
 
-- `sai skill show` prints `SKILL.md`, and `--page NAME` prints one child
-  page.
-- `sai skill source` reports the packaged path and the commit the skill was
-  copied from.
+- `sai skill show` prints the packaged `SKILL.md` offline. Use `--page NAME`
+  for a child page.
+- `sai skill source` reports the packaged path and source commit.
 - `sai skill install` copies the whole skill into `~/.agents/skills/sai`, or
   into `--dir DIR`. It refuses to replace a symlink or a copy that differs
   unless given `--force`. Ask the person before using `--force`.
+
+The native CLI in sai 0.4.0 or later supports these forms:
+
+```bash
+sai skill source --json
+sai skill show --page cli --ref main
+sai skill install --ref main
+```
+
+The JSON fields `urls.pinned` and `urls.latest` link to the source folder
+and pages at the synced commit and at `main`. With `show --ref REF`,
+give the page's path in the skill directory, such as `references/contracts`.
+Use `main` for the latest copy, or pass a tag or commit. With
+`install --ref REF`, the CLI downloads up to 64 files and 1 MiB.
 
 If `sai skill` answers "No such command", the installed CLI predates it. Use
 `sai --skill`, and read the child pages in the
@@ -322,16 +346,19 @@ If `sai skill` answers "No such command", the installed CLI predates it. Use
 
 `trade open`, `trade close`, `trade partial-close`, `trade tpsl`, `trade
 leverage`, and `trade margin` submit intents. Add `--wait` to a live trade
-to wait for its outcome, or run `sai intent wait ADDR --key KEY` with an
-existing key. The CLI waits up to 60 seconds by default. The commands
-`intent local` and `intent status` show the local ledger and Keeper's
-latest records. [Trading safety](trading-safety.md)
-has the approval, dry-run, and follow-up steps.
+to wait for its outcome. In text mode, the CLI prints one progress line to
+stderr when polling starts. For an existing key, run
+`sai intent wait ADDR --key KEY` to pin the account, or
+`sai intent wait KEY --timeout 30` to resolve it from the local ledger or the
+active session. The default wait is 60 seconds. The commands `intent local`
+and `intent status` show the local ledger and Keeper's latest records.
+[Trading safety](trading-safety.md) has the approval, dry-run, and follow-up
+steps.
 
 ## Paper Trading
 
-Put `paper` in front of a `trade`, `account`, or `intent` command to trade
-a simulated balance on live mainnet prices: `sai paper trade open ...`.
-Nothing is signed or sent on chain, and no sign-in is needed.
-[workflows/paper-trading.md](workflows/paper-trading.md) covers runs, fill
-rules, results, and the paper engine.
+Put `paper` in front of a `trade`, `account`, or `intent` command to use a
+simulated balance with live mainnet prices. For example,
+`sai paper trade open ...` requires no sign-in and sends nothing on chain.
+The [paper trading workflow](workflows/paper-trading.md) covers runs,
+simulated fills, results, and the paper engine.

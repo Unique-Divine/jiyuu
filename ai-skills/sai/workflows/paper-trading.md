@@ -82,6 +82,10 @@ trade spends no money, so an agent can place it directly. The live rules in
 [trading-safety.md](../trading-safety.md) still apply to any command without
 `paper`.
 
+The native MCP server also exposes `paper_*` tools that need no sign-in,
+preview, or preview digest. Check `mcp_info.paper.available`, then use the
+[MCP steps for paper trading](../SKILL.md#paper-trading).
+
 `--wait` waits up to 60 seconds for the fill or non-fill. Without it, the
 command returns once the engine accepts the order. Follow it later with
 `sai paper intent wait KEY` or `sai paper intent status --key KEY`.
@@ -97,8 +101,13 @@ of `R` blocks stands in for the time a live intent takes to reach the chain.
   the journal records the slippage reason.
 - **Limit and stop opens, take-profit, and stop-loss** fire only when the
   price crosses the trigger and the crossing still holds `R` blocks later.
-  They fill at the trigger price. A one-block dip that recovers before the
-  delay ends does not fill.
+  The simulator books the fill at the trigger price. For example, a paper
+  buy stop at 100 books an entry at 100 when the oracle reaches 105 and
+  stays above the trigger through confirmation. A live fill starts from
+  the execution oracle price and applies price impact. It can miss the
+  fill if it exceeds the slippage bound. Booking 100 after a gap to 105 can
+  make a paper long look more profitable than the live trade. A one-block
+  dip that recovers before the delay ends does not fill.
 - **TP and SL arm after placement.** They count only prices written after the
   open or the last TP/SL change, so a TP/SL set at open cannot fire on the
   opening price.
