@@ -3,6 +3,13 @@
 Read this page before previewing, submitting, or following a trade through
 the CLI or the MCP tools. A mistake here spends the person's money.
 
+These rules cover live trades. Commands under `sai paper` spend no money
+and skip the preview and confirmation; see
+[workflows/paper-trading.md](workflows/paper-trading.md). Before a new
+strategy or agent places its first live trade, suggest running it on paper
+first. A paper result is not a live result: paper omits borrowing fees, so
+confirm a live trade with these rules even after a good paper run.
+
 ## Rules
 
 1. **Preview first.** With MCP tools, call the matching `preview_*` tool. In
