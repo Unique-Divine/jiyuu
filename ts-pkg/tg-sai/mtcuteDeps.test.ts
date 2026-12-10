@@ -17,8 +17,9 @@ describe("mtcute dependency pins", () => {
   // 'wasm.__malloc')". Exact pins keep one copy for any install, because a
   // published package's overrides don't apply where it's installed.
   test("every @mtcute dependency is an exact version", () => {
-    const ranges = Object.entries(pkg.dependencies as Record<string, string>)
-      .filter(([name]) => name.startsWith("@mtcute/"))
+    const ranges = Object.entries(
+      pkg.dependencies as Record<string, string>,
+    ).filter(([name]) => name.startsWith("@mtcute/"))
     expect(ranges.length).toBeGreaterThan(0)
     for (const [name, range] of ranges)
       expect({ name, range }).toEqual({

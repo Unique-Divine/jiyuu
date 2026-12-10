@@ -30,18 +30,18 @@
  */
 
 /** Was `.__file__` an einen File-Knoten haengt. */
-export const FILE_NODE_SUFFIX = '.__file__';
+export const FILE_NODE_SUFFIX = ".__file__"
 
 /** Ein Pfad ohne fuehrenden Schraegstrich und ohne `./`. */
 export function normalizeWorkspacePath(path: string): string {
-    let value = path.trim().replace(/\\/g, '/');
-    while (value.startsWith('./')) {
-        value = value.slice(2);
-    }
-    while (value.startsWith('/')) {
-        value = value.slice(1);
-    }
-    return value;
+  let value = path.trim().replace(/\\/g, "/")
+  while (value.startsWith("./")) {
+    value = value.slice(2)
+  }
+  while (value.startsWith("/")) {
+    value = value.slice(1)
+  }
+  return value
 }
 
 /**
@@ -52,26 +52,26 @@ export function normalizeWorkspacePath(path: string): string {
  * (`.gitignore`), behaelt sie: sonst bliebe ein leerer Name uebrig.
  */
 export function stripLastExtension(path: string): string {
-    const slash = path.lastIndexOf('/');
-    const base = slash === -1 ? path : path.slice(slash + 1);
-    const dot = base.lastIndexOf('.');
-    if (dot <= 0) {
-        return path;
-    }
-    return (slash === -1 ? '' : path.slice(0, slash + 1)) + base.slice(0, dot);
+  const slash = path.lastIndexOf("/")
+  const base = slash === -1 ? path : path.slice(slash + 1)
+  const dot = base.lastIndexOf(".")
+  if (dot <= 0) {
+    return path
+  }
+  return (slash === -1 ? "" : path.slice(0, slash + 1)) + base.slice(0, dot)
 }
 
 /** Der qualifizierte Name des Modul-Knotens, den der Graph fuer diese Datei fuehrt. */
 export function moduleQualifiedName(project: string, filePath: string): string {
-    const path = normalizeWorkspacePath(filePath);
-    const withoutExtension = stripLastExtension(path);
-    return `${project}.${withoutExtension.split('/').join('.')}`;
+  const path = normalizeWorkspacePath(filePath)
+  const withoutExtension = stripLastExtension(path)
+  return `${project}.${withoutExtension.split("/").join(".")}`
 }
 
 /** Der qualifizierte Name des File-Knotens derselben Datei. */
 export function fileQualifiedName(project: string, filePath: string): string {
-    const path = normalizeWorkspacePath(filePath);
-    return `${project}.${path.split('/').join('.')}${FILE_NODE_SUFFIX}`;
+  const path = normalizeWorkspacePath(filePath)
+  return `${project}.${path.split("/").join(".")}${FILE_NODE_SUFFIX}`
 }
 
 /**
@@ -80,22 +80,29 @@ export function fileQualifiedName(project: string, filePath: string): string {
  * Das ist der Rueckweg und er existiert, damit die Ableitung gegen eine Antwort
  * des Servers gehalten werden kann, statt gegen eine zweite Ableitung.
  */
-export function moduleQnFromFileQn(fileQualifiedNameValue: string): string | undefined {
-    if (!fileQualifiedNameValue.endsWith(FILE_NODE_SUFFIX)) {
-        return undefined;
-    }
-    const withExtension = fileQualifiedNameValue.slice(0, -FILE_NODE_SUFFIX.length);
-    const dot = withExtension.lastIndexOf('.');
-    return dot <= 0 ? withExtension : withExtension.slice(0, dot);
+export function moduleQnFromFileQn(
+  fileQualifiedNameValue: string,
+): string | undefined {
+  if (!fileQualifiedNameValue.endsWith(FILE_NODE_SUFFIX)) {
+    return undefined
+  }
+  const withExtension = fileQualifiedNameValue.slice(
+    0,
+    -FILE_NODE_SUFFIX.length,
+  )
+  const dot = withExtension.lastIndexOf(".")
+  return dot <= 0 ? withExtension : withExtension.slice(0, dot)
 }
 
 /** Die Segmente eines Pfades, wie die Breadcrumb sie zeigt. */
 export function pathSegments(filePath: string): string[] {
-    return normalizeWorkspacePath(filePath).split('/').filter((segment) => segment.length > 0);
+  return normalizeWorkspacePath(filePath)
+    .split("/")
+    .filter((segment) => segment.length > 0)
 }
 
 /** Der Dateiname ohne Verzeichnisse. Der Name eines Tabs. */
 export function baseName(filePath: string): string {
-    const segments = pathSegments(filePath);
-    return segments.length === 0 ? filePath : segments[segments.length - 1];
+  const segments = pathSegments(filePath)
+  return segments.length === 0 ? filePath : segments[segments.length - 1]
 }

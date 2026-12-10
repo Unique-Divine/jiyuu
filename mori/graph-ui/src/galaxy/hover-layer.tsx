@@ -16,15 +16,19 @@
  * den Tooltips (40): ein offenes Menue bleibt lesbar, auch wenn eine Karte
  * darunter steht.
  */
-import { createContext, useContext, useMemo } from 'react';
-import type { CSSProperties, JSX, ReactNode, RefObject } from 'react';
-import { Html } from '@react-three/drei';
+import { Html } from "@react-three/drei"
+import { createContext, useContext, useMemo } from "react"
+import type { CSSProperties, JSX, ReactNode, RefObject } from "react"
 
-export const HOVER_LAYER_Z_INDEX = 28;
+export const HOVER_LAYER_Z_INDEX = 28
 
 export const HOVER_LAYER_STYLE: CSSProperties = {
-    position: 'absolute', inset: 0, zIndex: HOVER_LAYER_Z_INDEX, pointerEvents: 'none', overflow: 'hidden',
-};
+  position: "absolute",
+  inset: 0,
+  zIndex: HOVER_LAYER_Z_INDEX,
+  pointerEvents: "none",
+  overflow: "hidden",
+}
 
 /*
  * Die Ebene, in die eine Hover-Karte zeichnet; ohne sie bleibt die Karte, wie
@@ -32,16 +36,31 @@ export const HOVER_LAYER_STYLE: CSSProperties = {
  * Ziel beim Rendern, und erst ein neuer Wert sagt der Karte, dass die Ebene
  * jetzt steht.
  */
-export const HoverLayerContext = createContext<HTMLElement | null>(null);
+export const HoverLayerContext = createContext<HTMLElement | null>(null)
 
 /** Eine Karte an einem Punkt der Szene, in der Ebene der Hover-Karten. */
-export function HoverCardHtml({ position, children }: { position: [number, number, number]; children: ReactNode }): JSX.Element {
-    const layer = useContext(HoverLayerContext);
-    const portal = useMemo(() => (layer ? { current: layer } : undefined), [layer]);
-    return (
-        <Html position={position} center style={{ pointerEvents: 'none' }}
-            {...(portal ? { portal: portal as RefObject<HTMLElement>, zIndexRange: [1, 0] } : {})}>
-            {children}
-        </Html>
-    );
+export function HoverCardHtml({
+  position,
+  children,
+}: {
+  position: [number, number, number]
+  children: ReactNode
+}): JSX.Element {
+  const layer = useContext(HoverLayerContext)
+  const portal = useMemo(
+    () => (layer ? { current: layer } : undefined),
+    [layer],
+  )
+  return (
+    <Html
+      position={position}
+      center
+      style={{ pointerEvents: "none" }}
+      {...(portal
+        ? { portal: portal as RefObject<HTMLElement>, zIndexRange: [1, 0] }
+        : {})}
+    >
+      {children}
+    </Html>
+  )
 }

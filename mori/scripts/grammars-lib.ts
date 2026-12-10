@@ -113,7 +113,11 @@ export function checkArchiveEntries(entries: string[], root: string): string[] {
     } else if (entry.endsWith("/") && prefix.startsWith(entry)) {
       // git archive emits the root's parent directories as directory entries.
       continue
-    } else if (entry !== root && entry !== prefix && !entry.startsWith(prefix)) {
+    } else if (
+      entry !== root &&
+      entry !== prefix &&
+      !entry.startsWith(prefix)
+    ) {
       problems.push(`archive path outside ${root}/: ${JSON.stringify(entry)}`)
     }
   }
@@ -242,7 +246,8 @@ export function compareSnapshot(
     }
   }
   for (const rel of Object.keys(snapshot.files)) {
-    if (!expected.has(rel)) problems.push(`not in vendored-checksums.txt: ${rel}`)
+    if (!expected.has(rel))
+      problems.push(`not in vendored-checksums.txt: ${rel}`)
   }
   return problems
 }
@@ -361,7 +366,8 @@ export function formatTreeReport(report: TreeReport, limit = 10): string {
   const add = (label: string, items: string[]): void => {
     if (items.length === 0) return
     const shown = items.slice(0, limit).join(", ")
-    const more = items.length > limit ? `, and ${items.length - limit} more` : ""
+    const more =
+      items.length > limit ? `, and ${items.length - limit} more` : ""
     parts.push(`${items.length} ${label}: ${shown}${more}`)
   }
   add("missing", report.missing)
@@ -449,8 +455,12 @@ export function runPipeline(
         else resolve(Buffer.concat(out).toString("utf8"))
       }
     }
-    left.on("error", (e) => reject(new Error(`cannot run ${producer[0]}: ${e.message}`)))
-    right.on("error", (e) => reject(new Error(`cannot run ${consumer[0]}: ${e.message}`)))
+    left.on("error", (e) =>
+      reject(new Error(`cannot run ${producer[0]}: ${e.message}`)),
+    )
+    right.on("error", (e) =>
+      reject(new Error(`cannot run ${consumer[0]}: ${e.message}`)),
+    )
     left.on("close", (code) => done(producer[0], "left", code))
     right.on("close", (code) => done(consumer[0], "right", code))
   })
@@ -491,7 +501,11 @@ export function checkMemberTypes(members: ArchiveMember[]): string[] {
   for (const { name, type } of members) {
     if (type === "-" || type === "d") continue
     const kind =
-      type === "l" ? "symlink" : type === "h" ? "hard link" : `type ${JSON.stringify(type)}`
+      type === "l"
+        ? "symlink"
+        : type === "h"
+          ? "hard link"
+          : `type ${JSON.stringify(type)}`
     problems.push(`${kind} member refused: ${JSON.stringify(name)}`)
   }
   return problems

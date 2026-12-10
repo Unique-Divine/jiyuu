@@ -7,7 +7,6 @@ import {
   openBackgroundQueue,
   recordingMemberAdds,
 } from "./backgroundWorker"
-import type { BackgroundQueue } from "./state/background"
 import {
   provisionSetup,
   requestFingerprint,
@@ -21,6 +20,7 @@ import {
   FileProvisionJournal,
   withProvisionTelegram,
 } from "./provisioningRuntime"
+import type { BackgroundQueue } from "./state/background"
 import { activeTelemetryRun } from "./telemetry/run"
 
 /** Telegram telemetry for this CLI run, if the entry point started one. */
@@ -104,20 +104,22 @@ export function addProvisionCommands(program: Command): void {
           }
         try {
           print(
-            await withProvisionTelegram(setup, (telegram) =>
-              provisionSetup({
-                setup,
-                telegram: queue
-                  ? recordingMemberAdds(telegram, queue)
-                  : telegram,
-                cloud,
-                journal: new FileProvisionJournal(),
-                workerId: `${hostname()}:${process.pid}:${randomUUID()}`,
-                // The worker adds queued optional members later.
-                ...(queue && setup.optionalParticipants?.length
-                  ? { background: backgroundEnqueue(queue) }
-                  : {}),
-              }),
+            await withProvisionTelegram(
+              setup,
+              (telegram) =>
+                provisionSetup({
+                  setup,
+                  telegram: queue
+                    ? recordingMemberAdds(telegram, queue)
+                    : telegram,
+                  cloud,
+                  journal: new FileProvisionJournal(),
+                  workerId: `${hostname()}:${process.pid}:${randomUUID()}`,
+                  // The worker adds queued optional members later.
+                  ...(queue && setup.optionalParticipants?.length
+                    ? { background: backgroundEnqueue(queue) }
+                    : {}),
+                }),
               cliTelemetry(),
             ),
           )
@@ -161,20 +163,24 @@ export function addProvisionCommands(program: Command): void {
         if (!["creating", "creation_unknown"].includes(setup.state))
           throw new Error("Only an unresolved creation can be adopted")
         print(
-          await withProvisionTelegram(setup, async (telegram) => {
-            const { title } = await verifyResolutionChat(
-              telegram,
-              setup,
-              options.chat,
-              Boolean(options.allowTitleMismatch),
-            )
-            const resolved = await cloud.resolve(
-              setup.requestId,
-              options.chat,
-              options.reason,
-            )
-            return { ...resolved, chatTitle: title }
-          }, cliTelemetry()),
+          await withProvisionTelegram(
+            setup,
+            async (telegram) => {
+              const { title } = await verifyResolutionChat(
+                telegram,
+                setup,
+                options.chat,
+                Boolean(options.allowTitleMismatch),
+              )
+              const resolved = await cloud.resolve(
+                setup.requestId,
+                options.chat,
+                options.reason,
+              )
+              return { ...resolved, chatTitle: title }
+            },
+            cliTelemetry(),
+          ),
         )
       },
     )

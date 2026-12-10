@@ -48,21 +48,21 @@
  * schliesst es mit Escape.
  */
 
-import { experimentalAgentsEnabled } from '../app/feature-flags';
+import { experimentalAgentsEnabled } from "../app/feature-flags"
 
 /** Was diese Zeile ist, soweit dieses Modul es beurteilt. */
 export type LineCommand =
-    | 'reset-layout'
-    | 'open-settings'
-    | 'toggle-live-agents'
-    | 'toggle-fullscreen'
-    | 'none';
+  | "reset-layout"
+  | "open-settings"
+  | "toggle-live-agents"
+  | "toggle-fullscreen"
+  | "none"
 
 /** Die Zeile, die das Layout zuruecksetzt. Woertlich, damit die Hilfe sie zeigen kann. */
-export const RESET_LAYOUT_COMMAND = 'reset layout';
+export const RESET_LAYOUT_COMMAND = "reset layout"
 
 /** Die Zeile, die das Einstellungen-Panel aufschlaegt. */
-export const SETTINGS_COMMAND = 'settings';
+export const SETTINGS_COMMAND = "settings"
 
 /**
  * Die Zeile, die den Live-Modus der Agenten umlegt (W11a).
@@ -72,7 +72,7 @@ export const SETTINGS_COMMAND = 'settings';
  * keins. Sie SCHALTET und oeffnet nicht nur, weil der Modus zwei Lagen hat und
  * eine Zeile, die nur einschalten kann, den Weg zurueck an das Menue abgibt.
  */
-export const LIVE_AGENTS_COMMAND = 'live agents';
+export const LIVE_AGENTS_COMMAND = "live agents"
 
 /**
  * Die Zeile, die das Vollbild des Graphen umlegt (W11b).
@@ -89,19 +89,24 @@ export const LIVE_AGENTS_COMMAND = 'live agents';
  * Rahmen JENER Ansicht); ist der aus, schaltet diese Zeile ihn mit an, statt
  * still nichts zu tun.
  */
-export const FULLSCREEN_COMMAND = 'fullscreen';
+export const FULLSCREEN_COMMAND = "fullscreen"
 
 /** Ob diese Zeile einer der vier Befehle ist. */
-export function lineCommandOf(line: string, agentsEnabled = experimentalAgentsEnabled): LineCommand {
-    const normalised = line.trim().toLowerCase().replace(/\s+/g, ' ');
-    if (normalised === RESET_LAYOUT_COMMAND) {
-        return 'reset-layout';
-    }
-    if (normalised === SETTINGS_COMMAND) {
-        return 'open-settings';
-    }
-    if (agentsEnabled && normalised === FULLSCREEN_COMMAND) {
-        return 'toggle-fullscreen';
-    }
-    return agentsEnabled && normalised === LIVE_AGENTS_COMMAND ? 'toggle-live-agents' : 'none';
+export function lineCommandOf(
+  line: string,
+  agentsEnabled = experimentalAgentsEnabled,
+): LineCommand {
+  const normalised = line.trim().toLowerCase().replace(/\s+/g, " ")
+  if (normalised === RESET_LAYOUT_COMMAND) {
+    return "reset-layout"
+  }
+  if (normalised === SETTINGS_COMMAND) {
+    return "open-settings"
+  }
+  if (agentsEnabled && normalised === FULLSCREEN_COMMAND) {
+    return "toggle-fullscreen"
+  }
+  return agentsEnabled && normalised === LIVE_AGENTS_COMMAND
+    ? "toggle-live-agents"
+    : "none"
 }

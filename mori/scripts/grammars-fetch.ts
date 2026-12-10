@@ -14,10 +14,16 @@
 // compares the tree with the stamp and hashes the license files; if anything
 // differs it re-hashes the whole tree and reinstalls only when that fails.
 // --force reinstalls.
-
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-
 import {
   cachedArchivePath,
   checkArchiveEntries,
@@ -28,7 +34,6 @@ import {
   extractArchive,
   formatStamp,
   formatTreeReport,
-  type GrammarLock,
   listArchive,
   parseChecksums,
   parseLock,
@@ -40,6 +45,7 @@ import {
   treeReportOk,
   verifyArchive,
   verifyTree,
+  type GrammarLock,
 } from "./grammars-lib.ts"
 
 export const MORI_ROOT = resolve(import.meta.dir, "..")
@@ -74,7 +80,9 @@ export function parseFetchArgs(argv: string[]): FetchArgs {
 export type Downloader = (url: string, dest: string) => Promise<void>
 
 export const httpDownload: Downloader = async (url, dest) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30 * 60_000) })
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(30 * 60_000),
+  })
   if (!response.ok) {
     throw new Error(
       `download of ${url} failed: HTTP ${response.status}. To install ` +
@@ -96,7 +104,11 @@ export interface FetchOptions {
 export type FetchOutcome = "up-to-date" | "reverified" | "installed"
 
 /** Writes the stamp for the verified tree at `target`. */
-async function writeStamp(stampPath: string, target: string, sha256: string): Promise<void> {
+async function writeStamp(
+  stampPath: string,
+  target: string,
+  sha256: string,
+): Promise<void> {
   const { files } = await snapshotTree(target)
   await writeFile(stampPath, formatStamp({ archiveSha256: sha256, files }))
 }
@@ -114,7 +126,8 @@ export async function quickCheck(
 ): Promise<string[]> {
   const stamp = parseStamp(stampText)
   if (stamp === null) return ["no stamp, or a stamp from an older fetch script"]
-  if (stamp.archiveSha256 !== sha256) return ["installed from a different archive"]
+  if (stamp.archiveSha256 !== sha256)
+    return ["installed from a different archive"]
   const problems = compareSnapshot(stamp, await snapshotTree(target), expected)
   if (problems.length > 0) return problems
   for (const rel of sampleFiles(expected)) {
@@ -171,10 +184,14 @@ export async function obtainArchive(
   }
 }
 
-export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome> {
+export async function fetchGrammars(
+  options: FetchOptions,
+): Promise<FetchOutcome> {
   const log = options.log ?? ((line: string) => console.log(line))
   const root = options.root
-  const lock = parseLock(await readFile(join(root, "grammars.lock.json"), "utf8"))
+  const lock = parseLock(
+    await readFile(join(root, "grammars.lock.json"), "utf8"),
+  )
   const target = join(root, lock.path)
   const stampPath = join(root, STAMP_NAME)
   const expected = parseChecksums(
@@ -182,10 +199,13 @@ export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome
     lock.path,
   )
   if (expected.size === 0) {
-    throw new Error(`scripts/vendored-checksums.txt lists no files under ${lock.path}`)
+    throw new Error(
+      `scripts/vendored-checksums.txt lists no files under ${lock.path}`,
+    )
   }
 
-  const targetExists = (await readOptional(join(target, "MANIFEST.md"))) !== null
+  const targetExists =
+    (await readOptional(join(target, "MANIFEST.md"))) !== null
   if (!options.force && targetExists) {
     const problems = await quickCheck(
       target,
@@ -194,7 +214,9 @@ export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome
       expected,
     )
     if (problems.length === 0) {
-      log(`Grammars already installed from ${lock.sha256.slice(0, 12)}; nothing to do`)
+      log(
+        `Grammars already installed from ${lock.sha256.slice(0, 12)}; nothing to do`,
+      )
       return "up-to-date"
     }
     // Something moved since the last check (or the stamp predates it):
@@ -203,7 +225,9 @@ export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome
     const report = await verifyTree(target, expected)
     if (treeReportOk(report)) {
       await writeStamp(stampPath, target, lock.sha256)
-      log(`Installed grammars match vendored-checksums.txt (${report.checked} files)`)
+      log(
+        `Installed grammars match vendored-checksums.txt (${report.checked} files)`,
+      )
       return "reverified"
     }
     log(`Reinstalling: ${formatTreeReport(report)}`)
@@ -226,7 +250,9 @@ export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome
     ...checkMemberTypes(members),
   ]
   if (problems.length > 0) {
-    throw new Error(`refusing to unpack ${archive}:\n  ${problems.slice(0, 20).join("\n  ")}`)
+    throw new Error(
+      `refusing to unpack ${archive}:\n  ${problems.slice(0, 20).join("\n  ")}`,
+    )
   }
 
   // Extract beside the target (same filesystem) so the final move is a rename.
@@ -246,7 +272,9 @@ export async function fetchGrammars(options: FetchOptions): Promise<FetchOutcome
     await mkdir(dirname(target), { recursive: true })
     await rename(unpacked, target)
     await writeStamp(stampPath, target, lock.sha256)
-    log(`Installed ${report.checked} grammar files (sha256 ${lock.sha256.slice(0, 12)})`)
+    log(
+      `Installed ${report.checked} grammar files (sha256 ${lock.sha256.slice(0, 12)})`,
+    )
     return "installed"
   } finally {
     await rm(staging, { recursive: true, force: true })

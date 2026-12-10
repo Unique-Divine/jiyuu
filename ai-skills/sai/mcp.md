@@ -198,3 +198,11 @@ block when Keeper has that evidence.
 
 [trading-safety.md](trading-safety.md) covers what to do after a trade is
 accepted, times out, or returns `OUTCOME_UNKNOWN` or `RECENT_OPEN_PENDING`.
+
+## Paper Trading
+
+Every `trade_*` tool submits a live trade. The server has no paper tools.
+They are planned in
+[SaiDotFun/open-sai#300](https://github.com/SaiDotFun/open-sai/issues/300).
+For a paper trade, run `sai paper` commands in a shell as
+[workflows/paper-trading.md](workflows/paper-trading.md) describes.

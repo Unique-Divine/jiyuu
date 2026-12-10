@@ -1,6 +1,6 @@
-import type { SymbolRef } from '../core/focus-protocol';
-import type { SemanticIR } from '../core/semantic-ir';
-import type { TwinStatus } from '../twin/TwinPanel';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { SemanticIR } from "../core/semantic-ir"
+import type { TwinStatus } from "../twin/TwinPanel"
 
 /**
  * Darf ein Follow den sichtbaren, fertigen Twin stehen lassen?
@@ -10,15 +10,17 @@ import type { TwinStatus } from '../twin/TwinPanel';
  * Subjekt und die bereits gebaute IR eindeutig zusammen.
  */
 export function keepsReadyTwinForTarget(
-    target: SymbolRef,
-    shown: SymbolRef | undefined,
-    shownIr: SemanticIR | undefined,
-    status: TwinStatus,
+  target: SymbolRef,
+  shown: SymbolRef | undefined,
+  shownIr: SemanticIR | undefined,
+  status: TwinStatus,
 ): boolean {
-    const qualifiedName = target.qualifiedName;
-    return status === 'ready'
-        && qualifiedName !== undefined
-        && qualifiedName.length > 0
-        && shown?.qualifiedName === qualifiedName
-        && shownIr?.symbol.qualifiedName === qualifiedName;
+  const qualifiedName = target.qualifiedName
+  return (
+    status === "ready" &&
+    qualifiedName !== undefined &&
+    qualifiedName.length > 0 &&
+    shown?.qualifiedName === qualifiedName &&
+    shownIr?.symbol.qualifiedName === qualifiedName
+  )
 }

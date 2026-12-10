@@ -16,8 +16,12 @@
  * it would mean inventing a path.
  */
 
-import type { ArchitectureOverviewDto, RouteRef, SymbolSearchHit } from '../core/intelligence-provider';
-import type { DeclarationTarget } from '../twin/twin-target';
+import type {
+  ArchitectureOverviewDto,
+  RouteRef,
+  SymbolSearchHit,
+} from "../core/intelligence-provider"
+import type { DeclarationTarget } from "../twin/twin-target"
 
 /**
  * How many ways in the dialog lists.
@@ -27,30 +31,32 @@ import type { DeclarationTarget } from '../twin/twin-target';
  * is the way to the rest: a truncated list that pretended to be complete would be
  * the one place this dialog could quietly hide the entry point somebody wanted.
  */
-export const MAX_ENTRY_ROWS = 40;
+export const MAX_ENTRY_ROWS = 40
 
 /** One offered way in. */
 export interface EntryRow {
-    /** Stable within one list: what identifies the row. */
-    key: string;
-    name: string;
-    /** Workspace-relative path with the declaration line, or empty. */
-    where: string;
-    /** Where this row came from, in the reader's words. */
-    origin: string;
-    /** What to open, or undefined when the index named no file. */
-    target?: DeclarationTarget;
+  /** Stable within one list: what identifies the row. */
+  key: string
+  name: string
+  /** Workspace-relative path with the declaration line, or empty. */
+  where: string
+  /** Where this row came from, in the reader's words. */
+  origin: string
+  /** What to open, or undefined when the index named no file. */
+  target?: DeclarationTarget
 }
 
 /** The headline over the list: what it holds and what it is not showing. */
 export function entryHeadline(total: number, shown: number): string {
-    if (total === 0) {
-        return 'the index flagged no entry point for this project';
-    }
-    if (shown < total) {
-        return `${total} ways in the index flagged, ${shown} shown: search for the rest`;
-    }
-    return total === 1 ? '1 way in the index flagged' : `${total} ways in the index flagged`;
+  if (total === 0) {
+    return "the index flagged no entry point for this project"
+  }
+  if (shown < total) {
+    return `${total} ways in the index flagged, ${shown} shown: search for the rest`
+  }
+  return total === 1
+    ? "1 way in the index flagged"
+    : `${total} ways in the index flagged`
 }
 
 /**
@@ -65,66 +71,78 @@ export function entryHeadline(total: number, shown: number): string {
  * is nothing to explain.
  */
 export const NO_ROUTES_NOTE =
-    'no route is listed: the index reported none for this project, and this surface reads no source '
-    + 'files of its own, so an unreported route cannot be recovered here';
+  "no route is listed: the index reported none for this project, and this surface reads no source " +
+  "files of its own, so an unreported route cannot be recovered here"
 
 /** The sentence under the list, or empty when the list needs no sentence. */
 export function routeNote(
-    overview: Pick<ArchitectureOverviewDto, 'entryPoints' | 'routes'> | undefined,
+  overview: Pick<ArchitectureOverviewDto, "entryPoints" | "routes"> | undefined,
 ): string {
-    if (overview === undefined || (overview.routes ?? []).length > 0) {
-        return '';
-    }
-    return NO_ROUTES_NOTE;
+  if (overview === undefined || (overview.routes ?? []).length > 0) {
+    return ""
+  }
+  return NO_ROUTES_NOTE
 }
 
-function whereOf(filePath: string | undefined, line: number | undefined): string {
-    if (filePath === undefined || filePath.length === 0) {
-        return '';
-    }
-    return line === undefined ? filePath : `${filePath}:${line}`;
+function whereOf(
+  filePath: string | undefined,
+  line: number | undefined,
+): string {
+  if (filePath === undefined || filePath.length === 0) {
+    return ""
+  }
+  return line === undefined ? filePath : `${filePath}:${line}`
 }
 
 /** One flagged entry point as a row. */
 function rowOfHit(hit: SymbolSearchHit): EntryRow {
-    return {
-        key: `symbol:${hit.qualifiedName ?? `${hit.filePath ?? ''}#${hit.name}`}`,
-        name: hit.name,
-        where: whereOf(hit.filePath, hit.line),
-        origin: 'entry point',
-        ...(hit.filePath === undefined || hit.filePath.length === 0
-            ? {}
-            : {
-                target: {
-                    name: hit.name,
-                    qualifiedName: hit.qualifiedName,
-                    kind: hit.kind,
-                    filePath: hit.filePath,
-                    startLine: hit.line,
-                } satisfies DeclarationTarget,
-            }),
-    };
+  return {
+    key: `symbol:${hit.qualifiedName ?? `${hit.filePath ?? ""}#${hit.name}`}`,
+    name: hit.name,
+    where: whereOf(hit.filePath, hit.line),
+    origin: "entry point",
+    ...(hit.filePath === undefined || hit.filePath.length === 0
+      ? {}
+      : {
+          target: {
+            name: hit.name,
+            qualifiedName: hit.qualifiedName,
+            kind: hit.kind,
+            filePath: hit.filePath,
+            startLine: hit.line,
+          } satisfies DeclarationTarget,
+        }),
+  }
 }
 
 /** One recovered route as a row, with the strength of the reading on it. */
 function rowOfRoute(route: RouteRef): EntryRow {
-    const label = `${route.method === undefined ? '' : `${route.method} `}${route.path}`;
-    return {
-        key: `route:${label}`,
-        name: route.handler === undefined || route.handler.length === 0 ? label : `${label} -> ${route.handler}`,
-        where: whereOf(route.filePath, route.line),
-        origin: route.origin === 'index' ? 'route (from the index)' : 'route (read from the source)',
-        ...(route.filePath === undefined || route.filePath.length === 0
-            ? {}
-            : {
-                target: {
-                    name: route.handler === undefined || route.handler.length === 0 ? label : route.handler,
-                    kind: 'route',
-                    filePath: route.filePath,
-                    startLine: route.line,
-                } satisfies DeclarationTarget,
-            }),
-    };
+  const label = `${route.method === undefined ? "" : `${route.method} `}${route.path}`
+  return {
+    key: `route:${label}`,
+    name:
+      route.handler === undefined || route.handler.length === 0
+        ? label
+        : `${label} -> ${route.handler}`,
+    where: whereOf(route.filePath, route.line),
+    origin:
+      route.origin === "index"
+        ? "route (from the index)"
+        : "route (read from the source)",
+    ...(route.filePath === undefined || route.filePath.length === 0
+      ? {}
+      : {
+          target: {
+            name:
+              route.handler === undefined || route.handler.length === 0
+                ? label
+                : route.handler,
+            kind: "route",
+            filePath: route.filePath,
+            startLine: route.line,
+          } satisfies DeclarationTarget,
+        }),
+  }
 }
 
 /**
@@ -135,20 +153,20 @@ function rowOfRoute(route: RouteRef): EntryRow {
  * not reshuffle between two openings of the same dialog.
  */
 export function entryRows(
-    overview: Pick<ArchitectureOverviewDto, 'entryPoints' | 'routes'> | undefined,
-    limit: number = MAX_ENTRY_ROWS,
+  overview: Pick<ArchitectureOverviewDto, "entryPoints" | "routes"> | undefined,
+  limit: number = MAX_ENTRY_ROWS,
 ): { rows: EntryRow[]; total: number } {
-    const all = [
-        ...(overview?.entryPoints ?? []).map(rowOfHit),
-        ...(overview?.routes ?? []).map(rowOfRoute),
-    ];
-    const seen = new Set<string>();
-    const unique = all.filter((row) => {
-        if (seen.has(row.key)) {
-            return false;
-        }
-        seen.add(row.key);
-        return true;
-    });
-    return { rows: unique.slice(0, Math.max(0, limit)), total: unique.length };
+  const all = [
+    ...(overview?.entryPoints ?? []).map(rowOfHit),
+    ...(overview?.routes ?? []).map(rowOfRoute),
+  ]
+  const seen = new Set<string>()
+  const unique = all.filter((row) => {
+    if (seen.has(row.key)) {
+      return false
+    }
+    seen.add(row.key)
+    return true
+  })
+  return { rows: unique.slice(0, Math.max(0, limit)), total: unique.length }
 }

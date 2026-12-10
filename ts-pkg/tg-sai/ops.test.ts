@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { USERS } from "./cfg"
 import {
   formatSaiChatJsonLine,
   isSaiChatTitle,
@@ -6,7 +7,6 @@ import {
   parseChatInputLine,
   resolveBootstrapTarget,
 } from "./ops"
-import { USERS } from "./cfg"
 
 describe("parseChatInputLine", () => {
   test("parses plain chat ID lines", () => {

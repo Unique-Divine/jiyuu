@@ -53,61 +53,61 @@
 
 /** The eight families a question can belong to. */
 export type QuestionClass =
-    /** What is this thing, what does it do. */
-    | 'what-is'
-    /** Who invokes it, where does it get used. */
-    | 'who-calls'
-    /** What would a change reach, what happens on this path. */
-    | 'what-if'
-    /** Where does the program start, which route leads here. */
-    | 'where-entry'
-    /** Why does this fail, what can be raised here. */
-    | 'why-error'
-    /** How do two symbols differ. */
-    | 'compare'
-    /** What is this project, shaped as a whole. */
-    | 'overview'
-    /** None of the above, and the compiler says so. */
-    | 'other';
+  /** What is this thing, what does it do. */
+  | "what-is"
+  /** Who invokes it, where does it get used. */
+  | "who-calls"
+  /** What would a change reach, what happens on this path. */
+  | "what-if"
+  /** Where does the program start, which route leads here. */
+  | "where-entry"
+  /** Why does this fail, what can be raised here. */
+  | "why-error"
+  /** How do two symbols differ. */
+  | "compare"
+  /** What is this project, shaped as a whole. */
+  | "overview"
+  /** None of the above, and the compiler says so. */
+  | "other"
 
 /** Every class, in the order the rules are tried. Exported so a test can walk it. */
 export const QUESTION_CLASSES: readonly QuestionClass[] = [
-    'compare',
-    'what-if',
-    'who-calls',
-    'why-error',
-    'where-entry',
-    'overview',
-    'what-is',
-    'other',
-];
+  "compare",
+  "what-if",
+  "who-calls",
+  "why-error",
+  "where-entry",
+  "overview",
+  "what-is",
+  "other",
+]
 
 /** Which surface is open, when one is. It only decides questions the words do not. */
-export type ActiveMode = 'bug' | 'change' | 'entry' | 'tour' | 'none';
+export type ActiveMode = "bug" | "change" | "entry" | "tour" | "none"
 
 /** What the compiler knows besides the words. */
 export interface ClassifierContext {
-    /** Bare name of the symbol in the twin, when there is one. */
-    focusName?: string | undefined;
-    /** Its qualified name, when the index resolved one. */
-    focusQualifiedName?: string | undefined;
-    /** The panel that is open. Only used when the words decide nothing. */
-    mode?: ActiveMode | undefined;
+  /** Bare name of the symbol in the twin, when there is one. */
+  focusName?: string | undefined
+  /** Its qualified name, when the index resolved one. */
+  focusQualifiedName?: string | undefined
+  /** The panel that is open. Only used when the words decide nothing. */
+  mode?: ActiveMode | undefined
 }
 
 /** The sorting, plus everything the recipe below needs to act on it. */
 export interface Classification {
-    klass: QuestionClass;
-    /** Names written as `@name`, in the order they appear, without the sign. */
-    mentions: string[];
-    /** The symbol the recipe centres on. Absent when nothing named one. */
-    subject?: string;
-    /** Where {@link subject} came from. `none` when there is no subject. */
-    subjectFrom: 'mention' | 'quoted' | 'identifier' | 'focus' | 'none';
-    /** A second named symbol, for `compare`. Absent otherwise. */
-    other?: string;
-    /** Identifier of the rule that fired. The panel shows it under the answer. */
-    rule: string;
+  klass: QuestionClass
+  /** Names written as `@name`, in the order they appear, without the sign. */
+  mentions: string[]
+  /** The symbol the recipe centres on. Absent when nothing named one. */
+  subject?: string
+  /** Where {@link subject} came from. `none` when there is no subject. */
+  subjectFrom: "mention" | "quoted" | "identifier" | "focus" | "none"
+  /** A second named symbol, for `compare`. Absent otherwise. */
+  other?: string
+  /** Identifier of the rule that fired. The panel shows it under the answer. */
+  rule: string
 }
 
 /**
@@ -119,19 +119,19 @@ export interface Classification {
  * list is the part of the compiler most likely to grow with real questions.
  */
 interface ClassRule {
-    klass: QuestionClass;
-    id: string;
-    /**
-     * German and English fragments, matched against the folded question.
-     *
-     * A fragment of one word is matched at word boundaries and a fragment with
-     * a space in it is matched as a substring. The distinction is not cosmetic:
-     * `route` as a substring fires on `registerUserRoutes`, which would sort
-     * "Explain registerUserRoutes" as a question about entry points.
-     */
-    fragments: readonly string[];
-    /** Extra shapes that are easier to state as an expression. */
-    patterns?: readonly RegExp[];
+  klass: QuestionClass
+  id: string
+  /**
+   * German and English fragments, matched against the folded question.
+   *
+   * A fragment of one word is matched at word boundaries and a fragment with
+   * a space in it is matched as a substring. The distinction is not cosmetic:
+   * `route` as a substring fires on `registerUserRoutes`, which would sort
+   * "Explain registerUserRoutes" as a question about entry points.
+   */
+  fragments: readonly string[]
+  /** Extra shapes that are easier to state as an expression. */
+  patterns?: readonly RegExp[]
 }
 
 /**
@@ -152,78 +152,174 @@ interface ClassRule {
  *    half the others.
  */
 export const CLASS_RULES: readonly ClassRule[] = [
-    {
-        klass: 'compare',
-        id: 'compare-words',
-        fragments: [
-            'unterschied', 'unterscheiden', 'vergleich', 'vergleiche', 'versus',
-            'difference between', 'differ', 'compare', 'comparison',
-        ],
-        patterns: [/\bvs\.?\b/],
-    },
-    {
-        klass: 'what-if',
-        id: 'what-if-words',
-        fragments: [
-            'was passiert, wenn', 'was passiert wenn', 'was waere, wenn', 'was waere wenn',
-            'was wäre, wenn', 'was wäre wenn', 'wenn ich', 'wenn sich', 'aendere ich', 'ändere ich',
-            'auswirkung', 'auswirkungen', 'folgen hat', 'betrifft eine aenderung',
-            'what happens if', 'what happens when', 'what if', 'if i change', 'if this changes',
-            'blast radius', 'impact of', 'affected by a change', 'ripple',
-        ],
-    },
-    {
-        klass: 'who-calls',
-        id: 'who-calls-words',
-        fragments: [
-            'wer ruft', 'wer benutzt', 'wer verwendet', 'wer nutzt', 'von wo wird',
-            'woher wird', 'aufrufer', 'aufgerufen von', 'wird aufgerufen',
-            'who calls', 'who invokes', 'who uses', 'called by', 'callers of', 'call sites',
-            'used by', 'where is it called', 'where is this called',
-        ],
-    },
-    {
-        klass: 'why-error',
-        id: 'why-error-words',
-        fragments: [
-            'warum schlaegt', 'warum schlägt', 'warum scheitert', 'warum faellt', 'warum fällt',
-            'welcher fehler', 'welche fehler', 'fehlerpfad', 'wirft', 'erhebt',
-            'ausnahme', 'exception', 'fehlschlag',
-            'which error', 'what errors', 'error path',
-            'throws', 'throw', 'raises', 'raise', 'crash',
-        ],
-        patterns: [/\bfail(s|ed|ing|ure)?\b/, /\bfehl(t|te|schlaegt|geschlagen)\b/],
-    },
-    {
-        klass: 'where-entry',
-        id: 'where-entry-words',
-        fragments: [
-            'wo faengt', 'wo fängt', 'wo beginnt', 'wo starte', 'wo fange ich an',
-            'einstieg', 'einstiegspunkt', 'einstiegspunkte', 'startpunkt', 'route', 'routen',
-            'entry point', 'entry points', 'where do i start', 'where does it start',
-            'where does the program start', 'starting point', 'endpoint', 'endpoints', 'http route',
-        ],
-    },
-    {
-        klass: 'overview',
-        id: 'overview-words',
-        fragments: [
-            'ueberblick', 'überblick', 'architektur', 'aufbau des projekts', 'struktur des projekts',
-            'was ist das fuer ein projekt', 'was ist das für ein projekt', 'worum geht es hier',
-            'overview', 'architecture', 'big picture', 'shape of the project',
-            'what is this project', 'what does this project', 'how is this project',
-        ],
-    },
-    {
-        klass: 'what-is',
-        id: 'what-is-words',
-        fragments: [
-            'was ist', 'was macht', 'was tut', 'wozu dient', 'erklaere', 'erkläre', 'erklaer',
-            'beschreibe', 'wofuer ist', 'wofür ist',
-            'what is', 'what does', 'what do', 'explain', 'describe', 'purpose of', 'tell me about',
-        ],
-    },
-];
+  {
+    klass: "compare",
+    id: "compare-words",
+    fragments: [
+      "unterschied",
+      "unterscheiden",
+      "vergleich",
+      "vergleiche",
+      "versus",
+      "difference between",
+      "differ",
+      "compare",
+      "comparison",
+    ],
+    patterns: [/\bvs\.?\b/],
+  },
+  {
+    klass: "what-if",
+    id: "what-if-words",
+    fragments: [
+      "was passiert, wenn",
+      "was passiert wenn",
+      "was waere, wenn",
+      "was waere wenn",
+      "was wäre, wenn",
+      "was wäre wenn",
+      "wenn ich",
+      "wenn sich",
+      "aendere ich",
+      "ändere ich",
+      "auswirkung",
+      "auswirkungen",
+      "folgen hat",
+      "betrifft eine aenderung",
+      "what happens if",
+      "what happens when",
+      "what if",
+      "if i change",
+      "if this changes",
+      "blast radius",
+      "impact of",
+      "affected by a change",
+      "ripple",
+    ],
+  },
+  {
+    klass: "who-calls",
+    id: "who-calls-words",
+    fragments: [
+      "wer ruft",
+      "wer benutzt",
+      "wer verwendet",
+      "wer nutzt",
+      "von wo wird",
+      "woher wird",
+      "aufrufer",
+      "aufgerufen von",
+      "wird aufgerufen",
+      "who calls",
+      "who invokes",
+      "who uses",
+      "called by",
+      "callers of",
+      "call sites",
+      "used by",
+      "where is it called",
+      "where is this called",
+    ],
+  },
+  {
+    klass: "why-error",
+    id: "why-error-words",
+    fragments: [
+      "warum schlaegt",
+      "warum schlägt",
+      "warum scheitert",
+      "warum faellt",
+      "warum fällt",
+      "welcher fehler",
+      "welche fehler",
+      "fehlerpfad",
+      "wirft",
+      "erhebt",
+      "ausnahme",
+      "exception",
+      "fehlschlag",
+      "which error",
+      "what errors",
+      "error path",
+      "throws",
+      "throw",
+      "raises",
+      "raise",
+      "crash",
+    ],
+    patterns: [/\bfail(s|ed|ing|ure)?\b/, /\bfehl(t|te|schlaegt|geschlagen)\b/],
+  },
+  {
+    klass: "where-entry",
+    id: "where-entry-words",
+    fragments: [
+      "wo faengt",
+      "wo fängt",
+      "wo beginnt",
+      "wo starte",
+      "wo fange ich an",
+      "einstieg",
+      "einstiegspunkt",
+      "einstiegspunkte",
+      "startpunkt",
+      "route",
+      "routen",
+      "entry point",
+      "entry points",
+      "where do i start",
+      "where does it start",
+      "where does the program start",
+      "starting point",
+      "endpoint",
+      "endpoints",
+      "http route",
+    ],
+  },
+  {
+    klass: "overview",
+    id: "overview-words",
+    fragments: [
+      "ueberblick",
+      "überblick",
+      "architektur",
+      "aufbau des projekts",
+      "struktur des projekts",
+      "was ist das fuer ein projekt",
+      "was ist das für ein projekt",
+      "worum geht es hier",
+      "overview",
+      "architecture",
+      "big picture",
+      "shape of the project",
+      "what is this project",
+      "what does this project",
+      "how is this project",
+    ],
+  },
+  {
+    klass: "what-is",
+    id: "what-is-words",
+    fragments: [
+      "was ist",
+      "was macht",
+      "was tut",
+      "wozu dient",
+      "erklaere",
+      "erkläre",
+      "erklaer",
+      "beschreibe",
+      "wofuer ist",
+      "wofür ist",
+      "what is",
+      "what does",
+      "what do",
+      "explain",
+      "describe",
+      "purpose of",
+      "tell me about",
+    ],
+  },
+]
 
 /**
  * How a mode maps to a class when the words decided nothing.
@@ -232,12 +328,14 @@ export const CLASS_RULES: readonly ClassRule[] = [
  * was doing a minute ago, not what they just typed. It is consulted only after
  * every rule above has failed.
  */
-export const MODE_CLASSES: Readonly<Record<Exclude<ActiveMode, 'none'>, QuestionClass>> = {
-    bug: 'why-error',
-    change: 'what-if',
-    entry: 'where-entry',
-    tour: 'overview',
-};
+export const MODE_CLASSES: Readonly<
+  Record<Exclude<ActiveMode, "none">, QuestionClass>
+> = {
+  bug: "why-error",
+  change: "what-if",
+  entry: "where-entry",
+  tour: "overview",
+}
 
 /**
  * Words that look like identifiers but are not symbols.
@@ -247,10 +345,31 @@ export const MODE_CLASSES: Readonly<Record<Exclude<ActiveMode, 'none'>, Question
  * here at all. Anything longer would start refusing real symbol names.
  */
 export const SUBJECT_STOP_WORDS: ReadonlySet<string> = new Set([
-    'ich', 'du', 'was', 'wer', 'wie', 'wo', 'warum', 'wenn', 'das', 'der', 'die',
-    'this', 'that', 'what', 'who', 'how', 'why', 'where', 'when', 'the', 'it',
-    'todo', 'http', 'https',
-]);
+  "ich",
+  "du",
+  "was",
+  "wer",
+  "wie",
+  "wo",
+  "warum",
+  "wenn",
+  "das",
+  "der",
+  "die",
+  "this",
+  "that",
+  "what",
+  "who",
+  "how",
+  "why",
+  "where",
+  "when",
+  "the",
+  "it",
+  "todo",
+  "http",
+  "https",
+])
 
 /**
  * The identifier of the rule that catches a named symbol no other rule wanted.
@@ -258,11 +377,11 @@ export const SUBJECT_STOP_WORDS: ReadonlySet<string> = new Set([
  * Exported because two readers need it by name: the panel, which prints the
  * rule under the answer, and the test that holds the audit's two questions.
  */
-export const SUBJECT_FALLBACK_RULE = 'named-subject-fallback';
+export const SUBJECT_FALLBACK_RULE = "named-subject-fallback"
 
 /** Everything lowercased and with the German sharp s folded, once, in one place. */
 function fold(question: string): string {
-    return question.toLowerCase().replace(/ß/g, 'ss');
+  return question.toLowerCase().replace(/ß/g, "ss")
 }
 
 /**
@@ -273,26 +392,27 @@ function fold(question: string): string {
  * the model to point at this syntax when a card is missing.
  */
 export function mentionsIn(question: string): string[] {
-    const found: string[] = [];
-    const pattern = /@([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)/g;
-    let match = pattern.exec(question);
-    while (match !== null) {
-        found.push(match[1]);
-        match = pattern.exec(question);
-    }
-    return found;
+  const found: string[] = []
+  const pattern = /@([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)/g
+  let match = pattern.exec(question)
+  while (match !== null) {
+    found.push(match[1])
+    match = pattern.exec(question)
+  }
+  return found
 }
 
 /** Names written in backticks, single quotes or double quotes. */
 export function quotedNamesIn(question: string): string[] {
-    const found: string[] = [];
-    const pattern = /[`'"]([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)[`'"]/g;
-    let match = pattern.exec(question);
-    while (match !== null) {
-        found.push(match[1]);
-        match = pattern.exec(question);
-    }
-    return found;
+  const found: string[] = []
+  const pattern =
+    /[`'"]([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)[`'"]/g
+  let match = pattern.exec(question)
+  while (match !== null) {
+    found.push(match[1])
+    match = pattern.exec(question)
+  }
+  return found
 }
 
 /**
@@ -304,40 +424,43 @@ export function quotedNamesIn(question: string): string[] {
  * and present them as an answer about the reader's sentence.
  */
 export function identifierNamesIn(question: string): string[] {
-    const found: string[] = [];
-    const pattern = /(?:^|[^\w@`'".])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*|[A-Z][a-z0-9_]*[A-Z][A-Za-z0-9_]*)/g;
-    let match = pattern.exec(question);
-    while (match !== null) {
-        const candidate = match[1];
-        if (!SUBJECT_STOP_WORDS.has(candidate.toLowerCase())) {
-            found.push(candidate);
-        }
-        pattern.lastIndex = match.index + match[0].length;
-        match = pattern.exec(question);
+  const found: string[] = []
+  const pattern =
+    /(?:^|[^\w@`'".])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*|[A-Z][a-z0-9_]*[A-Z][A-Za-z0-9_]*)/g
+  let match = pattern.exec(question)
+  while (match !== null) {
+    const candidate = match[1]
+    if (!SUBJECT_STOP_WORDS.has(candidate.toLowerCase())) {
+      found.push(candidate)
     }
-    return found;
+    pattern.lastIndex = match.index + match[0].length
+    match = pattern.exec(question)
+  }
+  return found
 }
 
 /** Every named candidate, strongest source first, without duplicates. */
-function namedCandidates(question: string): { name: string; from: Classification['subjectFrom'] }[] {
-    const out: { name: string; from: Classification['subjectFrom'] }[] = [];
-    const seen = new Set<string>();
-    const push = (name: string, from: Classification['subjectFrom']): void => {
-        if (!seen.has(name)) {
-            seen.add(name);
-            out.push({ name, from });
-        }
-    };
-    for (const name of mentionsIn(question)) {
-        push(name, 'mention');
+function namedCandidates(
+  question: string,
+): { name: string; from: Classification["subjectFrom"] }[] {
+  const out: { name: string; from: Classification["subjectFrom"] }[] = []
+  const seen = new Set<string>()
+  const push = (name: string, from: Classification["subjectFrom"]): void => {
+    if (!seen.has(name)) {
+      seen.add(name)
+      out.push({ name, from })
     }
-    for (const name of quotedNamesIn(question)) {
-        push(name, 'quoted');
-    }
-    for (const name of identifierNamesIn(question)) {
-        push(name, 'identifier');
-    }
-    return out;
+  }
+  for (const name of mentionsIn(question)) {
+    push(name, "mention")
+  }
+  for (const name of quotedNamesIn(question)) {
+    push(name, "quoted")
+  }
+  for (const name of identifierNamesIn(question)) {
+    push(name, "identifier")
+  }
+  return out
 }
 
 /**
@@ -347,30 +470,30 @@ function namedCandidates(question: string): { name: string; from: Classification
  * The reasoning is on {@link ClassRule.fragments}.
  */
 const FRAGMENT_MATCHERS: ReadonlyMap<string, RegExp> = new Map(
-    CLASS_RULES.flatMap((rule) => rule.fragments)
-        .filter((fragment) => /^[a-z]+$/.test(fragment))
-        .map((fragment) => [fragment, new RegExp(`\\b${fragment}\\b`)]),
-);
+  CLASS_RULES.flatMap((rule) => rule.fragments)
+    .filter((fragment) => /^[a-z]+$/.test(fragment))
+    .map((fragment) => [fragment, new RegExp(`\\b${fragment}\\b`)]),
+)
 
 /** Whether one fragment fires on the folded question. */
 export function fragmentMatches(folded: string, fragment: string): boolean {
-    const word = FRAGMENT_MATCHERS.get(fragment);
-    return word === undefined ? folded.includes(fragment) : word.test(folded);
+  const word = FRAGMENT_MATCHERS.get(fragment)
+  return word === undefined ? folded.includes(fragment) : word.test(folded)
 }
 
 /** Whether one rule fires on the folded question. */
 function matches(rule: ClassRule, folded: string): boolean {
-    for (const fragment of rule.fragments) {
-        if (fragmentMatches(folded, fragment)) {
-            return true;
-        }
+  for (const fragment of rule.fragments) {
+    if (fragmentMatches(folded, fragment)) {
+      return true
     }
-    for (const pattern of rule.patterns ?? []) {
-        if (pattern.test(folded)) {
-            return true;
-        }
+  }
+  for (const pattern of rule.patterns ?? []) {
+    if (pattern.test(folded)) {
+      return true
     }
-    return false;
+  }
+  return false
 }
 
 /**
@@ -380,65 +503,74 @@ function matches(rule: ClassRule, folded: string): boolean {
  * which is `other` with no subject. Nothing here throws and nothing here is
  * asynchronous; the whole file is a pure function over a string and a context.
  */
-export function classifyQuestion(question: string, context: ClassifierContext = {}): Classification {
-    const folded = fold(question);
-    const candidates = namedCandidates(question);
-    const mentions = mentionsIn(question);
+export function classifyQuestion(
+  question: string,
+  context: ClassifierContext = {},
+): Classification {
+  const folded = fold(question)
+  const candidates = namedCandidates(question)
+  const mentions = mentionsIn(question)
 
-    let klass: QuestionClass | undefined;
-    let rule = '';
-    for (const entry of CLASS_RULES) {
-        if (matches(entry, folded)) {
-            klass = entry.klass;
-            rule = entry.id;
-            break;
-        }
+  let klass: QuestionClass | undefined
+  let rule = ""
+  for (const entry of CLASS_RULES) {
+    if (matches(entry, folded)) {
+      klass = entry.klass
+      rule = entry.id
+      break
     }
+  }
 
-    if (klass === undefined) {
-        const mode = context.mode ?? 'none';
-        if (mode !== 'none') {
-            klass = MODE_CLASSES[mode];
-            rule = `mode-${mode}`;
-        }
+  if (klass === undefined) {
+    const mode = context.mode ?? "none"
+    if (mode !== "none") {
+      klass = MODE_CLASSES[mode]
+      rule = `mode-${mode}`
     }
+  }
 
-    // A bare `@name` with nothing else around it is a request to look at that
-    // symbol, which is the what-is question written in the shortest possible
-    // way. It keeps its own rule id because it is the shape and not the
-    // fallback below: everything around the name was empty.
-    if (klass === undefined && mentions.length > 0 && folded.replace(/@[\w.]+/g, '').trim().length === 0) {
-        klass = 'what-is';
-        rule = 'bare-mention';
-    }
-    const first = candidates[0];
-    /*
-     * The recall fallback. It reads `candidates` and never the focus, and the
-     * head of this file says why that line is where it is.
-     */
-    if (klass === undefined && first !== undefined) {
-        klass = 'what-is';
-        rule = SUBJECT_FALLBACK_RULE;
-    }
-    if (klass === undefined) {
-        klass = 'other';
-        rule = 'no-rule';
-    }
+  // A bare `@name` with nothing else around it is a request to look at that
+  // symbol, which is the what-is question written in the shortest possible
+  // way. It keeps its own rule id because it is the shape and not the
+  // fallback below: everything around the name was empty.
+  if (
+    klass === undefined &&
+    mentions.length > 0 &&
+    folded.replace(/@[\w.]+/g, "").trim().length === 0
+  ) {
+    klass = "what-is"
+    rule = "bare-mention"
+  }
+  const first = candidates[0]
+  /*
+   * The recall fallback. It reads `candidates` and never the focus, and the
+   * head of this file says why that line is where it is.
+   */
+  if (klass === undefined && first !== undefined) {
+    klass = "what-is"
+    rule = SUBJECT_FALLBACK_RULE
+  }
+  if (klass === undefined) {
+    klass = "other"
+    rule = "no-rule"
+  }
 
-    const subject = first?.name ?? (context.focusName !== undefined && context.focusName.length > 0
-        ? context.focusName
-        : undefined);
-    const subjectFrom: Classification['subjectFrom'] =
-        first !== undefined ? first.from : subject === undefined ? 'none' : 'focus';
+  const subject =
+    first?.name ??
+    (context.focusName !== undefined && context.focusName.length > 0
+      ? context.focusName
+      : undefined)
+  const subjectFrom: Classification["subjectFrom"] =
+    first !== undefined ? first.from : subject === undefined ? "none" : "focus"
 
-    const result: Classification = { klass, mentions, subjectFrom, rule };
-    if (subject !== undefined) {
-        result.subject = subject;
-    }
-    // The second name only means something for a comparison. Carrying it
-    // everywhere would invite a recipe to fetch a symbol nobody asked about.
-    if (klass === 'compare' && candidates[1] !== undefined) {
-        result.other = candidates[1].name;
-    }
-    return result;
+  const result: Classification = { klass, mentions, subjectFrom, rule }
+  if (subject !== undefined) {
+    result.subject = subject
+  }
+  // The second name only means something for a comparison. Carrying it
+  // everywhere would invite a recipe to fetch a symbol nobody asked about.
+  if (klass === "compare" && candidates[1] !== undefined) {
+    result.other = candidates[1].name
+  }
+  return result
 }

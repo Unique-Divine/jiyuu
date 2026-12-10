@@ -1,7 +1,5 @@
 /** Shared menu and workspace shortcut catalog used by keyboard handling and help. */
-import { playerIntent } from '../tours/tour-player';
-import { RESERVED_BARE_SHORTCUTS } from './keyboard';
-
+import { playerIntent } from "../tours/tour-player"
 /**
  * Wo eine Taste gilt.
  *
@@ -11,15 +9,16 @@ import { RESERVED_BARE_SHORTCUTS } from './keyboard';
  * wird. Ein Bereich mehr ist billiger als eine Tabelle, die beides gleich
  * aussehen laesst.
  */
-import { experimentalAgentsEnabled } from './feature-flags';
+import { experimentalAgentsEnabled } from "./feature-flags"
+import { RESERVED_BARE_SHORTCUTS } from "./keyboard"
 
-export type ShortcutScope = 'mnemonic' | 'bare' | 'walk' | 'galaxy';
+export type ShortcutScope = "mnemonic" | "bare" | "walk" | "galaxy"
 
 /** Eine Taste, die etwas tut, und der Bereich, in dem sie es tut. */
 export interface AtlasShortcut {
-    readonly scope: ShortcutScope;
-    /** Der Wert von `KeyboardEvent.key`, kleingeschrieben, wo es ein Buchstabe ist. */
-    readonly key: string;
+  readonly scope: ShortcutScope
+  /** Der Wert von `KeyboardEvent.key`, kleingeschrieben, wo es ein Buchstabe ist. */
+  readonly key: string
 }
 
 /**
@@ -45,8 +44,17 @@ export interface AtlasShortcut {
  * gepflegte Liste, denn eine gepflegte Liste ist genau die Stelle, an der ein
  * Punkt ohne Verdrahtung wieder hereinrutscht.
  */
-export const WIRED_MENU_SHORTCUTS: readonly string[] = ['a', 'w', 'b', 'l', 'r', 's', 'g', 'p', '?']
-    .filter(key => experimentalAgentsEnabled || key !== 'g');
+export const WIRED_MENU_SHORTCUTS: readonly string[] = [
+  "a",
+  "w",
+  "b",
+  "l",
+  "r",
+  "s",
+  "g",
+  "p",
+  "?",
+].filter((key) => experimentalAgentsEnabled || key !== "g")
 
 /**
  * Das Alphabet, gegen das die beiden Absichtsfunktionen befragt werden.
@@ -58,21 +66,42 @@ export const WIRED_MENU_SHORTCUTS: readonly string[] = ['a', 'w', 'b', 'l', 'r',
  * Schreibweise nennt.
  */
 export const PROBED_KEYS: readonly string[] = [
-    ...'abcdefghijklmnopqrstuvwxyz0123456789',
-    '?', '/', '.', ',', '-', ' ',
-    'Enter', 'Escape', 'Tab', 'Backspace', 'Delete',
-    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-    'Home', 'End', 'PageUp', 'PageDown',
-];
+  ..."abcdefghijklmnopqrstuvwxyz0123456789",
+  "?",
+  "/",
+  ".",
+  ",",
+  "-",
+  " ",
+  "Enter",
+  "Escape",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]
 
 /** Die Tasten eines Bereichs, erfragt statt aufgeschrieben. */
-function probed(scope: ShortcutScope, meaning: (key: string) => string): AtlasShortcut[] {
-    return PROBED_KEYS.filter((key) => meaning(key) !== 'none').map((key) => ({ scope, key }));
+function probed(
+  scope: ShortcutScope,
+  meaning: (key: string) => string,
+): AtlasShortcut[] {
+  return PROBED_KEYS.filter((key) => meaning(key) !== "none").map((key) => ({
+    scope,
+    key,
+  }))
 }
 
 /** Ob diese Taste Alt/Option braucht, um zu gelten. */
 export function needsAlt(shortcut: AtlasShortcut): boolean {
-    return shortcut.scope === 'mnemonic';
+  return shortcut.scope === "mnemonic"
 }
 
 /**
@@ -84,15 +113,17 @@ export function needsAlt(shortcut: AtlasShortcut): boolean {
  * Liste fragt dort nach.
  */
 export const ATLAS_SHORTCUTS: readonly AtlasShortcut[] = [
-    ...WIRED_MENU_SHORTCUTS.map((key) => ({
-        scope: (RESERVED_BARE_SHORTCUTS.includes(key) ? 'bare' : 'mnemonic') as ShortcutScope,
-        key,
-    })),
-    { scope: 'galaxy', key: 'Cmd/Ctrl+K' },
-    ...probed('walk', playerIntent),
-];
+  ...WIRED_MENU_SHORTCUTS.map((key) => ({
+    scope: (RESERVED_BARE_SHORTCUTS.includes(key)
+      ? "bare"
+      : "mnemonic") as ShortcutScope,
+    key,
+  })),
+  { scope: "galaxy", key: "Cmd/Ctrl+K" },
+  ...probed("walk", playerIntent),
+]
 
 /** Der Schluessel, unter dem der Katalog den Satz zu dieser Taste fuehrt. */
 export function shortcutId(shortcut: AtlasShortcut): string {
-    return `${shortcut.scope}:${shortcut.key}`;
+  return `${shortcut.scope}:${shortcut.key}`
 }

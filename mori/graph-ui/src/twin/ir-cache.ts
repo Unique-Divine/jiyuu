@@ -30,8 +30,8 @@
  * Sitzung auf "geht nicht" festzunageln.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { SemanticIR } from '../core/semantic-ir';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { SemanticIR } from "../core/semantic-ir"
 
 /**
  * Wie viele IRs behalten werden.
@@ -41,17 +41,17 @@ import type { SemanticIR } from '../core/semantic-ir';
  * zehn Symbole wieder. Mehr zu behalten waere Speicher fuer Symbole, zu denen
  * niemand zurueckkehrt, und der Index kann sich zwischendurch geaendert haben.
  */
-export const IR_CACHE_CAPACITY = 16;
+export const IR_CACHE_CAPACITY = 16
 
 /** Was eine geladene IR mitbringt: den Bau und die Saetze, die dabei anfielen. */
 export interface IrEntry {
-    ir: SemanticIR;
-    /** Ein Satz je Faktenfamilie, die nicht beantwortet werden konnte. */
-    warnings: string[];
+  ir: SemanticIR
+  /** Ein Satz je Faktenfamilie, die nicht beantwortet werden konnte. */
+  warnings: string[]
 }
 
 /** Was der Cache ruft, wenn er wirklich fragen muss. */
-export type IrFetcher = (symbol: SymbolRef) => Promise<IrEntry>;
+export type IrFetcher = (symbol: SymbolRef) => Promise<IrEntry>
 
 /**
  * Der Schluessel eines Symbols, oder undefined, wenn es keinen tragfaehigen gibt.
@@ -61,8 +61,10 @@ export type IrFetcher = (symbol: SymbolRef) => Promise<IrEntry>;
  * schreiben.
  */
 export function irCacheKey(symbol: SymbolRef): string | undefined {
-    const qualifiedName = symbol.qualifiedName;
-    return qualifiedName !== undefined && qualifiedName.length > 0 ? qualifiedName : undefined;
+  const qualifiedName = symbol.qualifiedName
+  return qualifiedName !== undefined && qualifiedName.length > 0
+    ? qualifiedName
+    : undefined
 }
 
 /**
@@ -72,85 +74,85 @@ export function irCacheKey(symbol: SymbolRef): string | undefined {
  * Regeln muss es nicht sein. Was hier drinsteht, ist ohne DOM pruefbar.
  */
 export class IrCache {
-    private readonly entries = new Map<string, IrEntry>();
-    private readonly inFlight = new Map<string, Promise<IrEntry>>();
+  private readonly entries = new Map<string, IrEntry>()
+  private readonly inFlight = new Map<string, Promise<IrEntry>>()
 
-    constructor(
-        private readonly fetcher: IrFetcher,
-        /** Wird genau einmal je echter Serveranfrage gerufen. */
-        private readonly onFetch: () => void = () => undefined,
-        private readonly capacity: number = IR_CACHE_CAPACITY,
-    ) {}
+  constructor(
+    private readonly fetcher: IrFetcher,
+    /** Wird genau einmal je echter Serveranfrage gerufen. */
+    private readonly onFetch: () => void = () => undefined,
+    private readonly capacity: number = IR_CACHE_CAPACITY,
+  ) {}
 
-    /** Was schon dasteht, ohne zu fragen. */
-    peek(symbol: SymbolRef): IrEntry | undefined {
-        const key = irCacheKey(symbol);
-        if (key === undefined) {
-            return undefined;
-        }
-        const hit = this.entries.get(key);
-        if (hit !== undefined) {
-            // Neu einsortieren: `Map` haelt die Einfuegereihenfolge, also macht
-            // Loeschen-und-Setzen aus ihr eine Nutzungsreihenfolge.
-            this.entries.delete(key);
-            this.entries.set(key, hit);
-        }
-        return hit;
+  /** Was schon dasteht, ohne zu fragen. */
+  peek(symbol: SymbolRef): IrEntry | undefined {
+    const key = irCacheKey(symbol)
+    if (key === undefined) {
+      return undefined
     }
-
-    /** Wie viele IRs gerade abgelegt sind. Fuer die Tests, nicht fuer die Anzeige. */
-    get size(): number {
-        return this.entries.size;
+    const hit = this.entries.get(key)
+    if (hit !== undefined) {
+      // Neu einsortieren: `Map` haelt die Einfuegereihenfolge, also macht
+      // Loeschen-und-Setzen aus ihr eine Nutzungsreihenfolge.
+      this.entries.delete(key)
+      this.entries.set(key, hit)
     }
+    return hit
+  }
 
-    /** Die abgelegten Schluessel, aelteste Nutzung zuerst. */
-    keys(): string[] {
-        return [...this.entries.keys()];
-    }
+  /** Wie viele IRs gerade abgelegt sind. Fuer die Tests, nicht fuer die Anzeige. */
+  get size(): number {
+    return this.entries.size
+  }
 
-    /**
-     * Die IR fuer ein Symbol: aus dem Cache, aus einer laufenden Anfrage, oder
-     * aus einer neuen.
-     */
-    async load(symbol: SymbolRef): Promise<IrEntry> {
-        const key = irCacheKey(symbol);
-        if (key === undefined) {
-            // Kein Schluessel heisst kein Cache und keine Zusammenlegung, aber
-            // sehr wohl eine Antwort: ein Symbol ohne qualifizierten Namen ist
-            // ungewoehnlich, nicht unbeantwortbar.
-            this.onFetch();
-            return this.fetcher(symbol);
-        }
-        const cached = this.peek(symbol);
-        if (cached !== undefined) {
-            return cached;
-        }
-        const running = this.inFlight.get(key);
-        if (running !== undefined) {
-            return running;
-        }
-        this.onFetch();
-        const pending = this.fetcher(symbol)
-            .then((entry) => {
-                this.remember(key, entry);
-                return entry;
-            })
-            .finally(() => {
-                this.inFlight.delete(key);
-            });
-        this.inFlight.set(key, pending);
-        return pending;
-    }
+  /** Die abgelegten Schluessel, aelteste Nutzung zuerst. */
+  keys(): string[] {
+    return [...this.entries.keys()]
+  }
 
-    private remember(key: string, entry: IrEntry): void {
-        this.entries.delete(key);
-        this.entries.set(key, entry);
-        while (this.entries.size > this.capacity) {
-            const oldest = this.entries.keys().next();
-            if (oldest.done === true) {
-                return;
-            }
-            this.entries.delete(oldest.value);
-        }
+  /**
+   * Die IR fuer ein Symbol: aus dem Cache, aus einer laufenden Anfrage, oder
+   * aus einer neuen.
+   */
+  async load(symbol: SymbolRef): Promise<IrEntry> {
+    const key = irCacheKey(symbol)
+    if (key === undefined) {
+      // Kein Schluessel heisst kein Cache und keine Zusammenlegung, aber
+      // sehr wohl eine Antwort: ein Symbol ohne qualifizierten Namen ist
+      // ungewoehnlich, nicht unbeantwortbar.
+      this.onFetch()
+      return this.fetcher(symbol)
     }
+    const cached = this.peek(symbol)
+    if (cached !== undefined) {
+      return cached
+    }
+    const running = this.inFlight.get(key)
+    if (running !== undefined) {
+      return running
+    }
+    this.onFetch()
+    const pending = this.fetcher(symbol)
+      .then((entry) => {
+        this.remember(key, entry)
+        return entry
+      })
+      .finally(() => {
+        this.inFlight.delete(key)
+      })
+    this.inFlight.set(key, pending)
+    return pending
+  }
+
+  private remember(key: string, entry: IrEntry): void {
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    while (this.entries.size > this.capacity) {
+      const oldest = this.entries.keys().next()
+      if (oldest.done === true) {
+        return
+      }
+      this.entries.delete(oldest.value)
+    }
+  }
 }

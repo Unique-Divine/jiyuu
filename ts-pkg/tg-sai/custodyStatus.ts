@@ -1,6 +1,6 @@
 import type { DealChatPoolHealth } from "./dealChatPoolExecutor"
-import { UNKNOWN_CLOUD_OPERATION } from "./provisioningCloud"
 import { safeProvisionError } from "./provisioning"
+import { UNKNOWN_CLOUD_OPERATION } from "./provisioningCloud"
 import type { BackgroundQueue } from "./state/background"
 import type { HoldSource, HoldStore } from "./state/holds"
 
@@ -57,16 +57,18 @@ export function buildCustodyStatus(input: {
     workerVersion: input.workerVersion,
     observedAt: new Date(input.nowMs).toISOString(),
     holds,
-    ...(input.queue && summary ? {
-      addsToday: input.queue.addsToday(input.nowMs),
-      background: {
-        pending: summary.pending,
-        nextAt:
-          summary.pending && summary.nextAtMs !== null
-            ? new Date(summary.nextAtMs).toISOString()
-            : null,
-      },
-    } : {}),
+    ...(input.queue && summary
+      ? {
+          addsToday: input.queue.addsToday(input.nowMs),
+          background: {
+            pending: summary.pending,
+            nextAt:
+              summary.pending && summary.nextAtMs !== null
+                ? new Date(summary.nextAtMs).toISOString()
+                : null,
+          },
+        }
+      : {}),
     ...(typeof input.groupCount === "number"
       ? { groupCount: input.groupCount }
       : {}),

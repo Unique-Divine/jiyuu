@@ -1,29 +1,28 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { Command, CommanderError } from "commander"
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
+import { Command, CommanderError } from "commander"
+import {
+  openTelemetryDb,
+  telemetryDbPath,
+  type EventRow,
+} from "../telemetry/db.ts"
 import {
   defaultMethod,
+  foreignOwnerRefusal,
   holdProjection,
   manualRequestId,
   parseHoldGroup,
   parseReasonCode,
   parseUntil,
   plannedUntil,
-  foreignOwnerRefusal,
   registerHoldsCommand,
   userNameOf,
   type HoldsCliContext,
 } from "./cli.ts"
 import { openStateDb, stateDbPath } from "./db.ts"
-import { HoldStore, MAX_HOLD_MS, holdUntil, type FloodHold } from "./holds.ts"
-import {
-  openTelemetryDb,
-  telemetryDbPath,
-  type EventRow,
-} from "../telemetry/db.ts"
+import { HoldStore, holdUntil, MAX_HOLD_MS, type FloodHold } from "./holds.ts"
 
 const NOW_MS = Date.parse("2026-11-06T12:00:00.000Z")
 const ACCOUNT = "8274304175"
@@ -453,9 +452,10 @@ describe("holds write safeguards", () => {
     const db = openTelemetryDb(path)
     try {
       return db
-        .query<EventRow, []>(
-          "SELECT * FROM event WHERE event LIKE 'holds.%' ORDER BY ts_ms",
-        )
+        .query<
+          EventRow,
+          []
+        >("SELECT * FROM event WHERE event LIKE 'holds.%' ORDER BY ts_ms")
         .all()
     } finally {
       db.close()

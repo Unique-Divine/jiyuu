@@ -1,5 +1,4 @@
 import type { Database, Statement } from "bun:sqlite"
-
 import { openStateDb } from "./db.ts"
 
 /**
@@ -275,16 +274,16 @@ export class HoldStore {
     const rows =
       accountId === undefined || accountId === null
         ? db
-            .query<HoldRow, [number]>(
-              "SELECT * FROM flood_hold WHERE until_ms > ? " +
-                "ORDER BY until_ms DESC, account_id, grp",
-            )
+            .query<
+              HoldRow,
+              [number]
+            >("SELECT * FROM flood_hold WHERE until_ms > ? " + "ORDER BY until_ms DESC, account_id, grp")
             .all(nowMs)
         : db
-            .query<HoldRow, [string, number]>(
-              "SELECT * FROM flood_hold WHERE account_id = ? AND until_ms > ? " +
-                "ORDER BY until_ms DESC, grp",
-            )
+            .query<
+              HoldRow,
+              [string, number]
+            >("SELECT * FROM flood_hold WHERE account_id = ? AND until_ms > ? " + "ORDER BY until_ms DESC, grp")
             .all(String(accountId), nowMs)
     return rows.map(fromRow)
   }
@@ -358,11 +357,7 @@ export class ReopeningHoldStore {
   get(nowMs: number = this.now()): HoldStore {
     const current = this.store
     if (current && !current.unavailable) return current
-    if (
-      current &&
-      !current.closed &&
-      nowMs - this.attemptMs < this.reopenMs
-    ) {
+    if (current && !current.closed && nowMs - this.attemptMs < this.reopenMs) {
       return current
     }
     this.attemptMs = nowMs

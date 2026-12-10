@@ -1,82 +1,142 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
-import { BufferGeometry, Color, Float32BufferAttribute } from 'three';
-import { edgeColor, edgePhase, isDirectedEdge } from './edge-style';
-import { useEdgeMotion } from './edge-motion';
+import { useFrame, useThree } from "@react-three/fiber"
+import { useEffect, useMemo, useRef } from "react"
+import { BufferGeometry, Color, Float32BufferAttribute } from "three"
+import { useEdgeMotion } from "./edge-motion"
+import { edgeColor, edgePhase, isDirectedEdge } from "./edge-style"
 
 export interface EdgePulsePath {
-    id: string | number; type: string; types?: readonly string[];
-    points: readonly { x: number; y: number; z: number }[]; opacity?: number;
-    /** The colour the view drew the line in, when it is not the hue of its type. */
-    color?: string;
+  id: string | number
+  type: string
+  types?: readonly string[]
+  points: readonly { x: number; y: number; z: number }[]
+  opacity?: number
+  /** The colour the view drew the line in, when it is not the hue of its type. */
+  color?: string
 }
 
 /** A full arrow is 1.65 times this scale in CSS pixels. Smaller embedded views
  * get smaller markers; even a large view stays below 4.5px, independent of zoom. */
 export function edgeArrowScreenScale(width: number, height: number): number {
-    const shortSide = Math.min(width, height);
-    return Number.isFinite(shortSide) && shortSide > 0 ? Math.min(2.7, Math.max(1.2, shortSide * .0054)) : 1.2;
+  const shortSide = Math.min(width, height)
+  return Number.isFinite(shortSide) && shortSide > 0
+    ? Math.min(2.7, Math.max(1.2, shortSide * 0.0054))
+    : 1.2
 }
 /** One line batch for every curve; progress is measured from semantic source to target. */
-export function edgePulseGeometry(paths: readonly EdgePulsePath[]): BufferGeometry {
-    const positions: number[] = [], colors: number[] = [], flow: number[] = [];
-    for (const path of paths) {
-        if (!isDirectedEdge(path.type, path.types) || path.points.length < 2 || (path.opacity ?? 1) <= 0) continue;
-        if (path.points.some(point => ![point.x, point.y, point.z].every(Number.isFinite))) continue;
-        const distances = [0];
-        for (let i = 1; i < path.points.length; i++) {
-            const a = path.points[i - 1], b = path.points[i];
-            distances.push(distances[i - 1] + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z));
-        }
-        const total = distances.at(-1)!;
-        if (!total) continue;
-        const color = new Color(path.color ?? edgeColor(path.type, path.types)), phase = edgePhase(path.id);
-        for (let i = 1; i < path.points.length; i++) for (const index of [i - 1, i]) {
-            const point = path.points[index];
-            positions.push(point.x, point.y, point.z); colors.push(color.r, color.g, color.b);
-            flow.push(distances[index] / total, phase, Math.max(0, Math.min(1, path.opacity ?? .7)));
-        }
+export function edgePulseGeometry(
+  paths: readonly EdgePulsePath[],
+): BufferGeometry {
+  const positions: number[] = [],
+    colors: number[] = [],
+    flow: number[] = []
+  for (const path of paths) {
+    if (
+      !isDirectedEdge(path.type, path.types) ||
+      path.points.length < 2 ||
+      (path.opacity ?? 1) <= 0
+    )
+      continue
+    if (
+      path.points.some(
+        (point) => ![point.x, point.y, point.z].every(Number.isFinite),
+      )
+    )
+      continue
+    const distances = [0]
+    for (let i = 1; i < path.points.length; i++) {
+      const a = path.points[i - 1],
+        b = path.points[i]
+      distances.push(
+        distances[i - 1] + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z),
+      )
     }
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-    geometry.setAttribute('edgeFlow', new Float32BufferAttribute(flow, 3));
-    geometry.computeBoundingSphere();
-    return geometry;
+    const total = distances.at(-1)!
+    if (!total) continue
+    const color = new Color(path.color ?? edgeColor(path.type, path.types)),
+      phase = edgePhase(path.id)
+    for (let i = 1; i < path.points.length; i++)
+      for (const index of [i - 1, i]) {
+        const point = path.points[index]
+        positions.push(point.x, point.y, point.z)
+        colors.push(color.r, color.g, color.b)
+        flow.push(
+          distances[index] / total,
+          phase,
+          Math.max(0, Math.min(1, path.opacity ?? 0.7)),
+        )
+      }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3))
+  geometry.setAttribute("color", new Float32BufferAttribute(colors, 3))
+  geometry.setAttribute("edgeFlow", new Float32BufferAttribute(flow, 3))
+  geometry.computeBoundingSphere()
+  return geometry
 }
 
 /** One screen-facing triangle per curve segment; only the segment under the
  * travelling head is visible. This keeps every arrow in one GPU draw call. */
-export function edgeArrowGeometry(paths: readonly EdgePulsePath[]): BufferGeometry {
-    const position: number[] = [], starts: number[] = [], ends: number[] = [], colors: number[] = [], flows: number[] = [];
-    for (const path of paths) {
-        if (!isDirectedEdge(path.type, path.types) || path.points.length < 2 || (path.opacity ?? 1) <= 0) continue;
-        if (path.points.some(point => ![point.x, point.y, point.z].every(Number.isFinite))) continue;
-        const distances = [0];
-        for (let i = 1; i < path.points.length; i++) {
-            const a = path.points[i - 1], b = path.points[i];
-            distances.push(distances[i - 1] + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z));
-        }
-        const total = distances.at(-1)!;
-        if (!total) continue;
-        const color = new Color(path.color ?? edgeColor(path.type, path.types));
-        for (let i = 1; i < path.points.length; i++) {
-            if (distances[i] === distances[i - 1]) continue;
-            const a = path.points[i - 1], b = path.points[i];
-            for (const [x, y] of [[1, 0], [-.65, .4], [-.65, -.4]]) {
-                position.push(x, y, 0); starts.push(a.x, a.y, a.z); ends.push(b.x, b.y, b.z);
-                colors.push(color.r, color.g, color.b);
-                flows.push(distances[i - 1] / total, distances[i] / total, edgePhase(path.id), Math.min(1, path.opacity ?? .7) * .3);
-            }
-        }
+export function edgeArrowGeometry(
+  paths: readonly EdgePulsePath[],
+): BufferGeometry {
+  const position: number[] = [],
+    starts: number[] = [],
+    ends: number[] = [],
+    colors: number[] = [],
+    flows: number[] = []
+  for (const path of paths) {
+    if (
+      !isDirectedEdge(path.type, path.types) ||
+      path.points.length < 2 ||
+      (path.opacity ?? 1) <= 0
+    )
+      continue
+    if (
+      path.points.some(
+        (point) => ![point.x, point.y, point.z].every(Number.isFinite),
+      )
+    )
+      continue
+    const distances = [0]
+    for (let i = 1; i < path.points.length; i++) {
+      const a = path.points[i - 1],
+        b = path.points[i]
+      distances.push(
+        distances[i - 1] + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z),
+      )
     }
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new Float32BufferAttribute(position, 3));
-    geometry.setAttribute('arrowStart', new Float32BufferAttribute(starts, 3));
-    geometry.setAttribute('arrowEnd', new Float32BufferAttribute(ends, 3));
-    geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-    geometry.setAttribute('arrowFlow', new Float32BufferAttribute(flows, 4));
-    return geometry;
+    const total = distances.at(-1)!
+    if (!total) continue
+    const color = new Color(path.color ?? edgeColor(path.type, path.types))
+    for (let i = 1; i < path.points.length; i++) {
+      if (distances[i] === distances[i - 1]) continue
+      const a = path.points[i - 1],
+        b = path.points[i]
+      for (const [x, y] of [
+        [1, 0],
+        [-0.65, 0.4],
+        [-0.65, -0.4],
+      ]) {
+        position.push(x, y, 0)
+        starts.push(a.x, a.y, a.z)
+        ends.push(b.x, b.y, b.z)
+        colors.push(color.r, color.g, color.b)
+        flows.push(
+          distances[i - 1] / total,
+          distances[i] / total,
+          edgePhase(path.id),
+          Math.min(1, path.opacity ?? 0.7) * 0.3,
+        )
+      }
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute("position", new Float32BufferAttribute(position, 3))
+  geometry.setAttribute("arrowStart", new Float32BufferAttribute(starts, 3))
+  geometry.setAttribute("arrowEnd", new Float32BufferAttribute(ends, 3))
+  geometry.setAttribute("color", new Float32BufferAttribute(colors, 3))
+  geometry.setAttribute("arrowFlow", new Float32BufferAttribute(flows, 4))
+  return geometry
 }
 
 const vertexShader = `
@@ -148,7 +208,7 @@ void main() {
     gl_Position = center;
     vColor = color;
     vAlpha = visible && headHere && screenLength > 0.01 ? arrowFlow.w * smoothstep(2.0, 12.0, markerReach) : 0.0;
-}`;
+}`
 const fragmentShader = `
 varying vec3 vColor;
 varying float vAlpha;
@@ -157,36 +217,66 @@ void main() {
     gl_FragColor = vec4(vColor, vAlpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
-}`;
+}`
 
 /** Direction remains visible as a stationary arrow when motion is reduced. */
-export function EdgePulseLayer({ paths, active = true }: { paths: readonly EdgePulsePath[]; active?: boolean }) {
-    const motion = useEdgeMotion(active), { invalidate, size } = useThree();
-    const geometry = useMemo(() => edgeArrowGeometry(paths), [paths]);
-    const uniforms = useMemo(() => ({ uTime: { value: 0 }, uViewport: { value: [size.width, size.height] },
-        uArrowScale: { value: edgeArrowScreenScale(size.width, size.height) } }), []);
-    const lastTime = useRef<number | undefined>(undefined);
-    const enabled = motion && geometry.getAttribute('position').count > 0;
-    useEffect(() => {
-        uniforms.uViewport.value = [size.width, size.height];
-        uniforms.uArrowScale.value = edgeArrowScreenScale(size.width, size.height);
-        invalidate();
-    }, [size.width, size.height, uniforms, invalidate]);
-    useEffect(() => () => geometry.dispose(), [geometry]);
-    useEffect(() => {
-        lastTime.current = undefined;
-        invalidate();
-        if (!enabled) return;
-        const timer = window.setInterval(invalidate, 1000 / 24);
-        return () => window.clearInterval(timer);
-    }, [enabled, invalidate]);
-    useFrame(() => {
-        if (!enabled) return;
-        const now = performance.now() / 1000;
-        if (lastTime.current !== undefined) uniforms.uTime.value += now - lastTime.current;
-        lastTime.current = now;
-    });
-    return <mesh geometry={geometry} visible={active} frustumCulled={false} renderOrder={4} raycast={() => null} dispose={null}>
-        <shaderMaterial vertexShader={vertexShader} fragmentShader={fragmentShader} uniforms={uniforms} transparent depthWrite={false} side={2} />
-    </mesh>;
+export function EdgePulseLayer({
+  paths,
+  active = true,
+}: {
+  paths: readonly EdgePulsePath[]
+  active?: boolean
+}) {
+  const motion = useEdgeMotion(active),
+    { invalidate, size } = useThree()
+  const geometry = useMemo(() => edgeArrowGeometry(paths), [paths])
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uViewport: { value: [size.width, size.height] },
+      uArrowScale: { value: edgeArrowScreenScale(size.width, size.height) },
+    }),
+    [],
+  )
+  const lastTime = useRef<number | undefined>(undefined)
+  const enabled = motion && geometry.getAttribute("position").count > 0
+  useEffect(() => {
+    uniforms.uViewport.value = [size.width, size.height]
+    uniforms.uArrowScale.value = edgeArrowScreenScale(size.width, size.height)
+    invalidate()
+  }, [size.width, size.height, uniforms, invalidate])
+  useEffect(() => () => geometry.dispose(), [geometry])
+  useEffect(() => {
+    lastTime.current = undefined
+    invalidate()
+    if (!enabled) return
+    const timer = window.setInterval(invalidate, 1000 / 24)
+    return () => window.clearInterval(timer)
+  }, [enabled, invalidate])
+  useFrame(() => {
+    if (!enabled) return
+    const now = performance.now() / 1000
+    if (lastTime.current !== undefined)
+      uniforms.uTime.value += now - lastTime.current
+    lastTime.current = now
+  })
+  return (
+    <mesh
+      geometry={geometry}
+      visible={active}
+      frustumCulled={false}
+      renderOrder={4}
+      raycast={() => null}
+      dispose={null}
+    >
+      <shaderMaterial
+        vertexShader={vertexShader}
+        fragmentShader={fragmentShader}
+        uniforms={uniforms}
+        transparent
+        depthWrite={false}
+        side={2}
+      />
+    </mesh>
+  )
 }

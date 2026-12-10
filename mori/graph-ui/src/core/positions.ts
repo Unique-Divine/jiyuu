@@ -20,7 +20,7 @@
  * instead of reimplementing them.
  */
 
-import { Range } from './focus-protocol';
+import { Range } from "./focus-protocol"
 
 /**
  * Convert a 1-based inclusive graph line span into a 0-based editor range that
@@ -28,20 +28,20 @@ import { Range } from './focus-protocol';
  * line, the LSP-idiomatic way to say "through the end of `endLine`".
  */
 export function toEditorRange(startLine: number, endLine: number): Range {
-    const first = toEditorLine(startLine);
-    const last = Math.max(first, toEditorLine(endLine));
-    return {
-        start: { line: first, character: 0 },
-        end: { line: last + 1, character: 0 },
-    };
+  const first = toEditorLine(startLine)
+  const last = Math.max(first, toEditorLine(endLine))
+  return {
+    start: { line: first, character: 0 },
+    end: { line: last + 1, character: 0 },
+  }
 }
 
 /** 0-based editor line to 1-based graph line. */
 export function toGraphLine(editorLine: number): number {
-    return editorLine + 1;
+  return editorLine + 1
 }
 
 /** 1-based graph line to 0-based editor line, clamped so it never goes negative. */
 export function toEditorLine(graphLine: number): number {
-    return Math.max(0, graphLine - 1);
+  return Math.max(0, graphLine - 1)
 }

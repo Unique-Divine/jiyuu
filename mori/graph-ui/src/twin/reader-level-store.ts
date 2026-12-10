@@ -28,35 +28,35 @@
  * beginner; falling back to the architect would be guessing the opposite.
  */
 
-import type { KeyValueStore } from '../checklist/understanding-store';
-import { clampDepth, MAX_DEPTH } from './presentation-profile';
-import type { DepthLevel } from './presentation-profile';
+import type { KeyValueStore } from "../checklist/understanding-store"
+import { clampDepth, MAX_DEPTH } from "./presentation-profile"
+import type { DepthLevel } from "./presentation-profile"
 
 /** The one key. See the note above on why it carries no project. */
-export const READER_LEVEL_KEY = 'atlas-reader';
+export const READER_LEVEL_KEY = "atlas-reader"
 
 /** What is shown to someone who has not said who they are. */
-export const READER_LEVEL_DEFAULT: DepthLevel = 2;
+export const READER_LEVEL_DEFAULT: DepthLevel = 2
 
 /** What this browser last said, or the default when it said nothing usable. */
 export function readReaderLevel(store: KeyValueStore): DepthLevel {
-    let raw: string | null;
-    try {
-        raw = store.getItem(READER_LEVEL_KEY);
-    } catch {
-        return READER_LEVEL_DEFAULT;
-    }
-    // An empty entry is not a zero. `Number('')` is 0, and a browser that
-    // wrote a blank would otherwise hand every reader the vibe coder's level
-    // and call it their choice.
-    if (raw === null || raw.trim().length === 0) {
-        return READER_LEVEL_DEFAULT;
-    }
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value < 0 || value > MAX_DEPTH) {
-        return READER_LEVEL_DEFAULT;
-    }
-    return clampDepth(value);
+  let raw: string | null
+  try {
+    raw = store.getItem(READER_LEVEL_KEY)
+  } catch {
+    return READER_LEVEL_DEFAULT
+  }
+  // An empty entry is not a zero. `Number('')` is 0, and a browser that
+  // wrote a blank would otherwise hand every reader the vibe coder's level
+  // and call it their choice.
+  if (raw === null || raw.trim().length === 0) {
+    return READER_LEVEL_DEFAULT
+  }
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0 || value > MAX_DEPTH) {
+    return READER_LEVEL_DEFAULT
+  }
+  return clampDepth(value)
 }
 
 /**
@@ -66,19 +66,22 @@ export function readReaderLevel(store: KeyValueStore): DepthLevel {
  * switched off is a browser that forgets, and a panel that popped a warning
  * about it would be making the reader's privacy setting into a fault.
  */
-export function writeReaderLevel(store: KeyValueStore, level: DepthLevel): void {
-    try {
-        store.setItem(READER_LEVEL_KEY, String(level));
-    } catch {
-        // Nothing to do and nothing to say: the level still holds for this session.
-    }
+export function writeReaderLevel(
+  store: KeyValueStore,
+  level: DepthLevel,
+): void {
+  try {
+    store.setItem(READER_LEVEL_KEY, String(level))
+  } catch {
+    // Nothing to do and nothing to say: the level still holds for this session.
+  }
 }
 
 /** The browser's own storage, when this build is running in one. */
 export function browserStore(): KeyValueStore | undefined {
-    try {
-        return typeof localStorage === 'undefined' ? undefined : localStorage;
-    } catch {
-        return undefined;
-    }
+  try {
+    return typeof localStorage === "undefined" ? undefined : localStorage
+  } catch {
+    return undefined
+  }
 }

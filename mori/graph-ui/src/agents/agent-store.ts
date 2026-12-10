@@ -25,17 +25,17 @@
  * ist.
  */
 
-import type { AgentEvent, WorkKind } from './agent-event';
-import { workKindOf } from './agent-event';
+import type { AgentEvent, WorkKind } from "./agent-event"
+import { workKindOf } from "./agent-event"
 
 /** Wie viele Ereignisse je Akteur behalten werden. */
-export const ACTOR_EVENT_CAP = 80;
+export const ACTOR_EVENT_CAP = 80
 
 /** Wie viele Sekunden der Aktivitaetsstreifen zeigt. */
-export const STRIP_SECONDS = 30;
+export const STRIP_SECONDS = 30
 
 /** Das Fenster, ueber das die Ereignisrate gerechnet wird. */
-export const RATE_WINDOW_MS = 60000;
+export const RATE_WINDOW_MS = 60000
 
 /**
  * Wie weit ein Ereignis der Uhr dieses Fensters vorauslaufen darf.
@@ -45,7 +45,7 @@ export const RATE_WINDOW_MS = 60000;
  * einer Sekunde "in der Zukunft". Zwei Sekunden Spielraum decken das ab, ohne
  * dass eine wirklich falsche Zeitangabe durchrutscht.
  */
-export const CLOCK_SLACK_MS = 2000;
+export const CLOCK_SLACK_MS = 2000
 
 /**
  * Wie lange nach seinem letzten Ereignis ein Akteur noch im Bild steht.
@@ -56,142 +56,168 @@ export const CLOCK_SLACK_MS = 2000;
  * Wann ein Akteur zuletzt etwas getan hat, steht in seiner Zeile, damit die
  * Grenze nachvollziehbar ist statt unsichtbar.
  */
-export const ACTIVE_WINDOW_MS = 180000;
+export const ACTIVE_WINDOW_MS = 180000
 
 /** Ein Lauf eines Akteurs, mit seiner Reihenfolge. */
 export interface RunState {
-    run: string;
-    /** Die Nummer, mit der die Oberflaeche in diesen Lauf eingestiegen ist. */
-    joinedAt: number;
-    lastSeq: number;
-    /** Wie viele Nummern zwischen zwei gesehenen Ereignissen fehlten. */
-    missed: number;
+  run: string
+  /** Die Nummer, mit der die Oberflaeche in diesen Lauf eingestiegen ist. */
+  joinedAt: number
+  lastSeq: number
+  /** Wie viele Nummern zwischen zwei gesehenen Ereignissen fehlten. */
+  missed: number
 }
 
 /** Ein Akteur, so wie das Instrument ihn zeigt. */
 export interface ActorState {
-    /** Der Anzeigename. Er ist die Identitaet und damit die Quelle der Farbe. */
-    id: string;
-    name: string;
-    /** Ob dieser Akteur die eigene Navigation des Lesers ist. */
-    you: boolean;
-    runs: readonly RunState[];
-    /** Die behaltenen Ereignisse, aeltestes zuerst. */
-    events: readonly AgentEvent[];
-    /** Das letzte Ereignis. Es bestimmt Art und Ort. */
-    last: AgentEvent;
-    kind: WorkKind;
-    /** Wann das erste behaltene Ereignis kam. */
-    firstTs: number;
-    lastTs: number;
-    /** Wie viele Ereignisse dieser Akteur insgesamt geliefert hat. */
-    count: number;
-    /** Wie viele Nummern in seinen Laeufen fehlten. */
-    missed: number;
+  /** Der Anzeigename. Er ist die Identitaet und damit die Quelle der Farbe. */
+  id: string
+  name: string
+  /** Ob dieser Akteur die eigene Navigation des Lesers ist. */
+  you: boolean
+  runs: readonly RunState[]
+  /** Die behaltenen Ereignisse, aeltestes zuerst. */
+  events: readonly AgentEvent[]
+  /** Das letzte Ereignis. Es bestimmt Art und Ort. */
+  last: AgentEvent
+  kind: WorkKind
+  /** Wann das erste behaltene Ereignis kam. */
+  firstTs: number
+  lastTs: number
+  /** Wie viele Ereignisse dieser Akteur insgesamt geliefert hat. */
+  count: number
+  /** Wie viele Nummern in seinen Laeufen fehlten. */
+  missed: number
 }
 
 /** Der ganze Zustand des Stroms. */
 export interface AgentsState {
-    actors: readonly ActorState[];
-    /** Wie viele Ereignisse angekommen sind. */
-    events: number;
-    /** Wie viele fehlten. */
-    missed: number;
-    /** Die zuletzt gesehene Nummer je Lauf, fuer die Wiederaufnahme. */
-    seen: ReadonlyMap<string, number>;
-    /** Wie viele Zeilen die Bruecke als unlesbar gemeldet hat. */
-    unreadable: number;
+  actors: readonly ActorState[]
+  /** Wie viele Ereignisse angekommen sind. */
+  events: number
+  /** Wie viele fehlten. */
+  missed: number
+  /** Die zuletzt gesehene Nummer je Lauf, fuer die Wiederaufnahme. */
+  seen: ReadonlyMap<string, number>
+  /** Wie viele Zeilen die Bruecke als unlesbar gemeldet hat. */
+  unreadable: number
 }
 
 /** Der leere Zustand. Kein Akteur, keine Zahl, keine Behauptung. */
 export function emptyAgentsState(): AgentsState {
-    return { actors: [], events: 0, missed: 0, seen: new Map(), unreadable: 0 };
+  return { actors: [], events: 0, missed: 0, seen: new Map(), unreadable: 0 }
 }
 
-function withRun(runs: readonly RunState[], event: AgentEvent): {
-    runs: RunState[];
-    missed: number;
+function withRun(
+  runs: readonly RunState[],
+  event: AgentEvent,
+): {
+  runs: RunState[]
+  missed: number
 } {
-    const found = runs.find((entry) => entry.run === event.run);
-    if (found === undefined) {
-        return {
-            runs: [...runs, { run: event.run, joinedAt: event.seq, lastSeq: event.seq, missed: 0 }],
-            missed: 0,
-        };
-    }
-    const gap = event.seq > found.lastSeq + 1 ? event.seq - found.lastSeq - 1
-        : event.seq > found.joinedAt && event.seq < found.lastSeq && found.missed > 0 ? -1 : 0;
+  const found = runs.find((entry) => entry.run === event.run)
+  if (found === undefined) {
     return {
-        runs: runs.map((entry) =>
-            (entry.run === event.run
-                ? { ...entry, lastSeq: Math.max(entry.lastSeq, event.seq), missed: entry.missed + gap }
-                : entry)),
-        missed: gap,
-    };
+      runs: [
+        ...runs,
+        { run: event.run, joinedAt: event.seq, lastSeq: event.seq, missed: 0 },
+      ],
+      missed: 0,
+    }
+  }
+  const gap =
+    event.seq > found.lastSeq + 1
+      ? event.seq - found.lastSeq - 1
+      : event.seq > found.joinedAt &&
+          event.seq < found.lastSeq &&
+          found.missed > 0
+        ? -1
+        : 0
+  return {
+    runs: runs.map((entry) =>
+      entry.run === event.run
+        ? {
+            ...entry,
+            lastSeq: Math.max(entry.lastSeq, event.seq),
+            missed: entry.missed + gap,
+          }
+        : entry,
+    ),
+    missed: gap,
+  }
 }
 
 /** Ein Ereignis in den Zustand aufnehmen. Rein, damit ein Test ihn nachbauen kann. */
 export function withEvent(state: AgentsState, event: AgentEvent): AgentsState {
-    // A retry must not increment counts or append another timeline row. Lower
-    // sequence numbers are still accepted when they arrive late.
-    if (state.actors.some((actor) => actor.events.some((seenEvent) =>
-        seenEvent.run === event.run && seenEvent.seq === event.seq))) return state;
-    const id = event.agent;
-    const existing = state.actors.find((actor) => actor.id === id);
-    const seen = new Map(state.seen);
-    const previous = seen.get(event.run);
-    if (previous === undefined || event.seq > previous) {
-        seen.set(event.run, event.seq);
-    }
+  // A retry must not increment counts or append another timeline row. Lower
+  // sequence numbers are still accepted when they arrive late.
+  if (
+    state.actors.some((actor) =>
+      actor.events.some(
+        (seenEvent) =>
+          seenEvent.run === event.run && seenEvent.seq === event.seq,
+      ),
+    )
+  )
+    return state
+  const id = event.agent
+  const existing = state.actors.find((actor) => actor.id === id)
+  const seen = new Map(state.seen)
+  const previous = seen.get(event.run)
+  if (previous === undefined || event.seq > previous) {
+    seen.set(event.run, event.seq)
+  }
 
-    if (existing === undefined) {
-        const actor: ActorState = {
-            id,
-            name: id,
-            you: false,
-            runs: [{ run: event.run, joinedAt: event.seq, lastSeq: event.seq, missed: 0 }],
-            events: [event],
-            last: event,
-            kind: workKindOf(event.tool, event.detail),
-            firstTs: event.ts,
-            lastTs: event.ts,
-            count: 1,
-            missed: 0,
-        };
-        return {
-            actors: [...state.actors, actor],
-            events: state.events + 1,
-            missed: state.missed,
-            seen,
-            unreadable: state.unreadable,
-        };
+  if (existing === undefined) {
+    const actor: ActorState = {
+      id,
+      name: id,
+      you: false,
+      runs: [
+        { run: event.run, joinedAt: event.seq, lastSeq: event.seq, missed: 0 },
+      ],
+      events: [event],
+      last: event,
+      kind: workKindOf(event.tool, event.detail),
+      firstTs: event.ts,
+      lastTs: event.ts,
+      count: 1,
+      missed: 0,
     }
-
-    const { runs, missed } = withRun(existing.runs, event);
-    const events = [...existing.events, event].slice(-ACTOR_EVENT_CAP);
-    // Das letzte Ereignis ist das mit der spaetesten Zeit und nicht das zuletzt
-    // eingetroffene: bei einer Wiederaufnahme koennen aeltere Ereignisse
-    // nachkommen, und ein Koerper, der dabei zurueckspringt, waere eine
-    // Bewegung, die es nicht gab.
-    const last = event.ts >= existing.lastTs ? event : existing.last;
-    const updated: ActorState = {
-        ...existing,
-        runs,
-        events,
-        last,
-        kind: workKindOf(last.tool, last.detail),
-        firstTs: Math.min(existing.firstTs, event.ts),
-        lastTs: Math.max(existing.lastTs, event.ts),
-        count: existing.count + 1,
-        missed: existing.missed + missed,
-    };
     return {
-        actors: state.actors.map((actor) => (actor.id === id ? updated : actor)),
-        events: state.events + 1,
-        missed: state.missed + missed,
-        seen,
-        unreadable: state.unreadable,
-    };
+      actors: [...state.actors, actor],
+      events: state.events + 1,
+      missed: state.missed,
+      seen,
+      unreadable: state.unreadable,
+    }
+  }
+
+  const { runs, missed } = withRun(existing.runs, event)
+  const events = [...existing.events, event].slice(-ACTOR_EVENT_CAP)
+  // Das letzte Ereignis ist das mit der spaetesten Zeit und nicht das zuletzt
+  // eingetroffene: bei einer Wiederaufnahme koennen aeltere Ereignisse
+  // nachkommen, und ein Koerper, der dabei zurueckspringt, waere eine
+  // Bewegung, die es nicht gab.
+  const last = event.ts >= existing.lastTs ? event : existing.last
+  const updated: ActorState = {
+    ...existing,
+    runs,
+    events,
+    last,
+    kind: workKindOf(last.tool, last.detail),
+    firstTs: Math.min(existing.firstTs, event.ts),
+    lastTs: Math.max(existing.lastTs, event.ts),
+    count: existing.count + 1,
+    missed: existing.missed + missed,
+  }
+  return {
+    actors: state.actors.map((actor) => (actor.id === id ? updated : actor)),
+    events: state.events + 1,
+    missed: state.missed + missed,
+    seen,
+    unreadable: state.unreadable,
+  }
 }
 
 /**
@@ -202,25 +228,29 @@ export function withEvent(state: AgentsState, event: AgentEvent): AgentsState {
  * kennt nur eine Leserichtung. Der Akteur traegt darum ein eigenes Kennzeichen,
  * damit der Umschalter ihn von den Agenten trennen kann.
  */
-export function withYouEvent(state: AgentsState, event: AgentEvent): AgentsState {
-    const next = withEvent(state, event);
-    return {
-        ...next,
-        actors: next.actors.map((actor) =>
-            (actor.id === event.agent ? { ...actor, you: true } : actor)),
-    };
+export function withYouEvent(
+  state: AgentsState,
+  event: AgentEvent,
+): AgentsState {
+  const next = withEvent(state, event)
+  return {
+    ...next,
+    actors: next.actors.map((actor) =>
+      actor.id === event.agent ? { ...actor, you: true } : actor,
+    ),
+  }
 }
 
 /** Ob dieser Akteur gerade im Bild steht. */
 export function isActive(actor: ActorState, now: number): boolean {
-    return now - actor.lastTs <= ACTIVE_WINDOW_MS;
+  return now - actor.lastTs <= ACTIVE_WINDOW_MS
 }
 
 /** Die Akteure, die gerade im Bild stehen, neueste Bewegung zuerst. */
 export function activeActors(state: AgentsState, now: number): ActorState[] {
-    return state.actors
-        .filter((actor) => isActive(actor, now))
-        .sort((a, b) => b.lastTs - a.lastTs || (a.id < b.id ? -1 : 1));
+  return state.actors
+    .filter((actor) => isActive(actor, now))
+    .sort((a, b) => b.lastTs - a.lastTs || (a.id < b.id ? -1 : 1))
 }
 
 /**
@@ -231,33 +261,33 @@ export function activeActors(state: AgentsState, now: number): ActorState[] {
  * nichts war, steht nichts.
  */
 export function activityStrip(
-    events: readonly AgentEvent[],
-    now: number,
-    seconds: number = STRIP_SECONDS,
+  events: readonly AgentEvent[],
+  now: number,
+  seconds: number = STRIP_SECONDS,
 ): number[] {
-    const bars = new Array<number>(seconds).fill(0);
-    for (const event of events) {
-        const age = now - event.ts;
-        if (age >= seconds * 1000 || age < -CLOCK_SLACK_MS) {
-            continue;
-        }
-        /*
-         * Ein Ereignis, das der Uhr dieses Fensters um Sekundenbruchteile
-         * VORAUS ist, gehoert in die juengste Sekunde und nicht ins Nichts.
-         *
-         * Die Uhr des Instruments tickt im Sekundentakt (AGENT_TICK_MS), und
-         * die eigene Navigation des Lesers erzeugt ihr Ereignis zwischen zwei
-         * Ticks. Es wegzulassen hiesse, einen Streifen zu zeigen, der "in den
-         * letzten dreissig Sekunden ist nichts passiert" sagt, waehrend gerade
-         * etwas passiert ist. Was weiter in der Zukunft liegt als
-         * {@link CLOCK_SLACK_MS}, faellt weiter heraus: das waere kein
-         * Taktversatz mehr, sondern eine Zeitangabe, der dieses Fenster nicht
-         * folgen kann.
-         */
-        const index = age < 0 ? seconds - 1 : seconds - 1 - Math.floor(age / 1000);
-        bars[index] = (bars[index] ?? 0) + 1;
+  const bars = new Array<number>(seconds).fill(0)
+  for (const event of events) {
+    const age = now - event.ts
+    if (age >= seconds * 1000 || age < -CLOCK_SLACK_MS) {
+      continue
     }
-    return bars;
+    /*
+     * Ein Ereignis, das der Uhr dieses Fensters um Sekundenbruchteile
+     * VORAUS ist, gehoert in die juengste Sekunde und nicht ins Nichts.
+     *
+     * Die Uhr des Instruments tickt im Sekundentakt (AGENT_TICK_MS), und
+     * die eigene Navigation des Lesers erzeugt ihr Ereignis zwischen zwei
+     * Ticks. Es wegzulassen hiesse, einen Streifen zu zeigen, der "in den
+     * letzten dreissig Sekunden ist nichts passiert" sagt, waehrend gerade
+     * etwas passiert ist. Was weiter in der Zukunft liegt als
+     * {@link CLOCK_SLACK_MS}, faellt weiter heraus: das waere kein
+     * Taktversatz mehr, sondern eine Zeitangabe, der dieses Fenster nicht
+     * folgen kann.
+     */
+    const index = age < 0 ? seconds - 1 : seconds - 1 - Math.floor(age / 1000)
+    bars[index] = (bars[index] ?? 0) + 1
+  }
+  return bars
 }
 
 /**
@@ -275,69 +305,78 @@ export function activityStrip(
  * waere die stille Behauptung, damals sei schon alles gezaehlt gewesen.
  */
 export function stateUntil(state: AgentsState, until: number): AgentsState {
-    const actors: ActorState[] = [];
-    let missed = 0;
-    let events = 0;
-    for (const actor of state.actors) {
-        const kept = actor.events.filter((event) => event.ts <= until);
-        if (kept.length === 0) {
-            continue;
-        }
-        const last = kept.reduce((latest, event) => (event.ts >= latest.ts ? event : latest), kept[0] as AgentEvent);
-        let gaps = 0;
-        const bySeq = new Map<string, number>();
-        for (const event of kept) {
-            const known = bySeq.get(event.run);
-            if (known !== undefined && event.seq > known + 1) {
-                gaps += event.seq - known - 1;
-            }
-            if (known === undefined || event.seq > known) {
-                bySeq.set(event.run, event.seq);
-            }
-        }
-        missed += gaps;
-        events += kept.length;
-        actors.push({
-            ...actor,
-            events: kept,
-            last,
-            kind: workKindOf(last.tool, last.detail),
-            firstTs: Math.min(...kept.map((event) => event.ts)),
-            lastTs: last.ts,
-            count: kept.length,
-            missed: gaps,
-        });
+  const actors: ActorState[] = []
+  let missed = 0
+  let events = 0
+  for (const actor of state.actors) {
+    const kept = actor.events.filter((event) => event.ts <= until)
+    if (kept.length === 0) {
+      continue
     }
-    return { actors, events, missed, seen: state.seen, unreadable: state.unreadable };
+    const last = kept.reduce(
+      (latest, event) => (event.ts >= latest.ts ? event : latest),
+      kept[0] as AgentEvent,
+    )
+    let gaps = 0
+    const bySeq = new Map<string, number>()
+    for (const event of kept) {
+      const known = bySeq.get(event.run)
+      if (known !== undefined && event.seq > known + 1) {
+        gaps += event.seq - known - 1
+      }
+      if (known === undefined || event.seq > known) {
+        bySeq.set(event.run, event.seq)
+      }
+    }
+    missed += gaps
+    events += kept.length
+    actors.push({
+      ...actor,
+      events: kept,
+      last,
+      kind: workKindOf(last.tool, last.detail),
+      firstTs: Math.min(...kept.map((event) => event.ts)),
+      lastTs: last.ts,
+      count: kept.length,
+      missed: gaps,
+    })
+  }
+  return {
+    actors,
+    events,
+    missed,
+    seen: state.seen,
+    unreadable: state.unreadable,
+  }
 }
 
 /** Wie viele Ereignisse dieses Akteurs im Fenster vor `now` liegen. */
 export function eventsInWindow(
-    actor: ActorState,
-    now: number,
-    windowMs: number,
+  actor: ActorState,
+  now: number,
+  windowMs: number,
 ): number {
-    let count = 0;
-    for (const event of actor.events) {
-        const age = now - event.ts;
-        if (age >= 0 && age < windowMs) {
-            count += 1;
-        }
+  let count = 0
+  for (const event of actor.events) {
+    const age = now - event.ts
+    if (age >= 0 && age < windowMs) {
+      count += 1
     }
-    return count;
+  }
+  return count
 }
 
 /** Wie viele Ereignisse in der letzten Minute ankamen. Gezaehlt, nicht geschaetzt. */
 export function eventsPerMinute(state: AgentsState, now: number): number {
-    let count = 0;
-    for (const actor of state.actors) {
-        for (const event of actor.events) {
-            if (now - event.ts < RATE_WINDOW_MS && now - event.ts >= 0) {
-                count += 1;
-            }
-        }
+  let count = 0
+  for (const actor of state.actors) {
+    for (const event of actor.events) {
+      if (now - event.ts < RATE_WINDOW_MS && now - event.ts >= 0) {
+        count += 1
+      }
     }
-    return count;
+  }
+  return count
 }
 
 /**
@@ -348,17 +387,17 @@ export function eventsPerMinute(state: AgentsState, now: number): number {
  * dem ersten dieser vier dort und nicht erst seit dem letzten.
  */
 export function timeAtPlace(actor: ActorState, now: number): number {
-    const place = (event: AgentEvent): string => `${event.path}`;
-    const current = place(actor.last);
-    let since = actor.last.ts;
-    for (let i = actor.events.length - 1; i >= 0; i -= 1) {
-        const event = actor.events[i] as AgentEvent;
-        if (place(event) !== current) {
-            break;
-        }
-        since = event.ts;
+  const place = (event: AgentEvent): string => `${event.path}`
+  const current = place(actor.last)
+  let since = actor.last.ts
+  for (let i = actor.events.length - 1; i >= 0; i -= 1) {
+    const event = actor.events[i] as AgentEvent
+    if (place(event) !== current) {
+      break
     }
-    return Math.max(0, now - since);
+    since = event.ts
+  }
+  return Math.max(0, now - since)
 }
 
 /**
@@ -369,24 +408,24 @@ export function timeAtPlace(actor: ActorState, now: number): number {
  * nicht darin.
  */
 export function recentPaths(
-    actor: ActorState,
-    now: number,
-    windowMs: number,
-    limit = 6,
+  actor: ActorState,
+  now: number,
+  windowMs: number,
+  limit = 6,
 ): string[] {
-    const out: string[] = [];
-    for (let i = actor.events.length - 1; i >= 0; i -= 1) {
-        const event = actor.events[i] as AgentEvent;
-        if (windowMs > 0 && now - event.ts > windowMs) {
-            break;
-        }
-        if (event.path.length === 0 || out.includes(event.path)) {
-            continue;
-        }
-        out.push(event.path);
-        if (out.length >= limit) {
-            break;
-        }
+  const out: string[] = []
+  for (let i = actor.events.length - 1; i >= 0; i -= 1) {
+    const event = actor.events[i] as AgentEvent
+    if (windowMs > 0 && now - event.ts > windowMs) {
+      break
     }
-    return out;
+    if (event.path.length === 0 || out.includes(event.path)) {
+      continue
+    }
+    out.push(event.path)
+    if (out.length >= limit) {
+      break
+    }
+  }
+  return out
 }

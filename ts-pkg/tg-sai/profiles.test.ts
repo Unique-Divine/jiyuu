@@ -39,14 +39,25 @@ describe("tg-sai profile discovery", () => {
   test("profile persistence rejects replacement of a known account before writing", async () => {
     await withTempHome(async (home) => {
       const env = { HOME: home }
-      const original = { name: "custody", apiId: 456, apiHash: "custody-hash",
-        sessionString: "custody-session", password: "", handle: "custody_handle",
-        userId: 222, displayName: "Custody fixture" }
+      const original = {
+        name: "custody",
+        apiId: 456,
+        apiHash: "custody-hash",
+        sessionString: "custody-session",
+        password: "",
+        handle: "custody_handle",
+        userId: 222,
+        displayName: "Custody fixture",
+      }
       await addProfile(original, env)
       const path = configPath(env)
       const before = await readFile(path, "utf8")
-      await expect(addProfile({ ...original, userId: 111, sessionString: "personal-session" }, env))
-        .rejects.toThrow("Cannot replace a saved profile's account identity")
+      await expect(
+        addProfile(
+          { ...original, userId: 111, sessionString: "personal-session" },
+          env,
+        ),
+      ).rejects.toThrow("Cannot replace a saved profile's account identity")
       expect(await readFile(path, "utf8")).toBe(before)
     })
   })
@@ -525,31 +536,35 @@ describe("resolveTelegramCredentialSource", () => {
         TELEGRAM_API_HASH: "env-hash",
         TELEGRAM_SESSION_STRING: "env-session",
       }
-      expect(await resolveTelegramCredentialSource("custody", withEnv)).toEqual({
-        credentials: {
-          apiId: 456,
-          apiHash: "custody-hash",
-          sessionString: "custody-session",
+      expect(await resolveTelegramCredentialSource("custody", withEnv)).toEqual(
+        {
+          credentials: {
+            apiId: 456,
+            apiHash: "custody-hash",
+            sessionString: "custody-session",
+          },
+          source: "profile",
+          password: { kind: "value", value: "custody-2fa" },
+          profileName: "custody",
+          userId: 222,
         },
-        source: "profile",
-        password: { kind: "value", value: "custody-2fa" },
-        profileName: "custody",
-        userId: 222,
-      })
+      )
 
       // With no profile named, TELEGRAM_* still applies and takes none of
       // the profile's password, name, or userId.
-      expect(await resolveTelegramCredentialSource(undefined, withEnv)).toEqual({
-        credentials: {
-          apiId: 999,
-          apiHash: "env-hash",
-          sessionString: "env-session",
+      expect(await resolveTelegramCredentialSource(undefined, withEnv)).toEqual(
+        {
+          credentials: {
+            apiId: 999,
+            apiHash: "env-hash",
+            sessionString: "env-session",
+          },
+          source: "env",
+          password: null,
+          profileName: null,
+          userId: null,
         },
-        source: "env",
-        password: null,
-        profileName: null,
-        userId: null,
-      })
+      )
     })
 
     await withTempHome(async (home) => {

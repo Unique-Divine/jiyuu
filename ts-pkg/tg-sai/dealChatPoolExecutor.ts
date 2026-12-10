@@ -1,11 +1,4 @@
 import { randomUUID } from "node:crypto"
-import type { ChatInfo, TelegramProvisioner } from "./provisioning"
-import {
-  definiteCreateRejection,
-  PROVISIONING_BOT_ID,
-  provisionRetryAt,
-  safeProvisionError,
-} from "./provisioning"
 import {
   hasPoolBotRights,
   isFloodOrHold,
@@ -17,6 +10,13 @@ import {
   poolHoldEnd,
 } from "./poolFiller"
 import type { GroupCount, PoolCap, PoolFillResult } from "./poolFiller"
+import type { ChatInfo, TelegramProvisioner } from "./provisioning"
+import {
+  definiteCreateRejection,
+  PROVISIONING_BOT_ID,
+  provisionRetryAt,
+  safeProvisionError,
+} from "./provisioning"
 import { spacedAfterMs } from "./state/background"
 import type { BackgroundPacing, BackgroundQueue } from "./state/background"
 import type { DealChatPoolOutbox } from "./state/dealChatPoolOutbox"

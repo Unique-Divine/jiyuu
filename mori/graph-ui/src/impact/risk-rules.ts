@@ -38,7 +38,7 @@
  */
 
 /** The three levels, in order. Never collapsed to a number. */
-export type RiskLevel = 'low' | 'medium' | 'high';
+export type RiskLevel = "low" | "medium" | "high"
 
 /**
  * What is known about one symbol when its risk is decided.
@@ -48,32 +48,32 @@ export type RiskLevel = 'low' | 'medium' | 'high';
  * such by {@link completenessOf}.
  */
 export interface SymbolRiskInput {
-    /** The index flagged this symbol as reachable from outside the program. */
-    isEntryPoint?: boolean;
-    /** Deepest loop nesting the analysis measured. */
-    transitiveLoopDepth?: number;
-    /** The analysis found recursion with no reachable base case. */
-    unguardedRecursion?: boolean;
-    /** How many other symbols reach this one. */
-    fanIn?: number;
-    /** Cyclomatic complexity: how many branches there are to follow. */
-    cyclomatic?: number;
-    /** Cognitive complexity: how hard the branching is to hold in your head. */
-    cognitive?: number;
-    /** Something is allocated inside a loop. */
-    allocInLoop?: boolean;
-    /** A linear scan runs inside a loop. */
-    linearScanInLoop?: boolean;
-    /**
-     * How many test callers the heuristic found.
-     *
-     * Carried here because it belongs to the symbol, and deliberately not used
-     * by {@link perSymbolRisk}: a well tested function that everything calls is
-     * still the function everything calls. Coverage changes what a change to
-     * the *set* costs, so it is counted once, at the overall level, where it
-     * decides how much of the change would go unnoticed.
-     */
-    testedByCount?: number;
+  /** The index flagged this symbol as reachable from outside the program. */
+  isEntryPoint?: boolean
+  /** Deepest loop nesting the analysis measured. */
+  transitiveLoopDepth?: number
+  /** The analysis found recursion with no reachable base case. */
+  unguardedRecursion?: boolean
+  /** How many other symbols reach this one. */
+  fanIn?: number
+  /** Cyclomatic complexity: how many branches there are to follow. */
+  cyclomatic?: number
+  /** Cognitive complexity: how hard the branching is to hold in your head. */
+  cognitive?: number
+  /** Something is allocated inside a loop. */
+  allocInLoop?: boolean
+  /** A linear scan runs inside a loop. */
+  linearScanInLoop?: boolean
+  /**
+   * How many test callers the heuristic found.
+   *
+   * Carried here because it belongs to the symbol, and deliberately not used
+   * by {@link perSymbolRisk}: a well tested function that everything calls is
+   * still the function everything calls. Coverage changes what a change to
+   * the *set* costs, so it is counted once, at the overall level, where it
+   * decides how much of the change would go unnoticed.
+   */
+  testedByCount?: number
 }
 
 /**
@@ -83,42 +83,42 @@ export interface SymbolRiskInput {
  * so a test can assert on the boundary rather than on a literal it copied.
  */
 export const RISK_THRESHOLDS = {
-    /** Loop nesting at or past this is high on its own. */
-    loopDepthHigh: 3,
-    /** Fan-in at or past this is high on its own: too many callers to check by hand. */
-    fanInHigh: 10,
-    /** Fan-in from here up to `fanInMediumMax` is medium. */
-    fanInMediumMin: 4,
-    fanInMediumMax: 9,
-    /** Cyclomatic complexity at or past this is medium. */
-    cyclomaticMedium: 10,
-    /** Cognitive complexity at or past this is medium. */
-    cognitiveMedium: 15,
-    /** Affected endpoints at or past this make the whole change high. */
-    endpointsHigh: 3,
-    /** Affected endpoints at or past this make the whole change medium. */
-    endpointsMedium: 1,
-    /** Untested affected symbols at or past this make the whole change high. */
-    untestedHigh: 5,
-    /** Untested affected symbols at or past this make the whole change medium. */
-    untestedMedium: 1,
-} as const;
+  /** Loop nesting at or past this is high on its own. */
+  loopDepthHigh: 3,
+  /** Fan-in at or past this is high on its own: too many callers to check by hand. */
+  fanInHigh: 10,
+  /** Fan-in from here up to `fanInMediumMax` is medium. */
+  fanInMediumMin: 4,
+  fanInMediumMax: 9,
+  /** Cyclomatic complexity at or past this is medium. */
+  cyclomaticMedium: 10,
+  /** Cognitive complexity at or past this is medium. */
+  cognitiveMedium: 15,
+  /** Affected endpoints at or past this make the whole change high. */
+  endpointsHigh: 3,
+  /** Affected endpoints at or past this make the whole change medium. */
+  endpointsMedium: 1,
+  /** Untested affected symbols at or past this make the whole change high. */
+  untestedHigh: 5,
+  /** Untested affected symbols at or past this make the whole change medium. */
+  untestedMedium: 1,
+} as const
 
 /** A number that was actually measured, or undefined. Never coerced to zero here. */
 function measured(value: number | undefined): number | undefined {
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
 /** True when `value` was measured and reaches `threshold`. Absent never reaches anything. */
 function atLeast(value: number | undefined, threshold: number): boolean {
-    const number = measured(value);
-    return number !== undefined && number >= threshold;
+  const number = measured(value)
+  return number !== undefined && number >= threshold
 }
 
 /** True when `value` was measured and sits inside the closed range. */
 function within(value: number | undefined, low: number, high: number): boolean {
-    const number = measured(value);
-    return number !== undefined && number >= low && number <= high;
+  const number = measured(value)
+  return number !== undefined && number >= low && number <= high
 }
 
 /**
@@ -137,24 +137,28 @@ function within(value: number | undefined, low: number, high: number): boolean {
  * a change will break something; all of them say it deserves a second look.
  */
 export function perSymbolRisk(input: SymbolRiskInput): RiskLevel {
-    if (
-        input.isEntryPoint === true
-        || atLeast(input.transitiveLoopDepth, RISK_THRESHOLDS.loopDepthHigh)
-        || input.unguardedRecursion === true
-        || atLeast(input.fanIn, RISK_THRESHOLDS.fanInHigh)
-    ) {
-        return 'high';
-    }
-    if (
-        atLeast(input.cyclomatic, RISK_THRESHOLDS.cyclomaticMedium)
-        || atLeast(input.cognitive, RISK_THRESHOLDS.cognitiveMedium)
-        || within(input.fanIn, RISK_THRESHOLDS.fanInMediumMin, RISK_THRESHOLDS.fanInMediumMax)
-        || input.allocInLoop === true
-        || input.linearScanInLoop === true
-    ) {
-        return 'medium';
-    }
-    return 'low';
+  if (
+    input.isEntryPoint === true ||
+    atLeast(input.transitiveLoopDepth, RISK_THRESHOLDS.loopDepthHigh) ||
+    input.unguardedRecursion === true ||
+    atLeast(input.fanIn, RISK_THRESHOLDS.fanInHigh)
+  ) {
+    return "high"
+  }
+  if (
+    atLeast(input.cyclomatic, RISK_THRESHOLDS.cyclomaticMedium) ||
+    atLeast(input.cognitive, RISK_THRESHOLDS.cognitiveMedium) ||
+    within(
+      input.fanIn,
+      RISK_THRESHOLDS.fanInMediumMin,
+      RISK_THRESHOLDS.fanInMediumMax,
+    ) ||
+    input.allocInLoop === true ||
+    input.linearScanInLoop === true
+  ) {
+    return "medium"
+  }
+  return "low"
 }
 
 /**
@@ -172,25 +176,25 @@ export function perSymbolRisk(input: SymbolRiskInput): RiskLevel {
  * says as well.
  */
 export function overallRisk(
-    perSymbol: readonly RiskLevel[],
-    affectedEndpoints: number,
-    untestedAffected: number,
+  perSymbol: readonly RiskLevel[],
+  affectedEndpoints: number,
+  untestedAffected: number,
 ): RiskLevel {
-    if (
-        perSymbol.includes('high')
-        || affectedEndpoints >= RISK_THRESHOLDS.endpointsHigh
-        || untestedAffected >= RISK_THRESHOLDS.untestedHigh
-    ) {
-        return 'high';
-    }
-    if (
-        perSymbol.includes('medium')
-        || affectedEndpoints >= RISK_THRESHOLDS.endpointsMedium
-        || untestedAffected >= RISK_THRESHOLDS.untestedMedium
-    ) {
-        return 'medium';
-    }
-    return 'low';
+  if (
+    perSymbol.includes("high") ||
+    affectedEndpoints >= RISK_THRESHOLDS.endpointsHigh ||
+    untestedAffected >= RISK_THRESHOLDS.untestedHigh
+  ) {
+    return "high"
+  }
+  if (
+    perSymbol.includes("medium") ||
+    affectedEndpoints >= RISK_THRESHOLDS.endpointsMedium ||
+    untestedAffected >= RISK_THRESHOLDS.untestedMedium
+  ) {
+    return "medium"
+  }
+  return "low"
 }
 
 /**
@@ -202,11 +206,11 @@ export function overallRisk(
  * missing, and this is the count that lets it.
  */
 export interface RiskInputCompleteness {
-    /** Symbols the analysis measured at least one complexity signal for. */
-    measured: number;
-    /** Symbols it measured none for, whose level therefore rests on absence. */
-    unmeasured: number;
-    total: number;
+  /** Symbols the analysis measured at least one complexity signal for. */
+  measured: number
+  /** Symbols it measured none for, whose level therefore rests on absence. */
+  unmeasured: number
+  total: number
 }
 
 /**
@@ -217,32 +221,40 @@ export interface RiskInputCompleteness {
  * else is exactly the case this predicate has to answer no to.
  */
 export function hasComplexityReadings(input: SymbolRiskInput): boolean {
-    return measured(input.cyclomatic) !== undefined
-        || measured(input.cognitive) !== undefined
-        || measured(input.transitiveLoopDepth) !== undefined
-        || input.allocInLoop !== undefined
-        || input.linearScanInLoop !== undefined
-        || input.unguardedRecursion !== undefined;
+  return (
+    measured(input.cyclomatic) !== undefined ||
+    measured(input.cognitive) !== undefined ||
+    measured(input.transitiveLoopDepth) !== undefined ||
+    input.allocInLoop !== undefined ||
+    input.linearScanInLoop !== undefined ||
+    input.unguardedRecursion !== undefined
+  )
 }
 
-export function completenessOf(inputs: readonly SymbolRiskInput[]): RiskInputCompleteness {
-    let measuredCount = 0;
-    for (const input of inputs) {
-        if (hasComplexityReadings(input)) {
-            measuredCount += 1;
-        }
+export function completenessOf(
+  inputs: readonly SymbolRiskInput[],
+): RiskInputCompleteness {
+  let measuredCount = 0
+  for (const input of inputs) {
+    if (hasComplexityReadings(input)) {
+      measuredCount += 1
     }
-    return {
-        measured: measuredCount,
-        unmeasured: inputs.length - measuredCount,
-        total: inputs.length,
-    };
+  }
+  return {
+    measured: measuredCount,
+    unmeasured: inputs.length - measuredCount,
+    total: inputs.length,
+  }
 }
 
 /** Order used when a list of levels has to be sorted worst first. */
-export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { high: 0, medium: 1, low: 2 };
+export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+}
 
 /** The worse of two levels. */
 export function worseOf(left: RiskLevel, right: RiskLevel): RiskLevel {
-    return RISK_ORDER[left] <= RISK_ORDER[right] ? left : right;
+  return RISK_ORDER[left] <= RISK_ORDER[right] ? left : right
 }

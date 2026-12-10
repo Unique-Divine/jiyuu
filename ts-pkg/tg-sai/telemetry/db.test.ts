@@ -3,15 +3,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import {
-  MIGRATIONS,
-  NoopSink,
-  SqliteTelemetrySink,
   applyMigrations,
   migrationChecksum,
+  MIGRATIONS,
+  NoopSink,
   openTelemetryDb,
   openTelemetrySink,
+  SqliteTelemetrySink,
   telemetryDbPath,
   telemetryDisabled,
   uuidv7,
@@ -65,9 +64,7 @@ describe("paths and env", () => {
     expect(telemetryDisabled({ TG_SAI_TELEMETRY: "off" })).toBe(true)
     expect(telemetryDisabled({ TG_SAI_TELEMETRY: "OFF " })).toBe(true)
     expect(telemetryDisabled({})).toBe(false)
-    const sink = openTelemetrySink(
-      { TG_SAI_TELEMETRY: "off", TG_SAI_DIR: dir },
-    )
+    const sink = openTelemetrySink({ TG_SAI_TELEMETRY: "off", TG_SAI_DIR: dir })
     expect(sink).toBeInstanceOf(NoopSink)
     sink.record(sampleEvent())
     expect(sink.dropped()).toBe(0)
@@ -89,17 +86,17 @@ describe("migrations", () => {
   test("open sets pragmas and applying twice is idempotent", () => {
     const path = join(dir, "t.db")
     const db = openTelemetryDb(path)
-    const mode = db.query<{ journal_mode: string }, []>(
-      "PRAGMA journal_mode",
-    ).get()
+    const mode = db
+      .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
+      .get()
     expect(mode?.journal_mode).toBe("wal")
-    const timeout = db.query<{ timeout: number }, []>(
-      "PRAGMA busy_timeout",
-    ).get()
+    const timeout = db
+      .query<{ timeout: number }, []>("PRAGMA busy_timeout")
+      .get()
     expect(timeout?.timeout).toBe(5000)
-    const fk = db.query<{ foreign_keys: number }, []>(
-      "PRAGMA foreign_keys",
-    ).get()
+    const fk = db
+      .query<{ foreign_keys: number }, []>("PRAGMA foreign_keys")
+      .get()
     expect(fk?.foreign_keys).toBe(1)
     expect(applyMigrations(db)).toEqual({
       applied: [
@@ -112,10 +109,12 @@ describe("migrations", () => {
     db.close()
 
     const again = openTelemetryDb(path)
-    const history = again.query<
-      { filename: string; checksum: string },
-      []
-    >("SELECT filename, checksum FROM schema_migrations").all()
+    const history = again
+      .query<
+        { filename: string; checksum: string },
+        []
+      >("SELECT filename, checksum FROM schema_migrations")
+      .all()
     expect(history).toEqual([
       {
         filename: "0001-event.sql",
@@ -185,9 +184,10 @@ describe("migrations", () => {
     expect(() => openTelemetryDb(path, broken)).toThrow()
     const db = new Database(path)
     const tables = db
-      .query<{ name: string }, []>(
-        "SELECT name FROM sqlite_master WHERE type = 'table'",
-      )
+      .query<
+        { name: string },
+        []
+      >("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all()
     expect(tables).toEqual([])
     db.close()
@@ -235,9 +235,10 @@ describe("migrations", () => {
 
     const db = openTelemetryDb(path)
     const history = db
-      .query<{ filename: string; checksum: string }, []>(
-        "SELECT filename, checksum FROM schema_migrations ORDER BY filename",
-      )
+      .query<
+        { filename: string; checksum: string },
+        []
+      >("SELECT filename, checksum FROM schema_migrations ORDER BY filename")
       .all()
     expect(history).toEqual(
       MIGRATIONS.map((m) => ({
@@ -397,9 +398,9 @@ describe("SqliteTelemetrySink", () => {
     sink.record(sampleEvent())
     sink.close()
     const db = new Database(join(dir, "telemetry.db"), { readonly: true })
-    const row = db.query<{ n: number }, []>(
-      "SELECT count(*) AS n FROM event",
-    ).get()
+    const row = db
+      .query<{ n: number }, []>("SELECT count(*) AS n FROM event")
+      .get()
     expect(row?.n).toBe(1)
     db.close()
   })
@@ -411,9 +412,9 @@ describe("concurrency", () => {
     const dbModule = join(import.meta.dir, "db.ts")
     const perProcess = 200
     const script = (label: string): string => `
-      import { openTelemetryDb, SqliteTelemetrySink } from ${
-        JSON.stringify(dbModule)
-      }
+      import { openTelemetryDb, SqliteTelemetrySink } from ${JSON.stringify(
+        dbModule,
+      )}
       const db = openTelemetryDb(${JSON.stringify(path)})
       const sink = new SqliteTelemetrySink(db)
       for (let i = 0; i < ${perProcess}; i++) {
@@ -442,17 +443,17 @@ describe("concurrency", () => {
 
     const db = new Database(path, { readonly: true })
     const counts = db
-      .query<{ run_id: string; n: number }, []>(
-        "SELECT run_id, count(*) AS n FROM event GROUP BY run_id " +
-          "ORDER BY run_id",
-      )
+      .query<
+        { run_id: string; n: number },
+        []
+      >("SELECT run_id, count(*) AS n FROM event GROUP BY run_id " + "ORDER BY run_id")
       .all()
     expect(counts).toEqual(
       labels.map((label) => ({ run_id: label, n: perProcess })),
     )
-    const migrations = db.query<{ n: number }, []>(
-      "SELECT count(*) AS n FROM schema_migrations",
-    ).get()
+    const migrations = db
+      .query<{ n: number }, []>("SELECT count(*) AS n FROM schema_migrations")
+      .get()
     expect(migrations?.n).toBe(MIGRATIONS.length)
     db.close()
   }, 30_000)

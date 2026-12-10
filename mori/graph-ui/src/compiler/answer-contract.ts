@@ -28,7 +28,7 @@
  */
 
 /** The exact sentence the contract asks a model to fall back to. */
-export const NO_CARD_SENTENCE = 'No card covers this. Fetch it with @name.';
+export const NO_CARD_SENTENCE = "No card covers this. Fetch it with @name."
 
 /**
  * How that sentence is recognised in an answer.
@@ -38,32 +38,32 @@ export const NO_CARD_SENTENCE = 'No card covers this. Fetch it with @name.';
  * punish the model for being honest in the language it was addressed in.
  */
 export const NO_CARD_MARKERS: readonly RegExp[] = [
-    /\bno card\b/i,
-    /\bkeine karte\b/i,
-];
+  /\bno card\b/i,
+  /\bkeine karte\b/i,
+]
 
 /** Every card id an answer cites, in the order it cites them, without repeats. */
 export function citationsIn(answer: string): string[] {
-    const found: string[] = [];
-    const seen = new Set<string>();
-    const pattern = /\[([^\]]{1,80})\]/g;
-    let match = pattern.exec(answer);
-    while (match !== null) {
-        for (const id of match[1].matchAll(/\bK(\d+)\b/g)) {
-            const key = `K${Number(id[1])}`;
-            if (!seen.has(key)) {
-                seen.add(key);
-                found.push(key);
-            }
-        }
-        match = pattern.exec(answer);
+  const found: string[] = []
+  const seen = new Set<string>()
+  const pattern = /\[([^\]]{1,80})\]/g
+  let match = pattern.exec(answer)
+  while (match !== null) {
+    for (const id of match[1].matchAll(/\bK(\d+)\b/g)) {
+      const key = `K${Number(id[1])}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        found.push(key)
+      }
     }
-    return found;
+    match = pattern.exec(answer)
+  }
+  return found
 }
 
 /** Whether one line is the agreed no-card sentence in either language. */
 export function isNoCardLine(line: string): boolean {
-    return NO_CARD_MARKERS.some((marker) => marker.test(line));
+  return NO_CARD_MARKERS.some((marker) => marker.test(line))
 }
 
 /**
@@ -82,70 +82,70 @@ export function isNoCardLine(line: string): boolean {
  * fallback stands alone; so does the check.
  */
 export function claimLines(answer: string): string[] {
-    const lines = answer
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
-    if (lines.length === 1 && isNoCardLine(lines[0])) {
-        return [];
-    }
-    return lines;
+  const lines = answer
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+  if (lines.length === 1 && isNoCardLine(lines[0])) {
+    return []
+  }
+  return lines
 }
 
 /** One violation of the contract, named so a report can be read. */
 export interface CitationViolation {
-    line: string;
-    reason: 'no-citation' | 'unknown-card';
-    /** The card ids the line named that were never given. */
-    unknown?: string[];
+  line: string
+  reason: "no-citation" | "unknown-card"
+  /** The card ids the line named that were never given. */
+  unknown?: string[]
 }
 
 /** What checking one answer against one card set produced. */
 export interface CitationCheck {
-    /** True when every claim line cites, and every citation exists. */
-    ok: boolean;
-    /** Cards the answer cited that exist. */
-    cited: string[];
-    /** Card ids the answer cited that were never given. */
-    unknown: string[];
-    violations: CitationViolation[];
-    /** True when the answer is the agreed no-card sentence and nothing else. */
-    noCardOnly: boolean;
-    /**
-     * Whether this check looked at a single line of the answer.
-     *
-     * False exactly when nothing was left to look at: no claim line survived,
-     * and the answer is not the no-card sentence. That happens in one shape
-     * above all, and it is the reason this field exists (finding from W7c,
-     * measured in verification/w7/chat.json): an answer of exactly ONE line that
-     * the token ceiling cut off. The truncation rule drops the last line,
-     * correctly, because half a sentence has no room left for its citation. When
-     * the answer WAS that line, the rule drops the whole answer, and the result
-     * reads like a perfect record: no violations, no citations, nothing.
-     *
-     * Zero violations out of zero lines is not compliance, it is an absent
-     * measurement, and the two must not be added up. A consumer that averages
-     * citation compliance therefore leaves an unmeasured check out of the
-     * average and reports how many it left out, rather than counting it as a
-     * clean answer (which flatters the model) or as a violation (which punishes
-     * it for the ceiling). {@link ok} is unchanged and still false here: an
-     * answer nobody could check has not kept the contract either.
-     */
-    measured: boolean;
+  /** True when every claim line cites, and every citation exists. */
+  ok: boolean
+  /** Cards the answer cited that exist. */
+  cited: string[]
+  /** Card ids the answer cited that were never given. */
+  unknown: string[]
+  violations: CitationViolation[]
+  /** True when the answer is the agreed no-card sentence and nothing else. */
+  noCardOnly: boolean
+  /**
+   * Whether this check looked at a single line of the answer.
+   *
+   * False exactly when nothing was left to look at: no claim line survived,
+   * and the answer is not the no-card sentence. That happens in one shape
+   * above all, and it is the reason this field exists (finding from W7c,
+   * measured in verification/w7/chat.json): an answer of exactly ONE line that
+   * the token ceiling cut off. The truncation rule drops the last line,
+   * correctly, because half a sentence has no room left for its citation. When
+   * the answer WAS that line, the rule drops the whole answer, and the result
+   * reads like a perfect record: no violations, no citations, nothing.
+   *
+   * Zero violations out of zero lines is not compliance, it is an absent
+   * measurement, and the two must not be added up. A consumer that averages
+   * citation compliance therefore leaves an unmeasured check out of the
+   * average and reports how many it left out, rather than counting it as a
+   * clean answer (which flatters the model) or as a violation (which punishes
+   * it for the ceiling). {@link ok} is unchanged and still false here: an
+   * answer nobody could check has not kept the contract either.
+   */
+  measured: boolean
 }
 
 /** Knobs for the check. Only one, and it is about the generation, not the model. */
 export interface CitationOptions {
-    /**
-     * True when the generation stopped at the token ceiling.
-     *
-     * The last line of a truncated answer is half a sentence, and half a
-     * sentence has no room left for its citation. Scoring it as an uncited claim
-     * would measure the ceiling rather than the model, so the last line is
-     * dropped from the check when this is set. Everything before it is still
-     * checked in full: truncation excuses one line, not an answer.
-     */
-    truncated?: boolean;
+  /**
+   * True when the generation stopped at the token ceiling.
+   *
+   * The last line of a truncated answer is half a sentence, and half a
+   * sentence has no room left for its citation. Scoring it as an uncited claim
+   * would measure the ceiling rather than the model, so the last line is
+   * dropped from the check when this is set. Everything before it is still
+   * checked in full: truncation excuses one line, not an answer.
+   */
+  truncated?: boolean
 }
 
 /**
@@ -156,72 +156,72 @@ export interface CitationOptions {
  * keeps the contract is the no-card sentence.
  */
 export function checkCitations(
-    answer: string,
-    cardIds: readonly string[],
-    options: CitationOptions = {},
+  answer: string,
+  cardIds: readonly string[],
+  options: CitationOptions = {},
 ): CitationCheck {
-    const known = new Set(cardIds);
-    const all = claimLines(answer);
-    const lines = options.truncated === true && all.length > 0 ? all.slice(0, -1) : all;
-    const violations: CitationViolation[] = [];
-    const cited: string[] = [];
-    const unknown: string[] = [];
-    const seenCited = new Set<string>();
-    const seenUnknown = new Set<string>();
+  const known = new Set(cardIds)
+  const all = claimLines(answer)
+  const lines =
+    options.truncated === true && all.length > 0 ? all.slice(0, -1) : all
+  const violations: CitationViolation[] = []
+  const cited: string[] = []
+  const unknown: string[] = []
+  const seenCited = new Set<string>()
+  const seenUnknown = new Set<string>()
 
-    for (const line of lines) {
-        const ids = citationsIn(line);
-        if (ids.length === 0) {
-            violations.push({ line, reason: 'no-citation' });
-            continue;
-        }
-        const bad = ids.filter((id) => !known.has(id));
-        for (const id of ids) {
-            if (known.has(id) && !seenCited.has(id)) {
-                seenCited.add(id);
-                cited.push(id);
-            }
-        }
-        for (const id of bad) {
-            if (!seenUnknown.has(id)) {
-                seenUnknown.add(id);
-                unknown.push(id);
-            }
-        }
-        if (bad.length > 0) {
-            violations.push({ line, reason: 'unknown-card', unknown: bad });
-        }
+  for (const line of lines) {
+    const ids = citationsIn(line)
+    if (ids.length === 0) {
+      violations.push({ line, reason: "no-citation" })
+      continue
     }
+    const bad = ids.filter((id) => !known.has(id))
+    for (const id of ids) {
+      if (known.has(id) && !seenCited.has(id)) {
+        seenCited.add(id)
+        cited.push(id)
+      }
+    }
+    for (const id of bad) {
+      if (!seenUnknown.has(id)) {
+        seenUnknown.add(id)
+        unknown.push(id)
+      }
+    }
+    if (bad.length > 0) {
+      violations.push({ line, reason: "unknown-card", unknown: bad })
+    }
+  }
 
-    const trimmed = answer.trim();
-    const noCardOnly = trimmed.length > 0
-        && all.length === 0
-        && isNoCardLine(trimmed);
+  const trimmed = answer.trim()
+  const noCardOnly =
+    trimmed.length > 0 && all.length === 0 && isNoCardLine(trimmed)
 
-    /*
-     * Whether anything was looked at. See {@link CitationCheck.measured}.
-     *
-     * The condition is the same one `ok` already carried; it is named here
-     * because the two questions it answered were never the same question. "Are
-     * there violations" and "was there anything to violate" only look alike
-     * while every answer has at least two lines.
-     */
-    const measured = lines.length > 0 || noCardOnly;
+  /*
+   * Whether anything was looked at. See {@link CitationCheck.measured}.
+   *
+   * The condition is the same one `ok` already carried; it is named here
+   * because the two questions it answered were never the same question. "Are
+   * there violations" and "was there anything to violate" only look alike
+   * while every answer has at least two lines.
+   */
+  const measured = lines.length > 0 || noCardOnly
 
-    return {
-        ok: violations.length === 0 && measured,
-        cited,
-        unknown,
-        violations,
-        noCardOnly,
-        measured,
-    };
+  return {
+    ok: violations.length === 0 && measured,
+    cited,
+    unknown,
+    violations,
+    noCardOnly,
+    measured,
+  }
 }
 
 /** One renderable piece of an answer: plain text or a citation button. */
 export type AnswerSegment =
-    | { kind: 'text'; text: string }
-    | { kind: 'citation'; cardId: string; text: string; known: boolean };
+  | { kind: "text"; text: string }
+  | { kind: "citation"; cardId: string; text: string; known: boolean }
 
 /**
  * Split one line into text and citations, for rendering.
@@ -230,29 +230,37 @@ export type AnswerSegment =
  * know which citations name a card that exists: an unknown one is rendered as
  * plain text with a warning rather than as a button that would navigate nowhere.
  */
-export function segmentsOf(line: string, cardIds: readonly string[]): AnswerSegment[] {
-    const known = new Set(cardIds);
-    const out: AnswerSegment[] = [];
-    const pattern = /\[[^\]]{1,80}\]/g;
-    let cursor = 0;
-    let match = pattern.exec(line);
-    while (match !== null) {
-        const ids = citationsIn(match[0]);
-        if (ids.length === 0) {
-            match = pattern.exec(line);
-            continue;
-        }
-        if (match.index > cursor) {
-            out.push({ kind: 'text', text: line.slice(cursor, match.index) });
-        }
-        for (const id of ids) {
-            out.push({ kind: 'citation', cardId: id, text: `[${id}]`, known: known.has(id) });
-        }
-        cursor = match.index + match[0].length;
-        match = pattern.exec(line);
+export function segmentsOf(
+  line: string,
+  cardIds: readonly string[],
+): AnswerSegment[] {
+  const known = new Set(cardIds)
+  const out: AnswerSegment[] = []
+  const pattern = /\[[^\]]{1,80}\]/g
+  let cursor = 0
+  let match = pattern.exec(line)
+  while (match !== null) {
+    const ids = citationsIn(match[0])
+    if (ids.length === 0) {
+      match = pattern.exec(line)
+      continue
     }
-    if (cursor < line.length) {
-        out.push({ kind: 'text', text: line.slice(cursor) });
+    if (match.index > cursor) {
+      out.push({ kind: "text", text: line.slice(cursor, match.index) })
     }
-    return out;
+    for (const id of ids) {
+      out.push({
+        kind: "citation",
+        cardId: id,
+        text: `[${id}]`,
+        known: known.has(id),
+      })
+    }
+    cursor = match.index + match[0].length
+    match = pattern.exec(line)
+  }
+  if (cursor < line.length) {
+    out.push({ kind: "text", text: line.slice(cursor) })
+  }
+  return out
 }

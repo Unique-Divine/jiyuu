@@ -125,10 +125,10 @@ export class PoolJournal {
    */
   open(accountId: number): PoolFill | null {
     const row = this.db
-      .query<PoolRow, [number]>(
-        "SELECT * FROM pool_fill WHERE account_id = ? " +
-          "AND status IN ('active', 'failed') ORDER BY created_ms, ref LIMIT 1",
-      )
+      .query<
+        PoolRow,
+        [number]
+      >("SELECT * FROM pool_fill WHERE account_id = ? " + "AND status IN ('active', 'failed') ORDER BY created_ms, ref LIMIT 1")
       .get(accountId)
     return row ? fromRow(row) : null
   }
@@ -178,17 +178,10 @@ export class PoolJournal {
    */
   retiredSinceDone(accountId: number, lastError: string): boolean {
     const row = this.db
-      .query<{ retired: number | null; done: number | null }, [
-        number,
-        string,
-        number,
-      ]>(
-        "SELECT " +
-          "(SELECT MAX(updated_ms) FROM pool_fill WHERE account_id = ? " +
-          "AND status = 'retired' AND last_error = ?) AS retired, " +
-          "(SELECT MAX(updated_ms) FROM pool_fill WHERE account_id = ? " +
-          "AND status = 'done') AS done",
-      )
+      .query<
+        { retired: number | null; done: number | null },
+        [number, string, number]
+      >("SELECT " + "(SELECT MAX(updated_ms) FROM pool_fill WHERE account_id = ? " + "AND status = 'retired' AND last_error = ?) AS retired, " + "(SELECT MAX(updated_ms) FROM pool_fill WHERE account_id = ? " + "AND status = 'done') AS done")
       .get(accountId, lastError, accountId)
     if (!row || row.retired === null) return false
     return row.done === null || row.retired > row.done
@@ -218,9 +211,10 @@ export class PoolJournal {
   nextFillMs(accountId: number): number {
     return (
       this.db
-        .query<{ next_fill_ms: number }, [number]>(
-          "SELECT next_fill_ms FROM pool_pace WHERE account_id = ?",
-        )
+        .query<
+          { next_fill_ms: number },
+          [number]
+        >("SELECT next_fill_ms FROM pool_pace WHERE account_id = ?")
         .get(accountId)?.next_fill_ms ?? 0
     )
   }

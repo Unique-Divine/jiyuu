@@ -1,12 +1,14 @@
 import { BunCryptoProvider } from "@mtcute/bun"
 import { initSync, SIMD_AVAILABLE } from "@mtcute/wasm"
-import wasmPath from "@mtcute/wasm/mtcute.wasm" with { type: "file" }
 import simdWasmPath from "@mtcute/wasm/mtcute-simd.wasm" with { type: "file" }
+import wasmPath from "@mtcute/wasm/mtcute.wasm" with { type: "file" }
 
 /** Static file imports make Bun embed both lazily loaded dependency assets. */
 export class EmbeddedTelegramCryptoProvider extends BunCryptoProvider {
   override async initialize(): Promise<void> {
-    const bytes = await Bun.file(SIMD_AVAILABLE ? simdWasmPath : wasmPath).arrayBuffer()
+    const bytes = await Bun.file(
+      SIMD_AVAILABLE ? simdWasmPath : wasmPath,
+    ).arrayBuffer()
     initSync(bytes)
   }
 }

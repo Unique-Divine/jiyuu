@@ -92,7 +92,12 @@ const addAliceArgs = [
 
 /** Adds alice with her 2FA password piped to `--password-stdin`. */
 function addAlice(dir: string): RunResult {
-  return runCli([...addAliceArgs, "--password-stdin"], dir, {}, "password-alice\n")
+  return runCli(
+    [...addAliceArgs, "--password-stdin"],
+    dir,
+    {},
+    "password-alice\n",
+  )
 }
 
 const addBobArgs = [
@@ -118,92 +123,160 @@ const addBobArgs = [
 setDefaultTimeout(30_000)
 
 describe("tg-sai profile CLI", () => {
-  test.each([{ args: ["profile"] }, { args: ["profile", "add"] }])("bare %j displays help and empty profiles without saving or discovering credentials", async ({ args }) => {
-    await withTempConfig(async (dir) => {
-      await mkdir(join(dir, "home", ".cursor"), { recursive: true })
-      await writeFile(join(dir, "home", ".cursor", "mcp.json"), "not valid JSON")
-      const result = runCli(args, dir)
-      expect(result.exitCode).toBe(0)
-      expect(result.stderr).toBe("")
-      expect(result.stdout).toContain(`Usage: tg-sai ${args.join(" ")}`)
-      expect(result.stdout).toContain("Configured local profiles")
-      expect(result.stdout).toContain("No profiles configured.")
-      expect(await Bun.file(join(dir, "profiles.json")).exists()).toBe(false)
-      if (args.length === 2) {
-        expect(result.stdout).toContain("tg-sai profile add --name sai-custody --login --qr --interactive")
-        expect(result.stdout).toContain("No profile is saved and no Telegram login starts without explicit options.")
-      } else {
-        expect(result.stdout.indexOf("Commands:")).toBeLessThan(result.stdout.indexOf("Configured local profiles"))
-      }
-    })
-  })
+  test.each([{ args: ["profile"] }, { args: ["profile", "add"] }])(
+    "bare %j displays help and empty profiles without saving or discovering credentials",
+    async ({ args }) => {
+      await withTempConfig(async (dir) => {
+        await mkdir(join(dir, "home", ".cursor"), { recursive: true })
+        await writeFile(
+          join(dir, "home", ".cursor", "mcp.json"),
+          "not valid JSON",
+        )
+        const result = runCli(args, dir)
+        expect(result.exitCode).toBe(0)
+        expect(result.stderr).toBe("")
+        expect(result.stdout).toContain(`Usage: tg-sai ${args.join(" ")}`)
+        expect(result.stdout).toContain("Configured local profiles")
+        expect(result.stdout).toContain("No profiles configured.")
+        expect(await Bun.file(join(dir, "profiles.json")).exists()).toBe(false)
+        if (args.length === 2) {
+          expect(result.stdout).toContain(
+            "tg-sai profile add --name sai-custody --login --qr --interactive",
+          )
+          expect(result.stdout).toContain(
+            "No profile is saved and no Telegram login starts without explicit options.",
+          )
+        } else {
+          expect(result.stdout.indexOf("Commands:")).toBeLessThan(
+            result.stdout.indexOf("Configured local profiles"),
+          )
+        }
+      })
+    },
+  )
 
-  test.each([{ args: ["profile"] }, { args: ["profile", "add"] }])("bare %j lists existing profiles with no mutation or credential output", async ({ args }) => {
-    await withTempConfig(async (dir) => {
-      expect(addAlice(dir).exitCode).toBe(0)
-      expect(runCli(addBobArgs, dir).exitCode).toBe(0)
-      const before = await readFile(join(dir, "profiles.json"), "utf8")
-      const result = runCli(args, dir)
-      expect(result.exitCode).toBe(0)
-      expect(result.stderr).toBe("")
-      expect(result.stdout).toContain("alice_handle")
-      expect(result.stdout).toContain("bob_handle")
-      expect(result.stdout).toContain("active/default")
-      expect(await readFile(join(dir, "profiles.json"), "utf8")).toBe(before)
-      for (const secret of ["hash-alice", "hash-bob", "session-alice", "session-bob", "password-alice"]) {
-        expect(result.stdout).not.toContain(secret)
-        expect(result.stderr).not.toContain(secret)
-      }
-      if (args.length === 2) {
-        expect(result.stdout).toContain("Use a new --name to add a separate account.")
-        expect(result.stdout).toContain("explicit options update the active profile.")
-        expect(result.stdout).toContain("tg-sai profile show <selector>")
-      }
-    })
-  })
+  test.each([{ args: ["profile"] }, { args: ["profile", "add"] }])(
+    "bare %j lists existing profiles with no mutation or credential output",
+    async ({ args }) => {
+      await withTempConfig(async (dir) => {
+        expect(addAlice(dir).exitCode).toBe(0)
+        expect(runCli(addBobArgs, dir).exitCode).toBe(0)
+        const before = await readFile(join(dir, "profiles.json"), "utf8")
+        const result = runCli(args, dir)
+        expect(result.exitCode).toBe(0)
+        expect(result.stderr).toBe("")
+        expect(result.stdout).toContain("alice_handle")
+        expect(result.stdout).toContain("bob_handle")
+        expect(result.stdout).toContain("active/default")
+        expect(await readFile(join(dir, "profiles.json"), "utf8")).toBe(before)
+        for (const secret of [
+          "hash-alice",
+          "hash-bob",
+          "session-alice",
+          "session-bob",
+          "password-alice",
+        ]) {
+          expect(result.stdout).not.toContain(secret)
+          expect(result.stderr).not.toContain(secret)
+        }
+        if (args.length === 2) {
+          expect(result.stdout).toContain(
+            "Use a new --name to add a separate account.",
+          )
+          expect(result.stdout).toContain(
+            "explicit options update the active profile.",
+          )
+          expect(result.stdout).toContain("tg-sai profile show <selector>")
+        }
+      })
+    },
+  )
 
-  test.each(["--qr", "--phone", "--login"])("%s enrolls a fresh session without inheriting discovered account credentials", async (flag) => {
-    await withTempConfig(async (dir) => {
-      expect(addAlice(dir).exitCode).toBe(0)
-      const home = join(dir, "home")
-      await mkdir(join(home, ".cursor"), { recursive: true })
-      await writeFile(join(home, ".cursor", "mcp.json"), JSON.stringify({
-        mcpServers: Object.fromEntries(["personal", "other"].map((name) => [name, {
-          env: { TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: "app-hash",
-            TELEGRAM_SESSION_STRING: `${name}-session`, TELEGRAM_PASSWORD: `${name}-password` },
-        }])),
-      }))
-      const bin = join(dir, "bin")
-      await mkdir(bin)
-      await writeFile(join(bin, "uv"), `#!/usr/bin/env bun
+  test.each(["--qr", "--phone", "--login"])(
+    "%s enrolls a fresh session without inheriting discovered account credentials",
+    async (flag) => {
+      await withTempConfig(async (dir) => {
+        expect(addAlice(dir).exitCode).toBe(0)
+        const home = join(dir, "home")
+        await mkdir(join(home, ".cursor"), { recursive: true })
+        await writeFile(
+          join(home, ".cursor", "mcp.json"),
+          JSON.stringify({
+            mcpServers: Object.fromEntries(
+              ["personal", "other"].map((name) => [
+                name,
+                {
+                  env: {
+                    TELEGRAM_API_ID: "123",
+                    TELEGRAM_API_HASH: "app-hash",
+                    TELEGRAM_SESSION_STRING: `${name}-session`,
+                    TELEGRAM_PASSWORD: `${name}-password`,
+                  },
+                },
+              ]),
+            ),
+          }),
+        )
+        const bin = join(dir, "bin")
+        await mkdir(bin)
+        await writeFile(
+          join(bin, "uv"),
+          `#!/usr/bin/env bun
 const args = process.argv.slice(2)
 await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
 await Bun.write(${JSON.stringify(join(dir, "generator-mode"))}, args.includes("--phone") ? "phone" : "qr")
-`, { mode: 0o700 })
-      const result = Bun.spawnSync({
-        cmd: ["bun", cliPath, "profile", "add", "--name", "custody", flag,
-          "--user-id", "666", "--display-name", "Custody fixture"],
-        cwd: packageRoot,
-        env: { ...process.env, HOME: home, TG_SAI_DIR: dir,
-          TG_SAI_REPO_DIR: join(dir, "repo"), PATH: `${bin}:${process.env.PATH}`,
-          TELEGRAM_API_ID: "", TELEGRAM_API_HASH: "",
-          TELEGRAM_SESSION_STRING: "environment-personal-session",
-          TELEGRAM_PASSWORD: "environment-personal-password" },
-        stdout: "pipe", stderr: "pipe",
+`,
+          { mode: 0o700 },
+        )
+        const result = Bun.spawnSync({
+          cmd: [
+            "bun",
+            cliPath,
+            "profile",
+            "add",
+            "--name",
+            "custody",
+            flag,
+            "--user-id",
+            "666",
+            "--display-name",
+            "Custody fixture",
+          ],
+          cwd: packageRoot,
+          env: {
+            ...process.env,
+            HOME: home,
+            TG_SAI_DIR: dir,
+            TG_SAI_REPO_DIR: join(dir, "repo"),
+            PATH: `${bin}:${process.env.PATH}`,
+            TELEGRAM_API_ID: "",
+            TELEGRAM_API_HASH: "",
+            TELEGRAM_SESSION_STRING: "environment-personal-session",
+            TELEGRAM_PASSWORD: "environment-personal-password",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        expect(result.exitCode).toBe(0)
+        expect(await readFile(join(dir, "generator-mode"), "utf8")).toBe(
+          flag === "--phone" ? "phone" : "qr",
+        )
+        const config = JSON.parse(
+          await readFile(join(dir, "profiles.json"), "utf8"),
+        )
+        expect(config.profiles[0].name).toBe("alice")
+        const custody = config.profiles.find(
+          (p: { name: string }) => p.name === "custody",
+        )
+        expect(custody.sessionString).toBe("fresh-session")
+        expect(custody.password).toBeUndefined()
+        expect(custody.passwordPassEntry).toBeUndefined()
+        expect(config.profiles[0].sessionString).toBe("session-alice")
+        expect(result.stdout.toString()).not.toContain("fresh-session")
+        expect(result.stderr.toString()).not.toContain("personal-session")
       })
-      expect(result.exitCode).toBe(0)
-      expect(await readFile(join(dir, "generator-mode"), "utf8")).toBe(flag === "--phone" ? "phone" : "qr")
-      const config = JSON.parse(await readFile(join(dir, "profiles.json"), "utf8"))
-      expect(config.profiles[0].name).toBe("alice")
-      const custody = config.profiles.find((p: { name: string }) => p.name === "custody")
-      expect(custody.sessionString).toBe("fresh-session")
-      expect(custody.password).toBeUndefined()
-      expect(custody.passwordPassEntry).toBeUndefined()
-      expect(config.profiles[0].sessionString).toBe("session-alice")
-      expect(result.stdout.toString()).not.toContain("fresh-session")
-      expect(result.stderr.toString()).not.toContain("personal-session")
-    })
-  })
+    },
+  )
 
   /**
    * Installs a fake `uv` that records the generator call, prints a canary line
@@ -218,17 +291,31 @@ await Bun.write(${JSON.stringify(join(dir, "generator-mode"))}, args.includes("-
     const bin = join(dir, "bin")
     const callPath = join(dir, "generator-call.json")
     await mkdir(bin, { recursive: true })
-    await writeFile(join(bin, "uv"), `#!/usr/bin/env bun
+    await writeFile(
+      join(bin, "uv"),
+      `#!/usr/bin/env bun
 const args = process.argv.slice(2)
 await Bun.write(${JSON.stringify(callPath)}, JSON.stringify({ args,
   apiId: process.env.TELEGRAM_API_ID, apiHash: process.env.TELEGRAM_API_HASH }))
 console.log("fake-generator-stdout")
 console.error("fake-generator-stderr")
 await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
-`, { mode: 0o700 })
+`,
+      { mode: 0o700 },
+    )
     const result = runCli(
-      ["profile", "add", "--name", "debug", "--login", "--qr",
-        "--user-id", "666", "--display-name", "Debug fixture"],
+      [
+        "profile",
+        "add",
+        "--name",
+        "debug",
+        "--login",
+        "--qr",
+        "--user-id",
+        "666",
+        "--display-name",
+        "Debug fixture",
+      ],
       dir,
       { PATH: `${bin}:${process.env.PATH}`, ...extraEnv },
     )
@@ -248,10 +335,14 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     expect(result.stdout).toContain("fake-generator-stdout")
     expect(result.stderr.trim()).toBe("fake-generator-stderr")
     const call = JSON.parse(result.generatorCall!)
-    expect(call.args).toEqual(expect.arrayContaining(["--qr", "--session-output"]))
+    expect(call.args).toEqual(
+      expect.arrayContaining(["--qr", "--session-output"]),
+    )
     expect(call.apiId).toBe(app.apiId)
     expect(call.apiHash).toBe(app.apiHash)
-    const config = JSON.parse(await readFile(join(dir, "profiles.json"), "utf8"))
+    const config = JSON.parse(
+      await readFile(join(dir, "profiles.json"), "utf8"),
+    )
     expect(config.profiles[0]).toMatchObject({
       name: "debug",
       apiId: Number(app.apiId),
@@ -270,15 +361,24 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
         TELEGRAM_API_ID: "123",
         TELEGRAM_API_HASH: "env-app-hash",
       })
-      await expectSavedLoginProfile(dir, result, { apiId: "123", apiHash: "env-app-hash" })
+      await expectSavedLoginProfile(dir, result, {
+        apiId: "123",
+        apiHash: "env-app-hash",
+      })
     })
   })
 
   test("--login takes app credentials from TG_SAI_DIR/.env", async () => {
     await withTempConfig(async (dir) => {
-      await writeFile(join(dir, ".env"), "TELEGRAM_API_ID=321\nTELEGRAM_API_HASH=dotenv-app-hash\n")
+      await writeFile(
+        join(dir, ".env"),
+        "TELEGRAM_API_ID=321\nTELEGRAM_API_HASH=dotenv-app-hash\n",
+      )
       const result = await runLoginWithFakeGenerator(dir)
-      await expectSavedLoginProfile(dir, result, { apiId: "321", apiHash: "dotenv-app-hash" })
+      await expectSavedLoginProfile(dir, result, {
+        apiId: "321",
+        apiHash: "dotenv-app-hash",
+      })
     })
   })
 
@@ -286,7 +386,13 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       const result = await runLoginWithFakeGenerator(dir)
       expect(result.exitCode).not.toBe(0)
-      for (const source of ["--api-id", "TELEGRAM_API_ID", "~/.tg-sai/.env", "--src", "--interactive"]) {
+      for (const source of [
+        "--api-id",
+        "TELEGRAM_API_ID",
+        "~/.tg-sai/.env",
+        "--src",
+        "--interactive",
+      ]) {
         expect(result.stderr).toContain(source)
       }
       expect(result.generatorCall).toBeNull()
@@ -298,8 +404,12 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       const result = runCli([...addAliceArgs, "--qr"], dir)
       expect(result.exitCode).not.toBe(0)
-      expect(result.stderr).toContain("Fresh login cannot be combined with --session-string")
-      expect(runCli(["profile", "list"], dir).stdout).toContain("No profiles configured")
+      expect(result.stderr).toContain(
+        "Fresh login cannot be combined with --session-string",
+      )
+      expect(runCli(["profile", "list"], dir).stdout).toContain(
+        "No profiles configured",
+      )
     })
   })
 
@@ -328,8 +438,12 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       expect(result.exitCode).toBe(0)
       expect(result.stderr).toBe("")
       expect(result.stdout).toContain("Usage: tg-sai profile remove")
-      expect(result.stdout).toContain("No saved profiles are available to remove.")
-      expect(result.stdout).toContain("No profile is removed without an explicit selector.")
+      expect(result.stdout).toContain(
+        "No saved profiles are available to remove.",
+      )
+      expect(result.stdout).toContain(
+        "No profile is removed without an explicit selector.",
+      )
       expect(result.stdout).not.toContain("tg-sai profile remove -- ")
       expect(await Bun.file(join(dir, "profiles.json")).exists()).toBe(false)
     })
@@ -339,28 +453,44 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       expect(addAlice(dir).exitCode).toBe(0)
       expect(runCli(addBobArgs, dir).exitCode).toBe(0)
-      expect(runCli(["profile", "add", "--name", "draft"], dir).exitCode).toBe(0)
+      expect(runCli(["profile", "add", "--name", "draft"], dir).exitCode).toBe(
+        0,
+      )
       const before = await readFile(join(dir, "profiles.json"), "utf8")
       const result = runCli(["profile", "remove"], dir)
       expect(result.exitCode).toBe(0)
       expect(result.stderr).toBe("")
       expect(await readFile(join(dir, "profiles.json"), "utf8")).toBe(before)
-      expect(result.stdout).toContain("not the Telegram account or its chat memberships")
-      expect(result.stdout).toContain('tg-sai profile remove -- alice_handle  # "alice_handle" [active]')
+      expect(result.stdout).toContain(
+        "not the Telegram account or its chat memberships",
+      )
+      expect(result.stdout).toContain(
+        'tg-sai profile remove -- alice_handle  # "alice_handle" [active]',
+      )
       expect(result.stdout).toContain("tg-sai profile remove -- bob_handle")
       expect(result.stdout).toContain("tg-sai profile remove -- draft")
-      for (const secret of ["hash-alice", "hash-bob", "session-alice", "session-bob", "password-alice"]) {
+      for (const secret of [
+        "hash-alice",
+        "hash-bob",
+        "session-alice",
+        "session-bob",
+        "password-alice",
+      ]) {
         expect(result.stdout).not.toContain(secret)
         expect(result.stderr).not.toContain(secret)
       }
-      const selectors = [...result.stdout.matchAll(/^  tg-sai profile remove -- (\S+)  #/gm)].map((match) => match[1]!)
+      const selectors = [
+        ...result.stdout.matchAll(/^  tg-sai profile remove -- (\S+)  #/gm),
+      ].map((match) => match[1]!)
       expect(selectors).toEqual(["alice_handle", "bob_handle", "draft"])
       for (const [index, selector] of selectors.entries()) {
         await withTempConfig(async (copy) => {
           await writeFile(join(copy, "profiles.json"), before)
           const removed = runCli(["profile", "remove", "--", selector], copy)
           expect(removed.exitCode).toBe(0)
-          const after = JSON.parse(await readFile(join(copy, "profiles.json"), "utf8"))
+          const after = JSON.parse(
+            await readFile(join(copy, "profiles.json"), "utf8"),
+          )
           expect(after.profiles.map((p: { name: string }) => p.name)).toEqual(
             ["alice", "bob", "draft"].filter((_, i) => i !== index),
           )
@@ -377,25 +507,38 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       const config = JSON.parse(await readFile(path, "utf8"))
       config.profiles[1].handle = "alice_handle"
       const unusualName = "--old '$(touch SHOULD_NOT_EXIST)' profile"
-      config.profiles.push({ ...config.profiles[0], name: unusualName, handle: null, userId: null })
+      config.profiles.push({
+        ...config.profiles[0],
+        name: unusualName,
+        handle: null,
+        userId: null,
+      })
       await writeFile(path, JSON.stringify(config))
       const before = await readFile(path, "utf8")
       const result = runCli(["profile", "remove"], dir)
       expect(result.exitCode).toBe(0)
       expect(result.stdout).toContain("tg-sai profile remove -- bob  #")
-      const example = result.stdout.split("\n").find((line) => line.startsWith("  tg-sai profile remove -- '--old"))!
+      const example = result.stdout
+        .split("\n")
+        .find((line) => line.startsWith("  tg-sai profile remove -- '--old"))!
       expect(example).toBeDefined()
       expect(await readFile(path, "utf8")).toBe(before)
       const removed = Bun.spawnSync({
         cmd: ["sh", "-c", example.trim().replace(/^tg-sai /, "bun main.ts ")],
         cwd: packageRoot,
         env: { ...process.env, TG_SAI_DIR: dir },
-        stdout: "pipe", stderr: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
       })
       expect(removed.exitCode).toBe(0)
       const after = JSON.parse(await readFile(path, "utf8"))
-      expect(after.profiles.map((p: { name: string }) => p.name)).toEqual(["alice", "bob"])
-      expect(await Bun.file(join(packageRoot, "SHOULD_NOT_EXIST")).exists()).toBe(false)
+      expect(after.profiles.map((p: { name: string }) => p.name)).toEqual([
+        "alice",
+        "bob",
+      ])
+      expect(
+        await Bun.file(join(packageRoot, "SHOULD_NOT_EXIST")).exists(),
+      ).toBe(false)
     })
   })
 
@@ -413,9 +556,14 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
         "ownership_transfer: a profile password in pass enables transfer",
       )
       expect(
-        await readFile(join(storeFor(dir), "tg-sai/alice/telegram-2fa.gpg"), "utf8"),
+        await readFile(
+          join(storeFor(dir), "tg-sai/alice/telegram-2fa.gpg"),
+          "utf8",
+        ),
       ).toBe("password-alice\n")
-      expect(await readFile(join(dir, "profiles.json"), "utf8")).not.toContain("password-alice")
+      expect(await readFile(join(dir, "profiles.json"), "utf8")).not.toContain(
+        "password-alice",
+      )
 
       const listOne = runCli(["profile", "list"], dir)
       expect(listOne.exitCode).toBe(0)
@@ -432,7 +580,9 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       expect(show.stdout).toContain('"name": "alice"')
       expect(show.stdout).toContain('"apiHash": "[redacted]"')
       expect(show.stdout).toContain('"password": ""')
-      expect(show.stdout).toContain('"passwordPassEntry": "tg-sai/alice/telegram-2fa"')
+      expect(show.stdout).toContain(
+        '"passwordPassEntry": "tg-sai/alice/telegram-2fa"',
+      )
       expect(show.stdout).toContain('"passwordStorage": "pass"')
       expect(show.stderr).toBe("")
       expect(show.stdout).not.toContain("session-alice")
@@ -464,46 +614,97 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     })
   })
 
-  test.each(["bob", "bob_handle", "222", "1"])("password update by %s preserves a second account despite personal credential discovery", async (selector) => {
-    await withTempConfig(async (dir) => {
-      expect(addAlice(dir).exitCode).toBe(0)
-      expect(runCli(addBobArgs, dir).exitCode).toBe(0)
-      const path = join(dir, "profiles.json")
-      const before = JSON.parse(await readFile(path, "utf8"))
-      const cursor = join(dir, "home", ".cursor")
-      await mkdir(cursor, { recursive: true })
-      await writeFile(join(cursor, "mcp.json"), JSON.stringify({ mcpServers: {
-        first: { env: { TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: "hash-alice", TELEGRAM_SESSION_STRING: "session-alice" } },
-        second: { env: { TELEGRAM_API_ID: "987", TELEGRAM_API_HASH: "conflicting-hash", TELEGRAM_SESSION_STRING: "conflicting-session" } },
-      } }))
-      const result = runCli(["profile", "add", "--name", selector, "--password-stdin"], dir, {
-        TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: "hash-alice",
-        TELEGRAM_SESSION_STRING: "session-alice", TELEGRAM_PASSWORD: "environment-password",
-      }, "new-custody-password\n")
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain("profile_saved: bob_handle")
-      expect(result.stdout).toContain("user_id: 222")
-      const after = JSON.parse(await readFile(path, "utf8"))
-      expect(after.profiles.length).toBe(2)
-      expect(after.profiles[0]).toEqual(before.profiles[0])
-      expect(after.profiles[1]).toEqual({ ...before.profiles[1], passwordPassEntry: "tg-sai/bob/telegram-2fa", updatedAt: after.profiles[1].updatedAt })
-      expect(await readFile(join(storeFor(dir), "tg-sai/bob/telegram-2fa.gpg"), "utf8")).toBe("new-custody-password\n")
-      expect(await readFile(path, "utf8")).not.toContain("new-custody-password")
-      for (const secret of ["new-custody-password", "session-alice", "session-bob", "hash-alice", "hash-bob"]) {
-        expect(result.stdout).not.toContain(secret)
-        expect(result.stderr).not.toContain(secret)
-      }
-    })
-  })
+  test.each(["bob", "bob_handle", "222", "1"])(
+    "password update by %s preserves a second account despite personal credential discovery",
+    async (selector) => {
+      await withTempConfig(async (dir) => {
+        expect(addAlice(dir).exitCode).toBe(0)
+        expect(runCli(addBobArgs, dir).exitCode).toBe(0)
+        const path = join(dir, "profiles.json")
+        const before = JSON.parse(await readFile(path, "utf8"))
+        const cursor = join(dir, "home", ".cursor")
+        await mkdir(cursor, { recursive: true })
+        await writeFile(
+          join(cursor, "mcp.json"),
+          JSON.stringify({
+            mcpServers: {
+              first: {
+                env: {
+                  TELEGRAM_API_ID: "123",
+                  TELEGRAM_API_HASH: "hash-alice",
+                  TELEGRAM_SESSION_STRING: "session-alice",
+                },
+              },
+              second: {
+                env: {
+                  TELEGRAM_API_ID: "987",
+                  TELEGRAM_API_HASH: "conflicting-hash",
+                  TELEGRAM_SESSION_STRING: "conflicting-session",
+                },
+              },
+            },
+          }),
+        )
+        const result = runCli(
+          ["profile", "add", "--name", selector, "--password-stdin"],
+          dir,
+          {
+            TELEGRAM_API_ID: "123",
+            TELEGRAM_API_HASH: "hash-alice",
+            TELEGRAM_SESSION_STRING: "session-alice",
+            TELEGRAM_PASSWORD: "environment-password",
+          },
+          "new-custody-password\n",
+        )
+        expect(result.exitCode).toBe(0)
+        expect(result.stdout).toContain("profile_saved: bob_handle")
+        expect(result.stdout).toContain("user_id: 222")
+        const after = JSON.parse(await readFile(path, "utf8"))
+        expect(after.profiles.length).toBe(2)
+        expect(after.profiles[0]).toEqual(before.profiles[0])
+        expect(after.profiles[1]).toEqual({
+          ...before.profiles[1],
+          passwordPassEntry: "tg-sai/bob/telegram-2fa",
+          updatedAt: after.profiles[1].updatedAt,
+        })
+        expect(
+          await readFile(
+            join(storeFor(dir), "tg-sai/bob/telegram-2fa.gpg"),
+            "utf8",
+          ),
+        ).toBe("new-custody-password\n")
+        expect(await readFile(path, "utf8")).not.toContain(
+          "new-custody-password",
+        )
+        for (const secret of [
+          "new-custody-password",
+          "session-alice",
+          "session-bob",
+          "hash-alice",
+          "hash-bob",
+        ]) {
+          expect(result.stdout).not.toContain(secret)
+          expect(result.stderr).not.toContain(secret)
+        }
+      })
+    },
+  )
 
   test("password-only update of an unknown saved selector fails without importing another account", async () => {
     await withTempConfig(async (dir) => {
       expect(addAlice(dir).exitCode).toBe(0)
       const path = join(dir, "profiles.json")
       const before = await readFile(path, "utf8")
-      const result = runCli(["profile", "add", "--name", "missing-custody", "--password-stdin"], dir, {
-        TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: "hash-alice", TELEGRAM_SESSION_STRING: "session-alice",
-      }, "new-password\n")
+      const result = runCli(
+        ["profile", "add", "--name", "missing-custody", "--password-stdin"],
+        dir,
+        {
+          TELEGRAM_API_ID: "123",
+          TELEGRAM_API_HASH: "hash-alice",
+          TELEGRAM_SESSION_STRING: "session-alice",
+        },
+        "new-password\n",
+      )
       expect(result.exitCode).not.toBe(0)
       expect(result.stderr).toContain("Unknown configured profile")
       expect(await readFile(path, "utf8")).toBe(before)
@@ -516,16 +717,40 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       expect(runCli(addBobArgs, dir).exitCode).toBe(0)
       const path = join(dir, "profiles.json")
       const before = JSON.parse(await readFile(path, "utf8"))
-      expect(runCli(["profile", "add", "--name", "bob_handle", "--display-name", "Updated label"], dir, {
-        TELEGRAM_SESSION_STRING: "session-alice", TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: "hash-alice",
-      }).exitCode).toBe(0)
+      expect(
+        runCli(
+          [
+            "profile",
+            "add",
+            "--name",
+            "bob_handle",
+            "--display-name",
+            "Updated label",
+          ],
+          dir,
+          {
+            TELEGRAM_SESSION_STRING: "session-alice",
+            TELEGRAM_API_ID: "123",
+            TELEGRAM_API_HASH: "hash-alice",
+          },
+        ).exitCode,
+      ).toBe(0)
       const updated = JSON.parse(await readFile(path, "utf8"))
       expect(updated.profiles[0]).toEqual(before.profiles[0])
-      expect(updated.profiles[1]).toEqual({ ...before.profiles[1], displayName: "Updated label", updatedAt: updated.profiles[1].updatedAt })
+      expect(updated.profiles[1]).toEqual({
+        ...before.profiles[1],
+        displayName: "Updated label",
+        updatedAt: updated.profiles[1].updatedAt,
+      })
       const raw = await readFile(path, "utf8")
-      const denied = runCli(["profile", "add", "--name", "bob", "--user-id", "111"], dir)
+      const denied = runCli(
+        ["profile", "add", "--name", "bob", "--user-id", "111"],
+        dir,
+      )
       expect(denied.exitCode).not.toBe(0)
-      expect(denied.stderr).toContain("Changing a saved account identity requires")
+      expect(denied.stderr).toContain(
+        "Changing a saved account identity requires",
+      )
       expect(await readFile(path, "utf8")).toBe(raw)
     })
   })
@@ -536,14 +761,47 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       expect(runCli(addBobArgs, dir).exitCode).toBe(0)
       const path = join(dir, "profiles.json")
       const before = await readFile(path, "utf8")
-      const imports = ["profile", "add", "--name", "bob_handle", "--api-id", "123", "--api-hash", "hash-alice",
-        "--session-string", "session-alice", "--user-id", "111", "--display-name", "Alice Example"]
+      const imports = [
+        "profile",
+        "add",
+        "--name",
+        "bob_handle",
+        "--api-id",
+        "123",
+        "--api-hash",
+        "hash-alice",
+        "--session-string",
+        "session-alice",
+        "--user-id",
+        "111",
+        "--display-name",
+        "Alice Example",
+      ]
       const denied = runCli(imports, dir)
       expect(denied.exitCode).not.toBe(0)
-      expect(denied.stderr).toContain("Login or import does not match the saved account")
+      expect(denied.stderr).toContain(
+        "Login or import does not match the saved account",
+      )
       expect(await readFile(path, "utf8")).toBe(before)
-      const refreshed = runCli(["profile", "add", "--name", "bob_handle", "--api-id", "456", "--api-hash", "hash-bob",
-        "--session-string", "refreshed-bob-session", "--user-id", "222", "--display-name", "Bob Example"], dir)
+      const refreshed = runCli(
+        [
+          "profile",
+          "add",
+          "--name",
+          "bob_handle",
+          "--api-id",
+          "456",
+          "--api-hash",
+          "hash-bob",
+          "--session-string",
+          "refreshed-bob-session",
+          "--user-id",
+          "222",
+          "--display-name",
+          "Bob Example",
+        ],
+        dir,
+      )
       expect(refreshed.exitCode).toBe(0)
       const after = JSON.parse(await readFile(path, "utf8"))
       expect(after.profiles[0]).toEqual(JSON.parse(before).profiles[0])
@@ -567,7 +825,9 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       )
       expect(addPassword.exitCode).toBe(0)
       expect(addPassword.stdout).toContain("profile_default: alice_handle")
-      expect(addPassword.stdout).toContain("telegram_password: stored in pass entry")
+      expect(addPassword.stdout).toContain(
+        "telegram_password: stored in pass entry",
+      )
 
       const show = runCli(["profile", "show", "alice"], dir)
       expect(show.exitCode).toBe(0)
@@ -587,28 +847,64 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       expect(runCli(addAliceArgs, dir).exitCode).toBe(0)
       const before = await readFile(join(dir, "profiles.json"), "utf8")
-      const result = runCli(["profile", "add", "--name", "alice", "--password", "password-alice"], dir)
+      const result = runCli(
+        ["profile", "add", "--name", "alice", "--password", "password-alice"],
+        dir,
+      )
       expect(result.exitCode).not.toBe(0)
-      expect(result.stderr).toContain("--password <value> is no longer supported")
+      expect(result.stderr).toContain(
+        "--password <value> is no longer supported",
+      )
       expect(result.stderr).toContain("--password-prompt or --password-stdin")
       expect(await readFile(join(dir, "profiles.json"), "utf8")).toBe(before)
-      expect(runCli(["profile", "add", "--help"], dir).stdout).not.toContain("--password <value>")
+      expect(runCli(["profile", "add", "--help"], dir).stdout).not.toContain(
+        "--password <value>",
+      )
     })
   })
 
   test("--password-pass-entry records an existing entry and refuses a missing one", async () => {
     await withTempConfig(async (dir) => {
       expect(runCli(addAliceArgs, dir).exitCode).toBe(0)
-      const missing = runCli(["profile", "add", "--name", "alice", "--password-pass-entry", "ops/alice-2fa"], dir)
+      const missing = runCli(
+        [
+          "profile",
+          "add",
+          "--name",
+          "alice",
+          "--password-pass-entry",
+          "ops/alice-2fa",
+        ],
+        dir,
+      )
       expect(missing.exitCode).not.toBe(0)
-      expect(missing.stderr).toContain("pass entry ops/alice-2fa does not exist")
+      expect(missing.stderr).toContain(
+        "pass entry ops/alice-2fa does not exist",
+      )
 
       await mkdir(join(storeFor(dir), "ops"), { recursive: true })
-      await writeFile(join(storeFor(dir), "ops", "alice-2fa.gpg"), "password-alice\n")
-      const linked = runCli(["profile", "add", "--name", "alice", "--password-pass-entry", "ops/alice-2fa"], dir)
+      await writeFile(
+        join(storeFor(dir), "ops", "alice-2fa.gpg"),
+        "password-alice\n",
+      )
+      const linked = runCli(
+        [
+          "profile",
+          "add",
+          "--name",
+          "alice",
+          "--password-pass-entry",
+          "ops/alice-2fa",
+        ],
+        dir,
+      )
       expect(linked.exitCode).toBe(0)
-      expect(linked.stdout).toContain("telegram_password: stored in pass entry ops/alice-2fa")
-      const saved = JSON.parse(await readFile(join(dir, "profiles.json"), "utf8"))
+      expect(linked.stdout).toContain(
+        "telegram_password: stored in pass entry ops/alice-2fa",
+      )
+      const saved = JSON.parse(
+        await readFile(join(dir, "profiles.json"), "utf8"),
+      )
       expect(saved.profiles[0].passwordPassEntry).toBe("ops/alice-2fa")
       // Recording a reference never decrypts the entry.
       expect(await Bun.file(join(storeFor(dir), ".calls")).exists()).toBe(false)
@@ -619,23 +915,50 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       expect(runCli(addAliceArgs, dir).exitCode).toBe(0)
       await mkdir(join(storeFor(dir), "evm"), { recursive: true })
-      await writeFile(join(storeFor(dir), "evm", "wallet.gpg"), "unrelated-secret\n")
+      await writeFile(
+        join(storeFor(dir), "evm", "wallet.gpg"),
+        "unrelated-secret\n",
+      )
       const before = await readFile(join(dir, "profiles.json"), "utf8")
       const result = runCli(
-        ["profile", "add", "--name", "alice", "--password-pass-entry", "evm/wallet", "--password-stdin"],
-        dir, {}, "password-alice\n",
+        [
+          "profile",
+          "add",
+          "--name",
+          "alice",
+          "--password-pass-entry",
+          "evm/wallet",
+          "--password-stdin",
+        ],
+        dir,
+        {},
+        "password-alice\n",
       )
       expect(result.exitCode).not.toBe(0)
-      expect(result.stderr).toContain("pass entry evm/wallet already exists and is not this profile's entry")
+      expect(result.stderr).toContain(
+        "pass entry evm/wallet already exists and is not this profile's entry",
+      )
       expect(result.stderr).not.toContain("unrelated-secret")
-      expect(await readFile(join(storeFor(dir), "evm", "wallet.gpg"), "utf8")).toBe("unrelated-secret\n")
+      expect(
+        await readFile(join(storeFor(dir), "evm", "wallet.gpg"), "utf8"),
+      ).toBe("unrelated-secret\n")
       expect(await readFile(join(dir, "profiles.json"), "utf8")).toBe(before)
 
       // Refusing never decrypts the other entry.
       expect(await Bun.file(join(storeFor(dir), ".calls")).exists()).toBe(false)
 
       // Pointing the profile at the entry without a new password still works.
-      const linked = runCli(["profile", "add", "--name", "alice", "--password-pass-entry", "evm/wallet"], dir)
+      const linked = runCli(
+        [
+          "profile",
+          "add",
+          "--name",
+          "alice",
+          "--password-pass-entry",
+          "evm/wallet",
+        ],
+        dir,
+      )
       expect(linked.exitCode).toBe(0)
       expect(await Bun.file(join(storeFor(dir), ".calls")).exists()).toBe(false)
     })
@@ -646,26 +969,67 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
       expect(runCli(addAliceArgs, dir).exitCode).toBe(0)
       // An entry left by an earlier run that stopped before saving the profile.
       await mkdir(join(storeFor(dir), "tg-sai", "alice"), { recursive: true })
-      await writeFile(join(storeFor(dir), "tg-sai", "alice", "telegram-2fa.gpg"), "password-alice\n")
-      const rerun = runCli(["profile", "add", "--name", "alice", "--password-stdin"], dir, {}, "password-alice\n")
+      await writeFile(
+        join(storeFor(dir), "tg-sai", "alice", "telegram-2fa.gpg"),
+        "password-alice\n",
+      )
+      const rerun = runCli(
+        ["profile", "add", "--name", "alice", "--password-stdin"],
+        dir,
+        {},
+        "password-alice\n",
+      )
       expect(rerun.exitCode).toBe(0)
-      expect(rerun.stdout).toContain("telegram_password: stored in pass entry tg-sai/alice/telegram-2fa")
-      expect(await readFile(join(storeFor(dir), ".calls"), "utf8")).not.toContain("show")
+      expect(rerun.stdout).toContain(
+        "telegram_password: stored in pass entry tg-sai/alice/telegram-2fa",
+      )
+      expect(
+        await readFile(join(storeFor(dir), ".calls"), "utf8"),
+      ).not.toContain("show")
     })
   })
 
   test("a default entry that another profile records is not this profile's own", async () => {
     await withTempConfig(async (dir) => {
       expect(runCli(addAliceArgs, dir).exitCode).toBe(0)
-      expect(runCli(["profile", "add", "--name", "gamma"], dir).exitCode).toBe(0)
+      expect(runCli(["profile", "add", "--name", "gamma"], dir).exitCode).toBe(
+        0,
+      )
       await mkdir(join(storeFor(dir), "tg-sai", "gamma"), { recursive: true })
-      await writeFile(join(storeFor(dir), "tg-sai", "gamma", "telegram-2fa.gpg"), "alice-real-2fa\n")
+      await writeFile(
+        join(storeFor(dir), "tg-sai", "gamma", "telegram-2fa.gpg"),
+        "alice-real-2fa\n",
+      )
       // alice deliberately points at gamma's default entry.
-      expect(runCli(["profile", "add", "--name", "alice", "--password-pass-entry", "tg-sai/gamma/telegram-2fa"], dir).exitCode).toBe(0)
-      const result = runCli(["profile", "add", "--name", "gamma", "--password-stdin"], dir, {}, "gamma-2fa\n")
+      expect(
+        runCli(
+          [
+            "profile",
+            "add",
+            "--name",
+            "alice",
+            "--password-pass-entry",
+            "tg-sai/gamma/telegram-2fa",
+          ],
+          dir,
+        ).exitCode,
+      ).toBe(0)
+      const result = runCli(
+        ["profile", "add", "--name", "gamma", "--password-stdin"],
+        dir,
+        {},
+        "gamma-2fa\n",
+      )
       expect(result.exitCode).not.toBe(0)
-      expect(result.stderr).toContain("pass entry tg-sai/gamma/telegram-2fa already exists and is not this profile's entry")
-      expect(await readFile(join(storeFor(dir), "tg-sai", "gamma", "telegram-2fa.gpg"), "utf8")).toBe("alice-real-2fa\n")
+      expect(result.stderr).toContain(
+        "pass entry tg-sai/gamma/telegram-2fa already exists and is not this profile's entry",
+      )
+      expect(
+        await readFile(
+          join(storeFor(dir), "tg-sai", "gamma", "telegram-2fa.gpg"),
+          "utf8",
+        ),
+      ).toBe("alice-real-2fa\n")
     })
   })
 
@@ -673,15 +1037,32 @@ await Bun.write(args[args.indexOf("--session-output") + 1], "fresh-session")
     await withTempConfig(async (dir) => {
       const bin = join(dir, "bin")
       await mkdir(bin)
-      await writeFile(join(bin, "uv"), `#!/usr/bin/env bun
+      await writeFile(
+        join(bin, "uv"),
+        `#!/usr/bin/env bun
 await Bun.write(${JSON.stringify(join(dir, "generator-ran"))}, "yes")
-`, { mode: 0o700 })
+`,
+        { mode: 0o700 },
+      )
       const result = runCli(
-        ["profile", "add", "--qr", "--api-id", "1", "--api-hash", "h", "--password-stdin"],
-        dir, { PATH: `${bin}:${fakePass.path}` }, "password-custody\n",
+        [
+          "profile",
+          "add",
+          "--qr",
+          "--api-id",
+          "1",
+          "--api-hash",
+          "h",
+          "--password-stdin",
+        ],
+        dir,
+        { PATH: `${bin}:${fakePass.path}` },
+        "password-custody\n",
       )
       expect(result.exitCode).not.toBe(0)
-      expect(result.stderr).toContain("Saving a password with a login needs --name or --password-pass-entry")
+      expect(result.stderr).toContain(
+        "Saving a password with a login needs --name or --password-pass-entry",
+      )
       expect(await Bun.file(join(dir, "generator-ran")).exists()).toBe(false)
     })
   })
@@ -689,10 +1070,18 @@ await Bun.write(${JSON.stringify(join(dir, "generator-ran"))}, "yes")
   test("a profile's own entry can be updated with a new password", async () => {
     await withTempConfig(async (dir) => {
       expect(addAlice(dir).exitCode).toBe(0)
-      const update = runCli(["profile", "add", "--name", "alice", "--password-stdin"], dir, {}, "password-alice-2\n")
+      const update = runCli(
+        ["profile", "add", "--name", "alice", "--password-stdin"],
+        dir,
+        {},
+        "password-alice-2\n",
+      )
       expect(update.exitCode).toBe(0)
       expect(
-        await readFile(join(storeFor(dir), "tg-sai/alice/telegram-2fa.gpg"), "utf8"),
+        await readFile(
+          join(storeFor(dir), "tg-sai/alice/telegram-2fa.gpg"),
+          "utf8",
+        ),
       ).toBe("password-alice-2\n")
     })
   })
@@ -701,13 +1090,31 @@ await Bun.write(${JSON.stringify(join(dir, "generator-ran"))}, "yes")
     await withTempConfig(async (dir) => {
       const bin = join(dir, "bin")
       await mkdir(bin)
-      await writeFile(join(bin, "uv"), `#!/usr/bin/env bun
+      await writeFile(
+        join(bin, "uv"),
+        `#!/usr/bin/env bun
 await Bun.write(${JSON.stringify(join(dir, "generator-ran"))}, "yes")
-`, { mode: 0o700 })
+`,
+        { mode: 0o700 },
+      )
       const store = join(fakePass.storeRoot, `${basename(dir)}-uninit`)
       const result = runCli(
-        ["profile", "add", "--name", "custody", "--qr", "--api-id", "1", "--api-hash", "h",
-          "--user-id", "666", "--display-name", "Custody fixture", "--password-stdin"],
+        [
+          "profile",
+          "add",
+          "--name",
+          "custody",
+          "--qr",
+          "--api-id",
+          "1",
+          "--api-hash",
+          "h",
+          "--user-id",
+          "666",
+          "--display-name",
+          "Custody fixture",
+          "--password-stdin",
+        ],
         dir,
         { PATH: `${bin}:${fakePass.path}`, PASSWORD_STORE_DIR: store },
         "password-custody\n",
@@ -916,7 +1323,9 @@ await Bun.write(${JSON.stringify(join(dir, "generator-ran"))}, "yes")
       expect(show.stdout).toContain('"apiHash": "[redacted]"')
       expect(show.stdout).toContain('"sessionString": "[redacted]"')
       expect(show.stdout).toContain('"passwordStorage": "none"')
-      expect(await readFile(join(dir, "profiles.json"), "utf8")).not.toContain("auto-password")
+      expect(await readFile(join(dir, "profiles.json"), "utf8")).not.toContain(
+        "auto-password",
+      )
     })
   })
 

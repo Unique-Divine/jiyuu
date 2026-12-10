@@ -13,8 +13,8 @@
  * Shaded text blocks keep the progress indicator aligned with the monospace
  * step count, such as `STEP 10/10`.
  */
-export const PROGRESS_FILLED = '▓';
-export const PROGRESS_EMPTY = '░';
+export const PROGRESS_FILLED = "▓"
+export const PROGRESS_EMPTY = "░"
 
 /**
  * How many blocks the chain may hold.
@@ -24,15 +24,15 @@ export const PROGRESS_EMPTY = '░';
  * comfortably above {@link MAX_TOUR_STEPS} in tour-generator.ts, so the project
  * walk always draws one block per step and only a long forward walk is scaled.
  */
-export const PROGRESS_WIDTH = 16;
+export const PROGRESS_WIDTH = 16
 
 /** `STEP 2/10`. One-based, because the reader is not counting from zero. */
 export function progressLabel(index: number, total: number): string {
-    if (total <= 0) {
-        return 'STEP 0/0';
-    }
-    const at = Math.min(Math.max(index, 0), total - 1);
-    return `STEP ${at + 1}/${total}`;
+  if (total <= 0) {
+    return "STEP 0/0"
+  }
+  const at = Math.min(Math.max(index, 0), total - 1)
+  return `STEP ${at + 1}/${total}`
 }
 
 /**
@@ -42,30 +42,33 @@ export function progressLabel(index: number, total: number): string {
  * already one block rather than none: they are standing on it.
  */
 export function progressBar(index: number, total: number): string {
-    if (total <= 0) {
-        return '';
-    }
-    const width = Math.min(total, PROGRESS_WIDTH);
-    const at = Math.min(Math.max(index, 0), total - 1);
-    const filled = Math.max(1, Math.round(((at + 1) / total) * width));
-    return PROGRESS_FILLED.repeat(filled) + PROGRESS_EMPTY.repeat(Math.max(0, width - filled));
+  if (total <= 0) {
+    return ""
+  }
+  const width = Math.min(total, PROGRESS_WIDTH)
+  const at = Math.min(Math.max(index, 0), total - 1)
+  const filled = Math.max(1, Math.round(((at + 1) / total) * width))
+  return (
+    PROGRESS_FILLED.repeat(filled) +
+    PROGRESS_EMPTY.repeat(Math.max(0, width - filled))
+  )
 }
 
 /** Where a move lands. Clamped, so the ends of a walk are ends and not wraps. */
 export function stepMove(total: number, index: number, delta: number): number {
-    if (total <= 0) {
-        return 0;
-    }
-    return Math.min(Math.max(index + delta, 0), total - 1);
+  if (total <= 0) {
+    return 0
+  }
+  return Math.min(Math.max(index + delta, 0), total - 1)
 }
 
 /** True when the reader is standing on the last step, so `next` reads `finish`. */
 export function isLastStep(index: number, total: number): boolean {
-    return total > 0 && index >= total - 1;
+  return total > 0 && index >= total - 1
 }
 
 /** What the keys of the card mean while a walk is running. */
-export type PlayerIntent = 'next' | 'prev' | 'exit' | 'diagram' | 'none';
+export type PlayerIntent = "next" | "prev" | "exit" | "diagram" | "none"
 
 /**
  * The meaning of a key press during a walk.
@@ -85,20 +88,20 @@ export type PlayerIntent = 'next' | 'prev' | 'exit' | 'diagram' | 'none';
  * the caller: a file step has no symbol and no flow.
  */
 export function playerIntent(key: string): PlayerIntent {
-    switch (key) {
-        case 'Enter':
-            return 'next';
-        case 'ArrowLeft':
-            return 'prev';
-        case 'q':
-        case 'Q':
-            return 'exit';
-        case 'd':
-        case 'D':
-            return 'diagram';
-        default:
-            return 'none';
-    }
+  switch (key) {
+    case "Enter":
+      return "next"
+    case "ArrowLeft":
+      return "prev"
+    case "q":
+    case "Q":
+      return "exit"
+    case "d":
+    case "D":
+      return "diagram"
+    default:
+      return "none"
+  }
 }
 
 /**
@@ -109,9 +112,13 @@ export function playerIntent(key: string): PlayerIntent {
  * index did not record, so "you have seen everything" is a claim it is in no
  * position to make.
  */
-export function capNote(truncated: boolean, cap: number, depth: number): string {
-    if (!truncated) {
-        return '';
-    }
-    return `walk capped at ${cap} symbols (depth ${depth}), so what follows this is not shown`;
+export function capNote(
+  truncated: boolean,
+  cap: number,
+  depth: number,
+): string {
+  if (!truncated) {
+    return ""
+  }
+  return `walk capped at ${cap} symbols (depth ${depth}), so what follows this is not shown`
 }

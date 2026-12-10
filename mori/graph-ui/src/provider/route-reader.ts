@@ -39,65 +39,80 @@
 
 /** One route registration found in one file. */
 export interface SourceRoute {
-    /** HTTP method in upper case, absent when the registration does not name one. */
-    method?: string;
-    /** The path exactly as written, parameters and all. */
-    path: string;
-    /** 1-based line of the registration. */
-    line: number;
+  /** HTTP method in upper case, absent when the registration does not name one. */
+  method?: string
+  /** The path exactly as written, parameters and all. */
+  path: string
+  /** 1-based line of the registration. */
+  line: number
 }
 
 /** Verbs a router object exposes as methods, in JavaScript, TypeScript and FastAPI. */
-const VERB_CALLS = 'get|post|put|patch|delete|head|options|all';
+const VERB_CALLS = "get|post|put|patch|delete|head|options|all"
 
 /** Registration through a router method: `app.get('/users', handler)`. */
 const VERB_CALL_PATTERN = new RegExp(
-    `\\.(${VERB_CALLS})\\s*\\(\\s*(['"\`])(/[^'"\`\\n]*)\\2`,
-    'g'
-);
+  `\\.(${VERB_CALLS})\\s*\\(\\s*(['"\`])(/[^'"\`\\n]*)\\2`,
+  "g",
+)
 
 /** Flask and Django style decorator: `@bp.route('/users', methods=['POST'])`. */
-const DECORATOR_ROUTE_PATTERN = /@\s*[\w.]*\.?route\s*\(\s*(['"])(\/[^'"\n]*)\1([^)\n]*)/g;
+const DECORATOR_ROUTE_PATTERN =
+  /@\s*[\w.]*\.?route\s*\(\s*(['"])(\/[^'"\n]*)\1([^)\n]*)/g
 
 /** The `methods=[...]` argument of a decorator route, which may name several verbs. */
-const DECORATOR_METHODS_PATTERN = /methods\s*=\s*\[([^\]]*)\]/;
+const DECORATOR_METHODS_PATTERN = /methods\s*=\s*\[([^\]]*)\]/
 
 /** Spring style annotation: `@GetMapping("/articles")`, `@RequestMapping(value = "/x")`. */
-const ANNOTATION_PATTERN = /@(Get|Post|Put|Patch|Delete|Request)Mapping\s*\(([^)]*)\)/g;
+const ANNOTATION_PATTERN =
+  /@(Get|Post|Put|Patch|Delete|Request)Mapping\s*\(([^)]*)\)/g
 
 /** The first string literal inside an annotation's arguments, which is its path. */
-const ANNOTATION_PATH_PATTERN = /"([^"\n]*)"/;
+const ANNOTATION_PATH_PATTERN = /"([^"\n]*)"/
 
 /** The verb a `@RequestMapping` names, when it names one. */
-const ANNOTATION_METHOD_PATTERN = /RequestMethod\.([A-Z]+)/;
+const ANNOTATION_METHOD_PATTERN = /RequestMethod\.([A-Z]+)/
 
 /** Extensions whose route registrations look like method calls or decorators. */
-const SCRIPT_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.py'];
+const SCRIPT_EXTENSIONS = [
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".py",
+]
 
 /** Extensions whose route registrations look like annotations. */
-const ANNOTATION_EXTENSIONS = ['.java', '.kt'];
+const ANNOTATION_EXTENSIONS = [".java", ".kt"]
 
 /** Every extension this reader knows how to look at. Anything else is skipped whole. */
-export const ROUTE_SOURCE_EXTENSIONS = [...SCRIPT_EXTENSIONS, ...ANNOTATION_EXTENSIONS];
+export const ROUTE_SOURCE_EXTENSIONS = [
+  ...SCRIPT_EXTENSIONS,
+  ...ANNOTATION_EXTENSIONS,
+]
 
 /** How many routes one file may contribute. A file past this is a generated table. */
-export const MAX_ROUTES_PER_FILE = 40;
+export const MAX_ROUTES_PER_FILE = 40
 
 /** True when this reader has a pattern family for the file. */
 export function isRouteSource(filePath: string): boolean {
-    const lower = filePath.toLowerCase();
-    return ROUTE_SOURCE_EXTENSIONS.some(extension => lower.endsWith(extension));
+  const lower = filePath.toLowerCase()
+  return ROUTE_SOURCE_EXTENSIONS.some((extension) => lower.endsWith(extension))
 }
 
 /** 1-based line the character at `index` sits on. */
 function lineAt(source: string, index: number): number {
-    let line = 1;
-    for (let at = 0; at < index && at < source.length; at++) {
-        if (source[at] === '\n') {
-            line += 1;
-        }
+  let line = 1
+  for (let at = 0; at < index && at < source.length; at++) {
+    if (source[at] === "\n") {
+      line += 1
     }
-    return line;
+  }
+  return line
 }
 
 /**
@@ -110,44 +125,46 @@ function lineAt(source: string, index: number): number {
  * that means anything.
  */
 export function readRoutes(source: string, filePath: string): SourceRoute[] {
-    if (!isRouteSource(filePath)) {
-        return [];
-    }
-    const lower = filePath.toLowerCase();
-    const found = ANNOTATION_EXTENSIONS.some(extension => lower.endsWith(extension))
-        ? readAnnotationRoutes(source)
-        : readScriptRoutes(source);
-    return dedupe(found).slice(0, MAX_ROUTES_PER_FILE);
+  if (!isRouteSource(filePath)) {
+    return []
+  }
+  const lower = filePath.toLowerCase()
+  const found = ANNOTATION_EXTENSIONS.some((extension) =>
+    lower.endsWith(extension),
+  )
+    ? readAnnotationRoutes(source)
+    : readScriptRoutes(source)
+  return dedupe(found).slice(0, MAX_ROUTES_PER_FILE)
 }
 
 /** Method calls and decorators, which is how JavaScript, TypeScript and Python register. */
 function readScriptRoutes(source: string): SourceRoute[] {
-    const routes: SourceRoute[] = [];
-    for (const match of source.matchAll(VERB_CALL_PATTERN)) {
-        routes.push({
-            method: match[1].toUpperCase(),
-            path: match[3],
-            line: lineAt(source, match.index ?? 0)
-        });
+  const routes: SourceRoute[] = []
+  for (const match of source.matchAll(VERB_CALL_PATTERN)) {
+    routes.push({
+      method: match[1].toUpperCase(),
+      path: match[3],
+      line: lineAt(source, match.index ?? 0),
+    })
+  }
+  for (const match of source.matchAll(DECORATOR_ROUTE_PATTERN)) {
+    const line = lineAt(source, match.index ?? 0)
+    const methods = DECORATOR_METHODS_PATTERN.exec(match[3] ?? "")
+    if (!methods) {
+      // A decorator with no `methods=` accepts GET in every framework that
+      // spells it this way, but this reader is not the place to encode
+      // that: the honest answer is that the registration names no verb.
+      routes.push({ path: match[2], line })
+      continue
     }
-    for (const match of source.matchAll(DECORATOR_ROUTE_PATTERN)) {
-        const line = lineAt(source, match.index ?? 0);
-        const methods = DECORATOR_METHODS_PATTERN.exec(match[3] ?? '');
-        if (!methods) {
-            // A decorator with no `methods=` accepts GET in every framework that
-            // spells it this way, but this reader is not the place to encode
-            // that: the honest answer is that the registration names no verb.
-            routes.push({ path: match[2], line });
-            continue;
-        }
-        for (const verb of methods[1].split(',')) {
-            const cleaned = verb.replace(/['"\s]/g, '').toUpperCase();
-            if (cleaned.length > 0) {
-                routes.push({ method: cleaned, path: match[2], line });
-            }
-        }
+    for (const verb of methods[1].split(",")) {
+      const cleaned = verb.replace(/['"\s]/g, "").toUpperCase()
+      if (cleaned.length > 0) {
+        routes.push({ method: cleaned, path: match[2], line })
+      }
     }
-    return routes;
+  }
+  return routes
 }
 
 /**
@@ -171,32 +188,33 @@ function readScriptRoutes(source: string): SourceRoute[] {
  * for exactly the languages where they appear, so declining them loses nothing.
  */
 function readAnnotationRoutes(source: string): SourceRoute[] {
-    const routes: SourceRoute[] = [];
-    for (const match of source.matchAll(ANNOTATION_PATTERN)) {
-        const args = match[2] ?? '';
-        const path = ANNOTATION_PATH_PATTERN.exec(args)?.[1];
-        const verb = match[1] === 'Request'
-            ? ANNOTATION_METHOD_PATTERN.exec(args)?.[1]
-            : match[1].toUpperCase();
-        if (path === undefined || !path.startsWith('/') || verb === undefined) {
-            continue;
-        }
-        routes.push({ method: verb, path, line: lineAt(source, match.index ?? 0) });
+  const routes: SourceRoute[] = []
+  for (const match of source.matchAll(ANNOTATION_PATTERN)) {
+    const args = match[2] ?? ""
+    const path = ANNOTATION_PATH_PATTERN.exec(args)?.[1]
+    const verb =
+      match[1] === "Request"
+        ? ANNOTATION_METHOD_PATTERN.exec(args)?.[1]
+        : match[1].toUpperCase()
+    if (path === undefined || !path.startsWith("/") || verb === undefined) {
+      continue
     }
-    return routes;
+    routes.push({ method: verb, path, line: lineAt(source, match.index ?? 0) })
+  }
+  return routes
 }
 
 /** One registration reported once, even when two patterns both matched it. */
 function dedupe(routes: SourceRoute[]): SourceRoute[] {
-    const seen = new Set<string>();
-    const out: SourceRoute[] = [];
-    for (const route of routes) {
-        const key = `${route.method ?? ''} ${route.path} ${route.line}`;
-        if (seen.has(key)) {
-            continue;
-        }
-        seen.add(key);
-        out.push(route);
+  const seen = new Set<string>()
+  const out: SourceRoute[] = []
+  for (const route of routes) {
+    const key = `${route.method ?? ""} ${route.path} ${route.line}`
+    if (seen.has(key)) {
+      continue
     }
-    return out;
+    seen.add(key)
+    out.push(route)
+  }
+  return out
 }

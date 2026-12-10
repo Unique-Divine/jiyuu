@@ -1,9 +1,9 @@
 # Sai Protocol Data Test Prompts
 
 Use these prompts to tune whether agent skill `sai` triggers for protocol
-data questions. The first group should trigger `sai` and its references; the
-second group should not, or should use agent skill `sai-ops` because the task
-is a private operator runbook.
+data and paper trading questions. The first group should trigger `sai` and
+its pages; the second group should not, or should use agent skill `sai-ops`
+because the task is a private operator runbook.
 
 ## Should Trigger `sai`
 
@@ -16,6 +16,9 @@ is a private operator runbook.
 - "what GraphQL field should I use to subscribe to live perp trade updates for a trader, and how do the amounts scale?"
 - "map Sai market index 1002 to its token, group, fee index, and current oracle price"
 - "the app shows a different vault TVL than the contract query. help me reconcile GraphQL, REST, DB, and on-chain values"
+- "paper trade a 5x BTC long with 100 USDC and a stop 5% below entry, then tell me the fill price and how far it was from the quote"
+- "start a fresh paper run with 2,000 USD and a 4-block relay delay, run my breakout strategy for the day, and compare it against yesterday's run"
+- "before I trade this strategy live, run it on paper and show me stats, PnL by market, and whether `sai paper verify` passes"
 
 ## Should Not Trigger `sai`
 

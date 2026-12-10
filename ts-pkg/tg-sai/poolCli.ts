@@ -6,12 +6,12 @@ import type { PoolCloud } from "./poolFiller"
 import { configDir } from "./profiles"
 import { CliProvisionCloud } from "./provisioningCloud"
 import { withAccountLock } from "./provisioningRuntime"
-import { openStateDb, stateDbPath } from "./state/db"
 import {
   backgroundPacing,
   BackgroundQueue,
   spacedAfterMs,
 } from "./state/background"
+import { openStateDb, stateDbPath } from "./state/db"
 import { HoldStore } from "./state/holds"
 import { PoolJournal } from "./state/pool"
 import type { PoolFill } from "./state/pool"
@@ -76,7 +76,8 @@ export function backgroundView(
   const oldest = queue.oldestPendingMs()
   return {
     pending,
-    nextAt: pending && nextAtMs !== null ? new Date(nextAtMs).toISOString() : null,
+    nextAt:
+      pending && nextAtMs !== null ? new Date(nextAtMs).toISOString() : null,
     oldestPendingAt: oldest === null ? null : new Date(oldest).toISOString(),
     stalled: oldest !== null && nowMs - oldest >= BACKGROUND_STALL_MS,
   }

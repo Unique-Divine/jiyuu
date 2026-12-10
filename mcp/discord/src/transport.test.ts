@@ -1,63 +1,69 @@
-import { describe, it, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+  mock,
+} from "bun:test"
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 
-const StdioServerTransportMock = jest.fn();
-mock.module('@modelcontextprotocol/sdk/server/stdio.js', () => ({
-  StdioServerTransport: StdioServerTransportMock
-}));
+const StdioServerTransportMock = jest.fn()
+mock.module("@modelcontextprotocol/sdk/server/stdio.js", () => ({
+  StdioServerTransport: StdioServerTransportMock,
+}))
 
-const { StdioTransport } = await import('./transport.js');
+const { StdioTransport } = await import("./transport.js")
 
-describe('StdioTransport', () => {
-  let stdioTransport: InstanceType<typeof StdioTransport>;
-  let mockServer: Server;
+describe("StdioTransport", () => {
+  let stdioTransport: InstanceType<typeof StdioTransport>
+  let mockServer: Server
 
   beforeEach(() => {
-    stdioTransport = new StdioTransport();
+    stdioTransport = new StdioTransport()
     mockServer = {
       connect: jest.fn().mockResolvedValue(undefined),
-      close: jest.fn().mockResolvedValue(undefined)
-    } as unknown as Server;
-  });
+      close: jest.fn().mockResolvedValue(undefined),
+    } as unknown as Server
+  })
 
   afterEach(() => {
-    jest.clearAllMocks();
-  });
+    jest.clearAllMocks()
+  })
 
-  describe('start', () => {
-    it('should initialize StdioServerTransport and connect to server', async () => {
+  describe("start", () => {
+    it("should initialize StdioServerTransport and connect to server", async () => {
       const mockStdioTransport = {
-        close: jest.fn().mockResolvedValue(undefined)
-      };
-      StdioServerTransportMock
-        .mockReturnValue(mockStdioTransport);
+        close: jest.fn().mockResolvedValue(undefined),
+      }
+      StdioServerTransportMock.mockReturnValue(mockStdioTransport)
 
-      await stdioTransport.start(() => mockServer);
+      await stdioTransport.start(() => mockServer)
 
-      expect(StdioServerTransportMock).toHaveBeenCalledTimes(1);
-      expect(mockServer.connect).toHaveBeenCalledWith(mockStdioTransport);
-    });
-  });
+      expect(StdioServerTransportMock).toHaveBeenCalledTimes(1)
+      expect(mockServer.connect).toHaveBeenCalledWith(mockStdioTransport)
+    })
+  })
 
-  describe('stop', () => {
-    it('should close the transport if it exists', async () => {
+  describe("stop", () => {
+    it("should close the transport if it exists", async () => {
       const mockStdioTransport = {
-        close: jest.fn().mockResolvedValue(undefined)
-      };
-      StdioServerTransportMock
-        .mockReturnValue(mockStdioTransport);
+        close: jest.fn().mockResolvedValue(undefined),
+      }
+      StdioServerTransportMock.mockReturnValue(mockStdioTransport)
 
       // Start the transport first to initialize it
-      await stdioTransport.start(() => mockServer);
-      await stdioTransport.stop();
+      await stdioTransport.start(() => mockServer)
+      await stdioTransport.stop()
 
-      expect(mockStdioTransport.close).toHaveBeenCalled();
-    });
+      expect(mockStdioTransport.close).toHaveBeenCalled()
+    })
 
-    it('should do nothing if transport is not initialized', async () => {
-      await stdioTransport.stop();
+    it("should do nothing if transport is not initialized", async () => {
+      await stdioTransport.stop()
 
-      expect(stdioTransport).toBeDefined(); // Transport exists but no-op
-    });
-  });
-});
+      expect(stdioTransport).toBeDefined() // Transport exists but no-op
+    })
+  })
+})

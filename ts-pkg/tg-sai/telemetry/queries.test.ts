@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import { MIGRATIONS, openTelemetryDb } from "./db"
 import {
   countEvents,
@@ -30,7 +29,6 @@ import {
   writeSeedDb,
   writeSeedDbWithLogs,
 } from "./testEvents"
-
 
 const DAY = 86_400_000
 let dir = ""
@@ -289,9 +287,7 @@ describe("eventStats and exportEvents", () => {
     expect(stats.log_rows).toBe(0)
     expect(stats.oldest_ms).toBe(NOW_MS - 10 * DAY)
     expect(stats.newest_ms).toBe(NOW_MS - 20 * 60_000 + 1005)
-    const byKind = Object.fromEntries(
-      stats.kinds.map((k) => [k.event, k.rows]),
-    )
+    const byKind = Object.fromEntries(stats.kinds.map((k) => [k.event, k.rows]))
     expect(byKind).toEqual({
       "tg.rpc.call": 7,
       "tg.rpc.attempt": 5,
@@ -372,8 +368,9 @@ describe("log rows", () => {
     const stats = eventStats(logDb)
     expect(stats.rows).toBe(seedEvents().length + seedLogEvents().length)
     expect(stats.log_rows).toBe(seedLogEvents().length)
-    expect(Object.fromEntries(stats.levels.map((l) => [l.level, l.rows])))
-      .toEqual({ debug: 1, info: 1, warn: 2, error: 1 })
+    expect(
+      Object.fromEntries(stats.levels.map((l) => [l.level, l.rows])),
+    ).toEqual({ debug: 1, info: 1, warn: 2, error: 1 })
   })
 
   test("a pre-0003 database reads as having no log rows", () => {

@@ -30,28 +30,28 @@
 
 /** Node properties read by the queries in this file. */
 export const NODE_PROPS = {
-    name: 'name',
-    qualifiedName: 'qualified_name',
-    filePath: 'file_path',
-    startLine: 'start_line',
-    endLine: 'end_line',
-    isTest: 'is_test',
-    isExported: 'is_exported',
-    envKey: 'env_key',
-    complexity: 'complexity',
-    cognitive: 'cognitive',
-    loopDepth: 'loop_depth',
-    allocInLoop: 'alloc_in_loop',
-    linearScanInLoop: 'linear_scan_in_loop',
-    unguardedRecursion: 'unguarded_recursion'
-} as const;
+  name: "name",
+  qualifiedName: "qualified_name",
+  filePath: "file_path",
+  startLine: "start_line",
+  endLine: "end_line",
+  isTest: "is_test",
+  isExported: "is_exported",
+  envKey: "env_key",
+  complexity: "complexity",
+  cognitive: "cognitive",
+  loopDepth: "loop_depth",
+  allocInLoop: "alloc_in_loop",
+  linearScanInLoop: "linear_scan_in_loop",
+  unguardedRecursion: "unguarded_recursion",
+} as const
 
 /** Relation properties read by the queries in this file. */
 export const REL_PROPS = {
-    /** Last recorded site of a relation, 1-based. Relations are deduplicated per pair. */
-    line: 'line',
-    strategy: 'strategy'
-} as const;
+  /** Last recorded site of a relation, 1-based. Relations are deduplicated per pair. */
+  line: "line",
+  strategy: "strategy",
+} as const
 
 /**
  * Relation names. Kept here so no other file has to spell them.
@@ -64,22 +64,22 @@ export const REL_PROPS = {
  * finding CodeAtlas never made. Both are read and the results are merged.
  */
 export const RELATIONS = {
-    invocation: 'CALLS',
-    raise: 'RAISES',
-    throwDeclaration: 'THROWS',
-    environment: 'CONFIGURES',
-    typeReference: 'USAGE',
-    /**
-     * One file importing another.
-     *
-     * Written by the 0.9.0 analysis for every language whose modules declare
-     * their dependencies, and confirmed by the schema canary. The source of an
-     * edge is the importing module and the target is the imported file; both
-     * ends carry `file_path`, which is what makes a file-level dependency graph
-     * readable without a second lookup per node.
-     */
-    moduleImport: 'IMPORTS'
-} as const;
+  invocation: "CALLS",
+  raise: "RAISES",
+  throwDeclaration: "THROWS",
+  environment: "CONFIGURES",
+  typeReference: "USAGE",
+  /**
+   * One file importing another.
+   *
+   * Written by the 0.9.0 analysis for every language whose modules declare
+   * their dependencies, and confirmed by the schema canary. The source of an
+   * edge is the importing module and the target is the imported file; both
+   * ends carry `file_path`, which is what makes a file-level dependency graph
+   * readable without a second lookup per node.
+   */
+  moduleImport: "IMPORTS",
+} as const
 
 /**
  * Labels tried when resolving a caret position, ordered narrowest first. The
@@ -87,148 +87,149 @@ export const RELATIONS = {
  * lines: a method body wins over the function that shares its extent, which
  * wins over the class that contains it.
  */
-export const ENCLOSING_LABELS = ['Method', 'Function', 'Class'] as const;
-export type EnclosingLabel = typeof ENCLOSING_LABELS[number];
+export const ENCLOSING_LABELS = ["Method", "Function", "Class"] as const
+export type EnclosingLabel = (typeof ENCLOSING_LABELS)[number]
 
 /** Label of the nodes that stand for indexed files. */
-export const FILE_LABEL = 'File';
+export const FILE_LABEL = "File"
 
 /** Label of the nodes that stand for environment values. */
-export const ENV_LABEL = 'EnvVar';
+export const ENV_LABEL = "EnvVar"
 
 /** Label whose call targets are constructions rather than plain invocations. */
-export const CLASS_LABEL = 'Class';
+export const CLASS_LABEL = "Class"
 
 /** Default row ceiling. Fact lists longer than this are truncated by the UI anyway. */
-export const DEFAULT_LIMIT = 200;
+export const DEFAULT_LIMIT = 200
 
 /**
  * Make a value safe to embed in a double-quoted literal. Backslashes first,
  * then quotes, then the control characters that would end the statement early.
  */
 export function escapeLiteral(value: string): string {
-    let out = '';
-    for (const char of value) {
-        const code = char.codePointAt(0) ?? 0;
-        if (code < 0x20 || code === 0x7f) {
-            // Control characters have no meaning in a symbol name or a path and
-            // would end the statement early, so they are dropped.
-            continue;
-        }
-        if (char === '\\' || char === '"') {
-            out += `\\${char}`;
-            continue;
-        }
-        out += char;
+  let out = ""
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f) {
+      // Control characters have no meaning in a symbol name or a path and
+      // would end the statement early, so they are dropped.
+      continue
     }
-    return out;
+    if (char === "\\" || char === '"') {
+      out += `\\${char}`
+      continue
+    }
+    out += char
+  }
+  return out
 }
 
 /** Reject a line number that could not have come from an editor. */
 function safeLine(oneBasedLine: number): number {
-    if (!Number.isFinite(oneBasedLine)) {
-        return 0;
-    }
-    return Math.max(0, Math.floor(oneBasedLine));
+  if (!Number.isFinite(oneBasedLine)) {
+    return 0
+  }
+  return Math.max(0, Math.floor(oneBasedLine))
 }
 
 function safeLimit(limit: number): number {
-    if (!Number.isFinite(limit) || limit <= 0) {
-        return DEFAULT_LIMIT;
-    }
-    return Math.min(Math.floor(limit), 5000);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return DEFAULT_LIMIT
+  }
+  return Math.min(Math.floor(limit), 5000)
 }
 
 /** Columns each builder returns, in order. Consumers key rows by these. */
 export const COLUMNS = {
-    enclosing: [
-        `n.${NODE_PROPS.name}`,
-        `n.${NODE_PROPS.qualifiedName}`,
-        `n.${NODE_PROPS.startLine}`,
-        `n.${NODE_PROPS.endLine}`
-    ],
-    fileExists: [`n.${NODE_PROPS.name}`, `n.${NODE_PROPS.filePath}`],
-    files: [`n.${NODE_PROPS.filePath}`],
-    /**
-     * Der Modul-Knoten einer Datei: sein Name, und die Spanne, die er
-     * beansprucht. Die Spanne ist der Grund fuer diese Abfrage: sie ist die
-     * einzige Stelle, an der steht, wie lang die Datei wirklich ist, und ohne
-     * sie waere ein gekappter Schnipsel nicht von einer ganzen Datei zu
-     * unterscheiden.
-     */
-    moduleForFile: [
-        `n.${NODE_PROPS.qualifiedName}`,
-        `n.${NODE_PROPS.startLine}`,
-        `n.${NODE_PROPS.endLine}`
-    ],
-    /** Der qualifizierte Name des File-Knotens einer Datei. */
-    fileNode: [`n.${NODE_PROPS.qualifiedName}`],
-    callsOut: [
-        `b.${NODE_PROPS.name}`,
-        `b.${NODE_PROPS.qualifiedName}`,
-        `b.${NODE_PROPS.filePath}`,
-        `b.${NODE_PROPS.startLine}`,
-        `r.${REL_PROPS.line}`
-    ],
-    classTargets: [`b.${NODE_PROPS.name}`, `b.${NODE_PROPS.qualifiedName}`],
-    callsIn: [
-        `a.${NODE_PROPS.name}`,
-        `a.${NODE_PROPS.qualifiedName}`,
-        `a.${NODE_PROPS.filePath}`,
-        `a.${NODE_PROPS.startLine}`,
-        `a.${NODE_PROPS.isTest}`,
-        `r.${REL_PROPS.line}`
-    ],
-    raises: [
-        `b.${NODE_PROPS.name}`,
-        `b.${NODE_PROPS.filePath}`,
-        `b.${NODE_PROPS.startLine}`,
-        `r.${REL_PROPS.line}`
-    ],
-    envReads: [
-        `b.${NODE_PROPS.name}`,
-        `b.${NODE_PROPS.envKey}`,
-        `b.${NODE_PROPS.filePath}`,
-        `r.${REL_PROPS.line}`,
-        `r.${REL_PROPS.strategy}`
-    ],
-    typeRefs: [
-        `b.${NODE_PROPS.name}`,
-        `b.${NODE_PROPS.qualifiedName}`,
-        `b.${NODE_PROPS.filePath}`,
-        `b.${NODE_PROPS.startLine}`,
-        `r.${REL_PROPS.line}`
-    ],
-    /** One import edge, as two workspace-relative paths: the importer and the imported. */
-    imports: [`a.${NODE_PROPS.filePath}`, `b.${NODE_PROPS.filePath}`],
-    hotspots: [
-        `n.${NODE_PROPS.name}`,
-        `n.${NODE_PROPS.qualifiedName}`,
-        `n.${NODE_PROPS.filePath}`,
-        `n.${NODE_PROPS.startLine}`,
-        `n.${NODE_PROPS.complexity}`,
-        `n.${NODE_PROPS.cognitive}`,
-        `n.${NODE_PROPS.loopDepth}`,
-        `n.${NODE_PROPS.allocInLoop}`,
-        `n.${NODE_PROPS.linearScanInLoop}`,
-        `n.${NODE_PROPS.unguardedRecursion}`
-    ],
-    /**
-     * Declarations of one label inside a set of files. The same columns as the
-     * enclosing lookup plus the file, because the caller is asking about several
-     * files at once and has to be able to tell the rows apart.
-     */
-    declarations: [
-        `n.${NODE_PROPS.name}`,
-        `n.${NODE_PROPS.qualifiedName}`,
-        `n.${NODE_PROPS.filePath}`,
-        `n.${NODE_PROPS.startLine}`,
-        `n.${NODE_PROPS.endLine}`,
-        `n.${NODE_PROPS.isTest}`
-    ]
-} as const;
+  enclosing: [
+    `n.${NODE_PROPS.name}`,
+    `n.${NODE_PROPS.qualifiedName}`,
+    `n.${NODE_PROPS.startLine}`,
+    `n.${NODE_PROPS.endLine}`,
+  ],
+  fileExists: [`n.${NODE_PROPS.name}`, `n.${NODE_PROPS.filePath}`],
+  files: [`n.${NODE_PROPS.filePath}`],
+  /**
+   * Der Modul-Knoten einer Datei: sein Name, und die Spanne, die er
+   * beansprucht. Die Spanne ist der Grund fuer diese Abfrage: sie ist die
+   * einzige Stelle, an der steht, wie lang die Datei wirklich ist, und ohne
+   * sie waere ein gekappter Schnipsel nicht von einer ganzen Datei zu
+   * unterscheiden.
+   */
+  moduleForFile: [
+    `n.${NODE_PROPS.qualifiedName}`,
+    `n.${NODE_PROPS.startLine}`,
+    `n.${NODE_PROPS.endLine}`,
+  ],
+  /** Der qualifizierte Name des File-Knotens einer Datei. */
+  fileNode: [`n.${NODE_PROPS.qualifiedName}`],
+  callsOut: [
+    `b.${NODE_PROPS.name}`,
+    `b.${NODE_PROPS.qualifiedName}`,
+    `b.${NODE_PROPS.filePath}`,
+    `b.${NODE_PROPS.startLine}`,
+    `r.${REL_PROPS.line}`,
+  ],
+  classTargets: [`b.${NODE_PROPS.name}`, `b.${NODE_PROPS.qualifiedName}`],
+  callsIn: [
+    `a.${NODE_PROPS.name}`,
+    `a.${NODE_PROPS.qualifiedName}`,
+    `a.${NODE_PROPS.filePath}`,
+    `a.${NODE_PROPS.startLine}`,
+    `a.${NODE_PROPS.isTest}`,
+    `r.${REL_PROPS.line}`,
+  ],
+  raises: [
+    `b.${NODE_PROPS.name}`,
+    `b.${NODE_PROPS.filePath}`,
+    `b.${NODE_PROPS.startLine}`,
+    `r.${REL_PROPS.line}`,
+  ],
+  envReads: [
+    `b.${NODE_PROPS.name}`,
+    `b.${NODE_PROPS.envKey}`,
+    `b.${NODE_PROPS.filePath}`,
+    `r.${REL_PROPS.line}`,
+    `r.${REL_PROPS.strategy}`,
+  ],
+  typeRefs: [
+    `b.${NODE_PROPS.name}`,
+    `b.${NODE_PROPS.qualifiedName}`,
+    `b.${NODE_PROPS.filePath}`,
+    `b.${NODE_PROPS.startLine}`,
+    `r.${REL_PROPS.line}`,
+  ],
+  /** One import edge, as two workspace-relative paths: the importer and the imported. */
+  imports: [`a.${NODE_PROPS.filePath}`, `b.${NODE_PROPS.filePath}`],
+  hotspots: [
+    `n.${NODE_PROPS.name}`,
+    `n.${NODE_PROPS.qualifiedName}`,
+    `n.${NODE_PROPS.filePath}`,
+    `n.${NODE_PROPS.startLine}`,
+    `n.${NODE_PROPS.complexity}`,
+    `n.${NODE_PROPS.cognitive}`,
+    `n.${NODE_PROPS.loopDepth}`,
+    `n.${NODE_PROPS.allocInLoop}`,
+    `n.${NODE_PROPS.linearScanInLoop}`,
+    `n.${NODE_PROPS.unguardedRecursion}`,
+  ],
+  /**
+   * Declarations of one label inside a set of files. The same columns as the
+   * enclosing lookup plus the file, because the caller is asking about several
+   * files at once and has to be able to tell the rows apart.
+   */
+  declarations: [
+    `n.${NODE_PROPS.name}`,
+    `n.${NODE_PROPS.qualifiedName}`,
+    `n.${NODE_PROPS.filePath}`,
+    `n.${NODE_PROPS.startLine}`,
+    `n.${NODE_PROPS.endLine}`,
+    `n.${NODE_PROPS.isTest}`,
+  ],
+} as const
 
-const ret = (columns: readonly string[]): string => `RETURN ${columns.join(', ')}`;
+const ret = (columns: readonly string[]): string =>
+  `RETURN ${columns.join(", ")}`
 
 /**
  * A disjunction over one property, or undefined when there is nothing to ask.
@@ -238,28 +239,40 @@ const ret = (columns: readonly string[]): string => `RETURN ${columns.join(', ')
  * subset that has neither WITH nor COLLECT. The values are escaped exactly as a
  * single-valued predicate would escape them.
  */
-function anyOf(alias: string, property: string, values: readonly string[]): string | undefined {
-    const unique = [...new Set(values.filter(value => value.length > 0))];
-    if (unique.length === 0) {
-        return undefined;
-    }
-    return unique.map(value => `${alias}.${property} = "${escapeLiteral(value)}"`).join(' OR ');
+function anyOf(
+  alias: string,
+  property: string,
+  values: readonly string[],
+): string | undefined {
+  const unique = [...new Set(values.filter((value) => value.length > 0))]
+  if (unique.length === 0) {
+    return undefined
+  }
+  return unique
+    .map((value) => `${alias}.${property} = "${escapeLiteral(value)}"`)
+    .join(" OR ")
 }
 
 /**
  * Symbols of one label whose declaration span covers `oneBasedLine` in
  * `filePath`. Ordered so the innermost candidate of that label comes first.
  */
-export function enclosingByLabel(label: string, filePath: string, oneBasedLine: number): string {
-    const line = safeLine(oneBasedLine);
-    return `MATCH (n:${label}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"`
-        + ` AND n.${NODE_PROPS.startLine} <= ${line} AND n.${NODE_PROPS.endLine} >= ${line}`
-        + ` ${ret(COLUMNS.enclosing)}`
-        + ` ORDER BY n.${NODE_PROPS.startLine} DESC LIMIT 10`;
+export function enclosingByLabel(
+  label: string,
+  filePath: string,
+  oneBasedLine: number,
+): string {
+  const line = safeLine(oneBasedLine)
+  return (
+    `MATCH (n:${label}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"` +
+    ` AND n.${NODE_PROPS.startLine} <= ${line} AND n.${NODE_PROPS.endLine} >= ${line}` +
+    ` ${ret(COLUMNS.enclosing)}` +
+    ` ORDER BY n.${NODE_PROPS.startLine} DESC LIMIT 10`
+  )
 }
 
 /** How many files one listing returns. A repository past this is read partially, not wrongly. */
-export const FILE_LIST_LIMIT = 5000;
+export const FILE_LIST_LIMIT = 5000
 
 /**
  * Every file the index holds, workspace-relative.
@@ -270,7 +283,7 @@ export const FILE_LIST_LIMIT = 5000;
  * file nodes are the complete answer.
  */
 export function indexedFiles(limit = FILE_LIST_LIMIT): string {
-    return `MATCH (n:${FILE_LABEL}) ${ret(COLUMNS.files)} LIMIT ${safeLimit(limit)}`;
+  return `MATCH (n:${FILE_LABEL}) ${ret(COLUMNS.files)} LIMIT ${safeLimit(limit)}`
 }
 
 /**
@@ -282,7 +295,7 @@ export function indexedFiles(limit = FILE_LIST_LIMIT): string {
  * order built from a truncated sweep says so instead of passing itself off as
  * the whole graph.
  */
-export const IMPORT_EDGE_LIMIT = FILE_LIST_LIMIT;
+export const IMPORT_EDGE_LIMIT = FILE_LIST_LIMIT
 
 /**
  * Every import edge in the project, as a pair of workspace-relative paths.
@@ -301,7 +314,7 @@ export const IMPORT_EDGE_LIMIT = FILE_LIST_LIMIT;
  * independent of the order the engine happens to return rows in.
  */
 export function importEdges(limit = IMPORT_EDGE_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.moduleImport}]->(b) ${ret(COLUMNS.imports)} LIMIT ${safeLimit(limit)}`;
+  return `MATCH (a)-[r:${RELATIONS.moduleImport}]->(b) ${ret(COLUMNS.imports)} LIMIT ${safeLimit(limit)}`
 }
 
 /**
@@ -312,7 +325,7 @@ export function importEdges(limit = IMPORT_EDGE_LIMIT): string {
  * Spanne und mit Quelltext hinter `get_code_snippet`. Der Reader braucht das
  * zweite.
  */
-export const MODULE_LABEL = 'Module';
+export const MODULE_LABEL = "Module"
 
 /**
  * Der Modul-Knoten einer Datei, mit seiner Zeilenspanne.
@@ -323,8 +336,10 @@ export const MODULE_LABEL = 'Module';
  * auseinandergehen.
  */
 export function moduleForFile(filePath: string): string {
-    return `MATCH (n:${MODULE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"`
-        + ` ${ret(COLUMNS.moduleForFile)} LIMIT 1`;
+  return (
+    `MATCH (n:${MODULE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"` +
+    ` ${ret(COLUMNS.moduleForFile)} LIMIT 1`
+  )
 }
 
 /**
@@ -337,22 +352,28 @@ export function moduleForFile(filePath: string): string {
  * mit, und genau deshalb ist es der zweite Weg und nicht der erste.
  */
 export function fileNodeForPath(filePath: string): string {
-    return `MATCH (n:${FILE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"`
-        + ` ${ret(COLUMNS.fileNode)} LIMIT 1`;
+  return (
+    `MATCH (n:${FILE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"` +
+    ` ${ret(COLUMNS.fileNode)} LIMIT 1`
+  )
 }
 
 /** Whether the engine has a file node for `filePath`. Distinguishes "nothing here" from "not indexed". */
 export function fileExists(filePath: string): string {
-    return `MATCH (n:${FILE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"`
-        + ` ${ret(COLUMNS.fileExists)} LIMIT 1`;
+  return (
+    `MATCH (n:${FILE_LABEL}) WHERE n.${NODE_PROPS.filePath} = "${escapeLiteral(filePath)}"` +
+    ` ${ret(COLUMNS.fileExists)} LIMIT 1`
+  )
 }
 
 /** Outgoing invocations of a symbol, one row per distinct target. */
 export function callsOut(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.invocation}]->(b)`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.callsOut)}`
-        + ` ORDER BY r.${REL_PROPS.line} LIMIT ${safeLimit(limit)}`;
+  return (
+    `MATCH (a)-[r:${RELATIONS.invocation}]->(b)` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.callsOut)}` +
+    ` ORDER BY r.${REL_PROPS.line} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /**
@@ -360,10 +381,15 @@ export function callsOut(qualifiedName: string, limit = DEFAULT_LIMIT): string {
  * construction as an invocation of the class, so this second query is what
  * separates `new Foo()` from `foo()` without a labels() function.
  */
-export function classCallTargets(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.invocation}]->(b:${CLASS_LABEL})`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.classTargets)} LIMIT ${safeLimit(limit)}`;
+export function classCallTargets(
+  qualifiedName: string,
+  limit = DEFAULT_LIMIT,
+): string {
+  return (
+    `MATCH (a)-[r:${RELATIONS.invocation}]->(b:${CLASS_LABEL})` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.classTargets)} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /**
@@ -371,17 +397,21 @@ export function classCallTargets(qualifiedName: string, limit = DEFAULT_LIMIT): 
  * tested-by inference can run without a second query.
  */
 export function callsIn(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.invocation}]->(b)`
-        + ` WHERE b.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.callsIn)}`
-        + ` ORDER BY r.${REL_PROPS.line} LIMIT ${safeLimit(limit)}`;
+  return (
+    `MATCH (a)-[r:${RELATIONS.invocation}]->(b)` +
+    ` WHERE b.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.callsIn)}` +
+    ` ORDER BY r.${REL_PROPS.line} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /** Error types a symbol raises. */
 export function raises(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.raise}]->(b)`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.raises)} LIMIT ${safeLimit(limit)}`;
+  return (
+    `MATCH (a)-[r:${RELATIONS.raise}]->(b)` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.raises)} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /**
@@ -391,10 +421,15 @@ export function raises(qualifiedName: string, limit = DEFAULT_LIMIT): string {
  * same product fact in two languages and the caller merges the rows. A single
  * query cannot cover both, because a pattern carries at most one relation type.
  */
-export function throwsRelation(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.throwDeclaration}]->(b)`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.raises)} LIMIT ${safeLimit(limit)}`;
+export function throwsRelation(
+  qualifiedName: string,
+  limit = DEFAULT_LIMIT,
+): string {
+  return (
+    `MATCH (a)-[r:${RELATIONS.throwDeclaration}]->(b)` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.raises)} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /**
@@ -403,16 +438,18 @@ export function throwsRelation(qualifiedName: string, limit = DEFAULT_LIMIT): st
  * which is why this is its own query rather than a filter on type references.
  */
 export function envReads(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.environment}]->(b:${ENV_LABEL})`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.envReads)} LIMIT ${safeLimit(limit)}`;
+  return (
+    `MATCH (a)-[r:${RELATIONS.environment}]->(b:${ENV_LABEL})` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.envReads)} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /** Labels whose nodes carry the per-symbol complexity readings. */
-export const CALLABLE_LABELS = ['Function', 'Method'] as const;
+export const CALLABLE_LABELS = ["Function", "Method"] as const
 
 /** How many callables one hotspot sweep reads. Ranking happens in the provider. */
-export const HOTSPOT_SCAN_LIMIT = 1500;
+export const HOTSPOT_SCAN_LIMIT = 1500
 
 /**
  * Every callable of one label with the readings that make a symbol worth
@@ -423,12 +460,15 @@ export const HOTSPOT_SCAN_LIMIT = 1500;
  * caller on coerced numbers. The limit is what keeps this a bounded sweep on a
  * large repository rather than a download of the whole graph.
  */
-export function hotspotCandidates(label: string, limit = HOTSPOT_SCAN_LIMIT): string {
-    return `MATCH (n:${label}) ${ret(COLUMNS.hotspots)} LIMIT ${safeLimit(limit)}`;
+export function hotspotCandidates(
+  label: string,
+  limit = HOTSPOT_SCAN_LIMIT,
+): string {
+  return `MATCH (n:${label}) ${ret(COLUMNS.hotspots)} LIMIT ${safeLimit(limit)}`
 }
 
 /** How many symbols one batched complexity read asks about. */
-export const COMPLEXITY_BATCH_LIMIT = 200;
+export const COMPLEXITY_BATCH_LIMIT = 200
 
 /**
  * The complexity readings of a named set of symbols, one label at a time.
@@ -439,19 +479,19 @@ export const COMPLEXITY_BATCH_LIMIT = 200;
  * which is the sweep this function exists to avoid.
  */
 export function complexityOf(
-    label: string,
-    qualifiedNames: readonly string[],
-    limit = COMPLEXITY_BATCH_LIMIT
+  label: string,
+  qualifiedNames: readonly string[],
+  limit = COMPLEXITY_BATCH_LIMIT,
 ): string | undefined {
-    const predicate = anyOf('n', NODE_PROPS.qualifiedName, qualifiedNames);
-    if (predicate === undefined) {
-        return undefined;
-    }
-    return `MATCH (n:${label}) WHERE ${predicate} ${ret(COLUMNS.hotspots)} LIMIT ${safeLimit(limit)}`;
+  const predicate = anyOf("n", NODE_PROPS.qualifiedName, qualifiedNames)
+  if (predicate === undefined) {
+    return undefined
+  }
+  return `MATCH (n:${label}) WHERE ${predicate} ${ret(COLUMNS.hotspots)} LIMIT ${safeLimit(limit)}`
 }
 
 /** How many declarations one batched file read returns. */
-export const DECLARATION_BATCH_LIMIT = 1000;
+export const DECLARATION_BATCH_LIMIT = 1000
 
 /**
  * Symbols of one label declared in any of a set of files.
@@ -464,19 +504,19 @@ export const DECLARATION_BATCH_LIMIT = 1000;
  * files is two round trips this way and eighty the other.
  */
 export function declarationsInFiles(
-    label: string,
-    filePaths: readonly string[],
-    limit = DECLARATION_BATCH_LIMIT
+  label: string,
+  filePaths: readonly string[],
+  limit = DECLARATION_BATCH_LIMIT,
 ): string | undefined {
-    const predicate = anyOf('n', NODE_PROPS.filePath, filePaths);
-    if (predicate === undefined) {
-        return undefined;
-    }
-    return `MATCH (n:${label}) WHERE ${predicate} ${ret(COLUMNS.declarations)} LIMIT ${safeLimit(limit)}`;
+  const predicate = anyOf("n", NODE_PROPS.filePath, filePaths)
+  if (predicate === undefined) {
+    return undefined
+  }
+  return `MATCH (n:${label}) WHERE ${predicate} ${ret(COLUMNS.declarations)} LIMIT ${safeLimit(limit)}`
 }
 
 /** How many callers one batched inbound read returns. */
-export const CALLER_BATCH_LIMIT = 500;
+export const CALLER_BATCH_LIMIT = 500
 
 /**
  * Everything that calls any symbol in a set, in one query.
@@ -488,13 +528,18 @@ export const CALLER_BATCH_LIMIT = 500;
  * reached, and nothing above this needs it: the distance is a property of the
  * level, not of the edge.
  */
-export function callersOfAny(qualifiedNames: readonly string[], limit = CALLER_BATCH_LIMIT): string | undefined {
-    const predicate = anyOf('b', NODE_PROPS.qualifiedName, qualifiedNames);
-    if (predicate === undefined) {
-        return undefined;
-    }
-    return `MATCH (a)-[r:${RELATIONS.invocation}]->(b) WHERE ${predicate}`
-        + ` ${ret(COLUMNS.callsIn)} LIMIT ${safeLimit(limit)}`;
+export function callersOfAny(
+  qualifiedNames: readonly string[],
+  limit = CALLER_BATCH_LIMIT,
+): string | undefined {
+  const predicate = anyOf("b", NODE_PROPS.qualifiedName, qualifiedNames)
+  if (predicate === undefined) {
+    return undefined
+  }
+  return (
+    `MATCH (a)-[r:${RELATIONS.invocation}]->(b) WHERE ${predicate}` +
+    ` ${ret(COLUMNS.callsIn)} LIMIT ${safeLimit(limit)}`
+  )
 }
 
 /**
@@ -503,7 +548,9 @@ export function callersOfAny(qualifiedNames: readonly string[], limit = CALLER_B
  * is why the provider declares no read/write capability.
  */
 export function typeRefs(qualifiedName: string, limit = DEFAULT_LIMIT): string {
-    return `MATCH (a)-[r:${RELATIONS.typeReference}]->(b)`
-        + ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"`
-        + ` ${ret(COLUMNS.typeRefs)} LIMIT ${safeLimit(limit)}`;
+  return (
+    `MATCH (a)-[r:${RELATIONS.typeReference}]->(b)` +
+    ` WHERE a.${NODE_PROPS.qualifiedName} = "${escapeLiteral(qualifiedName)}"` +
+    ` ${ret(COLUMNS.typeRefs)} LIMIT ${safeLimit(limit)}`
+  )
 }

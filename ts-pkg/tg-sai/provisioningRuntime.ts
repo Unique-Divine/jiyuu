@@ -24,17 +24,17 @@ import {
   descriptionRef,
   PROVISIONING_BOT_ID,
 } from "./provisioning"
-import { withTelemetryIdentity } from "./telemetry/middleware"
-import type { ClientTelemetry } from "./telemetry/middleware"
 import type {
   ChatInfo,
   JournalRecord,
   Member,
+  ProvisioningLinks,
   ProvisionJournal,
   ProvisionRequest,
-  ProvisioningLinks,
   TelegramProvisioner,
 } from "./provisioning"
+import { withTelemetryIdentity } from "./telemetry/middleware"
+import type { ClientTelemetry } from "./telemetry/middleware"
 
 interface PrimaryInvite {
   link: string
@@ -125,7 +125,8 @@ export async function readProvisioningLinks(
         value.id > 0 &&
         value.id <= 2_147_483_647,
     )
-    if (message) result.openGroupUrl = `https://t.me/c/${channelId}/${message.id}`
+    if (message)
+      result.openGroupUrl = `https://t.me/c/${channelId}/${message.id}`
   }
   if (invite.status === "fulfilled") {
     const link = invite.value
@@ -284,8 +285,7 @@ export async function* titledDialogs<
   T extends { peer: { type: string; title?: string | null } },
 >(dialogs: AsyncIterable<T>, title: string): AsyncIterable<T> {
   for await (const dialog of dialogs)
-    if (dialog.peer.type === "chat" && dialog.peer.title === title)
-      yield dialog
+    if (dialog.peer.type === "chat" && dialog.peer.title === title) yield dialog
 }
 
 /**
@@ -416,17 +416,20 @@ export async function withProvisionTelegram<T>(
   )
   const paths = accountPaths(configDir(), request.expectedUserId)
   return withAccountLock(paths.lock, async () => {
-    const client = await createMtcuteClient({
-      apiId: credentials.apiId,
-      apiHash: credentials.apiHash,
-      session: credentials.sessionString,
-      storage: paths.storage,
-      // Keys the saved flood-hold guard to the custody account.
-      accountId: request.expectedUserId,
-    }, withTelemetryIdentity(telemetry, {
-      accountId: request.expectedUserId,
-      profile: request.custodyProfile,
-    }))
+    const client = await createMtcuteClient(
+      {
+        apiId: credentials.apiId,
+        apiHash: credentials.apiHash,
+        session: credentials.sessionString,
+        storage: paths.storage,
+        // Keys the saved flood-hold guard to the custody account.
+        accountId: request.expectedUserId,
+      },
+      withTelemetryIdentity(telemetry, {
+        accountId: request.expectedUserId,
+        profile: request.custodyProfile,
+      }),
+    )
     let destroying: Promise<void> | null = null
     const destroy = () => {
       destroying ??= client.destroy().catch(() => {})
@@ -454,12 +457,13 @@ export async function withProvisionTelegram<T>(
       ): Promise<boolean> => {
         return markerChatMatches(await readClient.getFullChat(chatId), marker)
       }
-      const linkClient = (abortSignal: AbortSignal) => client.withParams({
-        abortSignal,
-        timeout: COMPLETION_LINK_TIMEOUT_MS,
-        floodSleepThreshold: 0,
-        maxRetryCount: 0,
-      })
+      const linkClient = (abortSignal: AbortSignal) =>
+        client.withParams({
+          abortSignal,
+          timeout: COMPLETION_LINK_TIMEOUT_MS,
+          floodSleepThreshold: 0,
+          maxRetryCount: 0,
+        })
       const writeClient = client.withParams(PROVISION_WRITE_PARAMS)
       const adapter: TelegramProvisioner = {
         self: async () => (await readClient.getMe()).id,

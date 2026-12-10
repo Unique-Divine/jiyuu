@@ -12,11 +12,9 @@
 // It needs the release the archive will be published under: --release-tag
 // swaps the tag in the lock's GitHub release URL (for example
 // mori/grammars/v2), and --url sets any https URL.
-
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-
 import {
   errorMessage,
   parseLock,
@@ -38,7 +36,8 @@ export interface PackArgs {
   url?: string
 }
 
-const RELEASE_URL_RE = /^(https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/)[^/]+(\/[^/]+)$/
+const RELEASE_URL_RE =
+  /^(https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/)[^/]+(\/[^/]+)$/
 
 /**
  * The lock URL for `tag`: the lock's GitHub release download URL with its
@@ -93,14 +92,22 @@ export function parsePackArgs(argv: string[]): PackArgs {
     else if (flag === "--url") args.url = value()
     else throw new Error(`unknown argument: ${flag}`)
   }
-  if (!args.repo) throw new Error("--repo <path to codebase-memory-mcp> is required")
+  if (!args.repo)
+    throw new Error("--repo <path to codebase-memory-mcp> is required")
   if (args.releaseTag !== undefined && args.url !== undefined) {
     throw new Error("pass --release-tag or --url, not both")
   }
-  if ((args.releaseTag !== undefined || args.url !== undefined) && !args.updateLock) {
+  if (
+    (args.releaseTag !== undefined || args.url !== undefined) &&
+    !args.updateLock
+  ) {
     throw new Error("--release-tag and --url only apply with --update-lock")
   }
-  if (args.updateLock && args.releaseTag === undefined && args.url === undefined) {
+  if (
+    args.updateLock &&
+    args.releaseTag === undefined &&
+    args.url === undefined
+  ) {
     throw new Error(
       "--update-lock needs --release-tag <tag> or --url <url> for the new archive",
     )
@@ -118,7 +125,10 @@ export function parsePackArgs(argv: string[]): PackArgs {
 /** True when `path` is `dir` or inside it. */
 export function isInside(path: string, dir: string): boolean {
   const rel = relative(resolve(dir), resolve(path))
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  )
 }
 
 /**
@@ -154,9 +164,13 @@ async function main(): Promise<void> {
   // Resolve the new URL first so a bad tag fails before the slow pack.
   const newUrl =
     args.url ??
-    (args.releaseTag !== undefined ? releaseUrl(lock.url, args.releaseTag) : lock.url)
+    (args.releaseTag !== undefined
+      ? releaseUrl(lock.url, args.releaseTag)
+      : lock.url)
   const toplevel = (
-    await runCommand("git", ["rev-parse", "--show-toplevel"], { cwd: MORI_ROOT })
+    await runCommand("git", ["rev-parse", "--show-toplevel"], {
+      cwd: MORI_ROOT,
+    })
   ).trim()
   if (isInside(args.out, toplevel) || isInside(args.out, MORI_ROOT)) {
     throw new Error(`--out must be outside the repository: ${args.out}`)
@@ -169,15 +183,21 @@ async function main(): Promise<void> {
     )
   ).trim()
   const listing = (
-    await runCommand("git", ["ls-tree", "-r", "--name-only", commit, lock.path], {
-      cwd: args.repo,
-    })
+    await runCommand(
+      "git",
+      ["ls-tree", "-r", "--name-only", commit, lock.path],
+      {
+        cwd: args.repo,
+      },
+    )
   )
     .split("\n")
     .filter(Boolean)
   const problems = checkGrammarListing(listing, lock.path)
   if (problems.length > 0) {
-    throw new Error(`grammar tree at ${commit} is incomplete:\n  ${problems.join("\n  ")}`)
+    throw new Error(
+      `grammar tree at ${commit} is incomplete:\n  ${problems.join("\n  ")}`,
+    )
   }
 
   await mkdir(dirname(args.out), { recursive: true })
@@ -199,10 +219,15 @@ async function main(): Promise<void> {
   console.log(`sizeBytes:   ${sizeBytes}`)
   console.log(`commit:      ${commit}`)
   if (args.updateLock) {
-    const raw = JSON.parse(await readFile(LOCK_PATH, "utf8")) as Record<string, unknown>
+    const raw = JSON.parse(await readFile(LOCK_PATH, "utf8")) as Record<
+      string,
+      unknown
+    >
     const next = updatedLock(raw, { url: newUrl, sha256, sizeBytes, commit })
     await writeFile(LOCK_PATH, `${JSON.stringify(next, null, 2)}\n`)
-    console.log(`updated ${relative(process.cwd(), LOCK_PATH)}; publish the archive at ${newUrl}`)
+    console.log(
+      `updated ${relative(process.cwd(), LOCK_PATH)}; publish the archive at ${newUrl}`,
+    )
   }
 }
 

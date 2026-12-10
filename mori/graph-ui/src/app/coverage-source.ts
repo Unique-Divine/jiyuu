@@ -22,30 +22,35 @@
  *    alles sei indiziert, weil er nicht nachfragen konnte.
  */
 
-import type { RpcIntelligenceClient } from '../provider/rpc-client';
+import type { RpcIntelligenceClient } from "../provider/rpc-client"
 import {
-    buildCoverageIndex,
-    readCoverageAnswer,
-    readIndexStatusCoverage,
-} from './tree-model';
-import type { CoverageAnswer, CoverageIndex, CoveragePathAnswer, CoverageScope } from './tree-model';
+  buildCoverageIndex,
+  readCoverageAnswer,
+  readIndexStatusCoverage,
+} from "./tree-model"
+import type {
+  CoverageAnswer,
+  CoverageIndex,
+  CoveragePathAnswer,
+  CoverageScope,
+} from "./tree-model"
 
 /** Die Wurzel, wie `check_index_coverage` sie schreibt. */
-export const COVERAGE_ROOT_SCOPE = '.';
+export const COVERAGE_ROOT_SCOPE = "."
 
 /** Wie viele Eintraege je Seite geholt werden. Der Server deckelt bei 1000. */
-export const COVERAGE_SCOPE_LIMIT = 1000;
+export const COVERAGE_SCOPE_LIMIT = 1000
 
 /** Wie viele Seiten hoechstens geholt werden. Siehe Entscheidung 2 im Kopf. */
-export const COVERAGE_MAX_PAGES = 20;
+export const COVERAGE_MAX_PAGES = 20
 
 /** Was ein Coverage-Lauf zurueckbringt: der Join und die Metadaten dahinter. */
 export interface CoverageReading {
-    index: CoverageIndex;
-    /** Die Scope-Seiten, wie sie ankamen. Der Beweislauf schreibt sie mit. */
-    scopes: CoverageScope[];
-    /** Die Metadaten der letzten Antwort, inklusive der ignored_files-Zahlen. */
-    answer: CoverageAnswer;
+  index: CoverageIndex
+  /** Die Scope-Seiten, wie sie ankamen. Der Beweislauf schreibt sie mit. */
+  scopes: CoverageScope[]
+  /** Die Metadaten der letzten Antwort, inklusive der ignored_files-Zahlen. */
+  answer: CoverageAnswer
 }
 
 /**
@@ -55,46 +60,56 @@ export interface CoverageReading {
  * sie nicht kennt.
  */
 export async function loadCoverage(
-    client: RpcIntelligenceClient,
-    project: string,
+  client: RpcIntelligenceClient,
+  project: string,
 ): Promise<CoverageReading> {
-    const status = readIndexStatusCoverage(await client.indexStatusPayload(project));
+  const status = readIndexStatusCoverage(
+    await client.indexStatusPayload(project),
+  )
 
-    const scopes: CoverageScope[] = [];
-    let answer = readCoverageAnswer(undefined);
-    let generation: string | undefined;
-    let offset = 0;
-    for (let page = 0; page < COVERAGE_MAX_PAGES; page += 1) {
-        answer = readCoverageAnswer(
-            await client.checkIndexCoverage(project, {
-                scopes: [COVERAGE_ROOT_SCOPE],
-                scopeLimit: COVERAGE_SCOPE_LIMIT,
-                scopeOffset: offset,
-            }),
-        );
-        if ((status.generation && answer.metadata.generation && status.generation !== answer.metadata.generation)
-            || (generation !== undefined && generation !== answer.metadata.generation)) {
-            throw new Error('Index generation changed while reading coverage. Run the local diagnosis again.');
-        }
-        generation = answer.metadata.generation;
-        const scope = answer.scopes[0];
-        if (scope === undefined) {
-            throw new Error('The daemon returned no root coverage scope. Coverage completeness is unknown.');
-        }
-        scopes.push(scope);
-        if (!scope.hasMore) {
-            break;
-        }
-        const next = scope.nextOffset ?? offset + scope.entries.length;
-        if (next <= offset) {
-            // Der Server sagt "mehr", bewegt den Zeiger aber nicht. Hier wird
-            // abgebrochen und die Kappung bleibt im Befund stehen.
-            break;
-        }
-        offset = next;
+  const scopes: CoverageScope[] = []
+  let answer = readCoverageAnswer(undefined)
+  let generation: string | undefined
+  let offset = 0
+  for (let page = 0; page < COVERAGE_MAX_PAGES; page += 1) {
+    answer = readCoverageAnswer(
+      await client.checkIndexCoverage(project, {
+        scopes: [COVERAGE_ROOT_SCOPE],
+        scopeLimit: COVERAGE_SCOPE_LIMIT,
+        scopeOffset: offset,
+      }),
+    )
+    if (
+      (status.generation &&
+        answer.metadata.generation &&
+        status.generation !== answer.metadata.generation) ||
+      (generation !== undefined && generation !== answer.metadata.generation)
+    ) {
+      throw new Error(
+        "Index generation changed while reading coverage. Run the local diagnosis again.",
+      )
     }
+    generation = answer.metadata.generation
+    const scope = answer.scopes[0]
+    if (scope === undefined) {
+      throw new Error(
+        "The daemon returned no root coverage scope. Coverage completeness is unknown.",
+      )
+    }
+    scopes.push(scope)
+    if (!scope.hasMore) {
+      break
+    }
+    const next = scope.nextOffset ?? offset + scope.entries.length
+    if (next <= offset) {
+      // Der Server sagt "mehr", bewegt den Zeiger aber nicht. Hier wird
+      // abgebrochen und die Kappung bleibt im Befund stehen.
+      break
+    }
+    offset = next
+  }
 
-    return { index: buildCoverageIndex({ status, scopes }), scopes, answer };
+  return { index: buildCoverageIndex({ status, scopes }), scopes, answer }
 }
 
 /**
@@ -107,12 +122,12 @@ export async function loadCoverage(
  * sich seit dem Index geaendert hat.
  */
 export async function loadPathCoverage(
-    client: RpcIntelligenceClient,
-    project: string,
-    path: string,
+  client: RpcIntelligenceClient,
+  project: string,
+  path: string,
 ): Promise<CoveragePathAnswer | undefined> {
-    const answer = readCoverageAnswer(
-        await client.checkIndexCoverage(project, { paths: [path] }),
-    );
-    return answer.paths[0];
+  const answer = readCoverageAnswer(
+    await client.checkIndexCoverage(project, { paths: [path] }),
+  )
+  return answer.paths[0]
 }

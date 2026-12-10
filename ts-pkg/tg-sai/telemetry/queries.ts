@@ -4,12 +4,11 @@
  * against a temp database populated with real rows.
  */
 import { Database } from "bun:sqlite"
-
 import {
   ATTEMPT_EVENT,
-  LOG_LEVELS,
   CALL_EVENT,
   FLOOD_WAIT_EVENT,
+  LOG_LEVELS,
   RUN_END_EVENT,
   RUN_START_EVENT,
   WORKER_TICK_EVENT,
@@ -417,23 +416,20 @@ export function eventStats(db: Database): EventStats {
     .query<
       { rows: number; oldest_ms: number | null; newest_ms: number | null },
       []
-    >(
-      "SELECT COUNT(*) AS rows, MIN(ts_ms) AS oldest_ms, " +
-        "MAX(ts_ms) AS newest_ms FROM event",
-    )
+    >("SELECT COUNT(*) AS rows, MIN(ts_ms) AS oldest_ms, " + "MAX(ts_ms) AS newest_ms FROM event")
     .get()
   const kinds = db
-    .query<KindCount, []>(
-      "SELECT event, COUNT(*) AS rows FROM event GROUP BY event " +
-        "ORDER BY rows DESC, event",
-    )
+    .query<
+      KindCount,
+      []
+    >("SELECT event, COUNT(*) AS rows FROM event GROUP BY event " + "ORDER BY rows DESC, event")
     .all()
   const levels = hasLogColumns(db)
     ? db
-        .query<LevelCount, []>(
-          "SELECT level, COUNT(*) AS rows FROM event " +
-            "WHERE level IS NOT NULL GROUP BY level ORDER BY rows DESC, level",
-        )
+        .query<
+          LevelCount,
+          []
+        >("SELECT level, COUNT(*) AS rows FROM event " + "WHERE level IS NOT NULL GROUP BY level ORDER BY rows DESC, level")
         .all()
     : []
   return {

@@ -1,5 +1,4 @@
 import { basename } from "node:path"
-
 import type { ProfileStoreEnv } from "../profiles"
 import {
   LOG_EVENT_PREFIX,
@@ -197,7 +196,8 @@ export function sanitizeArgv(argv: readonly string[]): string[] {
     }
     out.push(flag)
     if (BOOLEAN_FLAGS.has(flag)) continue
-    const takesValue = flag in SAFE_VALUE_FLAGS || REDACTED_VALUE_FLAGS.has(flag)
+    const takesValue =
+      flag in SAFE_VALUE_FLAGS || REDACTED_VALUE_FLAGS.has(flag)
     const next = argv[i + 1]
     // Unknown flags: a following positional is redacted on its own pass.
     if (!takesValue || next === undefined) continue
@@ -251,7 +251,9 @@ export function logEventName(event: string, subsystem: string): string {
 /** Strips control characters and caps the length at `LOG_MSG_MAX_CHARS`. */
 export function cleanLogMsg(msg: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them
-  const text = String(msg).replace(/[\u0000-\u001f\u007f]+/g, " ").trim()
+  const text = String(msg)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .trim()
   return text.length > LOG_MSG_MAX_CHARS
     ? text.slice(0, LOG_MSG_MAX_CHARS)
     : text
@@ -341,8 +343,7 @@ export function log(
   try {
     const version = options.version ?? "unknown"
     const sink =
-      options.sink ??
-      openTelemetrySink(options.env ?? process.env, { version })
+      options.sink ?? openTelemetrySink(options.env ?? process.env, { version })
     const context: TelemetryContext = {
       runId: uuidv7(),
       subsystem: options.subsystem ?? "cli",
@@ -424,11 +425,7 @@ export function startTelemetryRun(options: StartRunOptions): TelemetryRun {
   }
   const sink =
     options.sink ?? openTelemetrySink(env, { version: options.version, stderr })
-  const maxWait = floodMaxWaitMs(
-    options.subsystem,
-    env,
-    options.floodMaxWaitMs,
-  )
+  const maxWait = floodMaxWaitMs(options.subsystem, env, options.floodMaxWaitMs)
   const startedAt = Date.now()
   let ended = false
   let aborted = false

@@ -3,16 +3,10 @@
  * TOON table by default and the same projection as JSON with `--json`.
  */
 import type { Database } from "bun:sqlite"
-import type { Command } from "commander"
 import { existsSync, statSync } from "node:fs"
-
+import type { Command } from "commander"
 import type { ProfileStoreEnv } from "../profiles"
-import {
-  LOG_LEVELS,
-  telemetryDbPath,
-  type EventRow,
-  type LogLevel,
-} from "./db"
+import { LOG_LEVELS, telemetryDbPath, type EventRow, type LogLevel } from "./db"
 import {
   countEvents,
   eventStats,
@@ -474,10 +468,7 @@ Output is TOON by default; add --json for JSON. Durations: 30m, 24h, 7d.
     .command("logs")
     .description("Newest app log rows (rows with a level), one per line")
     .option("--since <duration>", "Window, e.g. 24h", "24h")
-    .option(
-      "--level <level>",
-      "Minimum level: debug, info, warn, or error",
-    )
+    .option("--level <level>", "Minimum level: debug, info, warn, or error")
     .option("--subsystem <name>", "Only this subsystem: worker, health, cli")
     .option("--run <run_id>", "Only rows from this run")
     .option("--job <job_id>", "Only rows for this job (setup request id)")
@@ -655,7 +646,10 @@ Output is TOON by default; add --json for JSON. Durations: 30m, 24h, 7d.
         ctx.out(toonObject(summary))
         const kinds = stats.kinds.map((k) => ({ event: k.event, rows: k.rows }))
         ctx.out(toonTable("kinds", ["event", "rows"], kinds))
-        const levels = stats.levels.map((l) => ({ level: l.level, rows: l.rows }))
+        const levels = stats.levels.map((l) => ({
+          level: l.level,
+          rows: l.rows,
+        }))
         ctx.out(toonTable("levels", ["level", "rows"], levels))
       })
     })
@@ -682,9 +676,7 @@ export function exportProjection(row: EventRow): Record<string, unknown> {
     ...row,
     req: parseJsonColumn(row.req),
     res: parseJsonColumn(row.res),
-    ...(row.attrs === undefined
-      ? {}
-      : { attrs: parseJsonColumn(row.attrs) }),
+    ...(row.attrs === undefined ? {} : { attrs: parseJsonColumn(row.attrs) }),
   }
 }
 

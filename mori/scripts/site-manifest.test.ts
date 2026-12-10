@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -25,7 +32,9 @@ ${server}
   const archive = join(root, "release.tar.gz")
   const pack = Bun.spawnSync(["tar", "-czf", archive, "-C", root, "mori"])
   if (pack.exitCode !== 0) throw new Error(pack.stderr.toString())
-  writeFileSync(join(root, "gh"), `#!${process.execPath}
+  writeFileSync(
+    join(root, "gh"),
+    `#!${process.execPath}
 import { realpathSync, unlinkSync } from "node:fs"
 const [command, action, archive, ...args] = process.argv.slice(2)
 if (command !== "attestation" || action !== "verify" || !archive.endsWith("/release.tar.gz") ||
@@ -50,23 +59,38 @@ console.log(JSON.stringify([{
     }],
   } } } },
 }]))
-`, { mode: 0o700 })
+`,
+    { mode: 0o700 },
+  )
   return { root, archive, witness: join(root, "calls") }
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true })
 })
 
-function run(archive: string, temp: string, witness: string, attestationScenario = "") {
+function run(
+  archive: string,
+  temp: string,
+  witness: string,
+  attestationScenario = "",
+) {
   const root = join(witness, "..")
   return Bun.spawnSync(
     [process.execPath, join(import.meta.dir, "site-manifest.ts"), archive, tag],
     {
       env: {
-        ...process.env, PATH: `${root}:${process.env.PATH}`, TMPDIR: temp, TMP: temp,
-        TEMP: temp, WITNESS: witness, NO_COLOR: "1", FORCE_COLOR: "0",
-        ATTESTATION_SCENARIO: attestationScenario, ORIGINAL_ARCHIVE: archive,
+        ...process.env,
+        PATH: `${root}:${process.env.PATH}`,
+        TMPDIR: temp,
+        TMP: temp,
+        TEMP: temp,
+        WITNESS: witness,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        ATTESTATION_SCENARIO: attestationScenario,
+        ORIGINAL_ARCHIVE: archive,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -87,7 +111,9 @@ test("rejects an unattested archive before starting Mori", () => {
   const { root, archive, witness } = fixture("")
   const result = run(archive, root, witness, "digest")
   expect(result.exitCode).toBe(1)
-  expect(result.stderr.toString()).toContain("Mori release attestation verification failed: digest mismatch")
+  expect(result.stderr.toString()).toContain(
+    "Mori release attestation verification failed: digest mismatch",
+  )
   expect(existsSync(witness)).toBe(false)
   expect(readdirSync(root).sort()).toEqual(fixtureFiles)
 })
@@ -96,7 +122,9 @@ test("rejects a verified response without the release source commit", () => {
   const { root, archive, witness } = fixture("")
   const result = run(archive, root, witness, "source")
   expect(result.exitCode).toBe(1)
-  expect(result.stderr.toString()).toContain("Mori release attestation did not identify one source commit")
+  expect(result.stderr.toString()).toContain(
+    "Mori release attestation did not identify one source commit",
+  )
   expect(existsSync(witness)).toBe(false)
   expect(readdirSync(root).sort()).toEqual(fixtureFiles)
 })
@@ -105,7 +133,9 @@ test("reports a closed child stream and stops its daemon before cleanup", async 
   const { root, archive, witness } = fixture("process.exit(0)")
   const result = run(archive, root, witness)
   expect(result.exitCode).toBe(1)
-  expect(result.stderr.toString()).toMatch(/Mori (closed the stream|write failed) during initialize/)
+  expect(result.stderr.toString()).toMatch(
+    /Mori (closed the stream|write failed) during initialize/,
+  )
   expect(await Bun.file(witness).text()).toBe("start\nstop\n")
   expect(readdirSync(root).sort()).toEqual(["calls", ...fixtureFiles])
 })
@@ -117,7 +147,9 @@ test("rejects an overlong socket path before spawning Mori", () => {
   mkdirSync(temp)
   const result = run(archive, temp, witness)
   expect(result.exitCode).toBe(1)
-  expect(result.stderr.toString()).toContain("isolated Unix socket path is too long")
+  expect(result.stderr.toString()).toContain(
+    "isolated Unix socket path is too long",
+  )
   expect(existsSync(witness)).toBe(false)
   expect(readdirSync(temp)).toEqual([])
 })

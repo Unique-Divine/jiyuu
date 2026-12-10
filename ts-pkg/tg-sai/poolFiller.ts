@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { POOL_CHAT_TITLE } from "./poolTitle"
+import type { ProfileStoreEnv } from "./profiles"
 import {
   CHAT_DESCRIPTION_TEXT,
   definiteCreateRejection,
@@ -7,18 +8,17 @@ import {
   isPerUserAddError,
   isTransientTelegramError,
   MEMBER_RECHECK_MS,
-  provisionRetryAt,
   PROVISIONING_BOT_ID,
+  provisionRetryAt,
   safeProvisionError,
 } from "./provisioning"
 import type { ChatInfo, Member, TelegramProvisioner } from "./provisioning"
-import type { ProfileStoreEnv } from "./profiles"
-import type { BackgroundQueue, BackgroundPacing } from "./state/background"
+import { DEAL_DESK_REFUSED } from "./provisioningCloud"
+import type { BackgroundPacing, BackgroundQueue } from "./state/background"
 import { spacedAfterMs } from "./state/background"
 import type { HoldStoreSource } from "./state/guard"
 import type { HoldGroup } from "./state/holds"
 import type { PoolFill, PoolJournal, PoolUpdate } from "./state/pool"
-import { DEAL_DESK_REFUSED } from "./provisioningCloud"
 
 export { POOL_CHAT_TITLE }
 
@@ -120,7 +120,9 @@ export function ownerAccounts(
 }
 
 /** A fresh pool ref: 8 lowercase hex characters. */
-export function newPoolRef(bytes: () => Uint8Array = () => randomBytes(4)): string {
+export function newPoolRef(
+  bytes: () => Uint8Array = () => randomBytes(4),
+): string {
   const ref = Buffer.from(bytes()).toString("hex").slice(0, 8)
   if (!/^[0-9a-f]{8}$/.test(ref)) throw new Error("Invalid pool ref")
   return ref
@@ -953,7 +955,8 @@ export async function fillPoolOnce(params: {
         step = "promote_bot"
         throw await fail(null, "bot_rights_missing")
       }
-      if (!photoSet) photoSet = (await telegram.chatInfo(chatId)).hasPhoto === true
+      if (!photoSet)
+        photoSet = (await telegram.chatInfo(chatId)).hasPhoto === true
       const unregistered = await register({
         accountId: String(accountId),
         chatId: String(chatId),

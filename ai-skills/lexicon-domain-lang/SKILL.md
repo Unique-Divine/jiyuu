@@ -11,8 +11,10 @@ written down: what to call things in one part of a project, and what not to
 call them. This is the "ubiquitous language" of domain-driven design.
 
 Read [format.md](references/format.md) before creating or editing a
-`LEXICON.md`. To link terms to source symbols, follow
-[Graph Links](workflows/graph.md).
+`LEXICON.md`.
+Use one heading per canonical term. When a source symbol implements or stores
+the concept, add a qualified reference under _See_. For graph navigation and
+verification, read [Graph Links](workflows/graph.md).
 
 ## Which Lexicons Apply
 

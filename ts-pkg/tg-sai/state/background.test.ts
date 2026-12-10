@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-
+import { applyMigrations } from "../telemetry/db.ts"
 import {
-  BackgroundQueue,
   backgroundPacing,
+  BackgroundQueue,
   DEFAULT_BACKGROUND_DAILY_MAX,
   DEFAULT_BACKGROUND_GAP_MS,
   jitteredGapMs,
@@ -11,7 +11,6 @@ import {
   utcDayStartMs,
 } from "./background.ts"
 import { openStateDb, STATE_MIGRATIONS } from "./db.ts"
-import { applyMigrations } from "../telemetry/db.ts"
 
 const DAY = Date.UTC(2026, 10, 6)
 
@@ -35,17 +34,15 @@ describe("background pacing", () => {
       }),
     ).toMatchObject({ gapMs: 60_000, dailyMax: 0 })
     for (const value of ["-1", "abc", "1.5", "10"])
-      expect(
-        backgroundPacing({ TG_SAI_BACKGROUND_GAP_MS: value }).gapMs,
-      ).toBe(DEFAULT_BACKGROUND_GAP_MS)
+      expect(backgroundPacing({ TG_SAI_BACKGROUND_GAP_MS: value }).gapMs).toBe(
+        DEFAULT_BACKGROUND_GAP_MS,
+      )
   })
   test("jitter stays within ±30 %", () => {
     const pacing = { gapMs: 1_000_000, jitter: 0.3 }
     expect(jitteredGapMs(pacing, () => 0)).toBe(700_000)
     expect(jitteredGapMs(pacing, () => 0.5)).toBe(1_000_000)
-    expect(jitteredGapMs(pacing, () => 0.999999)).toBeLessThanOrEqual(
-      1_300_000,
-    )
+    expect(jitteredGapMs(pacing, () => 0.999999)).toBeLessThanOrEqual(1_300_000)
     for (let i = 0; i < 200; i++) {
       const gap = jitteredGapMs(pacing)
       expect(gap).toBeGreaterThanOrEqual(700_000)
@@ -115,14 +112,19 @@ describe("background queue", () => {
     expect(q.addsToday(DAY + 10)).toBe(5)
     // Rows two days before the current UTC day are pruned on write.
     add("setup", "added", [9], DAY + 2 * 86_400_000)
-    const rows = (
-      q as unknown as { db: Database }
-    ).db.query<{ n: number }, []>("SELECT count(*) AS n FROM member_add").get()
+    const rows = (q as unknown as { db: Database }).db
+      .query<{ n: number }, []>("SELECT count(*) AS n FROM member_add")
+      .get()
     expect(rows?.n).toBe(6)
   })
   test("finished rows leave the pending summary", () => {
     const q = queue()
-    q.enqueue({ requestId: "a", chatId: -1, userIds: [1, 2, 3], notBeforeMs: 0 })
+    q.enqueue({
+      requestId: "a",
+      chatId: -1,
+      userIds: [1, 2, 3],
+      notBeforeMs: 0,
+    })
     q.finish(-1, 1, "added", null, DAY)
     q.finish(-1, 2, "privacy", "USER_PRIVACY_RESTRICTED", DAY + 1)
     q.defer(-1, 3, DAY + 9, "FLOOD_WAIT_1", DAY + 3)

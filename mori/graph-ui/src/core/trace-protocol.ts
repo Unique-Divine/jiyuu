@@ -19,7 +19,7 @@
  * ebenfalls portierte semantic-ir.ts im selben Verzeichnis.
  */
 
-import type { Evidence, SemanticIR } from './semantic-ir';
+import type { Evidence, SemanticIR } from "./semantic-ir"
 
 /**
  * The runtime citations that back one row of a call fact.
@@ -36,32 +36,37 @@ import type { Evidence, SemanticIR } from './semantic-ir';
  * else does: a name that merely contains another is not a match, because
  * `createUserGroup` is a different function.
  */
-export function runtimeCitationsFor(ir: SemanticIR, factPath: string): Evidence[] {
-    const match = /^(steps|calls)\[(\d+)\]$/.exec(factPath);
-    const runtime = ir.runtime;
-    if (!match || runtime === undefined) {
-        return [];
+export function runtimeCitationsFor(
+  ir: SemanticIR,
+  factPath: string,
+): Evidence[] {
+  const match = /^(steps|calls)\[(\d+)\]$/.exec(factPath)
+  const runtime = ir.runtime
+  if (!match || runtime === undefined) {
+    return []
+  }
+  const calls = match[1] === "steps" ? ir.steps.value : ir.calls.value
+  const call = calls[Number(match[2])]
+  if (call === undefined) {
+    return []
+  }
+  // Only trust the row index when the two arrays line up, exactly as the
+  // evidence lookups do: a mislabelled citation is worse than no citation.
+  if (runtime.value.length !== runtime.evidence.length) {
+    return []
+  }
+  const out: Evidence[] = []
+  runtime.value.forEach((observed, index) => {
+    if (
+      sameSymbol(observed.targetName, call.targetName) ||
+      sameSymbol(observed.targetQualifiedName, call.targetQualifiedName) ||
+      sameSymbol(observed.targetQualifiedName, call.targetName) ||
+      sameSymbol(observed.targetName, call.targetQualifiedName)
+    ) {
+      out.push(runtime.evidence[index])
     }
-    const calls = match[1] === 'steps' ? ir.steps.value : ir.calls.value;
-    const call = calls[Number(match[2])];
-    if (call === undefined) {
-        return [];
-    }
-    // Only trust the row index when the two arrays line up, exactly as the
-    // evidence lookups do: a mislabelled citation is worse than no citation.
-    if (runtime.value.length !== runtime.evidence.length) {
-        return [];
-    }
-    const out: Evidence[] = [];
-    runtime.value.forEach((observed, index) => {
-        if (sameSymbol(observed.targetName, call.targetName)
-            || sameSymbol(observed.targetQualifiedName, call.targetQualifiedName)
-            || sameSymbol(observed.targetQualifiedName, call.targetName)
-            || sameSymbol(observed.targetName, call.targetQualifiedName)) {
-            out.push(runtime.evidence[index]);
-        }
-    });
-    return out;
+  })
+  return out
 }
 
 /**
@@ -72,9 +77,19 @@ export function runtimeCitationsFor(ir: SemanticIR, factPath: string): Evidence[
  * arrow attributed to the wrong function is the failure this whole feature
  * exists to avoid.
  */
-export function sameSymbol(left: string | undefined, right: string | undefined): boolean {
-    if (left === undefined || right === undefined || left.length === 0 || right.length === 0) {
-        return false;
-    }
-    return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
+export function sameSymbol(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (
+    left === undefined ||
+    right === undefined ||
+    left.length === 0 ||
+    right.length === 0
+  ) {
+    return false
+  }
+  return (
+    left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`)
+  )
 }

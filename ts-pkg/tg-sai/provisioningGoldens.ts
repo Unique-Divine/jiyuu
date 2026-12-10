@@ -13,13 +13,26 @@ export async function requireExactCaptureDialog(
     if (dialog.peer.id === chatId) return
     if (inspected >= limit) break
   }
-  throw new Error("Exact capture group was not found in bounded custody dialogs")
+  throw new Error(
+    "Exact capture group was not found in bounded custody dialogs",
+  )
 }
 
-export type MemberShape = Pick<ChatMember, "status" | "isMember" | "permissions">
-export type InviteShape = Pick<ChatInviteLink,
-  "isMyLink" | "isRevoked" | "approvalNeeded" | "isPrimary" | "endDate" |
-  "usageLimit" | "usage" | "pendingApprovals">
+export type MemberShape = Pick<
+  ChatMember,
+  "status" | "isMember" | "permissions"
+>
+export type InviteShape = Pick<
+  ChatInviteLink,
+  | "isMyLink"
+  | "isRevoked"
+  | "approvalNeeded"
+  | "isPrimary"
+  | "endDate"
+  | "usageLimit"
+  | "usage"
+  | "pendingApprovals"
+>
 
 /** Copy only fields consumed by the adapter. Never serialize Telegram objects. */
 export function memberShape(value: MemberShape | null): MemberShape | null {
@@ -27,12 +40,17 @@ export function memberShape(value: MemberShape | null): MemberShape | null {
   return {
     status: value.status,
     isMember: value.isMember,
-    permissions: value.permissions === null ? null : {
-      _: "chatAdminRights",
-      ...Object.fromEntries(Object.entries(value.permissions).filter(
-        ([, v]) => typeof v === "boolean",
-      )),
-    },
+    permissions:
+      value.permissions === null
+        ? null
+        : {
+            _: "chatAdminRights",
+            ...Object.fromEntries(
+              Object.entries(value.permissions).filter(
+                ([, v]) => typeof v === "boolean",
+              ),
+            ),
+          },
   }
 }
 
@@ -45,24 +63,35 @@ export function sanitizedProvisioningGolden(input: {
 }) {
   return {
     format: "tg-sai-provisioning-golden/v1" as const,
-    provenance: { kind: "live-readback" as const, capturedAt: input.capturedAt },
+    provenance: {
+      kind: "live-readback" as const,
+      capturedAt: input.capturedAt,
+    },
     chat: {
       chatType: input.chat.chatType,
       isForum: input.chat.isForum,
       isCreator: input.chat.isCreator,
-      markerMatches: descriptionMatchesMarker(input.chat.bio, input.expectedMarker),
+      markerMatches: descriptionMatchesMarker(
+        input.chat.bio,
+        input.expectedMarker,
+      ),
     },
-    members: input.members.map(({ subject, value }) => ({ subject, value: memberShape(value) })),
+    members: input.members.map(({ subject, value }) => ({
+      subject,
+      value: memberShape(value),
+    })),
     invitations: {
       limit: 100,
       mayHaveMore: input.invites.length === 100,
-      entries: input.invites.map(invite => ({
+      entries: input.invites.map((invite) => ({
         isMyLink: invite.isMyLink,
         isRevoked: invite.isRevoked,
         approvalNeeded: invite.approvalNeeded,
         isPrimary: invite.isPrimary,
         expiresAt: invite.endDate?.toISOString() ?? null,
-        usageLimit: Number.isFinite(invite.usageLimit) ? invite.usageLimit : null,
+        usageLimit: Number.isFinite(invite.usageLimit)
+          ? invite.usageLimit
+          : null,
         usage: invite.usage,
         pendingApprovals: invite.pendingApprovals,
       })),

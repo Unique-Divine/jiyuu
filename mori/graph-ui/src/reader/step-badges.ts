@@ -32,8 +32,11 @@
  * anderer.
  */
 
-import { STEP_BADGE_CLASS, STEP_BADGE_PULSE_CLASS } from '../core/step-badge-decorator';
-import type { StepBadge } from '../core/step-badge-decorator';
+import {
+  STEP_BADGE_CLASS,
+  STEP_BADGE_PULSE_CLASS,
+} from "../core/step-badge-decorator"
+import type { StepBadge } from "../core/step-badge-decorator"
 
 /**
  * Die Klasse der Zeile, auf die eine Schritt-Zeile im Panel gerade zeigt.
@@ -45,7 +48,7 @@ import type { StepBadge } from '../core/step-badge-decorator';
  * loeschen wuerde. Genau daran krankte die Vorlage, bevor sie zwei Decorator
  * bekam.
  */
-export const STEP_LINE_HIGHLIGHT_CLASS = 'codeatlas-step-line';
+export const STEP_LINE_HIGHLIGHT_CLASS = "codeatlas-step-line"
 
 /**
  * Monacos `TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges`, als Zahl.
@@ -64,32 +67,32 @@ export const STEP_LINE_HIGHLIGHT_CLASS = 'codeatlas-step-line';
  * nie an einer Kante getippt. Er steht da, weil die Vorlage ihn setzt und ein
  * stiller Unterschied zur Vorlage teurer waere als eine Zeile Gleichstand.
  */
-export const NEVER_GROWS_WHEN_TYPING_AT_EDGES = 1;
+export const NEVER_GROWS_WHEN_TYPING_AT_EDGES = 1
 
 /** Die Form, die `createDecorationsCollection` erwartet, ohne Monaco-Import. */
 export interface LineDecoration {
-    range: {
-        startLineNumber: number;
-        startColumn: number;
-        endLineNumber: number;
-        endColumn: number;
-    };
-    options: {
-        linesDecorationsClassName?: string;
-        className?: string;
-        isWholeLine?: boolean;
-        stickiness?: number;
-        hoverMessage?: { value: string };
-    };
+  range: {
+    startLineNumber: number
+    startColumn: number
+    endLineNumber: number
+    endColumn: number
+  }
+  options: {
+    linesDecorationsClassName?: string
+    className?: string
+    isWholeLine?: boolean
+    stickiness?: number
+    hoverMessage?: { value: string }
+  }
 }
 
 /** Die Klassen eines Badges: die gemeinsame, die numerierte, und ggf. der Puls. */
 export function stepBadgeClasses(ordinal: number, pulsing: boolean): string {
-    const classes = [STEP_BADGE_CLASS, `${STEP_BADGE_CLASS}-${ordinal}`];
-    if (pulsing) {
-        classes.push(STEP_BADGE_PULSE_CLASS);
-    }
-    return classes.join(' ');
+  const classes = [STEP_BADGE_CLASS, `${STEP_BADGE_CLASS}-${ordinal}`]
+  if (pulsing) {
+    classes.push(STEP_BADGE_PULSE_CLASS)
+  }
+  return classes.join(" ")
 }
 
 /**
@@ -100,25 +103,28 @@ export function stepBadgeClasses(ordinal: number, pulsing: boolean): string {
  * haeufigste Lage.
  */
 export function badgeDecorations(
-    badges: readonly StepBadge[],
-    pulseLine?: number,
+  badges: readonly StepBadge[],
+  pulseLine?: number,
 ): LineDecoration[] {
-    return badges.map((badge) => ({
-        range: {
-            startLineNumber: badge.line,
-            startColumn: 1,
-            endLineNumber: badge.line,
-            endColumn: 1,
-        },
-        options: {
-            linesDecorationsClassName: stepBadgeClasses(badge.ordinal, badge.line === pulseLine),
-            // Das Badge gehoert zur Zeile, nicht zu einer Zeichenspanne.
-            stickiness: NEVER_GROWS_WHEN_TYPING_AT_EDGES,
-            ...(badge.label === undefined
-                ? {}
-                : { hoverMessage: { value: `Step ${badge.ordinal}: ${badge.label}` } }),
-        },
-    }));
+  return badges.map((badge) => ({
+    range: {
+      startLineNumber: badge.line,
+      startColumn: 1,
+      endLineNumber: badge.line,
+      endColumn: 1,
+    },
+    options: {
+      linesDecorationsClassName: stepBadgeClasses(
+        badge.ordinal,
+        badge.line === pulseLine,
+      ),
+      // Das Badge gehoert zur Zeile, nicht zu einer Zeichenspanne.
+      stickiness: NEVER_GROWS_WHEN_TYPING_AT_EDGES,
+      ...(badge.label === undefined
+        ? {}
+        : { hoverMessage: { value: `Step ${badge.ordinal}: ${badge.label}` } }),
+    },
+  }))
 }
 
 /**
@@ -129,18 +135,25 @@ export function badgeDecorations(
  * und ein Sonderweg waere die Stelle, an der eine alte Hervorhebung stehen
  * bleibt.
  */
-export function highlightDecorations(line: number | undefined): LineDecoration[] {
-    if (line === undefined || line < 1) {
-        return [];
-    }
-    return [
-        {
-            range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
-            options: {
-                className: STEP_LINE_HIGHLIGHT_CLASS,
-                isWholeLine: true,
-                stickiness: NEVER_GROWS_WHEN_TYPING_AT_EDGES,
-            },
-        },
-    ];
+export function highlightDecorations(
+  line: number | undefined,
+): LineDecoration[] {
+  if (line === undefined || line < 1) {
+    return []
+  }
+  return [
+    {
+      range: {
+        startLineNumber: line,
+        startColumn: 1,
+        endLineNumber: line,
+        endColumn: 1,
+      },
+      options: {
+        className: STEP_LINE_HIGHLIGHT_CLASS,
+        isWholeLine: true,
+        stickiness: NEVER_GROWS_WHEN_TYPING_AT_EDGES,
+      },
+    },
+  ]
 }

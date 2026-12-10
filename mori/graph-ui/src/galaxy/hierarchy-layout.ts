@@ -54,14 +54,14 @@
  *    Aufruf ist, darf die Aufruf-Tiefe nicht verschieben.
  */
 
-import { closureKeyOf } from '../provider/closure';
-import type { ClosureNode, ClosureResult } from '../provider/closure';
-import { toGraphLine } from '../core/positions';
-import { twinLocationOf } from '../twin/twin-target';
-import { capNote } from '../tours/tour-player';
-import { nodesByQualifiedName } from './galaxy-model';
-import type { FrameBox } from './camera-frame';
-import type { GraphData, GraphEdge, GraphNode } from './types';
+import { toGraphLine } from "../core/positions"
+import { closureKeyOf } from "../provider/closure"
+import type { ClosureNode, ClosureResult } from "../provider/closure"
+import { capNote } from "../tours/tour-player"
+import { twinLocationOf } from "../twin/twin-target"
+import type { FrameBox } from "./camera-frame"
+import { nodesByQualifiedName } from "./galaxy-model"
+import type { GraphData, GraphEdge, GraphNode } from "./types"
 
 /**
  * Der Abstand zweier Spalten, in den Einheiten dieses Bildes.
@@ -77,7 +77,7 @@ import type { GraphData, GraphEdge, GraphNode } from './types';
  * gelegte Spalten heissen deshalb nicht "mehr Platz", sondern eine Kamera, die
  * zurueckweicht, bis die Namen unlesbar sind.
  */
-export const HIERARCHY_COLUMN_WIDTH = 120;
+export const HIERARCHY_COLUMN_WIDTH = 120
 
 /**
  * Der Abstand zweier Knoten innerhalb einer Spalte.
@@ -90,7 +90,7 @@ export const HIERARCHY_COLUMN_WIDTH = 120;
  * zwei Kaesten immer Luft (Nutzerfeedback 2026-08-29: ueberlagerte Namen bei
  * kleinen Walks).
  */
-export const HIERARCHY_ROW_HEIGHT = 72;
+export const HIERARCHY_ROW_HEIGHT = 72
 
 /**
  * Die Farbe eines Symbols, das im geladenen Layout nicht vorkommt.
@@ -99,10 +99,10 @@ export const HIERARCHY_ROW_HEIGHT = 72;
  * Servers: er sagt "hierzu liegt keine Layout-Angabe vor" und nicht "dieses
  * Symbol hat wenige Verbindungen".
  */
-export const HIERARCHY_DEFAULT_COLOR = '#8FA3B0';
+export const HIERARCHY_DEFAULT_COLOR = "#8FA3B0"
 
 /** Die Groesse eines solchen Symbols, vor der Umrechnung. Siehe unten. */
-export const HIERARCHY_DEFAULT_SIZE = 5;
+export const HIERARCHY_DEFAULT_SIZE = 5
 
 /**
  * Womit die Groessen des Servers in die Einheiten dieses Bildes umgerechnet
@@ -116,7 +116,7 @@ export const HIERARCHY_DEFAULT_SIZE = 5;
  * Knoten bemessen ist, waere hier ein Staubkorn mit einer unlesbaren Fahne
  * darueber.
  */
-export const HIERARCHY_SIZE_SCALE = 4;
+export const HIERARCHY_SIZE_SCALE = 4
 
 /**
  * Das Band, in dem die Knotengroessen dieser Ansicht liegen.
@@ -129,8 +129,8 @@ export const HIERARCHY_SIZE_SCALE = 4;
  * so weit nach oben, dass er den Namen darueber trifft, und ein sehr kleiner
  * legt seinen Namen in den eigenen Punkt. Die Legende sagt dieses Band mit.
  */
-export const HIERARCHY_MIN_SIZE = 10;
-export const HIERARCHY_MAX_SIZE = 34;
+export const HIERARCHY_MIN_SIZE = 10
+export const HIERARCHY_MAX_SIZE = 34
 
 /**
  * Die feste Schriftgroesse der Beschriftungen dieser Ansicht, in Weltmasse.
@@ -141,7 +141,7 @@ export const HIERARCHY_MAX_SIZE = 34;
  * der Grund, warum zwei Namen verschieden viel Platz brauchen und sich
  * ausgerechnet dort ueberlagern, wo viel steht.
  */
-export const HIERARCHY_LABEL_FONT_SIZE = 12;
+export const HIERARCHY_LABEL_FONT_SIZE = 12
 
 /**
  * Die Breitengrenze eines Namens, in Texturpixeln.
@@ -151,14 +151,14 @@ export const HIERARCHY_LABEL_FONT_SIZE = 12;
  * knapp 106 Einheiten Weltbreite, und zwei Spalten stehen 120 auseinander. Ein
  * laengerer Name wird gekuerzt und nicht kleiner gesetzt.
  */
-export const HIERARCHY_LABEL_MAX_TEXT_WIDTH = 500;
+export const HIERARCHY_LABEL_MAX_TEXT_WIDTH = 500
 
 /** Wie viel Platz die Beschriftungen um die Knoten herum brauchen, fuer die Rahmung. */
-export const HIERARCHY_LABEL_PAD_X = 55;
+export const HIERARCHY_LABEL_PAD_X = 55
 /** Der Rand neben einem gemessenen Namen, wo die Rahmung seine Breite kennt (Runde 4, N1). */
-export const HIERARCHY_LABEL_MARGIN_X = 12;
-export const HIERARCHY_LABEL_PAD_TOP = 46;
-export const HIERARCHY_LABEL_PAD_BOTTOM = 22;
+export const HIERARCHY_LABEL_MARGIN_X = 12
+export const HIERARCHY_LABEL_PAD_TOP = 46
+export const HIERARCHY_LABEL_PAD_BOTTOM = 22
 
 /**
  * Der Kantentyp, unter dem die Linien gemalt werden.
@@ -167,7 +167,7 @@ export const HIERARCHY_LABEL_PAD_BOTTOM = 22;
  * Namen, den der Graph dafuer fuehrt, und bekommt in der Szene die Farbe, die
  * die Kantentabelle fuer Aufrufe haelt.
  */
-export const HIERARCHY_EDGE_TYPE = 'CALLS';
+export const HIERARCHY_EDGE_TYPE = "CALLS"
 
 /**
  * Bis zu wie vielen Knoten das Bild beschriftet wird.
@@ -176,80 +176,87 @@ export const HIERARCHY_EDGE_TYPE = 'CALLS';
  * das die Zahl, bei der die Beschriftung noch an ist: ein Bild aus dieser Datei
  * hat nie mehr Punkte, und ohne Namen waere eine Hierarchie eine Reihe Punkte.
  */
-export const HIERARCHY_LABEL_BUDGET = 60;
+export const HIERARCHY_LABEL_BUDGET = 60
 
 /** Wo ein Symbol im Bild sitzt, und warum dort. */
 export interface HierarchyPlacement {
-    /** Die Identitaet des Symbols im Walk (qualifizierter Name, wo es einen gibt). */
-    key: string;
-    /** Der Anzeigename. */
-    name: string;
-    /** Hops von der Wurzel. Die Wurzel selbst ist null. */
-    hop: number;
-    /** Im Ausschnitt (K5): links eingehend (-1), Mitte Wurzel (0), rechts ausgehend (+1). */
-    side?: -1 | 0 | 1;
-    /** Im Ausschnitt (Review zu K5): ueber gemischte Richtungen erreicht, steht im Band unter den Spalten und auf keiner Seite. */
-    mixed?: boolean;
-    /** Die `id` des erzeugten Szene-Knotens. */
-    id: number;
-    x: number;
-    y: number;
+  /** Die Identitaet des Symbols im Walk (qualifizierter Name, wo es einen gibt). */
+  key: string
+  /** Der Anzeigename. */
+  name: string
+  /** Hops von der Wurzel. Die Wurzel selbst ist null. */
+  hop: number
+  /** Im Ausschnitt (K5): links eingehend (-1), Mitte Wurzel (0), rechts ausgehend (+1). */
+  side?: -1 | 0 | 1
+  /** Im Ausschnitt (Review zu K5): ueber gemischte Richtungen erreicht, steht im Band unter den Spalten und auf keiner Seite. */
+  mixed?: boolean
+  /** Die `id` des erzeugten Szene-Knotens. */
+  id: number
+  x: number
+  y: number
 }
 
 /** Der Walk als Szene, plus alles, was die Kopfzeile darueber sagen muss. */
 export interface HierarchyProjection {
-    /** Die Daten, so wie GraphScene sie erwartet. */
-    data: GraphData;
-    /** Root render ID, or -1 for a file scope with multiple selected definitions. */
-    rootId: number;
-    /** Die Identitaet der Wurzel im Walk. */
-    rootKey: string;
-    /** Ihr Anzeigename, fuer die Kopfzeile. */
-    rootName: string;
-    /** Wie viele Symbole im Bild stehen. */
-    symbols: number;
-    /** Wie viele Ebenen es hat, die Wurzel als erste gezaehlt. */
-    depth: number;
-    /** Ob eine Grenze den Walk gestoppt hat, waehrend noch etwas offen war. */
-    truncated: boolean;
-    /** Der Symbol-Deckel, mit dem gelaufen wurde. */
-    cap: number;
-    /** Die Hop-Grenze, mit der gelaufen wurde. */
-    walkDepth: number;
-    /** Symbole, die der Walk gesehen und nicht zurueckgegeben hat. */
-    missing: number;
-    /** Je Knoten: wo er sitzt und warum. Der Beweislauf liest daran die Spalten. */
-    placements: HierarchyPlacement[];
-    /** Im Ausschnitt (K5): je Szene-ID die ID im Scope, damit Pfade auch in diesem Bild liegen. */
-    sourceIds?: number[];
-    /** Im Ausschnitt (Review zu K5): das Band der gemischt erreichten Knoten, mit Zahl und Lage seiner Ueberschrift. */
-    band?: { count: number; x: number; y: number; left: number; right: number; bottom: number };
-    /** Im Ausschnitt (Review zu K5): wer einen Namen traegt, alle, nur die Wurzel und ihre direkten Nachbarn, oder niemand. */
-    names?: 'all' | 'neighbours' | 'none';
-    /** Im Ausschnitt (zweites Review zu K5): ohne `names: 'all'` die Szene-IDs, die einen Namen tragen. */
-    namedIds?: number[];
+  /** Die Daten, so wie GraphScene sie erwartet. */
+  data: GraphData
+  /** Root render ID, or -1 for a file scope with multiple selected definitions. */
+  rootId: number
+  /** Die Identitaet der Wurzel im Walk. */
+  rootKey: string
+  /** Ihr Anzeigename, fuer die Kopfzeile. */
+  rootName: string
+  /** Wie viele Symbole im Bild stehen. */
+  symbols: number
+  /** Wie viele Ebenen es hat, die Wurzel als erste gezaehlt. */
+  depth: number
+  /** Ob eine Grenze den Walk gestoppt hat, waehrend noch etwas offen war. */
+  truncated: boolean
+  /** Der Symbol-Deckel, mit dem gelaufen wurde. */
+  cap: number
+  /** Die Hop-Grenze, mit der gelaufen wurde. */
+  walkDepth: number
+  /** Symbole, die der Walk gesehen und nicht zurueckgegeben hat. */
+  missing: number
+  /** Je Knoten: wo er sitzt und warum. Der Beweislauf liest daran die Spalten. */
+  placements: HierarchyPlacement[]
+  /** Im Ausschnitt (K5): je Szene-ID die ID im Scope, damit Pfade auch in diesem Bild liegen. */
+  sourceIds?: number[]
+  /** Im Ausschnitt (Review zu K5): das Band der gemischt erreichten Knoten, mit Zahl und Lage seiner Ueberschrift. */
+  band?: {
+    count: number
+    x: number
+    y: number
+    left: number
+    right: number
+    bottom: number
+  }
+  /** Im Ausschnitt (Review zu K5): wer einen Namen traegt, alle, nur die Wurzel und ihre direkten Nachbarn, oder niemand. */
+  names?: "all" | "neighbours" | "none"
+  /** Im Ausschnitt (zweites Review zu K5): ohne `names: 'all'` die Szene-IDs, die einen Namen tragen. */
+  namedIds?: number[]
 }
 
 /** Die Knoten, die eine Projektion aus dem Server-Layout uebernehmen darf. */
 export interface HierarchyOptions {
-    /** Das geladene Galaxy-Layout, wenn eines dasteht. */
-    layout?: GraphData | undefined;
+  /** Das geladene Galaxy-Layout, wenn eines dasteht. */
+  layout?: GraphData | undefined
 }
 
 /** Die Groesse in das Band dieser Ansicht holen. Begruendung an den Konstanten. */
 function clampSize(size: number): number {
-    if (!Number.isFinite(size)) {
-        return HIERARCHY_DEFAULT_SIZE * HIERARCHY_SIZE_SCALE;
-    }
-    return Math.min(HIERARCHY_MAX_SIZE, Math.max(HIERARCHY_MIN_SIZE, size));
+  if (!Number.isFinite(size)) {
+    return HIERARCHY_DEFAULT_SIZE * HIERARCHY_SIZE_SCALE
+  }
+  return Math.min(HIERARCHY_MAX_SIZE, Math.max(HIERARCHY_MIN_SIZE, size))
 }
 
 /** Ordinaler Vergleich. Siehe Regel 1 im Kopf. */
 function compareText(a: string, b: string): number {
-    if (a === b) {
-        return 0;
-    }
-    return a < b ? -1 : 1;
+  if (a === b) {
+    return 0
+  }
+  return a < b ? -1 : 1
 }
 
 /**
@@ -260,7 +267,7 @@ function compareText(a: string, b: string): number {
  * feste Reihenfolge haben statt der, in der der Walk sie zufaellig fand.
  */
 function sortKeyOf(node: ClosureNode): string {
-    return `${node.symbol.name} ${closureKeyOf(node.symbol)}`;
+  return `${node.symbol.name} ${closureKeyOf(node.symbol)}`
 }
 
 /**
@@ -271,7 +278,7 @@ function sortKeyOf(node: ClosureNode): string {
  * letzte Zeile eine weniger. Nie kleiner als die erste.
  */
 function endLineOf(node: ClosureNode, startLine: number): number {
-    return Math.max(startLine, toGraphLine(node.symbol.range.end.line) - 1);
+  return Math.max(startLine, toGraphLine(node.symbol.range.end.line) - 1)
 }
 
 /**
@@ -281,137 +288,142 @@ function endLineOf(node: ClosureNode, startLine: number): number {
  * nichts gemessen und nichts geraten.
  */
 export function projectHierarchy(
-    closure: ClosureResult,
-    options: HierarchyOptions = {},
+  closure: ClosureResult,
+  options: HierarchyOptions = {},
 ): HierarchyProjection {
-    const server =
-        options.layout === undefined
-            ? new Map<string, GraphNode>()
-            : nodesByQualifiedName(options.layout.nodes);
+  const server =
+    options.layout === undefined
+      ? new Map<string, GraphNode>()
+      : nodesByQualifiedName(options.layout.nodes)
 
-    // Ebenen ueber den Hop und nicht ueber die Reihenfolge des Arrays: der Walk
-    // liefert seine Knoten zwar schon nach Hop geordnet, aber die Spalte soll an
-    // der Zahl haengen, die den Abstand meint, nicht an einer Reihenfolge, die
-    // eines Tages jemand anders sortiert.
-    const levels = new Map<number, ClosureNode[]>();
-    for (const node of closure.nodes) {
-        const hop = Number.isFinite(node.hop) ? Math.max(0, Math.floor(node.hop)) : 0;
-        const level = levels.get(hop);
-        if (level === undefined) {
-            levels.set(hop, [node]);
-        } else {
-            level.push(node);
-        }
+  // Ebenen ueber den Hop und nicht ueber die Reihenfolge des Arrays: der Walk
+  // liefert seine Knoten zwar schon nach Hop geordnet, aber die Spalte soll an
+  // der Zahl haengen, die den Abstand meint, nicht an einer Reihenfolge, die
+  // eines Tages jemand anders sortiert.
+  const levels = new Map<number, ClosureNode[]>()
+  for (const node of closure.nodes) {
+    const hop = Number.isFinite(node.hop)
+      ? Math.max(0, Math.floor(node.hop))
+      : 0
+    const level = levels.get(hop)
+    if (level === undefined) {
+      levels.set(hop, [node])
+    } else {
+      level.push(node)
     }
+  }
 
-    const hops = [...levels.keys()].sort((a, b) => a - b);
-    const nodes: GraphNode[] = [];
-    const placements: HierarchyPlacement[] = [];
-    const idByKey = new Map<string, number>();
+  const hops = [...levels.keys()].sort((a, b) => a - b)
+  const nodes: GraphNode[] = []
+  const placements: HierarchyPlacement[] = []
+  const idByKey = new Map<string, number>()
 
-    for (const hop of hops) {
-        const level = [...(levels.get(hop) ?? [])].sort((a, b) =>
-            compareText(sortKeyOf(a), sortKeyOf(b)));
-        const x = hop * HIERARCHY_COLUMN_WIDTH;
-        for (const [position, entry] of level.entries()) {
-            const key = closureKeyOf(entry.symbol);
-            if (idByKey.has(key)) {
-                // Ein Symbol steht einmal im Bild. Der Walk gibt es ohnehin nur
-                // einmal zurueck; die Pruefung steht hier, damit eine von Hand
-                // gebaute Eingabe nicht zwei Punkte an zwei Orten fuer dasselbe
-                // Symbol erzeugt und die Kanten dann raten muessten, welcher
-                // gemeint ist.
-                continue;
-            }
-            // Zentriert, und der alphabetisch erste sitzt oben: in der Szene
-            // zeigt +y nach oben.
-            const y = ((level.length - 1) / 2 - position) * HIERARCHY_ROW_HEIGHT;
-            const id = nodes.length;
-            const qualifiedName = entry.symbol.qualifiedName;
-            const fromServer =
-                qualifiedName === undefined || qualifiedName.length === 0
-                    ? undefined
-                    : server.get(qualifiedName);
-            const location = twinLocationOf(entry.symbol);
+  for (const hop of hops) {
+    const level = [...(levels.get(hop) ?? [])].sort((a, b) =>
+      compareText(sortKeyOf(a), sortKeyOf(b)),
+    )
+    const x = hop * HIERARCHY_COLUMN_WIDTH
+    for (const [position, entry] of level.entries()) {
+      const key = closureKeyOf(entry.symbol)
+      if (idByKey.has(key)) {
+        // Ein Symbol steht einmal im Bild. Der Walk gibt es ohnehin nur
+        // einmal zurueck; die Pruefung steht hier, damit eine von Hand
+        // gebaute Eingabe nicht zwei Punkte an zwei Orten fuer dasselbe
+        // Symbol erzeugt und die Kanten dann raten muessten, welcher
+        // gemeint ist.
+        continue
+      }
+      // Zentriert, und der alphabetisch erste sitzt oben: in der Szene
+      // zeigt +y nach oben.
+      const y = ((level.length - 1) / 2 - position) * HIERARCHY_ROW_HEIGHT
+      const id = nodes.length
+      const qualifiedName = entry.symbol.qualifiedName
+      const fromServer =
+        qualifiedName === undefined || qualifiedName.length === 0
+          ? undefined
+          : server.get(qualifiedName)
+      const location = twinLocationOf(entry.symbol)
 
-            const node: GraphNode = {
-                id,
-                x,
-                y,
-                z: 0,
-                // Ohne Layout-Knoten steht hier die Symbolart, wie der Index sie
-                // beim Aufloesen genannt hat, und nicht das Label der Engine:
-                // eines zu erfinden hiesse, eine Klassifikation zu behaupten.
-                label: fromServer?.label ?? entry.symbol.kind,
-                name: entry.symbol.name,
-                size: clampSize((fromServer?.size ?? HIERARCHY_DEFAULT_SIZE) * HIERARCHY_SIZE_SCALE),
-                color: fromServer?.color ?? HIERARCHY_DEFAULT_COLOR,
-            };
-            if (qualifiedName !== undefined && qualifiedName.length > 0) {
-                node.qualified_name = qualifiedName;
-            }
-            if (location.path.length > 0) {
-                node.file_path = location.path;
-                node.start_line = location.line;
-                node.end_line = endLineOf(entry, location.line);
-            }
-            if (fromServer?.status !== undefined) {
-                node.status = fromServer.status;
-            }
-            if (fromServer?.in_calls !== undefined) {
-                node.in_calls = fromServer.in_calls;
-            }
-            if (fromServer?.out_calls !== undefined) {
-                node.out_calls = fromServer.out_calls;
-            }
+      const node: GraphNode = {
+        id,
+        x,
+        y,
+        z: 0,
+        // Ohne Layout-Knoten steht hier die Symbolart, wie der Index sie
+        // beim Aufloesen genannt hat, und nicht das Label der Engine:
+        // eines zu erfinden hiesse, eine Klassifikation zu behaupten.
+        label: fromServer?.label ?? entry.symbol.kind,
+        name: entry.symbol.name,
+        size: clampSize(
+          (fromServer?.size ?? HIERARCHY_DEFAULT_SIZE) * HIERARCHY_SIZE_SCALE,
+        ),
+        color: fromServer?.color ?? HIERARCHY_DEFAULT_COLOR,
+      }
+      if (qualifiedName !== undefined && qualifiedName.length > 0) {
+        node.qualified_name = qualifiedName
+      }
+      if (location.path.length > 0) {
+        node.file_path = location.path
+        node.start_line = location.line
+        node.end_line = endLineOf(entry, location.line)
+      }
+      if (fromServer?.status !== undefined) {
+        node.status = fromServer.status
+      }
+      if (fromServer?.in_calls !== undefined) {
+        node.in_calls = fromServer.in_calls
+      }
+      if (fromServer?.out_calls !== undefined) {
+        node.out_calls = fromServer.out_calls
+      }
 
-            nodes.push(node);
-            idByKey.set(key, id);
-            placements.push({ key, name: entry.symbol.name, hop, id, x, y });
-        }
+      nodes.push(node)
+      idByKey.set(key, id)
+      placements.push({ key, name: entry.symbol.name, hop, id, x, y })
     }
+  }
 
-    /*
-     * Die Kanten, in der Reihenfolge des Walks.
-     *
-     * Eine Kante, deren Enden nicht beide im Bild stehen, wird weggelassen und
-     * nicht mit einem erfundenen Punkt verbunden. Aus `getClosure` kommt so eine
-     * Kante nicht (dort ist genau das eine Invariante); die Pruefung steht hier,
-     * weil eine Linie auf eine `undefined`-Position in der Szene keine Linie
-     * waere, sondern ein NaN.
-     */
-    const edges: GraphEdge[] = [];
-    for (const edge of closure.edges) {
-        const source = idByKey.get(edge.from);
-        const target = idByKey.get(edge.to);
-        if (source === undefined || target === undefined) {
-            continue;
-        }
-        edges.push({ source, target, type: HIERARCHY_EDGE_TYPE });
+  /*
+   * Die Kanten, in der Reihenfolge des Walks.
+   *
+   * Eine Kante, deren Enden nicht beide im Bild stehen, wird weggelassen und
+   * nicht mit einem erfundenen Punkt verbunden. Aus `getClosure` kommt so eine
+   * Kante nicht (dort ist genau das eine Invariante); die Pruefung steht hier,
+   * weil eine Linie auf eine `undefined`-Position in der Szene keine Linie
+   * waere, sondern ein NaN.
+   */
+  const edges: GraphEdge[] = []
+  for (const edge of closure.edges) {
+    const source = idByKey.get(edge.from)
+    const target = idByKey.get(edge.to)
+    if (source === undefined || target === undefined) {
+      continue
     }
+    edges.push({ source, target, type: HIERARCHY_EDGE_TYPE })
+  }
 
-    const rootKey = closureKeyOf(closure.root);
-    const lastHop = hops.length === 0 ? -1 : (hops[hops.length - 1] as number);
+  const rootKey = closureKeyOf(closure.root)
+  const lastHop = hops.length === 0 ? -1 : (hops[hops.length - 1] as number)
 
-    return {
-        data: {
-            nodes,
-            edges,
-            // Was der Walk insgesamt gesehen hat. `total_nodes` heisst in der
-            // Szene "wie viele es gaebe", und das ist hier genau diese Zahl.
-            total_nodes: closure.visited,
-        },
-        rootId: idByKey.get(rootKey) ?? 0,
-        rootKey,
-        rootName: closure.root.name,
-        symbols: nodes.length,
-        depth: lastHop + 1,
-        truncated: closure.truncated,
-        cap: closure.cap,
-        walkDepth: closure.depth,
-        missing: Math.max(0, closure.visited - nodes.length),
-        placements,
-    };
+  return {
+    data: {
+      nodes,
+      edges,
+      // Was der Walk insgesamt gesehen hat. `total_nodes` heisst in der
+      // Szene "wie viele es gaebe", und das ist hier genau diese Zahl.
+      total_nodes: closure.visited,
+    },
+    rootId: idByKey.get(rootKey) ?? 0,
+    rootKey,
+    rootName: closure.root.name,
+    symbols: nodes.length,
+    depth: lastHop + 1,
+    truncated: closure.truncated,
+    cap: closure.cap,
+    walkDepth: closure.depth,
+    missing: Math.max(0, closure.visited - nodes.length),
+    placements,
+  }
 }
 
 /**
@@ -425,7 +437,7 @@ export function projectHierarchy(
  * einem 440 Pixel breiten Panel) als eigener Strich zu sehen ist und nicht als
  * dickere Kante.
  */
-export const HIERARCHY_LANE_SPACING = 9;
+export const HIERARCHY_LANE_SPACING = 9
 
 /**
  * Alles, was der Index ausser den Aufrufen zwischen den GEZEIGTEN Symbolen
@@ -452,75 +464,82 @@ export const HIERARCHY_LANE_SPACING = 9;
  *    ordinal; damit ist auch die Spur einer Kante bei jedem Aufruf dieselbe.
  */
 export function hierarchyIndexEdges(
-    projection: HierarchyProjection,
-    layout: GraphData | undefined,
+  projection: HierarchyProjection,
+  layout: GraphData | undefined,
 ): GraphEdge[] {
-    if (layout === undefined) {
-        return [];
+  if (layout === undefined) {
+    return []
+  }
+  const idByName = new Map<string, number>()
+  for (const node of projection.data.nodes) {
+    const qualified = node.qualified_name
+    if (
+      qualified !== undefined &&
+      qualified.length > 0 &&
+      !idByName.has(qualified)
+    ) {
+      idByName.set(qualified, node.id)
     }
-    const idByName = new Map<string, number>();
-    for (const node of projection.data.nodes) {
-        const qualified = node.qualified_name;
-        if (qualified !== undefined && qualified.length > 0 && !idByName.has(qualified)) {
-            idByName.set(qualified, node.id);
-        }
+  }
+  if (idByName.size === 0) {
+    return []
+  }
+  const nameById = new Map<number, string>()
+  for (const node of layout.nodes) {
+    const qualified = node.qualified_name
+    if (qualified !== undefined && qualified.length > 0) {
+      nameById.set(node.id, qualified)
     }
-    if (idByName.size === 0) {
-        return [];
-    }
-    const nameById = new Map<number, string>();
-    for (const node of layout.nodes) {
-        const qualified = node.qualified_name;
-        if (qualified !== undefined && qualified.length > 0) {
-            nameById.set(node.id, qualified);
-        }
-    }
+  }
 
-    const pairKey = (a: number, b: number): string => (a <= b ? `${a}:${b}` : `${b}:${a}`);
-    /** Wie viele Linien auf einem Paar schon liegen. Die Walk-Kanten zuerst. */
-    const lanes = new Map<string, number>();
-    const drawn = new Set<string>();
-    for (const edge of projection.data.edges) {
-        const key = pairKey(edge.source, edge.target);
-        lanes.set(key, Math.max(1, lanes.get(key) ?? 0));
-        drawn.add(`${edge.source}>${edge.target}:${edge.type}`);
+  const pairKey = (a: number, b: number): string =>
+    a <= b ? `${a}:${b}` : `${b}:${a}`
+  /** Wie viele Linien auf einem Paar schon liegen. Die Walk-Kanten zuerst. */
+  const lanes = new Map<string, number>()
+  const drawn = new Set<string>()
+  for (const edge of projection.data.edges) {
+    const key = pairKey(edge.source, edge.target)
+    lanes.set(key, Math.max(1, lanes.get(key) ?? 0))
+    drawn.add(`${edge.source}>${edge.target}:${edge.type}`)
+  }
+
+  const found: GraphEdge[] = []
+  for (const edge of layout.edges) {
+    const fromName = nameById.get(edge.source)
+    const toName = nameById.get(edge.target)
+    if (fromName === undefined || toName === undefined) {
+      continue
     }
-
-    const found: GraphEdge[] = [];
-    for (const edge of layout.edges) {
-        const fromName = nameById.get(edge.source);
-        const toName = nameById.get(edge.target);
-        if (fromName === undefined || toName === undefined) {
-            continue;
-        }
-        const source = idByName.get(fromName);
-        const target = idByName.get(toName);
-        if (source === undefined || target === undefined) {
-            continue;
-        }
-        const type = typeof edge.type === 'string' ? edge.type : '';
-        if (type.length === 0) {
-            continue;
-        }
-        const key = `${source}>${target}:${type}`;
-        if (drawn.has(key)) {
-            continue;
-        }
-        drawn.add(key);
-        found.push({ source, target, type });
+    const source = idByName.get(fromName)
+    const target = idByName.get(toName)
+    if (source === undefined || target === undefined) {
+      continue
     }
+    const type = typeof edge.type === "string" ? edge.type : ""
+    if (type.length === 0) {
+      continue
+    }
+    const key = `${source}>${target}:${type}`
+    if (drawn.has(key)) {
+      continue
+    }
+    drawn.add(key)
+    found.push({ source, target, type })
+  }
 
-    found.sort((a, b) =>
-        (a.source - b.source)
-        || (a.target - b.target)
-        || compareText(a.type, b.type));
+  found.sort(
+    (a, b) =>
+      a.source - b.source || a.target - b.target || compareText(a.type, b.type),
+  )
 
-    return found.map((edge) => {
-        const key = pairKey(edge.source, edge.target);
-        const used = lanes.get(key) ?? 0;
-        lanes.set(key, used + 1);
-        return used === 0 ? edge : { ...edge, offset: used * HIERARCHY_LANE_SPACING };
-    });
+  return found.map((edge) => {
+    const key = pairKey(edge.source, edge.target)
+    const used = lanes.get(key) ?? 0
+    lanes.set(key, used + 1)
+    return used === 0
+      ? edge
+      : { ...edge, offset: used * HIERARCHY_LANE_SPACING }
+  })
 }
 
 /**
@@ -540,29 +559,43 @@ export function hierarchyIndexEdges(
  * feste Zuschlag schnitt "django-demo · detached HEAD" links am Rand ab. Ohne
  * `labelWidth` gilt der feste Zuschlag wie bisher.
  */
-export function hierarchyFrame(projection: HierarchyProjection, labelWidth?: (placement: HierarchyPlacement) => number): FrameBox {
-    if (projection.placements.length === 0) {
-        return { centerX: 0, centerY: 0, width: HIERARCHY_COLUMN_WIDTH, height: HIERARCHY_ROW_HEIGHT };
-    }
-    let left = Infinity;
-    let right = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const placement of projection.placements) {
-        const reach = labelWidth === undefined ? HIERARCHY_LABEL_PAD_X : Math.max(HIERARCHY_LABEL_PAD_X, labelWidth(placement) / 2 + HIERARCHY_LABEL_MARGIN_X);
-        left = Math.min(left, placement.x - reach);
-        right = Math.max(right, placement.x + reach);
-        minY = Math.min(minY, placement.y);
-        maxY = Math.max(maxY, placement.y);
-    }
-    const bottom = minY - HIERARCHY_LABEL_PAD_BOTTOM;
-    const top = maxY + HIERARCHY_LABEL_PAD_TOP;
+export function hierarchyFrame(
+  projection: HierarchyProjection,
+  labelWidth?: (placement: HierarchyPlacement) => number,
+): FrameBox {
+  if (projection.placements.length === 0) {
     return {
-        centerX: (left + right) / 2,
-        centerY: (bottom + top) / 2,
-        width: right - left,
-        height: top - bottom,
-    };
+      centerX: 0,
+      centerY: 0,
+      width: HIERARCHY_COLUMN_WIDTH,
+      height: HIERARCHY_ROW_HEIGHT,
+    }
+  }
+  let left = Infinity
+  let right = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const placement of projection.placements) {
+    const reach =
+      labelWidth === undefined
+        ? HIERARCHY_LABEL_PAD_X
+        : Math.max(
+            HIERARCHY_LABEL_PAD_X,
+            labelWidth(placement) / 2 + HIERARCHY_LABEL_MARGIN_X,
+          )
+    left = Math.min(left, placement.x - reach)
+    right = Math.max(right, placement.x + reach)
+    minY = Math.min(minY, placement.y)
+    maxY = Math.max(maxY, placement.y)
+  }
+  const bottom = minY - HIERARCHY_LABEL_PAD_BOTTOM
+  const top = maxY + HIERARCHY_LABEL_PAD_TOP
+  return {
+    centerX: (left + right) / 2,
+    centerY: (bottom + top) / 2,
+    width: right - left,
+    height: top - bottom,
+  }
 }
 
 /**
@@ -573,7 +606,7 @@ export function hierarchyFrame(projection: HierarchyProjection, labelWidth?: (pl
  * daraus entsteht derselbe Vorwaerts-Closure mit denselben Grenzen, aber es ist
  * kein Spaziergang, und niemand hat einen Einstieg gewaehlt.
  */
-export type HierarchyRootOrigin = 'walk' | 'focus' | 'file';
+export type HierarchyRootOrigin = "walk" | "focus" | "file"
 
 /**
  * Was ueber dem Bild steht.
@@ -598,15 +631,19 @@ export type HierarchyRootOrigin = 'walk' | 'focus' | 'file';
  * wird.
  */
 export function hierarchyHeadline(
-    projection: HierarchyProjection,
-    origin: HierarchyRootOrigin = 'walk',
+  projection: HierarchyProjection,
+  origin: HierarchyRootOrigin = "walk",
 ): string {
-    const head =
-        `hierarchy of ${projection.rootName}${origin === 'focus' ? ' (in focus)' : ''}: `
-        + `${projection.symbols} ${projection.symbols === 1 ? 'symbol' : 'symbols'}, `
-        + `depth ${projection.depth}`;
-    const cap = capNote(projection.truncated, projection.cap, projection.walkDepth);
-    return cap.length === 0 ? head : `${head}; ${cap}`;
+  const head =
+    `hierarchy of ${projection.rootName}${origin === "focus" ? " (in focus)" : ""}: ` +
+    `${projection.symbols} ${projection.symbols === 1 ? "symbol" : "symbols"}, ` +
+    `depth ${projection.depth}`
+  const cap = capNote(
+    projection.truncated,
+    projection.cap,
+    projection.walkDepth,
+  )
+  return cap.length === 0 ? head : `${head}; ${cap}`
 }
 
 /**
@@ -627,7 +664,12 @@ export function hierarchyHeadline(
  * ging dem Bild darunter ab: der Anteil der Szene am Panel fiel von 0.68 auf
  * 0.60, also auf die Grenze, die W5c dafuer gezogen hat.
  */
-export function hierarchyEdgeNote(walkEdges: number, indexEdges: number): string {
-    return `${walkEdges} ${walkEdges === 1 ? 'call' : 'calls'} from the walk, `
-        + `${indexEdges} ${indexEdges === 1 ? 'link' : 'links'} from the index`;
+export function hierarchyEdgeNote(
+  walkEdges: number,
+  indexEdges: number,
+): string {
+  return (
+    `${walkEdges} ${walkEdges === 1 ? "call" : "calls"} from the walk, ` +
+    `${indexEdges} ${indexEdges === 1 ? "link" : "links"} from the index`
+  )
 }

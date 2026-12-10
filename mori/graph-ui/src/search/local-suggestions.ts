@@ -42,42 +42,45 @@
  * waere eine erfundene Symbolart.
  */
 
-import type { CodeAtlasSymbolKind } from '../core/focus-protocol';
-import type { SymbolSearchHit } from '../core/intelligence-provider';
-import type { RankedHit } from './semantic-search';
-import { rankHits } from './semantic-search';
-import { fileQueryPath } from './path-query';
+import type { CodeAtlasSymbolKind } from "../core/focus-protocol"
+import type { SymbolSearchHit } from "../core/intelligence-provider"
+import { fileQueryPath } from "./path-query"
+import type { RankedHit } from "./semantic-search"
+import { rankHits } from "./semantic-search"
 
 /** Wie viele Sofort-Vorschlaege hoechstens gerechnet werden. */
-export const MAX_LOCAL_SUGGESTIONS = 10;
+export const MAX_LOCAL_SUGGESTIONS = 10
 
 /** Was der Browser schon geladen hat, in der Form, die diese Datei braucht. */
 export interface LocalIndex {
-    /** Symbole aus dem Layout der Galaxie. */
-    symbols: readonly SymbolSearchHit[];
-    /** Dateipfade aus dem Baum, workspace-relativ. */
-    files: readonly string[];
+  /** Symbole aus dem Layout der Galaxie. */
+  symbols: readonly SymbolSearchHit[]
+  /** Dateipfade aus dem Baum, workspace-relativ. */
+  files: readonly string[]
 }
 
 /** Nichts geladen. Als benannte Konstante, damit sie eine stabile Referenz ist. */
-export const EMPTY_LOCAL_INDEX: LocalIndex = { symbols: [], files: [] };
+export const EMPTY_LOCAL_INDEX: LocalIndex = { symbols: [], files: [] }
 
 /** Settle an index reply while retaining the provenance of displayed rows. */
-export function settledSearchHits(indexed: RankedHit[], loaded: RankedHit[]): {
-    hits: RankedHit[];
-    source: 'index' | 'loaded';
+export function settledSearchHits(
+  indexed: RankedHit[],
+  loaded: RankedHit[],
+): {
+  hits: RankedHit[]
+  source: "index" | "loaded"
 } {
-    if (loaded[0]?.pathMatch === 'file' && indexed[0]?.pathMatch !== 'file') {
-        return { hits: loaded, source: 'loaded' };
-    }
-    if (indexed.length === 0 && loaded.length > 0) {
-        return { hits: loaded, source: 'loaded' };
-    }
-    return { hits: indexed, source: 'index' };
+  if (loaded[0]?.pathMatch === "file" && indexed[0]?.pathMatch !== "file") {
+    return { hits: loaded, source: "loaded" }
+  }
+  if (indexed.length === 0 && loaded.length > 0) {
+    return { hits: loaded, source: "loaded" }
+  }
+  return { hits: indexed, source: "index" }
 }
 
 /** Die Art, die eine Datei aus dem Baum bekommt. Siehe Kopf, letzter Abschnitt. */
-export const FILE_CANDIDATE_KIND: CodeAtlasSymbolKind = 'unknown';
+export const FILE_CANDIDATE_KIND: CodeAtlasSymbolKind = "unknown"
 
 /**
  * Der Name, unter dem eine Datei als Kandidat auftritt: ihr Basisname ohne die
@@ -88,24 +91,24 @@ export const FILE_CANDIDATE_KIND: CodeAtlasSymbolKind = 'unknown';
  * `isNavigable` als Dublette verworfen wuerde.
  */
 export function fileStem(path: string): string {
-    const base = path.split('/').pop() ?? '';
-    const dot = base.lastIndexOf('.');
-    return dot > 0 ? base.slice(0, dot) : base;
+  const base = path.split("/").pop() ?? ""
+  const dot = base.lastIndexOf(".")
+  return dot > 0 ? base.slice(0, dot) : base
 }
 
 /** Die Kandidaten, die die Dateien des Baums beitragen. */
 export function fileCandidates(files: readonly string[]): SymbolSearchHit[] {
-    const seen = new Set<string>();
-    const out: SymbolSearchHit[] = [];
-    for (const path of files) {
-        const name = fileStem(path);
-        if (name.length === 0 || seen.has(path)) {
-            continue;
-        }
-        seen.add(path);
-        out.push({ name, kind: FILE_CANDIDATE_KIND, filePath: path });
+  const seen = new Set<string>()
+  const out: SymbolSearchHit[] = []
+  for (const path of files) {
+    const name = fileStem(path)
+    if (name.length === 0 || seen.has(path)) {
+      continue
     }
-    return out;
+    seen.add(path)
+    out.push({ name, kind: FILE_CANDIDATE_KIND, filePath: path })
+  }
+  return out
 }
 
 /**
@@ -117,7 +120,7 @@ export function fileCandidates(files: readonly string[]): SymbolSearchHit[] {
  * Produkt hat.
  */
 export function localCandidates(index: LocalIndex): SymbolSearchHit[] {
-    return [...index.symbols, ...fileCandidates(index.files)];
+  return [...index.symbols, ...fileCandidates(index.files)]
 }
 
 /** Rank the immediate local/cache pool without substituting a different file.
@@ -126,13 +129,16 @@ export function localCandidates(index: LocalIndex): SymbolSearchHit[] {
  * cannot open an unrelated token match while that exact request is in flight.
  */
 export function rankLocalCandidates(
-    candidates: readonly SymbolSearchHit[], query: string,
-    fanInOf: (hit: SymbolSearchHit) => number = () => 0,
-    limit: number = MAX_LOCAL_SUGGESTIONS,
+  candidates: readonly SymbolSearchHit[],
+  query: string,
+  fanInOf: (hit: SymbolSearchHit) => number = () => 0,
+  limit: number = MAX_LOCAL_SUGGESTIONS,
 ): RankedHit[] {
-    const path = fileQueryPath(query);
-    const eligible = path ? candidates.filter(hit => hit.filePath === path) : candidates;
-    return rankHits(eligible, query, fanInOf).slice(0, limit);
+  const path = fileQueryPath(query)
+  const eligible = path
+    ? candidates.filter((hit) => hit.filePath === path)
+    : candidates
+  return rankHits(eligible, query, fanInOf).slice(0, limit)
 }
 
 /**
@@ -142,13 +148,13 @@ export function rankLocalCandidates(
  * Kommandozeile zeigt dann, dass gesucht wird, statt eine Zeile zu erfinden.
  */
 export function localSuggestions(
-    index: LocalIndex,
-    query: string,
-    fanInOf: (hit: SymbolSearchHit) => number = () => 0,
-    limit: number = MAX_LOCAL_SUGGESTIONS,
+  index: LocalIndex,
+  query: string,
+  fanInOf: (hit: SymbolSearchHit) => number = () => 0,
+  limit: number = MAX_LOCAL_SUGGESTIONS,
 ): RankedHit[] {
-    if (index.symbols.length === 0 && index.files.length === 0) {
-        return [];
-    }
-    return rankLocalCandidates(localCandidates(index), query, fanInOf, limit);
+  if (index.symbols.length === 0 && index.files.length === 0) {
+    return []
+  }
+  return rankLocalCandidates(localCandidates(index), query, fanInOf, limit)
 }

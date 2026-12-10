@@ -15,22 +15,22 @@
  * Opt-out ist der Zweifel die Abwesenheit.
  */
 
-import type { KeyValueStore } from '../checklist/understanding-store';
+import type { KeyValueStore } from "../checklist/understanding-store"
 
 /** Praefix des Schluessels, unter dem die Praeferenz eines Projekts liegt. */
-export const LLM_KEY_PREFIX = 'atlas-llm:';
+export const LLM_KEY_PREFIX = "atlas-llm:"
 
 /** Der Schluessel, unter dem die Praeferenz eines Projekts liegt. */
 export function llmKey(project: string): string {
-    return `${LLM_KEY_PREFIX}${project}`;
+  return `${LLM_KEY_PREFIX}${project}`
 }
 
 /** Was gespeichert wird. Ein Feld, weil es genau eine Entscheidung ist. */
 export interface LlmPreference {
-    on: boolean;
+  on: boolean
 }
 
-const OFF: LlmPreference = { on: false };
+const OFF: LlmPreference = { on: false }
 
 /**
  * Was dieser Browser fuer dieses Projekt eingestellt hat.
@@ -40,43 +40,46 @@ const OFF: LlmPreference = { on: false };
  * Leser, der seinen Schalter noch einmal umlegt; der Preis der Gegenrichtung
  * waere ein Prozess, den niemand angefordert hat.
  */
-export function readLlmPreference(store: KeyValueStore, project: string): LlmPreference {
-    if (project.length === 0) {
-        return OFF;
-    }
-    let raw: string | null;
-    try {
-        raw = store.getItem(llmKey(project));
-    } catch {
-        return OFF;
-    }
-    if (raw === null) {
-        return OFF;
-    }
-    try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        return { on: parsed['on'] === true };
-    } catch {
-        return OFF;
-    }
+export function readLlmPreference(
+  store: KeyValueStore,
+  project: string,
+): LlmPreference {
+  if (project.length === 0) {
+    return OFF
+  }
+  let raw: string | null
+  try {
+    raw = store.getItem(llmKey(project))
+  } catch {
+    return OFF
+  }
+  if (raw === null) {
+    return OFF
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return { on: parsed["on"] === true }
+  } catch {
+    return OFF
+  }
 }
 
 /** Die Praeferenz setzen. Liefert, was jetzt gilt. */
 export function recordLlmPreference(
-    store: KeyValueStore,
-    project: string,
-    on: boolean,
+  store: KeyValueStore,
+  project: string,
+  on: boolean,
 ): LlmPreference {
-    const preference: LlmPreference = { on };
-    if (project.length === 0) {
-        return preference;
-    }
-    try {
-        store.setItem(llmKey(project), JSON.stringify(preference));
-    } catch {
-        // Ein verweigerter Speicher kostet den Leser das erneute Umlegen beim
-        // naechsten Laden. Das ist ein besserer Ausgang als ein Schalter, der
-        // sich nicht bewegt, weil das Merken nicht ging.
-    }
-    return preference;
+  const preference: LlmPreference = { on }
+  if (project.length === 0) {
+    return preference
+  }
+  try {
+    store.setItem(llmKey(project), JSON.stringify(preference))
+  } catch {
+    // Ein verweigerter Speicher kostet den Leser das erneute Umlegen beim
+    // naechsten Laden. Das ist ein besserer Ausgang als ein Schalter, der
+    // sich nicht bewegt, weil das Merken nicht ging.
+  }
+  return preference
 }

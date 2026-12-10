@@ -1,14 +1,14 @@
 /// <reference types="vitest/config" />
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { defineConfig, type ProxyOptions } from 'vite';
-import react from '@vitejs/plugin-react';
-import { licenseBuildInventory } from './tools/license-build-inventory';
+import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import react from "@vitejs/plugin-react"
+import { defineConfig, type ProxyOptions } from "vite"
+import { licenseBuildInventory } from "./tools/license-build-inventory"
 
-const projectRoot = dirname(fileURLToPath(import.meta.url));
-const licenseInventory = licenseBuildInventory(projectRoot);
+const projectRoot = dirname(fileURLToPath(import.meta.url))
+const licenseInventory = licenseBuildInventory(projectRoot)
 
 /**
  * Der Versions-Chip der Kopfzeile, zur Buildzeit festgeschrieben.
@@ -24,22 +24,27 @@ const licenseInventory = licenseBuildInventory(projectRoot);
  * Arbeitsbaum, nicht "sauber".
  */
 function atlasVersion(): string {
-    const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as {
-        version?: string;
-    };
-    const version = typeof pkg.version === 'string' && pkg.version.length > 0 ? pkg.version : '0.0.0';
-    let dirty = '';
-    try {
-        const porcelain = execFileSync('git', ['status', '--porcelain'], {
-            cwd: projectRoot,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        dirty = porcelain.trim().length > 0 ? '-dirty' : '';
-    } catch {
-        dirty = '';
-    }
-    return `v${version}${dirty}`;
+  const pkg = JSON.parse(
+    readFileSync(join(projectRoot, "package.json"), "utf8"),
+  ) as {
+    version?: string
+  }
+  const version =
+    typeof pkg.version === "string" && pkg.version.length > 0
+      ? pkg.version
+      : "0.0.0"
+  let dirty = ""
+  try {
+    const porcelain = execFileSync("git", ["status", "--porcelain"], {
+      cwd: projectRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    dirty = porcelain.trim().length > 0 ? "-dirty" : ""
+  } catch {
+    dirty = ""
+  }
+  return `v${version}${dirty}`
 }
 
 /**
@@ -52,37 +57,38 @@ function atlasVersion(): string {
  * contract test (tests/test_ui_dev_proxy_security.sh) pins together with
  * the two literal origins below.
  */
-const uiBackendOrigin = 'http://127.0.0.1:9749';
-const devPort = 5173;
-const uiDevOrigins = new Set([
-  'http://127.0.0.1:5173',
-  'http://localhost:5173',
-]);
+const uiBackendOrigin = "http://127.0.0.1:9749"
+const devPort = 5173
+const uiDevOrigins = new Set(["http://127.0.0.1:5173", "http://localhost:5173"])
 
 const uiBackendProxy = (): ProxyOptions => ({
   target: uiBackendOrigin,
   changeOrigin: true,
   headers: { Origin: uiBackendOrigin },
   bypass(req, res) {
-    const origin = req.headers.origin;
-    if (res !== undefined && origin !== undefined && !uiDevOrigins.has(origin)) {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end('{"error":"forbidden origin"}');
-      return false;
+    const origin = req.headers.origin
+    if (
+      res !== undefined &&
+      origin !== undefined &&
+      !uiDevOrigins.has(origin)
+    ) {
+      res.writeHead(403, { "Content-Type": "application/json" })
+      res.end('{"error":"forbidden origin"}')
+      return false
     }
-    return undefined;
+    return undefined
   },
-});
+})
 
 export default defineConfig({
   plugins: [react(), licenseInventory.app],
-  worker: { format: 'es', plugins: licenseInventory.workers },
+  worker: { format: "es", plugins: licenseInventory.workers },
   define: {
     __ATLAS_VERSION__: JSON.stringify(atlasVersion()),
   },
   build: {
-    outDir: 'dist',
-    assetsDir: 'assets',
+    outDir: "dist",
+    assetsDir: "assets",
     sourcemap: false,
     // Monaco bringt viel mit. Der Deckel wird angehoben statt uebergangen,
     // damit eine echte Ueberraschung spaeter wieder auffaellt.
@@ -92,14 +98,14 @@ export default defineConfig({
     port: devPort,
     strictPort: true,
     proxy: {
-      '/rpc': uiBackendProxy(),
-      '/api': uiBackendProxy(),
+      "/rpc": uiBackendProxy(),
+      "/api": uiBackendProxy(),
     },
   },
   test: {
     // Standard ist node: Parser, Transport und IR sind reine Logik. Nur die
     // Render-Tests schalten per Docblock auf jsdom um.
-    environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'tools/**/*.test.mjs'],
+    environment: "node",
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "tools/**/*.test.mjs"],
   },
-});
+})

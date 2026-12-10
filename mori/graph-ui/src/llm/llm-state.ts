@@ -20,8 +20,8 @@
  * gefragt wird in dieser Spanne nichts.
  */
 
-import { blocksLlm } from './policy';
-import type { PolicyVerdict } from './policy';
+import { blocksLlm } from "./policy"
+import type { PolicyVerdict } from "./policy"
 
 /**
  * Was aus Policy und Praeferenz folgt.
@@ -29,18 +29,18 @@ import type { PolicyVerdict } from './policy';
  * `on` ist keine Lage des Sidecars, sondern die Erlaubnis, ihn zu fragen. Was
  * dabei herauskommt, sagt erst die Probe.
  */
-export type LlmMode = 'off' | 'on' | 'disabled-by-policy';
+export type LlmMode = "off" | "on" | "disabled-by-policy"
 
 /** Policy schlaegt Praeferenz, und eine unbeantwortete Policy schlaegt beide. */
 export function resolveLlmState(
-    verdict: PolicyVerdict | undefined,
-    preferenceOn: boolean,
+  verdict: PolicyVerdict | undefined,
+  preferenceOn: boolean,
 ): LlmMode {
-    if (verdict === undefined) {
-        return 'off';
-    }
-    if (blocksLlm(verdict)) {
-        return 'disabled-by-policy';
-    }
-    return preferenceOn ? 'on' : 'off';
+  if (verdict === undefined) {
+    return "off"
+  }
+  if (blocksLlm(verdict)) {
+    return "disabled-by-policy"
+  }
+  return preferenceOn ? "on" : "off"
 }

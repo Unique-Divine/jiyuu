@@ -240,9 +240,7 @@ describe("tg-sai health", () => {
         "⚠️ password_storage: plain text in profiles.json for corinne",
       )
       expect(result.lines).toContain("- password_storage (warning):")
-      expect(result.lines).toContain(
-        "  tg-sai profile migrate-password --run",
-      )
+      expect(result.lines).toContain("  tg-sai profile migrate-password --run")
       expect(result.lines.join("\n")).not.toContain("profile-password")
     })
   })

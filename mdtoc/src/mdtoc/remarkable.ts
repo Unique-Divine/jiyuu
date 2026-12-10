@@ -130,12 +130,16 @@ export class RemarkablePlus implements IRemarkable, RemarkableComponents {
     this.core.configure(presets)
   }
 
-  use = (plugin: Remarkable.Plugin, options?: RemarkableOptions): IRemarkable => {
+  use = (
+    plugin: Remarkable.Plugin,
+    options?: RemarkableOptions,
+  ): IRemarkable => {
     this.core.use(plugin, options)
     return this // Return `this` to allow for chaining.
   }
 
-  parse = (str: string, env?: RemarkableEnv): any[] => this.core.parse(str, env ?? {})
+  parse = (str: string, env?: RemarkableEnv): any[] =>
+    this.core.parse(str, env ?? {})
 
   render = (str: string, env?: RemarkableEnv): string =>
     this.core.render(str, env)

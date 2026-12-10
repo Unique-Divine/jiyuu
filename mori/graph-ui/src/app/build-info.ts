@@ -9,18 +9,18 @@
  * Fassung gehoeren soll, die es als Commit nicht gibt.
  */
 
-declare const __ATLAS_VERSION__: string;
+declare const __ATLAS_VERSION__: string
 
 /**
  * Was der Build zur Bauzeit ueber sich geschrieben hat: `v0.0.1`, `v0.0.1-dirty`
  * oder, ohne Vite, der Rueckfall. Er sagt `dev` statt eine Zahl zu erfinden.
  */
 const stamped: string =
-    typeof __ATLAS_VERSION__ === 'string' && __ATLAS_VERSION__.length > 0
-        ? __ATLAS_VERSION__
-        : 'v0.0.0-dev';
+  typeof __ATLAS_VERSION__ === "string" && __ATLAS_VERSION__.length > 0
+    ? __ATLAS_VERSION__
+    : "v0.0.0-dev"
 
-const dash = stamped.indexOf('-');
+const dash = stamped.indexOf("-")
 
 /**
  * Die Version allein, in der Form `v0.0.1`.
@@ -32,7 +32,8 @@ const dash = stamped.indexOf('-');
  * Arbeitsbaum, nicht ueber die Fassung. Die Aussage verschwindet nicht, sie
  * bekommt ihr eigenes Element daneben (`ATLAS_BUILD_SUFFIX`).
  */
-export const ATLAS_VERSION: string = dash === -1 ? stamped : stamped.slice(0, dash);
+export const ATLAS_VERSION: string =
+  dash === -1 ? stamped : stamped.slice(0, dash)
 
 /**
  * Der Zusatz hinter der Version: `dirty`, `dev`, oder leer.
@@ -41,4 +42,5 @@ export const ATLAS_VERSION: string = dash === -1 ? stamped : stamped.slice(0, da
  * git faellt der Zusatz beim Bauen schon weg (vite.config.ts), und dieses Modul
  * erfindet nichts dazu.
  */
-export const ATLAS_BUILD_SUFFIX: string = dash === -1 ? '' : stamped.slice(dash + 1);
+export const ATLAS_BUILD_SUFFIX: string =
+  dash === -1 ? "" : stamped.slice(dash + 1)

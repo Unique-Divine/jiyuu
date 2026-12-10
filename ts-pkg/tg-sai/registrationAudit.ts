@@ -48,7 +48,9 @@ export function registrationDiagnostics(input: RegistrationAuditInput) {
   if (status !== "admin") {
     blockers.push("SaiTeam_bot must be a chat administrator")
   } else if (!effectiveRights?.inviteUsers || !effectiveRights.pinMessages) {
-    blockers.push("SaiTeam_bot needs verified administrator invite and pin rights")
+    blockers.push(
+      "SaiTeam_bot needs verified administrator invite and pin rights",
+    )
   }
   if (chat.type === "supergroup") {
     const extra = adminFlags.filter(

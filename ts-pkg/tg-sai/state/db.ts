@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite"
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname, join } from "node:path"
-
 import { configDir, type ProfileStoreEnv } from "../profiles.ts"
 import {
   applyMigrations,
@@ -9,27 +8,13 @@ import {
   type Migration,
 } from "../telemetry/db.ts"
 // Embedded at bundle/run time so the published package carries the schema.
-import floodHoldMigrationSql from "./migrations/0001-flood-hold.sql" with {
-  type: "text",
-}
-import backgroundAddMigrationSql from "./migrations/0002-background-add.sql" with {
-  type: "text",
-}
-import backgroundPrivacyMigrationSql from "./migrations/0003-background-privacy.sql" with {
-  type: "text",
-}
-import memberAddMigrationSql from "./migrations/0004-member-add.sql" with {
-  type: "text",
-}
-import memberAddUncertainMigrationSql from "./migrations/0005-member-add-uncertain.sql" with {
-  type: "text",
-}
-import poolFillMigrationSql from "./migrations/0006-pool-fill.sql" with {
-  type: "text",
-}
-import poolRegisterRetryMigrationSql from "./migrations/0007-pool-register-retry.sql" with {
-  type: "text",
-}
+import floodHoldMigrationSql from "./migrations/0001-flood-hold.sql" with { type: "text" }
+import backgroundAddMigrationSql from "./migrations/0002-background-add.sql" with { type: "text" }
+import backgroundPrivacyMigrationSql from "./migrations/0003-background-privacy.sql" with { type: "text" }
+import memberAddMigrationSql from "./migrations/0004-member-add.sql" with { type: "text" }
+import memberAddUncertainMigrationSql from "./migrations/0005-member-add-uncertain.sql" with { type: "text" }
+import poolFillMigrationSql from "./migrations/0006-pool-fill.sql" with { type: "text" }
+import poolRegisterRetryMigrationSql from "./migrations/0007-pool-register-retry.sql" with { type: "text" }
 
 export const STATE_DB_FILE = "state.db"
 export const STATE_DIR_MODE = 0o700

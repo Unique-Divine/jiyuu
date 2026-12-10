@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { MtcuteError, MtTimeoutError, tl } from "@mtcute/bun"
-
 import {
   backgroundEnqueue,
   drainBackgroundOnce,
   recordingMemberAdds,
 } from "./backgroundWorker"
 import type { TelegramProvisioner } from "./provisioning"
-import { HoldError } from "./state/guard"
 import {
   BackgroundQueue,
   MAX_BACKGROUND_ATTEMPTS,
@@ -15,6 +13,7 @@ import {
 } from "./state/background"
 import type { BackgroundPacing } from "./state/background"
 import { openStateDb } from "./state/db"
+import { HoldError } from "./state/guard"
 import { HoldStore } from "./state/holds"
 
 const ACCOUNT = 8274304175
@@ -133,7 +132,10 @@ describe("background drain", () => {
     })
     f.enqueue([1, 2])
     const result = await f.drain()
-    expect(result).toMatchObject({ state: "deferred", error: "FLOOD_WAIT_7200" })
+    expect(result).toMatchObject({
+      state: "deferred",
+      error: "FLOOD_WAIT_7200",
+    })
     expect(result.nextAtMs!).toBeGreaterThanOrEqual(NOW + 7_200_000)
     expect(f.calls).toEqual(["connect", "approve:1"])
     expect(f.queue.addsToday(NOW)).toBe(0)
@@ -559,7 +561,8 @@ describe("background drain", () => {
       add: async (_chat: number, userId: number) => {
         if (userId === 2) throw { text: "USER_PRIVACY_RESTRICTED", code: 403 }
         if (userId === 3) throw { text: "USER_CHANNELS_TOO_MUCH", code: 400 }
-        if (userId === 4) throw { text: "FLOOD_WAIT_%d", seconds: 60, code: 420 }
+        if (userId === 4)
+          throw { text: "FLOOD_WAIT_%d", seconds: 60, code: 420 }
       },
       addMany: async (_chat: number, userIds: number[]) =>
         userIds.filter((id) => id === 12),

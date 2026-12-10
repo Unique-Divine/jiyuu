@@ -43,10 +43,14 @@
  * bound below is what keeps a button press cheap.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { ClosureEdge } from '../provider/closure';
-import type { ClosureDocument, PseudocodeDocument, PseudocodeLine } from './pseudocode-builder';
-import { identityOf } from './pseudocode-builder';
+import type { SymbolRef } from "../core/focus-protocol"
+import type { ClosureEdge } from "../provider/closure"
+import type {
+  ClosureDocument,
+  PseudocodeDocument,
+  PseudocodeLine,
+} from "./pseudocode-builder"
+import { identityOf } from "./pseudocode-builder"
 
 /**
  * How many nodes the unfolded walk may hold.
@@ -55,14 +59,14 @@ import { identityOf } from './pseudocode-builder';
  * by the rule that says so inside it rather than by this one, and far below the
  * point where unfolding a dense closure costs anything a reader would notice.
  */
-export const FLOW_NODE_CAP = 60;
+export const FLOW_NODE_CAP = 60
 
 /** The badges a closure can support, which is the cycle and nothing else. */
 export interface FlowBadges {
-    cycle?: boolean;
-    /** Never set here; present so the shape matches what the reference walks. */
-    isTest?: boolean;
-    construction?: boolean;
+  cycle?: boolean
+  /** Never set here; present so the shape matches what the reference walks. */
+  isTest?: boolean
+  construction?: boolean
 }
 
 /**
@@ -73,15 +77,15 @@ export interface FlowBadges {
  * whether a symbol is test code, so nothing here claims to have.
  */
 export interface FlowNode {
-    kind: 'symbol';
-    id: string;
-    ref: SymbolRef;
-    badges: FlowBadges;
-    /** Distance from the root in invocation steps. A direct neighbour is 1. */
-    depth: number;
-    /** Qualified names from the root down to and including this node. */
-    path: readonly string[];
-    enriched: boolean;
+  kind: "symbol"
+  id: string
+  ref: SymbolRef
+  badges: FlowBadges
+  /** Distance from the root in invocation steps. A direct neighbour is 1. */
+  depth: number
+  /** Qualified names from the root down to and including this node. */
+  path: readonly string[]
+  enriched: boolean
 }
 
 /**
@@ -94,69 +98,69 @@ export interface FlowNode {
  * timeline of calls and not a set of symbols.
  */
 export function flowNodes(closure: ClosureDocument): FlowNode[] {
-    const symbols = new Map<string, SymbolRef>();
-    for (const symbol of closure.symbols) {
-        symbols.set(identityOf(symbol), symbol);
-    }
-    const outgoing = adjacencyOf(closure.edges);
-    const out: FlowNode[] = [];
-    const rootKey = identityOf(closure.root);
+  const symbols = new Map<string, SymbolRef>()
+  for (const symbol of closure.symbols) {
+    symbols.set(identityOf(symbol), symbol)
+  }
+  const outgoing = adjacencyOf(closure.edges)
+  const out: FlowNode[] = []
+  const rootKey = identityOf(closure.root)
 
-    const walk = (from: string, path: readonly string[], depth: number): void => {
-        for (const to of outgoing.get(from) ?? []) {
-            if (out.length >= FLOW_NODE_CAP) {
-                return;
-            }
-            const ref = symbols.get(to);
-            if (ref === undefined) {
-                continue;
-            }
-            const cycle = path.includes(to);
-            const next = cycle ? path : [...path, to];
-            out.push({
-                kind: 'symbol',
-                id: `flow.${out.length}`,
-                ref,
-                badges: cycle ? { cycle: true } : {},
-                depth,
-                path: next,
-                // Nothing here looked up whether the symbol is test code or
-                // whether the step constructs a class, so nothing here claims to
-                // have. The badges a closure can support are the cycle and
-                // nothing else.
-                enriched: false,
-            });
-            if (!cycle) {
-                walk(to, next, depth + 1);
-            }
-        }
-    };
-    walk(rootKey, [rootKey], 1);
-    return out;
+  const walk = (from: string, path: readonly string[], depth: number): void => {
+    for (const to of outgoing.get(from) ?? []) {
+      if (out.length >= FLOW_NODE_CAP) {
+        return
+      }
+      const ref = symbols.get(to)
+      if (ref === undefined) {
+        continue
+      }
+      const cycle = path.includes(to)
+      const next = cycle ? path : [...path, to]
+      out.push({
+        kind: "symbol",
+        id: `flow.${out.length}`,
+        ref,
+        badges: cycle ? { cycle: true } : {},
+        depth,
+        path: next,
+        // Nothing here looked up whether the symbol is test code or
+        // whether the step constructs a class, so nothing here claims to
+        // have. The badges a closure can support are the cycle and
+        // nothing else.
+        enriched: false,
+      })
+      if (!cycle) {
+        walk(to, next, depth + 1)
+      }
+    }
+  }
+  walk(rootKey, [rootKey], 1)
+  return out
 }
 
 /** Which symbols each symbol calls, in the order the walk recorded, deduplicated. */
 function adjacencyOf(edges: readonly ClosureEdge[]): Map<string, string[]> {
-    const out = new Map<string, string[]>();
-    const seen = new Set<string>();
-    for (const edge of edges) {
-        const pair = `${edge.from} ${edge.to}`;
-        if (seen.has(pair)) {
-            continue;
-        }
-        seen.add(pair);
-        const list = out.get(edge.from) ?? [];
-        list.push(edge.to);
-        out.set(edge.from, list);
+  const out = new Map<string, string[]>()
+  const seen = new Set<string>()
+  for (const edge of edges) {
+    const pair = `${edge.from} ${edge.to}`
+    if (seen.has(pair)) {
+      continue
     }
-    return out;
+    seen.add(pair)
+    const list = out.get(edge.from) ?? []
+    list.push(edge.to)
+    out.set(edge.from, list)
+  }
+  return out
 }
 
 /** One walkable step of the explainer: a numbered line, and where it sits in the block. */
 export interface FlowStep {
-    /** Index of the line inside {@link PseudocodeDocument.lines}. */
-    lineIndex: number;
-    line: PseudocodeLine;
+  /** Index of the line inside {@link PseudocodeDocument.lines}. */
+  lineIndex: number
+  line: PseudocodeLine
 }
 
 /**
@@ -167,21 +171,21 @@ export interface FlowStep {
  * would be Prev/Next walking through the furniture.
  */
 export function flowSteps(document: PseudocodeDocument): FlowStep[] {
-    const out: FlowStep[] = [];
-    document.lines.forEach((line, lineIndex) => {
-        if (line.order !== undefined) {
-            out.push({ lineIndex, line });
-        }
-    });
-    return out;
+  const out: FlowStep[] = []
+  document.lines.forEach((line, lineIndex) => {
+    if (line.order !== undefined) {
+      out.push({ lineIndex, line })
+    }
+  })
+  return out
 }
 
 /** What one step lights up in the drawing. */
 export interface FlowHighlight {
-    /** The lifeline: the file the step's target is declared in. */
-    participant?: string;
-    /** The arrow: the name the drawing puts on it, which is the target's own name. */
-    message?: string;
+  /** The lifeline: the file the step's target is declared in. */
+  participant?: string
+  /** The arrow: the name the drawing puts on it, which is the target's own name. */
+  message?: string
 }
 
 /**
@@ -199,22 +203,28 @@ export interface FlowHighlight {
  * highlight; the editor still follows it, which is where that fact lives.
  */
 export function flowHighlightOf(line: PseudocodeLine): FlowHighlight {
-    if (line.kind !== 'step') {
-        return {};
-    }
-    // Sanitised exactly as the builder sanitises them, so what is compared is
-    // the string the drawing actually holds rather than the one the fact did.
-    return {
-        participant: line.targetFile === undefined ? undefined : sanitizeLabel(baseNameOf(line.targetFile)),
-        message: line.targetName === undefined ? undefined : sanitizeLabel(line.targetName),
-    };
+  if (line.kind !== "step") {
+    return {}
+  }
+  // Sanitised exactly as the builder sanitises them, so what is compared is
+  // the string the drawing actually holds rather than the one the fact did.
+  return {
+    participant:
+      line.targetFile === undefined
+        ? undefined
+        : sanitizeLabel(baseNameOf(line.targetFile)),
+    message:
+      line.targetName === undefined
+        ? undefined
+        : sanitizeLabel(line.targetName),
+  }
 }
 
 /** The last path segment of a URI, which is what a lifeline is labelled with. */
 export function baseNameOf(uri: string): string {
-    const path = uri.split('?')[0].split('#')[0];
-    const segments = path.split('/');
-    return segments[segments.length - 1] || path;
+  const path = uri.split("?")[0].split("#")[0]
+  const segments = path.split("/")
+  return segments[segments.length - 1] || path
 }
 
 // ---------------------------------------------------------------------------
@@ -222,7 +232,7 @@ export function baseNameOf(uri: string): string {
 // ---------------------------------------------------------------------------
 
 /** Longest label drawn. A longer one is cut rather than allowed to widen a box off screen. */
-export const LABEL_CAP = 60;
+export const LABEL_CAP = 60
 
 /**
  * A label the box will render rather than choke on.
@@ -240,42 +250,44 @@ export const LABEL_CAP = 60;
  * silently stops matching.
  */
 export function sanitizeLabel(text: string): string {
-    const flattened = text
-        // A newline inside a label ends the statement it sits in, and every
-        // other control character is invisible in the drawing and confusing in
-        // the source, so the whole range becomes one space.
-        .replace(/[\u0000-\u001F\u007F]+/g, ' ')
-        .replace(/["'`;#<>[\]{}|]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    return flattened.length > LABEL_CAP ? `${flattened.slice(0, LABEL_CAP - 1).trimEnd()}.` : flattened;
+  const flattened = text
+    // A newline inside a label ends the statement it sits in, and every
+    // other control character is invisible in the drawing and confusing in
+    // the source, so the whole range becomes one space.
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    .replace(/["'`;#<>[\]{}|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return flattened.length > LABEL_CAP
+    ? `${flattened.slice(0, LABEL_CAP - 1).trimEnd()}.`
+    : flattened
 }
 
 /** How many lifelines one sequence box draws before the rest are left out. */
-export const SEQUENCE_PARTICIPANT_CAP = 12;
+export const SEQUENCE_PARTICIPANT_CAP = 12
 
 /** How many arrows one sequence box draws before the rest are left out. */
-export const SEQUENCE_INTERACTION_CAP = 25;
+export const SEQUENCE_INTERACTION_CAP = 25
 
 /** One arrow of the box: who calls whom, under which name. */
 export interface FlowInteraction {
-    /** Lifeline label the arrow leaves. */
-    from: string;
-    /** Lifeline label the arrow arrives at. */
-    to: string;
-    /** The name on the arrow, which is the callee's own name, sanitised. */
-    message: string;
-    /** True when this arrow closes a chain the walk had already been through. */
-    cycle: boolean;
+  /** Lifeline label the arrow leaves. */
+  from: string
+  /** Lifeline label the arrow arrives at. */
+  to: string
+  /** The name on the arrow, which is the callee's own name, sanitised. */
+  message: string
+  /** True when this arrow closes a chain the walk had already been through. */
+  cycle: boolean
 }
 
 /** One walk, as the box draws it. */
 export interface FlowSequence {
-    /** Lifeline labels in the order the columns stand, the root first. */
-    participants: string[];
-    interactions: FlowInteraction[];
-    /** Arrows a bound left out. Zero when nothing was left out. */
-    omitted: number;
+  /** Lifeline labels in the order the columns stand, the root first. */
+  participants: string[]
+  interactions: FlowInteraction[]
+  /** Arrows a bound left out. Zero when nothing was left out. */
+  omitted: number
 }
 
 /**
@@ -302,55 +314,64 @@ export interface FlowSequence {
  * out as well, so the box is always a connected part of the walk rather than a
  * set of arrows starting nowhere.
  */
-export function flowSequence(rootLabel: string, nodes: readonly FlowNode[]): FlowSequence {
-    const participants: string[] = [];
-    const seen = new Set<string>();
-    const add = (label: string): void => {
-        if (!seen.has(label)) {
-            seen.add(label);
-            participants.push(label);
-        }
-    };
-    const root = sanitizeLabel(rootLabel) || 'root';
-    add(root);
-
-    /** The lifeline each depth is currently drawn at. Undefined where a cap cut the branch. */
-    const callerAt: (string | undefined)[] = [root];
-    const interactions: FlowInteraction[] = [];
-    let omitted = 0;
-
-    for (const node of nodes) {
-        if (node.depth < 1) {
-            continue;
-        }
-        const caller = callerAt[node.depth - 1];
-        const callee = moduleLabel(node);
-        const room = seen.has(callee) || seen.size < SEQUENCE_PARTICIPANT_CAP;
-        if (caller === undefined || interactions.length >= SEQUENCE_INTERACTION_CAP || !room) {
-            omitted += 1;
-            callerAt[node.depth] = undefined;
-            continue;
-        }
-        add(callee);
-        interactions.push({
-            from: caller,
-            to: callee,
-            message: sanitizeLabel(node.ref.name) || callee,
-            cycle: node.badges.cycle === true,
-        });
-        callerAt[node.depth] = callee;
+export function flowSequence(
+  rootLabel: string,
+  nodes: readonly FlowNode[],
+): FlowSequence {
+  const participants: string[] = []
+  const seen = new Set<string>()
+  const add = (label: string): void => {
+    if (!seen.has(label)) {
+      seen.add(label)
+      participants.push(label)
     }
+  }
+  const root = sanitizeLabel(rootLabel) || "root"
+  add(root)
 
-    return { participants, interactions, omitted };
+  /** The lifeline each depth is currently drawn at. Undefined where a cap cut the branch. */
+  const callerAt: (string | undefined)[] = [root]
+  const interactions: FlowInteraction[] = []
+  let omitted = 0
+
+  for (const node of nodes) {
+    if (node.depth < 1) {
+      continue
+    }
+    const caller = callerAt[node.depth - 1]
+    const callee = moduleLabel(node)
+    const room = seen.has(callee) || seen.size < SEQUENCE_PARTICIPANT_CAP
+    if (
+      caller === undefined ||
+      interactions.length >= SEQUENCE_INTERACTION_CAP ||
+      !room
+    ) {
+      omitted += 1
+      callerAt[node.depth] = undefined
+      continue
+    }
+    add(callee)
+    interactions.push({
+      from: caller,
+      to: callee,
+      message: sanitizeLabel(node.ref.name) || callee,
+      cycle: node.badges.cycle === true,
+    })
+    callerAt[node.depth] = callee
+  }
+
+  return { participants, interactions, omitted }
 }
 
 /** The lifeline one node is drawn on: its file, or its own name when it has no file. */
 export function moduleLabel(node: FlowNode): string {
-    const uri = node.ref.uri;
-    if (uri.length === 0) {
-        return sanitizeLabel(node.ref.name) || 'unknown';
-    }
-    return sanitizeLabel(baseNameOf(uri)) || sanitizeLabel(node.ref.name) || 'unknown';
+  const uri = node.ref.uri
+  if (uri.length === 0) {
+    return sanitizeLabel(node.ref.name) || "unknown"
+  }
+  return (
+    sanitizeLabel(baseNameOf(uri)) || sanitizeLabel(node.ref.name) || "unknown"
+  )
 }
 
 /**
@@ -362,12 +383,16 @@ export function moduleLabel(node: FlowNode): string {
  * bounds left out of the picture. The caller says so rather than colouring an
  * arbitrary arrow.
  */
-export function flowArrowFor(sequence: FlowSequence, line: PseudocodeLine): number {
-    const highlight = flowHighlightOf(line);
-    if (highlight.participant === undefined || highlight.message === undefined) {
-        return -1;
-    }
-    return sequence.interactions.findIndex(
-        (arrow) => arrow.to === highlight.participant && arrow.message === highlight.message,
-    );
+export function flowArrowFor(
+  sequence: FlowSequence,
+  line: PseudocodeLine,
+): number {
+  const highlight = flowHighlightOf(line)
+  if (highlight.participant === undefined || highlight.message === undefined) {
+    return -1
+  }
+  return sequence.interactions.findIndex(
+    (arrow) =>
+      arrow.to === highlight.participant && arrow.message === highlight.message,
+  )
 }

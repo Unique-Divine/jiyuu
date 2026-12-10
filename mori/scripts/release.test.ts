@@ -2,22 +2,21 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
 import {
   assetName,
   checkTag,
   formatChecksums,
-  type GhRelease,
   main,
   parseVersion,
   prepare,
   publish,
   releaseAssets,
   releasePlan,
-  type Runner,
   sha256File,
-  type Target,
   versionFromTag,
+  type GhRelease,
+  type Runner,
+  type Target,
 } from "./release"
 
 const COMMIT = "a".repeat(40)
@@ -145,28 +144,40 @@ describe("workflow modes", () => {
       { ref: tag },
     ]) {
       expect(() =>
-        releasePlan({ ...mainDispatch, dailyCheck: true, ...overrides }, "0.13.0")
+        releasePlan(
+          { ...mainDispatch, dailyCheck: true, ...overrides },
+          "0.13.0",
+        ),
       ).toThrow("daily_check requires")
     }
     expect(() =>
-      releasePlan({ ...mainDispatch, event: "schedule", repo: "fork/jiyuu" }, "0.13.0")
+      releasePlan(
+        { ...mainDispatch, event: "schedule", repo: "fork/jiyuu" },
+        "0.13.0",
+      ),
     ).toThrow("Scheduled package checks require")
   })
 
   test("rejects a mismatched tag and a publishing request on a branch", () => {
-    expect(() => releasePlan({ ...mainDispatch, ref: tag }, "0.13.1"))
-      .toThrow("does not match")
-    expect(() => releasePlan({ ...mainDispatch, dryRun: false }, "0.13.0"))
-      .toThrow("Expected a Mori tag")
+    expect(() => releasePlan({ ...mainDispatch, ref: tag }, "0.13.1")).toThrow(
+      "does not match",
+    )
+    expect(() =>
+      releasePlan({ ...mainDispatch, dryRun: false }, "0.13.0"),
+    ).toThrow("Expected a Mori tag")
   })
 })
 
 describe("workflow dependencies", () => {
   test("each target can run parity when a different target fails", async () => {
     const packageWorkflow = ".github/workflows/mori-package-target.yml"
-    const { YAML } = Bun as typeof Bun & { YAML: { parse(text: string): unknown } }
+    const { YAML } = Bun as typeof Bun & {
+      YAML: { parse(text: string): unknown }
+    }
     const readWorkflow = async (path: string) =>
-      YAML.parse(await Bun.file(new URL(`../../${path}`, import.meta.url)).text()) as {
+      YAML.parse(
+        await Bun.file(new URL(`../../${path}`, import.meta.url)).text(),
+      ) as {
         jobs: Record<string, { needs?: string[] }>
       }
     const release = await readWorkflow(".github/workflows/mori-release.yml")
@@ -180,7 +191,10 @@ describe("workflow dependencies", () => {
     expect(target.jobs.build?.needs).toBeUndefined()
     expect(target.jobs["build-reference"]).toBeDefined()
     expect(target.jobs["build-reference"]?.needs).toBeUndefined()
-    expect(target.jobs["cli-parity"]?.needs).toEqual(["build", "build-reference"])
+    expect(target.jobs["cli-parity"]?.needs).toEqual([
+      "build",
+      "build-reference",
+    ])
   })
 })
 
@@ -208,9 +222,7 @@ describe("prepare", () => {
         "darwin-x64",
       ])
       const darwin = "mori-0.13.0-darwin-arm64.tar.gz"
-      expect(written.assets[darwin]).toBe(
-        await sha256File(join(dir, darwin)),
-      )
+      expect(written.assets[darwin]).toBe(await sha256File(join(dir, darwin)))
       expect(checksums).toContain(`  ${darwin}\n`)
       const notes = await readFile(join(dir, "release-notes.md"), "utf8")
       expect(notes).toContain(COMMIT)
@@ -223,10 +235,7 @@ describe("prepare", () => {
 
   test("fails when an archive is missing", async () => {
     await withDir(async (dir) => {
-      await writeFile(
-        join(dir, "mori-0.13.0-linux-x64.tar.gz"),
-        "x",
-      )
+      await writeFile(join(dir, "mori-0.13.0-linux-x64.tar.gz"), "x")
       await expect(
         prepare(dir, "0.13.0", "mori/v0.13.0", COMMIT),
       ).rejects.toThrow("linux-arm64")
@@ -249,12 +258,9 @@ describe("prepare", () => {
       for (const target of ["linux-x64", "linux-arm64", "darwin-arm64"]) {
         await writeFile(join(dir, assetName("0.13.0", target)), "x")
       }
-      const error = await prepare(
-        dir,
-        "0.13.0",
-        "mori/v0.13.0",
-        COMMIT,
-      ).catch((e: unknown) => e as Error)
+      const error = await prepare(dir, "0.13.0", "mori/v0.13.0", COMMIT).catch(
+        (e: unknown) => e as Error,
+      )
       expect(error).toBeInstanceOf(Error)
       expect((error as Error).message).toBe(
         "Missing release archives: mori-0.13.0-darwin-x64.tar.gz",
@@ -273,7 +279,9 @@ describe("prepare", () => {
         await readFile(join(dir, "release-metadata.json"), "utf8"),
       )
       expect(meta.targets).toEqual(targets)
-      expect(Object.keys(meta.assets)).toEqual(targets.map((target) => assetName("0.13.0", target)))
+      expect(Object.keys(meta.assets)).toEqual(
+        targets.map((target) => assetName("0.13.0", target)),
+      )
       await writeFile(join(dir, assetName("0.13.0", "darwin-x64")), "x")
       await expect(
         main(["prepare-preview", "0.13.0", dir, "--commit", COMMIT], "/"),
@@ -291,9 +299,7 @@ describe("publish", () => {
     expect(create).toContain("--latest=false")
     expect(create).toContain("--verify-tag")
     expect(create).toContain("/rel/checksums.txt")
-    expect(create).toContain(
-      "/rel/mori-0.13.0-darwin-arm64.tar.gz",
-    )
+    expect(create).toContain("/rel/mori-0.13.0-darwin-arm64.tar.gz")
   })
 
   test("refills an existing draft", () => {

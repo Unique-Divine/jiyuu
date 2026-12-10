@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { tl } from "@mtcute/bun"
-
 import {
   floodStopFor,
   MemoryBatchLogger,
@@ -105,19 +104,19 @@ describe("runTelegramAction", () => {
 describe("floodStopFor", () => {
   const now = Date.parse("2026-11-06T00:00:00.000Z")
 
-  test("a flood wait longer than the threshold stops with a resume time",
-    () => {
-      expect(floodStopFor(rpcError(420, "FLOOD_WAIT_300"), 300_000, now))
-        .toBeNull()
-      expect(
-        floodStopFor(rpcError(420, "FLOOD_WAIT_15382"), 300_000, now),
-      ).toEqual({
-        code: "FLOOD_WAIT_15382",
-        waitS: 15382,
-        resumeAt: "2026-11-06T04:16:22.000Z",
-        hold: false,
-      })
+  test("a flood wait longer than the threshold stops with a resume time", () => {
+    expect(
+      floodStopFor(rpcError(420, "FLOOD_WAIT_300"), 300_000, now),
+    ).toBeNull()
+    expect(
+      floodStopFor(rpcError(420, "FLOOD_WAIT_15382"), 300_000, now),
+    ).toEqual({
+      code: "FLOOD_WAIT_15382",
+      waitS: 15382,
+      resumeAt: "2026-11-06T04:16:22.000Z",
+      hold: false,
     })
+  })
 
   test("PEER_FLOOD always stops; SLOWMODE and other errors do not", () => {
     expect(floodStopFor(rpcError(400, "PEER_FLOOD"), 300_000, now)).toEqual({
@@ -260,10 +259,7 @@ describe("runChatBatch", () => {
   })
 
   test("PEER_FLOOD stops the batch at once", async () => {
-    const { result } = await runBatch([
-      rpcError(400, "PEER_FLOOD"),
-      undefined,
-    ])
+    const { result } = await runBatch([rpcError(400, "PEER_FLOOD"), undefined])
     expect(result.floodStop).toMatchObject({
       code: "PEER_FLOOD",
       index: 0,

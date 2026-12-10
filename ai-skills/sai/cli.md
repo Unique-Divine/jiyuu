@@ -327,3 +327,11 @@ existing key. The CLI waits up to 60 seconds by default. The commands
 `intent local` and `intent status` show the local ledger and Keeper's
 latest records. [Trading safety](trading-safety.md)
 has the approval, dry-run, and follow-up steps.
+
+## Paper Trading
+
+Put `paper` in front of a `trade`, `account`, or `intent` command to trade
+a simulated balance on live mainnet prices: `sai paper trade open ...`.
+Nothing is signed or sent on chain, and no sign-in is needed.
+[workflows/paper-trading.md](workflows/paper-trading.md) covers runs, fill
+rules, results, and the paper engine.

@@ -19,67 +19,67 @@
 /* Graph data types matching the C layout3d.c JSON output */
 
 export interface GraphNode {
-    id: number;
-    x: number;
-    y: number;
-    z: number;
-    label: string;
-    name: string;
-    file_path?: string;
-    qualified_name?: string;
-    start_line?: number;
-    end_line?: number;
-    size: number;
-    color: string;
-    /* Dead-code classification from the backend layout (layout3d.c). */
-    status?: NodeStatus;
-    in_calls?: number;
-    out_calls?: number;
-    /** Indexed documentation when supplied by the logical repository map. */
-    documentation?: string;
-    package_name?: string;
+  id: number
+  x: number
+  y: number
+  z: number
+  label: string
+  name: string
+  file_path?: string
+  qualified_name?: string
+  start_line?: number
+  end_line?: number
+  size: number
+  color: string
+  /* Dead-code classification from the backend layout (layout3d.c). */
+  status?: NodeStatus
+  in_calls?: number
+  out_calls?: number
+  /** Indexed documentation when supplied by the logical repository map. */
+  documentation?: string
+  package_name?: string
 }
 
 export type NodeStatus =
-    | 'dead'
-    | 'single'
-    | 'entry'
-    | 'test'
-    | 'exported'
-    | 'normal'
-    | 'structural';
+  | "dead"
+  | "single"
+  | "entry"
+  | "test"
+  | "exported"
+  | "normal"
+  | "structural"
 
 export interface GraphEdge {
-    id?: number;
-    /** Recorded representative callsite, when present; not the declaration. */
-    line?: number;
-    /** Resolution provenance supplied by the index, when available. */
-    strategy?: string;
-    confidence?: number;
-    source: number;
-    target: number;
-    type: string;
-    /**
-     * Seitlicher Versatz beim Zeichnen, in Welteinheiten (W9, neu).
-     *
-     * Zwei Symbole koennen mehr als eine Beziehung haben. Ohne Versatz liegt
-     * die zweite Linie auf der ersten und mischt sich additiv zu einer Farbe,
-     * die keine Legende kennt. Die Layout-Antwort des Servers traegt dieses
-     * Feld nicht; gesetzt wird es nur von der Hierarchie-Projektion.
-     */
-    offset?: number;
+  id?: number
+  /** Recorded representative callsite, when present; not the declaration. */
+  line?: number
+  /** Resolution provenance supplied by the index, when available. */
+  strategy?: string
+  confidence?: number
+  source: number
+  target: number
+  type: string
+  /**
+   * Seitlicher Versatz beim Zeichnen, in Welteinheiten (W9, neu).
+   *
+   * Zwei Symbole koennen mehr als eine Beziehung haben. Ohne Versatz liegt
+   * die zweite Linie auf der ersten und mischt sich additiv zu einer Farbe,
+   * die keine Legende kennt. Die Layout-Antwort des Servers traegt dieses
+   * Feld nicht; gesetzt wird es nur von der Hierarchie-Projektion.
+   */
+  offset?: number
 }
 
 export interface GraphData {
-    nodes: GraphNode[];
-    edges: GraphEdge[];
-    total_nodes: number;
-    missed_graph?: MissedGraph;
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  total_nodes: number
+  missed_graph?: MissedGraph
 }
 
 /** File skeleton for recorded coverage gaps; reasons and ranges are not part of this layout. */
 export interface MissedGraph {
-    nodes: GraphNode[];
-    edges: GraphEdge[];
-    offset: { x: number; y: number; z: number };
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  offset: { x: number; y: number; z: number }
 }

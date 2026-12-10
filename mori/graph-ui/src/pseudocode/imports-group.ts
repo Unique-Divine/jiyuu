@@ -62,29 +62,33 @@
  * that proves the import and nothing about its use, and it says so.
  */
 
-import type { Evidence, Fact, KnowledgeState, SemanticIR } from '../core/semantic-ir';
-
+import type {
+  Evidence,
+  Fact,
+  KnowledgeState,
+  SemanticIR,
+} from "../core/semantic-ir"
+import type { PseudocodeSourceRef } from "./pseudocode-builder"
 import {
-    IMPORTS_NOTE_INDEX_ONLY,
-    IMPORTS_NOTE_NAMESPACE,
-    IMPORTS_NOTE_SIDE_EFFECT,
-    IMPORTS_NOTE_UNKNOWN,
-    IMPORTS_NOTE_UNUSED,
-    IMPORTS_NOTE_USED,
-    IMPORT_MARK_UNKNOWN,
-    IMPORT_MARK_UNUSED,
-    IMPORT_MARK_USED,
-    importsCappedNote,
-    importsFindingHeading,
-    importsIndexOnlyLine,
-    importsNamespaceLine,
-    importsSideEffectLine,
-    importsTally,
-    importsUnknownLine,
-    importsUnusedLine,
-    importsUsedLine,
-} from './pseudocode-strings';
-import type { PseudocodeSourceRef } from './pseudocode-builder';
+  IMPORT_MARK_UNKNOWN,
+  IMPORT_MARK_UNUSED,
+  IMPORT_MARK_USED,
+  IMPORTS_NOTE_INDEX_ONLY,
+  IMPORTS_NOTE_NAMESPACE,
+  IMPORTS_NOTE_SIDE_EFFECT,
+  IMPORTS_NOTE_UNKNOWN,
+  IMPORTS_NOTE_UNUSED,
+  IMPORTS_NOTE_USED,
+  importsCappedNote,
+  importsFindingHeading,
+  importsIndexOnlyLine,
+  importsNamespaceLine,
+  importsSideEffectLine,
+  importsTally,
+  importsUnknownLine,
+  importsUnusedLine,
+  importsUsedLine,
+} from "./pseudocode-strings"
 
 /**
  * One name one file pulls in, and where that claim comes from.
@@ -98,35 +102,35 @@ import type { PseudocodeSourceRef } from './pseudocode-builder';
  * flattening it.
  */
 export interface FileImportRef {
-    /**
-     * The name as the exporting module spells it.
-     *
-     * Absent for a side-effect import, for a namespace import and for an entry
-     * recovered from an index edge alone, and those three absences mean the same
-     * thing to a consumer: this entry names no symbol, so nothing about it can
-     * be checked against the file's callable facts.
-     */
-    name?: string;
-    /** The local binding, when the statement renamed what it imported. */
-    alias?: string;
-    /** The module specifier as written, or the imported file's path for an index-only entry. */
-    module: string;
-    /** 1-based graph line of the import statement, when the text was readable. */
-    line?: number;
-    /** Workspace-relative path of the imported file, when the index recorded an edge to one. */
-    targetPath?: string;
-    /**
-     * True when the statement binds a whole module under one name.
-     *
-     * A namespace binding cannot be checked against callable facts: the index
-     * records `db.query()` as a call to `query`, so the binding `db` appears
-     * nowhere and would read as unused while the file leans on it.
-     */
-    namespace?: boolean;
-    /** `index` means the analysis reported it; `source` means it was read off the text. */
-    origin: 'index' | 'source';
-    /** Citations backing this entry, in the same grammar every other fact uses. */
-    evidence: Evidence[];
+  /**
+   * The name as the exporting module spells it.
+   *
+   * Absent for a side-effect import, for a namespace import and for an entry
+   * recovered from an index edge alone, and those three absences mean the same
+   * thing to a consumer: this entry names no symbol, so nothing about it can
+   * be checked against the file's callable facts.
+   */
+  name?: string
+  /** The local binding, when the statement renamed what it imported. */
+  alias?: string
+  /** The module specifier as written, or the imported file's path for an index-only entry. */
+  module: string
+  /** 1-based graph line of the import statement, when the text was readable. */
+  line?: number
+  /** Workspace-relative path of the imported file, when the index recorded an edge to one. */
+  targetPath?: string
+  /**
+   * True when the statement binds a whole module under one name.
+   *
+   * A namespace binding cannot be checked against callable facts: the index
+   * records `db.query()` as a call to `query`, so the binding `db` appears
+   * nowhere and would read as unused while the file leans on it.
+   */
+  namespace?: boolean
+  /** `index` means the analysis reported it; `source` means it was read off the text. */
+  origin: "index" | "source"
+  /** Citations backing this entry, in the same grammar every other fact uses. */
+  evidence: Evidence[]
 }
 
 /**
@@ -139,28 +143,28 @@ export interface FileImportRef {
  * language, the file could not be read, or a bound cut the reading short.
  */
 export interface FileImportsDto {
-    /** One entry per imported name, in the order the statements appear. */
-    entries: FileImportRef[];
-    /** True when the read stopped at its bound, so `entries` is a floor. */
-    truncated: boolean;
-    /**
-     * Workspace-relative paths of the files the index records this one
-     * importing, deduplicated and sorted.
-     *
-     * Kept beside the entries rather than folded into them, because it is the
-     * one half of the answer the analysis itself stands behind.
-     */
-    indexedTargets: string[];
-    /**
-     * True when the file's own text was read.
-     *
-     * False means every entry below came from an index edge, so none of them
-     * names a symbol or a line. That is a statement about this reading and not
-     * about the file.
-     */
-    sourceRead: boolean;
-    /** Facts for every callable declaration in the file, only when the read completed. */
-    fileIrs?: SemanticIR[];
+  /** One entry per imported name, in the order the statements appear. */
+  entries: FileImportRef[]
+  /** True when the read stopped at its bound, so `entries` is a floor. */
+  truncated: boolean
+  /**
+   * Workspace-relative paths of the files the index records this one
+   * importing, deduplicated and sorted.
+   *
+   * Kept beside the entries rather than folded into them, because it is the
+   * one half of the answer the analysis itself stands behind.
+   */
+  indexedTargets: string[]
+  /**
+   * True when the file's own text was read.
+   *
+   * False means every entry below came from an index edge, so none of them
+   * names a symbol or a line. That is a statement about this reading and not
+   * about the file.
+   */
+  sourceRead: boolean
+  /** Facts for every callable declaration in the file, only when the read completed. */
+  fileIrs?: SemanticIR[]
 }
 
 /**
@@ -171,88 +175,88 @@ export interface FileImportsDto {
  * absence, and the third as an admission.
  */
 export type ImportUsage =
-    /** A fact recorded for a callable in this file names this import. */
-    | 'used'
-    /** No fact recorded for the complete file names it, in families the index answered. */
-    | 'unused'
-    /** The check could not be run, so nothing is claimed either way. */
-    | 'unknown';
+  /** A fact recorded for a callable in this file names this import. */
+  | "used"
+  /** No fact recorded for the complete file names it, in families the index answered. */
+  | "unused"
+  /** The check could not be run, so nothing is claimed either way. */
+  | "unknown"
 
 /** One name a file pulls in, as this group presents it. */
 export interface ImportEntry {
-    /** Stable within one group, used as a React key and as an evidence anchor. */
-    id: string;
-    /** Address of this entry's citations, in the `fact[row]` grammar the popover parses. */
-    factPath: string;
-    /** What the entry is called on screen: the imported name, the binding, or the module. */
-    label: string;
-    /** The module specifier exactly as the statement wrote it. */
-    module: string;
-    usage: ImportUsage;
-    /** The short word beside the label. Never the only carrier of the status. */
-    marker: string;
-    /** The whole sentence the pseudocode block draws for this entry. */
-    text: string;
-    /** One sentence saying why this entry carries the status it does. */
-    note: string;
-    /** The import statement, when the file's text was read. */
-    sourceRef?: PseudocodeSourceRef;
-    /** Workspace-relative path of the imported file, when the index named one. */
-    targetPath?: string;
-    /**
-     * True when this entry is the finding of the group rather than a line in
-     * it (W8c).
-     *
-     * `used` is the expected case and reads as background; the other two are
-     * the reason the group is worth a reader's time, and until W8c they sat in
-     * the same typography as everything else, under a heading that sounded like
-     * a footnote. The flag does not change what is said: the entry keeps its
-     * own sentence, its marker and its limit.
-     */
-    finding: boolean;
-    /** Which IR family produced the match, for a `used` entry. */
-    usedBy?: ImportUsageFamily;
-    /** `index` means the analysis reported it; `source` means it was read off the text. */
-    origin: 'index' | 'source';
-    /** The import's own citations, plus the one that proves the use when there is one. */
-    evidence: Evidence[];
+  /** Stable within one group, used as a React key and as an evidence anchor. */
+  id: string
+  /** Address of this entry's citations, in the `fact[row]` grammar the popover parses. */
+  factPath: string
+  /** What the entry is called on screen: the imported name, the binding, or the module. */
+  label: string
+  /** The module specifier exactly as the statement wrote it. */
+  module: string
+  usage: ImportUsage
+  /** The short word beside the label. Never the only carrier of the status. */
+  marker: string
+  /** The whole sentence the pseudocode block draws for this entry. */
+  text: string
+  /** One sentence saying why this entry carries the status it does. */
+  note: string
+  /** The import statement, when the file's text was read. */
+  sourceRef?: PseudocodeSourceRef
+  /** Workspace-relative path of the imported file, when the index named one. */
+  targetPath?: string
+  /**
+   * True when this entry is the finding of the group rather than a line in
+   * it (W8c).
+   *
+   * `used` is the expected case and reads as background; the other two are
+   * the reason the group is worth a reader's time, and until W8c they sat in
+   * the same typography as everything else, under a heading that sounded like
+   * a footnote. The flag does not change what is said: the entry keeps its
+   * own sentence, its marker and its limit.
+   */
+  finding: boolean
+  /** Which IR family produced the match, for a `used` entry. */
+  usedBy?: ImportUsageFamily
+  /** `index` means the analysis reported it; `source` means it was read off the text. */
+  origin: "index" | "source"
+  /** The import's own citations, plus the one that proves the use when there is one. */
+  evidence: Evidence[]
 }
 
 /** Which family of recorded facts named an import. */
-export type ImportUsageFamily = 'calls' | 'typeRefs' | 'throws' | 'reads';
+export type ImportUsageFamily = "calls" | "typeRefs" | "throws" | "reads"
 
 /** One file's imports, judged against its complete callable reading, ready to render. */
 export interface ImportsGroup {
-    heading: string;
-    /** The entries the surface draws, already capped. */
-    entries: ImportEntry[];
-    /** How many entries the cap left out. Zero when nothing was left out. */
-    hidden: number;
-    /** The honest sentence about the cap, present exactly when `hidden` is not zero. */
-    cappedNote?: string;
-    /** The tally under the entries. Counted over the whole list, not over the capped one. */
-    tally: string;
-    used: number;
-    unused: number;
-    unknown: number;
-    /** True when the file's own text was read; false means no entry names a symbol. */
-    sourceRead: boolean;
+  heading: string
+  /** The entries the surface draws, already capped. */
+  entries: ImportEntry[]
+  /** How many entries the cap left out. Zero when nothing was left out. */
+  hidden: number
+  /** The honest sentence about the cap, present exactly when `hidden` is not zero. */
+  cappedNote?: string
+  /** The tally under the entries. Counted over the whole list, not over the capped one. */
+  tally: string
+  used: number
+  unused: number
+  unknown: number
+  /** True when the file's own text was read; false means no entry names a symbol. */
+  sourceRead: boolean
 }
 
 /** What the group is built from. */
 export interface ImportsGroupInput {
-    /** The backend's answer for the file the anchor symbol lives in. */
-    imports: FileImportsDto;
-    /**
-     * Kept for callers that already hold the focused IR. It is deliberately not
-     * used to decide a file-level import claim: only `imports.fileIrs` can do
-     * that, because another declaration in the same file may use the name.
-     */
-    irs: readonly SemanticIR[];
-    /** Absolute URI of that file, so an entry can point at its own statement. */
-    uri: string;
-    /** How many entries the group may draw. Defaults to {@link IMPORTS_GROUP_CAP}. */
-    cap?: number;
+  /** The backend's answer for the file the anchor symbol lives in. */
+  imports: FileImportsDto
+  /**
+   * Kept for callers that already hold the focused IR. It is deliberately not
+   * used to decide a file-level import claim: only `imports.fileIrs` can do
+   * that, because another declaration in the same file may use the name.
+   */
+  irs: readonly SemanticIR[]
+  /** Absolute URI of that file, so an entry can point at its own statement. */
+  uri: string
+  /** How many entries the group may draw. Defaults to {@link IMPORTS_GROUP_CAP}. */
+  cap?: number
 }
 
 /**
@@ -262,7 +266,7 @@ export interface ImportsGroupInput {
  * a wall, and it is comfortably above what an ordinary source file imports. A
  * file past it is read partially and says so, exactly as a bounded walk does.
  */
-export const IMPORTS_GROUP_CAP = 12;
+export const IMPORTS_GROUP_CAP = 12
 
 /**
  * Judge one file's imports against the complete callable reading of that file.
@@ -273,122 +277,137 @@ export const IMPORTS_GROUP_CAP = 12;
  * tell from the others.
  */
 export function buildImportsGroup(input: ImportsGroupInput): ImportsGroup {
-    const cap = Math.max(1, input.cap ?? IMPORTS_GROUP_CAP);
-    // `fileIrs` is present only after every declaration was resolved and built.
-    // The focused IR is intentionally never a fallback: a positive match in it
-    // proves one use, but its absence cannot prove that the whole file is quiet.
-    const scopedInput = { ...input, irs: input.imports.fileIrs ?? [] };
-    // `finding` is set here and not in the six branches of `entryOf`: it is one
-    // rule over the answer they produce ("anything but `used` is why this group
-    // exists"), and six copies of one rule is how two of them end up disagreeing.
-    const judged: ImportEntry[] = input.imports.entries.map((entry, index) => {
-        const built = entryOf(entry, index, scopedInput);
-        return { ...built, finding: built.usage !== 'used' };
-    });
-    const counts = { used: 0, unused: 0, unknown: 0 };
-    for (const entry of judged) {
-        counts[entry.usage] += 1;
-    }
-    const hidden = Math.max(0, judged.length - cap);
-    return {
-        heading: importsFindingHeading(counts.unused, counts.unknown, judged.length),
-        entries: judged.slice(0, cap),
-        hidden,
-        cappedNote: hidden > 0 ? importsCappedNote(hidden, Math.min(cap, judged.length)) : undefined,
-        tally: importsTally(counts.used, counts.unused, counts.unknown),
-        used: counts.used,
-        unused: counts.unused,
-        unknown: counts.unknown,
-        sourceRead: input.imports.sourceRead,
-    };
+  const cap = Math.max(1, input.cap ?? IMPORTS_GROUP_CAP)
+  // `fileIrs` is present only after every declaration was resolved and built.
+  // The focused IR is intentionally never a fallback: a positive match in it
+  // proves one use, but its absence cannot prove that the whole file is quiet.
+  const scopedInput = { ...input, irs: input.imports.fileIrs ?? [] }
+  // `finding` is set here and not in the six branches of `entryOf`: it is one
+  // rule over the answer they produce ("anything but `used` is why this group
+  // exists"), and six copies of one rule is how two of them end up disagreeing.
+  const judged: ImportEntry[] = input.imports.entries.map((entry, index) => {
+    const built = entryOf(entry, index, scopedInput)
+    return { ...built, finding: built.usage !== "used" }
+  })
+  const counts = { used: 0, unused: 0, unknown: 0 }
+  for (const entry of judged) {
+    counts[entry.usage] += 1
+  }
+  const hidden = Math.max(0, judged.length - cap)
+  return {
+    heading: importsFindingHeading(
+      counts.unused,
+      counts.unknown,
+      judged.length,
+    ),
+    entries: judged.slice(0, cap),
+    hidden,
+    cappedNote:
+      hidden > 0
+        ? importsCappedNote(hidden, Math.min(cap, judged.length))
+        : undefined,
+    tally: importsTally(counts.used, counts.unused, counts.unknown),
+    used: counts.used,
+    unused: counts.unused,
+    unknown: counts.unknown,
+    sourceRead: input.imports.sourceRead,
+  }
 }
 
 // ---------------------------------------------------------------------------
 
 /** One import, with everything decided about it except which of them is the finding. */
-function entryOf(ref: FileImportRef, index: number, input: ImportsGroupInput): Omit<ImportEntry, 'finding'> {
-    const base = {
-        id: `import-${index}`,
-        factPath: `imports[${index}]`,
-        module: ref.module,
-        origin: ref.origin,
-        sourceRef: ref.line === undefined ? undefined : { uri: input.uri, line: ref.line },
-        targetPath: ref.targetPath,
-        evidence: [...ref.evidence],
-    };
+function entryOf(
+  ref: FileImportRef,
+  index: number,
+  input: ImportsGroupInput,
+): Omit<ImportEntry, "finding"> {
+  const base = {
+    id: `import-${index}`,
+    factPath: `imports[${index}]`,
+    module: ref.module,
+    origin: ref.origin,
+    sourceRef:
+      ref.line === undefined ? undefined : { uri: input.uri, line: ref.line },
+    targetPath: ref.targetPath,
+    evidence: [...ref.evidence],
+  }
 
-    // The three shapes that name no symbol. None of them can be checked against
-    // the file's callable facts, and each says why in its own words rather than sharing
-    // one sentence that would have to be vague enough to cover all three.
-    if (ref.namespace === true) {
-        const binding = ref.alias ?? ref.name ?? ref.module;
-        return {
-            ...base,
-            label: binding,
-            usage: 'unknown',
-            marker: IMPORT_MARK_UNKNOWN,
-            text: importsNamespaceLine(binding, ref.module),
-            note: IMPORTS_NOTE_NAMESPACE,
-        };
-    }
-    if (ref.origin === 'index') {
-        return {
-            ...base,
-            label: ref.targetPath ?? ref.module,
-            usage: 'unknown',
-            marker: IMPORT_MARK_UNKNOWN,
-            text: importsIndexOnlyLine(ref.targetPath ?? ref.module),
-            note: IMPORTS_NOTE_INDEX_ONLY,
-        };
-    }
-    if (ref.name === undefined) {
-        return {
-            ...base,
-            label: ref.module,
-            usage: 'unknown',
-            marker: IMPORT_MARK_UNKNOWN,
-            text: importsSideEffectLine(ref.module),
-            note: IMPORTS_NOTE_SIDE_EFFECT,
-        };
-    }
-
-    const label = ref.alias === undefined ? ref.name : `${ref.name} as ${ref.alias}`;
-    const match = matchOf(ref, input.irs);
-    if (match !== undefined) {
-        return {
-            ...base,
-            label,
-            usage: 'used',
-            marker: IMPORT_MARK_USED,
-            text: importsUsedLine(label, ref.module),
-            note: IMPORTS_NOTE_USED,
-            usedBy: match.family,
-            evidence: [...base.evidence, ...match.evidence],
-        };
-    }
-    if (!fullyAnswered(input.irs)) {
-        return {
-            ...base,
-            label,
-            usage: 'unknown',
-            marker: IMPORT_MARK_UNKNOWN,
-            text: importsUnknownLine(label, ref.module),
-            note: IMPORTS_NOTE_UNKNOWN,
-        };
-    }
+  // The three shapes that name no symbol. None of them can be checked against
+  // the file's callable facts, and each says why in its own words rather than sharing
+  // one sentence that would have to be vague enough to cover all three.
+  if (ref.namespace === true) {
+    const binding = ref.alias ?? ref.name ?? ref.module
     return {
-        ...base,
-        label,
-        usage: 'unused',
-        marker: IMPORT_MARK_UNUSED,
-        text: importsUnusedLine(label, ref.module),
-        note: IMPORTS_NOTE_UNUSED,
-    };
+      ...base,
+      label: binding,
+      usage: "unknown",
+      marker: IMPORT_MARK_UNKNOWN,
+      text: importsNamespaceLine(binding, ref.module),
+      note: IMPORTS_NOTE_NAMESPACE,
+    }
+  }
+  if (ref.origin === "index") {
+    return {
+      ...base,
+      label: ref.targetPath ?? ref.module,
+      usage: "unknown",
+      marker: IMPORT_MARK_UNKNOWN,
+      text: importsIndexOnlyLine(ref.targetPath ?? ref.module),
+      note: IMPORTS_NOTE_INDEX_ONLY,
+    }
+  }
+  if (ref.name === undefined) {
+    return {
+      ...base,
+      label: ref.module,
+      usage: "unknown",
+      marker: IMPORT_MARK_UNKNOWN,
+      text: importsSideEffectLine(ref.module),
+      note: IMPORTS_NOTE_SIDE_EFFECT,
+    }
+  }
+
+  const label =
+    ref.alias === undefined ? ref.name : `${ref.name} as ${ref.alias}`
+  const match = matchOf(ref, input.irs)
+  if (match !== undefined) {
+    return {
+      ...base,
+      label,
+      usage: "used",
+      marker: IMPORT_MARK_USED,
+      text: importsUsedLine(label, ref.module),
+      note: IMPORTS_NOTE_USED,
+      usedBy: match.family,
+      evidence: [...base.evidence, ...match.evidence],
+    }
+  }
+  if (!fullyAnswered(input.irs)) {
+    return {
+      ...base,
+      label,
+      usage: "unknown",
+      marker: IMPORT_MARK_UNKNOWN,
+      text: importsUnknownLine(label, ref.module),
+      note: IMPORTS_NOTE_UNKNOWN,
+    }
+  }
+  return {
+    ...base,
+    label,
+    usage: "unused",
+    marker: IMPORT_MARK_UNUSED,
+    text: importsUnusedLine(label, ref.module),
+    note: IMPORTS_NOTE_UNUSED,
+  }
 }
 
 /** The names one import statement could be matched under: what it exports, and what it binds. */
 function namesOf(ref: FileImportRef): string[] {
-    return [ref.name, ref.alias].filter((name): name is string => name !== undefined && name.length > 0);
+  return [ref.name, ref.alias].filter(
+    (name): name is string => name !== undefined && name.length > 0,
+  )
 }
 
 /**
@@ -403,47 +422,59 @@ function namesOf(ref: FileImportRef): string[] {
  * only mention of `ValidationError` is the raise site still counts.
  */
 function matchOf(
-    ref: FileImportRef,
-    irs: readonly SemanticIR[],
+  ref: FileImportRef,
+  irs: readonly SemanticIR[],
 ): { family: ImportUsageFamily; evidence: Evidence[] } | undefined {
-    const names = namesOf(ref);
-    if (names.length === 0) {
-        return undefined;
+  const names = namesOf(ref)
+  if (names.length === 0) {
+    return undefined
+  }
+  // Family before symbol: a call recorded for the second method of a class
+  // outranks a type reference recorded for the first, because the ordering is
+  // about how strong the finding is and not about whose facts it came from.
+  for (const family of ["calls", "typeRefs", "throws", "reads"] as const) {
+    for (const ir of irs) {
+      const found = matchIn(family, names, ir)
+      if (found !== undefined) {
+        return { family, evidence: found }
+      }
     }
-    // Family before symbol: a call recorded for the second method of a class
-    // outranks a type reference recorded for the first, because the ordering is
-    // about how strong the finding is and not about whose facts it came from.
-    for (const family of ['calls', 'typeRefs', 'throws', 'reads'] as const) {
-        for (const ir of irs) {
-            const found = matchIn(family, names, ir);
-            if (found !== undefined) {
-                return { family, evidence: found };
-            }
-        }
-    }
-    return undefined;
+  }
+  return undefined
 }
 
 /** One family of one callable declaration, searched for any import binding. */
-function matchIn(family: ImportUsageFamily, names: readonly string[], ir: SemanticIR): Evidence[] | undefined {
-    switch (family) {
-        case 'calls': {
-            const index = ir.calls.value.findIndex((call) => names.includes(call.targetName));
-            return index < 0 ? undefined : citationOf(ir.calls, index);
-        }
-        case 'typeRefs': {
-            const index = (ir.typeRefs?.value ?? []).findIndex((entry) => names.includes(entry.name));
-            return index < 0 ? undefined : citationOf(ir.typeRefs, index);
-        }
-        case 'throws': {
-            const index = ir.throws.value.findIndex((entry) => names.includes(entry.type));
-            return index < 0 ? undefined : citationOf(ir.throws, index);
-        }
-        default: {
-            const index = ir.reads.value.findIndex((entry) => names.includes(entry.name));
-            return index < 0 ? undefined : citationOf(ir.reads, index);
-        }
+function matchIn(
+  family: ImportUsageFamily,
+  names: readonly string[],
+  ir: SemanticIR,
+): Evidence[] | undefined {
+  switch (family) {
+    case "calls": {
+      const index = ir.calls.value.findIndex((call) =>
+        names.includes(call.targetName),
+      )
+      return index < 0 ? undefined : citationOf(ir.calls, index)
     }
+    case "typeRefs": {
+      const index = (ir.typeRefs?.value ?? []).findIndex((entry) =>
+        names.includes(entry.name),
+      )
+      return index < 0 ? undefined : citationOf(ir.typeRefs, index)
+    }
+    case "throws": {
+      const index = ir.throws.value.findIndex((entry) =>
+        names.includes(entry.type),
+      )
+      return index < 0 ? undefined : citationOf(ir.throws, index)
+    }
+    default: {
+      const index = ir.reads.value.findIndex((entry) =>
+        names.includes(entry.name),
+      )
+      return index < 0 ? undefined : citationOf(ir.reads, index)
+    }
+  }
 }
 
 /**
@@ -461,16 +492,19 @@ function matchIn(family: ImportUsageFamily, names: readonly string[], ir: Semant
  * may be denied.
  */
 function fullyAnswered(irs: readonly SemanticIR[]): boolean {
-    if (irs.length === 0) {
-        return false;
-    }
-    return irs.every((ir) =>
-        [ir.calls.state, ir.typeRefs?.state, ir.throws.state, ir.reads.state].every(answered));
+  if (irs.length === 0) {
+    return false
+  }
+  return irs.every((ir) =>
+    [ir.calls.state, ir.typeRefs?.state, ir.throws.state, ir.reads.state].every(
+      answered,
+    ),
+  )
 }
 
 /** True when a family's state is a reading rather than a gap. */
 function answered(state: KnowledgeState | undefined): boolean {
-    return state === 'known' || state === 'inferred';
+  return state === "known" || state === "inferred"
 }
 
 /**
@@ -481,9 +515,9 @@ function answered(state: KnowledgeState | undefined): boolean {
  * honest answer is no citation rather than the wrong line.
  */
 function citationOf<T>(fact: Fact<T[]> | undefined, index: number): Evidence[] {
-    if (fact === undefined || fact.value.length !== fact.evidence.length) {
-        return [];
-    }
-    const entry = fact.evidence[index];
-    return entry === undefined ? [] : [entry];
+  if (fact === undefined || fact.value.length !== fact.evidence.length) {
+    return []
+  }
+  const entry = fact.evidence[index]
+  return entry === undefined ? [] : [entry]
 }

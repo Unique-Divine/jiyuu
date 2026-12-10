@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { Command } from "commander"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-
+import { Command } from "commander"
 import {
   isoTime,
   parseAccountId,
@@ -17,7 +16,7 @@ import {
   toonTable,
   toonValue,
 } from "./cli"
-import { SqliteTelemetrySink, openTelemetryDb, telemetryDbPath } from "./db"
+import { openTelemetryDb, SqliteTelemetrySink, telemetryDbPath } from "./db"
 import {
   CUSTODY_ACCOUNT,
   IDS,
@@ -417,10 +416,7 @@ describe("events logs", () => {
   })
 
   test("show includes log rows in a job timeline", async () => {
-    const { out } = await runEvents(
-      ["show", IDS.jobWorker, "--json"],
-      logPath,
-    )
+    const { out } = await runEvents(["show", IDS.jobWorker, "--json"], logPath)
     const rows = JSON.parse(out[0] ?? "[]") as Record<string, unknown>[]
     const held = rows.find((r) => r.event === "worker.job.held")
     expect(held).toMatchObject({

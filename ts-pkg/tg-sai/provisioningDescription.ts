@@ -31,10 +31,7 @@ export interface DescriptionRewrite {
 export async function rewriteChatDescription(params: {
   setup: Setup
   local: JournalRecord | null
-  telegram: Pick<
-    TelegramProvisioner,
-    "self" | "chatInfo" | "setDescription"
-  >
+  telegram: Pick<TelegramProvisioner, "self" | "chatInfo" | "setDescription">
   run: boolean
 }): Promise<DescriptionRewrite> {
   const { setup, local, telegram } = params

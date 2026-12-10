@@ -65,16 +65,23 @@
  * Erklaeren-Bereichs), sagt sie ihn weiterhin dort.
  */
 
-import type { JSX, ReactElement, ReactNode } from 'react';
-import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-
+import type { JSX, ReactElement, ReactNode } from "react"
 import {
-    HINT_MAX_WIDTH,
-    HINT_PROTECTED_SELECTOR,
-    placeHint,
-} from './tooltip-model';
-import type { HintPlacement, HintRect } from './tooltip-model';
+  cloneElement,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
+import { createPortal } from "react-dom"
+import {
+  HINT_MAX_WIDTH,
+  HINT_PROTECTED_SELECTOR,
+  placeHint,
+} from "./tooltip-model"
+import type { HintPlacement, HintRect } from "./tooltip-model"
 
 /**
  * Der Griff, mit dem ein Ausloeser seinen Kasten festhaelt.
@@ -85,32 +92,32 @@ import type { HintPlacement, HintRect } from './tooltip-model';
  * dass dieser Knopf auf einen Klick antwortet.
  */
 export interface HintHold {
-    /** Ob der Kasten gerade festgehalten wird. */
-    held: boolean;
-    /** Festhalten, oder loslassen, wenn er schon haengt. */
-    toggle: () => void;
+  /** Ob der Kasten gerade festgehalten wird. */
+  held: boolean
+  /** Festhalten, oder loslassen, wenn er schon haengt. */
+  toggle: () => void
 }
 
 export interface HintProps {
-    /**
-     * Der Satz. Leer oder fehlend heisst: kein Tooltip, und der Ausloeser wird
-     * unveraendert durchgereicht.
-     *
-     * Der Fall ist keine Bequemlichkeit, sondern der Normalfall an mehreren
-     * Stellen: eine Zeile, die als Chip gezeichnet wird, traegt ihren Ort im
-     * Tooltip, und dieselbe Zeile als volle Zeile traegt ihn sichtbar daneben.
-     */
-    text?: string | undefined;
-    /** Woran ein Beweislauf diesen Tooltip wiedererkennt. */
-    name: string;
-    /**
-     * Genau ein Element: der Ausloeser.
-     *
-     * Als Funktion geschrieben bekommt er den {@link HintHold} und bindet den
-     * Klick selbst. Dann und nur dann haelt ein Klick den Kasten fest, statt
-     * ihn zu schliessen.
-     */
-    children: ReactElement | ((hold: HintHold) => ReactElement);
+  /**
+   * Der Satz. Leer oder fehlend heisst: kein Tooltip, und der Ausloeser wird
+   * unveraendert durchgereicht.
+   *
+   * Der Fall ist keine Bequemlichkeit, sondern der Normalfall an mehreren
+   * Stellen: eine Zeile, die als Chip gezeichnet wird, traegt ihren Ort im
+   * Tooltip, und dieselbe Zeile als volle Zeile traegt ihn sichtbar daneben.
+   */
+  text?: string | undefined
+  /** Woran ein Beweislauf diesen Tooltip wiedererkennt. */
+  name: string
+  /**
+   * Genau ein Element: der Ausloeser.
+   *
+   * Als Funktion geschrieben bekommt er den {@link HintHold} und bindet den
+   * Klick selbst. Dann und nur dann haelt ein Klick den Kasten fest, statt
+   * ihn zu schliessen.
+   */
+  children: ReactElement | ((hold: HintHold) => ReactElement)
 }
 
 /*
@@ -124,261 +131,298 @@ export interface HintProps {
  * fuer `<details>` gilt auch dort, wo es die Methode nicht gibt.
  */
 function rendered(node: Element): boolean {
-    const closed = node.closest('details:not([open])');
-    if (closed !== null && !(closed.querySelector(':scope > summary')?.contains(node) ?? false)) {
-        return false;
-    }
-    return typeof node.checkVisibility !== 'function' || node.checkVisibility();
+  const closed = node.closest("details:not([open])")
+  if (
+    closed !== null &&
+    !(closed.querySelector(":scope > summary")?.contains(node) ?? false)
+  ) {
+    return false
+  }
+  return typeof node.checkVisibility !== "function" || node.checkVisibility()
 }
 
 /** Die Rechtecke, die an dieser Stelle nicht verdeckt werden duerfen. */
 function protectedRects(anchor: Element): HintRect[] {
-    const out: HintRect[] = [];
-    for (const node of document.querySelectorAll(HINT_PROTECTED_SELECTOR)) {
-        if (node === anchor || !rendered(node)) {
-            continue;
-        }
-        const style = window.getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden') {
-            continue;
-        }
-        const rect = node.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) {
-            continue;
-        }
-        out.push({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+  const out: HintRect[] = []
+  for (const node of document.querySelectorAll(HINT_PROTECTED_SELECTOR)) {
+    if (node === anchor || !rendered(node)) {
+      continue
     }
-    return out;
+    const style = window.getComputedStyle(node)
+    if (style.display === "none" || style.visibility === "hidden") {
+      continue
+    }
+    const rect = node.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) {
+      continue
+    }
+    out.push({
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    })
+  }
+  return out
 }
 
 /** Zwei Rueckrufe hintereinander, wo der Ausloeser schon einen hatte. */
-function both<T>(first: ((value: T) => void) | undefined, second: (value: T) => void) {
-    return (value: T): void => {
-        first?.(value);
-        second(value);
-    };
+function both<T>(
+  first: ((value: T) => void) | undefined,
+  second: (value: T) => void,
+) {
+  return (value: T): void => {
+    first?.(value)
+    second(value)
+  }
 }
 
 export default function Hint(props: HintProps): JSX.Element {
-    const text = (props.text ?? '').replace(/\s+/g, ' ').trim();
-    const id = `atlas-hint-${useId().replace(/:/g, '')}`;
-    /*
-     * Zwei Gruende, offen zu stehen, und sie muessen getrennt bleiben.
-     *
-     * `near` ist der Zeiger oder der Fokus: er kommt und geht, ohne dass jemand
-     * etwas entschieden hat. `held` ist eine Entscheidung des Lesers, und die
-     * ueberlebt es, dass der Zeiger weiterzieht. Ein einziges `open` koennte
-     * das nicht auseinanderhalten: das Verlassen des Ausloesers wuerde eine
-     * Entscheidung zuruecknehmen, die niemand zurueckgenommen hat.
-     */
-    const [near, setNear] = useState(false);
-    const [held, setHeld] = useState(false);
-    const open = near || held;
-    const [placed, setPlaced] = useState<HintPlacement | null>(null);
-    const anchor = useRef<HTMLElement | null>(null);
-    const box = useRef<HTMLSpanElement | null>(null);
+  const text = (props.text ?? "").replace(/\s+/g, " ").trim()
+  const id = `atlas-hint-${useId().replace(/:/g, "")}`
+  /*
+   * Zwei Gruende, offen zu stehen, und sie muessen getrennt bleiben.
+   *
+   * `near` ist der Zeiger oder der Fokus: er kommt und geht, ohne dass jemand
+   * etwas entschieden hat. `held` ist eine Entscheidung des Lesers, und die
+   * ueberlebt es, dass der Zeiger weiterzieht. Ein einziges `open` koennte
+   * das nicht auseinanderhalten: das Verlassen des Ausloesers wuerde eine
+   * Entscheidung zuruecknehmen, die niemand zurueckgenommen hat.
+   */
+  const [near, setNear] = useState(false)
+  const [held, setHeld] = useState(false)
+  const open = near || held
+  const [placed, setPlaced] = useState<HintPlacement | null>(null)
+  const anchor = useRef<HTMLElement | null>(null)
+  const box = useRef<HTMLSpanElement | null>(null)
 
-    /** Zu, aus beiden Gruenden. Alles, was schliesst, schliesst ganz. */
-    const release = useCallback(() => {
-        setNear(false);
-        setHeld(false);
-    }, []);
+  /** Zu, aus beiden Gruenden. Alles, was schliesst, schliesst ganz. */
+  const release = useCallback(() => {
+    setNear(false)
+    setHeld(false)
+  }, [])
 
-    /*
-     * Der Griff, und er ist leer, wenn es nichts zu sagen gibt: ein Ausloeser
-     * ohne Satz reicht sein Element unveraendert durch, und ein Klick darf dann
-     * auch keinen Zustand anfassen, den niemand sehen kann.
-     */
-    const hold: HintHold = {
-        held: text.length > 0 && held,
-        toggle: () => {
-            if (text.length === 0) {
-                return;
-            }
-            if (held) {
-                /*
-                 * Der zweite Klick nimmt auch den Zeiger aus der Rechnung. Sonst
-                 * stuende der Kasten weiter da, weil die Maus nach dem Klick
-                 * liegen bleibt, und ein Leser, der ihn eben weggeklickt hat,
-                 * saehe keinen Unterschied.
-                 */
-                release();
-                return;
-            }
-            setHeld(true);
-        },
-    };
+  /*
+   * Der Griff, und er ist leer, wenn es nichts zu sagen gibt: ein Ausloeser
+   * ohne Satz reicht sein Element unveraendert durch, und ein Klick darf dann
+   * auch keinen Zustand anfassen, den niemand sehen kann.
+   */
+  const hold: HintHold = {
+    held: text.length > 0 && held,
+    toggle: () => {
+      if (text.length === 0) {
+        return
+      }
+      if (held) {
+        /*
+         * Der zweite Klick nimmt auch den Zeiger aus der Rechnung. Sonst
+         * stuende der Kasten weiter da, weil die Maus nach dem Klick
+         * liegen bleibt, und ein Leser, der ihn eben weggeklickt hat,
+         * saehe keinen Unterschied.
+         */
+        release()
+        return
+      }
+      setHeld(true)
+    },
+  }
 
-    /*
-     * Erst zeichnen, dann messen, dann stellen.
-     *
-     * Die Lage haengt an der Groesse des Kastens, und die Groesse haengt am
-     * Text und an der Breite, die der Umbruch daraus macht. Sie zu schaetzen
-     * hiesse, an zwei Stellen zu wissen, wie diese Schrift bricht. Der Kasten
-     * steht darum im ersten Bild unsichtbar da (`visibility: hidden`, also auch
-     * kein Kandidat der Lesbarkeitsmessung) und im zweiten an seinem Platz.
-     */
-    useLayoutEffect(() => {
-        if (!open) {
-            setPlaced(null);
-            return;
-        }
-        const trigger = anchor.current;
-        const node = box.current;
-        if (trigger === null || node === null) {
-            return;
-        }
-        const rect = trigger.getBoundingClientRect();
-        setPlaced(placeHint({
-            anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-            size: { width: node.offsetWidth, height: node.offsetHeight },
-            viewport: { width: window.innerWidth, height: window.innerHeight },
-            protect: protectedRects(trigger),
-        }));
-    }, [open, text]);
-
-    // Escape, in der einfangenden Phase. Warum, steht im Kopf.
-    useEffect(() => {
-        if (!open) {
-            return;
-        }
-        const onKey = (event: globalThis.KeyboardEvent): void => {
-            if (event.key !== 'Escape') {
-                return;
-            }
-            event.preventDefault();
-            release();
-        };
-        window.addEventListener('keydown', onKey, true);
-        return () => window.removeEventListener('keydown', onKey, true);
-    }, [open, release]);
-
-    /*
-     * Ein Klick daneben laesst den Kasten los.
-     *
-     * Escape und der zweite Klick sind die beiden Wege, die der Contract nennt,
-     * aber sie setzen beide voraus, dass der Leser an den Ausloeser
-     * zurueckfindet. Wer stattdessen einfach weiterarbeitet, meint damit
-     * dasselbe. Ohne diese Zeile bliebe ein festgehaltener Kasten ueber der
-     * Stelle stehen, an der es gerade weitergeht, und das ist genau der Fehler,
-     * gegen den dieses ganze Modul geschrieben ist.
-     *
-     * `pointerdown` und nicht `click`, damit er weg ist, bevor die Flaeche
-     * darunter antwortet, und in der einfangenden Phase aus demselben Grund wie
-     * Escape.
-     */
-    useEffect(() => {
-        if (!held) {
-            return;
-        }
-        const onDown = (event: Event): void => {
-            const trigger = anchor.current;
-            const target = event.target;
-            if (trigger !== null && target instanceof Node && trigger.contains(target)) {
-                return;
-            }
-            release();
-        };
-        window.addEventListener('pointerdown', onDown, true);
-        return () => window.removeEventListener('pointerdown', onDown, true);
-    }, [held, release]);
-
-    /*
-     * Die Funktionsform gibt dem Ausloeser den Griff; die Elementform ist die
-     * alte und bleibt es. `bound` merkt sich, welche es war, denn davon haengt
-     * unten ab, was ein Klick bedeutet.
-     */
-    const bound = typeof props.children === 'function';
-    const child = bound
-        ? (props.children as (value: HintHold) => ReactElement)(hold)
-        : (props.children as ReactElement);
-
-    if (text.length === 0) {
-        return child;
+  /*
+   * Erst zeichnen, dann messen, dann stellen.
+   *
+   * Die Lage haengt an der Groesse des Kastens, und die Groesse haengt am
+   * Text und an der Breite, die der Umbruch daraus macht. Sie zu schaetzen
+   * hiesse, an zwei Stellen zu wissen, wie diese Schrift bricht. Der Kasten
+   * steht darum im ersten Bild unsichtbar da (`visibility: hidden`, also auch
+   * kein Kandidat der Lesbarkeitsmessung) und im zweiten an seinem Platz.
+   */
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlaced(null)
+      return
     }
-
-    const childProps = child.props as Record<string, unknown>;
-    const trigger = cloneElement(child, {
-        'aria-describedby': open ? id : undefined,
-        'data-hint': text,
-        'data-hint-name': props.name,
-        'data-hint-open': open,
-        /* Getrennt gemeldet, weil es zwei verschiedene Zustaende sind: offen, weil
-         * jemand hinsieht, und offen, weil jemand ihn festgehalten hat. Ein
-         * Beweislauf, der nur `data-hint-open` liest, koennte den zweiten nicht
-         * vom ersten unterscheiden. */
-        'data-hint-held': held,
-        ref: (node: HTMLElement | null) => {
-            anchor.current = node;
-            const given = (child as unknown as { ref?: unknown }).ref;
-            if (typeof given === 'function') {
-                (given as (value: HTMLElement | null) => void)(node);
-            } else if (given !== null && typeof given === 'object') {
-                (given as { current: HTMLElement | null }).current = node;
-            }
+    const trigger = anchor.current
+    const node = box.current
+    if (trigger === null || node === null) {
+      return
+    }
+    const rect = trigger.getBoundingClientRect()
+    setPlaced(
+      placeHint({
+        anchor: {
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
         },
-        onMouseEnter: both(childProps.onMouseEnter as ((value: unknown) => void) | undefined, () => setNear(true)),
-        onMouseLeave: both(childProps.onMouseLeave as ((value: unknown) => void) | undefined, () => setNear(false)),
-        onFocus: both(childProps.onFocus as ((value: unknown) => void) | undefined, () => setNear(true)),
-        /*
-         * Der Fokus geht, der Kasten geht mit, auch der festgehaltene. Er haengt
-         * an seinem Ausloeser; wer weitertabbt, hat ihn verlassen.
-         */
-        onBlur: both(childProps.onBlur as ((value: unknown) => void) | undefined, release),
-        /*
-         * Ein Klick schliesst ihn, und das ist keine Bequemlichkeit.
-         *
-         * Ein Tooltip sagt, was ein Knopf TUN WIRD. Ist er gedrueckt, ist der
-         * Satz von vorhin die Beschreibung einer Handlung, die schon passiert
-         * ist, und an den meisten Schaltern dieser Oberflaeche ausserdem
-         * falsch: "hide the CALLS edges" steht dann ueber einem Knopf, der sie
-         * gerade wieder einblenden wuerde. Der Zeiger bleibt nach einem Klick
-         * liegen, `mouseover` feuert kein zweites Mal, und der veraltete Satz
-         * stuende bis zur naechsten Mausbewegung da.
-         *
-         * Der Beweislauf von W9 hat genau das aufgedeckt: er klickt eine
-         * Kantenart aus, laesst den Zeiger dort und nimmt ein Bild der Szene
-         * auf. Der offene Kasten lag im Bild, und die Differenzmessung, die
-         * daraus die Farbe einer Kante rechnet, sah eine Flaeche, die keine
-         * Kante war.
-         *
-         * Wer den Griff aus {@link HintHold} selbst gebunden hat, bekommt das
-         * nicht dazu: sein Klick IST die Entscheidung ueber den Kasten, und ein
-         * Schliessen dahinter wuerde sie sofort wieder aufheben.
-         */
-        onClick: bound
-            ? (childProps.onClick as ((value: unknown) => void) | undefined)
-            : both(childProps.onClick as ((value: unknown) => void) | undefined, release),
-    } as Record<string, unknown>);
+        size: { width: node.offsetWidth, height: node.offsetHeight },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        protect: protectedRects(trigger),
+      }),
+    )
+  }, [open, text])
 
-    const overlay: ReactNode = open ? (
-        <span
-            className="atlas-hint"
-            data-testid="atlas-hint"
-            data-hint-for={props.name}
-            data-side={placed?.side ?? 'below'}
-            data-covered={placed?.covered ?? -1}
-            id={id}
-            role="tooltip"
-            ref={box}
-            style={{
-                position: 'fixed',
-                maxWidth: `${HINT_MAX_WIDTH}px`,
-                left: `${placed?.x ?? 0}px`,
-                top: `${placed?.y ?? 0}px`,
-                visibility: placed === null ? 'hidden' : 'visible',
-            }}
-        >
-            {text}
-        </span>
-    ) : null;
+  // Escape, in der einfangenden Phase. Warum, steht im Kopf.
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") {
+        return
+      }
+      event.preventDefault()
+      release()
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [open, release])
 
-    return (
-        <>
-            {trigger}
-            {overlay !== null && typeof document !== 'undefined'
-                ? createPortal(overlay, document.body)
-                : null}
-        </>
-    );
+  /*
+   * Ein Klick daneben laesst den Kasten los.
+   *
+   * Escape und der zweite Klick sind die beiden Wege, die der Contract nennt,
+   * aber sie setzen beide voraus, dass der Leser an den Ausloeser
+   * zurueckfindet. Wer stattdessen einfach weiterarbeitet, meint damit
+   * dasselbe. Ohne diese Zeile bliebe ein festgehaltener Kasten ueber der
+   * Stelle stehen, an der es gerade weitergeht, und das ist genau der Fehler,
+   * gegen den dieses ganze Modul geschrieben ist.
+   *
+   * `pointerdown` und nicht `click`, damit er weg ist, bevor die Flaeche
+   * darunter antwortet, und in der einfangenden Phase aus demselben Grund wie
+   * Escape.
+   */
+  useEffect(() => {
+    if (!held) {
+      return
+    }
+    const onDown = (event: Event): void => {
+      const trigger = anchor.current
+      const target = event.target
+      if (
+        trigger !== null &&
+        target instanceof Node &&
+        trigger.contains(target)
+      ) {
+        return
+      }
+      release()
+    }
+    window.addEventListener("pointerdown", onDown, true)
+    return () => window.removeEventListener("pointerdown", onDown, true)
+  }, [held, release])
+
+  /*
+   * Die Funktionsform gibt dem Ausloeser den Griff; die Elementform ist die
+   * alte und bleibt es. `bound` merkt sich, welche es war, denn davon haengt
+   * unten ab, was ein Klick bedeutet.
+   */
+  const bound = typeof props.children === "function"
+  const child = bound
+    ? (props.children as (value: HintHold) => ReactElement)(hold)
+    : (props.children as ReactElement)
+
+  if (text.length === 0) {
+    return child
+  }
+
+  const childProps = child.props as Record<string, unknown>
+  const trigger = cloneElement(child, {
+    "aria-describedby": open ? id : undefined,
+    "data-hint": text,
+    "data-hint-name": props.name,
+    "data-hint-open": open,
+    /* Getrennt gemeldet, weil es zwei verschiedene Zustaende sind: offen, weil
+     * jemand hinsieht, und offen, weil jemand ihn festgehalten hat. Ein
+     * Beweislauf, der nur `data-hint-open` liest, koennte den zweiten nicht
+     * vom ersten unterscheiden. */
+    "data-hint-held": held,
+    ref: (node: HTMLElement | null) => {
+      anchor.current = node
+      const given = (child as unknown as { ref?: unknown }).ref
+      if (typeof given === "function") {
+        ;(given as (value: HTMLElement | null) => void)(node)
+      } else if (given !== null && typeof given === "object") {
+        ;(given as { current: HTMLElement | null }).current = node
+      }
+    },
+    onMouseEnter: both(
+      childProps.onMouseEnter as ((value: unknown) => void) | undefined,
+      () => setNear(true),
+    ),
+    onMouseLeave: both(
+      childProps.onMouseLeave as ((value: unknown) => void) | undefined,
+      () => setNear(false),
+    ),
+    onFocus: both(
+      childProps.onFocus as ((value: unknown) => void) | undefined,
+      () => setNear(true),
+    ),
+    /*
+     * Der Fokus geht, der Kasten geht mit, auch der festgehaltene. Er haengt
+     * an seinem Ausloeser; wer weitertabbt, hat ihn verlassen.
+     */
+    onBlur: both(
+      childProps.onBlur as ((value: unknown) => void) | undefined,
+      release,
+    ),
+    /*
+     * Ein Klick schliesst ihn, und das ist keine Bequemlichkeit.
+     *
+     * Ein Tooltip sagt, was ein Knopf TUN WIRD. Ist er gedrueckt, ist der
+     * Satz von vorhin die Beschreibung einer Handlung, die schon passiert
+     * ist, und an den meisten Schaltern dieser Oberflaeche ausserdem
+     * falsch: "hide the CALLS edges" steht dann ueber einem Knopf, der sie
+     * gerade wieder einblenden wuerde. Der Zeiger bleibt nach einem Klick
+     * liegen, `mouseover` feuert kein zweites Mal, und der veraltete Satz
+     * stuende bis zur naechsten Mausbewegung da.
+     *
+     * Der Beweislauf von W9 hat genau das aufgedeckt: er klickt eine
+     * Kantenart aus, laesst den Zeiger dort und nimmt ein Bild der Szene
+     * auf. Der offene Kasten lag im Bild, und die Differenzmessung, die
+     * daraus die Farbe einer Kante rechnet, sah eine Flaeche, die keine
+     * Kante war.
+     *
+     * Wer den Griff aus {@link HintHold} selbst gebunden hat, bekommt das
+     * nicht dazu: sein Klick IST die Entscheidung ueber den Kasten, und ein
+     * Schliessen dahinter wuerde sie sofort wieder aufheben.
+     */
+    onClick: bound
+      ? (childProps.onClick as ((value: unknown) => void) | undefined)
+      : both(
+          childProps.onClick as ((value: unknown) => void) | undefined,
+          release,
+        ),
+  } as Record<string, unknown>)
+
+  const overlay: ReactNode = open ? (
+    <span
+      className="atlas-hint"
+      data-testid="atlas-hint"
+      data-hint-for={props.name}
+      data-side={placed?.side ?? "below"}
+      data-covered={placed?.covered ?? -1}
+      id={id}
+      role="tooltip"
+      ref={box}
+      style={{
+        position: "fixed",
+        maxWidth: `${HINT_MAX_WIDTH}px`,
+        left: `${placed?.x ?? 0}px`,
+        top: `${placed?.y ?? 0}px`,
+        visibility: placed === null ? "hidden" : "visible",
+      }}
+    >
+      {text}
+    </span>
+  ) : null
+
+  return (
+    <>
+      {trigger}
+      {overlay !== null && typeof document !== "undefined"
+        ? createPortal(overlay, document.body)
+        : null}
+    </>
+  )
 }

@@ -27,51 +27,45 @@
 // match. Do not add token(prec(...)) here: lexical precedence outranks match
 // length in tree-sitter, which would split `123abc` into `123` + `abc`.
 module.exports = grammar({
-  name: 'chialisp',
+  name: "chialisp",
 
-  extras: $ => [
-    /\s/,
-    $.comment,
-  ],
+  extras: ($) => [/\s/, $.comment],
 
   rules: {
-    source_file: $ => repeat($._form),
+    source_file: ($) => repeat($._form),
 
     // `dot` is admitted anywhere a form is, rather than only in the one
     // grammatical dotted-pair slot. clvm_tools' reader is equally permissive,
     // and a stricter rule would turn a hand-written constant table into an
     // ERROR node — a mis-parse we would then have to explain rather than index.
-    _form: $ => choice($._sexp, $.dot),
+    _form: ($) => choice($._sexp, $.dot),
 
-    _sexp: $ => choice(
-      $.list,
-      $.hex,
-      $.number,
-      $.string,
-      $.symbol,
-    ),
+    _sexp: ($) => choice($.list, $.hex, $.number, $.string, $.symbol),
 
-    list: $ => seq('(', repeat($._form), ')'),
+    list: ($) => seq("(", repeat($._form), ")"),
 
     // `[^\r\n]*` (not `[^\n]*`) so a CRLF file does not carry the CR inside the
     // comment node; the CR is whitespace and is consumed by `extras`. Runs to
     // EOF when the last line has no terminator.
-    comment: _ => token(seq(';', /[^\r\n]*/)),
+    comment: (_) => token(seq(";", /[^\r\n]*/)),
 
-    hex: _ => /0[xX][0-9a-fA-F]+/,
+    hex: (_) => /0[xX][0-9a-fA-F]+/,
 
     // `-?` and not a separate sign token: a bare `-` is the subtraction
     // operator and must stay a `symbol`, which it does because this pattern
     // requires at least one digit.
-    number: _ => /-?[0-9]+/,
+    number: (_) => /-?[0-9]+/,
 
-    string: _ => token(choice(
-      seq('"', repeat(choice(/[^"\\]/, /\\./)), '"'),
-      seq("'", repeat(choice(/[^'\\]/, /\\./)), "'"),
-    )),
+    string: (_) =>
+      token(
+        choice(
+          seq('"', repeat(choice(/[^"\\]/, /\\./)), '"'),
+          seq("'", repeat(choice(/[^'\\]/, /\\./)), "'"),
+        ),
+      ),
 
-    dot: _ => '.',
+    dot: (_) => ".",
 
-    symbol: _ => /[^\s()";']+/,
+    symbol: (_) => /[^\s()";']+/,
   },
-});
+})

@@ -28,10 +28,16 @@
  * producing one.
  */
 
-import type { SymbolRef } from '../core/focus-protocol';
-import type { ChecklistItemState, UnderstandingState } from '../checklist/checklist-model';
-import type { TourStepDto } from '../core/tour-protocol';
-import type { TourDto, TourProgressDto } from '../core/tour-protocol';
+import type {
+  ChecklistItemState,
+  UnderstandingState,
+} from "../checklist/checklist-model"
+import type { SymbolRef } from "../core/focus-protocol"
+import type {
+  TourDto,
+  TourProgressDto,
+  TourStepDto,
+} from "../core/tour-protocol"
 
 /**
  * The checklist category a tour step's arrival stands for.
@@ -40,23 +46,23 @@ import type { TourDto, TourProgressDto } from '../core/tour-protocol';
  * itself rather than about somewhere else is the core-logic one: what it
  * delegates to. Marking that item is the smallest true claim available.
  */
-export const TOUR_MARK_CATEGORY = 'core-logic';
+export const TOUR_MARK_CATEGORY = "core-logic"
 
 /** Exploration across the symbols one tour visits. */
 export interface TourCoverage {
-    /** Checklist items the reader has been taken to. */
-    visited: number;
-    /** Checklist items those symbols have between them. */
-    total: number;
-    /** `visited` as a whole percentage of `total`, and zero when there is no total. */
-    percent: number;
-    /** How many of the tour's steps had a checklist to count at all. */
-    symbols: number;
+  /** Checklist items the reader has been taken to. */
+  visited: number
+  /** Checklist items those symbols have between them. */
+  total: number
+  /** `visited` as a whole percentage of `total`, and zero when there is no total. */
+  percent: number
+  /** How many of the tour's steps had a checklist to count at all. */
+  symbols: number
 }
 
 /** Nothing counted yet, which is different from nothing to count. */
 export function emptyCoverage(): TourCoverage {
-    return { visited: 0, total: 0, percent: 0, symbols: 0 };
+  return { visited: 0, total: 0, percent: 0, symbols: 0 }
 }
 
 /**
@@ -67,29 +73,31 @@ export function emptyCoverage(): TourCoverage {
  * everywhere. The one exception is exactness: visited equal to total is 100.
  */
 export function coveragePercent(visited: number, total: number): number {
-    if (total <= 0) {
-        return 0;
-    }
-    if (visited >= total) {
-        return 100;
-    }
-    return Math.max(0, Math.floor((visited * 100) / total));
+  if (total <= 0) {
+    return 0
+  }
+  if (visited >= total) {
+    return 100
+  }
+  return Math.max(0, Math.floor((visited * 100) / total))
 }
 
 /** Add up the exploration counts of the states a tour's steps resolved to. */
-export function sumCoverage(states: readonly (UnderstandingState | undefined)[]): TourCoverage {
-    let visited = 0;
-    let total = 0;
-    let symbols = 0;
-    for (const state of states) {
-        if (state === undefined) {
-            continue;
-        }
-        symbols += 1;
-        visited += state.exploration.visited;
-        total += state.exploration.total;
+export function sumCoverage(
+  states: readonly (UnderstandingState | undefined)[],
+): TourCoverage {
+  let visited = 0
+  let total = 0
+  let symbols = 0
+  for (const state of states) {
+    if (state === undefined) {
+      continue
     }
-    return { visited, total, percent: coveragePercent(visited, total), symbols };
+    symbols += 1
+    visited += state.exploration.visited
+    total += state.exploration.total
+  }
+  return { visited, total, percent: coveragePercent(visited, total), symbols }
 }
 
 /**
@@ -103,9 +111,11 @@ export function sumCoverage(states: readonly (UnderstandingState | undefined)[])
  * would credit a reader who was shown one file with having followed all of its
  * obligations.
  */
-export function markableItemId(items: readonly ChecklistItemState[]): string | undefined {
-    const core = items.find((item) => item.category === TOUR_MARK_CATEGORY);
-    return (core ?? items[0])?.id;
+export function markableItemId(
+  items: readonly ChecklistItemState[],
+): string | undefined {
+  const core = items.find((item) => item.category === TOUR_MARK_CATEGORY)
+  return (core ?? items[0])?.id
 }
 
 /**
@@ -117,14 +127,21 @@ export function markableItemId(items: readonly ChecklistItemState[]): string | u
  * Progress past the end is a tour that has been regenerated shorter since, and
  * pointing at a step that no longer exists would be worse than starting over.
  */
-export function resumeStep(tour: TourDto | undefined, progress: TourProgressDto | undefined): number | undefined {
-    if (tour === undefined || progress === undefined || progress.tourId !== tour.id) {
-        return undefined;
-    }
-    if (progress.stepIndex <= 0 || progress.stepIndex >= tour.steps.length) {
-        return undefined;
-    }
-    return progress.stepIndex;
+export function resumeStep(
+  tour: TourDto | undefined,
+  progress: TourProgressDto | undefined,
+): number | undefined {
+  if (
+    tour === undefined ||
+    progress === undefined ||
+    progress.tourId !== tour.id
+  ) {
+    return undefined
+  }
+  if (progress.stepIndex <= 0 || progress.stepIndex >= tour.steps.length) {
+    return undefined
+  }
+  return progress.stepIndex
 }
 
 /**
@@ -135,6 +152,8 @@ export function resumeStep(tour: TourDto | undefined, progress: TourProgressDto 
  * missing name, it is a step the index gave no symbol for, and nothing in the
  * player may invent one.
  */
-export function stepSymbol(step: TourStepDto | undefined): SymbolRef | undefined {
-    return step?.primary.kind === 'symbol' ? step.primary.symbol : undefined;
+export function stepSymbol(
+  step: TourStepDto | undefined,
+): SymbolRef | undefined {
+  return step?.primary.kind === "symbol" ? step.primary.symbol : undefined
 }

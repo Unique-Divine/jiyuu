@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto"
-import { gzipSync, inflateSync } from "node:zlib"
-import { createTelegramCryptoProvider, verifyRuntimeAssets } from "./telegramRuntime"
-import { createMtcuteClient, createMtcuteRuntimeClient } from "./mtcuteAdapter"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gzipSync, inflateSync } from "node:zlib"
+import { createMtcuteClient, createMtcuteRuntimeClient } from "./mtcuteAdapter"
 import { configDir, strictProfileCredentials } from "./profiles"
 import { accountPaths, withAccountLock } from "./provisioningRuntime"
+import {
+  createTelegramCryptoProvider,
+  verifyRuntimeAssets,
+} from "./telegramRuntime"
 import { withTelemetryIdentity } from "./telemetry/middleware"
 import type { ClientTelemetry } from "./telemetry/middleware"
 
@@ -36,7 +39,10 @@ async function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Health operation timed out")), timeoutMs)
+        timer = setTimeout(
+          () => reject(new Error("Health operation timed out")),
+          timeoutMs,
+        )
       }),
     ])
   } finally {
@@ -57,33 +63,51 @@ export async function checkOfflineTelegramRuntime(): Promise<RuntimeHealthResult
     const input = Uint8Array.from({ length: 32 }, (_, i) => i)
     const encrypted = crypto.createAesIge(key, iv).encrypt(input)
     const decrypted = crypto.createAesIge(key, iv).decrypt(encrypted)
-    if (!Buffer.from(decrypted).equals(Buffer.from(input)) ||
-        Buffer.from(encrypted).equals(Buffer.from(input)))
+    if (
+      !Buffer.from(decrypted).equals(Buffer.from(input)) ||
+      Buffer.from(encrypted).equals(Buffer.from(input))
+    )
       throw new Error("Telegram crypto roundtrip failed")
     const sample = new TextEncoder().encode("tg-sai compiled runtime readiness")
-    if (Buffer.from(crypto.sha256(sample)).toString("hex") !==
-        createHash("sha256").update(sample).digest("hex"))
+    if (
+      Buffer.from(crypto.sha256(sample)).toString("hex") !==
+      createHash("sha256").update(sample).digest("hex")
+    )
       throw new Error("Telegram hash check failed")
     checks.push({ name: "telegram_crypto", ok: true })
     const compressed = crypto.gzip(sample, 4096)
-    if (!compressed || !Buffer.from(inflateSync(compressed)).equals(Buffer.from(sample)) ||
-        !Buffer.from(crypto.gunzip(gzipSync(sample))).equals(Buffer.from(sample)))
+    if (
+      !compressed ||
+      !Buffer.from(inflateSync(compressed)).equals(Buffer.from(sample)) ||
+      !Buffer.from(crypto.gunzip(gzipSync(sample))).equals(Buffer.from(sample))
+    )
       throw new Error("Telegram compression check failed")
     checks.push({ name: "telegram_compression", ok: true })
     const directory = await mkdtemp(join(tmpdir(), "tg-sai-runtime-health-"))
-    const client = createMtcuteRuntimeClient({ apiId: 1, apiHash: "0".repeat(32),
-      storage: join(directory, "session") })
+    const client = createMtcuteRuntimeClient({
+      apiId: 1,
+      apiHash: "0".repeat(32),
+      storage: join(directory, "session"),
+    })
     try {
       // prepare initializes the real client storage and crypto, without connect/getMe.
       await client.prepare()
       checks.push({ name: "telegram_client_prepare", ok: true })
     } finally {
-      try { await client.destroy() } finally { await rm(directory, { recursive: true, force: true }) }
+      try {
+        await client.destroy()
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
     }
     return { ok: true, mode: "offline", checks }
   } catch {
     // Dependency errors can contain paths and imported source. Keep readiness output bounded.
-    checks.push({ name: "telegram_runtime", ok: false, reason: "telegram_runtime_initialization_failed" })
+    checks.push({
+      name: "telegram_runtime",
+      ok: false,
+      reason: "telegram_runtime_initialization_failed",
+    })
     return { ok: false, mode: "offline", checks }
   }
 }
@@ -97,21 +121,36 @@ export async function checkTelegramRuntimeHealth(
   const result: RuntimeHealthResult = { ...offline, mode: "online" }
   if (!options.custodyProfile?.trim()) {
     result.ok = false
-    result.checks.push({ name: "custody_identity", ok: false, reason: "explicit_custody_profile_required" })
+    result.checks.push({
+      name: "custody_identity",
+      ok: false,
+      reason: "explicit_custody_profile_required",
+    })
     return result
   }
   const timeoutMs = options.timeoutMs ?? 20000
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000)
     throw new Error("Health timeout must be 1000 through 60000ms")
   try {
-    const credentials = await strictProfileCredentials(options.custodyProfile, HEALTH_CUSTODY_USER_ID)
+    const credentials = await strictProfileCredentials(
+      options.custodyProfile,
+      HEALTH_CUSTODY_USER_ID,
+    )
     const paths = accountPaths(configDir(), HEALTH_CUSTODY_USER_ID)
     await withAccountLock(paths.lock, async () => {
-      const client = await createMtcuteClient({ apiId: credentials.apiId,
-        apiHash: credentials.apiHash, session: credentials.sessionString, storage: paths.storage,
-        accountId: HEALTH_CUSTODY_USER_ID },
+      const client = await createMtcuteClient(
+        {
+          apiId: credentials.apiId,
+          apiHash: credentials.apiHash,
+          session: credentials.sessionString,
+          storage: paths.storage,
+          accountId: HEALTH_CUSTODY_USER_ID,
+        },
         withTelemetryIdentity(options.telemetry, {
-          accountId: HEALTH_CUSTODY_USER_ID, profile: options.custodyProfile }))
+          accountId: HEALTH_CUSTODY_USER_ID,
+          profile: options.custodyProfile,
+        }),
+      )
       try {
         const me = await bounded(client.getMe(), timeoutMs)
         if (me.id !== HEALTH_CUSTODY_USER_ID || me.isBot)
@@ -125,8 +164,11 @@ export async function checkTelegramRuntimeHealth(
     return result
   } catch {
     result.ok = false
-    result.checks.push({ name: "custody_identity", ok: false,
-      reason: "custody_identity_check_failed_or_account_locked" })
+    result.checks.push({
+      name: "custody_identity",
+      ok: false,
+      reason: "custody_identity_check_failed_or_account_locked",
+    })
     return result
   }
 }

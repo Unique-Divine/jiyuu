@@ -40,10 +40,10 @@
  */
 
 /** Class every badge carries, which is also how a driver counts them. */
-export const STEP_BADGE_CLASS = 'codeatlas-step-badge';
+export const STEP_BADGE_CLASS = "codeatlas-step-badge"
 
 /** Added to the badge whose line the caret is currently on. */
-export const STEP_BADGE_PULSE_CLASS = 'codeatlas-step-badge-pulse';
+export const STEP_BADGE_PULSE_CLASS = "codeatlas-step-badge-pulse"
 
 /**
  * Highest number a badge can show.
@@ -53,16 +53,16 @@ export const STEP_BADGE_PULSE_CLASS = 'codeatlas-step-badge-pulse';
  * shape: an unnumbered call site says "not one of the first nine", where a badge
  * reading `9` on the twelfth site would say something false.
  */
-export const MAX_STEP_BADGES = 9;
+export const MAX_STEP_BADGES = 9
 
 /** One numbered call site inside the focused symbol's own file. */
 export interface StepBadge {
-    /** 1-based graph line of the call site. */
-    line: number;
-    /** 1-based position of the step in the twin's ordered list. */
-    ordinal: number;
-    /** What is called there, for the badge's hover. */
-    label?: string;
+  /** 1-based graph line of the call site. */
+  line: number
+  /** 1-based position of the step in the twin's ordered list. */
+  ordinal: number
+  /** What is called there, for the badge's hover. */
+  label?: string
 }
 
 /**
@@ -72,18 +72,20 @@ export interface StepBadge {
  * caller cannot produce a badge set that disagrees with the twin about which
  * step is number three.
  */
-export function badgesForLines(sites: readonly { line?: number; label?: string }[]): StepBadge[] {
-    const byLine = new Map<number, StepBadge>();
-    sites.forEach((site, index) => {
-        const line = site.line;
-        if (line === undefined || line < 1 || index >= MAX_STEP_BADGES) {
-            return;
-        }
-        // The earlier step keeps the line: the numbers follow the order the body
-        // reaches things, so the first arrival is the one the reader meets.
-        if (!byLine.has(line)) {
-            byLine.set(line, { line, ordinal: index + 1, label: site.label });
-        }
-    });
-    return [...byLine.values()].sort((left, right) => left.line - right.line);
+export function badgesForLines(
+  sites: readonly { line?: number; label?: string }[],
+): StepBadge[] {
+  const byLine = new Map<number, StepBadge>()
+  sites.forEach((site, index) => {
+    const line = site.line
+    if (line === undefined || line < 1 || index >= MAX_STEP_BADGES) {
+      return
+    }
+    // The earlier step keeps the line: the numbers follow the order the body
+    // reaches things, so the first arrival is the one the reader meets.
+    if (!byLine.has(line)) {
+      byLine.set(line, { line, ordinal: index + 1, label: site.label })
+    }
+  })
+  return [...byLine.values()].sort((left, right) => left.line - right.line)
 }

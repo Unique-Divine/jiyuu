@@ -51,110 +51,116 @@
  * eine neue Groesse" sichtbar.
  */
 
-import type { JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { useRef } from 'react';
-
-import { messages } from '../i18n/messages';
-import { LAYOUT_BIG_STEP, LAYOUT_STEP } from './layout-model';
+import type {
+  JSX,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react"
+import { useRef } from "react"
+import { messages } from "../i18n/messages"
+import { LAYOUT_BIG_STEP, LAYOUT_STEP } from "./layout-model"
 
 export interface SplitterProps {
-    /** Die Testmarke, an der der Beweislauf ihn anfasst. Zugleich `data-split`. */
-    testId: string;
-    /**
-     * Welche Achse er verschiebt.
-     *
-     * `vertical` ist eine SENKRECHTE Linie, die eine BREITE aendert (Explorer,
-     * rechte Spalte); `horizontal` ist eine waagerechte Linie, die eine HOEHE
-     * aendert. Die Benennung folgt `aria-orientation`, wo sie die Richtung der
-     * Linie meint und nicht die der Bewegung, und der Kommentar steht hier, weil
-     * genau das die Stelle ist, an der man es falsch herum liest.
-     */
-    orientation: 'vertical' | 'horizontal';
-    /** Wie er heisst. Vier Griffe mit demselben Namen sind fuer eine Vorlesehilfe einer. */
-    label: string;
-    value: number;
-    min: number;
-    max: number;
-    /**
-     * Ob ein Zug in die positive Richtung die Zone kleiner macht.
-     *
-     * Der Griff ueber dem Erklaeren-Feld waechst nach OBEN: der Zeiger geht nach
-     * oben, die Zone wird groesser. Der Griff unter dem Twin waechst nach UNTEN.
-     * Beide Male folgt die Kante dem Zeiger, und genau darum ist das Vorzeichen
-     * verschieden. Ein Griff, der vor dem Zeiger weglaeuft, fuehlt sich kaputt
-     * an, auch wenn die Zahl stimmt.
-     */
-    invert?: boolean;
-    onChange: (value: number) => void;
-    /** Doppelklick: genau diese Grenze zurueck auf ihre Vorgabe. */
-    onReset: () => void;
+  /** Die Testmarke, an der der Beweislauf ihn anfasst. Zugleich `data-split`. */
+  testId: string
+  /**
+   * Welche Achse er verschiebt.
+   *
+   * `vertical` ist eine SENKRECHTE Linie, die eine BREITE aendert (Explorer,
+   * rechte Spalte); `horizontal` ist eine waagerechte Linie, die eine HOEHE
+   * aendert. Die Benennung folgt `aria-orientation`, wo sie die Richtung der
+   * Linie meint und nicht die der Bewegung, und der Kommentar steht hier, weil
+   * genau das die Stelle ist, an der man es falsch herum liest.
+   */
+  orientation: "vertical" | "horizontal"
+  /** Wie er heisst. Vier Griffe mit demselben Namen sind fuer eine Vorlesehilfe einer. */
+  label: string
+  value: number
+  min: number
+  max: number
+  /**
+   * Ob ein Zug in die positive Richtung die Zone kleiner macht.
+   *
+   * Der Griff ueber dem Erklaeren-Feld waechst nach OBEN: der Zeiger geht nach
+   * oben, die Zone wird groesser. Der Griff unter dem Twin waechst nach UNTEN.
+   * Beide Male folgt die Kante dem Zeiger, und genau darum ist das Vorzeichen
+   * verschieden. Ein Griff, der vor dem Zeiger weglaeuft, fuehlt sich kaputt
+   * an, auch wenn die Zahl stimmt.
+   */
+  invert?: boolean
+  onChange: (value: number) => void
+  /** Doppelklick: genau diese Grenze zurueck auf ihre Vorgabe. */
+  onReset: () => void
 }
 
 export default function Splitter(props: SplitterProps): JSX.Element {
-    const drag = useRef<{ start: number; from: number } | null>(null);
-    const sign = props.invert === true ? -1 : 1;
+  const drag = useRef<{ start: number; from: number } | null>(null)
+  const sign = props.invert === true ? -1 : 1
 
-    const clamped = (value: number): number =>
-        Math.round(Math.max(props.min, Math.min(props.max, value)));
+  const clamped = (value: number): number =>
+    Math.round(Math.max(props.min, Math.min(props.max, value)))
 
-    const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-        if (event.button !== 0) {
-            return;
-        }
-        drag.current = {
-            start: props.orientation === 'vertical' ? event.clientX : event.clientY,
-            from: props.value,
-        };
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-        // Sonst markiert der Zug den Text, ueber den er faehrt.
-        event.preventDefault();
-    };
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) {
+      return
+    }
+    drag.current = {
+      start: props.orientation === "vertical" ? event.clientX : event.clientY,
+      from: props.value,
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    // Sonst markiert der Zug den Text, ueber den er faehrt.
+    event.preventDefault()
+  }
 
-    const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-        const state = drag.current;
-        if (state === null) {
-            return;
-        }
-        const now = props.orientation === 'vertical' ? event.clientX : event.clientY;
-        props.onChange(clamped(state.from + sign * (now - state.start)));
-    };
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const state = drag.current
+    if (state === null) {
+      return
+    }
+    const now = props.orientation === "vertical" ? event.clientX : event.clientY
+    props.onChange(clamped(state.from + sign * (now - state.start)))
+  }
 
-    const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
-        drag.current = null;
-        event.currentTarget.releasePointerCapture?.(event.pointerId);
-    };
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    drag.current = null
+    event.currentTarget.releasePointerCapture?.(event.pointerId)
+  }
 
-    const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-        const forward = props.orientation === 'vertical' ? 'ArrowRight' : 'ArrowDown';
-        const backward = props.orientation === 'vertical' ? 'ArrowLeft' : 'ArrowUp';
-        if (event.key !== forward && event.key !== backward) {
-            return;
-        }
-        event.preventDefault();
-        const step = event.shiftKey ? LAYOUT_BIG_STEP : LAYOUT_STEP;
-        props.onChange(clamped(props.value + sign * (event.key === forward ? step : -step)));
-    };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const forward =
+      props.orientation === "vertical" ? "ArrowRight" : "ArrowDown"
+    const backward = props.orientation === "vertical" ? "ArrowLeft" : "ArrowUp"
+    if (event.key !== forward && event.key !== backward) {
+      return
+    }
+    event.preventDefault()
+    const step = event.shiftKey ? LAYOUT_BIG_STEP : LAYOUT_STEP
+    props.onChange(
+      clamped(props.value + sign * (event.key === forward ? step : -step)),
+    )
+  }
 
-    return (
-        <div
-            className="atlas-splitter"
-            data-testid={props.testId}
-            data-split={props.testId}
-            data-orientation={props.orientation}
-            role="separator"
-            aria-orientation={props.orientation}
-            aria-label={props.label}
-            aria-valuenow={props.value}
-            aria-valuemin={props.min}
-            aria-valuemax={props.max}
-            aria-valuetext={messages.layout.splitter.value(props.value)}
-            tabIndex={0}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onKeyDown={onKeyDown}
-            onDoubleClick={props.onReset}
-        />
-    );
+  return (
+    <div
+      className="atlas-splitter"
+      data-testid={props.testId}
+      data-split={props.testId}
+      data-orientation={props.orientation}
+      role="separator"
+      aria-orientation={props.orientation}
+      aria-label={props.label}
+      aria-valuenow={props.value}
+      aria-valuemin={props.min}
+      aria-valuemax={props.max}
+      aria-valuetext={messages.layout.splitter.value(props.value)}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onKeyDown={onKeyDown}
+      onDoubleClick={props.onReset}
+    />
+  )
 }

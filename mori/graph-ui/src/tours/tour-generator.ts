@@ -66,20 +66,20 @@
  */
 
 import type {
-    ArchitectureGroup,
-    ArchitectureLayerAssignment,
-    ModuleDependency,
-    SymbolSearchHit
-} from '../core/intelligence-provider';
+  ArchitectureGroup,
+  ArchitectureLayerAssignment,
+  ModuleDependency,
+  SymbolSearchHit,
+} from "../core/intelligence-provider"
 import {
-    GETTING_STARTED_TOUR_ID,
-    TOUR_SCHEMA_VERSION
-} from '../core/tour-protocol';
+  GETTING_STARTED_TOUR_ID,
+  TOUR_SCHEMA_VERSION,
+} from "../core/tour-protocol"
 import type {
-    TourDocument,
-    TourStepPrimaryRecord,
-    TourStepRecord
-} from '../core/tour-protocol';
+  TourDocument,
+  TourStepPrimaryRecord,
+  TourStepRecord,
+} from "../core/tour-protocol"
 
 /**
  * How many steps a generated tour may hold.
@@ -90,10 +90,10 @@ import type {
  * so a capped tour still starts at the bottom of the dependency order and ends
  * at the top.
  */
-export const MAX_TOUR_STEPS = 12;
+export const MAX_TOUR_STEPS = 12
 
 /** Title of the one tour this generator produces. */
-export const GETTING_STARTED_TITLE = 'Getting started';
+export const GETTING_STARTED_TITLE = "Getting started"
 
 /**
  * The directory CodeAtlas keeps its own files in, which a tour never walks.
@@ -109,44 +109,44 @@ export const GETTING_STARTED_TITLE = 'Getting started';
  * ran: the first generation would add a file that the second one would then have
  * to place. That would quietly destroy the property the whole artefact rests on.
  */
-export const DERIVED_STATE_PREFIX = '.codeatlas/';
+export const DERIVED_STATE_PREFIX = ".codeatlas/"
 
 /** True when a path is CodeAtlas's own bookkeeping rather than the reader's code. */
 export function isDerivedState(filePath: string): boolean {
-    return filePath.startsWith(DERIVED_STATE_PREFIX);
+  return filePath.startsWith(DERIVED_STATE_PREFIX)
 }
 
 /** Everything the generator reads. Plain data, so the generator stays pure. */
 export interface TourGeneratorInput {
-    /** Workspace-relative paths the index holds. */
-    files: readonly string[];
-    /** File-level import edges: `from` imports `to`. Duplicates are expected. */
-    imports: readonly ModuleDependency[];
-    /** True when the import read stopped at its bound. */
-    importsTruncated?: boolean;
-    /** Which layer the index placed each group in. */
-    layers?: readonly ArchitectureLayerAssignment[];
-    /** The groups themselves, for the sentence that quotes a layer's reason. */
-    groups?: readonly ArchitectureGroup[];
-    /** Exported symbols the summary flagged, the candidates for a step's primary. */
-    entryPoints?: readonly SymbolSearchHit[];
-    /** Version of the analysis backend that answered, recorded in the document. */
-    engineVersion?: string;
-    /** Ceiling on steps. Defaults to {@link MAX_TOUR_STEPS}. */
-    maxSteps?: number;
-    /** Tour identity, so a second kind of tour can be generated later. */
-    id?: string;
-    title?: string;
+  /** Workspace-relative paths the index holds. */
+  files: readonly string[]
+  /** File-level import edges: `from` imports `to`. Duplicates are expected. */
+  imports: readonly ModuleDependency[]
+  /** True when the import read stopped at its bound. */
+  importsTruncated?: boolean
+  /** Which layer the index placed each group in. */
+  layers?: readonly ArchitectureLayerAssignment[]
+  /** The groups themselves, for the sentence that quotes a layer's reason. */
+  groups?: readonly ArchitectureGroup[]
+  /** Exported symbols the summary flagged, the candidates for a step's primary. */
+  entryPoints?: readonly SymbolSearchHit[]
+  /** Version of the analysis backend that answered, recorded in the document. */
+  engineVersion?: string
+  /** Ceiling on steps. Defaults to {@link MAX_TOUR_STEPS}. */
+  maxSteps?: number
+  /** Tour identity, so a second kind of tour can be generated later. */
+  id?: string
+  title?: string
 }
 
 /** A dependency order, plus what had to be given up to produce one. */
 export interface TopsortResult {
-    /** Every input file exactly once: what it depends on comes before it. */
-    order: string[];
-    /** Edges dropped to break a cycle, in the order they were dropped. */
-    brokenEdges: ModuleDependency[];
-    /** Distinct edges the sort ran over, after deduplication and filtering. */
-    edgeCount: number;
+  /** Every input file exactly once: what it depends on comes before it. */
+  order: string[]
+  /** Edges dropped to break a cycle, in the order they were dropped. */
+  brokenEdges: ModuleDependency[]
+  /** Distinct edges the sort ran over, after deduplication and filtering. */
+  edgeCount: number
 }
 
 /**
@@ -160,19 +160,19 @@ export interface TopsortResult {
  * gets a sentence that says so rather than a guess.
  */
 export type TourStepRole =
-    | 'entry'
-    | 'route'
-    | 'service'
-    | 'data'
-    | 'config'
-    | 'types'
-    | 'util'
-    | 'test'
-    | 'layer-entry'
-    | 'layer-core'
-    | 'layer-internal'
-    | 'layer-leaf'
-    | 'unclassified';
+  | "entry"
+  | "route"
+  | "service"
+  | "data"
+  | "config"
+  | "types"
+  | "util"
+  | "test"
+  | "layer-entry"
+  | "layer-core"
+  | "layer-internal"
+  | "layer-leaf"
+  | "unclassified"
 
 /**
  * Path segments that name a role, deepest segment first.
@@ -183,42 +183,97 @@ export type TourStepRole =
  * a segment can match at most one role and the order of the scan below cannot
  * change an answer.
  */
-export const ROLE_PATH_WORDS: Readonly<Record<string, TourStepRole>> = Object.freeze({
-    test: 'test', tests: 'test', spec: 'test', specs: 'test', __tests__: 'test', e2e: 'test',
-    config: 'config', configs: 'config', configuration: 'config', settings: 'config',
-    env: 'config', environment: 'config',
-    type: 'types', types: 'types', model: 'types', models: 'types', entity: 'types',
-    entities: 'types', schema: 'types', schemas: 'types', dto: 'types', dtos: 'types',
-    interfaces: 'types',
-    route: 'route', routes: 'route', router: 'route', routers: 'route',
-    controller: 'route', controllers: 'route', api: 'route', endpoint: 'route',
-    endpoints: 'route', handler: 'route', handlers: 'route',
-    service: 'service', services: 'service', usecase: 'service', usecases: 'service',
-    domain: 'service', business: 'service',
-    repo: 'data', repos: 'data', repository: 'data', repositories: 'data', db: 'data',
-    database: 'data', store: 'data', stores: 'data', dao: 'data', persistence: 'data',
-    util: 'util', utils: 'util', utility: 'util', utilities: 'util', helper: 'util',
-    helpers: 'util', lib: 'util', common: 'util', shared: 'util', support: 'util',
-    main: 'entry', index: 'entry', server: 'entry', app: 'entry', application: 'entry',
-    bootstrap: 'entry', cli: 'entry', bin: 'entry', entry: 'entry', startup: 'entry'
-});
+export const ROLE_PATH_WORDS: Readonly<Record<string, TourStepRole>> =
+  Object.freeze({
+    test: "test",
+    tests: "test",
+    spec: "test",
+    specs: "test",
+    __tests__: "test",
+    e2e: "test",
+    config: "config",
+    configs: "config",
+    configuration: "config",
+    settings: "config",
+    env: "config",
+    environment: "config",
+    type: "types",
+    types: "types",
+    model: "types",
+    models: "types",
+    entity: "types",
+    entities: "types",
+    schema: "types",
+    schemas: "types",
+    dto: "types",
+    dtos: "types",
+    interfaces: "types",
+    route: "route",
+    routes: "route",
+    router: "route",
+    routers: "route",
+    controller: "route",
+    controllers: "route",
+    api: "route",
+    endpoint: "route",
+    endpoints: "route",
+    handler: "route",
+    handlers: "route",
+    service: "service",
+    services: "service",
+    usecase: "service",
+    usecases: "service",
+    domain: "service",
+    business: "service",
+    repo: "data",
+    repos: "data",
+    repository: "data",
+    repositories: "data",
+    db: "data",
+    database: "data",
+    store: "data",
+    stores: "data",
+    dao: "data",
+    persistence: "data",
+    util: "util",
+    utils: "util",
+    utility: "util",
+    utilities: "util",
+    helper: "util",
+    helpers: "util",
+    lib: "util",
+    common: "util",
+    shared: "util",
+    support: "util",
+    main: "entry",
+    index: "entry",
+    server: "entry",
+    app: "entry",
+    application: "entry",
+    bootstrap: "entry",
+    cli: "entry",
+    bin: "entry",
+    entry: "entry",
+    startup: "entry",
+  })
 
 /** The word a step's title leads with, one per role. */
-export const ROLE_TITLES: Readonly<Record<TourStepRole, string>> = Object.freeze({
-    entry: 'Way in',
-    route: 'Routes',
-    service: 'Service',
-    data: 'Storage',
-    config: 'Configuration',
-    types: 'Types',
-    util: 'Helpers',
-    test: 'Test',
-    'layer-entry': 'Entry layer',
-    'layer-core': 'Core layer',
-    'layer-internal': 'Internal layer',
-    'layer-leaf': 'Leaf layer',
-    unclassified: 'File'
-});
+export const ROLE_TITLES: Readonly<Record<TourStepRole, string>> =
+  Object.freeze({
+    entry: "Way in",
+    route: "Routes",
+    service: "Service",
+    data: "Storage",
+    config: "Configuration",
+    types: "Types",
+    util: "Helpers",
+    test: "Test",
+    "layer-entry": "Entry layer",
+    "layer-core": "Core layer",
+    "layer-internal": "Internal layer",
+    "layer-leaf": "Leaf layer",
+    unclassified: "File",
+  })
 
 /**
  * The first sentence of a step, one per role.
@@ -231,25 +286,36 @@ export const ROLE_TITLES: Readonly<Record<TourStepRole, string>> = Object.freeze
  * it. Neither is a claim about what the file does, and none of them may become
  * one: this generator has not read a line of the source.
  */
-export const ROLE_SENTENCES: Readonly<Record<TourStepRole, string>> = Object.freeze({
-    entry: 'Its path names it as a way into the program, so a run starts somewhere in here.',
-    route: 'Its path names it as routing, so what it holds is the mapping from something arriving to the code that answers it.',
-    service: 'Its path names it as a service, so what it holds sits between the ways in and the pieces they lean on.',
-    data: 'Its path names it as storage, so what it holds is where data is read and written.',
-    config: 'Its path names it as configuration, so the values it deals in are set outside the code and read from here.',
-    types: 'Its path names it as types, so what it holds is shapes other files agree on rather than behaviour.',
-    util: 'Its path names it as shared helpers, so what it holds is reached from several places and depends on little.',
-    test: 'Its path names it as a test, so what it holds is the shortest written description of what the code it exercises is supposed to do.',
-    'layer-entry': 'Its path says nothing about its role. The index places its group in the entry layer.',
-    'layer-core': 'Its path says nothing about its role. The index places its group in the core layer.',
-    'layer-internal': 'Its path says nothing about its role. The index places its group in the internal layer.',
-    'layer-leaf': 'Its path says nothing about its role. The index places its group in the leaf layer.',
-    unclassified: 'Neither its path nor the index says what part this file plays, so this step says only where it sits in the dependency order.'
-});
+export const ROLE_SENTENCES: Readonly<Record<TourStepRole, string>> =
+  Object.freeze({
+    entry:
+      "Its path names it as a way into the program, so a run starts somewhere in here.",
+    route:
+      "Its path names it as routing, so what it holds is the mapping from something arriving to the code that answers it.",
+    service:
+      "Its path names it as a service, so what it holds sits between the ways in and the pieces they lean on.",
+    data: "Its path names it as storage, so what it holds is where data is read and written.",
+    config:
+      "Its path names it as configuration, so the values it deals in are set outside the code and read from here.",
+    types:
+      "Its path names it as types, so what it holds is shapes other files agree on rather than behaviour.",
+    util: "Its path names it as shared helpers, so what it holds is reached from several places and depends on little.",
+    test: "Its path names it as a test, so what it holds is the shortest written description of what the code it exercises is supposed to do.",
+    "layer-entry":
+      "Its path says nothing about its role. The index places its group in the entry layer.",
+    "layer-core":
+      "Its path says nothing about its role. The index places its group in the core layer.",
+    "layer-internal":
+      "Its path says nothing about its role. The index places its group in the internal layer.",
+    "layer-leaf":
+      "Its path says nothing about its role. The index places its group in the leaf layer.",
+    unclassified:
+      "Neither its path nor the index says what part this file plays, so this step says only where it sits in the dependency order.",
+  })
 
 /** `n thing` or `n things`, so a generated sentence never reads as machine output. */
 function countOf(count: number, singular: string, plural: string): string {
-    return `${count} ${count === 1 ? singular : plural}`;
+  return `${count} ${count === 1 ? singular : plural}`
 }
 
 /**
@@ -259,36 +325,46 @@ function countOf(count: number, singular: string, plural: string): string {
  * with: a file nothing imports is a place to start or a place nobody uses, and
  * only the reader can tell which. The wording never turns a zero into a verdict.
  */
-export function dependencySentence(importsOut: number, importsIn: number): string {
-    if (importsOut === 0 && importsIn === 0) {
-        return 'The index records no import either way for it: nothing here imports it and it imports nothing here.';
-    }
-    if (importsOut === 0) {
-        return `It imports nothing else in this workspace, and ${countOf(importsIn, 'file imports', 'files import')} it.`;
-    }
-    if (importsIn === 0) {
-        return `It imports ${countOf(importsOut, 'file', 'files')} in this workspace, and nothing here imports it.`;
-    }
-    return `It imports ${countOf(importsOut, 'file', 'files')} in this workspace, and `
-        + `${countOf(importsIn, 'file imports', 'files import')} it.`;
+export function dependencySentence(
+  importsOut: number,
+  importsIn: number,
+): string {
+  if (importsOut === 0 && importsIn === 0) {
+    return "The index records no import either way for it: nothing here imports it and it imports nothing here."
+  }
+  if (importsOut === 0) {
+    return `It imports nothing else in this workspace, and ${countOf(importsIn, "file imports", "files import")} it.`
+  }
+  if (importsIn === 0) {
+    return `It imports ${countOf(importsOut, "file", "files")} in this workspace, and nothing here imports it.`
+  }
+  return (
+    `It imports ${countOf(importsOut, "file", "files")} in this workspace, and ` +
+    `${countOf(importsIn, "file imports", "files import")} it.`
+  )
 }
 
 /** The clause that quotes a layer assignment, with the analysis's own reason. */
-export function layerSentence(group: string, layer: string, reason: string | undefined): string {
-    const because = reason === undefined || reason.length === 0 ? '' : `: ${reason}`;
-    return `The index places the group ${group} in the ${layer} layer${because}.`;
+export function layerSentence(
+  group: string,
+  layer: string,
+  reason: string | undefined,
+): string {
+  const because =
+    reason === undefined || reason.length === 0 ? "" : `: ${reason}`
+  return `The index places the group ${group} in the ${layer} layer${because}.`
 }
 
 /** Path stems of a file, deepest first: the basename without its extension, then its directories. */
 export function pathStems(filePath: string): string[] {
-    const segments = filePath.split('/').filter(segment => segment.length > 0);
-    if (segments.length === 0) {
-        return [];
-    }
-    const last = segments[segments.length - 1];
-    const dot = last.lastIndexOf('.');
-    const stem = dot > 0 ? last.slice(0, dot) : last;
-    return [stem, ...segments.slice(0, -1).reverse()];
+  const segments = filePath.split("/").filter((segment) => segment.length > 0)
+  if (segments.length === 0) {
+    return []
+  }
+  const last = segments[segments.length - 1]
+  const dot = last.lastIndexOf(".")
+  const stem = dot > 0 ? last.slice(0, dot) : last
+  return [stem, ...segments.slice(0, -1).reverse()]
 }
 
 /**
@@ -301,25 +377,33 @@ export function pathStems(filePath: string): string[] {
  * as from a directory, because `userService.test.ts` is the common spelling and
  * a stem match alone would miss it.
  */
-export function roleOf(filePath: string, layer: string | undefined): TourStepRole {
-    const stems = pathStems(filePath);
-    const basename = stems[0] ?? '';
-    if (/(^|\.)(test|spec)($|\.)/i.test(basename)) {
-        return 'test';
+export function roleOf(
+  filePath: string,
+  layer: string | undefined,
+): TourStepRole {
+  const stems = pathStems(filePath)
+  const basename = stems[0] ?? ""
+  if (/(^|\.)(test|spec)($|\.)/i.test(basename)) {
+    return "test"
+  }
+  for (const stem of stems) {
+    const role = ROLE_PATH_WORDS[stem.toLowerCase()]
+    if (role !== undefined) {
+      return role
     }
-    for (const stem of stems) {
-        const role = ROLE_PATH_WORDS[stem.toLowerCase()];
-        if (role !== undefined) {
-            return role;
-        }
-    }
-    switch (layer) {
-        case 'entry': return 'layer-entry';
-        case 'core': return 'layer-core';
-        case 'internal': return 'layer-internal';
-        case 'leaf': return 'layer-leaf';
-        default: return 'unclassified';
-    }
+  }
+  switch (layer) {
+    case "entry":
+      return "layer-entry"
+    case "core":
+      return "layer-core"
+    case "internal":
+      return "layer-internal"
+    case "leaf":
+      return "layer-leaf"
+    default:
+      return "unclassified"
+  }
 }
 
 /**
@@ -332,15 +416,20 @@ export function roleOf(filePath: string, layer: string | undefined): TourStepRol
  * the index knows both, and ties are broken on the group name so the answer
  * cannot depend on the order the summary listed groups in.
  */
-export function groupOf(filePath: string, groups: readonly string[]): string | undefined {
-    const known = new Set(groups.map(group => group.toLowerCase()));
-    for (const stem of pathStems(filePath)) {
-        if (known.has(stem.toLowerCase())) {
-            const matches = groups.filter(group => group.toLowerCase() === stem.toLowerCase()).sort();
-            return matches[0];
-        }
+export function groupOf(
+  filePath: string,
+  groups: readonly string[],
+): string | undefined {
+  const known = new Set(groups.map((group) => group.toLowerCase()))
+  for (const stem of pathStems(filePath)) {
+    if (known.has(stem.toLowerCase())) {
+      const matches = groups
+        .filter((group) => group.toLowerCase() === stem.toLowerCase())
+        .sort()
+      return matches[0]
     }
-    return undefined;
+  }
+  return undefined
 }
 
 /**
@@ -354,29 +443,31 @@ export function groupOf(filePath: string, groups: readonly string[]): string | u
  * have is not an order it can walk.
  */
 export function normalizeEdges(
-    edges: readonly ModuleDependency[],
-    files: readonly string[]
+  edges: readonly ModuleDependency[],
+  files: readonly string[],
 ): ModuleDependency[] {
-    const known = new Set(files);
-    const seen = new Set<string>();
-    const out: ModuleDependency[] = [];
-    for (const edge of edges) {
-        if (edge.from === edge.to || !known.has(edge.from) || !known.has(edge.to)) {
-            continue;
-        }
-        const key = `${edge.from} ${edge.to}`;
-        if (seen.has(key)) {
-            continue;
-        }
-        seen.add(key);
-        out.push({ from: edge.from, to: edge.to });
+  const known = new Set(files)
+  const seen = new Set<string>()
+  const out: ModuleDependency[] = []
+  for (const edge of edges) {
+    if (edge.from === edge.to || !known.has(edge.from) || !known.has(edge.to)) {
+      continue
     }
-    return out.sort(compareEdges);
+    const key = `${edge.from} ${edge.to}`
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    out.push({ from: edge.from, to: edge.to })
+  }
+  return out.sort(compareEdges)
 }
 
 /** Edge order: by importer, then by imported. The tie-break the cycle rule names. */
 export function compareEdges(a: ModuleDependency, b: ModuleDependency): number {
-    return a.from === b.from ? compareText(a.to, b.to) : compareText(a.from, b.from);
+  return a.from === b.from
+    ? compareText(a.to, b.to)
+    : compareText(a.from, b.from)
 }
 
 /**
@@ -388,10 +479,10 @@ export function compareEdges(a: ModuleDependency, b: ModuleDependency): number {
  * order is the same everywhere.
  */
 export function compareText(a: string, b: string): number {
-    if (a === b) {
-        return 0;
-    }
-    return a < b ? -1 : 1;
+  if (a === b) {
+    return 0
+  }
+  return a < b ? -1 : 1
 }
 
 /**
@@ -416,74 +507,74 @@ export function compareText(a: string, b: string): number {
  * finitely many edges and each pass either places a file or removes one.
  */
 export function topsortFiles(
-    files: readonly string[],
-    edges: readonly ModuleDependency[]
+  files: readonly string[],
+  edges: readonly ModuleDependency[],
 ): TopsortResult {
-    const nodes = [...new Set(files)].sort(compareText);
-    const normalized = normalizeEdges(edges, nodes);
+  const nodes = [...new Set(files)].sort(compareText)
+  const normalized = normalizeEdges(edges, nodes)
 
-    // `dependents.get(x)` is every file that imports x: placing x releases them.
-    const dependents = new Map<string, string[]>();
-    const inDegree = new Map<string, number>();
-    for (const node of nodes) {
-        dependents.set(node, []);
-        inDegree.set(node, 0);
+  // `dependents.get(x)` is every file that imports x: placing x releases them.
+  const dependents = new Map<string, string[]>()
+  const inDegree = new Map<string, number>()
+  for (const node of nodes) {
+    dependents.set(node, [])
+    inDegree.set(node, 0)
+  }
+  const live = new Set<string>()
+  for (const edge of normalized) {
+    dependents.get(edge.to)!.push(edge.from)
+    inDegree.set(edge.from, (inDegree.get(edge.from) ?? 0) + 1)
+    live.add(`${edge.from} ${edge.to}`)
+  }
+
+  const ready: string[] = nodes.filter((node) => inDegree.get(node) === 0)
+  const order: string[] = []
+  const placed = new Set<string>()
+  const brokenEdges: ModuleDependency[] = []
+
+  const release = (node: string): void => {
+    for (const dependent of dependents.get(node) ?? []) {
+      const left = (inDegree.get(dependent) ?? 0) - 1
+      inDegree.set(dependent, left)
+      if (left === 0 && !placed.has(dependent)) {
+        insertSorted(ready, dependent)
+      }
     }
-    const live = new Set<string>();
-    for (const edge of normalized) {
-        dependents.get(edge.to)!.push(edge.from);
-        inDegree.set(edge.from, (inDegree.get(edge.from) ?? 0) + 1);
-        live.add(`${edge.from} ${edge.to}`);
-    }
+  }
 
-    const ready: string[] = nodes.filter(node => inDegree.get(node) === 0);
-    const order: string[] = [];
-    const placed = new Set<string>();
-    const brokenEdges: ModuleDependency[] = [];
-
-    const release = (node: string): void => {
-        for (const dependent of dependents.get(node) ?? []) {
-            const left = (inDegree.get(dependent) ?? 0) - 1;
-            inDegree.set(dependent, left);
-            if (left === 0 && !placed.has(dependent)) {
-                insertSorted(ready, dependent);
-            }
+  while (order.length < nodes.length) {
+    if (ready.length === 0) {
+      const broken = breakCycle(normalized, live, placed, inDegree)
+      if (broken === undefined) {
+        // Unreachable while the bookkeeping above holds: a file that is
+        // neither placed nor blocked by a live edge has in-degree zero
+        // and is already in the ready set. Bailing out in path order
+        // rather than looping is the safe reading of an impossible
+        // state.
+        for (const node of nodes) {
+          if (!placed.has(node)) {
+            placed.add(node)
+            order.push(node)
+          }
         }
-    };
-
-    while (order.length < nodes.length) {
-        if (ready.length === 0) {
-            const broken = breakCycle(normalized, live, placed, inDegree);
-            if (broken === undefined) {
-                // Unreachable while the bookkeeping above holds: a file that is
-                // neither placed nor blocked by a live edge has in-degree zero
-                // and is already in the ready set. Bailing out in path order
-                // rather than looping is the safe reading of an impossible
-                // state.
-                for (const node of nodes) {
-                    if (!placed.has(node)) {
-                        placed.add(node);
-                        order.push(node);
-                    }
-                }
-                break;
-            }
-            brokenEdges.push(broken);
-            live.delete(`${broken.from} ${broken.to}`);
-            const left = (inDegree.get(broken.from) ?? 0) - 1;
-            inDegree.set(broken.from, left);
-            if (left === 0 && !placed.has(broken.from)) {
-                insertSorted(ready, broken.from);
-            }
-            continue;
-        }
-        const next = ready.shift()!;
-        placed.add(next);
-        order.push(next);
-        release(next);
+        break
+      }
+      brokenEdges.push(broken)
+      live.delete(`${broken.from} ${broken.to}`)
+      const left = (inDegree.get(broken.from) ?? 0) - 1
+      inDegree.set(broken.from, left)
+      if (left === 0 && !placed.has(broken.from)) {
+        insertSorted(ready, broken.from)
+      }
+      continue
     }
+    const next = ready.shift()!
+    placed.add(next)
+    order.push(next)
+    release(next)
+  }
 
-    return { order, brokenEdges, edgeCount: normalized.length };
+  return { order, brokenEdges, edgeCount: normalized.length }
 }
 
 /**
@@ -496,36 +587,36 @@ export function topsortFiles(
  * broken.
  */
 export function breakCycle(
-    edges: readonly ModuleDependency[],
-    live: ReadonlySet<string>,
-    placed: ReadonlySet<string>,
-    inDegree: ReadonlyMap<string, number>
+  edges: readonly ModuleDependency[],
+  live: ReadonlySet<string>,
+  placed: ReadonlySet<string>,
+  inDegree: ReadonlyMap<string, number>,
 ): ModuleDependency | undefined {
-    for (const edge of edges) {
-        if (!live.has(`${edge.from} ${edge.to}`)) {
-            continue;
-        }
-        if (placed.has(edge.from) || (inDegree.get(edge.from) ?? 0) === 0) {
-            continue;
-        }
-        return edge;
+  for (const edge of edges) {
+    if (!live.has(`${edge.from} ${edge.to}`)) {
+      continue
     }
-    return undefined;
+    if (placed.has(edge.from) || (inDegree.get(edge.from) ?? 0) === 0) {
+      continue
+    }
+    return edge
+  }
+  return undefined
 }
 
 /** Insert into an already sorted array, keeping it sorted. */
 function insertSorted(sorted: string[], value: string): void {
-    let low = 0;
-    let high = sorted.length;
-    while (low < high) {
-        const middle = (low + high) >> 1;
-        if (compareText(sorted[middle], value) < 0) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (compareText(sorted[middle], value) < 0) {
+      low = middle + 1
+    } else {
+      high = middle
     }
-    sorted.splice(low, 0, value);
+  }
+  sorted.splice(low, 0, value)
 }
 
 /**
@@ -538,26 +629,26 @@ function insertSorted(sorted: string[], value: string): void {
  * still walks from what everything rests on up to what a run starts in.
  */
 export function sampleOrder(order: readonly string[], limit: number): string[] {
-    if (limit <= 0) {
-        return [];
+  if (limit <= 0) {
+    return []
+  }
+  if (order.length <= limit) {
+    return [...order]
+  }
+  if (limit === 1) {
+    return [order[0]]
+  }
+  const picked: string[] = []
+  const seen = new Set<number>()
+  for (let step = 0; step < limit; step++) {
+    const index = Math.round((step * (order.length - 1)) / (limit - 1))
+    if (seen.has(index)) {
+      continue
     }
-    if (order.length <= limit) {
-        return [...order];
-    }
-    if (limit === 1) {
-        return [order[0]];
-    }
-    const picked: string[] = [];
-    const seen = new Set<number>();
-    for (let step = 0; step < limit; step++) {
-        const index = Math.round((step * (order.length - 1)) / (limit - 1));
-        if (seen.has(index)) {
-            continue;
-        }
-        seen.add(index);
-        picked.push(order[index]);
-    }
-    return picked;
+    seen.add(index)
+    picked.push(order[index])
+  }
+  return picked
 }
 
 /**
@@ -570,15 +661,19 @@ export function sampleOrder(order: readonly string[], limit: number): string[] {
  * a pure function of the tour.
  */
 export function stepId(filePath: string, taken: ReadonlySet<string>): string {
-    const base = filePath.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'step';
-    if (!taken.has(base)) {
-        return base;
-    }
-    let suffix = 2;
-    while (taken.has(`${base}-${suffix}`)) {
-        suffix += 1;
-    }
-    return `${base}-${suffix}`;
+  const base =
+    filePath
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "step"
+  if (!taken.has(base)) {
+    return base
+  }
+  let suffix = 2
+  while (taken.has(`${base}-${suffix}`)) {
+    suffix += 1
+  }
+  return `${base}-${suffix}`
 }
 
 /**
@@ -593,102 +688,126 @@ export function stepId(filePath: string, taken: ReadonlySet<string>): string {
  * file case already is.
  */
 export function representativeSymbol(
-    filePath: string,
-    entryPoints: readonly SymbolSearchHit[]
+  filePath: string,
+  entryPoints: readonly SymbolSearchHit[],
 ): SymbolSearchHit | undefined {
-    const candidates = entryPoints.filter(hit =>
-        hit.filePath === filePath
-        && typeof hit.qualifiedName === 'string'
-        && hit.qualifiedName.length > 0
-        && typeof hit.line === 'number'
-        && Number.isFinite(hit.line));
-    if (candidates.length === 0) {
-        return undefined;
-    }
-    return [...candidates].sort((a, b) =>
-        (a.line! - b.line!) || compareText(a.qualifiedName!, b.qualifiedName!))[0];
+  const candidates = entryPoints.filter(
+    (hit) =>
+      hit.filePath === filePath &&
+      typeof hit.qualifiedName === "string" &&
+      hit.qualifiedName.length > 0 &&
+      typeof hit.line === "number" &&
+      Number.isFinite(hit.line),
+  )
+  if (candidates.length === 0) {
+    return undefined
+  }
+  return [...candidates].sort(
+    (a, b) =>
+      a.line! - b.line! || compareText(a.qualifiedName!, b.qualifiedName!),
+  )[0]
 }
 
 /** The whole tour, as a document. */
 export function generateHeuristicTour(input: TourGeneratorInput): TourDocument {
-    const files = [...new Set(input.files.filter(file => file.length > 0 && !isDerivedState(file)))]
-        .sort(compareText);
-    const sort = topsortFiles(files, input.imports);
-    const walk = sampleOrder(sort.order, input.maxSteps ?? MAX_TOUR_STEPS);
+  const files = [
+    ...new Set(
+      input.files.filter((file) => file.length > 0 && !isDerivedState(file)),
+    ),
+  ].sort(compareText)
+  const sort = topsortFiles(files, input.imports)
+  const walk = sampleOrder(sort.order, input.maxSteps ?? MAX_TOUR_STEPS)
 
-    const normalized = normalizeEdges(input.imports, files);
-    const outDegree = new Map<string, number>();
-    const inCount = new Map<string, number>();
-    for (const edge of normalized) {
-        outDegree.set(edge.from, (outDegree.get(edge.from) ?? 0) + 1);
-        inCount.set(edge.to, (inCount.get(edge.to) ?? 0) + 1);
+  const normalized = normalizeEdges(input.imports, files)
+  const outDegree = new Map<string, number>()
+  const inCount = new Map<string, number>()
+  for (const edge of normalized) {
+    outDegree.set(edge.from, (outDegree.get(edge.from) ?? 0) + 1)
+    inCount.set(edge.to, (inCount.get(edge.to) ?? 0) + 1)
+  }
+
+  const layerByGroup = new Map<string, ArchitectureLayerAssignment>()
+  for (const assignment of input.layers ?? []) {
+    if (assignment.group.length > 0 && !layerByGroup.has(assignment.group)) {
+      layerByGroup.set(assignment.group, assignment)
     }
+  }
+  const groupNames = [
+    ...layerByGroup.keys(),
+    ...(input.groups ?? []).map((group) => group.name),
+  ]
+  const entryPoints = input.entryPoints ?? []
 
-    const layerByGroup = new Map<string, ArchitectureLayerAssignment>();
-    for (const assignment of input.layers ?? []) {
-        if (assignment.group.length > 0 && !layerByGroup.has(assignment.group)) {
-            layerByGroup.set(assignment.group, assignment);
-        }
+  const taken = new Set<string>()
+  const steps: TourStepRecord[] = walk.map((filePath, order) => {
+    const group = groupOf(filePath, groupNames)
+    const assignment = group === undefined ? undefined : layerByGroup.get(group)
+    const layer = assignment?.layer
+    const role = roleOf(filePath, layer)
+    const sentences = [ROLE_SENTENCES[role]]
+    if (
+      group !== undefined &&
+      layer !== undefined &&
+      !role.startsWith("layer-")
+    ) {
+      sentences.push(layerSentence(group, layer, assignment?.reason))
+    } else if (role.startsWith("layer-")) {
+      const reason = assignment?.reason
+      if (reason !== undefined && reason.length > 0) {
+        sentences.push(`The reason it gives is: ${reason}.`)
+      }
     }
-    const groupNames = [...layerByGroup.keys(), ...(input.groups ?? []).map(group => group.name)];
-    const entryPoints = input.entryPoints ?? [];
-
-    const taken = new Set<string>();
-    const steps: TourStepRecord[] = walk.map((filePath, order) => {
-        const group = groupOf(filePath, groupNames);
-        const assignment = group === undefined ? undefined : layerByGroup.get(group);
-        const layer = assignment?.layer;
-        const role = roleOf(filePath, layer);
-        const sentences = [ROLE_SENTENCES[role]];
-        if (group !== undefined && layer !== undefined && !role.startsWith('layer-')) {
-            sentences.push(layerSentence(group, layer, assignment?.reason));
-        } else if (role.startsWith('layer-')) {
-            const reason = assignment?.reason;
-            if (reason !== undefined && reason.length > 0) {
-                sentences.push(`The reason it gives is: ${reason}.`);
-            }
-        }
-        sentences.push(dependencySentence(outDegree.get(filePath) ?? 0, inCount.get(filePath) ?? 0));
-        const id = stepId(filePath, taken);
-        taken.add(id);
-        return {
-            id,
-            title: `${ROLE_TITLES[role]}: ${filePath}`,
-            description: sentences.join(' '),
-            order,
-            primary: primaryOf(filePath, entryPoints),
-            ...(group === undefined ? {} : { group }),
-            ...(layer === undefined ? {} : { layer })
-        };
-    });
-
+    sentences.push(
+      dependencySentence(
+        outDegree.get(filePath) ?? 0,
+        inCount.get(filePath) ?? 0,
+      ),
+    )
+    const id = stepId(filePath, taken)
+    taken.add(id)
     return {
-        schemaVersion: TOUR_SCHEMA_VERSION,
-        id: input.id ?? GETTING_STARTED_TOUR_ID,
-        title: input.title ?? GETTING_STARTED_TITLE,
-        generated: {
-            strategy: 'topsort',
-            ...(input.engineVersion === undefined ? {} : { engineVersion: input.engineVersion }),
-            ...(input.importsTruncated === true ? { truncated: true } : {}),
-            edgeCount: sort.edgeCount,
-            brokenEdges: sort.brokenEdges.map(edge => `${edge.from} -> ${edge.to}`)
-        },
-        steps
-    };
+      id,
+      title: `${ROLE_TITLES[role]}: ${filePath}`,
+      description: sentences.join(" "),
+      order,
+      primary: primaryOf(filePath, entryPoints),
+      ...(group === undefined ? {} : { group }),
+      ...(layer === undefined ? {} : { layer }),
+    }
+  })
+
+  return {
+    schemaVersion: TOUR_SCHEMA_VERSION,
+    id: input.id ?? GETTING_STARTED_TOUR_ID,
+    title: input.title ?? GETTING_STARTED_TITLE,
+    generated: {
+      strategy: "topsort",
+      ...(input.engineVersion === undefined
+        ? {}
+        : { engineVersion: input.engineVersion }),
+      ...(input.importsTruncated === true ? { truncated: true } : {}),
+      edgeCount: sort.edgeCount,
+      brokenEdges: sort.brokenEdges.map((edge) => `${edge.from} -> ${edge.to}`),
+    },
+    steps,
+  }
 }
 
 /** A step's target: the representative symbol when the index named one, the file otherwise. */
-function primaryOf(filePath: string, entryPoints: readonly SymbolSearchHit[]): TourStepPrimaryRecord {
-    const hit = representativeSymbol(filePath, entryPoints);
-    if (hit === undefined) {
-        return { kind: 'file', filePath };
-    }
-    return {
-        kind: 'symbol',
-        filePath,
-        line: hit.line!,
-        name: hit.name,
-        qualifiedName: hit.qualifiedName!,
-        symbolKind: hit.kind
-    };
+function primaryOf(
+  filePath: string,
+  entryPoints: readonly SymbolSearchHit[],
+): TourStepPrimaryRecord {
+  const hit = representativeSymbol(filePath, entryPoints)
+  if (hit === undefined) {
+    return { kind: "file", filePath }
+  }
+  return {
+    kind: "symbol",
+    filePath,
+    line: hit.line!,
+    name: hit.name,
+    qualifiedName: hit.qualifiedName!,
+    symbolKind: hit.kind,
+  }
 }

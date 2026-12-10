@@ -8,13 +8,10 @@
  * `holds.set` / `holds.clear` row in the telemetry DB.
  */
 import { Database } from "bun:sqlite"
-import type { Command } from "commander"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname } from "node:path"
-
+import type { Command } from "commander"
 import type { ProfileStoreEnv } from "../profiles"
-import { log as telemetryLog } from "../telemetry/run"
-import type { LogFields } from "../telemetry/run"
 import {
   isoTime,
   parseAccountId,
@@ -23,11 +20,13 @@ import {
   toonTable,
   type Cell,
 } from "../telemetry/cli"
+import { log as telemetryLog } from "../telemetry/run"
+import type { LogFields } from "../telemetry/run"
 import { openStateDb, stateDbPath } from "./db"
 import {
   HoldStore,
-  MAX_HOLD_MS,
   holdUntil,
+  MAX_HOLD_MS,
   remainingSeconds,
   type FloodHold,
   type HoldGroup,
@@ -143,15 +142,16 @@ export function allHolds(db: Database, accountId?: string): FloodHold[] {
   const rows =
     accountId === undefined
       ? db
-          .query<HoldRow, []>(
-            "SELECT * FROM flood_hold ORDER BY until_ms DESC, account_id, grp",
-          )
+          .query<
+            HoldRow,
+            []
+          >("SELECT * FROM flood_hold ORDER BY until_ms DESC, account_id, grp")
           .all()
       : db
-          .query<HoldRow, [string]>(
-            "SELECT * FROM flood_hold WHERE account_id = ? " +
-              "ORDER BY until_ms DESC, grp",
-          )
+          .query<
+            HoldRow,
+            [string]
+          >("SELECT * FROM flood_hold WHERE account_id = ? " + "ORDER BY until_ms DESC, grp")
           .all(accountId)
   return rows.map((row) => ({
     accountId: row.account_id,
@@ -553,9 +553,7 @@ Exactly one of --until or --wait-s. Without --run nothing is written.
       if (options.json) ctx.out(JSON.stringify(result, null, 2))
       else ctx.out(toonObject(result))
       if (!result.changed) {
-        ctx.err(
-          "An existing hold ends later; MAX semantics keep it unchanged.",
-        )
+        ctx.err("An existing hold ends later; MAX semantics keep it unchanged.")
       }
       if (!options.run) ctx.err("Dry run: nothing written. Add --run to write.")
     })
