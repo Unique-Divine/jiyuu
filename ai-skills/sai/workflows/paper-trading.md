@@ -31,7 +31,7 @@ sai paper fund 500                   # add simulated USDC
 sai paper withdraw 200               # remove available cash
 sai paper reset                      # settle this run and start another
 sai --json paper runs                # every run on this account
-sai config list --paper              # defaults for new runs
+sai config list --paper              # paper settings
 ```
 
 - `init` is optional. The first paper trade on an account with no run starts
@@ -40,11 +40,14 @@ sai config list --paper              # defaults for new runs
   the journal.
 - `fund` and `withdraw` are journal events, so a top-up does not count as
   profit.
-- `sai config list --paper` shows `paper.capital_usd` (default 10000),
-  `paper.relay_delay_blocks` (default 2), and `paper.engine_idle_minutes`
-  (default 30). Change a default with `sai config set`, for example
-  `sai config set paper.relay_delay_blocks 3`. A change applies to the next
-  run. A started run keeps the values in its `run_started` event.
+- `sai config list --paper` shows the paper settings. The defaults for
+  `paper.capital_usd` and `paper.relay_delay_blocks` are 10000 and 2.
+  Use `sai config set paper.relay_delay_blocks 3` to change the delay for
+  the next run. Each run records its starting capital and relay delay in
+  its `run_started` event.
+- The engine reads `paper.engine_idle_minutes` (default 30) at startup.
+  A running engine keeps that timeout even if you change the setting or
+  reset the paper run.
 
 ## Placing Paper Trades
 
@@ -82,6 +85,9 @@ trade spends no money, so an agent can place it directly. The live rules in
 [trading-safety.md](../trading-safety.md) still apply to any command without
 `paper`.
 
+To simulate through the native MCP server, check
+[MCP tool availability](#mcp).
+
 `--wait` waits up to 60 seconds for the fill or non-fill. Without it, the
 command returns once the engine accepts the order. Follow it later with
 `sai paper intent wait KEY` or `sai paper intent status --key KEY`.
@@ -97,8 +103,13 @@ of `R` blocks stands in for the time a live intent takes to reach the chain.
   the journal records the slippage reason.
 - **Limit and stop opens, take-profit, and stop-loss** fire only when the
   price crosses the trigger and the crossing still holds `R` blocks later.
-  They fill at the trigger price. A one-block dip that recovers before the
-  delay ends does not fill.
+  The simulator books the fill at the trigger price. For example, a paper
+  buy stop at 100 books an entry at 100 when the oracle reaches 105 and
+  stays above the trigger through confirmation. A live fill starts from
+  the execution oracle price and applies price impact. It can miss the
+  fill if it exceeds the slippage bound. Booking 100 after a gap to 105 can
+  make a paper long look more profitable than the live trade. A one-block
+  dip that recovers before the delay ends does not fill.
 - **TP and SL arm after placement.** They count only prices written after the
   open or the last TP/SL change, so a TP/SL set at open cannot fire on the
   opening price.
@@ -244,7 +255,13 @@ estimate. It omits borrowing fees and the cases in
 
 ## MCP
 
-The Sai MCP server has no paper tools in 0.3.0. Paper tools are planned in
-[SaiDotFun/open-sai#300](https://github.com/SaiDotFun/open-sai/issues/300).
-Until they ship, run `sai paper` commands in a shell. Never call a live
-`trade_*` tool for a paper trade.
+The native server lists 24 `paper_*` tools when paper trading is available.
+They use a simulated balance and need no sign-in, preview, or preview digest.
+
+1. Call `mcp_info`. The `paper` object reports availability in `available`,
+   engine status in `engine`, and the current run in `runId`. If
+   `paper.available` is absent or false, use `sai paper` in a shell.
+2. Call `paper_init` to start a run. Pass `addr: "local"` to select the
+   local paper account explicitly.
+3. Submit through a `paper_trade_*` tool. Call `paper_intent_wait` with the
+   returned `intentKey` as `key` to check for a fill.
