@@ -4,13 +4,13 @@
 
 /** Haelt einen Wert in einem festen Fenster, damit runAll nicht davonlaeuft. */
 export function normalize(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0
-  }
-  return ((value % 997) + 997) % 997
+    if (!Number.isFinite(value)) {
+        return 0;
+    }
+    return ((value % 997) + 997) % 997;
 }
 
 /** Gewichtet einen Wert und normalisiert ihn danach. */
 export function weigh(value: number): number {
-  return normalize(Math.trunc(value / 3) + 11)
+    return normalize(Math.trunc(value / 3) + 11);
 }
