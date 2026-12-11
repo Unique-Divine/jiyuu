@@ -6,7 +6,7 @@ from telegram_mcp.runtime import *
 
 @mcp.tool(annotations=ToolAnnotations(title="MCP Info", readOnlyHint=True))
 async def mcp_info() -> str:
-    """Report this server's version, install provenance and update status.
+    """Report this server's mode, process, accounts and version.
 
     Call this to learn where the Telegram MCP runs from, which version it is,
     whether a newer release exists, and which accounts it serves. Never read
