@@ -2332,8 +2332,7 @@ static bool gql_literal_kind(const char *k) {
 }
 
 /* Byte span of a literal's text inside its delimiters. Sets *raw for a
- * Python r-prefixed string, whose backslashes are text, and *format for an
- * f-string, whose `{...}` are placeholders, never a selection set. */
+ * Python or Rust raw string, and *format for a Python f-string. */
 static void gql_literal_span(const char *src, uint32_t *start, uint32_t *end, bool *raw,
                              bool *format) {
     uint32_t s = *start;
@@ -2341,7 +2340,19 @@ static void gql_literal_span(const char *src, uint32_t *start, uint32_t *end, bo
     while (s < e && isalpha((unsigned char)src[s])) {
         *raw = *raw || src[s] == 'r' || src[s] == 'R';
         *format = *format || src[s] == 'f' || src[s] == 'F';
-        s++; /* Python r/b/f/u prefixes */
+        s++;
+    }
+    if (*raw && s < e && src[s] == '#') {
+        uint32_t hash_start = s;
+        while (s < e && src[s] == '#') {
+            s++;
+        }
+        uint32_t hashes = s - hash_start;
+        if (e - s >= hashes + PAIR_LEN && src[s] == '"' && src[e - hashes - 1] == '"') {
+            *start = s + 1;
+            *end = e - hashes - 1;
+            return;
+        }
     }
     uint32_t q = 0;
     if (e - s >= GQL_TRIPLE_QUOTE * PAIR_LEN &&
@@ -2443,9 +2454,7 @@ static bool gql_raw_literal_kind(const char *k) {
     return strcmp(k, "raw_string_literal") == 0; /* Go/Rust: no escapes */
 }
 
-const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *source,
-                                       bool *shorthand) {
-    *shorthand = false;
+static char *gql_literal_text(CBMArena *a, TSNode node, const char *source, bool check_document) {
     const char *kind = ts_node_is_null(node) ? NULL : ts_node_type(node);
     if (!kind || !source || !gql_literal_kind(kind)) {
         return NULL;
@@ -2455,12 +2464,17 @@ const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *sou
     bool raw = gql_raw_literal_kind(kind);
     bool format = false;
     gql_literal_span(source, &start, &end, &raw, &format);
-    if (format || end <= start || end - start > GQL_DOC_MAX ||
-        !gql_opens_like_document(source + start, source + end)) {
+    if (format || end < start || end - start > GQL_DOC_MAX ||
+        (check_document &&
+         (end == start || !gql_opens_like_document(source + start, source + end)))) {
         return NULL;
     }
-    char *doc = gql_decode_literal(a, source + start, end - start, raw,
-                                   strcmp(kind, "template_string") == 0);
+    return gql_decode_literal(a, source + start, end - start, raw,
+                              strcmp(kind, "template_string") == 0);
+}
+
+static const char *gql_document_sig(CBMArena *a, const char *doc, bool *shorthand) {
+    *shorthand = false;
     char *sig = doc ? cbm_service_pattern_graphql_signature_alloc(doc, false, shorthand) : NULL;
     if (!sig) {
         return NULL;
@@ -2468,6 +2482,71 @@ const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *sou
     const char *kept = cbm_arena_strdup(a, sig);
     free(sig);
     return kept;
+}
+
+const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *source,
+                                       bool *shorthand) {
+    return gql_document_sig(a, gql_literal_text(a, node, source, true), shorthand);
+}
+
+const char *cbm_graphql_rust_format_sig(CBMArena *a, TSNode literal, const char *source,
+                                        bool *shorthand) {
+    char *doc = gql_literal_text(a, literal, source, true);
+    if (!doc) {
+        return NULL;
+    }
+    /* Rust format strings use doubled braces for literal braces. */
+    char *out = doc;
+    for (const char *p = doc; *p; p++) {
+        if (*p == '{' || *p == '}') {
+            if (p[1] != *p) {
+                return NULL; /* A replacement field needs runtime values. */
+            }
+            p++;
+        }
+        *out++ = *p;
+    }
+    *out = '\0';
+    return gql_document_sig(a, doc, shorthand);
+}
+
+const char *cbm_graphql_rust_concat_sig(CBMArena *a, TSNode args, const char *source,
+                                        bool *shorthand) {
+    size_t len = ts_node_end_byte(args) - ts_node_start_byte(args);
+    if (len > GQL_DOC_MAX || ts_node_named_child_count(args) < 2) {
+        return NULL;
+    }
+    char *doc = cbm_arena_alloc(a, len + 1);
+    if (!doc) {
+        return NULL;
+    }
+    char *out = doc;
+    bool expect_literal = true;
+    for (TSNode token = ts_node_next_sibling(ts_node_child(args, 0)); !ts_node_is_null(token);
+         token = ts_node_next_sibling(token)) {
+        if (ts_node_is_extra(token)) {
+            continue;
+        }
+        TSNode next = ts_node_next_sibling(token);
+        if (ts_node_is_null(next)) {
+            break; /* Closing delimiter. */
+        }
+        if (expect_literal) {
+            const char *part = gql_literal_text(a, token, source, false);
+            if (!part) {
+                return NULL;
+            }
+            size_t size = strlen(part);
+            memcpy(out, part, size);
+            out += size;
+        } else if (strcmp(ts_node_type(token), ",") != 0) {
+            return NULL;
+        }
+        expect_literal = !expect_literal;
+    }
+    *out = '\0';
+    return out != doc && gql_opens_like_document(doc, out) ? gql_document_sig(a, doc, shorthand)
+                                                           : NULL;
 }
 
 const char *cbm_graphql_literal_sig(CBMArena *a, TSNode node, const char *source,

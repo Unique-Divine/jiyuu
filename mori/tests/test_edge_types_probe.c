@@ -2126,6 +2126,58 @@ TEST(graphql_field_paths_external_client_shorthand_parallel) {
     PASS();
 }
 
+static int et_gql_rust_macro_case(bool parallel) {
+    static const EtFile files[] = {
+        {"src/client.rs",
+         "use serde_json::json;\n"
+         "fn json_query() { send(&json!({\"query\": \"query Codes { referral { referralCodes } "
+         "}\"})); }\n"
+         "fn shorthand() { json!({\"query\": /* document */ \"{ viewer { id } }\"}); }\n"
+         "fn raw() { json!({\"query\": r##\"query Raw { search(text: \"#\") { hits } }\"##}); }\n"
+         "fn formatted() { format!(\"query Formatted {{ perp {{ trades }} }}\"); }\n"
+         "fn nested_format() { json!({\"query\": std::format!(\"{{ perp {{ stats }} }}\")}); }\n"
+         "fn concatenated() { concat!(\"query Joined \", r#\"{ oracle { prices } }\"#,); }\n"
+         "fn non_query() { json!({\"query\": \"ready\", \"message\": \"{ unrelated }\"}); }\n"
+         "fn malformed() { json!({\"query\": \"query Broken {\"}); }\n"
+         "fn dynamic_format(field: &str) { format!(\"query Dynamic {{ {field} }}\"); }\n"
+         "fn plain_string() { let _ = \"query Plain { unrelated }\"; }\n"
+         "macro_rules! unexpanded { () => { json!({\"query\": \"query Unexpanded { unrelated }\"}) "
+         "}; }\n"},
+    };
+    char dump[CBM_SZ_4K];
+    int count = et_gql_edges(files, 1, parallel, dump, sizeof(dump), NULL, NULL, NULL, 0);
+    static const char *const want[] = {
+        "json_query>__graphql__Codes",
+        "json_query>__graphql__Query.referral",
+        "json_query>__graphql__Query.referral.referralCodes",
+        "shorthand>__graphql__Query.viewer",
+        "shorthand>__graphql__Query.viewer.id",
+        "raw>__graphql__Raw",
+        "raw>__graphql__Query.search",
+        "raw>__graphql__Query.search.hits",
+        "formatted>__graphql__Formatted",
+        "formatted>__graphql__Query.perp",
+        "formatted>__graphql__Query.perp.trades",
+        "nested_format>__graphql__Query.perp",
+        "nested_format>__graphql__Query.perp.stats",
+        "concatenated>__graphql__Joined",
+        "concatenated>__graphql__Query.oracle",
+        "concatenated>__graphql__Query.oracle.prices",
+        NULL,
+    };
+    return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;
+}
+
+TEST(graphql_rust_macro_literals_sequential) {
+    ASSERT_TRUE(et_gql_rust_macro_case(false));
+    PASS();
+}
+
+TEST(graphql_rust_macro_literals_parallel) {
+    ASSERT_TRUE(et_gql_rust_macro_case(true));
+    PASS();
+}
+
 /* Every operation of a document links; `operationName` narrows it to the
  * one the request runs. Text that is no complete selection links nothing. */
 TEST(graphql_field_paths_every_operation_and_operation_name) {
@@ -5162,6 +5214,8 @@ SUITE(edge_types_probe) {
     RUN_TEST(graphql_field_paths_shorthand_object_binding_parallel);
     RUN_TEST(graphql_field_paths_external_client_shorthand_sequential);
     RUN_TEST(graphql_field_paths_external_client_shorthand_parallel);
+    RUN_TEST(graphql_rust_macro_literals_sequential);
+    RUN_TEST(graphql_rust_macro_literals_parallel);
     RUN_TEST(graphql_field_paths_every_operation_and_operation_name);
     RUN_TEST(handles_flask_python);
     RUN_TEST(handles_fastapi_python);
