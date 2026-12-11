@@ -65,6 +65,7 @@ logs tail --surface mcp` in a terminal reads them ([cli.md](cli.md#logs)).
 | `logs_intent` | Read local events for one intent and optionally query Keeper |
 | `preview_open`, `preview_close`, `preview_partial_close`, `preview_tpsl`, `preview_leverage`, `preview_margin` | What a trade would do. Submits nothing. |
 | `trade_open`, `trade_close`, `trade_partial_close`, `trade_tpsl`, `trade_leverage`, `trade_margin` | Submit the previewed trade |
+| `paper_*` | Simulate trades on Keeper prices. See [Paper Trading](SKILL.md#paper-trading). |
 
 Account reads take an optional `addr`. Pass a public address to read that
 account without a session. With no address, the tools use the active account
@@ -80,8 +81,10 @@ The server lists every tool whether or not anyone is signed in. Each
 `trade_*` call checks the session of the account it acts as.
 
 If `mcp_info.session.expiryWarning` is present, tell the person when the
-session expires. To renew, use the same Keeper endpoint. The v0.1.2
-`renewalCommand` can include explanatory text after the command.
+session expires. Renew against the same Keeper endpoint. In v0.1.2,
+`renewalCommand` can include explanatory text after the command. On `main`,
+pass along the `renewalCommand` and any `renewalGuidance` separately when
+the report includes them.
 
 | `mcp_info.trading.reason` | What It Means for the Active Account |
 | --- | --- |
@@ -106,15 +109,20 @@ for the token and never returns it.
    every preview and trade. Without `addr` a tool acts on whichever account
    is active at that moment, and another terminal or client can switch it.
 2. Show the person the preview, the `addr` it names, and the network from
-   `mcp_info`. Give the fees, liquidation price, and worst-case fill from
-   `estimates` where available. Wait for explicit confirmation.
+   `mcp_info`. If `estimates.execution.status` is `would_be_rejected`, show
+   the reason and stop. A closed-market preview has this status and omits
+   `previewDigest`. If the preview has no digest, follow the recovery
+   instructions before asking for approval. With a confirmable preview,
+   give the fees, liquidation price, and worst-case fill where available.
+   Wait for explicit confirmation.
 3. Call the `trade_*` tool with the same arguments, the same `addr`, and the
    preview's digest.
 
-A signed-out `preview_open` without `addr` can return `addr: null` and a
-`previewDigest`. Use it for estimates only. The digest changes when the
-preview names a connected account. After sign-in, preview again with that
-account's `addr` before asking for confirmation.
+A signed-out `preview_open` with no account returns estimates with
+`addr: null` and `confirmationStatus: "informational"`. The result omits
+`previewDigest`. When `recovery.action` is `connect_and_preview`, have the
+person connect a Sai account. Call `preview_open` again with that account's
+`addr` before asking for confirmation.
 
 Outputs use camelCase and inputs use snake_case:
 
@@ -126,9 +134,9 @@ Outputs use camelCase and inputs use snake_case:
 Sending `previewDigest` or `referencePrice` as an input fails argument
 validation. Other inputs are snake_case too, such as `market_id`,
 `order_type`, `take_profit`, `cancel_order`, and `allow_concurrent_open`.
-For `preview_open` and `trade_open`, pass a numeric `market_id` from
-`market_list` or an unambiguous market symbol such as `"BTC"`. If a symbol
-matches multiple markets, use the numeric ID.
+In the native server, `preview_open` and `trade_open` accept a numeric
+`market_id` from `market_list` or an unambiguous symbol such as `"BTC"`.
+If a symbol matches multiple markets, use the numeric ID.
 
 Before submitting, the server rebuilds the trade and compares its digest with
 the one the person confirmed. The digest covers:
@@ -139,12 +147,11 @@ the one the person confirmed. The digest covers:
   collateral, stored leverage, and the inputs that determine effective
   leverage. If `quote.marginChangeIsEstimate` is true, say that after-hours
   guard fees can change the amount.
-- `trade_partial_close` also binds the close percentage, starting collateral
-  and leverage, and the contract inputs used to quote the requested slice,
-  including the applicable after-hours cap. The preview values USDC at $1.
-  Show `collateral.beforeUsd`, `collateral.afterUsd`, and the quoted
-  notional. If `quote.closedNotionalIsEstimate` is true, identify the
-  notional as an estimate.
+- `trade_partial_close` also binds the close percentage, starting collateral,
+  and leverage inputs, including the applicable after-hours cap. Show
+  `collateral.beforeUsd`, `collateral.afterUsd`, and the quoted notional.
+  If `quote.closedNotionalIsEstimate` is true, identify the notional as an
+  estimate.
 
 The `estimates` object is informational. The price sources, time fields,
 and fee exclusions are in [Reading the Estimates](trading-safety.md#reading-the-estimates).
@@ -178,11 +185,26 @@ the stored trigger after checking that the order can fill. The worst fill is
 A stop can miss its fill when a gap takes the price outside that bound.
 [trading-safety.md](trading-safety.md) rule 3 has the full rule.
 
-On `PREVIEW_MISMATCH` or `PRICE_MOVED`, nothing was submitted. Discard the
-old digest. If the response omits the replacement `preview` or its
-`previewDigest`, address the reported cause and request a fresh preview.
-Ask for confirmation of the replacement quote, then submit with its
-`preview_digest` and, for a market open, its `reference_price`.
+On `PREVIEW_MISMATCH` or `PRICE_MOVED`, the server refused submission.
+Discard the old digest.
+For `PREVIEW_MISMATCH`, the `quoteStatus` field tells you which
+`recovery.action` to follow.
+
+- `available` with `confirm_preview`. Show the replacement `preview` and
+  get confirmation before retrying with its `previewDigest` and, for a
+  market open, its `referencePrice`.
+- `unavailable` with `request_preview`. Check the reported cause and request
+  a fresh preview if the trade is still possible. A contract rejection can
+  include a diagnostic `preview` without a `previewDigest`.
+
+For `PRICE_MOVED`, check that the replacement `preview` has a
+`previewDigest`. Show it and get confirmation before retrying with its
+`previewDigest` and `referencePrice`. If the digest is absent, address the
+reported rejection and request a fresh preview before asking for confirmation.
+
+A partial-close preview values each USDC at $1. If the preview omits the
+digest, check the reported cause and request a fresh preview before asking
+for confirmation.
 
 To cancel a pending order, pass `cancel_order=true` to `preview_close` and
 `trade_close`. Both check that the order is pending. If it fills after the
@@ -191,18 +213,19 @@ submit-time check, Perp can close the filled position at market.
 Call `auth_use` only when the person asks to switch accounts.
 
 After a trade returns its key, call `intent_wait` with that `key` and the
-trade's `addr`. The `timeout` argument defaults to 10 seconds and caps at
-55 seconds. On `OUTCOME_UNKNOWN`, call it again with the same key and
-address. A receipt gives the request transaction hash and the execution
-block when Keeper has that evidence.
+trade's `addr`. The `timeout` argument defaults to 10 seconds. The native
+server caps it at 55 seconds. The full Python server caps it at 10 seconds.
+On `OUTCOME_UNKNOWN`, call it again with the same key and address. A receipt
+gives the request transaction hash and the execution block when Keeper has
+that evidence.
 
 [trading-safety.md](trading-safety.md) covers what to do after a trade is
 accepted, times out, or returns `OUTCOME_UNKNOWN` or `RECENT_OPEN_PENDING`.
 
 ## Paper Trading
 
-Every `trade_*` tool submits a live trade. The server has no paper tools.
-They are planned in
-[SaiDotFun/open-sai#300](https://github.com/SaiDotFun/open-sai/issues/300).
-For a paper trade, run `sai paper` commands in a shell as
-[workflows/paper-trading.md](workflows/paper-trading.md) describes.
+Use the native server's `paper_*` tools for simulation. Check
+`mcp_info.paper.available` before calling them. They need no sign-in,
+preview, or preview digest. The
+[paper trading workflow](workflows/paper-trading.md) explains the CLI
+equivalents, fill rules, and reports.

@@ -5,8 +5,7 @@ description: >-
   and its MCP server, and query or reconcile Sai Perps data from live
   contracts, Sai Keeper GraphQL, and DexPal REST. Use for Sai markets, prices,
   positions, balances, trade history, live watches, connecting a Sai account,
-  previewing or submitting trades, paper trading with `sai paper`,
-  checking intents, installing or
+  previewing or submitting trades, paper trading, checking intents, installing or
   configuring the Sai MCP server, `sai config`, `sai doctor`, `sai update`,
   `sai logs`,
   fees, open interest, SLP vaults, referrals, or disagreements between
@@ -23,9 +22,8 @@ transaction. The `sai` CLI from
 accounts, streams updates, submits intents, and runs an MCP server with the
 same reads and trades.
 
-This skill covers two kinds of work: operating Sai through the CLI or MCP
-tools, and reading protocol data directly from contracts and APIs. Read only
-the pages the task needs.
+Use the CLI or MCP tools to operate Sai or paper trade. Use the reference
+pages to read protocol data directly from contracts and APIs.
 
 ## Install
 
@@ -60,8 +58,8 @@ package.
 | Run `sai` commands: markets, accounts, watches, connecting an account, settings, `sai doctor`, `sai update` | [cli.md](cli.md) |
 | Find out what a command, MCP tool call, or trade did, from `sai logs` | [cli.md](cli.md#logs) |
 | Register the MCP server with an agent client, or use Sai MCP tools | [mcp.md](mcp.md) |
-| Anything that previews, submits, or follows a trade, through the CLI or MCP | [trading-safety.md](trading-safety.md) |
-| Paper trading on mainnet prices with `sai paper`: runs, simulated fills, PnL, stats, and the journal | [workflows/paper-trading.md](workflows/paper-trading.md) |
+| Preview, submit, or follow a live trade through the CLI or MCP | [trading-safety.md](trading-safety.md) |
+| Simulate trades against Keeper prices and inspect runs, fills, or the journal | [Paper Trading](#paper-trading) |
 | Live Perp and Oracle contract state: markets, collaterals, OI limits, fees, deposits, credits | [references/contracts.md](references/contracts.md) |
 | SLP Vault health, share price, deposit caps, epochs, raw vault state | [references/vaults.md](references/vaults.md) |
 | Sai Keeper GraphQL: indexed trades, LP history, prices, referrals, subscriptions | [references/graphql.md](references/graphql.md) |
@@ -69,7 +67,7 @@ package.
 | Referral code ownership, redemptions, testnet balance and credit checks | [references/referrals.md](references/referrals.md) |
 | Why contract state, GraphQL, and REST disagree | [workflows/reconciliation.md](workflows/reconciliation.md) |
 
-Read [trading-safety.md](trading-safety.md) before the first trade of a
+Read [trading-safety.md](trading-safety.md) before the first live trade of a
 session, even when the person asks for one quick order.
 
 ## Rules for Every Task
@@ -82,9 +80,34 @@ session, even when the person asks for one quick order.
 - Mainnet is the default network.
 - Never ask the person for a session token, and never type, paste, or echo
   one. The person signs in with `sai auth import` or `sai auth login NAME`.
-- Say which account a trade uses before the person confirms it, and pin
+- Say which account a live trade uses before the person confirms it, and pin
   that account on both the preview and the trade.
-- Keeper accepting an intent does not mean the trade executed.
+- Keeper accepting a live intent does not mean the trade executed.
+
+## Paper Trading
+
+Use paper trading when the user asks to simulate a trade. The local engine
+fills paper orders using public Keeper prices and a simulated USD balance.
+Paper tools require no sign-in, preview, or preview digest.
+
+1. Call `mcp_info` and check `paper.available`, `paper.engine`, and
+   `paper.runId`. Call `paper_init` when the user needs a run. Without an
+   active account, a signed-out installation uses `local`. Pass
+   `addr: "local"` to select it explicitly, or use CLI option `--as local`.
+2. Call a `paper_trade_*` tool with the trade arguments and an optional
+   `reason` to record in the journal. Use the paper order or position ID
+   for `trade_id`. An accepted paper intent is queued. Call
+   `paper_intent_wait` with its `intentKey` as `key`, or check
+   `paper_intent_status` before retrying.
+3. Read the run with `paper_account_overview`, `paper_orders`,
+   `paper_fills`, or `paper_stats`. Use `paper_verify` to check the
+   ledger and `paper_journal` to inspect events. Responses identify the
+   paper account and run in `account` and `runId`.
+
+The CLI equivalents are under `sai paper`. Run
+`sai paper trade open --help` for the order flags. Read the
+[paper trading workflow](workflows/paper-trading.md) for fill rules, reports,
+and engine commands.
 
 ## Copies of This Skill
 
