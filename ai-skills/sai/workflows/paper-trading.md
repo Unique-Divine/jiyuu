@@ -201,21 +201,23 @@ sai paper trade open --market BTC --side long --type market --amount 100 \
 If the open returns `OUTCOME_UNKNOWN`, keep the engine running in this
 profile. The wait polls the journal. Run `sai paper engine status` to check
 the engine and `sai paper engine start` if it stopped. Check resting orders
-and wait again with the original `intentKey`.
+and wait again with the original `intentKey`. The follow-up writes to
+`wait.json` so `open.json` keeps the key even if you interrupt the wait.
 
 ```bash
 sai paper orders
 key=$(jq -er '.intentKey' "$SAI_HOME/open.json") &&
-  sai paper intent wait "$key" > "$SAI_HOME/open.json"
+  sai paper intent wait "$key" > "$SAI_HOME/wait.json"
 ```
 
-After `open.json` reports `filled`, use `receipt.positionNow.id` and derive
-the take-profit and stop-loss from the actual entry.
+Once `open.json` or `wait.json` reports `filled`, use that file for the
+position ID and derive the take-profit and stop-loss from the actual entry.
 
 ```bash
-trade_id=$(jq -er '.receipt.positionNow.id' "$SAI_HOME/open.json")
-take_profit=$(jq -er '.receipt.positionNow.openPrice * 1.10' "$SAI_HOME/open.json")
-stop_loss=$(jq -er '.receipt.positionNow.openPrice * 0.95' "$SAI_HOME/open.json")
+receipt="$SAI_HOME/open.json" # Use "$SAI_HOME/wait.json" if the follow-up filled.
+trade_id=$(jq -er '.receipt.positionNow.id' "$receipt")
+take_profit=$(jq -er '.receipt.positionNow.openPrice * 1.10' "$receipt")
+stop_loss=$(jq -er '.receipt.positionNow.openPrice * 0.95' "$receipt")
 
 sai paper trade tpsl "$trade_id" --take-profit "$take_profit" \
   --stop-loss "$stop_loss" --reason "demo: protect the position" --wait &&
