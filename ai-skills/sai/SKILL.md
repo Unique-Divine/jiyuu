@@ -27,29 +27,15 @@ pages to read protocol data directly from contracts and APIs.
 
 ## Install
 
-Check for the CLI with `sai --version`. If it is missing, install the newest
-release with [uv](https://docs.astral.sh/uv/):
+Install the native `sai` CLI using the [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#trader-cli).
+Check your installation and try a public market read.
 
 ```bash
-uv run https://raw.githubusercontent.com/SaiDotFun/open-sai/main/scripts/install.py
+sai --version
+sai market prices
 ```
 
-The script finds the newest `sai-cli` release, checks its wheel against the
-release's checksums, and installs it with `uv tool install`. To build from
-source instead:
-
-```bash
-uv tool install git+https://github.com/SaiDotFun/open-sai
-```
-
-To try it without installing:
-
-```bash
-uvx --from https://github.com/SaiDotFun/open-sai/releases/download/sai-cli/v0.1.2/sai_cli-0.1.2-py3-none-any.whl sai --json market prices
-```
-
-The package is `sai-cli`. `uv tool install sai` installs an unrelated PyPI
-package.
+To refresh an installed copy, run `sai update` to get the latest release.
 
 ## Which Page to Read
 
@@ -59,7 +45,7 @@ package.
 | Find out what a command, MCP tool call, or trade did, from `sai logs` | [cli.md](cli.md#logs) |
 | Register the MCP server with an agent client, or use Sai MCP tools | [mcp.md](mcp.md) |
 | Preview, submit, or follow a live trade through the CLI or MCP | [trading-safety.md](trading-safety.md) |
-| Simulate trades against Keeper prices and inspect runs, fills, or the journal | [Paper Trading](#paper-trading) |
+| Simulate trades against Keeper prices and inspect runs, fills, or the journal | [Paper Trading](workflows/paper-trading.md) |
 | Live Perp and Oracle contract state: markets, collaterals, OI limits, fees, deposits, credits | [references/contracts.md](references/contracts.md) |
 | SLP Vault health, share price, deposit caps, epochs, raw vault state | [references/vaults.md](references/vaults.md) |
 | Sai Keeper GraphQL: indexed trades, LP history, prices, referrals, subscriptions | [references/graphql.md](references/graphql.md) |
@@ -74,9 +60,10 @@ session, even when the person asks for one quick order.
 
 - If Sai MCP tools such as `mcp_info` and `market_prices` are available,
   prefer them over shell commands.
-- Command `sai --help` and each command's `--help` are the authority for
-  options. Put `--json` before the command for machine-readable output:
-  `sai --json market list`.
+- Use `sai --help` and each command's `--help` for options. Data commands
+  such as `sai market list` print JSON by default. Use `sai --text market list`
+  for a table. Live watches stream JSON lines. See the [native CLI output guide](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md)
+  for commands with other defaults.
 - Mainnet is the default network.
 - Never ask the person for a session token, and never type, paste, or echo
   one. The person signs in with `sai auth import` or `sai auth login NAME`.
@@ -90,34 +77,26 @@ Use paper trading when the user asks to simulate a trade. The local engine
 fills paper orders using public Keeper prices and a simulated USD balance.
 Paper tools require no sign-in, preview, or preview digest.
 
-1. Call `mcp_info` and check `paper.available`, `paper.engine`, and
-   `paper.runId`. Call `paper_init` when the user needs a run. Without an
-   active account, a signed-out installation uses `local`. Pass
-   `addr: "local"` to select it explicitly, or use CLI option `--as local`.
-2. Call a `paper_trade_*` tool with the trade arguments and an optional
-   `reason` to record in the journal. Use the paper order or position ID
-   for `trade_id`. An accepted paper intent is queued. Call
-   `paper_intent_wait` with its `intentKey` as `key`, or check
-   `paper_intent_status` before retrying.
-3. Read the run with `paper_account_overview`, `paper_orders`,
-   `paper_fills`, or `paper_stats`. Use `paper_verify` to check the
-   ledger and `paper_journal` to inspect events. Responses identify the
-   paper account and run in `account` and `runId`.
+Before submitting a paper trade, start a run with `sai paper init` or tool
+`paper_init`. For a standalone simulation, pass `--as local` to the CLI or
+`addr: "local"` to the MCP tools. Automatic selection falls back to `local`
+only when the account store is empty. If the store has accounts and none is
+active, select an account explicitly.
 
-The CLI equivalents are under `sai paper`. Run
-`sai paper trade open --help` for the order flags. Read the
-[paper trading workflow](workflows/paper-trading.md) for fill rules, reports,
-and engine commands.
+Inspect the trade receipt. Changes to TP/SL, leverage, or margin and order
+cancellations can complete immediately. For a pending outcome, wait on the
+returned `intentKey` before retrying. Follow the
+[paper trading workflow](workflows/paper-trading.md) for the CLI and MCP steps.
 
 ## Copies of This Skill
 
 This skill is edited in
 [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu/tree/main/ai-skills/sai)
-and packaged with the CLI. Command `sai --skill` prints the packaged
-`SKILL.md`. A CLI that lists `skill` in `sai --help` also has `sai skill show
---page NAME` for one child page and `sai skill source` for the commit the
-copy came from; [cli.md](cli.md) has the details. When this page and the
-installed CLI disagree about a command, follow `sai --help`.
+and packaged with the CLI. Both `sai skill show` and `sai --skill` print the
+packaged `SKILL.md` as Markdown. Read the latest skill with
+`sai skill show --ref main`. Command `sai skill source` reports the packaged
+source commit and paths as JSON. See [This Skill](cli.md#this-skill) for
+child pages and installation.
 
 ## Outside This Skill
 
@@ -155,5 +134,4 @@ Common mistakes:
 - REST 24-hour windows differ. `GET /dexpal/v1/stats` and
   `GET /dexpal/v1/markets/details` can use different time anchors.
 
-[examples/prompts.md](examples/prompts.md) lists protocol-data prompts that
-should and should not use this skill.
+[Example prompts](examples/prompts.md) cover paper trading and protocol reads.

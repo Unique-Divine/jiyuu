@@ -1,4 +1,4 @@
-# Sai contract queries
+# Sai Contract Queries
 
 Use this reference for read-only live queries of Sai mainnet Perp, Oracle, and
 SLP Vault contracts through `nibiru` or the TypeScript SDK. It covers markets,
@@ -61,7 +61,7 @@ ORACLE="nibi1xfwyfwtdame6645lgcs4xvf4u0hpsuvxrcelfwtztu0pv7n4l6hqw5a8gj"
 sai_perps_q() { nibiru query wasm contract-state smart "$1" "$2"; }
 ```
 
-## Rules of thumb
+## Check Market and Token IDs
 
 - Query keys are **snake_case** (CosmWasm serde). `GetMarket` → `get_market`.
 - Some args use **wrapped string indices**: `"index": "MarketIndex(0)"`, `"index": "GroupIndex(0)"`, `"group_index": "GroupIndex(1)"`, `"collateral_index": "TokenIndex(1)"`.
