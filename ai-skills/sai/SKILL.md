@@ -35,7 +35,9 @@ sai --version
 sai market prices
 ```
 
-To refresh an installed copy, run `sai update` to get the latest release.
+For a managed native install, run `sai update`. If you installed from a
+release archive, download and verify the new archive, then replace the
+executable. If you built from source, rebuild and replace the executable.
 
 ## Which Page to Read
 

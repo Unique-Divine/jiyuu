@@ -48,14 +48,29 @@ mcp serve --endpoint SERVE_URL` uses `SERVE_URL`. Next come `SAI_ENDPOINT`,
 LCD defaults are mainnet. Sai derives the WebSocket endpoint from the
 resolved HTTP endpoint when no WebSocket override applies.
 To switch networks, [set both Keeper and LCD](cli.md#switch-networks) and
-reconnect the client. Call `mcp_info` to read the resolved endpoints.
+reconnect the client. Call `mcp_info` to check the resolved endpoint origins
+by scheme, host, and port. It omits URL paths, so two network routes on
+the same origin look identical. Check the client's launch flags, environment
+overrides, and profile config to verify the full URLs when paths distinguish
+the networks.
 
 ## Tools
 
-Use the connected client's tool list or send the server an MCP `tools/list`
-request to see what it advertises. Call `mcp_info` to check the running server.
+Use the connected client's tool list to see what the server advertises. To
+discover tools without registering a client, start `sai mcp serve` and send
+these JSON-RPC messages on stdin, one per line. Wait for the `initialize`
+response before sending `notifications/initialized` and `tools/list`.
+Read the tool list from stdout.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sai-cli-discovery","version":"1.0.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+```
+
+Call `mcp_info` to check the running server.
 The `version` field is the Sai CLI version, and `mcpVersion` is the version
-of the server's MCP library. The tool also reports endpoints, the active
+of the server's MCP library. The tool also reports endpoint origins, the active
 account, and its session readiness in `trading`. When
 `restartNeeded` is true, restart the client to load the installed version.
 Check `logs.enabled` before looking for events in `logs.dir`. If the log
@@ -64,7 +79,7 @@ the retained events. See [Logs](cli.md#logs).
 
 | Tool | Use |
 | --- | --- |
-| `mcp_info` | Version, endpoints, and the active account's session readiness |
+| `mcp_info` | Version, endpoint origins, and the active account's session readiness |
 | `auth_status`, `auth_list` | The active account, and every connected account |
 | `auth_use` | Switch the active account. Also switches it for the CLI. |
 | `market_list`, `market_prices` | Markets and current indexed prices |

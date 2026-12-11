@@ -1,33 +1,41 @@
 # Trading Safety
 
 Use this workflow when a person asks to trade with their Sai funds. For a
-simulation, follow the [paper trading workflow](workflows/paper-trading.md).
+new strategy, suggest a [paper run](workflows/paper-trading.md) before the
+first live trade. Paper trading omits borrowing fees. Use the live
+confirmation steps when the person decides to trade live.
 
 ## Preview, Confirm, and Follow a Live Trade
 
 1. **Select the account and network.** Read connected accounts with
    `sai auth list` or tool `auth_list`. For the CLI, read the Keeper URL
    with `sai config get keeper.endpoint` and pass the same `--endpoint URL`
-   and `--as ADDR` on both calls. For MCP, read endpoints from `mcp_info`
-   and pass the same `addr` to both tools. Recheck endpoints after a
-   reconnect. Trade IDs are scoped to the account and network. Use
-   `sai auth use` or tool `auth_use` only when the person asks to change
-   the active account.
+   and `--as ADDR` on both calls. For MCP, pass the same `addr` to both tools
+   and [verify the server's network](mcp.md#register-the-server). Repeat the
+   network check after a reconnect. Trade IDs are scoped to the account and
+   network. Pinning an account leaves the active account in place. Use
+   `sai auth use` or tool `auth_use` only when the person asks to change it.
 2. **Preview the exact trade.** Run the CLI trade command with `--dry-run`
    or call the matching `preview_*` tool. Check that the preview names
-   the intended account. If execution status is `would_be_rejected`, show
-   the reason and stop. An accountless preview can be informational and
+   the intended account. If `estimates.execution.status` is
+   `would_be_rejected`, say the preview predicts rejection, show the reason,
+   and stop. An accountless preview can be informational and
    return `recovery.action: "connect_and_preview"`. Have the person
    [connect their account](cli.md#connect-an-account), then preview again
    for that account. For other missing digests, follow the reported
    recovery instructions before asking for approval.
-3. **Get explicit confirmation.** Show the account, network, trade terms,
-   and available fees, liquidation price, and [fill bound](#show-the-fill-bound).
+3. **Get explicit confirmation.** Show the account, network name, trade
+   terms, and the preview's execution outcome from `estimates.execution.status`.
+   If the preview cannot estimate the outcome, say so. For `would_liquidate`,
+   say that Perp would liquidate the entire position at the observed oracle
+   price, even if the request is a partial close. Show any available fees and
+   liquidation price, and explain the [fill bound](#show-the-fill-bound) and
+   its status.
    For a partial close, show the quoted reduction, `collateral.beforeUsd`,
    `collateral.afterUsd`, and the quoted notional. Label it as an estimate
    if `quote.closedNotionalIsEstimate` is true. If
    `quote.marginChangeIsEstimate` is true, explain that after-hours guard
-   fees can change the margin amount. Wait for the person's confirmation.
+   fees can change the margin amount. Wait for an explicit yes.
    If approval was delayed or the market moved, request a fresh preview
    before submitting. Ask for confirmation again if the terms or estimates
    changed. A position can approach liquidation while its close digest
@@ -219,9 +227,12 @@ account against the original Keeper endpoint.
 
 Finite JSON commands report errors on stdout in an `error` object. Check
 `code`, `message`, `retryable`, `hint`, and `intentKey` when present.
-A wait can also return the outcome and receipt. Live watches keep
-JSON lines on stdout and write a terminal error to stderr before exiting
-nonzero. See [Native CLI Output](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md)
+A live intent wait, including a live trade with `--wait`, can write its
+JSON recovery record to stderr if stdout closes early or an interrupt
+prevents the write. Read both streams for the record with the intent key
+and outcome. Live watches keep JSON lines on stdout and write a terminal
+error to stderr before exiting nonzero. See
+[Native CLI Output](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md)
 for formats and exit codes.
 
 Exit 4 indicates rejection or a request that was never sent. A revised
