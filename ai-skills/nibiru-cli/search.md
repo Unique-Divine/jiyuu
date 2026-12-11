@@ -155,4 +155,4 @@ subscription and its filter in memory for the connection.
 
 For additional examples and storage details, see the
 [Nibiru CLI search guide](https://github.com/SaiDotFun/nibiru/blob/main/docs/dev/cli/search.md)
-and [ADR 112](https://github.com/SaiDotFun/nibiru/blob/main/bft/docs/architecture/adr-112-indexed-event-search-and-live-filters.md).
+and [ADR 10](https://github.com/SaiDotFun/nibiru/blob/main/spec/10-indexed-event-search-and-live-filters.md).
