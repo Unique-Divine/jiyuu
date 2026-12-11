@@ -97,6 +97,7 @@ cbm_test_runtime_init() {
     _CBM_TEST_RUNTIME_CREATED_ROOT="$root"
     _CBM_TEST_RUNTIME_PRODUCT_RUNTIME="$product_runtime"
     _CBM_TEST_RUNTIME_PRODUCT_CACHE="$product_cache"
+    unset MORI_RUNTIME_DIR MORI_CACHE_DIR
     export CBM_RUNTIME_DIR="$product_runtime" CBM_CACHE_DIR="$product_cache"
 }
 

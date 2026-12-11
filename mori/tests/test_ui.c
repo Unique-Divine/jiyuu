@@ -45,8 +45,8 @@ TEST(config_load_defaults) {
     char *td = cbm_mkdtemp(tmpdir);
     ASSERT_NOT_NULL(td);
 
-    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-    cbm_setenv("HOME", td, 1);
+    char *old_cache = getenv("MORI_CACHE_DIR") ? strdup(getenv("MORI_CACHE_DIR")) : NULL;
+    cbm_setenv("MORI_CACHE_DIR", td, 1);
 
     cbm_ui_config_load(&cfg);
 
@@ -54,9 +54,11 @@ TEST(config_load_defaults) {
     ASSERT_EQ(cfg.ui_port, 9749);
 
     /* Restore HOME */
-    if (old_home) {
-        cbm_setenv("HOME", old_home, 1);
-        free(old_home);
+    if (old_cache) {
+        cbm_setenv("MORI_CACHE_DIR", old_cache, 1);
+        free(old_cache);
+    } else {
+        cbm_unsetenv("MORI_CACHE_DIR");
     }
 
     PASS();
@@ -68,8 +70,8 @@ TEST(config_save_and_reload) {
     char *td = cbm_mkdtemp(tmpdir);
     ASSERT_NOT_NULL(td);
 
-    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-    cbm_setenv("HOME", td, 1);
+    char *old_cache = getenv("MORI_CACHE_DIR") ? strdup(getenv("MORI_CACHE_DIR")) : NULL;
+    cbm_setenv("MORI_CACHE_DIR", td, 1);
 
     /* Save */
     cbm_ui_config_t cfg = {.ui_enabled = true, .ui_port = 8080};
@@ -82,9 +84,11 @@ TEST(config_save_and_reload) {
     ASSERT_TRUE(loaded.ui_enabled);
     ASSERT_EQ(loaded.ui_port, 8080);
 
-    if (old_home) {
-        cbm_setenv("HOME", old_home, 1);
-        free(old_home);
+    if (old_cache) {
+        cbm_setenv("MORI_CACHE_DIR", old_cache, 1);
+        free(old_cache);
+    } else {
+        cbm_unsetenv("MORI_CACHE_DIR");
     }
 
     PASS();
@@ -171,8 +175,8 @@ TEST(config_overwrite) {
     char *td = cbm_mkdtemp(tmpdir);
     ASSERT_NOT_NULL(td);
 
-    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-    cbm_setenv("HOME", td, 1);
+    char *old_cache = getenv("MORI_CACHE_DIR") ? strdup(getenv("MORI_CACHE_DIR")) : NULL;
+    cbm_setenv("MORI_CACHE_DIR", td, 1);
 
     /* Save with ui_enabled=true */
     cbm_ui_config_t cfg1 = {.ui_enabled = true, .ui_port = 9749};
@@ -187,9 +191,11 @@ TEST(config_overwrite) {
     cbm_ui_config_load(&loaded);
     ASSERT_FALSE(loaded.ui_enabled);
 
-    if (old_home) {
-        cbm_setenv("HOME", old_home, 1);
-        free(old_home);
+    if (old_cache) {
+        cbm_setenv("MORI_CACHE_DIR", old_cache, 1);
+        free(old_cache);
+    } else {
+        cbm_unsetenv("MORI_CACHE_DIR");
     }
 
     PASS();
@@ -201,17 +207,12 @@ TEST(config_corrupt_file) {
     char *td = cbm_mkdtemp(tmpdir);
     ASSERT_NOT_NULL(td);
 
-    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-    cbm_setenv("HOME", td, 1);
+    char *old_cache = getenv("MORI_CACHE_DIR") ? strdup(getenv("MORI_CACHE_DIR")) : NULL;
+    cbm_setenv("MORI_CACHE_DIR", td, 1);
 
     /* Write garbage to config path */
     char path[1024];
     cbm_ui_config_path(path, (int)sizeof(path));
-
-    /* Ensure directory exists (portable — no system("mkdir -p")) */
-    char dir[1024];
-    snprintf(dir, sizeof(dir), "%s/.cache/codebase-memory-mcp", td);
-    cbm_mkdir_p(dir, 0755);
 
     FILE *f = fopen(path, "w");
     ASSERT_NOT_NULL(f);
@@ -224,9 +225,11 @@ TEST(config_corrupt_file) {
     ASSERT_FALSE(cfg.ui_enabled);
     ASSERT_EQ(cfg.ui_port, 9749);
 
-    if (old_home) {
-        cbm_setenv("HOME", old_home, 1);
-        free(old_home);
+    if (old_cache) {
+        cbm_setenv("MORI_CACHE_DIR", old_cache, 1);
+        free(old_cache);
+    } else {
+        cbm_unsetenv("MORI_CACHE_DIR");
     }
 
     PASS();
@@ -238,16 +241,12 @@ TEST(config_missing_fields) {
     char *td = cbm_mkdtemp(tmpdir);
     ASSERT_NOT_NULL(td);
 
-    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-    cbm_setenv("HOME", td, 1);
+    char *old_cache = getenv("MORI_CACHE_DIR") ? strdup(getenv("MORI_CACHE_DIR")) : NULL;
+    cbm_setenv("MORI_CACHE_DIR", td, 1);
 
     /* Write JSON with only ui_port */
     char path[1024];
     cbm_ui_config_path(path, (int)sizeof(path));
-
-    char dir[1024];
-    snprintf(dir, sizeof(dir), "%s/.cache/codebase-memory-mcp", td);
-    cbm_mkdir_p(dir, 0755);
 
     FILE *f = fopen(path, "w");
     ASSERT_NOT_NULL(f);
@@ -259,9 +258,11 @@ TEST(config_missing_fields) {
     ASSERT_FALSE(cfg.ui_enabled); /* defaults for missing field */
     ASSERT_EQ(cfg.ui_port, 5555); /* present field loaded */
 
-    if (old_home) {
-        cbm_setenv("HOME", old_home, 1);
-        free(old_home);
+    if (old_cache) {
+        cbm_setenv("MORI_CACHE_DIR", old_cache, 1);
+        free(old_cache);
+    } else {
+        cbm_unsetenv("MORI_CACHE_DIR");
     }
 
     PASS();

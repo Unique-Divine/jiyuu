@@ -176,15 +176,15 @@ close all daemon-backed sessions before changing the setting. See
 environment contract.
 
 ```bash
-export CBM_DIAGNOSTICS=1
+export MORI_DIAGNOSTICS=1
 ```
 
 Mori creates a fresh randomized, owner-private diagnostics directory below the
 system temporary directory. Do not assume or construct an old predictable
 `/tmp` filename. Discover the exact `snapshot` and `trajectory` paths from the
 `diagnostics.start` JSON record in
-`${CBM_CACHE_DIR}/logs/cbm-daemon.log` (the default cache directory is
-`~/.cache/codebase-memory-mcp`). The record is emitted even when the configured
+`${MORI_CACHE_DIR}/logs/cbm-daemon.log` (the default cache directory is
+`~/.cache/mori`). The record is emitted even when the configured
 log level suppresses ordinary logging. The README's
 [diagnostics section](../README.md#troubleshooting) explains the
 files and retention behavior.

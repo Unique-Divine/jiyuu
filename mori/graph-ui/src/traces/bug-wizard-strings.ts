@@ -97,7 +97,7 @@ export function bugWizardIngestCommand(project: string): string {
   return (
     `echo '{"project":"${project}","label":"my-run","traces":[` +
     '{"path":["<caller qualified name>","<callee qualified name>"],"count":1}' +
-    "]}' | codebase-memory-mcp cli ingest_traces"
+    "]}' | mori cli ingest_traces"
   )
 }
 

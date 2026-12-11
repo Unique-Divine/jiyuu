@@ -6,15 +6,23 @@ This page documents the configuration files that Mori reads or writes today.
 
 | Purpose | Path | Format | Notes |
 |---|---|---|---|
-| Global custom extension mapping | `$XDG_CONFIG_HOME/codebase-memory-mcp/config.json` | JSON | Falls back to `~/.config/codebase-memory-mcp/config.json` when `XDG_CONFIG_HOME` is unset. |
+| Global custom extension mapping | `$XDG_CONFIG_HOME/mori/config.json` | JSON | Falls back to `~/.config/mori/config.json` when `XDG_CONFIG_HOME` is unset. |
 | Per-project custom extension mapping | `{repo_root}/.codebase-memory.json` | JSON | Overrides conflicting global `extra_extensions` entries. |
-| CLI-managed runtime settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/_config.db` | SQLite | Written by `mori config set/reset`. |
-| UI settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/config.json` | JSON | Stores `ui_enabled` and `ui_port`. |
-| Daemon operation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/logs/cbm-daemon.log` | Structured log | Durable daemon lifecycle, watcher/indexing, UI, resource, and error events. |
-| Admission conflict log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/logs/daemon-conflicts.ndjson` | NDJSON | Exact-build, ABI, and canonical-cache conflicts. |
-| Activation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/logs/activation-events.ndjson` | NDJSON | Install/update/uninstall activation progress and outcomes. |
+| CLI-managed runtime settings | `${MORI_CACHE_DIR:-~/.cache/mori}/_config.db` | SQLite | Written by `mori config set/reset`. |
+| UI settings | `${MORI_CACHE_DIR:-~/.cache/mori}/config.json` | JSON | Stores `ui_enabled` and `ui_port`. |
+| Daemon operation log | `${MORI_CACHE_DIR:-~/.cache/mori}/logs/cbm-daemon.log` | Structured log | Durable daemon lifecycle, watcher/indexing, UI, resource, and error events. |
+| Admission conflict log | `${MORI_CACHE_DIR:-~/.cache/mori}/logs/daemon-conflicts.ndjson` | NDJSON | Exact-build, ABI, and canonical-cache conflicts. |
+| Activation log | `${MORI_CACHE_DIR:-~/.cache/mori}/logs/activation-events.ndjson` | NDJSON | Install/update/uninstall activation progress and outcomes. |
 
-Mori resolves `CBM_CACHE_DIR` to a canonical per-account path before using any of these locations. The log directory and files are private to the account.
+Mori resolves `MORI_CACHE_DIR` to a canonical per-account path before using any of these locations. The log directory and files are private to the account.
+
+On Windows, the default global config is under `%APPDATA%/mori` and the
+default cache is under `%LOCALAPPDATA%/mori`. Mori moves each legacy directory
+when its replacement is absent. If the global config file is missing, Mori
+reads the legacy file. If the cache directory cannot move, Mori uses the
+legacy cache until the Mori cache contains project indexes. Each cache has
+its own indexes, settings, and daemon identity. Set `MORI_CACHE_DIR` to
+choose a cache when both contain indexes.
 
 ### Named Watches Prototype
 
@@ -66,13 +74,13 @@ Two optional JSON files let you map additional file extensions to built-in langu
 Default path:
 
 ```text
-$XDG_CONFIG_HOME/codebase-memory-mcp/config.json
+$XDG_CONFIG_HOME/mori/config.json
 ```
 
 Fallback when `XDG_CONFIG_HOME` is unset:
 
 ```text
-~/.config/codebase-memory-mcp/config.json
+~/.config/mori/config.json
 ```
 
 ### Per-project config
@@ -108,7 +116,7 @@ Notes:
 The `config` subcommand stores runtime settings in a small SQLite database:
 
 ```text
-${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/_config.db
+${MORI_CACHE_DIR:-~/.cache/mori}/_config.db
 ```
 
 Inspect or change values with the CLI:
@@ -187,7 +195,7 @@ apply to explicit indexing, automatic indexing, and watcher re-indexing, but not
 to `cross-repo-intelligence`, which does not scan repository source files.
 Equality is allowed; exceeding any setting fails the complete index request and
 preserves any previously serving database. Worker RSS covers descendants and is
-not the same as the internal `CBM_MEM_BUDGET_MB` allocation budget. Total
+not the same as the internal `MORI_MEM_BUDGET_MB` allocation budget. Total
 duration is independent of the existing 15-minute no-log-progress timeout. See
 [Index resource limits](INDEX_RESOURCE_LIMITS.md) for counting, validation, and
 error-response details.
@@ -235,7 +243,7 @@ The default is `false`, so indexing behavior is unchanged unless you opt in.
 The optional built-in graph UI stores its settings in:
 
 ```text
-${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}/config.json
+${MORI_CACHE_DIR:-~/.cache/mori}/config.json
 ```
 
 Current format:
@@ -252,8 +260,8 @@ Notes:
 - If a UI-enabled binary finds its verified external asset pack and no UI config file exists yet, the UI auto-enables on first run. Missing or invalid assets leave the MCP/daemon service available and keep the UI disabled.
 - A bare `daemon start` honors the saved `ui_enabled` value, including `false`. Enable the UI with `mori config set ui_enabled true`.
 - On a cold start, `daemon start --open` or `daemon start --port=N` explicitly enables the UI and persists that choice. An already-active daemon keeps its current settings; stop it first to change ports with `--port=N`.
-- `CBM_CACHE_DIR` changes both the UI config location and the runtime settings database location.
-- Mori resolves `CBM_CACHE_DIR` to one canonical per-account cache root. A process configured with a different root fails while any Mori session or command is active; close them before switching roots.
+- `MORI_CACHE_DIR` changes both the UI config location and the runtime settings database location.
+- Mori resolves `MORI_CACHE_DIR` to one canonical per-account cache root. A process configured with a different root fails while any Mori session or command is active; close them before switching roots.
 
 ## 4. Environment Variables
 
@@ -261,13 +269,12 @@ These environment variables affect runtime behavior:
 
 | Variable | Default | Description |
 |---|---|---|
-| `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index_repository` to paths within this directory. When set, a `repo_path` that resolves (after symlink / `..` resolution) outside this root is refused, and the same check now applies to the graph UI's `POST /api/index` route rather than only to the MCP tool. Unset imposes no *containment* restriction — but see the always-on limits below, which apply whether or not this is set. Useful when the server may be driven by an untrusted caller, e.g. agentic or multi-tenant deployments. |
-| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-mcp` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. |
-| `CBM_DIAGNOSTICS` | `false` | Enable periodic `snapshot.json` and retained `trajectory.ndjson` below a fresh owner-private directory in the system temp directory. The daemon records the randomized paths in the `diagnostics.start` discovery record (a single JSON line) in `${CBM_CACHE_DIR}/logs/cbm-daemon.log`; that one record is emitted even when `CBM_LOG_LEVEL` suppresses ordinary logging, so the paths always remain discoverable. |
-| `CBM_DOWNLOAD_URL` | GitHub releases | Override the update download URL. |
-| `CBM_LOG_LEVEL` | role-aware | Set the log level to `debug`, `info`, `warn`, `error`, or `none` (or `0`-`4`). Thin MCP/CLI/hook frontends default to `warn`; the detached daemon and supervised index workers default to `info`. Physical workers retain INFO liveness records because their private logs drive the supervisor's no-progress timeout. Frontend messages use that session's stderr; detached daemon events use `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. |
-| `CBM_RUNTIME_DIR` | `%LOCALAPPDATA%` (Windows), `/private/tmp` (macOS), `/tmp` (other) | Parent directory for the daemon/CLI rendezvous directory, which Mori creates inside it as `cbm-daemon-<uid>` (`cbm-daemon-<key>` on Windows). Set it when the default ancestry cannot pass the private-directory check — see below. `CBM_CACHE_DIR` does **not** move the rendezvous. |
-| `CBM_WORKERS` | auto-detected | Override the indexing worker count. |
+| `MORI_ALLOWED_ROOT` | *(unset)* | Confine `index_repository` to paths within this directory. When set, a `repo_path` that resolves (after symlink / `..` resolution) outside this root is refused, and the same check now applies to the graph UI's `POST /api/index` route rather than only to the MCP tool. Unset imposes no *containment* restriction — but see the always-on limits below, which apply whether or not this is set. Useful when the server may be driven by an untrusted caller, e.g. agentic or multi-tenant deployments. |
+| `MORI_CACHE_DIR` | `~/.cache/mori` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. |
+| `MORI_DIAGNOSTICS` | `false` | Enable periodic `snapshot.json` and retained `trajectory.ndjson` below a fresh owner-private directory in the system temp directory. The daemon records the randomized paths in the `diagnostics.start` discovery record (a single JSON line) in `${MORI_CACHE_DIR}/logs/cbm-daemon.log`; that one record is emitted even when `MORI_LOG_LEVEL` suppresses ordinary logging, so the paths always remain discoverable. |
+| `MORI_LOG_LEVEL` | role-aware | Set the log level to `debug`, `info`, `warn`, `error`, or `none` (or `0`-`4`). Thin MCP/CLI/hook frontends default to `warn`; the detached daemon and supervised index workers default to `info`. Physical workers retain INFO liveness records because their private logs drive the supervisor's no-progress timeout. Frontend messages use that session's stderr; detached daemon events use `${MORI_CACHE_DIR}/logs/cbm-daemon.log`. |
+| `MORI_RUNTIME_DIR` | `%LOCALAPPDATA%` (Windows), `/private/tmp` (macOS), `/tmp` (other) | Parent directory for the daemon/CLI rendezvous directory, which Mori creates inside it as `cbm-daemon-<uid>` (`cbm-daemon-<key>` on Windows). Set it when the default ancestry cannot pass the private-directory check — see below. `MORI_CACHE_DIR` does **not** move the rendezvous. |
+| `MORI_WORKERS` | auto-detected | Override the indexing worker count. |
 
 ### Relocating the daemon rendezvous directory
 
@@ -286,17 +293,17 @@ command fails, `config list` included, so the settings surface cannot be reached
 either:
 
 ```text
-codebase-memory-mcp: secure daemon endpoint could not be created
+mori: secure daemon endpoint could not be created
 ```
 
-`CBM_RUNTIME_DIR` points the rendezvous at an ancestry you choose:
+`MORI_RUNTIME_DIR` points the rendezvous at an ancestry you choose:
 
 ```bash
-export CBM_RUNTIME_DIR="$HOME/cbm-runtime"   # any directory you own
+export MORI_RUNTIME_DIR="$HOME/cbm-runtime"   # any directory you own
 ```
 
 ```powershell
-$env:CBM_RUNTIME_DIR = "D:\cbm-runtime"
+$env:MORI_RUNTIME_DIR = "D:\cbm-runtime"
 ```
 
 The check is not relaxed for the directory you name: it goes through exactly the
@@ -306,7 +313,7 @@ process that should share one daemon must see the same value — set it in the
 environment of your MCP client and your shell alike, or a CLI invocation without
 it will coordinate through the default location instead.
 
-**WSL2 and Windows drives (`/mnt/c`, `/mnt/e`, ...).** `CBM_CACHE_DIR` goes through
+**WSL2 and Windows drives (`/mnt/c`, `/mnt/e`, ...).** `MORI_CACHE_DIR` goes through
 the same private-directory check. With WSL's default automount options, DrvFs
 reports every directory as `0777` and ignores `chmod`, so a cache under
 `/mnt/<drive>` is refused, and the refusal names this remedy. Either turn on
@@ -317,15 +324,15 @@ permission metadata in `/etc/wsl.conf`, then run `wsl --shutdown` and reopen WSL
 options = "metadata,umask=22,fmask=11"
 ```
 
-or keep the cache on the Linux filesystem (the default `~/.cache/codebase-memory-mcp`),
+or keep the cache on the Linux filesystem (the default `~/.cache/mori`),
 which is also much faster than a 9p-mounted Windows drive.
 
-Environment used by daemon-owned components—such as diagnostics, daemon logging, and process-wide indexing resource limits—is captured from the first daemon-backed session that starts the daemon. Later sessions join the existing process and cannot replace those values. To change them, close every daemon-backed session, update the relevant agent configurations consistently, and restart a session. `CBM_ALLOWED_ROOT` remains session-specific, a conflicting `CBM_CACHE_DIR` is rejected, and a one-shot CLI command is not exempt from the rule above: it connects to the coordination daemon like any other session, starting one if none is running, so its own environment becomes the captured daemon-owned environment only when its invocation is the one that starts the daemon — joining an already-running daemon, it inherits that daemon's already-captured values instead.
+Environment used by daemon-owned components—such as diagnostics, daemon logging, and process-wide indexing resource limits—is captured from the first daemon-backed session that starts the daemon. Later sessions join the existing process and cannot replace those values. To change them, close every daemon-backed session, update the relevant agent configurations consistently, and restart a session. `MORI_ALLOWED_ROOT` remains session-specific, a conflicting `MORI_CACHE_DIR` is rejected, and a one-shot CLI command is not exempt from the rule above: it connects to the coordination daemon like any other session, starting one if none is running, so its own environment becomes the captured daemon-owned environment only when its invocation is the one that starts the daemon — joining an already-running daemon, it inherits that daemon's already-captured values instead.
 
 
 ### Roots that are always refused
 
-Independently of `CBM_ALLOWED_ROOT`, some directories are refused as an indexing
+Independently of `MORI_ALLOWED_ROOT`, some directories are refused as an indexing
 root because they are too broad or too sensitive to index as a unit:
 
 - a filesystem root, a Windows drive root, or a UNC share root;
@@ -356,8 +363,8 @@ On clusters and other shared machines, home directories often live on a network
 filesystem (NFS, Lustre, GPFS, SMB/CIFS), and `~/.cache` is sometimes a symlink
 into a shared tree. Three rules keep Mori working there:
 
-- **Put the cache and the rendezvous on local storage.** Set `CBM_CACHE_DIR` (indexes,
-  `_config.db`) and, if needed, `CBM_RUNTIME_DIR` (the daemon rendezvous) to a
+- **Put the cache and the rendezvous on local storage.** Set `MORI_CACHE_DIR` (indexes,
+  `_config.db`) and, if needed, `MORI_RUNTIME_DIR` (the daemon rendezvous) to a
   local disk you own, for example `/local/scratch/$USER/cbm` or `/tmp/$USER-cbm`.
   Set the same values in your MCP client's environment and your shell.
 - **Do not route the cache into another account's tree.** A symlinked `~/.cache` is

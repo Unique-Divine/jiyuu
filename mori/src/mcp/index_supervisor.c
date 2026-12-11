@@ -723,43 +723,15 @@ static void worker_result_init(cbm_index_worker_result_t *result) {
     result->exit_code = -1;
 }
 
-/* Resolve into caller-owned storage. The generic resolver returns a shared
- * static buffer, which is unsuitable for concurrent daemon starts. */
-static bool worker_cache_dir(char out[INDEX_WORKER_PATH_CAP]) {
-    char configured[INDEX_WORKER_PATH_CAP] = {0};
-    if (cbm_safe_getenv("CBM_CACHE_DIR", configured, sizeof(configured), NULL) && configured[0]) {
-        int written = snprintf(out, INDEX_WORKER_PATH_CAP, "%s", configured);
-        if (written <= 0 || written >= INDEX_WORKER_PATH_CAP) {
-            return false;
-        }
-        cbm_normalize_path_sep(out);
-        return true;
-    }
-    char home[INDEX_WORKER_PATH_CAP] = {0};
-    if (!cbm_safe_getenv("HOME", home, sizeof(home), NULL) || !home[0]) {
-        (void)cbm_safe_getenv("USERPROFILE", home, sizeof(home), NULL);
-    }
-    if (!home[0]) {
-        return false;
-    }
-    int written = snprintf(out, INDEX_WORKER_PATH_CAP, "%s/.cache/codebase-memory-mcp", home);
-    if (written <= 0 || written >= INDEX_WORKER_PATH_CAP) {
-        return false;
-    }
-    cbm_normalize_path_sep(out);
-    return true;
-}
-
 static bool worker_unique_file(char *out, size_t out_size, const char *kind) {
     if (!out || out_size == 0 || !kind || !kind[0]) {
         return false;
     }
-    char cache_copy[INDEX_WORKER_PATH_CAP] = {0};
-    bool have_cache = worker_cache_dir(cache_copy);
+    const char *cache = cbm_resolve_cache_dir();
     int written;
-    if (have_cache) {
+    if (cache) {
         char directory[INDEX_WORKER_PATH_CAP];
-        written = snprintf(directory, sizeof(directory), "%s/logs", cache_copy);
+        written = snprintf(directory, sizeof(directory), "%s/logs", cache);
         if (written <= 0 || written >= (int)sizeof(directory) ||
             !cbm_mkdir_p_ex(directory, 0700, CBM_MKDIR_FOLLOW_OWNED)) {
             return false;

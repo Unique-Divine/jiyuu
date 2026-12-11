@@ -26,8 +26,8 @@ const EXTERNAL_INPUTS = [
     description: "This file is separate from the daemon UI configuration.",
     items: [
       [
-        "$XDG_CONFIG_HOME/codebase-memory-mcp/config.json",
-        "extra_extensions; falls back to ~/.config/codebase-memory-mcp/config.json on Unix, or %APPDATA%/codebase-memory-mcp/config.json on Windows.",
+        "$XDG_CONFIG_HOME/mori/config.json",
+        "extra_extensions; falls back to ~/.config/mori/config.json on Unix, or %APPDATA%/mori/config.json on Windows.",
       ],
     ],
   },
@@ -38,8 +38,8 @@ const EXTERNAL_INPUTS = [
       "Process locations and access grants cannot be safely changed from the configuration they locate or protect.",
     items: [
       [
-        "CBM_CACHE_DIR · CBM_RUNTIME_DIR",
-        "Choose the index/configuration store and daemon coordination directory before starting CBM.",
+        "MORI_CACHE_DIR · MORI_RUNTIME_DIR",
+        "Choose the index/configuration store and daemon coordination directory before starting Mori.",
       ],
       [
         "--tool-profile=analysis|scout",
@@ -55,7 +55,7 @@ const EXTERNAL_INPUTS = [
       ],
       [
         "--profile",
-        "Explicit profiling for one process; the persisted CBM_PROFILE setting controls its default.",
+        "Explicit profiling for one process; the persisted MORI_PROFILE setting controls its default.",
       ],
     ],
   },
@@ -63,13 +63,12 @@ const EXTERNAL_INPUTS = [
     title: "Installation & wrappers",
     timing: "Installation",
     description:
-      "These select where CBM or integrations are installed. They are not forwarded from the browser to an executable.",
+      "Mori reads the client locations when it registers the MCP server and profiles.",
     items: [
       [
-        "install --dir · --clients · --skip-config · --skip-binary",
-        "Installation destination and integration selection. Force, reset-indexes, plan, and dry-run are operations.",
+        "mori install · mori install --dry-run",
+        "Register the MCP server and write profiles for detected clients.",
       ],
-      ["CBM_DOWNLOAD_URL", "Installer download source."],
       [
         "CLAUDE_CONFIG_DIR · CODEX_HOME · KIRO_HOME · HERMES_HOME · QWEN_HOME · CLINE_DATA_DIR",
         "Agent integration locations.",

@@ -61,7 +61,8 @@ TEST(userconfig_global_via_env) {
     /* Point config dir to a temp dir via the platform-appropriate env var:
      * XDG_CONFIG_HOME on Linux/macOS, APPDATA on Windows. */
     char cfg_dir[256];
-    snprintf(cfg_dir, sizeof(cfg_dir), "%s/uctest_global_xdg", cbm_tmpdir());
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/uctest_global_xdg_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(cfg_dir));
 
     char app_dir[512];
     snprintf(app_dir, sizeof(app_dir), "%s/codebase-memory-mcp", cfg_dir);
@@ -81,6 +82,9 @@ TEST(userconfig_global_via_env) {
     cbm_setenv("XDG_CONFIG_HOME", cfg_dir, 1);
 #endif
     cbm_userconfig_t *cfg = cbm_userconfig_load(NULL); /* no project dir */
+    char current_path[768];
+    snprintf(current_path, sizeof(current_path), "%s/mori/config.json", cfg_dir);
+    bool migrated = cbm_file_exists(current_path) && !cbm_file_exists(global_path);
 #ifdef _WIN32
     if (old_appdata[0]) {
         cbm_setenv("APPDATA", old_appdata, 1);
@@ -93,9 +97,10 @@ TEST(userconfig_global_via_env) {
 
     ASSERT_NOT_NULL(cfg);
     ASSERT_EQ(cbm_userconfig_lookup(cfg, ".twig"), CBM_LANG_HTML);
+    ASSERT_TRUE(migrated);
 
     cbm_userconfig_free(cfg);
-    remove(global_path);
+    remove(current_path);
     PASS();
 }
 

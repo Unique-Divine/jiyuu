@@ -6,16 +6,22 @@
 #include "platform.h"
 
 #include "foundation/compat.h"
+#include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform_internal.h"
 #include "foundation/sanitized.h"
+#include "foundation/str_util.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 
 /* Rust has no MSan parameter shadow to pass into this entry point. */
 #if __has_feature(memory_sanitizer)
@@ -412,7 +418,8 @@ const char *cbm_safe_getenv(const char *name, char *buf, size_t buf_sz, const ch
     return cbm_native_getenv(name, buf, buf_sz, fallback);
 }
 
-const char *cbm_native_getenv(const char *name, char *buf, size_t buf_sz, const char *fallback) {
+static const char *platform_getenv(const char *name, char *buf, size_t buf_sz,
+                                   const char *fallback) {
     if (!name || !name[0] || !buf || buf_sz == 0) {
         return NULL;
     }
@@ -477,6 +484,20 @@ const char *cbm_native_getenv(const char *name, char *buf, size_t buf_sz, const 
         return platform_copy_environment_value(buf, buf_sz, fallback);
     }
     return NULL;
+}
+
+const char *cbm_native_getenv(const char *name, char *buf, size_t buf_sz, const char *fallback) {
+    if (name && buf_sz > 1 && strncmp(name, "CBM_", 4) == 0 && strncmp(name, "CBM_TEST_", 9) != 0) {
+        char mori_name[CBM_SZ_256];
+        int written = snprintf(mori_name, sizeof(mori_name), "MORI_%s", name + 4);
+        if (written > 0 && (size_t)written < sizeof(mori_name)) {
+            static const char missing[] = "\x1f";
+            const char *value = platform_getenv(mori_name, buf, buf_sz, missing);
+            if (!value || strcmp(value, missing) != 0)
+                return value;
+        }
+    }
+    return platform_getenv(name, buf, buf_sz, fallback);
 }
 
 /* See platform.h. The long-value sibling of cbm_safe_getenv: there is no caller
@@ -715,30 +736,91 @@ const char *cbm_errno_name(int error) {
     return fallback;
 }
 
+/* Never replace a destination another process created during migration. */
+static bool move_app_directory(const char *legacy, const char *current) {
+#ifdef _WIN32
+    return cbm_rename_noreplace(legacy, current) == 0;
+#elif defined(__linux__) && defined(SYS_renameat2)
+    return syscall(SYS_renameat2, AT_FDCWD, legacy, AT_FDCWD, current, RENAME_NOREPLACE) == 0;
+#elif defined(__APPLE__)
+    return renamex_np(legacy, current, RENAME_EXCL) == 0;
+#else
+    return false;
+#endif
+}
+
+const char *cbm_resolve_global_config_path(void) {
+    static CBM_TLS char current[CBM_SZ_2K];
+    static CBM_TLS char legacy[CBM_SZ_2K];
+    char current_dir[CBM_SZ_2K];
+    char legacy_dir[CBM_SZ_2K];
+    const char *base = cbm_app_config_dir();
+    if (!base)
+        base = "/tmp";
+    snprintf(current_dir, sizeof(current_dir), "%s/mori", base);
+    snprintf(legacy_dir, sizeof(legacy_dir), "%s/codebase-memory-mcp", base);
+    cbm_path_info_t info;
+    if (cbm_path_info_utf8(current_dir, &info) == CBM_PATH_INFO_ABSENT && cbm_is_dir(legacy_dir))
+        (void)move_app_directory(legacy_dir, current_dir);
+
+    snprintf(current, sizeof(current), "%s/mori/config.json", base);
+    if (cbm_path_info_utf8(current, &info) != CBM_PATH_INFO_ABSENT)
+        return current;
+    snprintf(legacy, sizeof(legacy), "%s/codebase-memory-mcp/config.json", base);
+    return cbm_path_info_utf8(legacy, &info) == CBM_PATH_INFO_OK ? legacy : current;
+}
+
+static bool cache_has_indexes(const char *path) {
+    cbm_dir_t *dir = cbm_opendir(path);
+    if (!dir)
+        return false;
+    bool found = false;
+    for (cbm_dirent_t *entry; (entry = cbm_readdir(dir)) != NULL;) {
+        if (strcmp(entry->name, "activity.db") != 0 && cbm_is_project_index_db(entry->name)) {
+            found = true;
+            break;
+        }
+    }
+    cbm_closedir(dir);
+    return found;
+}
+
 const char *cbm_resolve_cache_dir(void) {
     static CBM_TLS char buf[CBM_SZ_4K];
+    static CBM_TLS char legacy[CBM_SZ_4K];
     static const char missing[] = "\x1f"
-                                  "CBM_CACHE_DIR_MISSING"
+                                  "MORI_CACHE_DIR_MISSING"
                                   "\x1f";
     const char *configured = cbm_safe_getenv("CBM_CACHE_DIR", buf, sizeof(buf), missing);
-    if (!configured) {
-        /* Present but not representable in the product path bound. */
+    if (!configured)
         return NULL;
-    }
     if (strcmp(configured, missing) != 0 && configured[0]) {
         cbm_normalize_path_sep(buf);
         return buf;
     }
     const char *home = cbm_get_home_dir();
-    if (!home) {
+#ifdef _WIN32
+    const char *base = cbm_app_local_dir();
+    int written = base ? snprintf(buf, sizeof(buf), "%s/mori", base) : -1;
+#else
+    int written = home ? snprintf(buf, sizeof(buf), "%s/.cache/mori", home) : -1;
+#endif
+    if (written <= 0 || (size_t)written >= sizeof(buf))
         return NULL;
-    }
-    int written = snprintf(buf, sizeof(buf), "%s/.cache/codebase-memory-mcp", home);
-    if (written <= 0 || (size_t)written >= sizeof(buf)) {
-        buf[0] = '\0';
-        return NULL;
-    }
-    return buf;
+    if (!home)
+        return buf;
+    snprintf(legacy, sizeof(legacy), "%s/.cache/codebase-memory-mcp", home);
+    if (!cbm_is_dir(legacy))
+        return buf;
+#ifdef _WIN32
+    if (!cbm_mkdir_p_ex(base, 0700, CBM_MKDIR_FOLLOW_OWNED))
+        return legacy;
+#endif
+    if (move_app_directory(legacy, buf))
+        return buf;
+    /* The daemon uses a single cache namespace. A populated Mori cache wins;
+     * an empty one must not hide the old indexes. */
+    return cbm_is_dir(legacy) && !cache_has_indexes(buf) ? legacy : buf;
 }
 
 /* ── CPU scheduling priority ────────────────── */
