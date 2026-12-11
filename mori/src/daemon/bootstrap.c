@@ -66,10 +66,10 @@ bool cbm_daemon_process_role_requires_client(cbm_daemon_process_role_t role) {
  * command needs this endpoint, `config list` included, so the operator cannot
  * even reconfigure their way out. The only relocation hook was
  * CBM_TEST_DAEMON_RUNTIME_PARENT, compiled out unless CBM_ENABLE_TEST_SEAMS is
- * defined, so a test build started while the shipped build did not. CBM_CACHE_DIR
+ * defined, so a test build started while the shipped build did not. MORI_CACHE_DIR
  * does not help either — it moves the cache, never the rendezvous.
  *
- * CBM_RUNTIME_DIR does NOT relax the check. The directory it names goes through
+ * MORI_RUNTIME_DIR does NOT relax the check. The directory it names goes through
  * exactly the same validation as the default; the operator only chooses an
  * ancestry that passes, and a value that fails is refused rather than ignored.
  * cbm_safe_getenv never truncates: a value too long for the buffer is reported
@@ -117,7 +117,7 @@ cbm_daemon_ipc_endpoint_t *cbm_daemon_bootstrap_endpoint_new(const char *runtime
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (!parent && g_bootstrap_default_runtime_forbidden) {
         (void)fprintf(stderr, "mori: test run refused the default daemon runtime "
-                              "directory (no explicit parent and CBM_RUNTIME_DIR unset): the "
+                              "directory (no explicit parent and MORI_RUNTIME_DIR unset): the "
                               "developer's live daemon listens there\n");
         return NULL;
     }

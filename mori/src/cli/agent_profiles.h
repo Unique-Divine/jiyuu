@@ -46,8 +46,9 @@ typedef enum {
     CBM_GRAPH_DIALECT_COUNT
 } cbm_graph_profile_dialect_t;
 
-/* Stable profile identifier. VERIFY intentionally retains "codebase-memory". */
+/* Stable profile identifiers for writing and recognizing released files. */
 const char *cbm_graph_tier_slug(cbm_graph_tier_t tier);
+const char *cbm_graph_tier_legacy_slug(cbm_graph_tier_t tier);
 const char *cbm_graph_tier_display_name(cbm_graph_tier_t tier);
 bool cbm_graph_dialect_direct_capable(cbm_graph_profile_dialect_t dialect);
 
@@ -55,6 +56,10 @@ bool cbm_graph_dialect_direct_capable(cbm_graph_profile_dialect_t dialect);
  * binary_path is required for direct Kiro and Codex profiles and ignored otherwise. */
 char *cbm_render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
                                cbm_graph_access_t access, const char *binary_path);
+
+/* The first Mori rendering, which kept the old filenames and frontmatter IDs. */
+char *cbm_render_graph_profile_previous(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
+                                        cbm_graph_access_t access, const char *binary_path);
 
 /* The same profile with the names releases before the Mori rename wrote
  * (server key codebase-memory-mcp, skill codebase-memory), kept so

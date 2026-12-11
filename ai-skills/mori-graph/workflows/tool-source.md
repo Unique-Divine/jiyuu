@@ -49,4 +49,4 @@ just --justfile mori/justfile test-graphql-rust
   exercise the parallel path, and a smaller one for the sequential path.
 - Test a dev binary against real repos with a separate cache, so the live
   index and daemon are untouched:
-  `CBM_CACHE_DIR=/tmp/mori-dev CBM_RUNTIME_DIR=/tmp/mori-dev-rt target/release/mori cli ...`
+  `MORI_CACHE_DIR=/tmp/mori-dev MORI_RUNTIME_DIR=/tmp/mori-dev-rt target/release/mori cli ...`

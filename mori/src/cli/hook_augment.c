@@ -31,7 +31,7 @@
  * Observability (#858): a fired deadline is otherwise indistinguishable from
  * "no matches", so the handler first write()s a pre-formatted breadcrumb to
  * <cache_dir>/logs/hook-augment-timeouts.log (by default
- * ~/.cache/codebase-memory-mcp/logs) and to stderr (fd and message prepared at
+ * ~/.cache/mori/logs) and to stderr (fd and message prepared at
  * arm time — only async-signal-safe write/_exit in the handler). */
 #ifndef _WIN32
 /* Rust owns the POSIX deadline settings. The timer and signal handler

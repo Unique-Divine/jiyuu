@@ -72,9 +72,61 @@ fn command_in(bin: &Path, scratch: &Scratch) -> Command {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        .env("XDG_CONFIG_HOME", scratch.0.join("config"))
         .env("CBM_CACHE_DIR", scratch.0.join("cache"))
         .env("CBM_RUNTIME_DIR", scratch.0.join("rt"));
     command
+}
+
+#[test]
+fn default_cache_migrates_and_explicit_overrides_win() {
+    let scratch = Scratch::new("cache-migration");
+    let home = scratch.0.join("home");
+    let cache_parent = home.join(".cache");
+    let legacy = cache_parent.join("codebase-memory-mcp");
+    let current = cache_parent.join("mori");
+    fs::create_dir_all(&legacy).unwrap();
+    let command = |args: &[&str], old: Option<&Path>, new: Option<&Path>| {
+        let mut command = command_in(Path::new(MORI), &scratch);
+        command.env("HOME", &home).env_remove("CBM_CACHE_DIR");
+        if let Some(old) = old {
+            command.env("CBM_CACHE_DIR", old);
+        }
+        if let Some(new) = new {
+            command.env("MORI_CACHE_DIR", new);
+        }
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    command(
+        &["config", "set", "auto_watch", "false"],
+        Some(&legacy),
+        None,
+    );
+    assert!(legacy.join("_config.db").is_file());
+
+    fs::create_dir(&current).unwrap();
+    let read = ["config", "get", "auto_watch"];
+    assert_eq!(command(&read, None, None).trim(), "false");
+    assert!(legacy.join("_config.db").is_file());
+    fs::remove_dir(&current).unwrap();
+
+    assert_eq!(command(&read, None, None).trim(), "false");
+    assert!(current.join("_config.db").is_file());
+    assert!(!legacy.exists());
+
+    let override_dir = scratch.0.join("cache");
+    command(
+        &["config", "set", "auto_watch", "true"],
+        Some(&current),
+        Some(&override_dir),
+    );
+    assert_eq!(
+        command(&read, Some(&current), Some(&override_dir)).trim(),
+        "true"
+    );
+    assert_eq!(command(&read, None, None).trim(), "false");
 }
 
 fn assert_same(args: &[&str]) {

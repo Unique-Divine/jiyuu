@@ -12207,7 +12207,7 @@ static bool write_skip_logfile(const char *project, const cbm_file_error_t *errs
         return false;
     }
     char path[CBM_SZ_1K];
-    const char *override = getenv("CBM_INDEX_LOG");
+    const char *override = cbm_runtime_getenv("CBM_INDEX_LOG");
     if (override && override[0]) {
         /* An override that does not fit is cut off into another file's name,
          * and "wb" would create or truncate that file: no logfile then. */
@@ -13496,7 +13496,7 @@ static char *index_status_project_key(cbm_mcp_server_t *srv, const char *args, c
     }
     repo_path = canonicalize_repo_path_if_exists(repo_path);
     const char *allowed_root =
-        srv->allowed_root_policy_set ? srv->allowed_root : getenv("CBM_ALLOWED_ROOT");
+        srv->allowed_root_policy_set ? srv->allowed_root : cbm_runtime_getenv("CBM_ALLOWED_ROOT");
     if (repo_path && repo_path[0] &&
         !cbm_workspace_root_allowed(repo_path, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
                                     allowed_root, error_out, error_size)) {
@@ -13601,7 +13601,7 @@ static char *handle_index_repository(cbm_mcp_server_t *srv, const char *args) {
      * shared function so this handler and the HTTP UI indexing route cannot drift
      * apart — they had, and the divergence was the defect. */
     const char *allowed_root =
-        srv->allowed_root_policy_set ? srv->allowed_root : getenv("CBM_ALLOWED_ROOT");
+        srv->allowed_root_policy_set ? srv->allowed_root : cbm_runtime_getenv("CBM_ALLOWED_ROOT");
     /* repo_path is legitimately absent when the caller names an already-known
      * project instead; the root is resolved downstream. Only a path supplied here
      * is classified here — the previous check had the same tolerance. */
@@ -20194,7 +20194,7 @@ static void maybe_auto_index(cbm_mcp_server_t *srv) {
      * automatic observation or indexing. An exact sensitive-root grant remains
      * the shared policy's authenticated override. */
     const char *allowed_root =
-        srv->allowed_root_policy_set ? srv->allowed_root : getenv("CBM_ALLOWED_ROOT");
+        srv->allowed_root_policy_set ? srv->allowed_root : cbm_runtime_getenv("CBM_ALLOWED_ROOT");
     char boundary_err[CBM_SZ_1K];
     if (!cbm_workspace_root_allowed(srv->session_root, cbm_workspace_home_dir(),
                                     cbm_workspace_cache_dir(), allowed_root, boundary_err,

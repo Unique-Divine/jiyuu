@@ -17,8 +17,7 @@ Mori lives in `mori/` of https://github.com/Unique-Divine/jiyuu and ships as
 `mori/v*` releases. It carries GraphQL cross-repo linking (a GraphQL client
 operation links to the gqlgen resolver that answers it). The MCP server key
 is `mori-graph`, so the tools are `mcp__mori-graph__search_graph` and so on.
-Use the `mori` executable from the published archive. Mori 0.13.1 uses
-`codebase-memory-mcp` for rollback. Read
+Use the `mori` executable from the published archive. Read
 [setup.md](workflows/setup.md) to install, register, and index;
 [graphql.md](references/graphql.md) for API questions across repos;
 [tool-source.md](workflows/tool-source.md) to work on Mori itself.

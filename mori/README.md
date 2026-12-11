@@ -194,15 +194,9 @@ Remove any hand-built binary earlier on `PATH` (for example in
 
 ### Upgrade From C 0.13.1
 
-Install Mori 0.14.0 and stop the 0.13.1 daemon with the old executable
-and the environment it used. Keep the MCP key `mori-graph` and point its
-command and any `hook-augment` commands at the same `mori` shim. Open a new
-client session and check a graph query before retiring the old setup.
-
-To roll back, stop the Mori 0.14.0 daemon, restore the 0.13.1 mise pin and
-lock, and restore the previous MCP and hook command paths and cache
-settings. Release `mori/v0.13.1` ships `codebase-memory-mcp` for Linux x64
-and arm64 and macOS arm64.
+Follow the one-time daemon stop and client migration in
+[Setup](../ai-skills/mori-graph/workflows/setup.md#migrate-an-existing-install).
+Open a new client session and check a graph query after switching the pin.
 
 ### Download a Release
 
@@ -255,16 +249,14 @@ claude mcp add --scope user mori-graph -- ~/.local/share/mise/shims/mori
 codex mcp add mori-graph -- ~/.local/share/mise/shims/mori
 ```
 
-The examples use the `mori` shim. On 0.13.1, use the
-`codebase-memory-mcp` shim. If the client cannot use a shim, register the
-path from `mise which` for that executable and update it after each upgrade.
+If the client cannot use a shim, register the path from `mise which mori`
+and update it after each upgrade. To switch an existing registration,
+keep its arguments and environment and update its command.
 
-To switch an existing `mori-graph` registration, update its command in
-the client config and keep its arguments and environment. The `mori`
-shim path stays the same across Mori upgrades. To roll back across the
-rename, restore the previous `codebase-memory-mcp` command and hook paths.
-If `mori install --help` lists the new registration behavior, it can add
-a fresh Claude Code or Codex entry using the running binary's absolute path.
+Run `mori install` to register the running executable in detected Claude Code
+and Codex clients and install the `mori-graph`, `mori-graph-scout`, and
+`mori-graph-auditor` agent profiles. Existing profiles that match a released
+template are replaced. Edited profiles stay in place.
 
 For clients configured through JSON, such as `~/.claude.json` or a project
 `.mcp.json`:
@@ -349,7 +341,7 @@ to `~/.claude/settings.json` using the binary path you registered.
        "hooks": [{"type": "command", "command": "/home/you/.local/share/mise/shims/mori hook-augment", "timeout": 5}]}
     ],
     "PostToolUse": [
-      {"matcher": "Read|mcp__.*(mori-graph|codebase-memory-mcp)__.*",
+      {"matcher": "Read|mcp__.*mori-graph__.*",
        "hooks": [{"type": "command", "command": "/home/you/.local/share/mise/shims/mori hook-augment", "timeout": 5}]}
     ],
     "SessionStart": [
@@ -401,7 +393,7 @@ mori cli list_projects
 
 Each project gets a name derived from its path; pass that `name` as
 `project` in later queries. Indexes live in
-`${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}` and persist across restarts
+`${MORI_CACHE_DIR:-~/.cache/mori}` and persist across restarts
 (SQLite in WAL mode). Delete one with `delete_project`, or remove the cache
 directory to reset everything.
 
@@ -590,11 +582,11 @@ started with `mori daemon start` keeps running until `mori daemon stop`.
 
 All running Mori processes must be the same build and use the same cache
 directory. A conflicting process fails before doing any work and records
-the conflict in `${CBM_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an
+the conflict in `${MORI_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an
 upgrade, stop the daemon and restart open agent sessions.
 
-The daemon logs to `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. Environment that
-the daemon uses, such as `CBM_DIAGNOSTICS` and logging and resource
+The daemon logs to `${MORI_CACHE_DIR}/logs/cbm-daemon.log`. Environment that
+the daemon uses, such as `MORI_DIAGNOSTICS` and logging and resource
 settings, comes from the session that started it. To change it, close every
 session so the daemon exits, update the agent configs, and start again.
 
@@ -686,8 +678,8 @@ build/c/codebase-memory-mcp daemon start --open --port=9749
 ```
 
 All clients of one daemon must run the same build, so stop the release
-daemon first, or give the dev build its own `CBM_CACHE_DIR` and
-`CBM_RUNTIME_DIR`.
+daemon first, or give the dev build its own `MORI_CACHE_DIR` and
+`MORI_RUNTIME_DIR`.
 
 To open a repository, choose **Add project index** in the project menu
 (`Alt+P`), pick a local folder, and name the index. Files stay in place.
@@ -872,21 +864,21 @@ or writes and how settings take precedence.
 
 ### Environment Variables
 
-The variable names and default paths come from the imported code and keep
-its `CBM_` prefix and `codebase-memory-mcp` directory names.
+Mori accepts the previous `CBM_` environment variable names as deprecated
+aliases. The `MORI_` names take precedence.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-mcp` | Where indexes, `_config.db`, logs, and UI settings live. One account uses one cache directory at a time; close running sessions before switching. |
-| `CBM_ALLOWED_ROOT` | unset | Refuse to index any path that resolves outside this directory, through MCP or the UI. Useful when an untrusted caller drives the server. |
-| `CBM_DIAGNOSTICS` | `false` | Set to `1` to have the daemon write `snapshot.json` and a retained `trajectory.ndjson` of memory counters every 5 seconds to a private directory under the system temp directory. The `diagnostics.start` event in the daemon log names it. |
-| `CBM_LOG_LEVEL` | `warn` for frontends, `info` for the daemon | `debug`, `info`, `warn`, `error`, or `none`. |
-| `CBM_WORKERS` | detected | Parallel indexing workers, 1 to 256. Set it in containers where the CPU count reports the host. |
-| `CBM_MEM_BUDGET_MB` | detected | In-memory graph budget in MiB, clamped to total RAM. |
-| `CBM_DUMP_VERIFY_MIN_RATIO` | `0.5` | After indexing, report `status: "degraded"` when the persisted node count falls below this fraction of the in-memory count. `0` disables the check. |
+| `MORI_CACHE_DIR` | `~/.cache/mori` | Where indexes, `_config.db`, logs, and UI settings live. One account uses one cache directory at a time; close running sessions before switching. |
+| `MORI_ALLOWED_ROOT` | unset | Refuse to index any path that resolves outside this directory, through MCP or the UI. Useful when an untrusted caller drives the server. |
+| `MORI_DIAGNOSTICS` | `false` | Set to `1` to have the daemon write `snapshot.json` and a retained `trajectory.ndjson` of memory counters every 5 seconds to a private directory under the system temp directory. The `diagnostics.start` event in the daemon log names it. |
+| `MORI_LOG_LEVEL` | `warn` for frontends, `info` for the daemon | `debug`, `info`, `warn`, `error`, or `none`. |
+| `MORI_WORKERS` | detected | Parallel indexing workers, 1 to 256. Set it in containers where the CPU count reports the host. |
+| `MORI_MEM_BUDGET_MB` | detected | In-memory graph budget in MiB, clamped to total RAM. |
+| `MORI_DUMP_VERIFY_MIN_RATIO` | `0.5` | After indexing, report `status: "degraded"` when the persisted node count falls below this fraction of the in-memory count. `0` disables the check. |
 
 When running a development build against real repositories, point
-`CBM_CACHE_DIR` and `CBM_RUNTIME_DIR` at scratch directories to keep its
+`MORI_CACHE_DIR` and `MORI_RUNTIME_DIR` at scratch directories to keep its
 indexes apart from your release install.
 
 ### Ignoring Files
@@ -915,7 +907,7 @@ Project config overrides global config for the same extension.
 ```
 
 ```json
-// ~/.config/codebase-memory-mcp/config.json (or $XDG_CONFIG_HOME/codebase-memory-mcp/config.json)
+// ~/.config/mori/config.json (or $XDG_CONFIG_HOME/mori/config.json)
 {"extra_extensions": {".twig": "html", ".graphqls": "graphql"}}
 ```
 
@@ -1207,14 +1199,14 @@ own repositories, follow [docs/MEASURING_SAVINGS.md](docs/MEASURING_SAVINGS.md).
 | `trace_path` returns nothing | Find the exact name with `search_graph(name_pattern=".*Partial.*")` first. |
 | Results from the wrong project | Pass `project`, the `name` from `list_projects`. |
 | A process refuses to start with a build or cache conflict | Another Mori build or cache directory is active. Stop it (`mori daemon stop`) and restart agent sessions. |
-| The UI shows "server unreachable" | Check that `?project=` names an indexed project, then read **System**, **Logs**, or `${CBM_CACHE_DIR}/logs/ui.log`. |
+| The UI shows "server unreachable" | Check that `?project=` names an indexed project, then read **System**, **Logs**, or `${MORI_CACHE_DIR}/logs/ui.log`. |
 
-For a slow memory climb or a leak, set `CBM_DIAGNOSTICS=1` in the `env` of
+For a slow memory climb or a leak, set `MORI_DIAGNOSTICS=1` in the `env` of
 each agent's MCP config before the first session starts the daemon, then
 reproduce the problem. `trajectory.ndjson` holds resource counters only, no
 source or query text, and stays on disk after the daemon exits; its trend
 over time shows a leak. Its directory is named in the `diagnostics.start`
-event of `${CBM_CACHE_DIR}/logs/cbm-daemon.log`.
+event of `${MORI_CACHE_DIR}/logs/cbm-daemon.log`.
 
 ## Source Layout
 

@@ -255,7 +255,10 @@ static bool tf_setup_cache_sentinel(void) {
      * cache_dir() prefers CBM_CACHE_DIR. A private HOME plus no inherited cache
      * override keeps both conventions pointed at the same isolated tree. */
     cbm_setenv("HOME", tf_home_sentinel, 1);
+    cbm_unsetenv("MORI_CACHE_DIR");
     cbm_unsetenv("CBM_CACHE_DIR");
+    cbm_unsetenv("MORI_RUNTIME_DIR");
+    cbm_unsetenv("XDG_CONFIG_HOME");
     for (size_t i = 0U; i < sizeof(tf_client_home_overrides) / sizeof(tf_client_home_overrides[0]);
          i++) {
         cbm_unsetenv(tf_client_home_overrides[i]);
@@ -276,6 +279,13 @@ static bool tf_setup_cache_sentinel(void) {
     if (cbm_setenv("CBM_RUNTIME_DIR", tf_runtime_sentinel, 1) != 0) {
         return false;
     }
+#ifdef _WIN32
+    char local_data[sizeof(tf_home_sentinel) + 8];
+    snprintf(local_data, sizeof(local_data), "%s/.cache", tf_home_sentinel);
+    cbm_setenv("LOCALAPPDATA", local_data, 1);
+    snprintf(local_data, sizeof(local_data), "%s/.config", tf_home_sentinel);
+    cbm_setenv("APPDATA", local_data, 1);
+#endif
 #ifdef CBM_ENABLE_TEST_SEAMS
     /* Belt and braces: a fixture that later drops the variable gets a loud
      * refusal instead of the default rendezvous. */

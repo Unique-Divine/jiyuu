@@ -127,7 +127,7 @@ bool cbm_daemon_ipc_warn_if_network_cache_root(const char *cache_root) {
     }
     cbm_log_warn("daemon.cache_root_network_fs", "path", cache_root, "fs", kind, "reason",
                  "sqlite_wal_unreliable_on_network_fs", "hint",
-                 "set CBM_CACHE_DIR to local storage (docs/CONFIGURATION.md)");
+                 "set MORI_CACHE_DIR to local storage (docs/CONFIGURATION.md)");
     return true;
 }
 
@@ -1928,7 +1928,7 @@ static void posix_foreign_owner_detail_set(const char *child_path, uid_t owner) 
     int tail_length = snprintf(tail, sizeof(tail),
                                "' is owned by %s, not by you (uid %ld) or root; that account "
                                "controls this path. Use a location whose parent directories are "
-                               "yours or root's (e.g. set CBM_CACHE_DIR)",
+                               "yours or root's (e.g. set MORI_CACHE_DIR)",
                                owner_text, (long)geteuid());
     if (tail_length < 0) {
         return;

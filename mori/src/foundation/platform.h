@@ -144,7 +144,8 @@ const char *cbm_safe_getenv(const char *name, char *buf, size_t buf_sz, const ch
 typedef bool (*cbm_environment_resolver_t)(const char *name, const char **value);
 void cbm_set_environment_resolver(cbm_environment_resolver_t resolver);
 const char *cbm_runtime_getenv(const char *name);
-/* Explicit inherited environment access for bootstrap/settings provenance. */
+/* Explicit inherited environment access for bootstrap/settings provenance.
+ * Product CBM_ lookups prefer the corresponding MORI_ variable. */
 const char *cbm_native_getenv(const char *name, char *buf, size_t buf_sz, const char *fallback);
 
 /* Allocating sibling of cbm_safe_getenv, for a value that must not be capped at
@@ -184,8 +185,7 @@ const char *cbm_get_home_dir(void);
 
 /* Cross-platform app config directory (static buffer, not thread-safe).
  * Windows: %APPDATA% (e.g. C:/Users/.../AppData/Roaming)
- * macOS:   $HOME (callers append Library/Application Support/...)
- * Linux:   $XDG_CONFIG_HOME or ~/.config */
+ * Unix:    $XDG_CONFIG_HOME or ~/.config */
 const char *cbm_app_config_dir(void);
 
 /* Windows: %LOCALAPPDATA% (e.g. C:/Users/.../AppData/Local)
@@ -195,9 +195,12 @@ const char *cbm_app_local_dir(void);
 /* ── Cache directory ────────────────────────────────────────────── */
 
 /* Resolve the database cache directory. All project indexes are stored here.
- * Priority: CBM_CACHE_DIR env var > ~/.cache/codebase-memory-mcp (default).
+ * Priority: MORI_CACHE_DIR, its deprecated alias, then the default Mori cache.
  * Returns static buffer or NULL if home is unavailable. */
 const char *cbm_resolve_cache_dir(void);
+
+/* Resolve the global Mori config file, migrating or falling back to the old path. */
+const char *cbm_resolve_global_config_path(void);
 
 /* ── File system ───────────────────────────────────────────────── */
 
