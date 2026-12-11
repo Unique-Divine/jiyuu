@@ -10,7 +10,7 @@ gh repo list NibiruChain --limit 500 --json name --jq '.[].name' | sort
 
 If the list truncates, raise `--limit` or run `gh api orgs/NibiruChain/repos --paginate`.
 
-## NibiruChain — `git clone` (slug → local folder)
+## Nibiru and Sai Checkouts
 
 From an empty or partial `~`, run only the lines you still need (skip if the directory already exists).
 
@@ -23,7 +23,7 @@ git clone git@github.com:NibiruChain/go-heartmonitor.git nibi-go-hm
 git clone git@github.com:NibiruChain/ts-sdk.git nibi-ts-sdk
 git clone git@github.com:NibiruChain/nibi-web.git nibi-web
 git clone git@github.com:NibiruChain/sai-web.git sai-web
-git clone git@github.com:NibiruChain/sai-perps.git sai-perps
+git clone git@github.com:SaiDotFun/sai-perps.git sai-perps
 git clone git@github.com:NibiruChain/sai-keeper.git sai-keeper
 git clone git@github.com:NibiruChain/sai-docs.git sai-docs
 git clone git@github.com:NibiruChain/iac.git nibi-iac
@@ -31,7 +31,8 @@ git clone git@github.com:NibiruChain/iac.git nibi-iac
 
 The **`nibiru`** checkout also contains **`nibiru/lib/sai-trading/`** (trading bot automation); there is **no** separate clone for that path.
 
-Sanity-check: `git -C ~/<folder> remote get-url origin` should show `NibiruChain/<slug>.git`; the **`folder`** name is chosen for ergonomics and may not equal **`slug`** (see table in [SKILL.md](./SKILL.md)).
+Check the remote with `git -C ~/<folder> remote get-url origin`. The repository
+owner and name should match the remote listed in [SKILL.md](./SKILL.md).
 
 ## Wasm / toolchain (upstream CosmWasm, not NibiruChain)
 
@@ -76,12 +77,12 @@ clone_nibiruchain_ki() {
   (
     cd "$HOME" || return 1
     clone_into() {
-      local slug="$1" dir="$2"
+      local slug="$1" dir="$2" owner="${3:-NibiruChain}"
       if [[ -d "$dir/.git" ]]; then
         echo "skip existing: $dir"
         return 0
       fi
-      git clone "git@github.com:NibiruChain/${slug}.git" "$dir"
+      git clone "git@github.com:${owner}/${slug}.git" "$dir"
     }
     clone_into nibiru               nibiru
     clone_into go-ethereum           nibi-geth
@@ -89,7 +90,7 @@ clone_nibiruchain_ki() {
     clone_into ts-sdk                nibi-ts-sdk
     clone_into nibi-web              nibi-web
     clone_into sai-web               sai-web
-    clone_into sai-perps             sai-perps
+    clone_into sai-perps             sai-perps SaiDotFun
     clone_into sai-keeper            sai-keeper
     clone_into sai-docs              sai-docs
     clone_into iac                   nibi-iac

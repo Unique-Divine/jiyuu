@@ -104,7 +104,8 @@ Prefix convention:
 - `A-security`: (#eab6cb) | Area: Security hardening, advisories, and upstream-sourced fixes
   - Use for advisories, vulnerability fixes, hardening, and tickets sourced
     from upstream repos by agent skill `upstream-watch`. Track mainnet-risk
-    findings in private NibiruChain/sai-perps issues.
+    findings in private `SaiDotFun/sai-perps` issues. Use private agent skill
+    `sai-perps` for contract repository work.
 
 ### Mission labels
 
