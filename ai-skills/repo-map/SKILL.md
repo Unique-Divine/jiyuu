@@ -52,11 +52,11 @@ and query builders.
 - `~/sai-web/webapp`: **Sai: web app** (lives in monorepo). Web
 frontend and API integrations. This uses the "sai-keeper" GraphQL interface.
 - `~/sai-perps` (`SaiDotFun/sai-perps`) contains the Sai protocol's Wasm and EVM
-  contracts. Use private agent skill `sai-perps` for contract development and
-  artifacts.
-- `~/sai-keeper`: Defines the "sai-keeper" GraphQL interface for Sai.
-- Use agent skill `sai` for trading, live contract queries, and indexed Sai
-  data. Use private agent skill `sai-db` for direct Keeper PostgreSQL work.
+  contracts.
+- `~/sai-keeper` indexes Sai events and runs GraphQL, DexPal REST, and
+  executors.
+- Use private agent skill `eng-sai` for contracts, Keeper implementation, and
+  Keeper PostgreSQL. Use agent skill `sai` for trading and protocol reads.
 - `~/nibiru/lib/sai-trading`: **Sai: Trading bot automation service**
 - `~/sai-docs`: Public-facing user documentation for Sai. Great conceptual
   resource.
