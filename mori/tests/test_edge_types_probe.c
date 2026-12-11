@@ -2177,6 +2177,15 @@ static int et_gql_rust_macro_case(bool parallel) {
          "}\"}); }\n"
          "fn anonymous_selection() { json!({\"operationName\": null, \"query\": \"{ anonymous "
          "}\"}); }\n"
+         "fn escaped_field() { send(format!(\"query {{ acc\\x6funt }}\")); }\n"
+         "fn escaped_braces() {\n"
+         "  json!({\"query\": format!(\"\\x7b\\x7b esca\\u{70}ed \\x7d\\x7d\")});\n"
+         "}\n"
+         "fn escaped_prefix() { json!({\"query\": \"\\u{71}uery { continued\\\n    Field }\"}); }\n"
+         "fn escaped_concat() { send(concat!(\"qu\\x65ry \", \"\\u{7B} concatEscape \\u{7D}\")); "
+         "}\n"
+         "fn with_nul() { json!({\"query\": \"query Q { account }\\0 trailing junk\"}); }\n"
+         "fn raw_escape() { json!({\"query\": r#\"query Q { acc\\x6funt }\"#}); }\n"
          "fn plain_string() { let _ = \"query Plain { unrelated }\"; }\n"
          "macro_rules! unexpanded { () => { json!({\"query\": \"query Unexpanded { unrelated }\"}) "
          "}; }\n"},
@@ -2210,6 +2219,10 @@ static int et_gql_rust_macro_case(bool parallel) {
         "selected>__graphql__Query.viewer",
         "selected>__graphql__Query.viewer.id",
         "anonymous_selection>__graphql__Query.anonymous",
+        "escaped_field>__graphql__Query.account",
+        "escaped_braces>__graphql__Query.escaped",
+        "escaped_prefix>__graphql__Query.continuedField",
+        "escaped_concat>__graphql__Query.concatEscape",
         NULL,
     };
     return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;

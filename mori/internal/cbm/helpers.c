@@ -2455,7 +2455,7 @@ static bool gql_raw_literal_kind(const char *k) {
     return strcmp(k, "raw_string_literal") == 0; /* Go/Rust: no escapes */
 }
 
-static char *gql_literal_text(CBMArena *a, TSNode node, const char *source, bool check_document) {
+static char *gql_literal_text(CBMArena *a, TSNode node, const char *source) {
     const char *kind = ts_node_is_null(node) ? NULL : ts_node_type(node);
     if (!kind || !source || !gql_literal_kind(kind)) {
         return NULL;
@@ -2465,9 +2465,8 @@ static char *gql_literal_text(CBMArena *a, TSNode node, const char *source, bool
     bool raw = gql_raw_literal_kind(kind);
     bool format = false;
     gql_literal_span(source, &start, &end, &raw, &format);
-    if (format || end < start || end - start > GQL_DOC_MAX ||
-        (check_document &&
-         (end == start || !gql_opens_like_document(source + start, source + end)))) {
+    if (format || end <= start || end - start > GQL_DOC_MAX ||
+        !gql_opens_like_document(source + start, source + end)) {
         return NULL;
     }
     return gql_decode_literal(a, source + start, end - start, raw,
@@ -2487,7 +2486,7 @@ static const char *gql_document_sig(CBMArena *a, const char *doc, bool *shorthan
 
 const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *source,
                                        bool *shorthand) {
-    return gql_document_sig(a, gql_literal_text(a, node, source, true), shorthand);
+    return gql_document_sig(a, gql_literal_text(a, node, source), shorthand);
 }
 
 char *cbm_rust_graphql_string(CBMArena *a, TSNode node, const char *source) {
@@ -2495,12 +2494,25 @@ char *cbm_rust_graphql_string(CBMArena *a, TSNode node, const char *source) {
         return NULL;
     }
     const char *kind = ts_node_type(node);
-    const char first = source[ts_node_start_byte(node)];
+    uint32_t start = ts_node_start_byte(node);
+    uint32_t end = ts_node_end_byte(node);
+    const char first = source[start];
     if ((strcmp(kind, "string_literal") != 0 || first != '"') &&
         (strcmp(kind, "raw_string_literal") != 0 || first != 'r')) {
         return NULL;
     }
-    return gql_literal_text(a, node, source, false);
+    bool raw = first == 'r';
+    bool format = false;
+    gql_literal_span(source, &start, &end, &raw, &format);
+    if (end < start || end - start > GQL_DOC_MAX) {
+        return NULL;
+    }
+    size_t len = end - start;
+    if (memchr(source + start, '\0', len)) {
+        return NULL;
+    }
+    char *text = cbm_arena_strndup(a, source + start, len);
+    return text && (raw || mori_graphql_decode_rust_string(text, len)) ? text : NULL;
 }
 
 char *cbm_rust_graphql_macro_text(CBMArena *a, TSNode args, const char *source, bool format) {
