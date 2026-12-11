@@ -1,11 +1,11 @@
 # GraphQL Query Examples
 
-See [GraphQL Across Repos](../references/graphql.md) for how Mori links
+See [GraphQL Across Repos](references/graphql.md) for how Mori links
 clients to GraphQL fields.
 
 ## Questions to Ask
 
-Run linking from each client with the server as target first ([setup.md](../workflows/setup.md)).
+Run linking from each client with the server as target first ([setup.md](workflows/setup.md)).
 
 **Impact of changing a field**: which client code reaches `Query.perp.trades`?
 

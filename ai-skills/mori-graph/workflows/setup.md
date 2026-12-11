@@ -84,7 +84,7 @@ template.
 
 Fetch the pinned grammars and build the linked `mori` in a Jiyuu checkout.
 Run `target/release/mori` with a separate cache and runtime. See
-[tool-source.md](tool-source.md) for the commands.
+[Mori source workflow](../work-on-mori.md) for the commands.
 
 ## Index a Repo
 

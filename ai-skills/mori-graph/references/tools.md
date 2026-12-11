@@ -9,7 +9,7 @@
 - For exact text, use `search_code`.
 - For calls between services or repos, use `query_graph` with Cypher on
   `HTTP_CALLS`, `GRAPHQL_CALLS`, or `CROSS_*`. See the
-  [Cypher Examples](../examples/cypher.md).
+  [Cypher Examples](../cypher-examples.md).
 - For the effect of local changes, use `detect_changes()`.
 - For dead code, use `search_graph(max_degree=0, exclude_entry_points=true)`.
 - For a repo overview, use `get_architecture`.

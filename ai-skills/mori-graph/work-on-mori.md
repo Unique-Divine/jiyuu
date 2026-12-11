@@ -19,7 +19,7 @@ mori cli --quiet index_repository --repo_path "$PWD"
 Then ask the graph: "who calls `find_route_handler`", "trace
 `emit_graphql_edge`".
 
-See [Where GraphQL Support Lives](../references/tool-source.md#where-graphql-support-lives)
+See [Where GraphQL Support Lives](references/tool-source.md#where-graphql-support-lives)
 for the source file map.
 
 ## Build and Test

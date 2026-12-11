@@ -38,5 +38,5 @@ perpResolver.Trades (gqlgen) or the schema Field
 Route props (`deprecated`, `deprecation_reason`, `schema_type`, `source`) are
 queryable fields.
 
-See [GraphQL Query Examples](../examples/graphql.md) for field impact,
+See [GraphQL Query Examples](../graphql-examples.md) for field impact,
 resolver callers, unused fields, and deprecated fields.

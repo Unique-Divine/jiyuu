@@ -1,6 +1,6 @@
 # Working on Mori Itself
 
-Follow the [Mori source workflow](../workflows/tool-source.md).
+Follow the [Mori source workflow](../work-on-mori.md).
 
 ## Where GraphQL Support Lives
 

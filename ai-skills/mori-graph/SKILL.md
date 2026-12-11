@@ -28,10 +28,10 @@ Use the `mori` executable from the published archive.
 - Look up GraphQL Routes, handlers, client edges, and field properties. See
   [GraphQL Across Repos](references/graphql.md).
 - Ask which clients use a field or resolver, or look for unused or deprecated
-  fields. See [GraphQL Query Examples](examples/graphql.md).
+  fields. See [GraphQL Query Examples](graphql-examples.md).
 - Query HTTP calls, GraphQL calls, or route handlers. See
-  [Cypher Examples](examples/cypher.md).
-- Follow the [Mori source workflow](workflows/tool-source.md). See
+  [Cypher Examples](cypher-examples.md).
+- Follow the [Mori source workflow](work-on-mori.md). See
   [Where GraphQL Support Lives](references/tool-source.md#where-graphql-support-lives)
   for the source file map.
 
