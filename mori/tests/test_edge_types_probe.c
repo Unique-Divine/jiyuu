@@ -2126,6 +2126,118 @@ TEST(graphql_field_paths_external_client_shorthand_parallel) {
     PASS();
 }
 
+static int et_gql_rust_macro_case(bool parallel) {
+    static const EtFile files[] = {
+        {"src/client.rs",
+         "use serde_json::json;\n"
+         "fn json_query() { send(&json!({\"query\": \"query Codes { referral { referralCodes } "
+         "}\"})); }\n"
+         "fn shorthand() { json!({\"query\": /* document */ \"{ viewer { id } }\"}); }\n"
+         "fn raw() { json!({\"query\": r##\"query Raw { search(text: \"#\") { hits } }\"##}); }\n"
+         "fn formatted() { send(&format!(\"query Formatted {{ perp {{ trades }} }}\")); }\n"
+         "fn nested_format() { json!({\"query\": std::format!(\"{{ perp {{ stats }} }}\")}); }\n"
+         "fn concatenated() { client.query(concat!(\"query Joined \", r#\"{ oracle { prices } "
+         "}\"#,)); }\n"
+         "fn non_query() { json!({\"query\": \"ready\", \"message\": \"{ unrelated }\"}); }\n"
+         "fn malformed() { json!({\"query\": \"query Broken {\"}); }\n"
+         "fn dynamic_format(field: &str) { format!(\"query Dynamic {{ {field} }}\"); }\n"
+         "fn diagnostic_macros() {\n"
+         "  tracing::debug!(\"received query {}\", \"query LogOnly { viewer { id } }\");\n"
+         "  log::info!(\"query LogOnly { viewer { id } }\");\n"
+         "  println!(\"{}\", \"{ viewer { id } }\");\n"
+         "  eprintln!(\"{}\", json!({\"query\": \"{ viewer { id } }\"}));\n"
+         "  let _ = format!(\"query Message {{ viewer {{ id }} }}\");\n"
+         "}\n"
+         "fn only_query_member() {\n"
+         "  serde_json::json!({\"query\": \"query Sent { viewer { id } }\",\n"
+         "    \"example\": \"query Example { account { id } }\",\n"
+         "    \"variables\": {\"query\": \"query Nested { account { id } }\"}});\n"
+         "}\n"
+         "fn second_argument() { send(url, concat!(\"query OnlySecond { account }\")); }\n"
+         "fn transformed_argument() { send(concat!(\"query Trimmed { account }\").trim()); }\n"
+         "fn invalid_concat() {\n"
+         "  send(concat!(\"query FragmentOnly { viewer { id } }\", \" (example only)\"));\n"
+         "}\n"
+         "fn invalid_format() {\n"
+         "  send(format!(\"query for diagnostics: {}\", \"query ArgumentOnly { viewer { id } "
+         "}\"));\n"
+         "}\n"
+         "fn invalid_final_document() { json!({\"query\": \"query Bad { viewer(id) { id } }\"}); "
+         "}\n"
+         "fn raw_key() { json!({r#\"query\"#: \"{ rawKey }\"}); }\n"
+         "fn grouped() { json!({\"query\": (((\"{ grouped }\")))}); }\n"
+         "fn single_concat() { json!({\"query\": concat!(\"{ singleConcat }\")}); }\n"
+         "fn selected() { json!({\"operationName\": \"Chosen\", \"query\":\n"
+         "  \"query Unchosen { account { id } } query Chosen { viewer { id } }\"}); }\n"
+         "fn absent_selection() { json!({\"operationName\": \"Absent\",\n"
+         "  \"query\": \"query Present { account }\"}); }\n"
+         "fn dynamic_selection(name: &str) { json!({\"operationName\": name,\n"
+         "  \"query\": \"query Present { account }\"}); }\n"
+         "fn ambiguous_selection() { json!({\"query\": \"query One { account } query Two { viewer "
+         "}\"}); }\n"
+         "fn anonymous_selection() { json!({\"operationName\": null, \"query\": \"{ anonymous "
+         "}\"}); }\n"
+         "fn escaped_field() { send(format!(\"query {{ acc\\x6funt }}\")); }\n"
+         "fn escaped_braces() {\n"
+         "  json!({\"query\": format!(\"\\x7b\\x7b esca\\u{70}ed \\x7d\\x7d\")});\n"
+         "}\n"
+         "fn escaped_prefix() { json!({\"query\": \"\\u{71}uery { continued\\\n    Field }\"}); }\n"
+         "fn escaped_concat() { send(concat!(\"qu\\x65ry \", \"\\u{7B} concatEscape \\u{7D}\")); "
+         "}\n"
+         "fn with_nul() { json!({\"query\": \"query Q { account }\\0 trailing junk\"}); }\n"
+         "fn raw_escape() { json!({\"query\": r#\"query Q { acc\\x6funt }\"#}); }\n"
+         "fn plain_string() { let _ = \"query Plain { unrelated }\"; }\n"
+         "macro_rules! unexpanded { () => { json!({\"query\": \"query Unexpanded { unrelated }\"}) "
+         "}; }\n"},
+    };
+    char dump[CBM_SZ_4K];
+    int count = et_gql_edges(files, 1, parallel, dump, sizeof(dump), NULL, NULL, NULL, 0);
+    static const char *const want[] = {
+        "json_query>__graphql__Codes",
+        "json_query>__graphql__Query.referral",
+        "json_query>__graphql__Query.referral.referralCodes",
+        "shorthand>__graphql__Query.viewer",
+        "shorthand>__graphql__Query.viewer.id",
+        "raw>__graphql__Raw",
+        "raw>__graphql__Query.search",
+        "raw>__graphql__Query.search.hits",
+        "formatted>__graphql__Formatted",
+        "formatted>__graphql__Query.perp",
+        "formatted>__graphql__Query.perp.trades",
+        "nested_format>__graphql__Query.perp",
+        "nested_format>__graphql__Query.perp.stats",
+        "concatenated>__graphql__Joined",
+        "concatenated>__graphql__Query.oracle",
+        "concatenated>__graphql__Query.oracle.prices",
+        "only_query_member>__graphql__Sent",
+        "only_query_member>__graphql__Query.viewer",
+        "only_query_member>__graphql__Query.viewer.id",
+        "raw_key>__graphql__Query.rawKey",
+        "grouped>__graphql__Query.grouped",
+        "single_concat>__graphql__Query.singleConcat",
+        "selected>__graphql__Chosen",
+        "selected>__graphql__Query.viewer",
+        "selected>__graphql__Query.viewer.id",
+        "anonymous_selection>__graphql__Query.anonymous",
+        "escaped_field>__graphql__Query.account",
+        "escaped_braces>__graphql__Query.escaped",
+        "escaped_prefix>__graphql__Query.continuedField",
+        "escaped_concat>__graphql__Query.concatEscape",
+        NULL,
+    };
+    return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;
+}
+
+TEST(graphql_rust_macro_literals_sequential) {
+    ASSERT_TRUE(et_gql_rust_macro_case(false));
+    PASS();
+}
+
+TEST(graphql_rust_macro_literals_parallel) {
+    ASSERT_TRUE(et_gql_rust_macro_case(true));
+    PASS();
+}
+
 /* Every operation of a document links; `operationName` narrows it to the
  * one the request runs. Text that is no complete selection links nothing. */
 TEST(graphql_field_paths_every_operation_and_operation_name) {
@@ -5162,6 +5274,8 @@ SUITE(edge_types_probe) {
     RUN_TEST(graphql_field_paths_shorthand_object_binding_parallel);
     RUN_TEST(graphql_field_paths_external_client_shorthand_sequential);
     RUN_TEST(graphql_field_paths_external_client_shorthand_parallel);
+    RUN_TEST(graphql_rust_macro_literals_sequential);
+    RUN_TEST(graphql_rust_macro_literals_parallel);
     RUN_TEST(graphql_field_paths_every_operation_and_operation_name);
     RUN_TEST(handles_flask_python);
     RUN_TEST(handles_fastapi_python);
