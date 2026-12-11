@@ -27,8 +27,8 @@ pages to read protocol data directly from contracts and APIs.
 
 ## Install
 
-Install the native `sai` CLI using the [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#trader-cli).
-Check your installation and try a public market read.
+Install the native `sai` CLI using the [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#install-or-update).
+Check that `sai --version` reports 0.4.0 or later, then try a public market read.
 
 ```bash
 sai --version

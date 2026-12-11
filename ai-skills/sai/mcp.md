@@ -22,7 +22,7 @@ sai mcp uninstall codex
   terminal, as when an agent runs it, it lists detected clients and changes
   nothing. Name the client.
 - For `UNSTABLE_PATH`, install a stable launcher using the
-  [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#trader-cli),
+  [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#install-or-update),
   then register again.
 - `--scope project` writes the project's shared config (Claude Code
   `.mcp.json`, Cursor `.cursor/mcp.json`) instead of the user's. Codex is
@@ -39,11 +39,13 @@ sai mcp uninstall codex
 - In `mcp list`, `current` is true when the entry runs the command `install`
   would register.
 
-The server resolves its endpoints at startup. Flags on the server command
-override `SAI_ENDPOINT`, `SAI_WS_ENDPOINT`, and `SAI_LCD_ENDPOINT`. Those
-variables override `$SAI_HOME/config.toml`, which defaults to
-`~/.sai/config.toml`. Without overrides, Sai uses the mainnet HTTP and LCD
-endpoints and derives the WebSocket endpoint from the resolved HTTP endpoint.
+The server resolves each endpoint at startup. Flags after `mcp serve` take
+precedence over root flags before `mcp`. For example, `sai --endpoint ROOT_URL
+mcp serve --endpoint SERVE_URL` uses `SERVE_URL`. Next come `SAI_ENDPOINT`,
+`SAI_WS_ENDPOINT`, and `SAI_LCD_ENDPOINT`, then the profile config file
+`$SAI_HOME/config.toml`, which defaults to `~/.sai/config.toml`. The HTTP and
+LCD defaults are mainnet. Sai derives the WebSocket endpoint from the
+resolved HTTP endpoint when no WebSocket override applies.
 To switch networks, [set both Keeper and LCD](cli.md#switch-networks) and
 reconnect the client. Call `mcp_info` to read the resolved endpoints.
 
@@ -100,10 +102,9 @@ Use the requested trade's `code` to diagnose its session. It can return
 `SIGNED_OUT`, `SESSION_EXPIRED`, or `SESSION_UNAVAILABLE` even when
 `mcp_info` reports `signed-in` for a different account.
 
-A refused call submits nothing. Ask the person to run `sai auth import`, or
-`sai auth login NAME` with their Foundry keystore name, in their own
-terminal, then retry. The server never asks
-for the token and never returns it.
+A refused call submits nothing. Ask the person to run the account-bound
+import command or `sai auth login NAME` in their own terminal, then retry.
+See [Connect an Account](cli.md#connect-an-account) for the import command.
 
 ## Live Trades
 

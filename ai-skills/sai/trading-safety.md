@@ -28,6 +28,10 @@ simulation, follow the [paper trading workflow](workflows/paper-trading.md).
    if `quote.closedNotionalIsEstimate` is true. If
    `quote.marginChangeIsEstimate` is true, explain that after-hours guard
    fees can change the margin amount. Wait for the person's confirmation.
+   If approval was delayed or the market moved, request a fresh preview
+   before submitting. Ask for confirmation again if the terms or estimates
+   changed. A position can approach liquidation while its close digest
+   stays valid.
 4. **Submit the approved preview.** Keep the same account, endpoint, and
    arguments. Replace `--dry-run` with `--preview-digest DIGEST` in the CLI,
    or pass the digest as `preview_digest` to the MCP trade tool. For a
@@ -230,6 +234,7 @@ and `SESSION_EXPIRED`.
 ## Session Handling
 
 Keep the session token out of the chat, files you inspect, and command
-arguments. The person signs in with `sai auth import` or
-`sai auth login NAME`. See [Connect an Account](cli.md#connect-an-account)
-for what the token authorizes and how to renew it.
+arguments. The person runs the account-bound `sai auth import` command or
+`sai auth login NAME` in their own terminal. See
+[Connect an Account](cli.md#connect-an-account) for the import command,
+session permissions, and renewal.

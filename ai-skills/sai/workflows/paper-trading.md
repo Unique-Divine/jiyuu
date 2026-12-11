@@ -186,32 +186,49 @@ in help and report that they are not built yet. Track
 
 ## Example Session
 
-This Bash example uses `jq` and starts a fresh profile. It reads the filled
-position ID from `receipt.positionNow.id` and derives the take-profit and
-stop-loss from the actual entry. The example saves the open result to
-`open.json` under the temporary profile. If the open times out, read its
-`intentKey` from that file and check the outcome before continuing.
+Use Bash and `jq`. Run each block in the same shell so commands keep using
+the same temporary `SAI_HOME`. The open saves its receipt to `open.json` in
+that profile.
 
 ```bash
-(
-  set -e
-  export SAI_HOME="$(mktemp -d)"
-  trap 'sai paper engine stop >/dev/null' EXIT
-  sai paper init
+export SAI_HOME="$(mktemp -d)"
+sai paper init
 
-  sai paper trade open --market BTC --side long --type market --amount 100 \
-    --leverage 5 --slippage 2 --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
-  trade_id=$(jq -er '.receipt.positionNow.id' "$SAI_HOME/open.json")
-  take_profit=$(jq -er '.receipt.positionNow.openPrice * 1.10' "$SAI_HOME/open.json")
-  stop_loss=$(jq -er '.receipt.positionNow.openPrice * 0.95' "$SAI_HOME/open.json")
+sai paper trade open --market BTC --side long --type market --amount 100 \
+  --leverage 5 --slippage 2 --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
+```
 
-  sai paper trade tpsl "$trade_id" --take-profit "$take_profit" \
-    --stop-loss "$stop_loss" --reason "demo: protect the position" --wait
+If the open returns `OUTCOME_UNKNOWN`, keep the engine running in this
+profile. The wait polls the journal. Run `sai paper engine status` to check
+the engine and `sai paper engine start` if it stopped. Check resting orders
+and wait again with the original `intentKey`.
+
+```bash
+sai paper orders
+key=$(jq -er '.intentKey' "$SAI_HOME/open.json") &&
+  sai paper intent wait "$key" > "$SAI_HOME/open.json"
+```
+
+After `open.json` reports `filled`, use `receipt.positionNow.id` and derive
+the take-profit and stop-loss from the actual entry.
+
+```bash
+trade_id=$(jq -er '.receipt.positionNow.id' "$SAI_HOME/open.json")
+take_profit=$(jq -er '.receipt.positionNow.openPrice * 1.10' "$SAI_HOME/open.json")
+stop_loss=$(jq -er '.receipt.positionNow.openPrice * 0.95' "$SAI_HOME/open.json")
+
+sai paper trade tpsl "$trade_id" --take-profit "$take_profit" \
+  --stop-loss "$stop_loss" --reason "demo: protect the position" --wait &&
   sai paper trade close "$trade_id" --reason "demo: done" --wait
 
-  sai paper stats
-  sai paper verify
-)
+sai paper stats
+sai paper verify
+```
+
+Once the close fills and you finish inspecting the run, stop the engine.
+
+```bash
+sai paper engine stop
 ```
 
 ## MCP

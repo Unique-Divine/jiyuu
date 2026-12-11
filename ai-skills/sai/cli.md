@@ -94,24 +94,24 @@ Trading needs a Sai session. When the person asks you to connect Sai:
    selected, connected wallet with an active trading session. Ask them to
    check the expiry and click **Copy session token**. If they can't use the
    button, they can sign in with a Foundry keystore as described below.
-2. Run `sai --endpoint https://sai-keeper.nibiru.fi/query auth import`
-   without a terminal. The command reads the clipboard, stores the token,
-   and prints `addr`, `expiresAt`, and `endpoint`. It tries to clear the
-   clipboard if it still holds the token.
-3. If your commands run in a pseudo-terminal, `auth import` shows a hidden
-   prompt instead. Send only an empty line, which makes it read the
-   clipboard.
-4. If it reports that no clipboard command works, as over SSH, ask the person
-   to run the dialog's `sai auth import` command in their own terminal. They
-   can paste the token at the hidden prompt or press Enter to read the
-   clipboard.
+2. Ask the person to run the dialog's account-bound import command in their
+   own terminal. For mainnet, it has this form with their wallet address in
+   place of `ADDR`.
+
+   ```bash
+   sai --endpoint https://sai-keeper.nibiru.fi/query auth import --addr ADDR
+   ```
+
+3. At the hidden prompt, the person can paste the token or press Enter to
+   read their clipboard. Sai checks the token against `--addr` before
+   storing the session and reports `addr`, `expiresAt`, and `endpoint`.
 
 Never ask the person to paste the token into the chat. `auth import` does not
 accept the token as an argument, environment variable, or piped input.
 
 The import command pins Mainnet for that invocation only. Check the session
-with `sai --endpoint https://sai-keeper.nibiru.fi/query auth status`. Later CLI
-commands and any MCP server using the session must target the same Keeper
+with `sai --endpoint https://sai-keeper.nibiru.fi/query --as ADDR auth status`.
+Later CLI commands and any MCP server using the session must target the same Keeper
 endpoint. To save Mainnet as the default, run
 `sai config set keeper.endpoint https://sai-keeper.nibiru.fi/query`.
 Update any conflicting `--endpoint` or `SAI_ENDPOINT` overrides and restart
