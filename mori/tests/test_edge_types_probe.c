@@ -2134,12 +2134,39 @@ static int et_gql_rust_macro_case(bool parallel) {
          "}\"})); }\n"
          "fn shorthand() { json!({\"query\": /* document */ \"{ viewer { id } }\"}); }\n"
          "fn raw() { json!({\"query\": r##\"query Raw { search(text: \"#\") { hits } }\"##}); }\n"
-         "fn formatted() { format!(\"query Formatted {{ perp {{ trades }} }}\"); }\n"
+         "fn formatted() { send(&format!(\"query Formatted {{ perp {{ trades }} }}\")); }\n"
          "fn nested_format() { json!({\"query\": std::format!(\"{{ perp {{ stats }} }}\")}); }\n"
-         "fn concatenated() { concat!(\"query Joined \", r#\"{ oracle { prices } }\"#,); }\n"
+         "fn concatenated() { client.query(concat!(\"query Joined \", r#\"{ oracle { prices } "
+         "}\"#,)); }\n"
          "fn non_query() { json!({\"query\": \"ready\", \"message\": \"{ unrelated }\"}); }\n"
          "fn malformed() { json!({\"query\": \"query Broken {\"}); }\n"
          "fn dynamic_format(field: &str) { format!(\"query Dynamic {{ {field} }}\"); }\n"
+         "fn diagnostic_macros() {\n"
+         "  tracing::debug!(\"received query {}\", \"query LogOnly { viewer { id } }\");\n"
+         "  log::info!(\"query LogOnly { viewer { id } }\");\n"
+         "  println!(\"{}\", \"{ viewer { id } }\");\n"
+         "  eprintln!(\"{}\", json!({\"query\": \"{ viewer { id } }\"}));\n"
+         "  let _ = format!(\"query Message {{ viewer {{ id }} }}\");\n"
+         "}\n"
+         "fn only_query_member() {\n"
+         "  serde_json::json!({\"query\": \"query Sent { viewer { id } }\",\n"
+         "    \"example\": \"query Example { account { id } }\",\n"
+         "    \"variables\": {\"query\": \"query Nested { account { id } }\"}});\n"
+         "}\n"
+         "fn second_argument() { send(url, concat!(\"query OnlySecond { account }\")); }\n"
+         "fn transformed_argument() { send(concat!(\"query Trimmed { account }\").trim()); }\n"
+         "fn invalid_concat() {\n"
+         "  send(concat!(\"query FragmentOnly { viewer { id } }\", \" (example only)\"));\n"
+         "}\n"
+         "fn invalid_format() {\n"
+         "  send(format!(\"query for diagnostics: {}\", \"query ArgumentOnly { viewer { id } "
+         "}\"));\n"
+         "}\n"
+         "fn invalid_final_document() { json!({\"query\": \"query Bad { viewer(id) { id } }\"}); "
+         "}\n"
+         "fn raw_key() { json!({r#\"query\"#: \"{ rawKey }\"}); }\n"
+         "fn grouped() { json!({\"query\": (((\"{ grouped }\")))}); }\n"
+         "fn single_concat() { json!({\"query\": concat!(\"{ singleConcat }\")}); }\n"
          "fn plain_string() { let _ = \"query Plain { unrelated }\"; }\n"
          "macro_rules! unexpanded { () => { json!({\"query\": \"query Unexpanded { unrelated }\"}) "
          "}; }\n"},
@@ -2163,6 +2190,12 @@ static int et_gql_rust_macro_case(bool parallel) {
         "concatenated>__graphql__Joined",
         "concatenated>__graphql__Query.oracle",
         "concatenated>__graphql__Query.oracle.prices",
+        "only_query_member>__graphql__Sent",
+        "only_query_member>__graphql__Query.viewer",
+        "only_query_member>__graphql__Query.viewer.id",
+        "raw_key>__graphql__Query.rawKey",
+        "grouped>__graphql__Query.grouped",
+        "single_concat>__graphql__Query.singleConcat",
         NULL,
     };
     return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;

@@ -3,6 +3,7 @@
 #include "arena.h" // CBMArena, cbm_arena_alloc/strdup/strndup/sprintf
 #include "cbm.h"   // CBMExtractCtx, CBMLanguage, CBM_LANG_*, EFCEntry, EFC_SIZE
 #include "lang_specs.h"
+#include "graphql_extract.h"
 #include "native_tree_ffi.h"
 #include "tree_sitter/api.h" // TSNode, ts_node_*
 #include "foundation/constants.h"
@@ -2489,31 +2490,22 @@ const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *sou
     return gql_document_sig(a, gql_literal_text(a, node, source, true), shorthand);
 }
 
-const char *cbm_graphql_rust_format_sig(CBMArena *a, TSNode literal, const char *source,
-                                        bool *shorthand) {
-    char *doc = gql_literal_text(a, literal, source, true);
-    if (!doc) {
+char *cbm_rust_graphql_string(CBMArena *a, TSNode node, const char *source) {
+    if (ts_node_is_null(node)) {
         return NULL;
     }
-    /* Rust format strings use doubled braces for literal braces. */
-    char *out = doc;
-    for (const char *p = doc; *p; p++) {
-        if (*p == '{' || *p == '}') {
-            if (p[1] != *p) {
-                return NULL; /* A replacement field needs runtime values. */
-            }
-            p++;
-        }
-        *out++ = *p;
+    const char *kind = ts_node_type(node);
+    const char first = source[ts_node_start_byte(node)];
+    if ((strcmp(kind, "string_literal") != 0 || first != '"') &&
+        (strcmp(kind, "raw_string_literal") != 0 || first != 'r')) {
+        return NULL;
     }
-    *out = '\0';
-    return gql_document_sig(a, doc, shorthand);
+    return gql_literal_text(a, node, source, false);
 }
 
-const char *cbm_graphql_rust_concat_sig(CBMArena *a, TSNode args, const char *source,
-                                        bool *shorthand) {
+char *cbm_rust_graphql_macro_text(CBMArena *a, TSNode args, const char *source, bool format) {
     size_t len = ts_node_end_byte(args) - ts_node_start_byte(args);
-    if (len > GQL_DOC_MAX || ts_node_named_child_count(args) < 2) {
+    if (len > GQL_DOC_MAX || ts_node_has_error(args)) {
         return NULL;
     }
     char *doc = cbm_arena_alloc(a, len + 1);
@@ -2521,32 +2513,84 @@ const char *cbm_graphql_rust_concat_sig(CBMArena *a, TSNode args, const char *so
         return NULL;
     }
     char *out = doc;
-    bool expect_literal = true;
-    for (TSNode token = ts_node_next_sibling(ts_node_child(args, 0)); !ts_node_is_null(token);
-         token = ts_node_next_sibling(token)) {
-        if (ts_node_is_extra(token)) {
-            continue;
-        }
-        TSNode next = ts_node_next_sibling(token);
-        if (ts_node_is_null(next)) {
-            break; /* Closing delimiter. */
-        }
-        if (expect_literal) {
-            const char *part = gql_literal_text(a, token, source, false);
-            if (!part) {
-                return NULL;
+    unsigned parts = 0;
+    bool expect_string = true;
+    bool valid = true;
+    TSTreeCursor cursor = ts_tree_cursor_new(args);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        while (ts_tree_cursor_goto_next_sibling(&cursor)) {
+            TSNode token = ts_tree_cursor_current_node(&cursor);
+            const char *kind = ts_node_type(token);
+            if (strcmp(kind, ")") == 0 || strcmp(kind, "]") == 0 || strcmp(kind, "}") == 0) {
+                break;
             }
-            size_t size = strlen(part);
-            memcpy(out, part, size);
-            out += size;
-        } else if (strcmp(ts_node_type(token), ",") != 0) {
-            return NULL;
+            if (ts_node_is_extra(token)) {
+                continue;
+            }
+            if (expect_string) {
+                const char *part = cbm_rust_graphql_string(a, token, source);
+                if (!part || (format && parts != 0)) {
+                    valid = false;
+                    break;
+                }
+                size_t size = strlen(part);
+                memcpy(out, part, size);
+                out += size;
+                parts++;
+            } else if (strcmp(kind, ",") != 0) {
+                valid = false;
+                break;
+            }
+            expect_string = !expect_string;
         }
-        expect_literal = !expect_literal;
+    }
+    ts_tree_cursor_delete(&cursor);
+    if (!valid || parts == 0) {
+        return NULL;
     }
     *out = '\0';
-    return out != doc && gql_opens_like_document(doc, out) ? gql_document_sig(a, doc, shorthand)
-                                                           : NULL;
+    if (format) {
+        /* Rust format strings use doubled braces for literal braces. */
+        out = doc;
+        for (const char *p = doc; *p; p++) {
+            if (*p == '{' || *p == '}') {
+                if (p[1] != *p) {
+                    return NULL; /* A replacement field needs runtime values. */
+                }
+                p++;
+            }
+            *out++ = *p;
+        }
+        *out = '\0';
+    }
+    return doc;
+}
+
+const char *cbm_rust_graphql_document_sig(CBMArena *a, const char *document) {
+    if (!document || !*document) {
+        return NULL;
+    }
+    size_t len = strlen(document);
+    if (!gql_opens_like_document(document, document + len)) {
+        return NULL;
+    }
+    /* The signature reader also supports interpolated JS documents. Rust
+     * macro values must be complete GraphQL before projecting field paths. */
+    TSParser *parser = ts_parser_new();
+    if (!parser) {
+        return NULL;
+    }
+    TSTree *tree = NULL;
+    const TSLanguage *language = cbm_ts_language(CBM_LANG_GRAPHQL);
+    if (language && ts_parser_set_language(parser, language)) {
+        const char *input = mori_graphql_mask_string_escapes(a, document, (int)len);
+        tree = ts_parser_parse_string(parser, NULL, input, (uint32_t)len);
+    }
+    bool valid = tree && !ts_node_has_error(ts_tree_root_node(tree));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    bool shorthand = false;
+    return valid ? gql_document_sig(a, document, &shorthand) : NULL;
 }
 
 const char *cbm_graphql_literal_sig(CBMArena *a, TSNode node, const char *source,
