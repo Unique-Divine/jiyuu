@@ -21,6 +21,13 @@ For a published release with a `mori-<version>-<target>.tar.gz` archive,
 pin that version and use its `mori` executable. With `lockfile = true`,
 lock the platforms you use before installing.
 
+### Upgrades
+
+Install and upgrade through mise and the `mori/v*` releases. Follow the
+client and hook migration instructions in
+[Migrate an Existing Install](#migrate-an-existing-install) when the executable
+name changes.
+
 To upgrade, stop the daemon with its current executable and its runtime
 environment, then bump `version`, relock, and install. The next client
 session starts the daemon for the selected version:
@@ -77,7 +84,7 @@ template.
 
 Fetch the pinned grammars and build the linked `mori` in a Jiyuu checkout.
 Run `target/release/mori` with a separate cache and runtime. See
-[tool-source.md](tool-source.md) for the commands.
+[Mori source workflow](../work-on-mori.md) for the commands.
 
 ## Index a Repo
 

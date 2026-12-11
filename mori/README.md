@@ -830,9 +830,9 @@ Map schema files if your build doesn't already, with
 [Custom File Extensions](#custom-file-extensions)). Avoid `gql` as a path
 segment of an indexed repo: Mori recognizes GraphQL calls by library names
 in qualified names, so a `gql` directory makes every call in it look like a
-GraphQL call. The agent skill's
-[GraphQL reference](../ai-skills/mori-graph/references/graphql.md) has more
-queries.
+GraphQL call. Agent skill `mori-graph` has more
+[GraphQL queries](../ai-skills/mori-graph/graphql-examples.md) and describes
+[how the links work](../ai-skills/mori-graph/references/graphql.md#how-the-link-works).
 
 ## Configuration
 
