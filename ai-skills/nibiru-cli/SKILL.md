@@ -10,6 +10,7 @@ authoritative chain view or wants to submit a transaction with `nibiru`.
 
 ## Additional resources
 
+- Transaction search, event history, cursors, and live subscriptions: [`search.md`](./search.md)
 - EVM account, multi-VM balance, FunToken, and unit notes: [`reference.md`](./reference.md)
   - [`nibiru q evm account`](./reference.md#nibiru-q-evm-account): normalize EVM/Bech32 addresses and check native EVM gas balance.
   - [`nibiru q evm balance`](./reference.md#nibiru-q-evm-balance): workhorse for Sai USDC balance checks across ERC20 and Bank representations.
@@ -101,6 +102,31 @@ Rules of thumb:
   not a simple single-signer `--from`.
 - If the user says "use the `validator-6900` key", prefer `--from
   validator-6900` when that name appears in `nibiru keys list`.
+
+## Search Transactions and Events
+
+Use `nibiru q search --schema` to see the filters and output fields supported
+by your CLI. Pass a Nibiru BFT RPC endpoint with `--node`.
+
+```bash
+nibiru q search --node http://127.0.0.1:26657 --gql '{
+  txs(where: {height: {gte: 132, lte: 132}}) {
+    nodes { hash code }
+    totalCount
+  }
+}'
+```
+
+- Use `query { txs }` for transaction results and numbered pages.
+- Use `query { events }` for individual events, including `BEGIN_BLOCK`
+  and `END_BLOCK` events that have no transaction hash. Check the indexed
+  height range before treating an empty result as proof of absence.
+- Use `subscription { events }` for live events and optional block ticks.
+  This requires a CLI whose schema includes `Subscription` and a node that
+  supports structured subscriptions.
+
+For filters, variables, response shapes, and the exact cursor round trip,
+read [Search Transactions and Events](./search.md).
 
 ## RPC selection
 
