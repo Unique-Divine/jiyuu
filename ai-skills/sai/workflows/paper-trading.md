@@ -53,22 +53,12 @@ A market order gets its reference price from Keeper, with newer recorded
 oracle writes used when available. Pass `--reason TEXT` to record why you
 placed or changed an order.
 
-For a resting order, submit without `--wait` and get its order ID from
-`paper orders`. Adjust the trigger for the market you want to simulate.
-
-```bash
-sai --as local paper trade open --market ETH --side long --type limit \
-  --amount 50 --leverage 3 --price 1 --slippage 1 --reason "resting limit example"
-sai --as local paper orders
-```
-
 The CLI returns after journaling the request and ensuring the engine is
 running. Add `--wait` to poll for a terminal outcome for up to 60 seconds.
 Some changes, including TP/SL, leverage, margin, and order cancellation,
-can finish immediately. A resting order can still be open when the wait
-returns `OUTCOME_UNKNOWN` with exit code 5. Check `sai paper orders`,
-`sai paper intent status --key KEY`, or `sai paper intent wait KEY` using
-the original `intentKey` before submitting another order.
+can finish immediately. Use `sai paper intent wait KEY --timeout N` to
+wait up to `N` seconds on an existing key. For a worked example, see
+[Rest a Limit Order and Cancel It](#rest-a-limit-order-and-cancel-it).
 
 The [live confirmation workflow](../trading-safety.md#preview-confirm-and-follow-a-live-trade)
 applies when the person wants to trade real funds.
@@ -152,7 +142,12 @@ sai paper intent local
   Without `--out`, Sai creates a directory under the paper data directory.
 - The append-only journal is `$SAI_HOME/paper/journal.jsonl`, defaulting to
   `~/.sai/paper/journal.jsonl`. Each JSON line names its `account` and
-  `runId`. Use local tools to read it and leave writes to Sai.
+  `runId`. The CLI command `paper journal` lists account events. The raw
+  JSONL also contains engine `gap` records for interruptions in price
+  coverage. `paper verify` counts gaps that overlap its report window in
+  `eventsChecked` and flags the missing price coverage in `unchecked`.
+  This can give `verify` a higher count than `paper journal`. Use local
+  tools to read the file and leave writes to Sai.
 
 ## The Engine and the Price Tape
 
@@ -187,15 +182,26 @@ in help and report that they are not built yet. Track
 ## Example Session
 
 Use Bash and `jq`. Run each block in the same shell so commands keep using
-the same temporary `SAI_HOME`. The open saves its receipt to `open.json` in
-that profile.
+the same temporary `SAI_HOME`.
+
+### Open a Market Position With TP and SL
+
+For this BTC long, set take-profit 10% above and stop-loss 5% below the
+indexed BTC/USD quote from `sai market prices` before submitting the order.
+The actual fill can differ from that quote. Both triggers go on the
+opening order. Save the open receipt to `open.json`.
 
 ```bash
 export SAI_HOME="$(mktemp -d)"
-sai paper init
+sai --as local paper init
 
-sai paper trade open --market BTC --side long --type market --amount 100 \
-  --leverage 5 --slippage 2 --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
+quote=$(sai market prices | jq -er \
+  '.oracle.tokenPricesUsd[] | select(.token.symbol == "BTC") | .priceUsd')
+take_profit=$(jq -nr --argjson quote "$quote" '$quote * 1.10')
+stop_loss=$(jq -nr --argjson quote "$quote" '$quote * 0.95')
+sai --as local paper trade open --market BTC --side long --type market --amount 100 \
+  --leverage 5 --slippage 2 --take-profit "$take_profit" --stop-loss "$stop_loss" \
+  --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
 ```
 
 If the open returns `OUTCOME_UNKNOWN`, keep the engine running in this
@@ -205,32 +211,60 @@ and wait again with the original `intentKey`. The follow-up writes to
 `wait.json` so `open.json` keeps the key even if you interrupt the wait.
 
 ```bash
-sai paper orders
 key=$(jq -er '.intentKey' "$SAI_HOME/open.json") &&
-  sai paper intent wait "$key" > "$SAI_HOME/wait.json"
+  sai --as local paper intent wait "$key" > "$SAI_HOME/wait.json"
 ```
 
-Once `open.json` or `wait.json` reports `filled`, use that file for the
-position ID and derive the take-profit and stop-loss from the actual entry.
+### Rest a Limit Order and Cancel It
+
+After the BTC open fills, place a paper ETH buy limit at $1 and save the
+accepted `intentKey`. The two-second wait exits 5 with `OUTCOME_UNKNOWN`
+while the limit rests. Keep the key from the original acceptance receipt.
+
+```bash
+sai --as local paper trade open --market ETH --side long --type limit \
+  --amount 50 --leverage 3 --price 1 --slippage 1 --reason "demo: rest a limit" \
+  > "$SAI_HOME/limit.json"
+jq '{status, intentKey}' "$SAI_HOME/limit.json"
+key=$(jq -er '.intentKey' "$SAI_HOME/limit.json")
+sai --as local paper intent wait "$key" --timeout 2 > "$SAI_HOME/limit-wait.json" ||
+  printf 'Wait exit: %s\n' "$?"
+jq '{intentKey, outcome, code: .error.code}' "$SAI_HOME/limit-wait.json"
+```
+
+Intent status shows `outcome: "pending"` and `localStatus: "accepted"`.
+In `paper orders`, the ETH row has `status: "resting"` and an `orderId`
+matching the accepted key. Use that row's `orderId` for
+`paper trade cancel ORDER_ID`. The armed TP/SL rows carry the BTC
+`positionId`.
+
+```bash
+sai --as local paper intent status --key "$key" | jq '{outcome, localStatus}'
+order_id=$(sai --as local paper orders | jq -er --arg key "$key" \
+  '.orders[] | select(.orderId == $key and .status == "resting") | .orderId') &&
+  sai --as local paper trade cancel "$order_id" --reason "demo: cancel resting limit" --wait
+```
+
+### Close the Position and Reset the Run
+
+Read the BTC position ID from the filled market receipt and close it.
 
 ```bash
 receipt="$SAI_HOME/open.json" # Use "$SAI_HOME/wait.json" if the follow-up filled.
 trade_id=$(jq -er '.receipt.positionNow.id' "$receipt")
-take_profit=$(jq -er '.receipt.positionNow.openPrice * 1.10' "$receipt")
-stop_loss=$(jq -er '.receipt.positionNow.openPrice * 0.95' "$receipt")
-
-sai paper trade tpsl "$trade_id" --take-profit "$take_profit" \
-  --stop-loss "$stop_loss" --reason "demo: protect the position" --wait &&
-  sai paper trade close "$trade_id" --reason "demo: done" --wait
-
-sai paper stats
-sai paper verify
+sai --as local paper trade close "$trade_id" --reason "demo: done" --wait
 ```
 
-Once the close fills and you finish inspecting the run, stop the engine.
+Once the close reports `filled`, inspect and verify the run. After reset,
+`paper runs` shows the ended run and the new active run.
 
 ```bash
-sai paper engine stop
+sai --as local paper stats
+sai --as local paper journal
+sai --as local paper verify
+sai --as local paper reset
+sai --as local paper runs
+sai --as local paper engine stop
 ```
 
 ## MCP

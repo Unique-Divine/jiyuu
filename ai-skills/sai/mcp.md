@@ -9,6 +9,7 @@ Install the [native Sai CLI](SKILL.md#install) and make it available on `PATH`.
 Register the server for your client.
 
 ```bash
+sai mcp install codex --dry-run  # preview registration
 sai mcp install claude          # or codex, cursor, or several at once
 sai mcp install --all           # every client found on this machine
 sai mcp list                    # where Sai is registered
@@ -51,8 +52,11 @@ reconnect the client. Call `mcp_info` to read the resolved endpoints.
 
 ## Tools
 
-Call `mcp_info` first. It reports the version, endpoints, the active account,
-and `trading`, which reports the active account's session readiness. When
+Use the connected client's tool list or send the server an MCP `tools/list`
+request to see what it advertises. Call `mcp_info` to check the running server.
+The `version` field is the Sai CLI version, and `mcpVersion` is the version
+of the server's MCP library. The tool also reports endpoints, the active
+account, and its session readiness in `trading`. When
 `restartNeeded` is true, restart the client to load the installed version.
 Check `logs.enabled` before looking for events in `logs.dir`. If the log
 queue fills, Sai can drop events. Use `sai logs tail --surface mcp` to read
