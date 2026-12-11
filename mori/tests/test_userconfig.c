@@ -112,7 +112,7 @@ TEST(userconfig_project_wins_over_global) {
     snprintf(xdg_dir, sizeof(xdg_dir), "%s/uctest_priority_xdg", cbm_tmpdir());
 
     char app_dir[512];
-    snprintf(app_dir, sizeof(app_dir), "%s/codebase-memory-mcp", xdg_dir);
+    snprintf(app_dir, sizeof(app_dir), "%s/mori", xdg_dir);
     cbm_mkdir_p(app_dir, 0755);
 
     char global_path[768];

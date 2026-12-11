@@ -92,9 +92,9 @@ TEST(agent_profiles_use_mori_graph_and_keep_legacy_render) {
 }
 
 TEST(agent_profiles_stable_tier_identity) {
-    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_SCOUT), "codebase-memory-scout");
-    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_VERIFY), "codebase-memory");
-    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_AUDIT), "codebase-memory-auditor");
+    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_SCOUT), "mori-graph-scout");
+    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_VERIFY), "mori-graph");
+    ASSERT_STR_EQ(cbm_graph_tier_slug(CBM_GRAPH_TIER_AUDIT), "mori-graph-auditor");
     ASSERT_STR_EQ(cbm_graph_tier_display_name(CBM_GRAPH_TIER_SCOUT), "Mori Graph Scout");
     ASSERT_STR_EQ(cbm_graph_tier_display_name(CBM_GRAPH_TIER_VERIFY), "Mori Graph Verify");
     ASSERT_STR_EQ(cbm_graph_tier_display_name(CBM_GRAPH_TIER_AUDIT), "Mori Graph Auditor");
@@ -271,6 +271,8 @@ TEST(agent_profiles_codex_declares_transport_and_escapes_binary_path) {
     int valid = strstr(scout, "[mcp_servers.mori-graph]\n"
                               "command = \"C:\\\\cbm bin\\\\codebase-memory-mcp.exe\"\n"
                               "args = [\"--tool-profile=scout\"]\n"
+                              "env_vars = [\"MORI_CACHE_DIR\", \"MORI_RUNTIME_DIR\", "
+                              "\"CBM_CACHE_DIR\", \"CBM_RUNTIME_DIR\"]\n"
                               "enabled_tools = [") != NULL &&
                 strstr(verify, "command = \"C:\\\\cbm bin\\\\codebase-memory-mcp.exe\"\n"
                                "args = [\"--tool-profile=analysis\"]\n") != NULL;
