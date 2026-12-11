@@ -3782,11 +3782,17 @@ static bool rust_graphql_member_end(TSNode token) {
     return rust_graphql_token_is(token, ",") || rust_graphql_token_is(token, "}");
 }
 
+typedef struct {
+    const char *document;
+    const char *operation_name;
+    bool unresolved_operation;
+} rust_graphql_request_t;
+
 /* serde_json splits each top-level member into key, colon and value tokens.
  * Scan those siblings once, without descending into unrelated values. */
-static const char *rust_graphql_request_document(CBMExtractCtx *ctx, TSNode object) {
+static rust_graphql_request_t rust_graphql_request(CBMExtractCtx *ctx, TSNode object) {
     TSTreeCursor cursor = ts_tree_cursor_new(object);
-    const char *document = NULL;
+    rust_graphql_request_t request = {0};
     if (ts_tree_cursor_goto_first_child(&cursor) &&
         rust_graphql_token_is(ts_tree_cursor_current_node(&cursor), "{")) {
         for (TSNode token = rust_graphql_next_token(&cursor);
@@ -3795,16 +3801,31 @@ static const char *rust_graphql_request_document(CBMExtractCtx *ctx, TSNode obje
             const char *key = cbm_rust_graphql_string(ctx->arena, token, ctx->source);
             token = rust_graphql_next_token(&cursor);
             if (!rust_graphql_token_is(token, ":")) {
-                document = NULL;
+                request.document = NULL;
                 break;
             }
             token = rust_graphql_next_token(&cursor);
-            if (key && strcmp(key, "query") == 0 && !ts_node_is_null(token)) {
+            bool is_query = key && strcmp(key, "query") == 0;
+            bool is_operation_name = key && strcmp(key, "operationName") == 0;
+            if ((is_query || is_operation_name) && !ts_node_is_null(token)) {
                 TSTreeCursor value = ts_tree_cursor_copy(&cursor);
                 TSNode next = {0};
-                document = rust_graphql_token_value(ctx, &value, &next);
+                bool null_operation = is_operation_name && rust_graphql_spells(ctx, token, "null");
+                const char *text = NULL;
+                if (null_operation) {
+                    next = rust_graphql_next_token(&value);
+                } else {
+                    text = rust_graphql_token_value(ctx, &value, &next);
+                }
                 if (!rust_graphql_member_end(next)) {
-                    document = NULL;
+                    text = NULL;
+                    null_operation = false;
+                }
+                if (is_query) {
+                    request.document = text;
+                } else {
+                    request.operation_name = text;
+                    request.unresolved_operation = !text && !null_operation;
                 }
                 ts_tree_cursor_delete(&value);
             }
@@ -3817,12 +3838,26 @@ static const char *rust_graphql_request_document(CBMExtractCtx *ctx, TSNode obje
         }
     }
     ts_tree_cursor_delete(&cursor);
-    return document;
+    return request;
 }
 
 static void record_rust_graphql_document(CBMExtractCtx *ctx, const char *owner,
-                                         const char *document) {
+                                         rust_graphql_request_t request) {
+    if (request.unresolved_operation) {
+        return;
+    }
+    const char *document = request.document;
     const char *sig = cbm_rust_graphql_document_sig(ctx->arena, document);
+    if (!sig) {
+        return;
+    }
+    if (request.operation_name) {
+        char *picked = cbm_service_pattern_graphql_sig_select(sig, request.operation_name);
+        sig = picked ? cbm_arena_strdup(ctx->arena, picked) : NULL;
+        free(picked);
+    } else if (strchr(sig, '\n')) {
+        return; /* A request needs a name to choose among multiple operations. */
+    }
     if (cbm_service_pattern_graphql_sig_has_paths(sig)) {
         cbm_stringref_push(
             &ctx->result->string_refs, ctx->arena,
@@ -3847,7 +3882,7 @@ static void extract_rust_macro_graphql(CBMExtractCtx *ctx, TSNode invocation, co
         TSNode closing = rust_graphql_next_token(&cursor);
         if (rust_graphql_token_is(object, "token_tree") && !ts_node_is_null(closing) &&
             ts_node_is_null(rust_graphql_next_token(&cursor))) {
-            record_rust_graphql_document(ctx, owner, rust_graphql_request_document(ctx, object));
+            record_rust_graphql_document(ctx, owner, rust_graphql_request(ctx, object));
         }
     }
     ts_tree_cursor_delete(&cursor);
@@ -3895,8 +3930,10 @@ static void extract_rust_sent_graphql(CBMExtractCtx *ctx, TSNode args, const CBM
             name = ts_node_child_by_field_name(name, TS_FIELD("name"));
         }
         TSNode macro_args = cbm_find_child_by_kind(arg, "token_tree");
-        record_rust_graphql_document(ctx, call->enclosing_func_qn,
-                                     rust_graphql_string_macro(ctx, name, macro_args));
+        rust_graphql_request_t request = {
+            .document = rust_graphql_string_macro(ctx, name, macro_args),
+        };
+        record_rust_graphql_document(ctx, call->enclosing_func_qn, request);
     }
 }
 

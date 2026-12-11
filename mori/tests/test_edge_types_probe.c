@@ -2167,6 +2167,16 @@ static int et_gql_rust_macro_case(bool parallel) {
          "fn raw_key() { json!({r#\"query\"#: \"{ rawKey }\"}); }\n"
          "fn grouped() { json!({\"query\": (((\"{ grouped }\")))}); }\n"
          "fn single_concat() { json!({\"query\": concat!(\"{ singleConcat }\")}); }\n"
+         "fn selected() { json!({\"operationName\": \"Chosen\", \"query\":\n"
+         "  \"query Unchosen { account { id } } query Chosen { viewer { id } }\"}); }\n"
+         "fn absent_selection() { json!({\"operationName\": \"Absent\",\n"
+         "  \"query\": \"query Present { account }\"}); }\n"
+         "fn dynamic_selection(name: &str) { json!({\"operationName\": name,\n"
+         "  \"query\": \"query Present { account }\"}); }\n"
+         "fn ambiguous_selection() { json!({\"query\": \"query One { account } query Two { viewer "
+         "}\"}); }\n"
+         "fn anonymous_selection() { json!({\"operationName\": null, \"query\": \"{ anonymous "
+         "}\"}); }\n"
          "fn plain_string() { let _ = \"query Plain { unrelated }\"; }\n"
          "macro_rules! unexpanded { () => { json!({\"query\": \"query Unexpanded { unrelated }\"}) "
          "}; }\n"},
@@ -2196,6 +2206,10 @@ static int et_gql_rust_macro_case(bool parallel) {
         "raw_key>__graphql__Query.rawKey",
         "grouped>__graphql__Query.grouped",
         "single_concat>__graphql__Query.singleConcat",
+        "selected>__graphql__Chosen",
+        "selected>__graphql__Query.viewer",
+        "selected>__graphql__Query.viewer.id",
+        "anonymous_selection>__graphql__Query.anonymous",
         NULL,
     };
     return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;
