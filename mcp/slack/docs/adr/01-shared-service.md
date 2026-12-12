@@ -13,8 +13,8 @@ Each chat launches its own copy of whatever command the client config
 names. For this package, that command is
 `bunx @uniquedivine/mcp-slack@latest`. Through release 5.0, that command
 was the whole Slack server: it loaded the encrypted credentials, checked
-the token against Slack, built every tool, and kept a rate limiter and
-caches of users and channels. The server lived as long as its chat.
+the token's age and refreshed it when needed, built every tool, and kept a
+rate limiter and caches of users and channels. The server lived as long as its chat.
 
 On userbox on 2026-12-12, 46 of those servers were running at once. With
 the `bunx` launcher and wrapper processes around each one, that came to
@@ -165,8 +165,8 @@ These checks follow the Telegram MCP service on the same machines.
 - The service replaces a stale socket only when it is a socket owned by
   the user and nothing answers on it.
 - The service answers only requests with `Host: localhost` and no
-  `Origin` header, which a browser can't send. A hand-made probe that sets
-  either gets 403.
+  `Origin` header. A hand-made probe that sends another `Host` or any
+  `Origin` gets 403.
 - The unit sets `UMask=0077` and holds no secrets. Credentials stay in the
   encrypted store under `$BOKU_HOME/slack-mcp/secrets`.
 
@@ -202,7 +202,8 @@ a newer detached service crashes, the next relay to notice may be an old
 one, and it starts the old build. The service records the newest version
 it has seen in `run/newest-version`. An older build started after a newer
 one still serves, without the newer tools, until a newer relay drains it.
-The only sign is a warning on the relay's stderr.
+The signs are a warning on the relay's stderr and the `newerServiceVersion`
+field in `mcp_info`.
 
 ### Per-Chat State
 
@@ -252,9 +253,12 @@ Two cases still wait on that work:
   `~/.slack-mcp-tokens.json` file, or `SLACK_TOKEN` and `SLACK_COOKIE` in
   its environment) migrates it into the encrypted store before it
   connects. That migration verifies the credentials with Slack, and the
-  45-second startup bound starts only after it. Once it succeeds, the
-  legacy source is gone and later relays skip it. If Slack rejects the
-  credentials, the source stays, and every later relay tries again.
+  45-second startup bound starts only after it. Once the encrypted
+  profile exists, later relays skip the import. The import doesn't clean
+  up after itself: credentials in a launcher's environment configuration
+  stay there, and a legacy JSON file that holds other settings is kept.
+  Remove those by hand. If Slack rejects the credentials, no profile is
+  written, and every later relay tries again.
 
 ## Considered Options
 
