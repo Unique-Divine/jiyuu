@@ -122,7 +122,7 @@ export async function acquireLock(path: string, deadline: number, failure: strin
   }
 }
 
-export type ServiceStatus = { version: string; pid: number; draining: boolean; drainTimedOut?: boolean };
+export type ServiceStatus = { version: string; pid: number; draining: boolean; drainTimedOut?: boolean; invocationId?: string };
 
 export async function serviceStatus(paths: ReturnType<typeof servicePaths>): Promise<ServiceStatus | undefined> {
   const socket = socketMetadata(paths.socket);

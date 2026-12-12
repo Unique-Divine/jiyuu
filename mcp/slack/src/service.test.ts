@@ -220,16 +220,20 @@ test("both clients reconnect after a killed service and replay their handshakes"
   expect((await a.listPrompts()).prompts).toHaveLength(3);
 });
 
-test("an upgrade retries a racing initialize, drops a canceled write, and refreshes tools", async () => {
-  const f = fixture();
-  const old = join(f.root, "old");
+async function copyOlderRelease(root: string) {
+  const old = join(root, "old");
   mkdirSync(old);
   cpSync(join(import.meta.dir, "../lib"), join(old, "lib"), { recursive: true });
   cpSync(import.meta.dir, join(old, "src"), { recursive: true });
   symlinkSync(join(import.meta.dir, "../node_modules"), join(old, "node_modules"));
   const pkg = await Bun.file(join(import.meta.dir, "../package.json")).json();
   writeFileSync(join(old, "package.json"), JSON.stringify({ ...pkg, version: "5.1.0" }));
-  const oldCli = join(old, "src", "cli.ts");
+  return { old, oldCli: join(old, "src", "cli.ts") };
+}
+
+test("an upgrade retries a racing initialize, drops a canceled write, and refreshes tools", async () => {
+  const f = fixture();
+  const { old, oldCli } = await copyOlderRelease(f.root);
   const started = Promise.withResolvers<void>();
   const probed = Promise.withResolvers<void>();
   const allowInitialize = Promise.withResolvers<void>();
@@ -514,24 +518,41 @@ test("--standalone keeps stdio local", async () => {
   expect(existsSync(f.socket)).toBe(false);
 });
 
-test.skipIf(process.platform !== "linux")("installs a valid user unit and starts it through systemctl", async () => {
-  const f = fixture();
+function systemdFixture(f: ReturnType<typeof fixture>, script: string, linger = "yes") {
   const ctl = join(f.root, "systemctl");
   const calls = join(f.root, "systemctl.calls");
   const entry = join(f.run, "systemd-entry.ts");
   const unit = join(f.env.XDG_CONFIG_HOME, "systemd/user/slack-mcp.service");
   writeFileSync(ctl, `#!/bin/sh
 printf '%s\\n' "$*" >> ${JSON.stringify(calls)}
-if [ "$2" = start ]; then
-  ${JSON.stringify(process.execPath)} --no-env-file ${JSON.stringify(entry)} serve </dev/null >/dev/null 2>&1 &
-fi
+${script}
+`, { mode: 0o700 });
+  writeFileSync(join(f.root, "loginctl"), `#!/bin/sh
+test "$*" = "show-user ${process.getuid!()} --property=Linger --value" || exit 1
+printf '%s\\n' "${linger}"
 `, { mode: 0o700 });
   f.env.PATH = `${f.root}:${f.env.PATH}`;
+  return { entry, unit, calls: () => readFileSync(calls, "utf8").trim().split("\n") };
+}
+
+test.skipIf(process.platform !== "linux")("enables a valid user unit, checks lingering, and starts it on demand", async () => {
+  const f = fixture();
+  const entryPath = join(f.run, "systemd-entry.ts");
+  const { entry, unit, calls } = systemdFixture(f, `
+case "$2" in
+  is-enabled) echo enabled ;;
+  start) ${JSON.stringify(process.execPath)} --no-env-file ${JSON.stringify(entryPath)} serve </dev/null >/dev/null 2>&1 & ;;
+esac
+`, "no");
   f.env.SLACK_TOKEN = "fixture";
   expect(await f.command(["service", "install"]).exited).toBe(1);
   expect(existsSync(unit)).toBe(false);
   delete f.env.SLACK_TOKEN;
-  expect(await f.command(["service", "install"]).exited).toBe(0);
+  const install = Bun.spawn([process.execPath, "--no-env-file", cli, "service", "install"], {
+    env: f.env, stdout: "pipe", stderr: "ignore",
+  });
+  expect(await new Response(install.stdout).text()).toContain("stops after logout unless user lingering is enabled");
+  expect(await install.exited).toBe(0);
   expect(realpathSync(entry)).toBe(cli);
   expect(readFileSync(unit, "utf8")).toContain("UMask=0077\nRestart=on-failure");
   expect(existsSync(f.socket)).toBe(false);
@@ -544,7 +565,85 @@ fi
     credentials: { available: false, status: "missing", next_action: expect.stringContaining("--setup") },
   });
   expect(existsSync(join(f.run, "service.log"))).toBe(false);
-  expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
-    "--user daemon-reload", "--user enable slack-mcp.service", "--user start slack-mcp.service",
+  expect(calls()).toEqual([
+    "--user daemon-reload", "--user enable slack-mcp.service",
+    "--user is-enabled slack-mcp.service", "--user start slack-mcp.service",
+  ]);
+});
+
+test.skipIf(process.platform !== "linux")("a failed unit installation leaves detached startup available", async () => {
+  const f = fixture();
+  const { unit, calls } = systemdFixture(f, `
+case "$2" in
+  daemon-reload) exit 1 ;;
+  is-enabled) echo disabled; exit 1 ;;
+  *) exit 2 ;;
+esac
+`);
+  expect(await f.command(["service", "install"]).exited).toBe(1);
+  expect(existsSync(unit)).toBe(true);
+  expect((await info(await f.connect())).mode).toBe("service");
+  expect(existsSync(join(f.run, "service.log"))).toBe(true);
+  expect(calls()).toEqual(["--user daemon-reload", "--user is-enabled slack-mcp.service"]);
+});
+
+test.skipIf(process.platform !== "linux")("a failed systemd start falls back to a detached service", async () => {
+  const f = fixture();
+  const { calls } = systemdFixture(f, `
+case "$2" in
+  is-enabled) echo enabled ;;
+  start) exit 1 ;;
+esac
+`);
+  expect(await f.command(["service", "install"]).exited).toBe(0);
+  expect((await info(await f.connect())).mode).toBe("service");
+  expect(existsSync(join(f.run, "service.log"))).toBe(true);
+  expect(calls()).toEqual([
+    "--user daemon-reload", "--user enable slack-mcp.service",
+    "--user is-enabled slack-mcp.service", "--user start slack-mcp.service",
+  ]);
+});
+
+test.skipIf(process.platform !== "linux")("a managed upgrade waits for the old invocation and leaves a live replacement running", async () => {
+  const f = fixture();
+  const previous = "123456789abcdef0123456789abcdef0";
+  const { oldCli } = await copyOlderRelease(f.root);
+  f.env.INVOCATION_ID = previous;
+  const old = f.command(["serve"], oldCli);
+  delete f.env.INVOCATION_ID;
+  await until(() => health(f.socket));
+
+  const shown = join(f.root, "first-show");
+  const replacementPid = join(f.root, "replacement-pid");
+  const { calls } = systemdFixture(f, `
+case "$2" in
+  is-enabled) echo enabled ;;
+  show)
+    if [ ! -f ${JSON.stringify(shown)} ]; then
+      touch ${JSON.stringify(shown)}
+      printf '%s\\n' ActiveState=deactivating MainPID=1 InvocationID=${previous}
+    else
+      ${JSON.stringify(process.execPath)} --no-env-file ${JSON.stringify(cli)} serve </dev/null >/dev/null 2>&1 &
+      echo "$!" > ${JSON.stringify(replacementPid)}
+      i=0
+      while [ ! -S ${JSON.stringify(f.socket)} ] && [ "$i" -lt 100 ]; do
+        i=$((i + 1))
+        sleep 0.02
+      done
+      printf '%s\\n' ActiveState=active MainPID="$!" InvocationID=replacement
+    fi
+    ;;
+  start|restart) exit 2 ;;
+esac
+`);
+  expect(await f.command(["service", "install"]).exited).toBe(0);
+  const state = await info(await f.connect());
+  expect(await old.exited).toBe(0);
+  expect(state.servicePid).toBe(Number(readFileSync(replacementPid, "utf8")));
+  expect(existsSync(join(f.run, "service.log"))).toBe(false);
+  expect(calls()).toEqual([
+    "--user daemon-reload", "--user enable slack-mcp.service", "--user is-enabled slack-mcp.service",
+    "--user show slack-mcp.service --property=MainPID,InvocationID,ActiveState",
+    "--user show slack-mcp.service --property=MainPID,InvocationID,ActiveState",
   ]);
 });

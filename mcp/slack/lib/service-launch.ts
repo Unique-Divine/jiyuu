@@ -29,25 +29,36 @@ function environmentLine(paths: Paths) {
   return `Environment=${unitQuote(`BOKU_HOME=${paths.home}`)}`;
 }
 
-function installed(paths: Paths) {
+async function installed(paths: Paths, deadline: number) {
   if (process.platform !== "linux") return false;
   try {
-    return readFileSync(unitPath(), "utf8").split("\n").includes(environmentLine(paths));
+    if (!readFileSync(unitPath(), "utf8").split("\n").includes(environmentLine(paths))) return false;
   } catch (error) {
     if (errorCode(error) === "ENOENT") return false;
     throw new Error(`Slack MCP could not read the user unit at ${unitPath()}`);
   }
+  const state = await commandOutput(["systemctl", "--user", "is-enabled", UNIT], systemdTimeout(deadline));
+  return state === "enabled" || state === "enabled-runtime";
+}
+
+function systemdTimeout(deadline: number) {
+  return Math.min(5_000, Math.max(1, Math.ceil(deadline - performance.now())));
+}
+
+async function commandOutput(args: string[], timeout: number) {
+  try {
+    const child = Bun.spawn(args, { stderr: "ignore", stdout: "pipe", timeout });
+    const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    if (code === 0) return output.trim();
+  } catch {
+    // A missing executable or user manager is handled by the caller.
+  }
 }
 
 async function systemctl(args: string[], timeout: number, failure: string) {
-  try {
-    const child = Bun.spawn(["systemctl", "--user", ...args], {
-      stdout: "ignore", stderr: "ignore", timeout: Math.max(1, Math.ceil(timeout)),
-    });
-    if (await child.exited !== 0) throw new Error(failure);
-  } catch {
-    throw new Error(failure);
-  }
+  const output = await commandOutput(["systemctl", "--user", ...args], timeout);
+  if (output === undefined) throw new Error(failure);
+  return output;
 }
 
 async function pointUnitAtClient(paths: Paths) {
@@ -113,6 +124,9 @@ WantedBy=default.target
       await systemctl(args, 15_000, `Slack MCP unit written to ${unit}, but systemctl ${args[0]} failed`);
     }
     console.log(`Enabled ${UNIT} at ${unit}`);
+    const linger = await commandOutput(["loginctl", "show-user", String(process.getuid!()), "--property=Linger", "--value"], 2_000);
+    if (linger === "no") console.log("Slack MCP stops after logout unless user lingering is enabled.");
+
   } finally {
     release();
   }
@@ -128,6 +142,7 @@ function startDetached(paths: Paths) {
   try {
     const env = { ...process.env };
     delete env[EDIT_AGE_ENV];
+    delete env.INVOCATION_ID;
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, "serve"], {
       detached: true,
       env,
@@ -171,6 +186,20 @@ async function serviceLockHeld(paths: Paths) {
   return release === undefined;
 }
 
+async function waitForManagedExit(previous: ServiceStatus, deadline: number) {
+  const failure = `Slack MCP could not observe the old systemd invocation exit. See journalctl --user -u ${UNIT}`;
+  while (performance.now() < deadline) {
+    const state = await systemctl(["show", UNIT, "--property=MainPID,InvocationID,ActiveState"],
+      systemdTimeout(deadline), failure);
+    const fields = new URLSearchParams(state.split("\n").join("&"));
+    const sameInvocation = previous.invocationId && fields.get("InvocationID") === previous.invocationId;
+    const stopped = ["inactive", "failed"].includes(fields.get("ActiveState") ?? "");
+    if (Number(fields.get("MainPID")) !== previous.pid && (!sameInvocation || stopped)) return;
+    await Bun.sleep(40);
+  }
+  throw new Error(failure);
+}
+
 export async function connectOrStart(paths: Paths, deadline: number) {
   serviceDirectory(paths.run);
   if (await usable(await serviceStatus(paths))) return;
@@ -179,10 +208,10 @@ export async function connectOrStart(paths: Paths, deadline: number) {
   try {
     let status = await serviceStatus(paths);
     if (await usable(status)) return;
-    const managed = installed(paths);
-    const logs = managed ? `journalctl --user -u ${UNIT}` : paths.log;
+    let managed = await installed(paths, deadline);
+    let logs = managed ? `journalctl --user -u ${UNIT}` : paths.log;
     if (managed) await pointUnitAtClient(paths);
-    let replacingPid: number | undefined;
+    let replacing: ServiceStatus | undefined;
     // A foreground launch or systemd restart may already own the socket lock.
     while (status || await serviceLockHeld(paths)) {
       if (await usable(status)) return;
@@ -190,11 +219,11 @@ export async function connectOrStart(paths: Paths, deadline: number) {
         throw new Error(`Slack MCP could not drain the older service while requests were active. See ${logs}`);
       }
       if (performance.now() >= deadline) {
-        const step = replacingPid ? "draining" : "waiting for";
+        const step = replacing ? "draining" : "waiting for";
         throw new Error(`Slack MCP timed out ${step} the service. See ${logs}`);
       }
-      if (status && status.pid !== replacingPid) {
-        replacingPid = status.pid;
+      if (status && status.pid !== replacing?.pid) {
+        replacing = status;
         if (!status.draining) await requestDrain(paths);
       }
       await Bun.sleep(40);
@@ -203,9 +232,19 @@ export async function connectOrStart(paths: Paths, deadline: number) {
 
     let exited = false;
     if (managed) {
-      await systemctl([replacingPid ? "restart" : "start", UNIT], deadline - performance.now(),
-        `Slack MCP could not start the user unit. See ${logs}`);
-    } else {
+      try {
+        if (replacing) await waitForManagedExit(replacing, deadline);
+        if (await usable(await serviceStatus(paths))) return;
+        await systemctl(["start", UNIT], systemdTimeout(deadline),
+          `Slack MCP could not start the user unit. See ${logs}`);
+      } catch (error) {
+        if (performance.now() >= deadline) throw error;
+        console.error("Slack MCP could not start the user unit. Trying detached startup.");
+        managed = false;
+        logs = paths.log;
+      }
+    }
+    if (!managed) {
       try {
         const finished = startDetached(paths);
         void finished.then(() => { exited = true; });

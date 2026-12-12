@@ -111,6 +111,11 @@ Tool `mcp_info` reports when the service cannot find a usable profile.
 bunx @uniquedivine/mcp-slack@latest service install
 ```
 
+User lingering keeps the unit available after the last logout. The installer
+checks that setting and reports when it is off. To check or enable it, use
+`loginctl show-user "$USER" --property=Linger` or `loginctl enable-linger "$USER"`.
+If the user manager cannot start an enabled unit, clients try detached startup.
+
 Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
 service writes to `service.log` beside the socket. A newer client drains the
 older service and starts the new version after active calls finish. If the

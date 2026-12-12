@@ -18,6 +18,7 @@ const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 
 export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
   const paths = servicePaths();
+  const invocationId = process.env.INVOCATION_ID;
   serviceDirectory(paths.run);
   const conflict = "Slack MCP service is already running or starting";
   const release = await acquireLock(join(paths.run, "serve.lock"), performance.now(), conflict);
@@ -94,7 +95,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
           }
           const path = new URL(request.url).pathname;
           if (path === "/health" && request.method === "GET") {
-            return Response.json({ version: RELEASE_VERSION, pid: process.pid, draining, drainTimedOut });
+            return Response.json({ version: RELEASE_VERSION, pid: process.pid, draining, drainTimedOut, invocationId });
           }
           if (path === "/drain" && request.method === "POST") {
             const version = request.headers.get(CLIENT_VERSION_HEADER);
