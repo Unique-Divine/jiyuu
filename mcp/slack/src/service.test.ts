@@ -6,13 +6,13 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { PingRequestSchema, ToolListChangedNotificationSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
-  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
+  chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
   realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { EDIT_AGE_ENV } from "../lib/edit-age.ts";
-import { CLIENT_VERSION_HEADER } from "../lib/service-paths.ts";
+import { CLIENT_VERSION_HEADER, tryLock } from "../lib/service-paths.ts";
 import { ServiceSession } from "../lib/service-session.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 
@@ -175,6 +175,34 @@ test("two cold clients start one service with a private socket", async () => {
   expect(statSync(join(f.run, "service.log")).mode & 0o777).toBe(0o600);
   await a.close();
   expect((await info(b)).servicePid).toBe(first.servicePid);
+});
+
+test("private service locks contend and can be acquired again after release", async () => {
+  const f = fixture();
+  const path = join(f.root, "service.lock");
+  const release = (await tryLock(path))!;
+  try {
+    expect(typeof release).toBe("function");
+    expect(await tryLock(path)).toBeUndefined();
+    if (process.platform === "linux") {
+      const fd = readdirSync("/proc/self/fd").find(number => {
+        try {
+          return readlinkSync(`/proc/self/fd/${number}`) === path;
+        } catch {
+          return false;
+        }
+      });
+      expect(fd).toBeDefined();
+      const info = readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+      const flags = parseInt(info.match(/^flags:\s+([0-7]+)$/m)![1], 8);
+      expect(flags & (constants.O_WRONLY | constants.O_RDWR)).toBe(constants.O_RDWR);
+    }
+  } finally {
+    release();
+  }
+  const reacquired = await tryLock(path);
+  expect(typeof reacquired).toBe("function");
+  reacquired?.();
 });
 
 test("starts over a stale owned socket", async () => {

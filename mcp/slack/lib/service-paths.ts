@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { getSystemErrorName } from "node:util";
 
 import { RELEASE_VERSION } from "./public-metadata.ts";
 
@@ -109,25 +110,40 @@ export function recordedServiceVersion(path: string) {
   }
 }
 
-const flockSignature = { flock: { args: ["int", "int"], returns: "int" } } as const;
 let lockLibrary: ReturnType<typeof loadFlock> | undefined;
 
 async function loadFlock() {
-  const { dlopen } = await import("bun:ffi");
-  if (process.platform === "darwin") return dlopen("/usr/lib/libSystem.B.dylib", flockSignature);
-  try {
-    return dlopen("libc.so.6", flockSignature);
-  } catch {
-    return dlopen("libc.so", flockSignature);
+  const { dlopen, read } = await import("bun:ffi");
+  const errno = { args: [], returns: "ptr" } as const;
+  const flock = { args: ["int", "int"], returns: "int" } as const;
+  const darwin = process.platform === "darwin";
+  function libc() {
+    if (darwin) return dlopen("/usr/lib/libSystem.B.dylib", { flock, __error: errno }).symbols;
+    const linux = { flock, __errno_location: errno };
+    try {
+      return dlopen("libc.so.6", linux).symbols;
+    } catch {
+      return dlopen("libc.so", linux).symbols;
+    }
   }
+  const symbols = libc();
+  const errnoAddress = "__error" in symbols ? symbols.__error : symbols.__errno_location;
+  return (fd: number) => {
+    const address = errnoAddress()!;
+    // LOCK_EX | LOCK_NB. The kernel releases it even when the owner is killed.
+    return symbols.flock(fd, 6) === 0 ? null : read.i32(address);
+  };
 }
 
 export async function tryLock(path: string) {
-  const library = await (lockLibrary ??= loadFlock());
-  const fd = openPrivateFile(path, constants.O_RDONLY | constants.O_CREAT);
-  // LOCK_EX | LOCK_NB. The kernel releases it even when the owner is killed.
-  if (library.symbols.flock(fd, 6) === 0) return () => closeSync(fd);
+  const flock = await (lockLibrary ??= loadFlock());
+  const fd = openPrivateFile(path, constants.O_RDWR | constants.O_CREAT);
+  const errno = flock(fd);
+  if (errno === null) return () => closeSync(fd);
   closeSync(fd);
+  if (errno !== osConstants.errno.EWOULDBLOCK) {
+    throw new Error(`Slack MCP could not lock ${path}: ${errno > 0 ? getSystemErrorName(-errno) : "unknown error"}`);
+  }
 }
 
 export async function acquireLock(path: string, deadline: number, failure: string) {
