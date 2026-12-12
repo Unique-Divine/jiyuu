@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool as stdioCall } from "../src/server.ts";
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
@@ -6,6 +9,7 @@ import { clearUserCache, resolveUser, slackAPI } from "../lib/slack-client.ts";
 import fixtures from "./slack-wire.fixture.json";
 import { stubSlackApi } from "./slack-api-stub-fixture.ts";
 import { fixtureCredentialStore } from "./credential-store-fixture.ts";
+import { setWriteLogSink } from "./write-log.ts";
 
 const transports = [
   ["stdio", stdioCall],
@@ -21,6 +25,123 @@ function payload(result: CallToolResult): unknown {
   if (first?.type !== "text") throw new Error("Expected a text response");
   return JSON.parse(first.text);
 }
+
+const upload = fixtures.upload;
+const uploadMethod = "files.getUploadURLExternal";
+const completeMethod = "files.completeUploadExternal";
+const uploadUrl = upload.providers[uploadMethod].upload_url;
+const fileBytes = new Uint8Array([0, 255, 1, 128]);
+
+for (const scenario of ["shared", "unshared", "reservation failed", "bad host", "redirect", "byte POST failed", "completion failed"] as const) {
+  test(`stdio replays file upload wire requests when ${scenario}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "slack-upload-"));
+    const path = join(dir, "source.png");
+    const requests: { path: string; bytes: number[]; type: string | null; auth: string | null; cookie: string | null }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        requests.push({
+          path,
+          bytes: [...new Uint8Array(await req.arrayBuffer())],
+          type: req.headers.get("content-type"),
+          auth: req.headers.get("authorization"),
+          cookie: req.headers.get("cookie"),
+        });
+        if (scenario === "redirect") return new Response(null, { status: 307, headers: { Location: "/unexpected" } });
+        return new Response("upload fixture response", { status: scenario === "byte POST failed" ? 503 : 200 });
+      }
+    });
+    const api = stubSlackApi({
+      [uploadMethod]: scenario === "reservation failed" ? { ok: false, error: "invalid_arguments" } : {
+        ...upload.providers[uploadMethod],
+        upload_url: scenario === "bad host" ? "https://files.slack.com.example.org/upload" : uploadUrl,
+      },
+      [completeMethod]: scenario === "completion failed" ? { ok: false, error: "invalid_channel" } : upload.providers[completeMethod],
+    }, { url: uploadUrl, target: server.url });
+    const logs: string[] = [];
+    const restoreSink = setWriteLogSink(line => logs.push(line));
+    try {
+      await writeFile(path, fileBytes);
+      const result = await stdioCall(request("slack_upload_file",
+        scenario === "unshared" ? { path } : { ...upload.arguments, path }));
+      const sentBytes = scenario !== "reservation failed" && scenario !== "bad host";
+      expect(requests).toEqual(sentBytes ? [{
+        path: "/", bytes: [...fileBytes], type: "image/png", auth: null, cookie: null,
+      }] : []);
+      expect(api.wireCalls[0].contentType).toStartWith("application/x-www-form-urlencoded");
+      if (scenario === "shared" || scenario === "unshared") {
+        expect(result.isError).toBeUndefined();
+        expect(api.wireCalls[1].contentType).toStartWith("application/json");
+        if (scenario === "shared") {
+          expect(api.calls).toEqual(upload.requests);
+          expect(payload(result)).toEqual(upload.response);
+        } else {
+          expect(api.calls).toEqual([
+            { method: uploadMethod, params: { filename: "source.png", length: "4" } },
+            { method: completeMethod, params: { files: [{ id: upload.response.file_id }] } },
+          ]);
+          expect(payload(result)).toEqual({ ...upload.response, filename: "source.png", shared: false });
+        }
+        expect(logs).toHaveLength(1);
+        expect(JSON.parse(logs[0].slice("slack-mcp write ".length))).toMatchObject({
+          tool: "slack_upload_file", status: "uploaded", file_id: upload.response.file_id, bytes: 4,
+          channel: scenario === "shared" ? upload.arguments.channel_id : null,
+        });
+      } else {
+        const messages = {
+          "reservation failed": "invalid_arguments",
+          "bad host": "invalid_upload_url",
+          "redirect": "Slack file upload failed (HTTP 307)",
+          "byte POST failed": "Slack file upload failed (HTTP 503)",
+          "completion failed": "invalid_channel",
+        };
+        expect(result.isError).toBe(true);
+        expect(payload(result)).toMatchObject({ code: "tool_call_failed", message: messages[scenario] });
+        expect(api.calls).toEqual(scenario === "completion failed" ? upload.requests : upload.requests.slice(0, 1));
+        expect(logs).toHaveLength(1);
+        expect(JSON.parse(logs[0].slice("slack-mcp write ".length))).toMatchObject({
+          tool: "slack_upload_file", status: "thrown", file_id: null, bytes: 4, channel: null,
+        });
+      }
+      expect(logs[0]).not.toContain(uploadUrl);
+      expect(logs[0]).not.toContain(path);
+    } finally {
+      setWriteLogSink(restoreSink);
+      api.restore();
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("upload rejects invalid local inputs before contacting Slack", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "slack-upload-"));
+  const file = join(dir, "empty.png");
+  const api = stubSlackApi({});
+  try {
+    await writeFile(file, "");
+    for (const path of ["relative.png", dir, file, join(dir, "missing")]) {
+      const result = await stdioCall(request("slack_upload_file", { path }));
+      expect(result.isError).toBe(true);
+      expect(payload(result)).toMatchObject({ code: "invalid_argument", field: "path" });
+    }
+    for (const [field, value] of [
+      ["alt_text", "🦉".repeat(1001)],
+      ["thread_ts", "1700000000.000001"],
+      ["initial_comment", "A share needs a channel."],
+    ]) {
+      const result = await stdioCall(request("slack_upload_file", { path: file, [field]: value }));
+      expect(result.isError).toBe(true);
+      expect(payload(result)).toMatchObject({ code: "invalid_argument", field });
+    }
+    expect(api.calls).toEqual([]);
+  } finally {
+    api.restore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 for (const [transport, call] of transports) {
   test(`${transport} matches the golden history request and rich response`, async () => {

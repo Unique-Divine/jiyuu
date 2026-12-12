@@ -274,6 +274,30 @@ export const TOOLS = [
     }
   }),
   tool({
+    name: "slack_upload_file" as const,
+    description: "Upload a local file to Slack. Only upload a file the user authorized. Prefer alt_text that describes the finding for each image. Omit channel_id to keep the file unshared and use the returned file_id in slack_send_message or slack_update_message. Pass channel_id to share the file as its own message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to a nonempty local file" },
+        filename: { type: "string", description: "Slack filename. Defaults to the basename of path." },
+        title: { type: "string", description: "Display title" },
+        alt_text: { type: "string", maxLength: 1000, description: "Image description for screen readers" },
+        channel_id: { type: "string", description: "Channel or DM ID for immediate sharing" },
+        thread_ts: { type: "string", description: "Parent timestamp for a thread reply. Requires channel_id." },
+        initial_comment: { type: "string", description: "Text for the file share. Requires channel_id." }
+      },
+      required: ["path"]
+    },
+    annotations: {
+      title: "Upload File",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  }),
+  tool({
     name: "slack_send_message" as const,
     description: "Send a message to a channel or DM. Text uses Slack markup: <url|label> links, <@U…> and <#C…> mentions. Slack auto-links bare URLs and domains. In a live test it also linked `discord.gg/saidotfun` inside inline code, and in (`discord.gg/saidotfun`). the link took the closing backtick.",
     inputSchema: {

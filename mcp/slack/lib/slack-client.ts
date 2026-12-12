@@ -73,6 +73,7 @@ const FORM_ENCODED_METHODS = new Set([
   "activity.markUnread",
   "messages.list",
   "conversations.replies",
+  "files.getUploadURLExternal",
   "search.messages",
   "search.all",
   "search.files",
@@ -426,6 +427,52 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   return decodeSlackSuccess(method, data);
+}
+
+type FileUploadOptions = Omit<SlackParams<"files.completeUploadExternal">, "files"> & {
+  filename: string;
+  title?: string;
+  alt_txt?: string;
+};
+
+export async function uploadFile(
+  bytes: Uint8Array<ArrayBuffer>,
+  { filename, title, alt_txt, ...share }: FileUploadOptions,
+) {
+  const credentials = loadTokensReadOnly();
+  if (!credentials) throw new SlackCredentialsMissing();
+  const options = { expectedToken: credentials.token, allowAutoRefresh: false };
+  const { upload_url, file_id } = await slackAPI("files.getUploadURLExternal", {
+    filename, length: bytes.byteLength, alt_txt,
+  }, options);
+
+  const url = URL.parse(upload_url);
+  if (!url || url.origin !== "https://files.slack.com" || url.username || url.password) {
+    throw new Error("invalid_upload_url");
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": Bun.file(filename).type || "application/octet-stream" },
+      body: bytes,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    // A fetch error can include the one-use upload URL.
+    throw new Error("file_upload_failed");
+  }
+  await response.body?.cancel();
+  if (response.status !== 200) throw new Error(`Slack file upload failed (HTTP ${response.status})`);
+
+  const { files } = await slackAPI("files.completeUploadExternal", {
+    files: [{ id: file_id, title }], ...share,
+  }, options);
+  const file = files.find(item => item.id === file_id);
+  if (!file) throw new Error("file_completion_missing_id");
+  return file;
 }
 
 /**

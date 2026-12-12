@@ -4,9 +4,10 @@
  * Implementation of all MCP tool handlers.
  */
 
-import { writeFileSync, readFileSync, existsSync, renameSync, unlinkSync, mkdirSync, chmodSync } from "fs";
+import { writeFileSync, readFileSync, existsSync, renameSync, unlinkSync, mkdirSync, chmodSync, constants } from "fs";
+import { open } from "node:fs/promises";
 import { homedir, platform } from "os";
-import { join } from "path";
+import { basename, isAbsolute, join } from "path";
 import {
   loadTokensReadOnly,
   saveVerifiedTokens,
@@ -14,7 +15,7 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.ts";
-import { slackAPI, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice } from "./slack-client.ts";
+import { slackAPI, uploadFile, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
@@ -36,7 +37,7 @@ import {
 } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { isSlackObject, type HistoryParams, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
+import { isSlackConversationId, isSlackObject, isSlackTimestamp, type HistoryParams, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
 import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
@@ -599,6 +600,72 @@ export async function handleUsersInfo(args: ToolArguments = {}) {
       }, null, 2)
     }]
   };
+}
+
+export async function handleUploadFile(args: ToolArguments = {}) {
+  return withWriteLog("slack_upload_file", args, async recorder => {
+    const { path, filename, title, alt_text, channel_id, thread_ts, initial_comment } = args;
+    if (typeof path !== "string" || !isAbsolute(path)) {
+      return invalidArgument("path", "path must be an absolute file path.");
+    }
+    for (const field of ["filename", "title", "initial_comment"]) {
+      const value = args[field];
+      if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+        return invalidArgument(field, `${field} must be a non-empty string.`);
+      }
+    }
+    if (alt_text !== undefined && (typeof alt_text !== "string" || [...alt_text].length > 1000)) {
+      return invalidArgument("alt_text", "alt_text must be a string of at most 1,000 characters.");
+    }
+    if (channel_id !== undefined && !isSlackConversationId(channel_id)) {
+      return invalidArgument("channel_id", "channel_id must be a Slack channel or DM ID.");
+    }
+    if (thread_ts !== undefined && (!channel_id || !isSlackTimestamp(thread_ts))) {
+      return invalidArgument("thread_ts", "thread_ts must be a Slack timestamp and requires channel_id.");
+    }
+    if (initial_comment !== undefined && !channel_id) {
+      return invalidArgument("initial_comment", "initial_comment requires channel_id.");
+    }
+
+    let bytes: Buffer<ArrayBuffer>;
+    try {
+      // Open without waiting on pipes, then inspect the same file we read.
+      const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size === 0) {
+          return invalidArgument("path", "path must point to a nonempty regular file.");
+        }
+        bytes = await file.readFile();
+      } finally {
+        await file.close();
+      }
+    } catch {
+      return invalidArgument("path", "Could not read the local file.");
+    }
+    if (bytes.byteLength === 0) return invalidArgument("path", "The local file is empty.");
+
+    recorder.recordUpload(bytes.byteLength);
+    const name = optionalString(filename) ?? basename(path);
+    const file = await uploadFile(bytes, {
+      filename: name,
+      title: optionalString(title),
+      alt_txt: alt_text,
+      channel_id,
+      thread_ts: optionalString(thread_ts),
+      initial_comment: optionalString(initial_comment),
+    });
+    recorder.recordUpload(bytes.byteLength, file.id);
+    recorder.verify({ channel: channel_id !== undefined, timestamp: false });
+    return asMcpJson({
+      status: "uploaded",
+      file_id: file.id,
+      filename: name,
+      title: file.title ?? title ?? name,
+      bytes: bytes.byteLength,
+      shared: channel_id !== undefined,
+    });
+  });
 }
 
 /**
@@ -1173,6 +1240,7 @@ export const TOOL_HANDLERS = Object.freeze({
   slack_get_full_conversation: handleGetFullConversation,
   slack_search_messages: handleSearchMessages,
   slack_users_info: handleUsersInfo,
+  slack_upload_file: handleUploadFile,
   slack_send_message: handleSendMessage,
   slack_delete_message: handleDeleteMessage,
   slack_delete_message_unsafe: handleDeleteMessageUnsafe,
