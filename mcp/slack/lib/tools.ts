@@ -17,7 +17,7 @@ const FILE_IDS_PROPERTY = {
   description: "File IDs returned by slack_upload_file"
 };
 
-const EDIT_FILES_DESCRIPTION = " Passing file_ids replaces the message's current file list. Include the IDs of any files you want to keep. Slack clears text in a file-only chat.update, so this tool resends the current text when you omit text.";
+const EDIT_FILES_DESCRIPTION = " Passing file_ids replaces the message's current file list. Include the IDs of any files you want to keep. Slack clears text in a file-only chat.update, so this tool resends the current text and blocks when you omit text. If an attachment edit fails, read the message again before retrying.";
 
 // Shared by slack_delete_message and slack_delete_message_unsafe.
 const DELETE_MESSAGE_INPUT_SCHEMA = {

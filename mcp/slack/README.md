@@ -109,8 +109,8 @@ the channel and pass the returned ID to `slack_send_message` or
 
 An edit that supplies `file_ids` replaces the message's file list. Include
 the IDs of files you want to keep. Omit `text` to keep the current message
-text and pass it as `expected_text` for the edit guard. Local file uploads
-are available through stdio.
+text and blocks. Pass the current text as `expected_text` for the edit
+guard. Local file uploads are available through stdio.
 
 ### Edit and Delete
 

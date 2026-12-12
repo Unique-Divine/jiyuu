@@ -31,6 +31,7 @@ import {
   findMessage,
   invalidArgument,
   isGoneForSelf,
+  messageWriteError,
   sessionChangedResult,
   validateTargetArgs,
   writeFailureResult,
@@ -718,7 +719,7 @@ export async function handleSendMessage(args: ToolArguments = {}) {
         text: result.message?.text ?? text,
         file_ids: fileIds,
         parse: "none",
-      }, options);
+      }, { ...options, maxRetries: 0 });
       if (hasMessageFiles(updated.message, fileIds) ||
           hasMessageFiles(await findMessage(result.channel, result.ts), fileIds)) {
         return asMcpJson({ ...sent, file_ids: fileIds });
@@ -876,8 +877,15 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
   const sessionChanged = sessionChangedResult(ownership, details);
   if (sessionChanged) return sessionChanged;
 
+  const blocks = text === undefined ? ownership.message.blocks : undefined;
+  if (blocks !== undefined && !Array.isArray(blocks)) {
+    return messageWriteError("message_blocks_unavailable", details, {
+      message: "Slack returned message blocks in an unexpected format.",
+      next_action: "Read the message in Slack and confirm any replacement text with the user before editing it."
+    });
+  }
   const tracker = createRetryTracker();
-  // Slack clears the text when chat.update supplies only file_ids.
+  // Slack clears the text on a file-only update and drops blocks if sent text alone.
   const updateText = text ?? (ownership.message.text ?? "");
   let result;
   try {
@@ -892,12 +900,15 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
       channel,
       ts: timestamp,
       text: updateText,
+      blocks,
       file_ids: fileIds,
       parse: "none"
     }, {
       logger: tracker.logger,
       retryOnAuthFail: false,
-      expectedToken: ownership.sessionToken
+      expectedToken: ownership.sessionToken,
+      // Retrying the file edit would reuse a snapshot the user may have changed.
+      maxRetries: fileIds ? 0 : undefined
     });
   } catch (error) {
     const mapped = writeFailureResult(error, details, tracker);

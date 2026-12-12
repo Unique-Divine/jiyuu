@@ -269,7 +269,7 @@ test("a top-level send returns the result of its single Slack write", async () =
   } finally { api.restore(); }
 });
 
-for (const scenario of ["attached", "ignored", "edit rejected", "session changed"] as const) {
+for (const scenario of ["attached", "ignored", "edit rejected", "edit rate limited", "session changed"] as const) {
   test(`send with file IDs reports the actual attachment result when ${scenario}`, async () => {
     const channel = fixtures.history.arguments.channel_id;
     const thread_ts = fixtures.thread.arguments.thread_ts;
@@ -277,14 +277,21 @@ for (const scenario of ["attached", "ignored", "edit rejected", "session changed
     const text = "Open <https://example.org|the report>";
     const file_ids = ["F000000001"];
     const files = file_ids.map(id => ({ id }));
+    let currentText = text;
     const api = stubSlackApi({
       "chat.postMessage": () => {
         if (scenario === "session changed") api.setToken("xoxc-test-other-session");
         return { ok: true, channel, ts, message: { ts, text, files: scenario === "attached" ? files : [] } };
       },
-      "chat.update": scenario === "edit rejected"
-        ? { ok: false, error: "file_not_found" }
-        : { ok: true, channel, ts, message: { ts, text, files } },
+      "chat.update": params => {
+        if (scenario === "edit rejected") return { ok: false, error: "file_not_found" };
+        if (scenario === "edit rate limited" && currentText === text) {
+          currentText = "Corrected after posting";
+          return new Response(null, { status: 429, headers: { "Retry-After": "0" } });
+        }
+        currentText = String(params.text);
+        return { ok: true, channel, ts, message: { ts, text: currentText, files } };
+      },
     });
     try {
       const result = await stdioCall(request("slack_send_message", {
@@ -300,8 +307,10 @@ for (const scenario of ["attached", "ignored", "edit rejected", "session changed
         expect(result.isError).toBe(true);
         expect(payload(result)).toMatchObject({
           status: "sent_without_confirmed_files", channel, ts,
-          code: scenario === "edit rejected" ? "file_not_found" : "session_changed",
+          code: scenario === "edit rejected" ? "file_not_found"
+            : scenario === "edit rate limited" ? "ratelimited" : "session_changed",
         });
+        if (scenario === "edit rate limited") expect(currentText).toBe("Corrected after posting");
       }
     } finally { api.restore(); }
   });

@@ -313,8 +313,8 @@ backtick.
 | `file_ids` | string[] | - | 1 to 10 Slack file IDs returned by `slack_upload_file` |
 
 For a send with files, the tool passes `file_ids` to `chat.postMessage`.
-When Slack leaves them off the new message, the tool uses `chat.update` to
-attach them. A successful result includes `file_ids`. If the tool posts the
+When Slack leaves them off the new message, the tool attempts one `chat.update`
+to attach them. A successful result includes `file_ids`. If the tool posts the
 message but can't confirm the attachments, the error result reports
 `sent_without_confirmed_files` and includes the message timestamp when
 available. Read that message before retrying.
@@ -432,7 +432,8 @@ anyone. Text is limited to 4,000 characters.
 
 Passing `file_ids` replaces the current file list. Include the IDs of any
 files you want to keep. Slack clears the text in a raw `chat.update` with
-only file IDs, so the tool resends the current text when you omit `text`.
+only file IDs, so the tool resends the current text and any original blocks
+when you omit `text`.
 
 The tool sends the text with `parse: "none"`. Without it, `chat.update`
 defaults to `parse=client` and stores `<url|label>` links as literal
@@ -447,11 +448,12 @@ Before it calls `chat.update`, the tool runs the same checks as
 `slack_delete_message`: the 7-day age window, the author, `expected_text`,
 and an unchanged session token. For a message past the window, the
 `message_too_old` error names `slack_update_message_unsafe` and says to ask the
-user first. The edit is pinned to that token, including
-on network or rate-limit retries. If a session change stops a retry after the
-first attempt was sent, the result has status `outcome_unknown`; re-read the
-message before acting again. When you supply `text`, it must be a nonempty
-string of at most 4,000 characters.
+user first. The edit is pinned to that token. Text-only edits can retry on
+network failures or rate limits. If a session change stops a retry after the
+first attempt was sent, the result has status `outcome_unknown`. An edit with
+`file_ids` makes one write attempt. Re-read the message before retrying so you
+can check for newer edits and confirm which files are attached. When you supply
+`text`, it must be a nonempty string of at most 4,000 characters.
 
 **Parameters:**
 | Name | Type | Default | Description |
@@ -477,6 +479,7 @@ string of at most 4,000 characters.
 | Code | Meaning |
 |------|---------|
 | `invalid_argument` | An argument is missing or malformed; `field` names it |
+| `message_blocks_unavailable` | Slack returned blocks the tool could not preserve in a file-only edit |
 | `message_too_old` | The message is older than the age window |
 | `message_not_found` | No message with that timestamp in the channel |
 | `message_deleted` | Only a deleted thread parent's placeholder remains at that timestamp |
