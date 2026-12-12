@@ -832,6 +832,25 @@ test("the client age limit can tighten the service guard without widening it", a
   }
 });
 
+test("an unconfigured bridge keeps its 168-hour age limit against a wider service", async () => {
+  const f = fixture();
+  f.env[EDIT_AGE_ENV] = "720";
+  f.command(["serve"]);
+  await until(() => health(f.socket));
+  delete f.env[EDIT_AGE_ENV];
+  const client = await f.connect();
+  const result = await client.callTool({
+    name: "slack_delete_message",
+    arguments: {
+      channel_id: "C0123456789", expected_text: "fixture",
+      timestamp: ((Date.now() - 8 * 24 * 3_600_000) / 1_000).toFixed(6),
+    },
+  });
+  expect(JSON.parse((result.content as { text: string }[])[0].text)).toMatchObject({
+    code: "message_too_old", max_age_hours: 168,
+  });
+});
+
 test("each connection has its own protocol session", async () => {
   const f = fixture();
   const service = f.command(["serve"]);

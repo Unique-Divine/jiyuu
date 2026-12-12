@@ -90,8 +90,7 @@ export async function runBridge() {
   const paths = servicePaths();
   const output = Bun.stdout.writer();
   const pending = new Map<Id, Pending>();
-  const configuredAge = process.env[EDIT_AGE_ENV];
-  const editAge = configuredAge === undefined ? undefined : parseEditAge(configuredAge) ?? DEFAULT_MAX_AGE_HOURS;
+  const editAge = parseEditAge(process.env[EDIT_AGE_ENV]) ?? DEFAULT_MAX_AGE_HOURS;
   let initialize: Message | undefined;
   let initialized: Message | undefined;
   let serviceVersion: string | undefined;
@@ -118,7 +117,7 @@ export async function runBridge() {
     if (session) {
       headers.set("mcp-session-id", session.id);
       headers.set("mcp-protocol-version", session.protocol);
-    } else if (editAge !== undefined) {
+    } else {
       headers.set(EDIT_AGE_HEADER, String(editAge));
     }
 
