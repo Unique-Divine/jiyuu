@@ -262,6 +262,46 @@ Search messages across the workspace.
 
 ---
 
+### slack_upload_file
+
+Upload a local file through the stdio server. The server checks that the path
+points to a nonempty regular file of at most 32 MiB, requests an upload URL
+from Slack, posts the bytes to `https://files.slack.com`, and completes the
+upload. The byte request carries no session credentials.
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `path` | string | *required* | Absolute local file path |
+| `filename` | string | Basename of `path` | Filename in Slack |
+| `title` | string | Filename | Display title |
+| `alt_text` | string | - | Image description for screen readers, at most 1,000 characters |
+| `channel_id` | string | - | Channel or DM for immediate sharing |
+| `thread_ts` | string | - | Parent timestamp for a thread reply. Requires `channel_id`. |
+| `initial_comment` | string | - | Text for the file share. Requires `channel_id`. |
+
+Omit `channel_id` to keep the upload unshared. Use the returned `file_id`
+in the `file_ids` field on a send or edit. When you pass `channel_id`, Slack
+posts the file as its own message and the result reports `shared: true`.
+
+```json
+{
+  "status": "uploaded",
+  "file_id": "F000000001",
+  "filename": "chart.png",
+  "title": "Chart",
+  "bytes": 16384,
+  "shared": false
+}
+```
+
+Slack allows one completion call per reserved file ID. If the server can't
+confirm completion, it returns `outcome_unknown` with the reserved `file_id`.
+Check that ID with Slack's `files.info` method and look for the original
+share in the destination conversation before retrying. A new upload can
+create a duplicate share.
+
+---
+
 ### slack_send_message
 
 Send a message. Text uses Slack markup: `<url|label>` links, `<@U…>` user
@@ -276,6 +316,14 @@ backtick.
 | channel_id | string | *required* | Channel or DM ID |
 | text | string | *required* | Message text |
 | thread_ts | string | - | Thread to reply to |
+| `file_ids` | string[] | - | 1 to 10 Slack file IDs returned by `slack_upload_file` |
+
+For a send with files, the tool passes `file_ids` to `chat.postMessage`.
+When Slack leaves them off the new message, the tool attempts one `chat.update`
+to attach them. A successful result includes `file_ids`. If the tool posts the
+message but can't confirm the attachments, the error result reports
+`sent_without_confirmed_files` and includes the message timestamp when
+available. Read that message before retrying.
 
 **Returns:**
 ```json
@@ -383,10 +431,15 @@ prompt. Without it, a call returns `unknown_tool`.
 
 ### slack_update_message
 
-Replace the text of one of your own messages. The tool sends text only. The
-new text replaces the message's `rich_text` blocks, Slack shows "(edited)",
+Replace the text or files on one of your own messages. Replacement text
+rebuilds the message's `rich_text` blocks. Slack shows "(edited)",
 nobody gets a new notification, and @mentions added in an edit don't ping
 anyone. Text is limited to 4,000 characters.
+
+Passing `file_ids` replaces the current file list. Include the IDs of any
+files you want to keep. Slack clears the text in a raw `chat.update` with
+only file IDs, so the tool resends the current text and any original blocks
+when you omit `text`.
 
 The tool sends the text with `parse: "none"`. Without it, `chat.update`
 defaults to `parse=client` and stores `<url|label>` links as literal
@@ -401,11 +454,12 @@ Before it calls `chat.update`, the tool runs the same checks as
 `slack_delete_message`: the 7-day age window, the author, `expected_text`,
 and an unchanged session token. For a message past the window, the
 `message_too_old` error names `slack_update_message_unsafe` and says to ask the
-user first. The edit is pinned to that token, including
-on network or rate-limit retries. If a session change stops a retry after the
-first attempt was sent, the result has status `outcome_unknown`; re-read the
-message before acting again. It also checks that `text` is a non-empty
-string of at most 4,000 characters.
+user first. The edit is pinned to that token. Text-only edits can retry on
+network failures or rate limits. If a session change stops a retry after the
+first attempt was sent, the result has status `outcome_unknown`. An edit with
+`file_ids` makes one write attempt. Re-read the message before retrying so you
+can check for newer edits and confirm which files are attached. When you supply
+`text`, it must be a nonempty string of at most 4,000 characters.
 
 **Parameters:**
 | Name | Type | Default | Description |
@@ -413,7 +467,8 @@ string of at most 4,000 characters.
 | channel_id | string | *required* | Channel or DM ID |
 | timestamp | string | *required* | Timestamp of the message, top-level or thread reply |
 | expected_text | string | *required* | The message's current text, as `slack_conversations_history` or `slack_get_thread` returns it |
-| text | string | *required* | New message text |
+| `text` | string | Required without `file_ids` | New message text |
+| `file_ids` | string[] | - | Replacement list of 1 to 10 Slack file IDs |
 
 **Returns:**
 ```json
@@ -430,6 +485,7 @@ string of at most 4,000 characters.
 | Code | Meaning |
 |------|---------|
 | `invalid_argument` | An argument is missing or malformed; `field` names it |
+| `message_blocks_unavailable` | Slack returned blocks the tool could not preserve in a file-only edit |
 | `message_too_old` | The message is older than the age window |
 | `message_not_found` | No message with that timestamp in the channel |
 | `message_deleted` | Only a deleted thread parent's placeholder remains at that timestamp |
@@ -725,7 +781,7 @@ the [MCP servers README](../../README.md#version-and-update-notices).
 
 ## Write Log
 
-Each call to `slack_delete_message`, `slack_delete_message_unsafe`,
+Each call to `slack_upload_file`, `slack_delete_message`, `slack_delete_message_unsafe`,
 `slack_update_message`, or `slack_update_message_unsafe` writes one line to
 stderr, whether it succeeds, is refused, or throws:
 
@@ -736,13 +792,15 @@ slack-mcp write {"tool":"slack_delete_message","channel":"D063M4403MW","timestam
 | Field | Meaning |
 |-------|---------|
 | `tool` | The tool called |
-| `channel` | `channel_id`, once Slack has answered `conversations.history` for it; otherwise `null` |
+| `channel` | Verified `channel_id`, after a message lookup or successful file share |
 | `timestamp` | `timestamp`, once Slack has returned that message; otherwise `null` |
-| `status` | `deleted`, `updated`, `probably_deleted`, `outcome_unknown`, `error`, or `thrown` |
+| `status` | `uploaded`, `deleted`, `updated`, `probably_deleted`, `outcome_unknown`, `error`, or `thrown` |
 | `code` | The error code, such as `text_mismatch`, or `null` on success |
 | `age_hours` | The message's age in hours, once Slack has returned that message; otherwise `null` |
+| `file_id` | Slack file ID for a completed upload or one with an unknown completion outcome, otherwise `null`. Uploads only. |
+| `bytes` | Number of bytes read from the file, or `null`. Uploads only. |
 
-The line never includes tokens, cookies, or message text. `channel_id` and
+The line never includes tokens, cookies, file contents, or message text. `channel_id` and
 `timestamp` come from the caller, and an ID shape proves nothing:
 `C0NF1DENT1AL` looks like a channel ID. So the log writes the channel only
 after Slack confirms the conversation exists, and the timestamp only after

@@ -1,8 +1,8 @@
 # Slack MCP
 
 Read Slack channels, DMs, threads, and search results through your own
-browser session, and send, edit, or delete your messages when you ask. The
-server needs no Slack app and no admin approval.
+browser session. Send, edit, or delete your messages when you ask, and
+attach local files. The server needs no Slack app and no admin approval.
 
 Maintained by [Unique Divine](https://uniquedivine.com) in
 the [Unique-Divine/jiyuu repo](https://github.com/Unique-Divine/jiyuu).
@@ -84,20 +84,33 @@ items on request. Remove credentials from your client launcher after migration.
 
 ## Tools
 
-The server has 27 Slack tools. The stdio server also lists tool `mcp_info`.
+The table lists 28 Slack tools. The stdio server also lists tools
+`slack_admin_delete_message` and `mcp_info`.
 [docs/API.md](docs/API.md) documents parameters, results, and errors.
 
 | Group | Tools |
 |-------|-------|
 | Session | `slack_health_check`, `slack_token_status`, `slack_refresh_tokens` |
 | Read | `slack_list_conversations`, `slack_conversations_history`, `slack_get_full_conversation`, `slack_get_thread`, `slack_search_messages`, `slack_conversations_unreads`, `slack_users_info`, `slack_list_users`, `slack_users_search` |
-| Write | `slack_send_message`, `slack_update_message`, `slack_update_message_unsafe`, `slack_delete_message`, `slack_delete_message_unsafe`, `slack_add_reaction`, `slack_remove_reaction`, `slack_conversations_mark` |
+| Write | `slack_upload_file`, `slack_send_message`, `slack_update_message`, `slack_update_message_unsafe`, `slack_delete_message`, `slack_delete_message_unsafe`, `slack_add_reaction`, `slack_remove_reaction`, `slack_conversations_mark` |
 | Activity inbox | `slack_activity_feed`, `slack_activity_action` |
 | Workflow profiles | `slack_workflow_save`, `slack_workflows` |
 | Hosted only | `slack_smart_search`, `slack_catch_me_up`, `slack_triage` |
 
 The three hosted-only tools call nothing locally and return error
 `tool_requires_hosted`.
+
+### Attach Files
+
+Call tool `slack_upload_file` with an absolute path and supply `alt_text` for
+images. Give it a `channel_id` to post the file as its own message, or omit
+the channel and pass the returned ID to `slack_send_message` or
+`slack_update_message` in the `file_ids` array.
+
+An edit that supplies `file_ids` replaces the message's file list. Include
+the IDs of files you want to keep. Omit `text` to keep the current message
+text and blocks. Pass the current text as `expected_text` for the edit
+guard. Local file uploads are available through stdio.
 
 ### Edit and Delete
 
@@ -129,9 +142,9 @@ Pass the same target and its SHA-256 fingerprint as `expected_sha256` with
 before deleting, then reads back the result. The tool is available through
 local stdio.
 
-Each edit or delete attempt writes one `slack-mcp write` JSON line to stderr
-with the tool, channel, timestamp, status, error code, and message age. The
-line never holds tokens, cookies, or message text.
+Each upload, edit, or delete attempt writes one `slack-mcp write` JSON line
+to stderr. Uploads log the file ID and byte count when available. The line
+never holds tokens, cookies, file contents, or message text.
 [Write Log](docs/API.md#write-log) lists the fields.
 
 ## Refresh Your Slack Session

@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.1.0]
+
+- Add stdio tool `slack_upload_file` for local files up to 32 MiB and image alt text.
+  If Slack may have completed an upload, the tool returns the reserved file ID
+  so the caller can check for the original share before retrying.
+- Accept `file_ids` on message sends and edits. Edits that supply file IDs
+  replace the file list and keep the current text and blocks when `text` is omitted.
 
 ## [5.0.3]
 

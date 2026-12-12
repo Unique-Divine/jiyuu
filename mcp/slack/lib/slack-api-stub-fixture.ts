@@ -8,7 +8,7 @@ type Params = Record<string, unknown>;
 type SlackResponse = object | Response;
 type StubResponse = SlackResponse | ((params: Params) => SlackResponse);
 
-export function stubSlackApi(responses: Record<string, StubResponse>) {
+export function stubSlackApi(responses: Record<string, StubResponse>, upload?: { url: string; target: URL }) {
   const originalFetch = globalThis.fetch
   const restoreStore = fixtureCredentialStore()
   const calls: { method: string; params: Params }[] = [];
@@ -17,6 +17,7 @@ export function stubSlackApi(responses: Record<string, StubResponse>) {
   saveTokens(PLACEHOLDER_TOKEN, PLACEHOLDER_COOKIE)
 
   const mockFetch = async (url: string | URL | Request, init: RequestInit = {}) => {
+    if (upload && String(url) === upload.url) return originalFetch(upload.target, init);
     const method = String(url).replace("https://slack.com/api/", "")
     const params = parseBody(init)
     calls.push({ method, params });
