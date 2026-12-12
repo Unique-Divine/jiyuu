@@ -37,6 +37,7 @@ export interface SlackRequestOptions {
   expectedToken?: string;
   allowAutoRefresh?: boolean;
   verifiedAt?: number;
+  signal?: AbortSignal;
 }
 
 export class SlackCredentialsMissing extends Error {
@@ -296,7 +297,7 @@ export async function checkTokenHealth(logger: Logger = console, options: TokenH
 export async function slackAPI<M extends SlackMethod>(
   method: M, params: SlackParams<M>, options: SlackRequestOptions = {},
 ): Promise<SlackSuccess<M>> {
-  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt } = options;
+  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt, signal } = options;
   const guarded = verifiedAt !== undefined;
   const maxRetries = guarded ? 0 : options.maxRetries ?? 3;
 
@@ -344,6 +345,7 @@ export async function slackAPI<M extends SlackMethod>(
     if (guarded && performance.now() - verifiedAt > MAX_VERIFICATION_AGE_MS) {
       throw new SlackAPIRejection("verification_expired", 409);
     }
+    if (signal?.aborted) throw new SlackAPIRejection("request_cancelled", 409);
     response = await fetch(`https://slack.com/api/${method}`, {
       method: "POST",
       headers,

@@ -111,6 +111,7 @@ type ServiceSessionInfo = {
   clientVersion: string | null;
   clientEditAge?: number;
   newerServiceVersion?: string;
+  requestSignal?: (id: string | number) => AbortSignal | undefined;
 };
 
 async function probeCredentialStatus(): Promise<ReturnType<typeof credentialStatus>> {
@@ -339,9 +340,9 @@ export function createSlackServer(session?: ServiceSessionInfo) {
     }
   });
 
-  server.setRequestHandler(CallToolRequestSchema, (request) => {
+  server.setRequestHandler(CallToolRequestSchema, (request, { requestId, signal }) => {
     info.notifier.start();
-    return callTool(request, info, guard);
+    return callTool(request, info, { ...guard, signal: session?.requestSignal?.(requestId) ?? signal });
   });
   return server;
 }

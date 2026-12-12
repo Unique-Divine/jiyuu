@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -306,7 +307,7 @@ exit 127
   }
 });
 
-test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after another chat receives a 429", async () => {
+function fixtureWithCredentials() {
   const f = fixture();
   symlinkSync(encryptSecrets!, join(f.root, "encrypt-secrets"));
   f.env.PATH = `${f.root}:${f.env.PATH}`;
@@ -315,7 +316,11 @@ test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after a
     saveTokens("synthetic-token", "synthetic-cookie");
   `], { env: f.env, stdout: "ignore", stderr: "ignore" });
   expect(seed.exitCode).toBe(0);
+  return f;
+}
 
+test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after another chat receives a 429", async () => {
+  const f = fixtureWithCredentials();
   const rateLimited = Promise.withResolvers<void>();
   const secondStarted = Promise.withResolvers<void>();
   const finishSecond = Promise.withResolvers<void>();
@@ -553,6 +558,85 @@ async function sseResult(response: Response) {
   const data = (await response.text()).split("\n").find(line => line.startsWith("data: "));
   if (!data) throw new Error(`Expected SSE data, received HTTP ${response.status}`);
   return JSON.parse(data.slice(6));
+}
+
+for (const [name, disconnect] of [
+  ["slack_delete_message", false],
+  ["slack_update_message", true],
+  ["slack_admin_delete_message", false],
+] as const) {
+  test.skipIf(!encryptSecrets)(`${name} canceled during its guard never dispatches a write`, async () => {
+    const f = fixtureWithCredentials();
+    const guardRead = Promise.withResolvers<void>();
+    const finishRead = Promise.withResolvers<void>();
+    const user = "U000000001";
+    const workspace = "T000000001";
+    const text = "fixture";
+    const timestamp = (Date.now() / 1_000).toFixed(6);
+    let writes = 0;
+    const provider = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        switch (new URL(req.url).pathname) {
+          case "/api/auth.test": return Response.json({ ok: true, user_id: user, team_id: workspace });
+          case "/api/users.info": return Response.json({ ok: true, user: { id: user, is_bot: false, is_admin: true } });
+          case "/api/conversations.history":
+            guardRead.resolve();
+            await finishRead.promise;
+            return Response.json({ ok: true, messages: [{ ts: timestamp, user, text }] });
+          case "/api/chat.delete":
+          case "/api/chat.update":
+            writes++;
+            return Response.json({ ok: true });
+          default: return new Response(null, { status: 400 });
+        }
+      },
+    });
+    const entry = join(f.root, "guard-service.ts");
+    writeFileSync(entry, `
+      import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+      const request = fetch;
+      globalThis.fetch = (input, options) => request(
+        String(input).startsWith("https://slack.com/api/") ?
+          new URL(new URL(String(input)).pathname, ${JSON.stringify(provider.url.href)}) : input, options,
+      );
+      await runService();
+    `);
+    const service = f.command([], entry);
+    const post = (session?: string, message?: unknown, method = "POST") =>
+      fetch(mcpRequest(session, message, method), { unix: f.socket });
+    try {
+      await until(() => health(f.socket));
+      const first = await post(undefined, initialize);
+      const session = first.headers.get("mcp-session-id")!;
+      await first.text();
+      const expected_sha256 = createHash("sha256").update(JSON.stringify({
+        attachments: [], blocks: [], files: [], text,
+      })).digest("hex");
+      const active = post(session, {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {
+          channel_id: "C000000001", timestamp, expected_text: text, file_ids: ["F000000001"],
+          workspace_id: workspace, expected_author: user, expected_sha256, apply: true,
+        } },
+      });
+      await guardRead.promise;
+      const canceled = disconnect ? await post(session, undefined, "DELETE") : await post(session, {
+        jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 },
+      });
+      expect(canceled.status).toBe(disconnect ? 409 : 202);
+      expect((await active).status).toBe(202);
+      finishRead.resolve();
+      const drain = await fetch("http://localhost/drain", {
+        unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
+      });
+      expect(drain.status).toBe(202);
+      expect(await service.exited).toBe(0);
+      expect(writes).toBe(0);
+    } finally {
+      finishRead.resolve();
+      await provider.stop(true);
+    }
+  });
 }
 
 test("a canceled HTTP call settles while drain waits for its handler, then times out and reopens", async () => {

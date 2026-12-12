@@ -142,7 +142,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
               const canceled = session?.cancel(message);
               if (canceled) return canceled;
             }
-            if (draining) return new Response(null, { status: 503 });
+            if (draining && request.method !== "DELETE") return new Response(null, { status: 503 });
 
             // Slack can back off after rate limits, so let accepted calls finish.
             http.timeout(request, 0);
@@ -150,17 +150,18 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
             if (!isJSONRPCRequest(message) || !isInitializeRequest(message)) return new Response(null, { status: 400 });
 
             const version = request.headers.get(CLIENT_VERSION_HEADER);
-            const server = createSlackServer({
-              socketPath: paths.socket,
-              clientVersion: version && parseVersion(version) ? version : null,
-              clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
-              newerServiceVersion,
-            });
             const transport = new WebStandardStreamableHTTPServerTransport({
               sessionIdGenerator: () => crypto.randomUUID(),
               onsessioninitialized: (id) => { sessions.set(id, newSession); },
             });
             const newSession = new ServiceSession(transport);
+            const server = createSlackServer({
+              socketPath: paths.socket,
+              clientVersion: version && parseVersion(version) ? version : null,
+              clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
+              newerServiceVersion,
+              requestSignal: (id) => newSession.signalFor(id),
+            });
             const ready = server.connect(transport).then(async () => {
               const sdkClose = transport.onclose;
               transport.onclose = () => {

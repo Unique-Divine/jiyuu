@@ -46,6 +46,7 @@ type ToolArguments = Record<string, unknown>;
 export type WriteGuardContext = {
   ownershipCache?: OwnershipCache;
   clientEditAge?: number;
+  signal?: AbortSignal;
 };
 type GuardedWriteOptions = WriteGuardContext & {
   ignoreAge: boolean;
@@ -798,7 +799,7 @@ export async function handleDeleteMessageUnsafe(args: ToolArguments = {}, guard?
   return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder, ...guard }));
 }
 
-async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge }: GuardedWriteOptions) {
+async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge, signal }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
 
@@ -824,6 +825,7 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
     await slackAPI("chat.delete", { channel, ts: timestamp }, {
       expectedToken: ownership.sessionToken,
       verifiedAt: ownership.verifiedAt,
+      signal,
     });
   } catch (error) {
     const lost = error instanceof SlackWriteOutcomeUnknown;
@@ -869,7 +871,7 @@ export async function handleUpdateMessageUnsafe(args: ToolArguments = {}, guard?
   return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder, ...guard }));
 }
 
-async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge }: GuardedWriteOptions) {
+async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge, signal }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
   const { text, file_ids: fileIds } = args;
@@ -924,6 +926,7 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
     }, {
       expectedToken: ownership.sessionToken,
       verifiedAt: ownership.verifiedAt,
+      signal,
     });
   } catch (error) {
     const mapped = writeFailureResult(error, details);

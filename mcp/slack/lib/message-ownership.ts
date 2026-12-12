@@ -57,6 +57,10 @@ export const SLACK_WRITE_ERRORS = Object.freeze({
     message: "The Slack session changed after the ownership check, so the tool didn't send the change.",
     next_action: "Run slack_health_check to confirm the signed-in user, then call the tool again."
   },
+  request_cancelled: {
+    message: "The request was canceled before the Slack write was sent.",
+    next_action: "Read the message again if you still want to make the change."
+  },
   verification_expired: {
     message: "The verification expired before the write could be sent.",
     next_action: "Read the message again before retrying the write."
