@@ -22,7 +22,7 @@ import {
   ALLOWED_WORKFLOW_KINDS_LIST,
 } from "./workflow-store.ts";
 import { withRichMessageFields } from "./rich-message-fields.ts";
-import { isAuthDeath, lifeboatResponse } from "./lifeboat.ts";
+import { isAuthDeath, lifeboatResponse, type LifeboatState } from "./lifeboat.ts";
 import { withWriteLog } from "./write-log.ts";
 import { activityHandlers } from "./activity.ts";
 import {
@@ -43,10 +43,11 @@ import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
 type ToolArguments = Record<string, unknown>;
-export type WriteGuardContext = {
+type WriteGuardContext = {
   ownershipCache?: OwnershipCache;
   clientEditAge?: number;
 };
+export type ToolContext = WriteGuardContext & { lifeboat?: LifeboatState };
 type GuardedWriteOptions = WriteGuardContext & {
   ignoreAge: boolean;
   recorder: WriteRecorder;
@@ -201,7 +202,7 @@ export async function handleTokenStatus() {
 /**
  * Health check handler
  */
-export async function handleHealthCheck() {
+export async function handleHealthCheck(_args?: ToolArguments, context?: ToolContext) {
   const creds = loadTokensReadOnly();
   if (!creds) {
     return asMcpJson({
@@ -230,7 +231,7 @@ export async function handleHealthCheck() {
     // signal of token death — hand back recovery guidance, not a bare error.
     // lifeboatResponse keeps the shape identical across all three call sites.
     if (isAuthDeath(e)) {
-      return lifeboatResponse(e);
+      return lifeboatResponse(e, context?.lifeboat);
     }
     return asMcpJson({
       status: "error",
@@ -1339,6 +1340,6 @@ export const TOOL_HANDLERS = Object.freeze({
 
 // Dynamic names come from MCP clients, so only own registry entries are tools.
 export function lookupTool(name: string):
-  ((args?: ToolArguments, guard?: WriteGuardContext) => Promise<CallToolResult>) | undefined {
+  ((args?: ToolArguments, context?: ToolContext) => Promise<CallToolResult>) | undefined {
   return Object.hasOwn(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name as SlackToolName] : undefined;
 }

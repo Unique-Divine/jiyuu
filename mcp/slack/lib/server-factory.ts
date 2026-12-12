@@ -19,7 +19,7 @@ import { TOOLS } from "./tools.ts";
 import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "./admin-delete.ts";
 import {
   lookupTool,
-  type WriteGuardContext,
+  type ToolContext,
   SlackToolInputError,
   handleHealthCheck,
   handleListConversations,
@@ -113,6 +113,7 @@ type ServiceSessionInfo = {
   clientVersion: string | null;
   clientEditAge?: number;
   clientUpdateOptOut?: boolean;
+  clientNoUpsell?: boolean;
   newerServiceVersion?: string;
   requestSignal?: (id: string | number) => AbortSignal | undefined;
 };
@@ -172,14 +173,14 @@ export const mcpInfo = new SlackMcpInfo();
  * Run one tool call. The first successful result after the background update
  * check finds a newer release carries a one-line notice.
  */
-export async function callTool(request: Pick<CallToolRequest, "params">, info: JiyuuMcpInfo = mcpInfo, guard?: WriteGuardContext): Promise<CallToolResult> {
+export async function callTool(request: Pick<CallToolRequest, "params">, info: JiyuuMcpInfo = mcpInfo, context?: ToolContext): Promise<CallToolResult> {
   const result = request.params.name === MCP_INFO_TOOL.name
     ? await info.callTool()
-    : await dispatchTool(request, guard);
+    : await dispatchTool(request, context);
   return withUpdateNotice(result, info.notifier);
 }
 
-async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: WriteGuardContext): Promise<CallToolResult> {
+async function dispatchTool(request: Pick<CallToolRequest, "params">, context?: ToolContext): Promise<CallToolResult> {
   const { name, arguments: args } = request.params;
 
   try {
@@ -202,7 +203,7 @@ async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: Wr
         isError: true
       };
     }
-    return await handler(args, guard);
+    return await handler(args, context);
   } catch (error) {
     // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
     if (error instanceof SlackCredentialsMissing) return missingCredentialsResult();
@@ -215,7 +216,7 @@ async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: Wr
       return invalidArgument(error.field, error.message);
     }
     if (isAuthDeath(error)) {
-      return lifeboatResponse(error);
+      return lifeboatResponse(error, context?.lifeboat);
     }
     return {
       content: [{
@@ -234,7 +235,11 @@ async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: Wr
 
 export function createSlackServer(session?: ServiceSessionInfo) {
   const info = new SlackMcpInfo(session);
-  const guard: WriteGuardContext = { ownershipCache: new Map(), clientEditAge: session?.clientEditAge };
+  const context: ToolContext = {
+    ownershipCache: new Map(),
+    clientEditAge: session?.clientEditAge,
+    lifeboat: session && { lastLongFormAt: 0, noUpsell: session.clientNoUpsell },
+  };
   const server = new Server(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
@@ -317,7 +322,7 @@ export function createSlackServer(session?: ServiceSessionInfo) {
 
     switch (uri) {
       case "slack://workspace/info": {
-        const result = await handleHealthCheck();
+        const result = await handleHealthCheck(undefined, context);
         return {
           contents: [
             {
@@ -347,7 +352,7 @@ export function createSlackServer(session?: ServiceSessionInfo) {
 
   server.setRequestHandler(CallToolRequestSchema, (request, { requestId, signal }) => {
     info.notifier.start();
-    return slackRequestSignal.run(session?.requestSignal?.(requestId) ?? signal, () => callTool(request, info, guard));
+    return slackRequestSignal.run(session?.requestSignal?.(requestId) ?? signal, () => callTool(request, info, context));
   });
   return server;
 }

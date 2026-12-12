@@ -7,6 +7,7 @@ import { RELEASE_VERSION } from "./public-metadata.ts";
 export const SERVICE_URL = "http://localhost";
 export const CLIENT_VERSION_HEADER = "x-slack-mcp-client-version";
 export const CLIENT_UPDATE_OPT_OUT_HEADER = "x-slack-mcp-no-update-check";
+export const CLIENT_NO_UPSELL_HEADER = "x-slack-mcp-no-upsell";
 export const READY_TIMEOUT_MS = 45_000;
 
 export function servicePaths() {

@@ -144,6 +144,7 @@ function startDetached(paths: Paths) {
     const env = { ...process.env };
     delete env[EDIT_AGE_ENV];
     delete env.JIYUU_MCP_NO_UPDATE_CHECK;
+    delete env.SLACK_MCP_NO_UPSELL;
     delete env.INVOCATION_ID;
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, "serve"], {
       detached: true,

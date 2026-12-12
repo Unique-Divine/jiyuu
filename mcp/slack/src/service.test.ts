@@ -412,6 +412,50 @@ function fixtureWithCredentials() {
   return f;
 }
 
+test.skipIf(!encryptSecrets)("Slack auth recovery honors the client opt-out and throttles each session", async () => {
+  const f = fixtureWithCredentials();
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: () => Response.json({ ok: false, error: "token_revoked" }),
+  });
+  const entry = join(f.root, "auth-service.ts");
+  writeFileSync(entry, `
+    import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+    const request = fetch;
+    globalThis.fetch = (input, options) => request(
+      String(input).startsWith("https://slack.com/api/") ? ${JSON.stringify(provider.url.href)} : input, options,
+    );
+    await runService();
+  `);
+  f.command([], entry);
+  try {
+    await until(() => health(f.socket));
+    f.env.SLACK_MCP_NO_UPSELL = "1";
+    const optedOut = await f.connect();
+    delete f.env.SLACK_MCP_NO_UPSELL;
+    const other = await f.connect();
+    const recovery = async (client: Client, healthCheck = false) => {
+      const reply = await client.callTool(healthCheck
+        ? { name: "slack_health_check" }
+        : { name: "slack_conversations_history", arguments: { channel_id: "C000000001" } });
+      expect(reply.isError).toBe(true);
+      return JSON.parse((reply.content as { text: string }[])[0].text);
+    };
+
+    const first = await recovery(optedOut, true);
+    expect(first).toMatchObject({ code: "slack_auth_expired", throttled: false, self_fix: expect.any(String) });
+    expect(first.hosted_option).toBeUndefined();
+    const repeated = await recovery(optedOut);
+    expect(repeated).toMatchObject({ code: "slack_auth_expired", throttled: true });
+    expect(JSON.stringify(repeated)).not.toContain("mcp.revasserlabs.com");
+    expect(await recovery(other)).toMatchObject({
+      code: "slack_auth_expired", throttled: false, self_fix: expect.any(String), hosted_option: expect.any(String),
+    });
+  } finally {
+    await provider.stop(true);
+  }
+});
+
 test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after another chat receives a 429", async () => {
   const f = fixtureWithCredentials();
   const rateLimited = Promise.withResolvers<void>();
