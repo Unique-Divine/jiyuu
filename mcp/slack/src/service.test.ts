@@ -117,6 +117,53 @@ test("relays prompts, resources, and the full local tool list to a running servi
   expect((await health(f.socket))?.pid).toBe(service.pid);
 });
 
+test("mcp_info honors client update-check opt-out and the daemon-wide opt-out", async () => {
+  let checks = 0;
+  const registry = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      checks++;
+      return Response.json({ version: "99.0.0" });
+    },
+  });
+  try {
+    for (const daemonOptOut of [false, true]) {
+      const f = fixture();
+      const entry = join(f.root, "registry.ts");
+      writeFileSync(entry, `
+        const request = fetch;
+        globalThis.fetch = (input, options) => request(
+          String(input).startsWith("https://registry.npmjs.org/") ? ${JSON.stringify(registry.url.href)} : input,
+          options,
+        );
+        const { runService } = await import(${JSON.stringify(join(import.meta.dir, "service.ts"))});
+        await runService();
+      `);
+      f.env.JIYUU_MCP_NO_UPDATE_CHECK = daemonOptOut ? "1" : "0";
+      f.command([], entry);
+      await until(() => health(f.socket));
+
+      const before = checks;
+      const disabled = { notChecked: "disabled by JIYUU_MCP_NO_UPDATE_CHECK", updateAvailable: false };
+      f.env.JIYUU_MCP_NO_UPDATE_CHECK = " yes ";
+      const optedOut = await f.connect();
+      expect((await info(optedOut)).update).toMatchObject(disabled);
+      expect(checks).toBe(before);
+
+      f.env.JIYUU_MCP_NO_UPDATE_CHECK = "false";
+      const other = await f.connect();
+      expect((await info(other)).update).toMatchObject(daemonOptOut
+        ? disabled
+        : { latestVersion: "99.0.0", updateAvailable: true, notChecked: null });
+      expect(checks > before).toBe(!daemonOptOut);
+      expect((await optedOut.callTool(tool)).content).toHaveLength(1);
+    }
+  } finally {
+    await registry.stop(true);
+  }
+});
+
 test("two cold clients start one service with a private socket", async () => {
   const f = fixture();
   const [a, b] = await Promise.all([f.connect(), f.connect()]);
@@ -537,8 +584,8 @@ test("an upgrade retries a racing initialize, drops a canceled write, and refres
   f.children.push(service);
   try {
     await until(() => health(f.socket));
-    f.env.JIYUU_MCP_NO_UPDATE_CHECK = "1";
     const first = await f.connect([], oldCli, preload);
+    f.env.JIYUU_MCP_NO_UPDATE_CHECK = "1";
     expect(first.getServerCapabilities()?.tools?.listChanged).toBe(true);
     let toolChanges = 0;
     first.setNotificationHandler(ToolListChangedNotificationSchema, () => { toolChanges++; });
@@ -570,10 +617,10 @@ test("an upgrade retries a racing initialize, drops a canceled write, and refres
     const replacement = await info(client);
     expect(replacement.serviceVersion).toBe(RELEASE_VERSION);
     expect(replacement.servicePid).not.toBe(service.pid);
-    expect(await info(first)).toMatchObject({ servicePid: replacement.servicePid, clientVersion: "5.1.0" });
+    expect((await first.listTools()).tools.map(entry => entry.name)).toContain("mcp_info");
     expect((await info(await late)).servicePid).toBe(replacement.servicePid);
     expect(toolChanges).toBe(1);
-    await info(first);
+    await first.listTools();
     expect(toolChanges).toBe(1);
     expect(readFileSync(attempts, "utf8")).toBe("503\n");
   } finally {

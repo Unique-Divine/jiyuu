@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import {
-  CLIENT_VERSION_HEADER, errorCode, READY_TIMEOUT_MS, recordedServiceVersion, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
+  CLIENT_UPDATE_OPT_OUT_HEADER, CLIENT_VERSION_HEADER, errorCode, READY_TIMEOUT_MS, recordedServiceVersion, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
   socketDisappeared, socketMetadata,
 } from "../lib/service-paths.ts";
 
@@ -91,6 +91,8 @@ export async function runBridge() {
   const output = Bun.stdout.writer();
   const pending = new Map<Id, Pending>();
   const editAge = parseEditAge(process.env[EDIT_AGE_ENV]) ?? DEFAULT_MAX_AGE_HOURS;
+  const updatePreference = (process.env.JIYUU_MCP_NO_UPDATE_CHECK ?? "").trim().toLowerCase();
+  const updateOptOut = !["", "0", "false", "no"].includes(updatePreference);
   let initialize: Message | undefined;
   let initialized: Message | undefined;
   let serviceVersion: string | undefined;
@@ -119,6 +121,7 @@ export async function runBridge() {
       headers.set("mcp-protocol-version", session.protocol);
     } else {
       headers.set(EDIT_AGE_HEADER, String(editAge));
+      if (updateOptOut) headers.set(CLIENT_UPDATE_OPT_OUT_HEADER, "1");
     }
 
     let response: Response;

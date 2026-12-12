@@ -9,7 +9,7 @@ import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { createSlackServer } from "../lib/server-factory.ts";
 import { startSlackRuntime } from "../lib/server-runtime.ts";
 import {
-  acquireLock, CLIENT_VERSION_HEADER, recordedServiceVersion, serviceDirectory, servicePaths, socketListening, socketMetadata,
+  acquireLock, CLIENT_UPDATE_OPT_OUT_HEADER, CLIENT_VERSION_HEADER, recordedServiceVersion, serviceDirectory, servicePaths, socketListening, socketMetadata,
 } from "../lib/service-paths.ts";
 
 const DRAIN_TIMEOUT_MS = 30_000;
@@ -159,6 +159,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
               socketPath: paths.socket,
               clientVersion: version && parseVersion(version) ? version : null,
               clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
+              clientUpdateOptOut: request.headers.get(CLIENT_UPDATE_OPT_OUT_HEADER) === "1",
               newerServiceVersion,
               requestSignal: (id) => newSession.signalFor(id),
             });

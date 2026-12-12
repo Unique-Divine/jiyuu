@@ -30,6 +30,7 @@ import {
   JiyuuMcpInfo,
   MCP_INFO_INSTRUCTIONS,
   MCP_INFO_TOOL,
+  OPT_OUT_ENV,
   withUpdateNotice,
 } from "./jiyuuMcpInfo.ts";
 
@@ -110,6 +111,7 @@ type ServiceSessionInfo = {
   socketPath: string;
   clientVersion: string | null;
   clientEditAge?: number;
+  clientUpdateOptOut?: boolean;
   newerServiceVersion?: string;
   requestSignal?: (id: string | number) => AbortSignal | undefined;
 };
@@ -139,13 +141,15 @@ class SlackMcpInfo extends JiyuuMcpInfo {
     };
     super("slack", packageRoot, ["SLACK_"], {
       details: () => ({ ...connection, newerServiceVersion: session?.newerServiceVersion }),
-      startup: () => updateCheck ??= checkForUpdate(PUBLIC_METADATA.packageName, SERVER_VERSION),
+      startup: () => session?.clientUpdateOptOut
+        ? Promise.resolve(null)
+        : updateCheck ??= checkForUpdate(PUBLIC_METADATA.packageName, SERVER_VERSION),
     });
   }
 
   override async callTool(env = process.env) {
     const [report, credentials] = await Promise.all([
-      super.callTool(env),
+      super.callTool(this.session?.clientUpdateOptOut ? { ...env, [OPT_OUT_ENV]: "1" } : env),
       this.session ? probeCredentialStatus() : credentialStatus(),
     ]);
     const text = JSON.stringify({
