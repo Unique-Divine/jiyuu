@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import {
-  CLIENT_VERSION_HEADER, errorCode, READY_TIMEOUT_MS, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
+  CLIENT_VERSION_HEADER, errorCode, READY_TIMEOUT_MS, recordedServiceVersion, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
   socketDisappeared, socketMetadata,
 } from "../lib/service-paths.ts";
 
@@ -175,6 +175,12 @@ export async function runBridge() {
           await replay.body?.cancel();
           if (serviceVersion !== version) {
             send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+          }
+        }
+        if (serviceVersion !== version) {
+          const newest = recordedServiceVersion(paths.newestVersion);
+          if (newest && newest !== version && (await import("../lib/jiyuuMcpInfo.ts")).isNewer(newest, version)) {
+            console.error(`Slack MCP is running ${version}. This run directory previously served newer version ${newest}.`);
           }
         }
         serviceVersion = version;

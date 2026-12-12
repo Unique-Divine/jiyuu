@@ -263,6 +263,33 @@ async function copyOlderRelease(root: string) {
   return { old, oldCli: join(old, "src", "cli.ts") };
 }
 
+test("an older bridge recovering from a crash reports the newest service version", async () => {
+  const f = fixture();
+  const { oldCli } = await copyOlderRelease(f.root);
+  const newer = f.command(["serve"]);
+  await until(() => health(f.socket));
+  const client = new Client({ name: "older-bridge-test", version: "1.0.0" });
+  f.clients.push(client);
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--no-env-file", oldCli],
+    env: f.env,
+    stderr: "pipe",
+  });
+  let stderr = "";
+  transport.stderr!.on("data", chunk => { stderr += String(chunk); });
+  await client.connect(transport);
+  expect((await info(client)).servicePid).toBe(newer.pid);
+
+  newer.kill("SIGKILL");
+  await newer.exited;
+  expect(await info(client)).toMatchObject({
+    mode: "service", serviceVersion: "5.1.0", newerServiceVersion: RELEASE_VERSION,
+  });
+  await until(() => stderr.includes(`previously served newer version ${RELEASE_VERSION}`));
+  expect(readFileSync(join(f.run, "newest-version"), "utf8").trim()).toBe(RELEASE_VERSION);
+});
+
 test("an upgrade retries a racing initialize, drops a canceled write, and refreshes tools", async () => {
   const f = fixture();
   const { old, oldCli } = await copyOlderRelease(f.root);

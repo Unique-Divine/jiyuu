@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -19,6 +19,7 @@ export function servicePaths() {
     run,
     socket: join(run, "mcp.sock"),
     log: join(run, "service.log"),
+    newestVersion: join(run, "newest-version"),
     systemdEntry: join(run, "systemd-entry.ts"),
   };
 }
@@ -90,6 +91,20 @@ export function openPrivateFile(path: string, flags: number) {
     throw new Error(`Slack MCP file must be private and owned by you: ${path}`);
   }
   return fd;
+}
+
+export function recordedServiceVersion(path: string) {
+  let fd: number | undefined;
+  try {
+    fd = openPrivateFile(path, constants.O_RDONLY);
+    const buffer = Buffer.alloc(129);
+    const length = readSync(fd, buffer);
+    if (length > 0 && length < buffer.length) return buffer.toString("utf8", 0, length).trim();
+  } catch {
+    // Version history is advisory.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 const flockSignature = { flock: { args: ["int", "int"], returns: "int" } } as const;

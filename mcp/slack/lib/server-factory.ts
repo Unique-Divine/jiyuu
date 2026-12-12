@@ -110,6 +110,7 @@ type ServiceSessionInfo = {
   socketPath: string;
   clientVersion: string | null;
   clientEditAge?: number;
+  newerServiceVersion?: string;
 };
 
 function createMcpInfo(session?: ServiceSessionInfo) {
@@ -125,6 +126,7 @@ function createMcpInfo(session?: ServiceSessionInfo) {
       const credentials = credentialStatus();
       return {
         ...connection,
+        newerServiceVersion: session?.newerServiceVersion,
         credentials: credentials.available ? credentials : {
           ...credentials,
           status: credentials.error ? "unreadable" : "missing",

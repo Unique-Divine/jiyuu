@@ -1,4 +1,4 @@
-import { chmodSync, unlinkSync } from "node:fs";
+import { chmodSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { isInitializeRequest, isJSONRPCRequest, JSONRPCMessageSchema, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
@@ -9,12 +9,27 @@ import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { createSlackServer } from "../lib/server-factory.ts";
 import { startSlackRuntime } from "../lib/server-runtime.ts";
 import {
-  acquireLock, CLIENT_VERSION_HEADER, serviceDirectory, servicePaths, socketListening, socketMetadata,
+  acquireLock, CLIENT_VERSION_HEADER, recordedServiceVersion, serviceDirectory, servicePaths, socketListening, socketMetadata,
 } from "../lib/service-paths.ts";
 
 const DRAIN_TIMEOUT_MS = 30_000;
 const SESSION_IDLE_MS = 30 * 60_000;
 const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+
+function rememberVersion(path: string) {
+  const previous = recordedServiceVersion(path);
+  if (previous && isNewer(previous, RELEASE_VERSION)) return previous;
+  if (previous === RELEASE_VERSION) return;
+  const temporary = `${path}.${crypto.randomUUID()}`;
+  try {
+    writeFileSync(temporary, RELEASE_VERSION + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+  } catch {
+    console.error("Slack MCP could not record the service version.");
+  } finally {
+    try { rmSync(temporary, { force: true }); } catch {}
+  }
+}
 
 export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdleMs = SESSION_IDLE_MS } = {}) {
   const paths = servicePaths();
@@ -23,6 +38,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
   const conflict = "Slack MCP service is already running or starting";
   const release = await acquireLock(join(paths.run, "serve.lock"), performance.now(), conflict);
   let stopRuntime: (() => void) | undefined;
+  let newerServiceVersion: string | undefined;
   let listener: Bun.Server<undefined> | undefined;
   let socket: ReturnType<typeof socketMetadata>;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -138,6 +154,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
               socketPath: paths.socket,
               clientVersion: version && parseVersion(version) ? version : null,
               clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
+              newerServiceVersion,
             });
             const transport = new WebStandardStreamableHTTPServerTransport({
               sessionIdGenerator: () => crypto.randomUUID(),
@@ -167,6 +184,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdl
     }
     socket = socketMetadata(paths.socket);
     chmodSync(paths.socket, 0o600);
+    newerServiceVersion = rememberVersion(paths.newestVersion);
     console.error(`Slack MCP service v${RELEASE_VERSION} listening at ${paths.socket}`);
     await stopped.promise;
   } finally {
