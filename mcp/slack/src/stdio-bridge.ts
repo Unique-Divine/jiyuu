@@ -170,8 +170,8 @@ export async function runBridge() {
         }
         const session = { id, protocol };
         if (initialized) {
-          const replay = await exchange(initialized, session, signal);
-          await replay.body?.cancel();
+          void exchange(initialized, session, signal)
+            .then(response => response.body?.cancel()).catch(() => {});
           if (serviceVersion !== version) {
             send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
           }
@@ -213,7 +213,8 @@ export async function runBridge() {
       if (attempt > 0 && message === initialized) return; // connect already replayed it.
       if (request) request.sending = session;
       try {
-        const response = await exchange(message, session);
+        const signal = message === initialized ? AbortSignal.timeout(READY_TIMEOUT_MS) : undefined;
+        const response = await exchange(message, session, signal);
         for await (const reply of messages(response)) {
           if (!request?.canceled) send(reply);
         }
@@ -288,8 +289,8 @@ export async function runBridge() {
       // If readiness is still pending, connect() must not replay this first notification.
       handshake = handshake.then(() => {
         initialized = message;
-        return relay(message);
-      }).catch(() => {});
+        void relay(message).catch(() => {});
+      });
       return;
     }
     const id = message.method !== undefined && isId(message.id) ? message.id : undefined;

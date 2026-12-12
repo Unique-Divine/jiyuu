@@ -275,6 +275,52 @@ test("initialize retries an expired health probe on the same socket", async () =
   }
 });
 
+test("initial and replayed initialized acknowledgements do not block tools/list", async () => {
+  const backend = fixture();
+  backend.command(["serve"]);
+  await until(() => health(backend.socket));
+
+  const f = fixture();
+  mkdirSync(f.run, { recursive: true, mode: 0o700 });
+  const acknowledge = Promise.withResolvers<void>();
+  let initialized = 0;
+  let forgetSession = false;
+  const peer = Bun.serve({
+    unix: f.socket,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const body = request.method === "POST" ? await request.text() : undefined;
+      const method = path === "/mcp" && body ? JSON.parse(body).method : undefined;
+      if (method === "tools/list" && forgetSession) {
+        forgetSession = false;
+        return new Response(null, { status: 404 });
+      }
+      const response = await fetch(`http://localhost${path}`, {
+        unix: backend.socket, method: request.method, headers: request.headers, body,
+      });
+      if (method === "notifications/initialized") {
+        initialized++;
+        await acknowledge.promise;
+      }
+      return response;
+    },
+  });
+  chmodSync(f.socket, 0o600);
+  try {
+    const client = await f.connect();
+    await until(() => initialized === 1);
+    expect((await client.listTools(undefined, { timeout: 1_000 })).tools.length).toBeGreaterThan(0);
+    forgetSession = true;
+    expect((await client.listTools(undefined, { timeout: 1_000 })).tools.length).toBeGreaterThan(0);
+    await until(() => initialized === 2);
+    await client.close();
+  } finally {
+    acknowledge.resolve();
+    await peer.stop(true);
+    rmSync(f.socket, { force: true });
+  }
+});
+
 test("a slow credential status probe leaves health and initialize responsive", async () => {
   const f = fixture();
   const started = join(f.root, "probe-started");
