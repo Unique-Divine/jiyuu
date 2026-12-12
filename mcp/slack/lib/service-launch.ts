@@ -13,6 +13,7 @@ import {
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 const UNIT = "slack-mcp.service";
+const MANAGED_SOCKET_WAIT_MS = 2_000;
 type Paths = ReturnType<typeof servicePaths>;
 
 function unitPath() {
@@ -208,7 +209,7 @@ export async function connectOrStart(paths: Paths, deadline: number) {
   try {
     let status = await serviceStatus(paths);
     if (await usable(status)) return;
-    let managed = await installed(paths, deadline);
+    const managed = await installed(paths, deadline);
     let logs = managed ? `journalctl --user -u ${UNIT}` : paths.log;
     if (managed) await pointUnitAtClient(paths);
     let replacing: ServiceStatus | undefined;
@@ -231,26 +232,30 @@ export async function connectOrStart(paths: Paths, deadline: number) {
     }
 
     let exited = false;
+    let managedSocketDeadline: number | undefined;
+    function launchDetached(reason?: string) {
+      if (reason) console.error(`Slack MCP ${reason}. Trying detached startup.`);
+      logs = paths.log;
+      try {
+        void startDetached(paths).then(() => { exited = true; });
+      } catch {
+        throw new Error(`Slack MCP could not launch the detached service. See ${logs}`);
+      }
+    }
+
     if (managed) {
       try {
         if (replacing) await waitForManagedExit(replacing, deadline);
         if (await usable(await serviceStatus(paths))) return;
         await systemctl(["start", UNIT], systemdTimeout(deadline),
           `Slack MCP could not start the user unit. See ${logs}`);
+        managedSocketDeadline = Math.min(performance.now() + MANAGED_SOCKET_WAIT_MS, deadline - 1_000);
       } catch (error) {
         if (performance.now() >= deadline) throw error;
-        console.error("Slack MCP could not start the user unit. Trying detached startup.");
-        managed = false;
-        logs = paths.log;
+        launchDetached("could not start the user unit");
       }
-    }
-    if (!managed) {
-      try {
-        const finished = startDetached(paths);
-        void finished.then(() => { exited = true; });
-      } catch {
-        throw new Error(`Slack MCP could not launch the detached service. See ${logs}`);
-      }
+    } else {
+      launchDetached();
     }
 
     while (performance.now() < deadline) {
@@ -258,6 +263,10 @@ export async function connectOrStart(paths: Paths, deadline: number) {
       if (await usable(status)) return;
       if (status && !status.draining) {
         throw new Error(`Slack MCP started an older service version ${status.version}. See ${logs}`);
+      }
+      if (managedSocketDeadline !== undefined && performance.now() >= managedSocketDeadline) {
+        managedSocketDeadline = undefined;
+        launchDetached("user unit started without opening its socket");
       }
       if (exited && !await serviceLockHeld(paths)) throw new Error(`Slack MCP service exited before opening its socket. See ${logs}`);
       await Bun.sleep(40);

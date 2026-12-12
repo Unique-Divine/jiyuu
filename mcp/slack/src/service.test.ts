@@ -673,6 +673,15 @@ esac
   ]);
 });
 
+test.skipIf(process.platform !== "linux")("a successful systemctl start falls back if the unit never binds", async () => {
+  const f = fixture();
+  const { calls } = systemdFixture(f, 'if [ "$2" = is-enabled ]; then echo enabled; fi');
+  expect(await f.command(["service", "install"]).exited).toBe(0);
+  expect((await info(await f.connect())).mode).toBe("service");
+  expect(existsSync(join(f.run, "service.log"))).toBe(true);
+  expect(calls().at(-1)).toBe("--user start slack-mcp.service");
+});
+
 test.skipIf(process.platform !== "linux")("a managed upgrade waits for the old invocation and leaves a live replacement running", async () => {
   const f = fixture();
   const previous = "123456789abcdef0123456789abcdef0";
