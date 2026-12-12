@@ -1,21 +1,25 @@
 # Sai CLI
 
-Use this page to run `sai` commands. For trades, also read
+Use this page to run `sai` commands. See the [open-sai CLI guide](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli.md)
+for the full command reference. For live trades, read
 [trading-safety.md](trading-safety.md). When Sai MCP tools are available,
 prefer them and read [mcp.md](mcp.md).
 
 Use `sai --help` to list the commands. Put global options before the command.
 
 ```bash
-sai --json market prices
-sai --json account overview --as 0x0000000000000000000000000000000000000001
+sai market prices
+sai --as 0x0000000000000000000000000000000000000001 account overview
 ```
 
-`--json` prints JSON. Authenticated commands use `--as ADDR` to select
-a connected account. Account reads can use a public address without a session.
-Supply a command when invoking Sai from an agent. A bare `sai` opens a shell.
+Data commands print JSON by default. Use `--text` for terminal output.
+Some commands, including `doctor`, `config get`, and `logs tail`, need
+`--json` to select machine-readable output. See the [native CLI output guide](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md).
+Use `--as ADDR` to select a connected account for authenticated commands.
+Account reads can use a public address without a session. A bare `sai`
+opens an interactive prompt. Supply a command when invoking Sai from an agent.
 
-Use `sai market list` to see the symbol, market ID, collateral token, and
+Use `sai --text market list` to see the symbol, market ID, collateral token, and
 price. The `trade open --market` option accepts a case-insensitive symbol
 such as `BTC` or a numeric ID. If a symbol matches multiple market IDs,
 choose the ID from the table.
@@ -23,15 +27,15 @@ choose the ID from the table.
 ## Read Markets and Accounts
 
 ```bash
-sai --json market list
-sai --json market prices
-sai --json account positions 0x0000000000000000000000000000000000000001
-sai --json account balances 0x0000000000000000000000000000000000000001
-sai --json account history 0x0000000000000000000000000000000000000001
-sai --json watch price 3
+sai market list
+sai market prices
+sai account positions 0x0000000000000000000000000000000000000001
+sai account balances 0x0000000000000000000000000000000000000001
+sai account history 0x0000000000000000000000000000000000000001
+sai watch price 3
 ```
 
-- `market list` returns Keeper's borrowing markets. The `market prices` command
+- `market list` returns Keeper's borrowing markets in `perp.borrowings`. The `market prices` command
   and MCP tool `market_prices` return indexed prices. The
   `lastUpdatedBlock.block_ts` field is `string | null`. A `null` timestamp means
   the block time is unknown. The `lastUpdatedBlock.block` field still reports
@@ -74,7 +78,7 @@ flag with value `true`. The flags are `txHashInvalid`,
 Use `outcome` and `localStatus` when present. If both are absent, read the
 latest row's `lifecycleStep` and `execActor` together. A server `exec_pass`
 confirms the intent succeeded. Matching trade history can arrive later.
-[Keeper lifecycle and actor mapping](https://github.com/SaiDotFun/open-sai/blob/main/cli/sai_cli/core/intent-outcomes.md#keeper-intent-outcomes)
+[Keeper lifecycle and actor mapping](https://github.com/SaiDotFun/open-sai/blob/main/docs/intent-outcomes.md)
 
 On an intent error, `errorCode` keeps recognized codes such as
 `wallet_rejected` and `rpc_submission_failed`. Sai uses `KEEPER_ERROR`
@@ -90,24 +94,24 @@ Trading needs a Sai session. When the person asks you to connect Sai:
    selected, connected wallet with an active trading session. Ask them to
    check the expiry and click **Copy session token**. If they can't use the
    button, they can sign in with a Foundry keystore as described below.
-2. Run `sai --json --endpoint https://sai-keeper.nibiru.fi/query auth import`
-   without a terminal. The command reads the clipboard, stores the token,
-   and prints `addr`, `expiresAt`, and `endpoint`. It tries to clear the
-   clipboard if it still holds the token.
-3. If your commands run in a pseudo-terminal, `auth import` shows a hidden
-   prompt instead. Send only an empty line, which makes it read the
-   clipboard.
-4. If it reports that no clipboard command works, as over SSH, ask the person
-   to run the dialog's `sai auth import` command in their own terminal. They
-   can paste the token at the hidden prompt or press Enter to read the
-   clipboard.
+2. Ask the person to run the dialog's account-bound import command in their
+   own terminal. For mainnet, it has this form with their wallet address in
+   place of `ADDR`.
+
+   ```bash
+   sai --endpoint https://sai-keeper.nibiru.fi/query auth import --addr ADDR
+   ```
+
+3. At the hidden prompt, the person can paste the token or press Enter to
+   read their clipboard. Sai checks the token against `--addr` before
+   storing the session and reports `addr`, `expiresAt`, and `endpoint`.
 
 Never ask the person to paste the token into the chat. `auth import` does not
 accept the token as an argument, environment variable, or piped input.
 
 The import command pins Mainnet for that invocation only. Check the session
-with `sai --endpoint https://sai-keeper.nibiru.fi/query auth status`. Later CLI
-commands and any MCP server using the session must target the same Keeper
+with `sai --endpoint https://sai-keeper.nibiru.fi/query --as ADDR auth status`.
+Later CLI commands and any MCP server using the session must target the same Keeper
 endpoint. To save Mainnet as the default, run
 `sai config set keeper.endpoint https://sai-keeper.nibiru.fi/query`.
 Update any conflicting `--endpoint` or `SAI_ENDPOINT` overrides and restart
@@ -131,25 +135,28 @@ Once connected, commands need no prompt until the session expires.
 | `sai auth logout [ADDR]` | Remove one account, by default the active one. |
 
 Status, list, doctor, and the overview warn with less than three days left.
-Ask the person to renew in their terminal if the key prompts for a
-password. For an imported session, ask them to copy a fresh Sai Web token
-and run `sai auth import`. For an older keystore session without a saved key
-name, ask them to run `sai auth login NAME` once.
+Get the renewal command and any guidance from `auth status` for the account
+and Keeper endpoint in use. Ask the person to run that command in their own
+terminal. For an imported session, the guidance asks them to copy a fresh
+Sai Web token. For a keystore session without a saved key name, the person
+supplies their Foundry key name.
 
 Each sign-in adds an account and makes it active. If the person asks what the
 token is, tell them:
 
 - It is the same session token Sai Web keeps in the browser.
 - It lasts as long as Keeper issues it, 30 days in production.
-- Anyone with the token can trade with their Sai Balance and request
-  one-click withdrawals of idle funds. Those withdrawals can only go to
-  the wallet that owns the session. Keep the token out of clipboard sync,
-  chats, and shared notes.
+- The token authorizes trades and one-click withdrawals of idle funds
+  through Keeper. Those withdrawals go to the wallet that owns the session.
+  Use Sai Web for live withdrawals. The CLI has no live withdrawal command.
+  Keep the token out of clipboard sync, chats, and shared notes.
 - Keeper cannot revoke it. `sai auth logout` deletes only the local copy, and
   signing out of Sai Web does not sign out the CLI.
 
-The CLI stores sessions in `~/.sai/trader/sessions.json` with mode 0600,
-encrypted with a key built into the CLI, and never prompts for a passphrase.
+The CLI stores sessions under `$SAI_HOME/trader/sessions.json`, which
+defaults to `~/.sai/trader/sessions.json`. It uses mode `0600` on Unix and
+a restricted ACL on Windows. The CLI encrypts the store with a built-in key
+and opens it without a passphrase prompt.
 If it reports a passphrase-encrypted session from an older version, ask the
 person to sign in again.
 
@@ -159,8 +166,9 @@ Settings live in file `~/.sai/config.toml`, or under `$SAI_HOME` when that
 variable is set. The MCP server reads the same file.
 
 ```bash
-sai --json config list
+sai config list
 sai config get keeper.endpoint
+sai --json config get keeper.endpoint
 sai config unset keeper.endpoint
 ```
 
@@ -169,14 +177,15 @@ sai config unset keeper.endpoint
 | `keeper.endpoint` | Keeper GraphQL HTTP endpoint | `SAI_ENDPOINT` | `--endpoint` |
 | `keeper.ws_endpoint` | Keeper WebSocket endpoint. Unset derives it from `keeper.endpoint`. | `SAI_WS_ENDPOINT` | `--ws-endpoint` |
 | `lcd.endpoint` | Nibiru REST endpoint for margin and partial-close reads | `SAI_LCD_ENDPOINT` | `--lcd-endpoint` |
-| `update.auto` | `true` (default): sai installs new releases by itself, about once a day. `false`: it only says a release is available. | `SAI_UPDATE_AUTO` | |
-| `logs.enabled` | `true` (default): record commands, tool calls, and requests under `~/.sai/logs`. | `SAI_LOG` | |
+| `update.auto` | `true` installs updates automatically. `false` only reports that an update is available. Default `true`. | `SAI_UPDATE_AUTO` | |
+| `logs.enabled` | Record commands, tool calls, and requests under `$SAI_HOME/logs`, default `~/.sai/logs`. Default `true`. | `SAI_LOG` | |
 | `logs.keep_days` | Days of log files to keep. Default `14`. | `SAI_LOG_KEEP_DAYS` | |
+| `paper.*` | Run `sai config list --paper` for the [paper settings and defaults](workflows/paper-trading.md#start-a-paper-run). | | |
 
 A flag overrides a variable, which overrides the file, which overrides the
 mainnet default. `config list` shows each key's value and its source: `flag`,
 `env`, `file`, `default`, `derived`, or `invalid`. `invalid` marks a `logs.*`
-value sai could not read, which turns logging off. Change settings with `sai config set`
+value Sai could not read, which turns logging off. Change settings with `sai config set`
 and `sai config unset`. Do not edit the file or an MCP client's config by
 hand.
 
@@ -190,13 +199,16 @@ its chain differs from Keeper's. To use Testnet2, set both:
 sai config set keeper.endpoint https://sai-keeper.testnet-2.nibiru.fi/query
 sai config set lcd.endpoint https://lcd.testnet-2.nibiru.fi
 sai config unset keeper.ws_endpoint
-sai --json config list
+sai config list
 ```
 
 Unsetting `keeper.ws_endpoint` lets the CLI derive it from the Keeper
-endpoint. If `config list` shows `keeper.ws_endpoint` or another key with
-source `env` or `flag`, that override still wins; tell the person which
-variable to change. To return to mainnet, `sai config unset` both keys.
+endpoint. To return to mainnet, run `sai config unset keeper.endpoint` and
+`sai config unset lcd.endpoint`. Unset `keeper.ws_endpoint` too if it has a
+file override. If `config list` still shows `keeper.ws_endpoint` with source
+`env` or `flag`, remove the `SAI_WS_ENDPOINT` variable or `--ws-endpoint` flag
+from the launch command. Clear any conflicting HTTP or LCD overrides and
+restart the MCP client to apply the settings.
 
 A session is bound to the Keeper endpoint it was issued for. After changing
 `keeper.endpoint`, the person signs in again for that network.
@@ -236,9 +248,9 @@ It redacts session tokens. Use the logs to diagnose failures and timeouts.
 
 ```bash
 sai --json logs tail -n 50
-sai --json logs tail -n 50 --surface mcp
-sai --json logs tail --event intent
-sai --json logs tail --event keeper.request
+sai logs tail -n 50 --surface mcp
+sai logs tail --event intent
+sai logs tail --event keeper.request
 sai logs path
 ```
 
@@ -264,7 +276,7 @@ sai logs path
 | `keeper.request` | `operation`, `status`, `httpStatus`, `keeperErrors` |
 | `intent.status` | `intentKey`, `previous`, `status` |
 
-Every line carries `ts`, `surface`, `event`, and `runId`. `runId` is one id
+Every line carries `ts`, `surface`, `event`, and `runId`. `runId` is one ID
 per process, so it ties the lines of one command together. Lines written
 during an MCP tool call also carry `tool` and `callId`; filter on `callId` to
 follow one call from `mcp.tool_call` to `mcp.tool_result`. To follow one
@@ -282,65 +294,43 @@ logging off or delete log files unless the person asks.
 
 ```bash
 sai --version
-sai --json update --check
+sai update --check
 sai update
 ```
 
-- `sai update` installs the latest release over the current install. The
-  `sai` path and everything under `~/.sai` stay the same, so MCP
-  registrations keep working. If a step fails, the previous version stays.
+- For a managed native install, `sai update` replaces the executable behind
+  the stable launcher. MCP registrations can keep using that launcher path.
+  For an extracted binary, replace it with the latest release binary. For a
+  source build, rebuild and replace it from the desired source revision.
 - `sai update --check` only reports the installed and latest versions.
-- sai also updates by itself. With `update.auto` at its default `true`, a
-  command a person runs in a terminal starts an update in the background at
-  most once a day. With `update.auto` set to `false`, sai only says a release
-  is available.
-- A command run with `--json`, or without a terminal, never starts an update.
-  Commands an agent runs therefore do not update sai by themselves. Run `sai
-  update` when the person asks for the update.
-- After an update, ask the person to restart or reconnect their agent client.
-  A running MCP server keeps the old code until then; tool `mcp_info` reports
-  `restartNeeded`.
-- Pass along any explicit Claude Code repair command in the update result or
-  background notice.
-- `sai update` only updates a `uv tool install` of a release or of the
-  official Git source. A checkout, a `uvx` run, or another install gets a
-  note and exit code 3. Follow the note.
+- With `update.auto` at its default `true`, eligible terminal commands check
+  for and install updates in the background, at most once a day. With
+  `update.auto` set to `false`, Sai only reports that a release is available.
+  Use `sai update` for an explicit update.
+- Restart or reconnect the MCP client to load the new code. If an update or
+  doctor reports a stale registration, follow the [MCP repair instructions](mcp.md#register-the-server).
 
 ## This Skill
 
-`sai --skill` prints the `SKILL.md` packaged with the installed CLI. A CLI
-that lists `skill` in `sai --help` also has:
+Use the [skill's main page](SKILL.md#copies-of-this-skill) to choose between
+the packaged and latest copies. These commands read a page, inspect the
+source, and install the skill.
 
 ```bash
 sai skill show --page mcp
-sai --json skill source
+sai skill source
 sai skill install
 ```
 
-- `sai skill show` prints the packaged `SKILL.md` offline. Use `--page NAME`
-  for a child page.
-- `sai skill source` reports the packaged path and source commit.
+- For a packaged child page, `--page` accepts a short name such as `mcp`.
+  With `--ref REF`, give its path in the skill directory, such as
+  `sai skill show --ref main --page workflows/paper-trading`.
+- `sai skill source` writes the packaged files to the user cache and reports
+  the path, source commit, and `urls.pinned` and `urls.latest` in JSON.
 - `sai skill install` copies the whole skill into `~/.agents/skills/sai`, or
   into `--dir DIR`. It refuses to replace a symlink or a copy that differs
-  unless given `--force`. Ask the person before using `--force`.
-
-The native CLI in sai 0.4.0 or later supports these forms:
-
-```bash
-sai skill source --json
-sai skill show --page cli --ref main
-sai skill install --ref main
-```
-
-The JSON fields `urls.pinned` and `urls.latest` link to the source folder
-and pages at the synced commit and at `main`. With `show --ref REF`,
-give the page's path in the skill directory, such as `references/contracts`.
-Use `main` for the latest copy, or pass a tag or commit. With
-`install --ref REF`, the CLI downloads up to 64 files and 1 MiB.
-
-If `sai skill` answers "No such command", the installed CLI predates it. Use
-`sai --skill`, and read the child pages in the
-[skill's repository](https://github.com/Unique-Divine/jiyuu/tree/main/ai-skills/sai).
+  unless given `--force`. Ask the person before using `--force`. Pass
+  `--ref main` to install the latest copy, or pass a tag or commit.
 
 ## Trade Commands
 
@@ -357,8 +347,7 @@ steps.
 
 ## Paper Trading
 
-Put `paper` in front of a `trade`, `account`, or `intent` command to use a
-simulated balance with live mainnet prices. For example,
-`sai paper trade open ...` requires no sign-in and sends nothing on chain.
-The [paper trading workflow](workflows/paper-trading.md) covers runs,
-simulated fills, results, and the paper engine.
+Start with `sai paper init`, then use `sai paper trade open` with a simulated
+balance and public Keeper prices. Paper needs no sign-in. Follow the
+[paper trading workflow](workflows/paper-trading.md) for order flags, fills,
+and reports.

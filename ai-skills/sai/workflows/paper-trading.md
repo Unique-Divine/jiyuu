@@ -1,96 +1,67 @@
 # Paper Trading
 
-Paper trading runs a strategy on live mainnet prices without risking funds.
-Command `sai paper` needs `sai` 0.3.0 or later. Check with `sai --version`.
+Paper trading uses public Keeper prices and a simulated balance. The local
+engine fills orders without signing or sending transactions on chain.
 
-- Prices come from mainnet Sai Keeper oracle writes, whatever Keeper or LCD
-  endpoint the person has configured.
-- A local paper engine fills orders on this machine. Nothing is signed,
-  nothing is sent on chain, and no session token is read.
-- Every paper event goes into one append-only journal,
-  `$SAI_HOME/paper/journal.jsonl`, which defaults to
-  `~/.sai/paper/journal.jsonl`. Each line names its `account` and `runId`.
-- Every paper response carries `"mode": "paper"`, the `account`, and the
-  `runId`.
+## Start a Paper Run
 
-## Accounts and Runs
-
-Paper trading uses the account selection that live commands use: global
-`--as ADDR`, then the active account from `sai auth use`. With no connected
-account, paper runs as the identity `local`, so a person can try it without a
-wallet. An expired session works, since paper never loads the token.
-
-A paper run is one simulated balance with its own starting capital and relay
-delay. Reports cover the current run unless a command takes `--run` or
-`--all-runs`.
+Start a run with command `sai paper init` before submitting a paper trade.
+Use the custom-capital form instead when you want to set the starting balance
+or relay delay. Once a run exists, use `paper reset` to settle it and start
+another. The old run stays in the journal.
 
 ```bash
-sai paper init                       # start the first run
-sai paper init --capital-usd 5000 --relay-delay-blocks 3
-sai paper fund 500                   # add simulated USDC
-sai paper withdraw 200               # remove available cash
-sai paper reset                      # settle this run and start another
-sai --json paper runs                # every run on this account
-sai config list --paper              # paper settings
+sai --as local paper init
+# Alternatively, for the first run:
+# sai --as local paper init --capital-usd 5000 --relay-delay-blocks 3
+sai --as local paper runs
 ```
 
-- `init` is optional. The first paper trade on an account with no run starts
-  one with the defaults.
-- `reset` settles the current run and starts a new one. The old run stays in
-  the journal.
-- `fund` and `withdraw` are journal events, so a top-up does not count as
-  profit.
-- `sai config list --paper` shows the paper settings. The defaults for
-  `paper.capital_usd` and `paper.relay_delay_blocks` are 10000 and 2.
-  Use `sai config set paper.relay_delay_blocks 3` to change the delay for
-  the next run. Each run records its starting capital and relay delay in
-  its `run_started` event.
-- The engine reads `paper.engine_idle_minutes` (default 30) at startup.
-  A running engine keeps that timeout even if you change the setting or
-  reset the paper run.
+Paper trades require no sign-in, preview, or digest. Use `--as local` for a
+standalone simulation. It bypasses the account store. Without that option,
+Sai may read the store to resolve the active or explicitly selected EVM
+account. Sai uses `local` by default only when the store contains no accounts.
+If the store has accounts and none is active, pass `--as ADDR` or `--as local`.
+Paper makes public requests even when you select a connected account.
+
+Keeper HTTP supplies the price snapshot, and the engine uses the configured
+Keeper HTTP and WebSocket endpoints. Sai reads chain parameters through the
+selected LCD. Mainnet is the default. Keep Keeper and LCD on the same chain
+and use a separate `SAI_HOME` profile for each network. Runs are keyed by
+account and run ID.
+
+A run starts with its own simulated balance and relay delay. Reports cover
+that run unless you select another with a supported `--run` or `--all-runs`
+option. Commands `paper fund` and `paper withdraw` record cash flows
+separately from profit.
+
+Run `sai config list --paper` to see the settings. Defaults are
+`paper.capital_usd = 10000`, `paper.relay_delay_blocks = 2`, and
+`paper.engine_idle_minutes = 30`. Use `sai config set paper.relay_delay_blocks 3`
+to change the default for the next run. The engine reads its idle timeout
+when it starts.
+
+Finite JSON success records include `mode: "paper"`, `account`, and
+`runId`, which can be null. CLI failures can return just an error envelope.
+See the [native CLI output guide](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md).
 
 ## Placing Paper Trades
 
-Put `paper` in front of a live `trade`, `account`, or `intent` command:
+Use `sai paper trade open --help` and the help for each paper trade command
+to check its flags. For `open`, use `--price` as the limit or stop trigger.
+A market order gets its reference price from Keeper, with newer recorded
+oracle writes used when available. Pass `--reason TEXT` to record why you
+placed or changed an order.
 
-| Live | Paper |
-| --- | --- |
-| `sai trade open ...` | `sai paper trade open ...` |
-| `sai account positions` | `sai paper account positions` |
-| `sai intent wait ...` | `sai paper intent wait ...` |
+The CLI returns after journaling the request and ensuring the engine is
+running. Add `--wait` to poll for a terminal outcome for up to 60 seconds.
+Some changes, including TP/SL, leverage, margin, and order cancellation,
+can finish immediately. Use `sai paper intent wait KEY --timeout N` to
+wait up to `N` seconds on an existing key. For a worked example, see
+[Rest a Limit Order and Cancel It](#rest-a-limit-order-and-cancel-it).
 
-Paper trade commands take the live flags except `--preview-digest`,
-`--allow-concurrent-open`, and `--dry-run`. They add `--reason TEXT`, which
-the journal stores next to the order. Pass a reason on every paper trade, so
-the journal records why the agent acted.
-
-```bash
-sai --json paper trade open --market BTC --side long --type market \
-  --amount 100 --leverage 5 --slippage 2 --reason "breakout above range" --wait
-sai --json paper trade open --market ETH --side short --type limit \
-  --amount 50 --leverage 3 --price 4200 --slippage 1 \
-  --take-profit 3900 --stop-loss 4350 --reason "fade the retest" --wait
-sai --json paper trade tpsl TRADE_ID --take-profit 52000 --stop-loss 45000 \
-  --reason "protect the open" --wait
-sai --json paper trade partial-close TRADE_ID --percent 50 --reason "trim" --wait
-sai --json paper trade leverage TRADE_ID --leverage 3 --reason "reduce risk"
-sai --json paper trade margin TRADE_ID --direction add --amount 25 \
-  --reason "widen liquidation"
-sai --json paper trade close TRADE_ID --reason "target hit" --wait
-sai --json paper trade cancel TRADE_ID --reason "setup invalid"
-```
-
-Paper trades skip the preview and confirmation that live trades need. A paper
-trade spends no money, so an agent can place it directly. The live rules in
-[trading-safety.md](../trading-safety.md) still apply to any command without
-`paper`.
-
-To simulate through the native MCP server, check
-[MCP tool availability](#mcp).
-
-`--wait` waits up to 60 seconds for the fill or non-fill. Without it, the
-command returns once the engine accepts the order. Follow it later with
-`sai paper intent wait KEY` or `sai paper intent status --key KEY`.
+The [live confirmation workflow](../trading-safety.md#preview-confirm-and-follow-a-live-trade)
+applies when the person wants to trade real funds.
 
 ## How Paper Fills Work
 
@@ -98,7 +69,7 @@ The engine reads every oracle write for the markets it watches. A relay delay
 of `R` blocks stands in for the time a live intent takes to reach the chain.
 
 - **Market orders** fill at the first oracle write more than `R` blocks after
-  the order, not at the price the agent saw. If that price is past the
+  the order. If that price is past the
   order's `--slippage` from the reference price, the order does not fill and
   the journal records the slippage reason.
 - **Limit and stop opens, take-profit, and stop-loss** fire only when the
@@ -116,13 +87,13 @@ of `R` blocks stands in for the time a live intent takes to reach the chain.
 - **Liquidation** is checked first on every write, with no arming wait. When
   liquidation and a stop-loss cross on the same write, the position is
   liquidated.
-- **Fees** are the opening, closing, and trigger fees from mainnet Perp fee
-  settings. Liquidation charges the liquidation fee and pays out nothing.
+- **Fees** use the opening, closing, and trigger rates from the selected
+  chain's Perp contract. Liquidation charges the liquidation fee and pays out nothing.
 - **Profit cap.** As in the Perp contract, a position's profit is capped at
-  900% of its collateral. The engine lowers a take-profit past that point to
-  the capped price.
-- **No borrowing fees yet.** Long-held paper positions look more profitable
-  and liquidate later than live ones.
+  900% of its collateral. The engine caps the take-profit at the price that
+  would realize that amount.
+- **Borrowing fees are omitted.** Paper PnL and liquidation can differ from
+  the live results because the engine omits borrowing accrual.
   [SaiDotFun/open-sai#303](https://github.com/SaiDotFun/open-sai/issues/303)
   tracks borrowing fees and borrowing-inclusive liquidation.
 
@@ -132,22 +103,23 @@ Known gaps in the engine and reports are tracked in
 ## Positions and Results
 
 ```bash
-sai --json paper account overview      # cash, positions, pending orders
-sai --json paper account positions     # entry, liquidation, time open
-sai --json paper account balances      # capital, cash, margin, equity
-sai --json paper account history       # closed positions in this run
-sai --json paper orders                # resting orders; --all adds done ones
-sai --json paper fills --market BTC    # every fill and non-fill
-sai --json paper pnl --by market       # also: day, position
-sai --json paper equity --interval 1h  # equity curve; default 1d
-sai --json paper stats --since 2026-12-01
-sai --json paper compare RUN_A RUN_B
+sai paper account overview      # cash, positions, pending orders
+sai paper account positions     # entry, liquidation, time open
+sai paper account balances      # capital, cash, margin, equity
+sai paper account history       # closed positions in this run
+sai paper orders                # resting orders; --all adds done ones
+sai paper fills --market BTC    # every fill and non-fill
+sai paper pnl --by market       # also: day, position
+sai paper equity --interval 1h  # equity curve; default 1d
+sai paper stats --since 2026-12-01
+sai paper compare RUN_A RUN_B
 ```
 
 - `stats` reports `tradesSubmitted`, `startingCapitalUsd`, `capitalInUsd`,
   `returnPct`, max drawdown, win rate, average win and loss, `holdTime`
   (average, median, and a distribution), `feesUsd`, `liquidations`, and
-  `fillSlippageUsd`, the total cost of the relay delay on market fills.
+  `fillSlippageUsd`, the signed cost of the relay delay on market fills. A
+  favorable fill can offset an adverse one.
 - `stats`, `pnl`, `equity`, `compare`, `export`, and `verify` take `--since`
   and `--until`, as an RFC 3339 time or a UTC date, to report a window.
 - `compare` takes two or more run IDs from `sai paper runs`.
@@ -156,112 +128,161 @@ sai --json paper compare RUN_A RUN_B
 
 ```bash
 sai paper journal                      # this run; --run ID or --all-runs
-sai --json paper verify
+sai paper verify
 sai paper export --format csv --out ./paper-export
-sai --json paper intent local
+sai paper intent local
 ```
 
 - `verify` replays the journal and recomputes balance, realized PnL, and
   fees. Check `ok` and `mismatches`. Its `unchecked` list names what the
   journal alone cannot confirm, such as oracle fill timing.
-- `export` writes the journal, fills, and equity as JSONL (default) or CSV.
-  Without `--out`, it writes to a new directory under the paper data
-  directory.
-- The journal is plain JSONL. Read it with any tool. Only the engine and the
-  CLI write it, so do not edit it.
+- `export` writes four files for the journal, fills, closed positions, and
+  equity. JSONL is the default format. With `--format csv`, the files are
+  `journal.csv`, `fills.csv`, `closed-positions.csv`, and `equity.csv`.
+  Without `--out`, Sai creates a directory under the paper data directory.
+- The append-only journal is `$SAI_HOME/paper/journal.jsonl`, defaulting to
+  `~/.sai/paper/journal.jsonl`. Each JSON line names its `account` and
+  `runId`. The CLI command `paper journal` lists account events. The raw
+  JSONL also contains engine `gap` records for interruptions in price
+  coverage. `paper verify` counts gaps that overlap its report window in
+  `eventsChecked` and flags the missing price coverage in `unchecked`.
+  This can give `verify` a higher count than `paper journal`. Use local
+  tools to read the file and leave writes to Sai.
 
 ## The Engine and the Price Tape
 
 The first paper trade starts the engine in the background. It exits after
-`paper.engine_idle_minutes` with no open positions or resting orders. Each
-`$SAI_HOME` has its own engine.
+`paper.engine_idle_minutes` with no open positions or resting orders. Leave
+it running while positions or orders are open so it can evaluate fills,
+triggers, and liquidations.
 
 ```bash
-sai --json paper engine status
+sai paper engine status
 sai paper engine start
-sai paper engine stop
 sai paper engine logs --follow
+sai paper engine stop
 sai paper tape list
-sai paper tape record BTC ETH          # foreground, until interrupted
 ```
 
-- While it runs, the engine saves each oracle write it sees to dated JSONL
-  files under `$SAI_HOME/paper/prices/`. `tape list` shows the recorded days,
-  markets, and write counts.
-- `tape record` records in the foreground without trading. With no markets
-  it records every market.
-- The engine evaluates fills, triggers, and liquidations only while it
-  runs. Leave it running while paper positions or resting orders are open.
-- `sai paper watch` streams paper marks, fills, and gaps as they happen.
-- `sai paper replay` and `sai paper view` appear in `--help`, but in 0.3.0
-  both report that they are not built yet.
+The engine writes the oracle updates it sees to dated JSONL files under
+`$SAI_HOME/paper/prices/`. Command `paper tape list` shows recorded days,
+markets, and write counts. To record prices in the foreground, run
+`sai paper tape record BTC ETH`. Omit the market arguments to record every
+market. Press Ctrl+C to stop gracefully and get the recording result.
+
+Only one engine or recorder can hold a profile's lock. Stop the engine
+before recording in that profile, or record in a separate `SAI_HOME` with
+the same network settings while the engine keeps trading.
+
+Commands `sai paper watch`, `sai paper replay`, and `sai paper view` appear
+in help and report that they are not built yet. Track
+[watch and replay](https://github.com/SaiDotFun/open-sai/issues/301) and
+[view](https://github.com/SaiDotFun/open-sai/issues/302) in open-sai.
 
 ## Example Session
 
-A run from 2026-12-10 on `sai` 0.3.0, in a fresh `SAI_HOME` with no
-connected account:
+Use Bash and `jq`. Run each block in the same shell so commands keep using
+the same temporary `SAI_HOME`.
+
+### Open a Market Position With TP and SL
+
+For this BTC long, set take-profit 10% above and stop-loss 5% below the
+indexed BTC/USD quote from `sai market prices` before submitting the order.
+The actual fill can differ from that quote. Both triggers go on the
+opening order. Save the open receipt to `open.json`.
 
 ```bash
 export SAI_HOME="$(mktemp -d)"
-sai paper init
-# Started paper run ... for local with 10000.0 USD and a 2-block relay delay.
+sai --as local paper init
 
-sai paper trade open --market BTC --side long --type market --amount 100 \
-  --leverage 5 --slippage 2 --reason "demo: first paper trade" --wait
-# Filled at 47652.85 (reference 47673.35), fee 0.25 USD, block 51916355.
-
-sai paper account positions
-# Entry 47652.85, liquidation 40028.39, open 7s.
-
-sai paper trade tpsl TRADE_ID --take-profit 52000 --stop-loss 45000 \
-  --reason "demo: protect" --wait
-sai paper trade close TRADE_ID --reason "demo: done" --wait
-# closePrice 47616.75
-
-sai paper stats
-# tradesSubmitted 1, startingCapitalUsd 10000, hold about 17.5 s
-
-sai paper verify
-# ok, eventsChecked 7
-
-sai paper engine stop
+quote=$(sai market prices | jq -er \
+  '.oracle.tokenPricesUsd[] | select(.token.symbol == "BTC") | .priceUsd')
+take_profit=$(jq -nr --argjson quote "$quote" '$quote * 1.10')
+stop_loss=$(jq -nr --argjson quote "$quote" '$quote * 0.95')
+sai --as local paper trade open --market BTC --side long --type market --amount 100 \
+  --leverage 5 --slippage 2 --take-profit "$take_profit" --stop-loss "$stop_loss" \
+  --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
 ```
 
-The market order filled 20.50 below its reference price, a better fill for a
-long. The next oracle write after the relay delay can land on either side.
+If the open returns `OUTCOME_UNKNOWN`, keep the engine running in this
+profile. The wait polls the journal. Run `sai paper engine status` to check
+the engine and `sai paper engine start` if it stopped. Check resting orders
+and wait again with the original `intentKey`. The follow-up writes to
+`wait.json` so `open.json` keeps the key even if you interrupt the wait.
 
-## Paper or Live
+```bash
+key=$(jq -er '.intentKey' "$SAI_HOME/open.json") &&
+  sai --as local paper intent wait "$key" > "$SAI_HOME/wait.json"
+```
 
-| | Paper | Live |
-| --- | --- | --- |
-| Funds | Simulated run balance | USDC in the Sai account |
-| Signing and chain | None | Keeper submits a transaction on Nibiru |
-| Sign-in | Not needed | A Sai session |
-| Preview and confirmation | None | Required before each trade |
-| Market fill | First oracle write after the relay delay | Perp contract, next oracle write after the request lands |
-| Borrowing fees | Not modeled | Charged |
-| Record | `$SAI_HOME/paper/journal.jsonl` | Keeper intents and trade history |
+### Rest a Limit Order and Cancel It
 
-Use paper trading to:
+After the BTC open fills, place a paper ETH buy limit at $1 and save the
+accepted `intentKey`. The two-second wait exits 5 with `OUTCOME_UNKNOWN`
+while the limit rests. Keep the key from the original acceptance receipt.
 
-- Try a new strategy, agent prompt, or order type before its first live
-  trade.
-- Learn the trade commands and their JSON without spending funds.
-- Compare runs with different settings, such as relay delay or leverage.
+```bash
+sai --as local paper trade open --market ETH --side long --type limit \
+  --amount 50 --leverage 3 --price 1 --slippage 1 --reason "demo: rest a limit" \
+  > "$SAI_HOME/limit.json"
+jq '{status, intentKey}' "$SAI_HOME/limit.json"
+key=$(jq -er '.intentKey' "$SAI_HOME/limit.json")
+sai --as local paper intent wait "$key" --timeout 2 > "$SAI_HOME/limit-wait.json" ||
+  printf 'Wait exit: %s\n' "$?"
+jq '{intentKey, outcome, code: .error.code}' "$SAI_HOME/limit-wait.json"
+```
 
-Use live trading when the person wants real positions. Paper PnL is an
-estimate. It omits borrowing fees and the cases in
-[SaiDotFun/open-sai#316](https://github.com/SaiDotFun/open-sai/issues/316).
+Intent status shows `outcome: "pending"` and `localStatus: "accepted"`.
+In `paper orders`, the ETH row has `status: "resting"` and an `orderId`
+matching the accepted key. Use that row's `orderId` for
+`paper trade cancel ORDER_ID`. The armed TP/SL rows carry the BTC
+`positionId`.
+
+```bash
+sai --as local paper intent status --key "$key" | jq '{outcome, localStatus}'
+order_id=$(sai --as local paper orders | jq -er --arg key "$key" \
+  '.orders[] | select(.orderId == $key and .status == "resting") | .orderId') &&
+  sai --as local paper trade cancel "$order_id" --reason "demo: cancel resting limit" --wait
+```
+
+### Close the Position and Reset the Run
+
+Read the BTC position ID from the filled market receipt and close it.
+
+```bash
+receipt="$SAI_HOME/open.json" # Use "$SAI_HOME/wait.json" if the follow-up filled.
+trade_id=$(jq -er '.receipt.positionNow.id' "$receipt")
+sai --as local paper trade close "$trade_id" --reason "demo: done" --wait
+```
+
+Once the close reports `filled`, inspect and verify the run. After reset,
+`paper runs` shows the ended run and the new active run.
+
+```bash
+sai --as local paper stats
+sai --as local paper journal
+sai --as local paper verify
+sai --as local paper reset
+sai --as local paper runs
+sai --as local paper engine stop
+```
 
 ## MCP
 
-The native server lists 24 `paper_*` tools when paper trading is available.
-They use a simulated balance and need no sign-in, preview, or preview digest.
+The native server advertises 24 `paper_*` tools. It shares the CLI journal
+when both use the same `SAI_HOME` profile.
 
-1. Call `mcp_info`. The `paper` object reports availability in `available`,
-   engine status in `engine`, and the current run in `runId`. If
-   `paper.available` is absent or false, use `sai paper` in a shell.
-2. Call `paper_init` to start a run. Pass `addr: "local"` to select the
-   local paper account explicitly.
-3. Submit through a `paper_trade_*` tool. Call `paper_intent_wait` with the
-   returned `intentKey` as `key` to check for a fill.
+1. Call `mcp_info`. Field `paper.available` tells you whether the server
+   can read the paper context for its resolved account. The `paper` object
+   also reports engine status in `engine` and the current run in `runId`.
+   If the implicit account cannot resolve, pass `addr: "local"` to the
+   paper tools for a standalone run. If the tools are missing, check the
+   client's Sai version or use the CLI workflow.
+2. Call `paper_init` before trading if there is no run for that account.
+   Keep the same `addr` on subsequent paper calls.
+3. Call a `paper_trade_*` tool. Use the paper order or position ID as
+   `trade_id` for changes. Read the receipt for the outcome. If it is pending,
+   pass the returned `intentKey` as `key` to tool `paper_intent_wait` or
+   `paper_intent_status`. A wait defaults to 10 seconds and caps at 55 seconds.
+4. Use `paper_account_overview`, `paper_orders`, or `paper_fills` to inspect
+   the run, and `paper_verify` to check the ledger.
