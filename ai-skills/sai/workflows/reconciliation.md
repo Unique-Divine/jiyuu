@@ -1,10 +1,10 @@
 # Sai Reconciliation
 
-Use this workflow when a Sai operator question compares two or more truth
-surfaces: on-chain contracts, Sai Keeper GraphQL, DexPal REST, the `sai-keeper`
+Use this workflow when a Sai operator question compares two or more data
+sources, such as on-chain contracts, Sai Keeper GraphQL, DexPal REST, the `sai-keeper`
 Postgres database, or operator records such as spreadsheets and notes.
 
-## Source-of-truth model
+## Sources of Truth
 
 - On-chain Sai contract state owns live protocol facts: market and collateral
   config, OI limits, borrowing state, fee config, vault mappings, referral code
@@ -20,7 +20,7 @@ Postgres database, or operator records such as spreadsheets and notes.
   human-maintained metadata: names, deal terms, share URLs, and labels. They
   are precedent, not live state.
 
-## Reconciliation workflow
+## Reconciliation Workflow
 
 1. Name each layer involved in the mismatch. For example: contract state,
    GraphQL field `trades`, REST endpoint `GET /dexpal/v1/stats`, database table
@@ -34,7 +34,7 @@ Postgres database, or operator records such as spreadsheets and notes.
    indexed Y through block Z, REST aggregates table `stats_perp_oi_daily`, and
    the spreadsheet label is human metadata."
 
-## Common mismatch patterns
+## Common Mismatch Patterns
 
 - REST endpoint `GET /dexpal/v1/stats` can show zero open interest when table
   `stats_perp_oi_daily` lacks a current-day row, even while contract state and
@@ -55,7 +55,7 @@ Postgres database, or operator records such as spreadsheets and notes.
   around `acc_pnl_per_token_used`, `current_max_supply`, daily resets, and reward
   distribution accounting.
 
-## Relevant references
+## Relevant References
 
 - Contract state and query payloads: [`contracts.md`](../references/contracts.md)
 - SLP Vault health and raw state: [`vaults.md`](../references/vaults.md)
