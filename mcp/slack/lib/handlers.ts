@@ -15,7 +15,7 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.ts";
-import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing } from "./slack-client.ts";
+import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing, SlackWriteOutcomeUnknown, waitForSlackMethod } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
@@ -27,7 +27,6 @@ import { withWriteLog } from "./write-log.ts";
 import { activityHandlers } from "./activity.ts";
 import {
   checkOwnMessage,
-  createRetryTracker,
   findMessage,
   invalidArgument,
   isGoneForSelf,
@@ -807,6 +806,7 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
   const timestamp = requiredString(args.timestamp, "timestamp");
   const details = { channel, timestamp };
 
+  await waitForSlackMethod("chat.delete");
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ownershipCache,
@@ -821,36 +821,25 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
   const sessionChanged = sessionChangedResult(ownership, details);
   if (sessionChanged) return sessionChanged;
 
-  const tracker = createRetryTracker();
   try {
-    // No auth retry: a retry could swap in another Chrome session and run
-    // the delete as a user the guard never checked.
-    // expectedToken also stops a network or rate-limit retry from running
-    // under a session another call swapped in during the backoff.
     await slackAPI("chat.delete", { channel, ts: timestamp }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
-      expectedToken: ownership.sessionToken
+      expectedToken: ownership.sessionToken,
+      verifiedAt: ownership.verifiedAt,
     });
   } catch (error) {
-    // The guard just found the message, so message_not_found here means it
-    // vanished in between. After a network retry, the first attempt most
-    // likely landed; re-check before reporting either way. A thread parent
-    // leaves a tombstone at the same ts, which also counts as gone.
-    if (
-      (error instanceof Error ? error.message : undefined) === "message_not_found" &&
-      await isGoneOnReread(channel, timestamp, ownership.selfId)
-    ) {
+    const lost = error instanceof SlackWriteOutcomeUnknown;
+    if ((lost || (error instanceof Error && error.message === "message_not_found")) &&
+        await isGoneOnReread(channel, timestamp, ownership.selfId).catch(() => false)) {
       return asMcpJson({
         status: "probably_deleted",
         ...details,
         old_text: oldText,
-        note: tracker.retried
-          ? "Probably deleted: a network retry got message_not_found, so the first attempt likely landed. A re-check no longer finds the message."
+        note: lost
+          ? "Probably deleted: the response was lost and a re-check no longer finds the message. The attempt likely landed."
           : "Probably deleted: Slack reported message_not_found and a re-check no longer finds the message."
       });
     }
-    const mapped = writeFailureResult(error, details, tracker);
+    const mapped = writeFailureResult(error, details);
     if (mapped) return mapped;
     throw error;
   }
@@ -899,6 +888,7 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
   const timestamp = requiredString(args.timestamp, "timestamp");
   const details = { channel, timestamp };
 
+  await waitForSlackMethod("chat.update");
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ownershipCache,
@@ -919,15 +909,10 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
       next_action: "Read the message in Slack and confirm any replacement text with the user before editing it."
     });
   }
-  const tracker = createRetryTracker();
   // Slack clears the text on a file-only update and drops blocks if sent text alone.
   const updateText = text ?? (ownership.message.text ?? "");
   let result;
   try {
-    // No auth retry: a retry could swap in another Chrome session and run
-    // the edit as a user the guard never checked.
-    // expectedToken also stops a network or rate-limit retry from running
-    // under a session another call swapped in during the backoff.
     // parse: "none" keeps <url|label> links. chat.update defaults to
     // parse=client, which stores them as literal &lt;…&gt; text; see
     // test/fixtures/message-markup-live.json.
@@ -939,14 +924,11 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
       file_ids: fileIds,
       parse: "none"
     }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
       expectedToken: ownership.sessionToken,
-      // Retrying the file edit would reuse a snapshot the user may have changed.
-      maxRetries: fileIds ? 0 : undefined
+      verifiedAt: ownership.verifiedAt,
     });
   } catch (error) {
-    const mapped = writeFailureResult(error, details, tracker);
+    const mapped = writeFailureResult(error, details);
     if (mapped) return mapped;
     throw error;
   }

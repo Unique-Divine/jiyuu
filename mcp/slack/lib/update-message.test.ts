@@ -271,16 +271,12 @@ test("refuses with session_changed when the token rotates during the guard", asy
   expect(methods()).not.toContain("chat.update")
 })
 
-test("a landed edit with a lost response, then a session swap, reports outcome_unknown", async () => {
+test("a lost edit response reports outcome_unknown without a replay", async () => {
   let landed = false
   stub = stubSlackApi(slackWithMessage({}, {
     "chat.update": () => {
       // Slack applies the edit, but the response is lost.
       landed = true
-      // Another call swaps the session while slackAPI sleeps before retrying.
-      setTimeout(() => {
-        stub!.setToken("xoxc-test-other-session")
-      }, 50)
       const err = new Error("socket hang up")
       Object.assign(err, { code: "ECONNRESET" });
       throw err
@@ -295,7 +291,7 @@ test("a landed edit with a lost response, then a session swap, reports outcome_u
   const payload = parsePayload(result)
   expect(payload).toMatchObject({
     status: "outcome_unknown",
-    code: "session_changed",
+    code: "outcome_unknown",
   })
   expect(payload.message).toContain("may have landed")
   expect(payload.next_action).toContain("Re-read")

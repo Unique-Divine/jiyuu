@@ -36,6 +36,7 @@ export interface SlackRequestOptions {
   logger?: Logger;
   expectedToken?: string;
   allowAutoRefresh?: boolean;
+  verifiedAt?: number;
 }
 
 export class SlackCredentialsMissing extends Error {
@@ -43,6 +44,8 @@ export class SlackCredentialsMissing extends Error {
     super("No encrypted Slack profile is available.");
   }
 }
+
+export class SlackWriteOutcomeUnknown extends Error {}
 
 class SlackAPIRejection extends Error {
   constructor(code: string, readonly httpStatus: number) {
@@ -88,6 +91,18 @@ const FORM_ENCODED_METHODS = new Set([
 
 let lastRefreshAttempt = 0;
 const retryAfterByMethod = new Map<SlackMethod, number>();
+const MAX_VERIFICATION_AGE_MS = 300;
+
+function remainingCooldown(method: SlackMethod) {
+  return (retryAfterByMethod.get(method) ?? 0) - performance.now();
+}
+
+export async function waitForSlackMethod(method: SlackMethod) {
+  for (let remaining = remainingCooldown(method); remaining > 0; remaining = remainingCooldown(method)) {
+    await sleep(Math.min(remaining, 2_147_483_647));
+  }
+  retryAfterByMethod.delete(method);
+}
 
 // ============ LRU Cache with TTL ============
 
@@ -293,17 +308,11 @@ export async function checkTokenHealth(logger: Logger = console, options: TokenH
 export async function slackAPI<M extends SlackMethod>(
   method: M, params: SlackParams<M>, options: SlackRequestOptions = {},
 ): Promise<SlackSuccess<M>> {
-  const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken, allowAutoRefresh = true } = options;
+  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt } = options;
+  const guarded = verifiedAt !== undefined;
+  const maxRetries = guarded ? 0 : options.maxRetries ?? 3;
 
-  // Every session in this process shares the deadline. Read credentials after waiting.
-  for (;;) {
-    const remaining = (retryAfterByMethod.get(method) ?? 0) - performance.now();
-    if (remaining <= 0) {
-      retryAfterByMethod.delete(method);
-      break;
-    }
-    await sleep(Math.min(remaining, 2_147_483_647));
-  }
+  if (!guarded && remainingCooldown(method) > 0) await waitForSlackMethod(method);
 
   const creds = loadTokensReadOnly();
   if (!creds) {
@@ -314,7 +323,7 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   // Proactive token health check (non-blocking, only on first attempt)
-  if (allowAutoRefresh && retryCount === 0) {
+  if (!guarded && allowAutoRefresh && retryCount === 0) {
     checkTokenHealth({ error: () => {} }).catch(() => {});
   }
 
@@ -345,12 +354,17 @@ export async function slackAPI<M extends SlackMethod>(
       body = JSON.stringify(params);
     }
 
+    // A cooldown can begin while a guard is reading, so check again at dispatch.
+    if (guarded && (remainingCooldown(method) > 0 || performance.now() - verifiedAt > MAX_VERIFICATION_AGE_MS)) {
+      throw new SlackAPIRejection("verification_expired", 409);
+    }
     response = await fetch(`https://slack.com/api/${method}`, {
       method: "POST",
       headers,
       body,
     });
   } catch (networkError) {
+    if (guarded && !(networkError instanceof SlackAPIRejection)) throw new SlackWriteOutcomeUnknown();
     // Retry on network errors with exponential backoff + jitter
     if (retryCount < maxRetries) {
       const message = networkError instanceof Error ? networkError.message : "";
@@ -394,7 +408,7 @@ export async function slackAPI<M extends SlackMethod>(
     }
 
     // Handle auth errors with auto-retry
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && !guarded && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
       // Chrome auto-heal can't run here, so don't try it or record it as a
       // failure; point to the manual refresh instead.
       const err: SlackAuthError = Object.assign(
@@ -411,7 +425,7 @@ export async function slackAPI<M extends SlackMethod>(
       );
       throw err;
     }
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && !guarded && allowAutoRefresh && retryOnAuthFail) {
       logger.error?.("Token expired, attempting Chrome auto-extraction...");
       const attemptAt = new Date().toISOString();
       const extractionError = await refreshFromChrome();

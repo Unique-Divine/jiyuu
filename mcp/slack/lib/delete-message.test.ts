@@ -294,12 +294,10 @@ for (const code of ["cant_delete_message", "no_permission"]) {
 }
 
 /**
- * Responses where the first chat.delete hits a network error and the retry
- * gets message_not_found; the re-read after that returns `reread`.
+ * The delete response is lost and the read-back returns `reread`.
  */
-function slackWithRetriedDelete(reread: object[]) {
+function slackWithLostDelete(reread: object[]) {
   let historyReads = 0
-  let deleteAttempts = 0
   return slackWithMessage({}, {
     "conversations.history": () => {
       historyReads += 1
@@ -309,32 +307,26 @@ function slackWithRetriedDelete(reread: object[]) {
     },
     "conversations.replies": { ok: false, error: "thread_not_found" },
     "chat.delete": () => {
-      deleteAttempts += 1
-      if (deleteAttempts === 1) {
-        const err = new Error("socket hang up")
-        Object.assign(err, { code: "ECONNRESET" });
-        throw err
-      }
-      return { ok: false, error: "message_not_found" }
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })
     },
   })
 }
 
-test("message_not_found after a network retry reports probably_deleted", async () => {
-  stub = stubSlackApi(slackWithRetriedDelete([]))
+test("read-back after a lost delete response reports probably_deleted", async () => {
+  stub = stubSlackApi(slackWithLostDelete([]))
 
   const result = await handleDeleteMessage(ARGS)
 
-  expect(methods().filter((m) => m === "chat.delete")).toHaveLength(2)
+  expect(methods().filter((m) => m === "chat.delete")).toHaveLength(1)
   expect(result.isError).toBeUndefined()
   const payload = parsePayload(result)
   expect(payload.status).toBe("probably_deleted")
-  expect(payload.note).toContain("first attempt likely landed")
+  expect(payload.note).toContain("attempt likely landed")
   expect(payload.old_text).toBe(OLD_TEXT)
 }, 10_000)
 
 test("a tombstoned thread parent on re-read counts as deleted", async () => {
-  stub = stubSlackApi(slackWithRetriedDelete([
+  stub = stubSlackApi(slackWithLostDelete([
     {
       ts: TS,
       subtype: "tombstone",
@@ -368,16 +360,12 @@ test("refuses with session_changed when the token rotates during the guard", asy
   expect(methods()).not.toContain("chat.delete")
 })
 
-test("a landed delete with a lost response, then a session swap, reports outcome_unknown", async () => {
+test("a lost delete response reports outcome_unknown without a replay", async () => {
   let landed = false
   stub = stubSlackApi(slackWithMessage({}, {
     "chat.delete": () => {
       // Slack deletes the message, but the response is lost.
       landed = true
-      // Another call swaps the session while slackAPI sleeps before retrying.
-      setTimeout(() => {
-        stub!.setToken("xoxc-test-other-session")
-      }, 50)
       const err = new Error("socket hang up")
       Object.assign(err, { code: "ECONNRESET" });
       throw err
@@ -392,7 +380,7 @@ test("a landed delete with a lost response, then a session swap, reports outcome
   const payload = parsePayload(result)
   expect(payload).toMatchObject({
     status: "outcome_unknown",
-    code: "session_changed",
+    code: "outcome_unknown",
     channel: CHANNEL,
     timestamp: TS,
   })

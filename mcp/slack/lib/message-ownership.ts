@@ -17,7 +17,7 @@
  */
 
 import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, parseEditAge } from "./edit-age.ts";
-import { slackAPI } from "./slack-client.ts";
+import { slackAPI, SlackWriteOutcomeUnknown } from "./slack-client.ts";
 import { loadTokensReadOnly } from "./token-store.ts";
 
 // Signed-in user ID per session token, so a token swap re-runs auth.test.
@@ -56,6 +56,10 @@ export const SLACK_WRITE_ERRORS = Object.freeze({
   session_changed: {
     message: "The Slack session changed after the ownership check, so the tool didn't send the change.",
     next_action: "Run slack_health_check to confirm the signed-in user, then call the tool again."
+  },
+  verification_expired: {
+    message: "The verification expired or Slack began limiting writes while the tool checked the target.",
+    next_action: "Read the message again before retrying the write."
   },
   message_deleted: {
     message: "The message was already deleted. Only Slack's \"This message was deleted.\" placeholder remains at that timestamp, above its thread replies.",
@@ -165,23 +169,15 @@ export function currentSessionToken() {
   return loadTokensReadOnly()?.token || "";
 }
 
-/**
- * Map a failed chat.delete or chat.update to an MCP error result, or return
- * null when the error should propagate. When slackAPI already sent the write
- * once and lost the response to a network error, a later session_changed
- * means the first attempt may have landed, so the result reports status
- * outcome_unknown instead of claiming nothing changed.
- */
-export function writeFailureResult(error: unknown, details: Record<string, unknown>, tracker?: {retried: boolean}) {
-  if (error instanceof Error && error.message === "session_changed") {
-    clearSelfUserIdCache();
-    if (tracker?.retried) {
-      return messageWriteError("session_changed", { status: "outcome_unknown", ...details }, {
-        message: "The outcome is unknown. The first attempt hit a network error after it was sent, so it may have landed. The Slack session then changed, so the tool didn't retry.",
-        next_action: "Re-read the message with slack_conversations_history or slack_get_thread, confirm the signed-in user with slack_health_check, and only then act again."
-      });
-    }
+/** Map a write failure while preserving the uncertainty of a lost response. */
+export function writeFailureResult(error: unknown, details: Record<string, unknown>) {
+  if (error instanceof SlackWriteOutcomeUnknown) {
+    return messageWriteError("outcome_unknown", { ...details, status: "outcome_unknown" }, {
+      message: "The connection failed after dispatch, so the write may have landed.",
+      next_action: "Re-read the message before attempting another write."
+    });
   }
+  if (error instanceof Error && error.message === "session_changed") clearSelfUserIdCache();
   return slackWriteErrorResult(error, details);
 }
 
@@ -280,7 +276,7 @@ const CHANNEL_VERIFIED = Object.freeze({ channel: true, timestamp: false });
 const MESSAGE_VERIFIED = Object.freeze({ channel: true, timestamp: true });
 
 type Ownership =
-  | { ok: true; verified: VerifiedTarget; message: SlackMessage; selfId: string; sessionToken: string }
+  | { ok: true; verified: VerifiedTarget; message: SlackMessage; selfId: string; sessionToken: string; verifiedAt: number }
   | { ok: false; verified?: VerifiedTarget; result: CallToolResult };
 
 type OwnMessageOptions = {
@@ -327,10 +323,8 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
   let selfId;
   let message;
   try {
-    [selfId, message] = await Promise.all([
-      getSelfUserId(sessionToken, ownershipCache),
-      findMessage(channelId, timestamp)
-    ]);
+    selfId = await getSelfUserId(sessionToken, ownershipCache);
+    message = await findMessage(channelId, timestamp);
   } catch (error) {
     if (error instanceof Error && error.message === "lookup_incomplete") {
       return { ok: false, verified: CHANNEL_VERIFIED, result: messageWriteError("lookup_incomplete", details) };
@@ -338,6 +332,7 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
     throw error;
   }
 
+  const verifiedAt = performance.now();
   if (!message) {
     return { ok: false, verified: CHANNEL_VERIFIED, result: messageWriteError("message_not_found", details) };
   }
@@ -369,7 +364,7 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
       })
     };
   }
-  return { ok: true, verified: MESSAGE_VERIFIED, message, selfId, sessionToken };
+  return { ok: true, verified: MESSAGE_VERIFIED, message, selfId, sessionToken, verifiedAt };
 }
 
 /**
@@ -381,25 +376,4 @@ export function sessionChangedResult(ownership: { sessionToken: string }, detail
   if (currentSessionToken() === ownership.sessionToken) return null;
   clearSelfUserIdCache();
   return messageWriteError("session_changed", details);
-}
-
-/**
- * A logger for slackAPI that records whether it retried after a network
- * error, so a later message_not_found can be read as "the first attempt
- * probably landed".
- */
-export function createRetryTracker(base: Partial<Pick<Console, "error">> = console) {
-  const tracker = {
-    retried: false,
-    logger: {
-      ...base,
-      error: (...args: unknown[]) => {
-        if (String(args[0]).startsWith("Network error on")) {
-          tracker.retried = true;
-        }
-        base.error?.(...args);
-      }
-    }
-  };
-  return tracker;
 }

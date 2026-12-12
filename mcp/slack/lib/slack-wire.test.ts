@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -291,6 +292,78 @@ test("a 429 delays the next caller of the same method after the first exhausts i
   } finally {
     api.restore();
     await server.stop(true);
+  }
+});
+
+for (const [name, method, extra] of [
+  ["slack_admin_delete_message", "chat.delete", { apply: true }],
+  ["slack_delete_message", "chat.delete", {}],
+  ["slack_update_message", "chat.update", { text: "replacement" }],
+  ["slack_update_message", "chat.update", { file_ids: ["F000000001"] }],
+] as const) {
+  test(`${name} checks the target after the shared cooldown (${JSON.stringify(extra)})`, async () => {
+    const text = "Approved text";
+    const channel = "C000000001";
+    const user = "U000000001";
+    const workspace = "T000000001";
+    const ts = (Date.now() / 1000).toFixed(6);
+    const sha256 = createHash("sha256").update(JSON.stringify({
+      attachments: [], blocks: [], files: [], text,
+    })).digest("hex");
+    let attempts = 0;
+    let limitedAt = 0;
+    const provider = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        if (++attempts === 1) {
+          limitedAt = performance.now();
+          return new Response(null, { status: 429, headers: { "Retry-After": "0.6" } });
+        }
+        return Response.json({ ok: true, ts, channel, text });
+      },
+    });
+    let readAt = 0;
+    const api = stubSlackApi({
+      "auth.test": { ok: true, user_id: user, team_id: workspace },
+      "users.info": { ok: true, user: { id: user, is_bot: false, is_admin: true } },
+      "conversations.history": () => {
+        readAt = performance.now();
+        const current = readAt - limitedAt >= 300 ? "A newer message" : text;
+        return { ok: true, messages: [{ ts, user, text: current }] };
+      },
+    }, { url: `https://slack.com/api/${method}`, target: provider.url });
+    try {
+      await expect(slackAPI(method, { channel, ts, text }, { maxRetries: 0, allowAutoRefresh: false }))
+        .rejects.toThrow("ratelimited");
+      const result = await stdioCall(request(name, {
+        channel_id: channel, timestamp: ts, expected_text: text, workspace_id: workspace,
+        expected_author: user, expected_sha256: sha256, ...extra,
+      }));
+      expect(payload(result)).toMatchObject({ code: "apply" in extra ? "content_mismatch" : "text_mismatch" });
+      expect(readAt - limitedAt).toBeGreaterThanOrEqual(600);
+      expect(attempts).toBe(1);
+    } finally {
+      api.restore();
+      await provider.stop(true);
+    }
+  });
+}
+
+test("a write refuses expired verification and a cooldown that started after verification", async () => {
+  const api = stubSlackApi({
+    "chat.update": new Response(null, { status: 429, headers: { "Retry-After": "0.4" } }),
+  });
+  const params = { channel: "C000000001", ts: "1000.000001", text: "replacement" };
+  try {
+    await expect(slackAPI("chat.update", params, { verifiedAt: performance.now() - 301 }))
+      .rejects.toThrow("verification_expired");
+    const verifiedAt = performance.now();
+    await expect(slackAPI("chat.update", params, { maxRetries: 0, allowAutoRefresh: false })).rejects.toThrow("ratelimited");
+    await expect(slackAPI("chat.update", params, { verifiedAt })).rejects.toThrow("verification_expired");
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    api.restore();
+    await Bun.sleep(400);
   }
 });
 
