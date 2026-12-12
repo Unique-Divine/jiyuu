@@ -1,119 +1,206 @@
-import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  type InitializeRequest, type InitializedNotification, type JSONRPCMessage, type RequestId,
-  InitializeResultSchema, isInitializeRequest, isInitializedNotification, isJSONRPCRequest, isJSONRPCResultResponse,
-} from "@modelcontextprotocol/sdk/types.js";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
-import { connectOrStart, socketDisappeared } from "../lib/service-launch.ts";
-import { CLIENT_VERSION_HEADER, errorCode, SERVICE_URL, servicePaths, socketMetadata } from "../lib/service-paths.ts";
+import {
+  CLIENT_VERSION_HEADER, errorCode, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
+  socketDisappeared, socketMetadata,
+} from "../lib/service-paths.ts";
 
-const MCP_URL = new URL("/mcp", SERVICE_URL);
+const MCP_URL = `${SERVICE_URL}/mcp`;
+type Id = string | number;
+type Message = {
+  jsonrpc: "2.0";
+  id?: Id | null;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  error?: unknown;
+};
+type Session = { id: string; protocol: string };
+type Pending = { canceled: boolean; sending?: Session };
 
-function safeToResend(error: unknown) {
-  return error instanceof StreamableHTTPError
-    ? error.code === 404 || error.code === 503
-    : errorCode(error) === "ECONNREFUSED" || errorCode(error) === "ENOENT";
+function isId(value: unknown): value is Id {
+  return typeof value === "string" || typeof value === "number";
 }
+
+function parseMessage(value: unknown): Message {
+  if (typeof value === "object" && value !== null && "jsonrpc" in value && value.jsonrpc === "2.0") {
+    return value as Message;
+  }
+  throw new Error("Slack MCP received an invalid JSON-RPC message");
+}
+
+async function* lines(body: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  for await (const chunk of body) {
+    buffered += decoder.decode(chunk, { stream: true });
+    let newline: RegExpMatchArray | null;
+    while ((newline = buffered.match(/\r\n|\n|\r(?!$)/))) {
+      const end = newline.index!;
+      yield buffered.slice(0, end);
+      buffered = buffered.slice(end + newline[0].length);
+    }
+  }
+  buffered += decoder.decode();
+  if (buffered) yield buffered.replace(/\r$/, "");
+}
+
+async function* messages(response: Response): AsyncGenerator<Message> {
+  if (response.status === 202 || response.status === 204) return;
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim();
+  if (type === "application/json") {
+    const payload = await response.json();
+    for (const value of Array.isArray(payload) ? payload : [payload]) yield parseMessage(value);
+    return;
+  }
+  if (type === "text/event-stream" && response.body) {
+    let data: string[] = [];
+    for await (const line of lines(response.body)) {
+      if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      else if (line === "" && data.length) {
+        yield parseMessage(JSON.parse(data.join("\n")));
+        data = [];
+      }
+    }
+    return;
+  }
+  await response.body?.cancel();
+  throw new Error("Slack MCP received an unexpected response format");
+}
+
+class Refused extends Error {}
 
 export async function runBridge() {
   const paths = servicePaths();
-  const stdio = new StdioServerTransport();
-  let initialize: (InitializeRequest & { jsonrpc: "2.0"; id: RequestId }) | undefined;
-  let initialized: (InitializedNotification & { jsonrpc: "2.0" }) | undefined;
+  const output = Bun.stdout.writer();
+  const pending = new Map<Id, Pending>();
+  let initialize: Message | undefined;
+  let initialized: Message | undefined;
   let connection: ReturnType<typeof connect> | undefined;
   let handshake = Promise.resolve();
   let stopping = false;
 
-  async function connect() {
-    if (!initialize) throw new Error("Slack MCP requires an initialize request");
-    await connectOrStart(paths);
-    const transport = new StreamableHTTPClientTransport(MCP_URL, {
-      requestInit: { headers: { [CLIENT_VERSION_HEADER]: RELEASE_VERSION } },
-      fetch: async (input, init) => {
-        const info = socketMetadata(paths.socket);
-        if (!info) throw Object.assign(new Error("Slack MCP socket disappeared"), { code: "ENOENT" });
-        if ((info.mode & 0o777) !== 0o600) throw new Error("Slack MCP socket must have mode 0600");
-        const signal = init?.method === "DELETE" ? AbortSignal.timeout(500) : init?.signal;
-        return fetch(input, { ...init, unix: paths.socket, redirect: "error", signal });
-      },
-    });
+  function send(message: Message) {
+    output.write(JSON.stringify(message) + "\n");
+    output.flush();
+  }
 
-    let response: JSONRPCMessage | undefined;
-    transport.onmessage = (message) => { response = message; };
+  async function exchange(message?: Message, session?: Session) {
+    const info = socketMetadata(paths.socket);
+    if (!info) throw new Refused();
+    if ((info.mode & 0o777) !== 0o600) throw new Error("Slack MCP socket must have mode 0600");
+
+    const headers = new Headers({
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      [CLIENT_VERSION_HEADER]: RELEASE_VERSION,
+    });
+    if (session) {
+      headers.set("mcp-session-id", session.id);
+      headers.set("mcp-protocol-version", session.protocol);
+    }
+
+    let response: Response;
     try {
-      await transport.start();
-      await transport.send(initialize);
-      if (!response || !isJSONRPCResultResponse(response)) {
-        throw new Error("Slack MCP service rejected initialization");
-      }
-      const result = InitializeResultSchema.parse(response.result);
-      transport.setProtocolVersion(result.protocolVersion);
-      if (initialized) await transport.send(initialized);
-      transport.onmessage = (message) => { void stdio.send(message); };
-      return { transport, response };
+      response = await fetch(MCP_URL, {
+        method: message ? "POST" : "DELETE",
+        unix: paths.socket,
+        keepalive: false,
+        redirect: "error",
+        headers,
+        body: message && JSON.stringify(message),
+        signal: !message ? AbortSignal.timeout(500) : undefined,
+      });
     } catch (error) {
-      await transport.close();
-      if (safeToResend(error) || socketDisappeared(error)) {
-        throw new Error(`Slack MCP connection lost during initialization. See ${paths.log} or journalctl --user -u slack-mcp.service`);
-      }
+      if (errorCode(error) === "ECONNREFUSED" || errorCode(error) === "ENOENT") throw new Refused();
       throw error;
     }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 404 || response.status === 503) throw new Refused();
+      throw new Error("Slack MCP service rejected the request");
+    }
+    return response;
+  }
+
+  async function connect() {
+    if (!initialize) throw new Error("Slack MCP requires an initialize request");
+    serviceDirectory(paths.run);
+    const status = await serviceStatus(paths);
+    if (!status || status.draining || status.version !== RELEASE_VERSION) {
+      await (await import("../lib/service-launch.ts")).connectOrStart(paths);
+    }
+    const response = await exchange(initialize);
+    const id = response.headers.get("mcp-session-id");
+    let reply: Message | undefined;
+    for await (const message of messages(response)) {
+      if (message.id === initialize.id) reply = message;
+    }
+    const protocol = reply?.result?.protocolVersion;
+    if (!id || !reply || typeof protocol !== "string") {
+      throw new Error("Slack MCP service rejected initialization");
+    }
+    const session = { id, protocol };
+    if (initialized) {
+      const replay = await exchange(initialized, session);
+      await replay.body?.cancel();
+    }
+    return { session, reply };
   }
 
   function getConnection() {
     if (!connection) {
-      const pending = connect();
-      connection = pending;
-      void pending.catch(() => {
-        if (connection === pending) connection = undefined;
+      const attempt = connect();
+      connection = attempt;
+      void attempt.catch(() => {
+        if (connection === attempt) connection = undefined;
       });
     }
     return connection;
   }
 
-  async function relay(message: JSONRPCMessage) {
-    const pending = getConnection();
-    const { transport } = await pending;
-    try {
-      await transport.send(message);
-    } catch (error) {
-      const retry = safeToResend(error);
-      if (retry || socketDisappeared(error)) {
-        if (connection === pending) connection = undefined;
-      }
-      // A reset after dispatch can hide a successful Slack write.
-      if (!retry) {
-        throw new Error("Slack MCP lost the response. Check the outcome before retrying.");
-      }
-      const replacement = await getConnection();
-      if (!isInitializedNotification(message)) {
-        try {
-          await replacement.transport.send(message);
-        } catch {
-          throw new Error("Slack MCP could not relay the request after reconnecting. Check the outcome before retrying.");
+  async function relay(message: Message, request?: Pending) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (request?.canceled) return;
+      const current = getConnection();
+      const { session } = await current;
+      if (request?.canceled || stopping) return;
+      if (attempt > 0 && message === initialized) return; // connect already replayed it.
+      if (request) request.sending = session;
+      try {
+        const response = await exchange(message, session);
+        for await (const reply of messages(response)) {
+          if (!request?.canceled) send(reply);
         }
+        return;
+      } catch (error) {
+        if (connection === current && (error instanceof Refused || socketDisappeared(error))) {
+          connection = undefined;
+        }
+        // After dispatch, a lost reply can hide a successful write.
+        if (!(error instanceof Refused)) throw new Error("Slack MCP lost the response. Check the outcome before retrying.");
+      } finally {
+        if (request) request.sending = undefined;
       }
     }
+    throw new Error("Slack MCP could not relay the request after reconnecting");
   }
 
-  async function report(message: JSONRPCMessage, error: unknown) {
-    if (!isJSONRPCRequest(message)) return;
-    const text = error instanceof Error && error.message.startsWith("Slack MCP")
+  function report(message: Message, error: unknown) {
+    if (!isId(message.id)) return;
+    const detail = error instanceof Error && error.message.startsWith("Slack MCP")
       ? error.message
-      : "Slack MCP could not connect or relay the request. Check the service log.";
-    await stdio.send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: text } });
+      : `Slack MCP could not relay the request. See ${paths.log} or journalctl --user -u slack-mcp.service`;
+    send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: detail } });
   }
 
   async function shutdown(code: number) {
     if (stopping) return;
     stopping = true;
-    await stdio.close();
     if (!code && connection) {
       await Promise.race([
-        connection.then(async ({ transport }) => {
-          await transport.terminateSession().catch(() => {});
-          await transport.close();
+        connection.then(async ({ session }) => {
+          const response = await exchange(undefined, session);
+          await response.body?.cancel();
         }).catch(() => {}),
         Bun.sleep(600),
       ]);
@@ -121,30 +208,60 @@ export async function runBridge() {
     process.exit(code);
   }
 
-  stdio.onmessage = (message) => {
-    if (!initialize && isJSONRPCRequest(message) && isInitializeRequest(message)) {
+  function route(message: Message) {
+    if (message.method === "notifications/cancelled") {
+      const id = message.params?.requestId;
+      const request = isId(id) ? pending.get(id) : undefined;
+      if (request) {
+        request.canceled = true;
+        // A cancellation belongs to the original session, even during reconnect.
+        if (request.sending) void exchange(message, request.sending)
+          .then(response => response.body?.cancel()).catch(() => {});
+      }
+      return;
+    }
+    if (!initialize && isId(message.id) && message.method === "initialize") {
       initialize = message;
-      handshake = getConnection().then(({ response }) => stdio.send(response)).catch(async (error) => {
+      handshake = getConnection().then(({ reply }) => send(reply)).catch(error => {
         const detail = error instanceof Error && error.message.startsWith("Slack MCP")
           ? error.message
           : `Slack MCP initialization failed. See ${paths.log} or journalctl --user -u slack-mcp.service`;
         console.error(detail);
-        await report(message, new Error(detail));
-        await shutdown(1);
+        report(message, new Error(detail));
+        void shutdown(1);
       });
-    } else if (isInitializedNotification(message) && initialize) {
-      initialized = message;
-      handshake = handshake.then(() => relay(message)).catch(() => {});
-    } else {
-      void handshake.then(() => relay(message)).catch(error => report(message, error));
+      return;
     }
-  };
+    if (message.method === "notifications/initialized" && initialize) {
+      // If readiness is still pending, connect() must not replay this first notification.
+      handshake = handshake.then(() => {
+        initialized = message;
+        return relay(message);
+      }).catch(() => {});
+      return;
+    }
+    const id = message.method !== undefined && isId(message.id) ? message.id : undefined;
+    const request = id === undefined ? undefined : { canceled: false };
+    if (id !== undefined && request) {
+      if (pending.has(id)) return report(message, new Error("Slack MCP request ID is already active"));
+      pending.set(id, request);
+    }
+    void handshake.then(() => relay(message, request))
+      .catch(error => { if (!request?.canceled) report(message, error); })
+      .finally(() => { if (id !== undefined) pending.delete(id); });
+  }
 
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => { void shutdown(0); });
   }
-  process.stdin.on("end", () => { void shutdown(0); });
-  process.stdin.on("error", () => { void shutdown(1); });
-  process.stdout.on("error", () => { void shutdown(1); });
-  await stdio.start();
+  for await (const line of lines(Bun.stdin.stream())) {
+    if (stopping) break;
+    if (!line.trim()) continue;
+    try {
+      route(parseMessage(JSON.parse(line)));
+    } catch {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON-RPC input" } });
+    }
+  }
+  await shutdown(0);
 }

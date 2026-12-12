@@ -1,8 +1,8 @@
-import { dlopen } from "bun:ffi";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+
+import { RELEASE_VERSION } from "./public-metadata.ts";
 
 export const SERVICE_URL = "http://localhost";
 export const CLIENT_VERSION_HEADER = "x-slack-mcp-client-version";
@@ -54,6 +54,7 @@ export function socketMetadata(path: string) {
 
 export async function socketListening(path: string) {
   if (!socketMetadata(path)) return false;
+  const { createConnection } = await import("node:net");
   const listening = await new Promise<boolean>((resolve, reject) => {
     const client = createConnection(path);
     client.on("connect", () => {
@@ -92,9 +93,10 @@ export function openPrivateFile(path: string, flags: number) {
 }
 
 const flockSignature = { flock: { args: ["int", "int"], returns: "int" } } as const;
-let lockLibrary: ReturnType<typeof dlopen<typeof flockSignature>> | undefined;
+let lockLibrary: ReturnType<typeof loadFlock> | undefined;
 
-function loadFlock() {
+async function loadFlock() {
+  const { dlopen } = await import("bun:ffi");
   if (process.platform === "darwin") return dlopen("/usr/lib/libSystem.B.dylib", flockSignature);
   try {
     return dlopen("libc.so.6", flockSignature);
@@ -103,19 +105,51 @@ function loadFlock() {
   }
 }
 
-export function tryLock(path: string) {
-  lockLibrary ??= loadFlock();
+export async function tryLock(path: string) {
+  const library = await (lockLibrary ??= loadFlock());
   const fd = openPrivateFile(path, constants.O_RDONLY | constants.O_CREAT);
   // LOCK_EX | LOCK_NB. The kernel releases it even when the owner is killed.
-  if (lockLibrary.symbols.flock(fd, 6) === 0) return () => closeSync(fd);
+  if (library.symbols.flock(fd, 6) === 0) return () => closeSync(fd);
   closeSync(fd);
 }
 
 export async function acquireLock(path: string, deadline: number, failure: string) {
   for (;;) {
-    const release = tryLock(path);
+    const release = await tryLock(path);
     if (release) return release;
     if (performance.now() >= deadline) throw new Error(failure);
     await Bun.sleep(40);
   }
+}
+
+export type ServiceStatus = { version: string; pid: number; draining: boolean; drainTimedOut?: boolean };
+
+export async function serviceStatus(paths: ReturnType<typeof servicePaths>): Promise<ServiceStatus | undefined> {
+  const socket = socketMetadata(paths.socket);
+  if (!socket) return;
+  if ((socket.mode & 0o777) !== 0o600 && !await socketListening(paths.socket)) return;
+  let response: Response;
+  try {
+    response = await fetch(`${SERVICE_URL}/health`, {
+      unix: paths.socket,
+      redirect: "error",
+      signal: AbortSignal.timeout(1_000),
+    });
+  } catch (error) {
+    if (socketDisappeared(error)) return;
+    throw new Error(`Slack MCP service health request failed. See ${paths.log} or journalctl --user -u slack-mcp.service`);
+  }
+  const info = await response.json().catch(() => null);
+  if (!response.ok || typeof info?.version !== "string" ||
+    !Number.isSafeInteger(info.pid) || info.pid <= 0 || typeof info.draining !== "boolean") {
+    throw new Error(`Slack MCP received an unexpected response from the socket: ${paths.socket}`);
+  }
+  if (info.version !== RELEASE_VERSION && !(await import("./jiyuuMcpInfo.ts")).parseVersion(info.version)) {
+    throw new Error("Slack MCP service reported an invalid version");
+  }
+  return info;
+}
+
+export function socketDisappeared(error: unknown) {
+  return ["ECONNREFUSED", "ENOENT", "ECONNRESET", "EPIPE", "ConnectionClosed"].includes(String(errorCode(error)));
 }

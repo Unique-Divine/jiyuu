@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
@@ -7,6 +10,8 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { CLIENT_VERSION_HEADER } from "../lib/service-paths.ts";
+import { ServiceSession } from "../lib/service-session.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const cli = join(import.meta.dir, "cli.ts");
@@ -25,7 +30,7 @@ function createFixture() {
   const socket = join(run, "mcp.sock");
   const clients: Client[] = [];
   const children: Bun.Subprocess[] = [];
-  const env = {
+  const env: Record<string, string> = {
     HOME: root,
     PATH: "/usr/bin:/bin",
     BOKU_HOME: root,
@@ -39,11 +44,11 @@ function createFixture() {
     children.push(child);
     return child;
   }
-  async function connect(args: string[] = [], entry = cli) {
+  async function connect(args: string[] = [], entry = cli, preload?: string) {
     const client = new Client({ name: "slack-service-test", version: "1.0.0" });
     clients.push(client);
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: ["--no-env-file", entry, ...args], env, stderr: "inherit",
+      command: process.execPath, args: ["--no-env-file", ...preload ? ["--preload", preload] : [], entry, ...args], env, stderr: "inherit",
     }));
     return client;
   }
@@ -59,7 +64,7 @@ async function info(client: Client) {
 async function health(socket: string) {
   try {
     const response = await fetch("http://localhost/health", { unix: socket, signal: AbortSignal.timeout(250) });
-    if (response.ok) return await response.json() as { pid: number; version: string; draining: boolean };
+    if (response.ok) return await response.json() as { pid: number; version: string; draining: boolean; drainTimedOut: boolean };
   } catch {}
 }
 
@@ -173,7 +178,7 @@ test("both clients reconnect after a killed service and replay their handshakes"
   expect((await a.listPrompts()).prompts).toHaveLength(3);
 });
 
-test("a newer client drains the older service after its active request completes", async () => {
+test("an upgrade waits for active calls and drops a canceled queued write", async () => {
   const f = fixture();
   const old = join(f.root, "old");
   mkdirSync(old);
@@ -184,6 +189,7 @@ test("a newer client drains the older service after its active request completes
   writeFileSync(join(old, "package.json"), JSON.stringify({ ...pkg, version: "5.1.0" }));
   const oldCli = join(old, "src", "cli.ts");
   const started = Promise.withResolvers<void>();
+  const attempts = join(old, "write-attempts");
   const finish = Promise.withResolvers<void>();
   const registry = Bun.serve({
     hostname: "127.0.0.1",
@@ -197,11 +203,18 @@ test("a newer client drains the older service after its active request completes
   // Redirect only the external registry to a loopback server that can hold the real tool call open.
   const preload = join(old, "registry.ts");
   writeFileSync(preload, `
+    import { appendFileSync } from "node:fs";
     const request = fetch;
-    globalThis.fetch = (input, options) => request(
-      String(input).startsWith("https://registry.npmjs.org/") ? ${JSON.stringify(registry.url.href)} : input,
-      options,
-    );
+    globalThis.fetch = async (input, options) => {
+      const response = await request(
+        String(input).startsWith("https://registry.npmjs.org/") ? ${JSON.stringify(registry.url.href)} : input,
+        options,
+      );
+      if (String(input) === "http://localhost/mcp" && options?.body?.includes("slack_update_message")) {
+        appendFileSync(${JSON.stringify(attempts)}, String(response.status) + "\\n");
+      }
+      return response;
+    };
   `);
   f.env.JIYUU_MCP_NO_UPDATE_CHECK = "0";
   const service = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, oldCli, "serve"], {
@@ -211,7 +224,7 @@ test("a newer client drains the older service after its active request completes
   try {
     await until(() => health(f.socket));
     f.env.JIYUU_MCP_NO_UPDATE_CHECK = "1";
-    const first = await f.connect([], oldCli);
+    const first = await f.connect([], oldCli, preload);
     const active = info(first);
     const replied = active.then(() => true);
     await Promise.race([started.promise, Bun.sleep(3_000).then(() => { throw new Error("Registry call did not start"); })]);
@@ -219,6 +232,16 @@ test("a newer client drains the older service after its active request completes
     await until(async () => (await health(f.socket))?.draining);
     expect(service.exitCode).toBeNull();
     expect(await Promise.race([replied, Bun.sleep(50).then(() => false)])).toBe(false);
+    const cancel = new AbortController();
+    const queued = first.callTool({
+      name: "slack_update_message",
+      arguments: { channel_id: "C0123456789", timestamp: "1000.000001", text: "test" },
+    }, undefined, { signal: cancel.signal }).catch(() => "canceled");
+    await until(() => existsSync(attempts) && readFileSync(attempts, "utf8").endsWith("\n"));
+    expect(readFileSync(attempts, "utf8")).toBe("503\n");
+    cancel.abort();
+    expect(await queued).toBe("canceled");
+
     finish.resolve();
     expect((await active).serviceVersion).toBe("5.1.0");
     expect(await service.exited).toBe(0);
@@ -227,9 +250,132 @@ test("a newer client drains the older service after its active request completes
     expect(replacement.serviceVersion).toBe(RELEASE_VERSION);
     expect(replacement.servicePid).not.toBe(service.pid);
     expect(await info(first)).toMatchObject({ servicePid: replacement.servicePid, clientVersion: "5.1.0" });
+    expect(readFileSync(attempts, "utf8")).toBe("503\n");
   } finally {
     finish.resolve();
     await registry.stop(true);
+  }
+});
+
+const initialize = {
+  jsonrpc: "2.0", id: 0, method: "initialize",
+  params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } },
+} as const;
+
+function mcpRequest(session?: string, body?: unknown, method = "POST") {
+  return new Request("http://localhost/mcp", {
+    method,
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...session && { "mcp-session-id": session },
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function sseResult(response: Response) {
+  const data = (await response.text()).split("\n").find(line => line.startsWith("data: "));
+  if (!data) throw new Error(`Expected SSE data, received HTTP ${response.status}`);
+  return JSON.parse(data.slice(6));
+}
+
+test("a canceled HTTP call settles while drain waits for its handler, then times out and reopens", async () => {
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const registry = Bun.serve({
+    hostname: "127.0.0.1", port: 0, async fetch() {
+      started.resolve();
+      await finish.promise;
+      return Response.json({ version: RELEASE_VERSION });
+    },
+  });
+  const entry = join(f.root, "serve.ts");
+  writeFileSync(entry, `
+    import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+    const request = fetch;
+    globalThis.fetch = (input, options) => request(
+      String(input).startsWith("https://registry.npmjs.org/") ? ${JSON.stringify(registry.url.href)} : input,
+      options,
+    );
+    await runService({ drainTimeoutMs: 600 });
+  `);
+  f.env.JIYUU_MCP_NO_UPDATE_CHECK = "0";
+  const service = f.command([], entry);
+  async function post(session?: string, message?: unknown) {
+    return fetch(mcpRequest(session, message), { unix: f.socket });
+  }
+  const reply = { jsonrpc: "2.0", id: 2, method: "ping" };
+  try {
+    await until(() => health(f.socket));
+    const first = await post(undefined, initialize);
+    const session = first.headers.get("mcp-session-id")!;
+    await first.body!.cancel();
+    const active = post(session, { jsonrpc: "2.0", id: 1, method: "tools/call", params: tool });
+    await started.promise;
+    const drain = () => fetch("http://localhost/drain", {
+      unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
+    });
+    expect((await drain()).status).toBe(202);
+    expect((await post(session, {
+      jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 },
+    })).status).toBe(202);
+    expect((await active).status).toBe(202);
+    expect(service.exitCode).toBeNull();
+    expect((await post(session, reply)).status).toBe(503);
+    await until(async () => (await health(f.socket))?.drainTimedOut);
+    expect((await drain()).status).toBe(409);
+    expect(await sseResult(await post(session, reply))).toMatchObject({ id: 2, result: {} });
+    finish.resolve();
+    await until(async () => (await health(f.socket))?.drainTimedOut === false);
+    expect((await drain()).status).toBe(202);
+    expect(await service.exited).toBe(0);
+  } finally {
+    finish.resolve();
+    await registry.stop(true);
+  }
+});
+
+test("a busy session releases completed SDK stream entries", async () => {
+  const f = fixture();
+  mkdirSync(f.run, { recursive: true, mode: 0o700 });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: () => "test-session",
+  });
+  const session = new ServiceSession(transport);
+  await new Server({ name: "stream-test", version: "1.0.0" }).connect(transport);
+  const listener = Bun.serve({
+    unix: f.socket,
+    async fetch(request) {
+      const message = await request.json() as JSONRPCMessage;
+      return session.handle(request, () => {}, message);
+    },
+  });
+  try {
+    const run = (id?: string, message: unknown = initialize) =>
+      fetch(mcpRequest(id, message), { unix: f.socket });
+    const response = await run();
+    expect((await sseResult(response)).id).toBe(0);
+    for (let id = 1; id <= 300; id++) {
+      expect((await sseResult(await run("test-session", { jsonrpc: "2.0", id, method: "ping" }))).id).toBe(id);
+    }
+    expect(session.active).toBe(0);
+    // Verify the SDK's bookkeeping too, since JSON mode leaked this map.
+    expect(Reflect.get(transport, "_streamMapping").size).toBe(0);
+    expect(Reflect.get(transport, "_requestToStreamMapping").size).toBe(0);
+  } finally {
+    await transport.close();
+    await listener.stop(true);
+  }
+});
+
+test("the bridge module graph excludes the MCP SDK and zod", async () => {
+  const build = await Bun.build({ entrypoints: [join(import.meta.dir, "stdio-bridge.ts")], target: "bun", metafile: true });
+  expect(build.success).toBe(true);
+  const imports = Object.values(build.metafile!.inputs).flatMap(input => input.imports.map(item => item.path));
+  for (const path of [...Object.keys(build.metafile!.inputs), ...imports]) {
+    expect(path).not.toMatch(/(?:@modelcontextprotocol[/\\]sdk|(?:^|[/\\])zod)(?:$|[/\\])/);
   }
 });
 
@@ -237,19 +383,8 @@ test("each connection has its own protocol session", async () => {
   const f = fixture();
   const service = f.command(["serve"]);
   await until(() => health(f.socket));
-  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
-  async function request(method: string, id?: string, body?: unknown) {
-    return fetch("http://localhost/mcp", {
-      unix: f.socket,
-      method,
-      headers: { ...headers, ...id && { "mcp-session-id": id } },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  }
-  const initialize = {
-    jsonrpc: "2.0", id: 0, method: "initialize",
-    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } },
-  };
+  const request = (method: string, id?: string, body?: unknown) =>
+    fetch(mcpRequest(id, body, method), { unix: f.socket });
   const [a, b] = await Promise.all([request("POST", undefined, initialize), request("POST", undefined, initialize)]);
   const aId = a.headers.get("mcp-session-id")!;
   const bId = b.headers.get("mcp-session-id")!;
@@ -261,7 +396,7 @@ test("each connection has its own protocol session", async () => {
   const list = { jsonrpc: "2.0", method: "tools/list", id: 1 };
   expect((await request("POST", aId, list)).status).toBe(404);
   const reply = await request("POST", bId, list);
-  expect(await reply.json()).toMatchObject({ id: 1, result: { tools: expect.any(Array) } });
+  expect(await sseResult(reply)).toMatchObject({ id: 1, result: { tools: expect.any(Array) } });
   expect((await health(f.socket))?.pid).toBe(service.pid);
 });
 

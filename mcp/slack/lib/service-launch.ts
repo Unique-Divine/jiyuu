@@ -1,24 +1,18 @@
-import { spawn, execFile } from "node:child_process";
 import {
   closeSync, constants, mkdirSync, readFileSync, realpathSync, renameSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { isNewer, parseVersion } from "./jiyuuMcpInfo.ts";
 import { RELEASE_VERSION } from "./public-metadata.ts";
 import {
   acquireLock, CLIENT_VERSION_HEADER, errorCode, openPrivateFile, READY_TIMEOUT_MS, SERVICE_URL,
-  serviceDirectory, servicePaths, socketListening, tryLock,
+  serviceDirectory, servicePaths, serviceStatus, socketDisappeared, tryLock, type ServiceStatus,
 } from "./service-paths.ts";
 
-const exec = promisify(execFile);
-const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const cli = join(import.meta.dir, "../src/cli.ts");
 const UNIT = "slack-mcp.service";
 type Paths = ReturnType<typeof servicePaths>;
-type Status = { version: string; pid: number; draining: boolean };
 
 function unitPath() {
   const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -46,18 +40,24 @@ function installed(paths: Paths) {
 
 async function systemctl(args: string[], timeout: number, failure: string) {
   try {
-    await exec("systemctl", ["--user", ...args], { timeout: Math.max(1, Math.ceil(timeout)) });
+    const child = Bun.spawn(["systemctl", "--user", ...args], {
+      stdout: "ignore", stderr: "ignore", timeout: Math.max(1, Math.ceil(timeout)),
+    });
+    if (await child.exited !== 0) throw new Error(failure);
   } catch {
     throw new Error(failure);
   }
 }
 
-function pointUnitAtClient(paths: Paths) {
+async function pointUnitAtClient(paths: Paths) {
   try {
     const current = realpathSync(paths.systemdEntry);
-    const { version } = JSON.parse(readFileSync(join(dirname(current), "../package.json"), "utf8"));
-    if (typeof version === "string" && isNewer(version, RELEASE_VERSION)) return;
     if (current === cli) return;
+    const { version } = JSON.parse(readFileSync(join(dirname(current), "../package.json"), "utf8"));
+    if (typeof version === "string" && version !== RELEASE_VERSION) {
+      const { isNewer } = await import("./jiyuuMcpInfo.ts");
+      if (isNewer(version, RELEASE_VERSION)) return;
+    }
   } catch {
     // A removed package or a fresh install needs a new entry point.
   }
@@ -85,7 +85,7 @@ export async function installService() {
   const release = await lockStartup(paths, performance.now() + READY_TIMEOUT_MS);
   const unit = unitPath();
   try {
-    pointUnitAtClient(paths);
+    await pointUnitAtClient(paths);
     // Bunx may put the installed entry point in a cache that is cleared on reboot.
     const launch = 'if [ -f "$1" ]; then exec "$2" --no-env-file "$1" serve; fi; exec "$2" x --bun @uniquedivine/mcp-slack@latest serve';
     const contents = `[Unit]
@@ -117,31 +117,6 @@ WantedBy=default.target
   }
 }
 
-async function serviceStatus(paths: Paths): Promise<Status | undefined> {
-  if (!await socketListening(paths.socket)) return;
-  let response: Response;
-  try {
-    response = await fetch(`${SERVICE_URL}/health`, {
-      unix: paths.socket,
-      redirect: "error",
-      signal: AbortSignal.timeout(1_000),
-    });
-  } catch (error) {
-    if (socketDisappeared(error)) return;
-    throw new Error(`Slack MCP service health request failed. See ${paths.log} or journalctl --user -u ${UNIT}`);
-  }
-  const info = await response.json().catch(() => null);
-  if (!response.ok || typeof info?.version !== "string" || !parseVersion(info.version) ||
-    !Number.isSafeInteger(info.pid) || info.pid <= 0 || typeof info.draining !== "boolean") {
-    throw new Error(`Slack MCP received an unexpected response from the socket: ${paths.socket}`);
-  }
-  return info;
-}
-
-export function socketDisappeared(error: unknown) {
-  return ["ECONNREFUSED", "ENOENT", "ECONNRESET", "EPIPE", "ConnectionClosed"].includes(String(errorCode(error)));
-}
-
 function lockStartup(paths: Paths, deadline: number) {
   return acquireLock(join(paths.run, "start.lock"), deadline,
     `Slack MCP timed out waiting for the startup lock. See ${paths.log} or journalctl --user -u ${UNIT}`);
@@ -150,16 +125,12 @@ function lockStartup(paths: Paths, deadline: number) {
 function startDetached(paths: Paths) {
   const fd = openPrivateFile(paths.log, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
   try {
-    const child = spawn(process.execPath, ["--no-env-file", cli, "serve"], {
+    const child = Bun.spawn([process.execPath, "--no-env-file", cli, "serve"], {
       detached: true,
       stdio: ["ignore", fd, fd],
     });
-    const finished = new Promise<void>(resolve => {
-      child.once("exit", () => resolve());
-      child.once("error", () => resolve());
-    });
     child.unref();
-    return finished;
+    return child.exited.then(() => {}, () => {});
   } finally {
     closeSync(fd);
   }
@@ -184,32 +155,37 @@ async function requestDrain(paths: Paths) {
   }
 }
 
-function usable(status: Status | undefined) {
-  return status && !status.draining && !isNewer(RELEASE_VERSION, status.version);
+async function usable(status: ServiceStatus | undefined) {
+  if (!status || status.draining) return false;
+  if (status.version === RELEASE_VERSION) return true;
+  return !(await import("./jiyuuMcpInfo.ts")).isNewer(RELEASE_VERSION, status.version);
 }
 
-function serviceLockHeld(paths: Paths) {
-  const release = tryLock(join(paths.run, "serve.lock"));
+async function serviceLockHeld(paths: Paths) {
+  const release = await tryLock(join(paths.run, "serve.lock"));
   release?.();
   return release === undefined;
 }
 
 export async function connectOrStart(paths: Paths) {
   serviceDirectory(paths.run);
-  if (usable(await serviceStatus(paths))) return;
+  if (await usable(await serviceStatus(paths))) return;
 
   const deadline = performance.now() + READY_TIMEOUT_MS;
   const release = await lockStartup(paths, deadline);
   try {
     let status = await serviceStatus(paths);
-    if (usable(status)) return;
+    if (await usable(status)) return;
     const managed = installed(paths);
     const logs = managed ? `journalctl --user -u ${UNIT}` : paths.log;
-    if (managed) pointUnitAtClient(paths);
+    if (managed) await pointUnitAtClient(paths);
     let replacingPid: number | undefined;
     // A foreground launch or systemd restart may already own the socket lock.
-    while (status || serviceLockHeld(paths)) {
-      if (usable(status)) return;
+    while (status || await serviceLockHeld(paths)) {
+      if (await usable(status)) return;
+      if (status?.drainTimedOut) {
+        throw new Error(`Slack MCP could not drain the older service while requests were active. See ${logs}`);
+      }
       if (performance.now() >= deadline) {
         const step = replacingPid ? "draining" : "waiting for";
         throw new Error(`Slack MCP timed out ${step} the service. See ${logs}`);
@@ -237,11 +213,11 @@ export async function connectOrStart(paths: Paths) {
 
     while (performance.now() < deadline) {
       status = await serviceStatus(paths);
-      if (usable(status)) return;
+      if (await usable(status)) return;
       if (status && !status.draining) {
         throw new Error(`Slack MCP started an older service version ${status.version}. See ${logs}`);
       }
-      if (exited && !serviceLockHeld(paths)) throw new Error(`Slack MCP service exited before opening its socket. See ${logs}`);
+      if (exited && !await serviceLockHeld(paths)) throw new Error(`Slack MCP service exited before opening its socket. See ${logs}`);
       await Bun.sleep(40);
     }
     throw new Error(`Slack MCP timed out waiting for the service socket. See ${logs}`);

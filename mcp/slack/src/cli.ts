@@ -8,12 +8,6 @@
  * - setup wizard and its status/help/version flags
  */
 
-import { spawn } from "node:child_process";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
 const args = process.argv.slice(2);
 const firstArg = args[0];
 
@@ -46,6 +40,8 @@ if (args.length === 0 || firstArg === "--standalone" || firstArg === "serve" || 
     process.exitCode = 1;
   }
 } else {
+  const { join } = await import("node:path");
+  const __dirname = import.meta.dir;
   let scriptPath = join(__dirname, "server.ts");
   let scriptArgs = args;
 
@@ -66,6 +62,7 @@ if (args.length === 0 || firstArg === "--standalone" || firstArg === "serve" || 
     scriptArgs = args;
   }
 
+  const { spawn } = await import("node:child_process");
   const child = spawn(process.execPath, [scriptPath, ...scriptArgs], {
     stdio: "inherit",
     env: process.env,
