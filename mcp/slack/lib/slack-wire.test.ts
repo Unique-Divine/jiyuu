@@ -264,6 +264,36 @@ test("Slack HTTP 429 with a plain-text body obeys the existing retry budget", as
   } finally { api.restore(); }
 });
 
+test("a 429 delays the next caller of the same method after the first exhausts its retries", async () => {
+  const received: number[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      received.push(performance.now());
+      if (received.length === 1) return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+      return Response.json(fixtures.history.provider);
+    },
+  });
+  const api = stubSlackApi({ "auth.test": { ok: true, user_id: "U000000001" } }, {
+    url: "https://slack.com/api/conversations.history", target: server.url,
+  });
+  const options = { allowAutoRefresh: false, maxRetries: 0, logger: {} };
+  const history = () => slackAPI("conversations.history", { channel: "C000000001" }, options);
+  try {
+    await expect(history()).rejects.toThrow("ratelimited");
+    const waiting = history();
+    expect((await slackAPI("auth.test", {}, options)).user_id).toBe("U000000001");
+    expect(received).toHaveLength(1);
+    expect((await waiting).ok).toBe(true);
+    expect(received).toHaveLength(2);
+    expect(received[1] - received[0]).toBeGreaterThanOrEqual(1_000);
+  } finally {
+    api.restore();
+    await server.stop(true);
+  }
+});
+
 test("full export reports threads that fail instead of implying completeness", async () => {
   const channel = fixtures.thread.arguments.channel_id;
   const ts = fixtures.thread.arguments.thread_ts;

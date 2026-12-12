@@ -89,8 +89,9 @@ client has its own protocol session and edit-guard cache. The client can
 tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
 The service applies the lower limit. An on-demand detached service starts with
 the 168-hour service default. The service holds the Slack login, background
-token checks, user cache, and write log. The run directory is private and the
-service listens only on its Unix socket.
+token checks, user cache, and write log. When Slack rate-limits a method, all
+clients wait for that method's retry deadline. The run directory is private
+and the service listens only on its Unix socket.
 
 The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
 `mcp_info` reports the mode, socket path, service PID, and service and client
