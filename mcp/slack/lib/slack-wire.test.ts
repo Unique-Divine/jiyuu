@@ -264,6 +264,51 @@ test("Slack HTTP 429 with a plain-text body obeys the existing retry budget", as
   } finally { api.restore(); }
 });
 
+test("a rate-limited attachment edit does not delay another send's fallback past an intervening edit", async () => {
+  const channel = "C000000001";
+  const ts = "1700000001.000002";
+  const file_ids = ["F000000001"];
+  const text = "Approved text";
+  let currentText = text;
+  let attempts = 0;
+  const corrected = "Corrected after posting";
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      if (++attempts === 1) return new Response(null, { status: 429, headers: { "Retry-After": "1.5" } });
+      currentText = (await req.json() as {text: string}).text;
+      return Response.json({ ok: true, channel, ts, message: { text: currentText, files: file_ids.map(id => ({ id })) } });
+    },
+  });
+  const api = stubSlackApi({
+    "chat.postMessage": { ok: true, channel, ts, message: { ts, text, files: [] } },
+  }, { url: "https://slack.com/api/chat.update", target: provider.url });
+  try {
+    await expect(slackAPI("chat.update", { channel, ts, text }, { maxRetries: 0, allowAutoRefresh: false }))
+      .rejects.toThrow("ratelimited");
+    const edit = Bun.sleep(400).then(() => { currentText = corrected; });
+    const sent = stdioCall(request("slack_send_message", { channel_id: channel, text, file_ids }));
+    await edit;
+    expect(payload(await sent)).toMatchObject({ status: "sent", file_ids });
+    expect(attempts).toBe(2);
+    expect(currentText).toBe(corrected);
+  } finally {
+    api.restore();
+    await provider.stop(true);
+  }
+});
+
+test("a guarded write refuses verification older than 300 ms", async () => {
+  const api = stubSlackApi({});
+  try {
+    await expect(slackAPI("chat.update", { channel: "C000000001", ts: "1000.000001", text: "replacement" },
+      { verifiedAt: performance.now() - 301 })).rejects.toThrow("verification_expired");
+    expect(api.calls).toHaveLength(0);
+  } finally {
+    api.restore();
+  }
+});
+
 test("full export reports threads that fail instead of implying completeness", async () => {
   const channel = fixtures.thread.arguments.channel_id;
   const ts = fixtures.thread.arguments.thread_ts;

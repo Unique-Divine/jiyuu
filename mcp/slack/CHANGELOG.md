@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.2.0]
+
+- Start one Slack MCP service on demand over a private Unix socket. Each chat
+  keeps its own MCP session and edit-guard cache.
+- Reconnect after service restarts and drain active calls before version
+  upgrades. Tool `mcp_info` reports the mode, socket, PID, and versions.
+- Add commands `slack-mcp serve` and `slack-mcp service install`. Pass
+  `--standalone` to start a per-client stdio server.
+
 ## [5.1.0]
 
 - Add stdio tool `slack_upload_file` for local files up to 32 MiB and image alt text.
