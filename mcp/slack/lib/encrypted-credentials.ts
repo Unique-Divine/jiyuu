@@ -2,6 +2,7 @@ import { lstatSync } from "node:fs";
 import { storeCommand } from "./encrypt-secrets.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { slackRequestSignal } from "./slack-request.ts";
 
 interface CredentialPair {
   token: string;
@@ -156,6 +157,7 @@ export async function validateTokens(
   request: AuthFetch = fetch,
 ): Promise<AuthResult> {
   try {
+    slackRequestSignal.getStore()?.throwIfAborted();
     const response = await request(
       "https://slack.com/api/auth.test",
       {

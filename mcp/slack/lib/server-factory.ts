@@ -13,6 +13,7 @@ import {
 
 import { credentialStatus, SlackCredentialReadError } from "./encrypted-credentials.ts";
 import { SlackCredentialsMissing } from "./slack-client.ts";
+import { slackRequestSignal } from "./slack-request.ts";
 import { PUBLIC_METADATA, RELEASE_VERSION } from "./public-metadata.ts";
 import { TOOLS } from "./tools.ts";
 import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "./admin-delete.ts";
@@ -346,7 +347,7 @@ export function createSlackServer(session?: ServiceSessionInfo) {
 
   server.setRequestHandler(CallToolRequestSchema, (request, { requestId, signal }) => {
     info.notifier.start();
-    return callTool(request, info, { ...guard, signal: session?.requestSignal?.(requestId) ?? signal });
+    return slackRequestSignal.run(session?.requestSignal?.(requestId) ?? signal, () => callTool(request, info, guard));
   });
   return server;
 }

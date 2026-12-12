@@ -1,8 +1,11 @@
 import type { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CancelledNotificationSchema, isJSONRPCRequest, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
+const MAX_PENDING_CANCELLATIONS = 1_024;
+
 export class ServiceSession {
   private readonly calls = new Map<string | number, { controller: AbortController; cancel: () => void }>();
+  private readonly pendingCancellations = new Set<string | number>();
   private readonly exchanges = new Set<() => void>();
   private receiving = 0;
   private closed = false;
@@ -20,11 +23,24 @@ export class ServiceSession {
     return () => {
       this.receiving--;
       this.touched = performance.now();
+      this.closeWhenIdle();
     };
+  }
+
+  private closeWhenIdle() {
+    if (this.closing && !this.closed && !this.active) void this.transport.close();
+  }
+
+  private closeAfterCalls() {
+    this.closing = true;
+    this.pendingCancellations.clear();
+    for (const call of this.calls.values()) call.cancel();
+    this.closeWhenIdle();
   }
 
   closedByTransport() {
     this.closed = true;
+    this.pendingCancellations.clear();
     for (const { controller } of this.calls.values()) controller.abort();
     for (const close of this.exchanges) close();
   }
@@ -37,7 +53,15 @@ export class ServiceSession {
     const cancellation = CancelledNotificationSchema.safeParse(message);
     if (!cancellation.success) return;
     const id = cancellation.data.params.requestId;
-    if (id !== undefined) this.calls.get(id)?.cancel();
+    if (id !== undefined && !this.closing && !this.closed) {
+      const call = this.calls.get(id);
+      if (call) call.cancel();
+      else {
+        this.pendingCancellations.add(id);
+        // Close the session on overflow so a canceled request cannot slip through.
+        if (this.pendingCancellations.size > MAX_PENDING_CANCELLATIONS) this.closeAfterCalls();
+      }
+    }
     return new Response(null, { status: 202 });
   }
 
@@ -45,12 +69,12 @@ export class ServiceSession {
     this.touched = performance.now();
     if (this.closed || (this.closing && request.method !== "DELETE")) return new Response(null, { status: 404 });
     if (request.method === "DELETE" && this.active) {
-      this.closing = true;
-      for (const call of this.calls.values()) call.cancel();
+      this.closeAfterCalls();
       return new Response(null, { status: 409 });
     }
     const id = isJSONRPCRequest(message) ? message.id : undefined;
     if (id !== undefined && this.calls.has(id)) return new Response(null, { status: 400 });
+    if (id !== undefined && this.pendingCancellations.delete(id)) return new Response(null, { status: 202 });
 
     const closed = Promise.withResolvers<Response>();
     const close = () => closed.resolve(new Response(null, { status: 500 }));
@@ -78,6 +102,7 @@ export class ServiceSession {
       this.exchanges.delete(close);
       if (id !== undefined) this.calls.delete(id);
       this.touched = performance.now();
+      this.closeWhenIdle();
     });
     track(completion);
     return canceled ? Promise.race([completion, canceled.promise]) : completion;

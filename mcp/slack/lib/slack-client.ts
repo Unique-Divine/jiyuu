@@ -18,7 +18,9 @@ import {
   isAutoRefreshAvailable,
 } from "./token-store.ts";
 import { platform as osPlatform } from "node:os";
+import { setTimeout as wait } from "node:timers/promises";
 import { decodeSlackEnvelope, decodeSlackSuccess, isSlackObject, type SlackMethod, type SlackParams, type SlackSuccess } from "./slack-api-types.ts";
+import { slackRequestSignal } from "./slack-request.ts";
 
 type Logger = Partial<Pick<Console, "error">>;
 type TokenHealthOptions = {
@@ -37,7 +39,6 @@ export interface SlackRequestOptions {
   expectedToken?: string;
   allowAutoRefresh?: boolean;
   verifiedAt?: number;
-  signal?: AbortSignal;
 }
 
 export class SlackCredentialsMissing extends Error {
@@ -52,6 +53,10 @@ class SlackAPIRejection extends Error {
   constructor(code: string, readonly httpStatus: number) {
     super(code);
   }
+}
+
+function checkCanceled() {
+  if (slackRequestSignal.getStore()?.aborted) throw new SlackAPIRejection("request_cancelled", 409);
 }
 
 interface SlackAuthError extends Error {
@@ -297,7 +302,8 @@ export async function checkTokenHealth(logger: Logger = console, options: TokenH
 export async function slackAPI<M extends SlackMethod>(
   method: M, params: SlackParams<M>, options: SlackRequestOptions = {},
 ): Promise<SlackSuccess<M>> {
-  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt, signal } = options;
+  checkCanceled();
+  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt } = options;
   const guarded = verifiedAt !== undefined;
   const maxRetries = guarded ? 0 : options.maxRetries ?? 3;
 
@@ -345,7 +351,7 @@ export async function slackAPI<M extends SlackMethod>(
     if (guarded && performance.now() - verifiedAt > MAX_VERIFICATION_AGE_MS) {
       throw new SlackAPIRejection("verification_expired", 409);
     }
-    if (signal?.aborted) throw new SlackAPIRejection("request_cancelled", 409);
+    checkCanceled();
     response = await fetch(`https://slack.com/api/${method}`, {
       method: "POST",
       headers,
@@ -390,6 +396,7 @@ export async function slackAPI<M extends SlackMethod>(
   if (!data) throw new Error(`Slack API ${method} returned an invalid response`);
 
   if (!data.ok) {
+    checkCanceled();
     if (data.error === "ratelimited" && retryCount < maxRetries) {
       await waitForRateLimit(response);
       return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
@@ -465,6 +472,7 @@ export async function uploadFile(
   bytes: Uint8Array<ArrayBuffer>,
   { filename, title, alt_txt, ...share }: FileUploadOptions,
 ) {
+  checkCanceled();
   const credentials = loadTokensReadOnly();
   if (!credentials) throw new SlackCredentialsMissing();
   const options = { expectedToken: credentials.token, allowAutoRefresh: false };
@@ -478,6 +486,7 @@ export async function uploadFile(
   }
 
   let response: Response;
+  checkCanceled();
   try {
     response = await fetch(url, {
       method: "POST",
@@ -566,6 +575,11 @@ export function toSlackTimestamp(isoDate: string) {
 /**
  * Sleep for rate limiting
  */
-export function sleep(ms: number) {
-  return new Promise<void>(resolve => setTimeout(resolve, ms));
+export async function sleep(ms: number) {
+  try {
+    await wait(ms, undefined, { signal: slackRequestSignal.getStore() });
+  } catch (error) {
+    checkCanceled();
+    throw error;
+  }
 }

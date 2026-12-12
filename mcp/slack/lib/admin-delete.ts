@@ -35,7 +35,7 @@ function result(status: "preview" | "probably_deleted" | "deleted", details: Rec
   return { content: [{ type: "text", text: JSON.stringify({ status, ...details }) }] };
 }
 
-export function handleAdminDeleteMessage(args: Record<string, unknown> = {}, guard?: { signal?: AbortSignal }) {
+export function handleAdminDeleteMessage(args: Record<string, unknown> = {}) {
   return withWriteLog(ADMIN_DELETE_TOOL.name, args, async (recorder) => {
     const invalid = validateTargetArgs(args, { requireExpectedText: false });
     if (invalid) return invalid;
@@ -118,7 +118,7 @@ export function handleAdminDeleteMessage(args: Record<string, unknown> = {}, gua
     if (!apply) return result("preview", { ...details, author: expected_author, content, sha256 });
 
     try {
-      await slackAPI("chat.delete", { channel, ts: timestamp }, { ...options, verifiedAt, signal: guard?.signal });
+      await slackAPI("chat.delete", { channel, ts: timestamp }, { ...options, verifiedAt });
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       const refusal = code !== "message_not_found" && slackWriteErrorResult(error, details);

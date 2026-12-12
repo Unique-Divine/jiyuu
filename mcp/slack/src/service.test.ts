@@ -471,6 +471,122 @@ test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after a
   }
 });
 
+test.skipIf(!encryptSecrets)("closing a bridge cancels its send during a 429 wait", async () => {
+  const f = fixtureWithCredentials();
+  const rateLimited = Promise.withResolvers<void>();
+  let sends = 0;
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      sends++;
+      rateLimited.resolve();
+      return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+    },
+  });
+  const entry = join(f.root, "send-service.ts");
+  writeFileSync(entry, `
+    import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+    const request = fetch;
+    globalThis.fetch = (input, options) => request(
+      String(input) === "https://slack.com/api/chat.postMessage" ? ${JSON.stringify(provider.url.href)} : input,
+      options,
+    );
+    await runService();
+  `);
+  const service = f.command([], entry);
+  try {
+    await until(() => health(f.socket));
+    const client = await f.connect();
+    const send = client.callTool({
+      name: "slack_send_message", arguments: { channel_id: "C000000001", text: "test" },
+    }).catch(() => {});
+    await rateLimited.promise;
+    await client.close();
+    await send;
+    expect((await fetch("http://localhost/drain", {
+      unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
+    })).status).toBe(202);
+    expect(await Promise.race([service.exited, Bun.sleep(2_000).then(() => "still waiting")])).toBe(0);
+    expect(sends).toBe(1);
+  } finally {
+    await provider.stop(true);
+  }
+});
+
+for (const stopAfter of ["/api/files.getUploadURLExternal", "/upload", "/api/chat.postMessage"]) {
+  test.skipIf(!encryptSecrets)(`cancellation after ${stopAfter} prevents the next attachment request`, async () => {
+    const f = fixtureWithCredentials();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const channel = "C000000001";
+    const fileId = "F000000001";
+    const provider = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        calls.push(pathname);
+        if (pathname === stopAfter) {
+          started.resolve();
+          await finish.promise;
+        }
+        switch (pathname) {
+          case "/api/files.getUploadURLExternal":
+            return Response.json({ ok: true, upload_url: "https://files.slack.com/upload", file_id: fileId });
+          case "/upload": return new Response("staged");
+          case "/api/chat.postMessage":
+            return Response.json({ ok: true, channel, ts: "1700000001.000002", message: { text: "test" } });
+          default: return Response.json({ ok: false, error: "unexpected_call" });
+        }
+      },
+    });
+    const entry = join(f.root, "attachment-service.ts");
+    writeFileSync(entry, `
+      import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+      const request = fetch;
+      globalThis.fetch = (input, options) => {
+        const url = new URL(String(input));
+        return request(["slack.com", "files.slack.com"].includes(url.hostname)
+          ? new URL(url.pathname, ${JSON.stringify(provider.url.href)}) : input, options);
+      };
+      await runService();
+    `);
+    const path = join(f.root, "fixture.txt");
+    writeFileSync(path, "file contents");
+    const service = f.command([], entry);
+    const post = (session: string | undefined, message: unknown) =>
+      fetch(mcpRequest(session, message), { unix: f.socket });
+    try {
+      await until(() => health(f.socket));
+      const first = await post(undefined, initialize);
+      const session = first.headers.get("mcp-session-id")!;
+      await first.text();
+      const send = stopAfter === "/api/chat.postMessage";
+      const active = post(session, {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: send
+          ? { name: "slack_send_message", arguments: { channel_id: channel, text: "test", file_ids: [fileId] } }
+          : { name: "slack_upload_file", arguments: { path, channel_id: channel } },
+      });
+      await started.promise;
+      expect((await post(session, {
+        jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 },
+      })).status).toBe(202);
+      expect((await active).status).toBe(202);
+      expect((await fetch("http://localhost/drain", {
+        unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
+      })).status).toBe(202);
+      expect(service.exitCode).toBeNull();
+      finish.resolve();
+      expect(await service.exited).toBe(0);
+      expect(calls).toEqual(stopAfter === "/upload" ? ["/api/files.getUploadURLExternal", "/upload"] : [stopAfter]);
+    } finally {
+      finish.resolve();
+      await provider.stop(true);
+    }
+  });
+}
+
 test("both clients reconnect after a killed service and replay their handshakes", async () => {
   const f = fixture();
   const [a, b] = await Promise.all([f.connect(), f.connect()]);
@@ -653,12 +769,13 @@ async function sseResult(response: Response) {
   return JSON.parse(data.slice(6));
 }
 
-for (const [name, disconnect] of [
-  ["slack_delete_message", false],
-  ["slack_update_message", true],
-  ["slack_admin_delete_message", false],
+for (const [name, cancelAt] of [
+  ["slack_delete_message", "guard"],
+  ["slack_delete_message", "partial body"],
+  ["slack_update_message", "session close"],
+  ["slack_admin_delete_message", "guard"],
 ] as const) {
-  test.skipIf(!encryptSecrets)(`${name} canceled during its guard never dispatches a write`, async () => {
+  test.skipIf(!encryptSecrets)(`${name} canceled at ${cancelAt} never dispatches a write`, async () => {
     const f = fixtureWithCredentials();
     const guardRead = Promise.withResolvers<void>();
     const finishRead = Promise.withResolvers<void>();
@@ -706,19 +823,50 @@ for (const [name, disconnect] of [
       const expected_sha256 = createHash("sha256").update(JSON.stringify({
         attachments: [], blocks: [], files: [], text,
       })).digest("hex");
-      const active = post(session, {
+      const message = {
         jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {
           channel_id: "C000000001", timestamp, expected_text: text, file_ids: ["F000000001"],
           workspace_id: workspace, expected_author: user, expected_sha256, apply: true,
         } },
-      });
-      await guardRead.promise;
-      const canceled = disconnect ? await post(session, undefined, "DELETE") : await post(session, {
+      };
+      const cancel = () => post(session, {
         jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 },
       });
-      expect(canceled.status).toBe(disconnect ? 409 : 202);
-      expect((await active).status).toBe(202);
-      finishRead.resolve();
+      if (cancelAt === "partial body") {
+        const socket = createConnection(f.socket);
+        try {
+          const body = JSON.stringify(message);
+          const reply = new Promise<string>((resolve, reject) => {
+            let raw = "";
+            socket.setEncoding("utf8");
+            socket.on("data", chunk => { raw += chunk; });
+            socket.on("end", () => resolve(raw));
+            socket.on("error", reject);
+          });
+          const headers = [
+            "POST /mcp HTTP/1.1", "Host: localhost", "Connection: close",
+            "Content-Type: application/json", "Accept: application/json, text/event-stream",
+            `Mcp-Session-Id: ${session}`, `Content-Length: ${Buffer.byteLength(body)}`, "", body[0],
+          ].join("\r\n");
+          await new Promise<void>((resolve, reject) => {
+            socket.write(headers, error => error ? reject(error) : resolve());
+          });
+          expect((await cancel()).status).toBe(202);
+          finishRead.resolve();
+          socket.write(body.slice(1));
+          expect(await reply).toContain("HTTP/1.1 202");
+        } finally {
+          socket.destroy();
+        }
+      } else {
+        const active = post(session, message);
+        await guardRead.promise;
+        const disconnect = cancelAt === "session close";
+        const canceled = disconnect ? await post(session, undefined, "DELETE") : await cancel();
+        expect(canceled.status).toBe(disconnect ? 409 : 202);
+        expect((await active).status).toBe(202);
+        finishRead.resolve();
+      }
       const drain = await fetch("http://localhost/drain", {
         unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
       });
@@ -849,10 +997,13 @@ test("closing the transport settles its tracked HTTP request", async () => {
   try {
     const active = session.handle(mcpRequest("test-session", ping), () => {}, ping);
     await started.promise;
+    const signal = session.signalFor(ping.id)!;
+    expect(signal.aborted).toBe(false);
     expect(session.active).toBe(1);
     await transport.close();
     expect((await active).status).toBe(500);
     expect(session.active).toBe(0);
+    expect(signal.aborted).toBe(true);
   } finally {
     finish.resolve();
   }
