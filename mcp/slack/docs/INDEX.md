@@ -16,6 +16,10 @@
 - [Use Case Recipes](USE_CASE_RECIPES.md)
 - [Support Boundaries](SUPPORT-BOUNDARIES.md)
 
+## Decisions
+
+- [ADR 01: One Shared Slack MCP Service per Machine](adr/01-shared-service.md)
+
 ## Issue Templates
 
 - [Bug Report](../.github/ISSUE_TEMPLATE/bug_report.md)
