@@ -139,30 +139,35 @@ export async function acquireLock(path: string, deadline: number, failure: strin
 
 export type ServiceStatus = { version: string; pid: number; draining: boolean; drainTimedOut?: boolean; invocationId?: string };
 
-export async function serviceStatus(paths: ReturnType<typeof servicePaths>): Promise<ServiceStatus | undefined> {
-  const socket = socketMetadata(paths.socket);
-  if (!socket) return;
-  if ((socket.mode & 0o777) !== 0o600 && !await socketListening(paths.socket)) return;
-  let response: Response;
-  try {
-    response = await fetch(`${SERVICE_URL}/health`, {
-      unix: paths.socket,
-      redirect: "error",
-      signal: AbortSignal.timeout(1_000),
-    });
-  } catch (error) {
-    if (socketDisappeared(error)) return;
-    throw new Error(`Slack MCP service health request failed. See ${paths.log} or journalctl --user -u slack-mcp.service`);
+export async function serviceStatus(paths: ReturnType<typeof servicePaths>, deadline: number): Promise<ServiceStatus | undefined> {
+  while (performance.now() < deadline) {
+    const socket = socketMetadata(paths.socket);
+    if (!socket) return;
+    if ((socket.mode & 0o777) !== 0o600 && !await socketListening(paths.socket)) return;
+    const signal = AbortSignal.timeout(Math.min(1_000, Math.max(1, Math.ceil(deadline - performance.now()))));
+    let response: Response;
+    let info;
+    try {
+      response = await fetch(`${SERVICE_URL}/health`, { unix: paths.socket, redirect: "error", signal });
+      info = await response.json().catch(error => {
+        if (signal.aborted) throw error;
+        return null;
+      });
+    } catch (error) {
+      if (signal.aborted) continue;
+      if (socketDisappeared(error)) return;
+      throw new Error(`Slack MCP service health request failed. See ${paths.log} or journalctl --user -u slack-mcp.service`);
+    }
+    if (!response.ok || typeof info?.version !== "string" ||
+      !Number.isSafeInteger(info.pid) || info.pid <= 0 || typeof info.draining !== "boolean") {
+      throw new Error(`Slack MCP received an unexpected response from the socket: ${paths.socket}`);
+    }
+    if (info.version !== RELEASE_VERSION && !(await import("./jiyuuMcpInfo.ts")).parseVersion(info.version)) {
+      throw new Error("Slack MCP service reported an invalid version");
+    }
+    return info;
   }
-  const info = await response.json().catch(() => null);
-  if (!response.ok || typeof info?.version !== "string" ||
-    !Number.isSafeInteger(info.pid) || info.pid <= 0 || typeof info.draining !== "boolean") {
-    throw new Error(`Slack MCP received an unexpected response from the socket: ${paths.socket}`);
-  }
-  if (info.version !== RELEASE_VERSION && !(await import("./jiyuuMcpInfo.ts")).parseVersion(info.version)) {
-    throw new Error("Slack MCP service reported an invalid version");
-  }
-  return info;
+  throw new Error(`Slack MCP health probe exceeded the startup deadline. See ${paths.log} or journalctl --user -u slack-mcp.service`);
 }
 
 export function socketDisappeared(error: unknown) {

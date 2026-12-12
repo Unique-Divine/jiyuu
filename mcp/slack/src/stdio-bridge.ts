@@ -153,7 +153,7 @@ export async function runBridge() {
     const deadline = performance.now() + READY_TIMEOUT_MS;
     const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
     while (!signal.aborted) {
-      const status = await serviceStatus(paths);
+      const status = await serviceStatus(paths, deadline);
       if (!status || status.draining || status.version !== RELEASE_VERSION) {
         await (await import("../lib/service-launch.ts")).connectOrStart(paths, deadline);
       }

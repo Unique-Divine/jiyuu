@@ -203,11 +203,11 @@ async function waitForManagedExit(previous: ServiceStatus, deadline: number) {
 
 export async function connectOrStart(paths: Paths, deadline: number) {
   serviceDirectory(paths.run);
-  if (await usable(await serviceStatus(paths))) return;
+  if (await usable(await serviceStatus(paths, deadline))) return;
 
   const release = await lockStartup(paths, deadline);
   try {
-    let status = await serviceStatus(paths);
+    let status = await serviceStatus(paths, deadline);
     if (await usable(status)) return;
     const managed = await installed(paths, deadline);
     let logs = managed ? `journalctl --user -u ${UNIT}` : paths.log;
@@ -228,7 +228,7 @@ export async function connectOrStart(paths: Paths, deadline: number) {
         if (!status.draining) await requestDrain(paths);
       }
       await Bun.sleep(40);
-      status = await serviceStatus(paths);
+      status = await serviceStatus(paths, deadline);
     }
 
     let exited = false;
@@ -244,14 +244,20 @@ export async function connectOrStart(paths: Paths, deadline: number) {
     }
 
     if (managed) {
+      let readyToStart = true;
       try {
         if (replacing) await waitForManagedExit(replacing, deadline);
-        if (await usable(await serviceStatus(paths))) return;
-        await systemctl(["start", UNIT], systemdTimeout(deadline),
-          `Slack MCP could not start the user unit. See ${logs}`);
-        managedSocketDeadline = Math.min(performance.now() + MANAGED_SOCKET_WAIT_MS, deadline - 1_000);
       } catch (error) {
         if (performance.now() >= deadline) throw error;
+        readyToStart = false;
+      }
+      if (readyToStart && await usable(await serviceStatus(paths, deadline))) return;
+      const started = readyToStart &&
+        await commandOutput(["systemctl", "--user", "start", UNIT], systemdTimeout(deadline)) !== undefined;
+      if (started) {
+        managedSocketDeadline = Math.min(performance.now() + MANAGED_SOCKET_WAIT_MS, deadline - 1_000);
+      } else {
+        if (performance.now() >= deadline) throw new Error(`Slack MCP could not start the user unit. See ${logs}`);
         launchDetached("could not start the user unit");
       }
     } else {
@@ -259,7 +265,7 @@ export async function connectOrStart(paths: Paths, deadline: number) {
     }
 
     while (performance.now() < deadline) {
-      status = await serviceStatus(paths);
+      status = await serviceStatus(paths, deadline);
       if (await usable(status)) return;
       if (status && !status.draining) {
         throw new Error(`Slack MCP started an older service version ${status.version}. See ${logs}`);

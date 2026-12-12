@@ -13,7 +13,7 @@ import {
 
 import { credentialStatus, SlackCredentialReadError } from "./encrypted-credentials.ts";
 import { SlackCredentialsMissing } from "./slack-client.ts";
-import { RELEASE_VERSION } from "./public-metadata.ts";
+import { PUBLIC_METADATA, RELEASE_VERSION } from "./public-metadata.ts";
 import { TOOLS } from "./tools.ts";
 import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "./admin-delete.ts";
 import {
@@ -113,40 +113,60 @@ type ServiceSessionInfo = {
   newerServiceVersion?: string;
 };
 
-function createMcpInfo(session?: ServiceSessionInfo) {
-  const connection: LocalSession = {
-    mode: session ? "service" : "standalone",
-    socketPath: session?.socketPath ?? null,
-    servicePid: session ? process.pid : null,
-    serviceVersion: session ? SERVER_VERSION : null,
-    clientVersion: session ? session.clientVersion : SERVER_VERSION,
-  };
-  const info = new JiyuuMcpInfo("slack", packageRoot, ["SLACK_"], {
-    details: () => {
-      const credentials = credentialStatus();
-      return {
-        ...connection,
-        newerServiceVersion: session?.newerServiceVersion,
-        credentials: credentials.available ? credentials : {
-          ...credentials,
-          status: credentials.error ? "unreadable" : "missing",
-          next_action: credentials.error ? SlackCredentialReadError.nextAction :
-            "Run slack-mcp --setup or slack-mcp --migrate from the launcher with the existing Slack credentials.",
-        },
-      };
-    },
-    startup: () => updateCheck ??= checkForUpdate(info.identity.name, SERVER_VERSION),
-  });
-  return info;
+async function probeCredentialStatus(): Promise<ReturnType<typeof credentialStatus>> {
+  try {
+    const script = fileURLToPath(new URL("./credential-status-probe.ts", import.meta.url));
+    const child = Bun.spawn([process.execPath, "--no-env-file", script], {
+      stdout: "pipe", stderr: "ignore", timeout: 30_000,
+    });
+    const [code, report] = await Promise.all([child.exited, new Response(child.stdout).json()]);
+    if (code === 0) return report as ReturnType<typeof credentialStatus>;
+  } catch {
+    // The helper and its diagnostics stay off the service event loop.
+  }
+  return { source: "encrypted", available: false, error: "Could not check the encrypted Slack profile." };
 }
 
-export const mcpInfo = createMcpInfo();
+class SlackMcpInfo extends JiyuuMcpInfo {
+  constructor(private readonly session?: ServiceSessionInfo) {
+    const connection: LocalSession = {
+      mode: session ? "service" : "standalone",
+      socketPath: session?.socketPath ?? null,
+      servicePid: session ? process.pid : null,
+      serviceVersion: session ? SERVER_VERSION : null,
+      clientVersion: session ? session.clientVersion : SERVER_VERSION,
+    };
+    super("slack", packageRoot, ["SLACK_"], {
+      details: () => ({ ...connection, newerServiceVersion: session?.newerServiceVersion }),
+      startup: () => updateCheck ??= checkForUpdate(PUBLIC_METADATA.packageName, SERVER_VERSION),
+    });
+  }
+
+  override async callTool(env = process.env) {
+    const [report, credentials] = await Promise.all([
+      super.callTool(env),
+      this.session ? probeCredentialStatus() : credentialStatus(),
+    ]);
+    const text = JSON.stringify({
+      ...JSON.parse(report.content[0].text),
+      credentials: credentials.available ? credentials : {
+        ...credentials,
+        status: credentials.error ? "unreadable" : "missing",
+        next_action: credentials.error ? SlackCredentialReadError.nextAction :
+          "Run slack-mcp --setup or slack-mcp --migrate from the launcher with the existing Slack credentials.",
+      },
+    }, null, 2);
+    return { content: [{ type: "text" as const, text }] };
+  }
+}
+
+export const mcpInfo = new SlackMcpInfo();
 
 /**
  * Run one tool call. The first successful result after the background update
  * check finds a newer release carries a one-line notice.
  */
-export async function callTool(request: Pick<CallToolRequest, "params">, info = mcpInfo, guard?: WriteGuardContext): Promise<CallToolResult> {
+export async function callTool(request: Pick<CallToolRequest, "params">, info: JiyuuMcpInfo = mcpInfo, guard?: WriteGuardContext): Promise<CallToolResult> {
   const result = request.params.name === MCP_INFO_TOOL.name
     ? await info.callTool()
     : await dispatchTool(request, guard);
@@ -207,7 +227,7 @@ async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: Wr
 }
 
 export function createSlackServer(session?: ServiceSessionInfo) {
-  const info = createMcpInfo(session);
+  const info = new SlackMcpInfo(session);
   const guard: WriteGuardContext = { ownershipCache: new Map(), clientEditAge: session?.clientEditAge };
   const server = new Server(
     { name: SERVER_NAME, version: SERVER_VERSION },

@@ -174,6 +174,7 @@ for (const valid of [false, true]) {
     if (encryptSecrets) symlinkSync(encryptSecrets, join(f.root, "encrypt-secrets"));
     f.env.PATH = `${f.root}:${f.env.PATH}`;
     const service = f.command(["serve"]);
+    await until(() => health(f.socket));
     const unconfigured = await f.connect();
     expect((await info(unconfigured)).credentials.available).toBe(false);
 
@@ -239,6 +240,71 @@ for (const corrupt of [false, true]) {
     });
   });
 }
+
+test("initialize retries an expired health probe on the same socket", async () => {
+  const backend = fixture();
+  const service = backend.command(["serve"]);
+  await until(() => health(backend.socket));
+
+  const f = fixture();
+  mkdirSync(f.run, { recursive: true, mode: 0o700 });
+  let probes = 0;
+  const peer = Bun.serve({
+    unix: f.socket,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/health" && ++probes === 1) await Bun.sleep(1_500);
+      return fetch(`http://localhost${path}`, {
+        unix: backend.socket,
+        method: request.method,
+        headers: request.headers,
+        body: request.method === "POST" ? await request.arrayBuffer() : undefined,
+      });
+    },
+  });
+  chmodSync(f.socket, 0o600);
+  try {
+    const client = await f.connect();
+    expect(probes).toBe(2);
+    expect((await info(client)).servicePid).toBe(service.pid);
+    await client.close();
+  } finally {
+    await peer.stop(true);
+    rmSync(f.socket, { force: true });
+  }
+});
+
+test("a slow credential status probe leaves health and initialize responsive", async () => {
+  const f = fixture();
+  const started = join(f.root, "probe-started");
+  const release = join(f.root, "release-probe");
+  writeFileSync(join(f.root, "encrypt-secrets"), `#!/bin/sh
+: > ${JSON.stringify(started)}
+tries=0
+while [ ! -f ${JSON.stringify(release)} ] && [ "$tries" -lt 100 ]; do
+  /bin/sleep 0.04
+  tries=$((tries+1))
+done
+exit 127
+`, { mode: 0o700 });
+  f.env.PATH = `${f.root}:${f.env.PATH}`;
+  const service = f.command(["serve"]);
+  await until(() => health(f.socket));
+  const first = await f.connect();
+  mkdirSync(join(f.root, "slack-mcp", "secrets"), { mode: 0o700 });
+  let completed = false;
+  const diagnostic = info(first).finally(() => { completed = true; });
+  try {
+    await until(() => existsSync(started));
+    expect((await health(f.socket))?.pid).toBe(service.pid);
+    const joined = await f.connect();
+    expect((await joined.listTools()).tools.length).toBeGreaterThan(0);
+    expect(completed).toBe(false);
+  } finally {
+    writeFileSync(release, "");
+    expect((await diagnostic).credentials).toMatchObject({ available: false, status: "unreadable" });
+  }
+});
 
 test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after another chat receives a 429", async () => {
   const f = fixture();
