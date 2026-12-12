@@ -15,7 +15,7 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.ts";
-import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing, SlackWriteOutcomeUnknown, waitForSlackMethod } from "./slack-client.ts";
+import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing, SlackWriteOutcomeUnknown } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
@@ -806,7 +806,6 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
   const timestamp = requiredString(args.timestamp, "timestamp");
   const details = { channel, timestamp };
 
-  await waitForSlackMethod("chat.delete");
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ownershipCache,
@@ -888,7 +887,6 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownersh
   const timestamp = requiredString(args.timestamp, "timestamp");
   const details = { channel, timestamp };
 
-  await waitForSlackMethod("chat.update");
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
     ownershipCache,

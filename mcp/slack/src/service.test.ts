@@ -240,6 +240,73 @@ for (const corrupt of [false, true]) {
   });
 }
 
+test.skipIf(!encryptSecrets)("a canceled send has no late first dispatch after another chat receives a 429", async () => {
+  const f = fixture();
+  symlinkSync(encryptSecrets!, join(f.root, "encrypt-secrets"));
+  f.env.PATH = `${f.root}:${f.env.PATH}`;
+  const seed = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+    import { saveTokens } from ${JSON.stringify(join(import.meta.dir, "../lib/encrypted-credentials.ts"))};
+    saveTokens("synthetic-token", "synthetic-cookie");
+  `], { env: f.env, stdout: "ignore", stderr: "ignore" });
+  expect(seed.exitCode).toBe(0);
+
+  const rateLimited = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
+  const finishSecond = Promise.withResolvers<void>();
+  const sends: string[] = [];
+  const channel = "C000000001";
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const { text } = await req.json() as { text: string };
+      sends.push(text);
+      if (sends.length === 1) {
+        rateLimited.resolve();
+        return new Response(null, { status: 429, headers: { "Retry-After": "1.5" } });
+      }
+      if (text === "second") {
+        secondStarted.resolve();
+        await finishSecond.promise;
+      }
+      return Response.json({ ok: true, channel, ts: "1700000001.000002", message: { text } });
+    },
+  });
+  const entry = join(f.root, "serve.ts");
+  writeFileSync(entry, `
+    import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+    const request = fetch;
+    globalThis.fetch = (input, options) => request(
+      String(input) === "https://slack.com/api/chat.postMessage" ? ${JSON.stringify(provider.url.href)} : input,
+      options,
+    );
+    await runService();
+  `);
+  f.command([], entry);
+
+  try {
+    await until(() => health(f.socket));
+    const [first, second] = await Promise.all([f.connect(), f.connect()]);
+    const send = (client: Client, text: string, signal?: AbortSignal) => client.callTool(
+      { name: "slack_send_message", arguments: { channel_id: channel, text } }, undefined, { signal },
+    );
+    const firstCall = send(first, "first");
+    await rateLimited.promise;
+    await Bun.sleep(50);
+    const cancel = new AbortController();
+    const secondCall = send(second, "second", cancel.signal).catch(() => "canceled");
+    const dispatched = await Promise.race([secondStarted.promise.then(() => true), Bun.sleep(600).then(() => false)]);
+    cancel.abort();
+    expect(await secondCall).toBe("canceled");
+    finishSecond.resolve();
+    expect((await firstCall).isError).toBeUndefined();
+    expect(dispatched).toBe(true);
+    expect(sends).toEqual(["first", "second", "first"]);
+  } finally {
+    finishSecond.resolve();
+    await provider.stop(true);
+  }
+});
+
 test("both clients reconnect after a killed service and replay their handshakes", async () => {
   const f = fixture();
   const [a, b] = await Promise.all([f.connect(), f.connect()]);

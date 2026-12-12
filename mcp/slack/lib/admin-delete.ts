@@ -8,7 +8,7 @@ import {
   validateTargetArgs,
 } from "./message-ownership.ts";
 import { isSlackTimestamp } from "./slack-api-types.ts";
-import { slackAPI, waitForSlackMethod } from "./slack-client.ts";
+import { slackAPI } from "./slack-client.ts";
 import { withWriteLog } from "./write-log.ts";
 
 export const ADMIN_DELETE_TOOL = {
@@ -50,7 +50,6 @@ export function handleAdminDeleteMessage(args: Record<string, unknown> = {}) {
       return messageWriteError("invalid_argument");
     }
 
-    if (apply) await waitForSlackMethod("chat.delete");
     const expectedToken = currentSessionToken();
     if (!expectedToken) return messageWriteError("not_authed");
     const options = { expectedToken, allowAutoRefresh: false, maxRetries: 0 };

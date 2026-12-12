@@ -58,7 +58,7 @@ export const SLACK_WRITE_ERRORS = Object.freeze({
     next_action: "Run slack_health_check to confirm the signed-in user, then call the tool again."
   },
   verification_expired: {
-    message: "The verification expired or Slack began limiting writes while the tool checked the target.",
+    message: "The verification expired before the write could be sent.",
     next_action: "Read the message again before retrying the write."
   },
   message_deleted: {
