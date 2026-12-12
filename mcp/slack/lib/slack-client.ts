@@ -44,6 +44,12 @@ export class SlackCredentialsMissing extends Error {
   }
 }
 
+class SlackAPIRejection extends Error {
+  constructor(code: string, readonly httpStatus: number) {
+    super(code);
+  }
+}
+
 interface SlackAuthError extends Error {
   code: "token_auth_failed";
   slack_error: string;
@@ -73,6 +79,7 @@ const FORM_ENCODED_METHODS = new Set([
   "activity.markUnread",
   "messages.list",
   "conversations.replies",
+  "files.getUploadURLExternal",
   "search.messages",
   "search.all",
   "search.files",
@@ -354,7 +361,7 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   if (response.status === 429) {
-    if (retryCount >= maxRetries) throw new Error("ratelimited");
+    if (retryCount >= maxRetries) throw new SlackAPIRejection("ratelimited", response.status);
     await waitForRateLimit(response);
     return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
   }
@@ -412,7 +419,7 @@ export async function slackAPI<M extends SlackMethod>(
       });
       throw err;
     }
-    throw new Error(data.error || "Slack API error");
+    throw new SlackAPIRejection(data.error || "Slack API error", response.status);
   }
 
   async function waitForRateLimit(rateLimited: Response): Promise<void> {
@@ -426,6 +433,71 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   return decodeSlackSuccess(method, data);
+}
+
+type FileUploadOptions = Omit<SlackParams<"files.completeUploadExternal">, "files"> & {
+  filename: string;
+  title?: string;
+  alt_txt?: string;
+};
+
+export class FileCompletionOutcomeUnknown extends Error {
+  constructor(readonly fileId: string) {
+    super("file_completion_outcome_unknown");
+  }
+}
+
+export async function uploadFile(
+  bytes: Uint8Array<ArrayBuffer>,
+  { filename, title, alt_txt, ...share }: FileUploadOptions,
+) {
+  const credentials = loadTokensReadOnly();
+  if (!credentials) throw new SlackCredentialsMissing();
+  const options = { expectedToken: credentials.token, allowAutoRefresh: false };
+  const { upload_url, file_id } = await slackAPI("files.getUploadURLExternal", {
+    filename, length: bytes.byteLength, alt_txt,
+  }, options);
+
+  const url = URL.parse(upload_url);
+  if (!url || url.protocol !== "https:" || url.origin !== "https://files.slack.com" || url.username || url.password) {
+    throw new Error("invalid_upload_url");
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": Bun.file(filename).type || "application/octet-stream" },
+      body: bytes,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    await response.body?.cancel();
+  } catch {
+    // A fetch error can include the one-use upload URL.
+    throw new Error("file_upload_failed");
+  }
+  if (response.status !== 200) throw new Error(`Slack file upload failed (HTTP ${response.status})`);
+
+  let completion: SlackSuccess<"files.completeUploadExternal">;
+  try {
+    // Slack finalizes a reservation only once. A lost reply can hide a share.
+    completion = await slackAPI("files.completeUploadExternal", {
+      files: [{ id: file_id, title }], ...share,
+    }, { ...options, maxRetries: 0 });
+  } catch (error) {
+    if (error instanceof SlackCredentialsMissing || error instanceof Error && error.message === "session_changed") {
+      throw error;
+    }
+    if (error instanceof SlackAPIRejection && error.httpStatus < 500 &&
+        !["fatal_error", "internal_error", "file_update_failed", "request_timeout", "Slack API error"].includes(error.message)) {
+      throw error;
+    }
+    throw new FileCompletionOutcomeUnknown(file_id);
+  }
+  const file = completion.files.find(item => item.id === file_id);
+  if (!file) throw new FileCompletionOutcomeUnknown(file_id);
+  return file;
 }
 
 /**

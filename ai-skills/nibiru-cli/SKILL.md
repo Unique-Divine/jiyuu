@@ -125,8 +125,8 @@ nibiru q search --node http://127.0.0.1:26657 --gql '{
   This requires a CLI whose schema includes `Subscription` and a node that
   supports structured subscriptions.
 
-For filters, variables, response shapes, and the exact cursor round trip,
-read [Search Transactions and Events](./search.md).
+For query examples, index storage, coverage gaps, cursor errors, and live
+stream recovery, read [Search Transactions and Events](./search.md).
 
 ## RPC selection
 
