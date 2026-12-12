@@ -15,19 +15,18 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.ts";
-import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing } from "./slack-client.ts";
+import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing, SlackWriteOutcomeUnknown } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
   ALLOWED_WORKFLOW_KINDS_LIST,
 } from "./workflow-store.ts";
 import { withRichMessageFields } from "./rich-message-fields.ts";
-import { isAuthDeath, lifeboatResponse } from "./lifeboat.ts";
+import { isAuthDeath, lifeboatResponse, type LifeboatState } from "./lifeboat.ts";
 import { withWriteLog } from "./write-log.ts";
 import { activityHandlers } from "./activity.ts";
 import {
   checkOwnMessage,
-  createRetryTracker,
   findMessage,
   invalidArgument,
   isGoneForSelf,
@@ -35,6 +34,7 @@ import {
   sessionChangedResult,
   validateTargetArgs,
   writeFailureResult,
+  type OwnershipCache,
 } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -43,6 +43,15 @@ import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
 type ToolArguments = Record<string, unknown>;
+type WriteGuardContext = {
+  ownershipCache?: OwnershipCache;
+  clientEditAge?: number;
+};
+export type ToolContext = WriteGuardContext & { lifeboat?: LifeboatState };
+type GuardedWriteOptions = WriteGuardContext & {
+  ignoreAge: boolean;
+  recorder: WriteRecorder;
+};
 type Conversation = {
   id: string;
   name?: string;
@@ -193,7 +202,7 @@ export async function handleTokenStatus() {
 /**
  * Health check handler
  */
-export async function handleHealthCheck() {
+export async function handleHealthCheck(_args?: ToolArguments, context?: ToolContext) {
   const creds = loadTokensReadOnly();
   if (!creds) {
     return asMcpJson({
@@ -222,7 +231,7 @@ export async function handleHealthCheck() {
     // signal of token death — hand back recovery guidance, not a bare error.
     // lifeboatResponse keeps the shape identical across all three call sites.
     if (isAuthDeath(e)) {
-      return lifeboatResponse(e);
+      return lifeboatResponse(e, context?.lifeboat);
     }
     return asMcpJson({
       status: "error",
@@ -778,19 +787,19 @@ async function isGoneOnReread(channel: string, timestamp: string, selfId: string
  * Delete message handler. Refuses messages the signed-in user didn't send
  * before calling chat.delete, and maps known Slack errors to clear results.
  */
-export async function handleDeleteMessage(args: ToolArguments = {}) {
-  return withWriteLog("slack_delete_message", args, (recorder) => deleteMessage(args, { ignoreAge: false, recorder }));
+export async function handleDeleteMessage(args: ToolArguments = {}, guard?: WriteGuardContext) {
+  return withWriteLog("slack_delete_message", args, (recorder) => deleteMessage(args, { ignoreAge: false, recorder, ...guard }));
 }
 
 /**
  * slack_delete_message_unsafe: the same delete with every guard except the
  * age window, for deliberate cleanup of older messages.
  */
-export async function handleDeleteMessageUnsafe(args: ToolArguments = {}) {
-  return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder }));
+export async function handleDeleteMessageUnsafe(args: ToolArguments = {}, guard?: WriteGuardContext) {
+  return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder, ...guard }));
 }
 
-async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ignoreAge: boolean; recorder: WriteRecorder }) {
+async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
 
@@ -800,6 +809,8 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
+    ownershipCache,
+    clientEditAge,
     ignoreAge,
     unsafeTool: "slack_delete_message_unsafe"
   });
@@ -810,36 +821,25 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
   const sessionChanged = sessionChangedResult(ownership, details);
   if (sessionChanged) return sessionChanged;
 
-  const tracker = createRetryTracker();
   try {
-    // No auth retry: a retry could swap in another Chrome session and run
-    // the delete as a user the guard never checked.
-    // expectedToken also stops a network or rate-limit retry from running
-    // under a session another call swapped in during the backoff.
     await slackAPI("chat.delete", { channel, ts: timestamp }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
-      expectedToken: ownership.sessionToken
+      expectedToken: ownership.sessionToken,
+      verifiedAt: ownership.verifiedAt,
     });
   } catch (error) {
-    // The guard just found the message, so message_not_found here means it
-    // vanished in between. After a network retry, the first attempt most
-    // likely landed; re-check before reporting either way. A thread parent
-    // leaves a tombstone at the same ts, which also counts as gone.
-    if (
-      (error instanceof Error ? error.message : undefined) === "message_not_found" &&
-      await isGoneOnReread(channel, timestamp, ownership.selfId)
-    ) {
+    const lost = error instanceof SlackWriteOutcomeUnknown;
+    if ((lost || (error instanceof Error && error.message === "message_not_found")) &&
+        await isGoneOnReread(channel, timestamp, ownership.selfId).catch(() => false)) {
       return asMcpJson({
         status: "probably_deleted",
         ...details,
         old_text: oldText,
-        note: tracker.retried
-          ? "Probably deleted: a network retry got message_not_found, so the first attempt likely landed. A re-check no longer finds the message."
+        note: lost
+          ? "Probably deleted: the response was lost and a re-check no longer finds the message. The attempt likely landed."
           : "Probably deleted: Slack reported message_not_found and a re-check no longer finds the message."
       });
     }
-    const mapped = writeFailureResult(error, details, tracker);
+    const mapped = writeFailureResult(error, details);
     if (mapped) return mapped;
     throw error;
   }
@@ -858,19 +858,19 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
  */
 export const UPDATE_TEXT_MAX_CHARS = 4000;
 
-export async function handleUpdateMessage(args: ToolArguments = {}) {
-  return withWriteLog("slack_update_message", args, (recorder) => updateMessage(args, { ignoreAge: false, recorder }));
+export async function handleUpdateMessage(args: ToolArguments = {}, guard?: WriteGuardContext) {
+  return withWriteLog("slack_update_message", args, (recorder) => updateMessage(args, { ignoreAge: false, recorder, ...guard }));
 }
 
 /**
  * slack_update_message_unsafe: the same edit with every guard except the
  * age window, for deliberate cleanup of older messages.
  */
-export async function handleUpdateMessageUnsafe(args: ToolArguments = {}) {
-  return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder }));
+export async function handleUpdateMessageUnsafe(args: ToolArguments = {}, guard?: WriteGuardContext) {
+  return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder, ...guard }));
 }
 
-async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ignoreAge: boolean; recorder: WriteRecorder }) {
+async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache, clientEditAge }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
   const { text, file_ids: fileIds } = args;
@@ -890,6 +890,8 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
+    ownershipCache,
+    clientEditAge,
     ignoreAge,
     unsafeTool: "slack_update_message_unsafe"
   });
@@ -906,15 +908,10 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
       next_action: "Read the message in Slack and confirm any replacement text with the user before editing it."
     });
   }
-  const tracker = createRetryTracker();
   // Slack clears the text on a file-only update and drops blocks if sent text alone.
   const updateText = text ?? (ownership.message.text ?? "");
   let result;
   try {
-    // No auth retry: a retry could swap in another Chrome session and run
-    // the edit as a user the guard never checked.
-    // expectedToken also stops a network or rate-limit retry from running
-    // under a session another call swapped in during the backoff.
     // parse: "none" keeps <url|label> links. chat.update defaults to
     // parse=client, which stores them as literal &lt;…&gt; text; see
     // test/fixtures/message-markup-live.json.
@@ -926,14 +923,11 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
       file_ids: fileIds,
       parse: "none"
     }, {
-      logger: tracker.logger,
-      retryOnAuthFail: false,
       expectedToken: ownership.sessionToken,
-      // Retrying the file edit would reuse a snapshot the user may have changed.
-      maxRetries: fileIds ? 0 : undefined
+      verifiedAt: ownership.verifiedAt,
     });
   } catch (error) {
-    const mapped = writeFailureResult(error, details, tracker);
+    const mapped = writeFailureResult(error, details);
     if (mapped) return mapped;
     throw error;
   }
@@ -1310,9 +1304,7 @@ export async function handleTriage(args: ToolArguments = {}) {
 
 // ============ Shared Tool Dispatch Map ============
 // Single source of truth mapping every advertised tool name (lib/tools.ts)
-// to its handler. Both transports — stdio (src/server.ts) and HTTP
-// (src/server-http.ts) — dispatch through this map so the advertised tool
-// list and the dispatch surface cannot drift apart.
+// to its handler. Local sessions and hosted HTTP both use this registry.
 
 export const TOOL_HANDLERS = Object.freeze({
   ...activityHandlers,
@@ -1347,6 +1339,7 @@ export const TOOL_HANDLERS = Object.freeze({
 } satisfies Record<SlackToolName, (args: ToolArguments) => Promise<CallToolResult>>);
 
 // Dynamic names come from MCP clients, so only own registry entries are tools.
-export function lookupTool(name: string) {
+export function lookupTool(name: string):
+  ((args?: ToolArguments, context?: ToolContext) => Promise<CallToolResult>) | undefined {
   return Object.hasOwn(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name as SlackToolName] : undefined;
 }

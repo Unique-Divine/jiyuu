@@ -28,7 +28,7 @@ resolves the helper automatically. Your client config only needs the launch
 command below.
 
 Configure your client with `@latest` so `bunx` picks up new releases when the
-server restarts. After connecting, call `slack_health_check` to verify the Slack
+client reconnects. After connecting, call `slack_health_check` to verify the Slack
 user and workspace.
 
 ### Claude Code
@@ -65,7 +65,7 @@ a project:
 
 ### Update
 
-Restart the MCP server in your client to pick up the latest release. In
+Reconnect Slack MCP in your client to pick up the latest release. In
 Claude Code, run `/mcp` and reconnect the server. Updates reuse your encrypted
 profile. Tool `mcp_info` reports the running version and profile availability.
 
@@ -81,6 +81,52 @@ an unchanged legacy token file. Use `--doctor` to see which sources are present 
 `--migrate --from file` or `--migrate --from environment` if they disagree.
 On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
 items on request. Remove credentials from your client launcher after migration.
+
+## Shared Slack Service
+
+The plain `slack-mcp` command starts the shared service on first use. Each MCP
+client has its own protocol session and edit-guard cache. The client can
+tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
+The service applies the lower limit. An on-demand detached service starts with
+the 168-hour service default. The service holds the Slack login, background
+token checks, user cache, and write log. When Slack rate-limits a request, any
+backoff applies to that call. The run directory is private and the service
+listens only on its Unix socket.
+
+The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
+`mcp_info` reports the mode, socket path, service PID, and service and client
+versions. A client reconnects on its next call after a service restart. If a
+connection drops during a write, check Slack before retrying the write. When a
+launcher supplies legacy credentials, the client checks for an encrypted
+profile and runs startup migration if it is missing, even if the service is
+already running.
+
+Set up the encrypted profile with `slack-mcp --setup` before enabling a
+systemd user unit on Linux. If your existing credentials are set only by the
+MCP launcher, run
+`slack-mcp --migrate --from environment` with those settings first. The user
+unit starts independently of the launcher and reads the encrypted profile.
+Tool `mcp_info` reports when the service cannot find a usable profile.
+
+```sh
+bunx @uniquedivine/mcp-slack@latest service install
+```
+
+User lingering keeps the unit available after the last logout. The installer
+checks that setting and reports when it is off. To check or enable it, use
+`loginctl show-user "$USER" --property=Linger` or `loginctl enable-linger "$USER"`.
+If the user manager cannot start an enabled unit, clients try detached startup.
+
+Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
+service writes to `service.log` beside the socket. A newer client drains the
+older service and starts the new version after active calls finish. If the
+drain takes more than 30 seconds, the older service resumes accepting calls.
+The bridge drops canceled requests that are still queued. It treats a lost
+reply to an already dispatched write as an unknown outcome.
+
+Use `slack-mcp serve` to run the shared service in the foreground. Use
+`slack-mcp --standalone` for one stdio server per client. Both commands
+offer the full local tool list, including uploads and the `_unsafe` tools.
 
 ## Tools
 
@@ -200,7 +246,8 @@ package executables at this checkout. Then configure the client:
 ```
 
 For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
-Restart the MCP connection after you relink or change code. Check the
+For source changes at the same package version, restart the shared service
+before reconnecting, or use `--standalone`. Check the
 connected Slack identity with `slack_health_check` before you write.
 
 ## Develop
