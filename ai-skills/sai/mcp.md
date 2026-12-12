@@ -50,9 +50,9 @@ resolved HTTP endpoint when no WebSocket override applies.
 To switch networks, [set both Keeper and LCD](cli.md#switch-networks) and
 reconnect the client. Call `mcp_info` to check the resolved endpoint origins
 by scheme, host, and port. It omits URL paths, so two network routes on
-the same origin look identical. Check the client's launch flags, environment
-overrides, and profile config to verify the full URLs when paths distinguish
-the networks.
+the same origin look identical. When paths distinguish the networks, ask the
+person to confirm the full URLs. Don't read MCP client config files to find
+them; those files can hold credentials for other servers.
 
 ## Tools
 
