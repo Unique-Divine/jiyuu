@@ -1,4 +1,5 @@
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
+import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import {
   CLIENT_VERSION_HEADER, errorCode, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
   socketDisappeared, socketMetadata,
@@ -73,6 +74,8 @@ export async function runBridge() {
   const paths = servicePaths();
   const output = Bun.stdout.writer();
   const pending = new Map<Id, Pending>();
+  const configuredAge = process.env[EDIT_AGE_ENV];
+  const editAge = configuredAge === undefined ? undefined : parseEditAge(configuredAge) ?? DEFAULT_MAX_AGE_HOURS;
   let initialize: Message | undefined;
   let initialized: Message | undefined;
   let connection: ReturnType<typeof connect> | undefined;
@@ -97,6 +100,8 @@ export async function runBridge() {
     if (session) {
       headers.set("mcp-session-id", session.id);
       headers.set("mcp-protocol-version", session.protocol);
+    } else if (editAge !== undefined) {
+      headers.set(EDIT_AGE_HEADER, String(editAge));
     }
 
     let response: Response;

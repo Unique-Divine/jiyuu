@@ -2,6 +2,7 @@ import { chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { isInitializeRequest, isJSONRPCRequest, JSONRPCMessageSchema, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
+import { EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import { ServiceSession } from "../lib/service-session.ts";
 import { isNewer, parseVersion } from "../lib/jiyuuMcpInfo.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
@@ -132,6 +133,7 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
           const server = createSlackServer({
             socketPath: paths.socket,
             clientVersion: version && parseVersion(version) ? version : null,
+            clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
           });
           const transport = new WebStandardStreamableHTTPServerTransport({
             sessionIdGenerator: () => crypto.randomUUID(),

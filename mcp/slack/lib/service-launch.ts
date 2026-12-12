@@ -4,6 +4,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { EDIT_AGE_ENV } from "./edit-age.ts";
 import { RELEASE_VERSION } from "./public-metadata.ts";
 import {
   acquireLock, CLIENT_VERSION_HEADER, errorCode, openPrivateFile, READY_TIMEOUT_MS, SERVICE_URL,
@@ -125,8 +126,11 @@ function lockStartup(paths: Paths, deadline: number) {
 function startDetached(paths: Paths) {
   const fd = openPrivateFile(paths.log, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
   try {
+    const env = { ...process.env };
+    delete env[EDIT_AGE_ENV];
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, "serve"], {
       detached: true,
+      env,
       stdio: ["ignore", fd, fd],
     });
     child.unref();

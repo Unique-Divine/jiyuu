@@ -16,6 +16,7 @@
  * The _unsafe tools skip only that age check, for deliberate cleanup.
  */
 
+import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, parseEditAge } from "./edit-age.ts";
 import { slackAPI } from "./slack-client.ts";
 import { loadTokensReadOnly } from "./token-store.ts";
 
@@ -101,9 +102,7 @@ export function slackWriteErrorResult(error: unknown, details: Record<string, un
   return messageWriteError(code, details);
 }
 
-// Default age window for edits and deletes. Env
-// SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS overrides it.
-export const DEFAULT_MAX_AGE_HOURS = 168;
+export { DEFAULT_MAX_AGE_HOURS } from "./edit-age.ts";
 
 // Safety cap on conversations.replies pages. The lookup narrows the call to
 // the target ts, so it normally needs one page.
@@ -156,11 +155,7 @@ export function validateTargetArgs(args: unknown, { requireExpectedText = true }
  * Maximum message age, in hours, that an edit or delete may target.
  */
 export function maxAgeHours(env = process.env) {
-  const raw = env.SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS;
-  const hours = Number(raw);
-  return raw !== undefined && raw !== "" && Number.isFinite(hours) && hours > 0
-    ? hours
-    : DEFAULT_MAX_AGE_HOURS;
+  return parseEditAge(env[EDIT_AGE_ENV]) ?? DEFAULT_MAX_AGE_HOURS;
 }
 
 /**
@@ -291,6 +286,7 @@ type Ownership =
 type OwnMessageOptions = {
   expectedText?: unknown;
   ownershipCache?: OwnershipCache;
+  clientEditAge?: number;
   ignoreAge?: boolean;
   unsafeTool?: "slack_delete_message_unsafe" | "slack_update_message_unsafe";
   now?: number;
@@ -301,6 +297,7 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
   const {
     expectedText,
     ownershipCache,
+    clientEditAge,
     ignoreAge = false,
     unsafeTool,
     now = Date.now(),
@@ -309,7 +306,7 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
   const details = { channel: channelId, timestamp };
   const sessionToken = currentSessionToken();
 
-  const limitHours = maxAgeHours(env);
+  const limitHours = Math.min(maxAgeHours(env), clientEditAge ?? Infinity);
   const ageHours = (now - Number(timestamp) * 1000) / 3_600_000;
   if (!ignoreAge && ageHours > limitHours) {
     return {

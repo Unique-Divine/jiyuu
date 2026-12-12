@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { EDIT_AGE_ENV } from "../lib/edit-age.ts";
 import { CLIENT_VERSION_HEADER } from "../lib/service-paths.ts";
 import { ServiceSession } from "../lib/service-session.ts";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
@@ -376,6 +377,31 @@ test("the bridge module graph excludes the MCP SDK and zod", async () => {
   const imports = Object.values(build.metafile!.inputs).flatMap(input => input.imports.map(item => item.path));
   for (const path of [...Object.keys(build.metafile!.inputs), ...imports]) {
     expect(path).not.toMatch(/(?:@modelcontextprotocol[/\\]sdk|(?:^|[/\\])zod)(?:$|[/\\])/);
+  }
+});
+
+test("the client age limit can tighten the service guard without widening it", async () => {
+  const f = fixture();
+  f.env[EDIT_AGE_ENV] = "4";
+  f.command(["serve"]);
+  await until(() => health(f.socket));
+  f.env[EDIT_AGE_ENV] = "1";
+  const tight = await f.connect();
+  f.env[EDIT_AGE_ENV] = "336";
+  const wide = await f.connect();
+  for (const name of ["slack_update_message", "slack_delete_message"]) {
+    const check = async (client: Client, age: number) => {
+      const result = await client.callTool({
+        name,
+        arguments: {
+          channel_id: "C0123456789", timestamp: ((Date.now() - age * 3_600_000) / 1000).toFixed(6),
+          text: "fixture", expected_text: "fixture",
+        },
+      });
+      return JSON.parse((result.content as { text: string }[])[0].text);
+    };
+    expect(await check(tight, 2)).toMatchObject({ code: "message_too_old", max_age_hours: 1 });
+    expect(await check(wide, 5)).toMatchObject({ code: "message_too_old", max_age_hours: 4 });
   }
 });
 
