@@ -75,21 +75,23 @@ export class ServiceSession {
     const id = isJSONRPCRequest(message) ? message.id : undefined;
     if (id !== undefined && this.calls.has(id)) return new Response(null, { status: 400 });
     if (id !== undefined && this.pendingCancellations.delete(id)) return new Response(null, { status: 202 });
+    const disconnected = id === undefined ? undefined : request.signal;
+    if (disconnected?.aborted) return new Response(null, { status: 202 });
 
     const closed = Promise.withResolvers<Response>();
     const close = () => closed.resolve(new Response(null, { status: 500 }));
     if (request.method !== "DELETE") this.exchanges.add(close);
 
     const canceled = id === undefined ? undefined : Promise.withResolvers<Response>();
+    let cancel: (() => void) | undefined;
     if (id !== undefined && canceled) {
       const controller = new AbortController();
-      this.calls.set(id, {
-        controller,
-        cancel() {
-          controller.abort();
-          canceled.resolve(new Response(null, { status: 202 }));
-        },
-      });
+      cancel = () => {
+        controller.abort();
+        canceled.resolve(new Response(null, { status: 202 }));
+      };
+      this.calls.set(id, { controller, cancel });
+      disconnected?.addEventListener("abort", cancel, { once: true });
     }
 
     // Consume the SDK stream even if the HTTP caller canceled or disconnected.
@@ -99,6 +101,7 @@ export class ServiceSession {
       return new Response(await response.arrayBuffer(), response);
     });
     const completion = Promise.race([reply, closed.promise]).finally(() => {
+      if (cancel) disconnected?.removeEventListener("abort", cancel);
       this.exchanges.delete(close);
       if (id !== undefined) this.calls.delete(id);
       this.touched = performance.now();

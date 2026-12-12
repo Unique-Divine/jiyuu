@@ -844,6 +844,7 @@ async function sseResult(response: Response) {
 for (const [name, cancelAt] of [
   ["slack_delete_message", "guard"],
   ["slack_delete_message", "partial body"],
+  ["slack_delete_message", "relay disconnect"],
   ["slack_update_message", "session close"],
   ["slack_admin_delete_message", "guard"],
 ] as const) {
@@ -887,11 +888,11 @@ for (const [name, cancelAt] of [
     const service = f.command([], entry);
     const post = (session?: string, message?: unknown, method = "POST") =>
       fetch(mcpRequest(session, message, method), { unix: f.socket });
+    const drain = () => fetch("http://localhost/drain", {
+      unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
+    });
     try {
       await until(() => health(f.socket));
-      const first = await post(undefined, initialize);
-      const session = first.headers.get("mcp-session-id")!;
-      await first.text();
       const expected_sha256 = createHash("sha256").update(JSON.stringify({
         attachments: [], blocks: [], files: [], text,
       })).digest("hex");
@@ -901,6 +902,27 @@ for (const [name, cancelAt] of [
           workspace_id: workspace, expected_author: user, expected_sha256, apply: true,
         } },
       };
+      if (cancelAt === "relay disconnect") {
+        const client = new Client({ name: "disconnect-test", version: "1.0.0" });
+        f.clients.push(client);
+        const transport = new StdioClientTransport({
+          command: process.execPath, args: ["--no-env-file", cli], env: f.env, stderr: "ignore",
+        });
+        await client.connect(transport);
+        const active = client.callTool(message.params).catch(() => "disconnected");
+        await guardRead.promise;
+        process.kill(transport.pid!, "SIGKILL");
+        expect(await active).toBe("disconnected");
+        expect((await drain()).status).toBe(202);
+        expect(service.exitCode).toBeNull();
+        finishRead.resolve();
+        expect(await service.exited).toBe(0);
+        expect(writes).toBe(0);
+        return;
+      }
+      const first = await post(undefined, initialize);
+      const session = first.headers.get("mcp-session-id")!;
+      await first.text();
       const cancel = () => post(session, {
         jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 },
       });
@@ -939,10 +961,7 @@ for (const [name, cancelAt] of [
         expect((await active).status).toBe(202);
         finishRead.resolve();
       }
-      const drain = await fetch("http://localhost/drain", {
-        unix: f.socket, method: "POST", headers: { [CLIENT_VERSION_HEADER]: "9999.0.0" },
-      });
-      expect(drain.status).toBe(202);
+      expect((await drain()).status).toBe(202);
       expect(await service.exited).toBe(0);
       expect(writes).toBe(0);
     } finally {
