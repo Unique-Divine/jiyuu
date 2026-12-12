@@ -254,10 +254,10 @@ Two cases still wait on that work:
   its environment) migrates it into the encrypted store before it
   connects. That migration verifies the credentials with Slack, and the
   45-second startup bound starts only after it. Once the encrypted
-  profile exists, later relays skip the import. The import doesn't clean
-  up after itself: credentials in a launcher's environment configuration
-  stay there, and a legacy JSON file that holds other settings is kept.
-  Remove those by hand. If Slack rejects the credentials, no profile is
+  profile exists, later relays skip the import. The import deletes a
+  legacy JSON file that holds only Slack credentials. Credentials in a
+  launcher's environment configuration stay there, and a JSON file that
+  holds other settings is kept. Remove those by hand. If Slack rejects the credentials, no profile is
   written, and every later relay tries again.
 
 ## Considered Options
