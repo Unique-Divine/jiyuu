@@ -23,6 +23,10 @@ type AuthResult =
   | { valid: true; user?: string; team?: string; userId?: string }
   | { valid: false; error: string };
 
+export class SlackCredentialReadError extends Error {
+  static readonly nextAction = "Run slack-mcp --doctor to check the encrypt-secrets helper and the encrypted profile.";
+}
+
 export function tokenStoreDirectory(): string {
   return join(process.env.BOKU_HOME || join(homedir(), ".boku"),
     "slack-mcp", "secrets");
@@ -50,7 +54,7 @@ function getEntry(entry: "default" | "health"): Record<string, unknown> | null {
   } finally {
     bytes.fill(0);
   }
-  throw new Error("Invalid encrypted Slack profile. Run slack-mcp --setup");
+  throw new SlackCredentialReadError("Invalid encrypted Slack profile. Run slack-mcp --setup");
 }
 
 function writeEntry(
@@ -66,13 +70,19 @@ function writeEntry(
 }
 
 function readPair(): CredentialPair | null {
-  const data = getEntry("default");
+  let data: ReturnType<typeof getEntry>;
+  try {
+    data = getEntry("default");
+  } catch (error) {
+    if (error instanceof SlackCredentialReadError) throw error;
+    throw new SlackCredentialReadError("Could not read the encrypted Slack profile. Check the profile and the encrypt-secrets helper.");
+  }
   if (!data) return null;
   const { token, cookie, updatedAt } = data;
   if (typeof token !== "string" || !token ||
       typeof cookie !== "string" || !cookie ||
       typeof updatedAt !== "string") {
-    throw new Error("Invalid encrypted Slack profile. Run slack-mcp --setup");
+    throw new SlackCredentialReadError("Invalid encrypted Slack profile. Run slack-mcp --setup");
   }
   return { token, cookie, updatedAt };
 }
@@ -99,11 +109,15 @@ export function loadTokensReadOnly(options?: { telemetry?: boolean }): StoredCre
   return { ...pair, ...telemetry, source: "encrypted" };
 }
 
-export function credentialStatus(): { source: "encrypted"; available: boolean } {
+export function credentialStatus(): { source: "encrypted"; available: boolean; error?: string } {
   try {
     return { source: "encrypted", available: readPair() !== null };
-  } catch {
-    return { source: "encrypted", available: false };
+  } catch (error) {
+    return {
+      source: "encrypted",
+      available: false,
+      error: error instanceof SlackCredentialReadError ? error.message : "Could not read the encrypted Slack profile.",
+    };
   }
 }
 

@@ -208,6 +208,38 @@ for (const valid of [false, true]) {
   });
 }
 
+for (const corrupt of [false, true]) {
+  test.skipIf(corrupt && !encryptSecrets)(`the service binds with ${corrupt ? "a corrupt profile" : "no usable credential helper"}`, async () => {
+    const f = fixture();
+    const store = join(f.root, "slack-mcp", "secrets");
+    mkdirSync(store, { recursive: true, mode: 0o700 });
+    if (corrupt) {
+      const setup = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+        import { storeCommand } from ${JSON.stringify(join(import.meta.dir, "../lib/encrypt-secrets.ts"))};
+        storeCommand("put", ${JSON.stringify(store)}, "default", Buffer.from("invalid profile JSON"));
+      `], { env: { ...f.env, PATH: `${join(encryptSecrets!, "..")}:${f.env.PATH}` }, stderr: "ignore" });
+      expect(setup.exitCode).toBe(0);
+      symlinkSync(encryptSecrets!, join(f.root, "encrypt-secrets"));
+      f.env.PATH = `${f.root}:${f.env.PATH}`;
+    } else {
+      // The launcher cannot resolve a helper from PATH or populate this cache.
+      f.env.PATH = f.root;
+      writeFileSync(join(f.root, "encrypt-secrets-cache"), "");
+    }
+
+    const client = await f.connect();
+    const report = await info(client);
+    expect(report.credentials).toMatchObject({
+      available: false, status: "unreadable", next_action: expect.stringContaining("--doctor"),
+    });
+    const result = await client.callTool({ name: "slack_health_check" });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toMatchObject({
+      code: "credentials_unreadable", next_action: expect.stringContaining("--doctor"),
+    });
+  });
+}
+
 test("both clients reconnect after a killed service and replay their handshakes", async () => {
   const f = fixture();
   const [a, b] = await Promise.all([f.connect(), f.connect()]);

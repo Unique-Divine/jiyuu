@@ -11,7 +11,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { credentialStatus } from "./token-store.ts";
+import { credentialStatus, SlackCredentialReadError } from "./encrypted-credentials.ts";
 import { SlackCredentialsMissing } from "./slack-client.ts";
 import { RELEASE_VERSION } from "./public-metadata.ts";
 import { TOOLS } from "./tools.ts";
@@ -23,7 +23,7 @@ import {
   handleHealthCheck,
   handleListConversations,
 } from "./handlers.ts";
-import { invalidArgument, missingCredentialsResult } from "./message-ownership.ts";
+import { invalidArgument, messageWriteError, missingCredentialsResult } from "./message-ownership.ts";
 import { isAuthDeath, lifeboatResponse } from "./lifeboat.ts";
 import {
   checkForUpdate,
@@ -127,8 +127,9 @@ function createMcpInfo(session?: ServiceSessionInfo) {
         ...connection,
         credentials: credentials.available ? credentials : {
           ...credentials,
-          status: "missing",
-          next_action: "Run slack-mcp --setup or slack-mcp --migrate from the launcher with the existing Slack credentials.",
+          status: credentials.error ? "unreadable" : "missing",
+          next_action: credentials.error ? SlackCredentialReadError.nextAction :
+            "Run slack-mcp --setup or slack-mcp --migrate from the launcher with the existing Slack credentials.",
         },
       };
     },
@@ -177,6 +178,11 @@ async function dispatchTool(request: Pick<CallToolRequest, "params">, guard?: Wr
   } catch (error) {
     // OAuth Lifeboat: dead session token → recovery guidance, not a raw error.
     if (error instanceof SlackCredentialsMissing) return missingCredentialsResult();
+    if (error instanceof SlackCredentialReadError) {
+      return messageWriteError("credentials_unreadable", {}, {
+        message: error.message, next_action: SlackCredentialReadError.nextAction,
+      });
+    }
     if (error instanceof SlackToolInputError) {
       return invalidArgument(error.field, error.message);
     }

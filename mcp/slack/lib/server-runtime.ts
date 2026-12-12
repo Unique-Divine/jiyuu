@@ -1,24 +1,22 @@
-import { migrateSlackAtStartup } from "./legacy-credentials.ts";
+import { legacySlackSources, migrateSlackAtStartup } from "./legacy-credentials.ts";
 import { checkTokenHealth } from "./slack-client.ts";
-import { loadTokensReadOnly } from "./token-store.ts";
+import { SlackCredentialReadError } from "./encrypted-credentials.ts";
 
 const BACKGROUND_REFRESH_INTERVAL = 4 * 60 * 60 * 1000;
 
 export async function startSlackRuntime() {
-  await migrateSlackAtStartup();
-  // Check for credentials at startup
-  const credentials = loadTokensReadOnly();
-  if (!credentials) {
-    console.error("WARNING: No Slack credentials found at startup");
-    console.error("Use bunx @uniquedivine/mcp-slack --setup to configure credentials");
-  } else {
-    console.error(`Credentials loaded from: ${credentials.source}`);
-
-    // Check token health on startup
+  try {
+    if (legacySlackSources().length) await migrateSlackAtStartup();
     const health = await checkTokenHealth({ error: () => {} });
-    if (health.warning) {
-      console.error(`Token age: ${health.age_hours}h - ${health.message}`);
+    if (health.age_state === "missing") {
+      console.error("WARNING: No Slack credentials found at startup");
+      console.error("Use bunx @uniquedivine/mcp-slack --setup to configure credentials");
+    } else {
+      console.error("Credentials loaded from the encrypted profile");
+      if (health.warning) console.error(`Token age: ${health.age_hours}h - ${health.message}`);
     }
+  } catch (error) {
+    console.error(error instanceof SlackCredentialReadError ? error.message : "Slack MCP could not check credentials at startup.");
   }
 
   // Background token health check (every 4 hours)
