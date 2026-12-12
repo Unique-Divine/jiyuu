@@ -171,11 +171,10 @@ async function serviceLockHeld(paths: Paths) {
   return release === undefined;
 }
 
-export async function connectOrStart(paths: Paths) {
+export async function connectOrStart(paths: Paths, deadline: number) {
   serviceDirectory(paths.run);
   if (await usable(await serviceStatus(paths))) return;
 
-  const deadline = performance.now() + READY_TIMEOUT_MS;
   const release = await lockStartup(paths, deadline);
   try {
     let status = await serviceStatus(paths);

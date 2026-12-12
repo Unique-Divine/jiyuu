@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { ToolListChangedNotificationSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
@@ -220,7 +220,7 @@ test("both clients reconnect after a killed service and replay their handshakes"
   expect((await a.listPrompts()).prompts).toHaveLength(3);
 });
 
-test("an upgrade waits for active calls and drops a canceled queued write", async () => {
+test("an upgrade retries a racing initialize, drops a canceled write, and refreshes tools", async () => {
   const f = fixture();
   const old = join(f.root, "old");
   mkdirSync(old);
@@ -231,12 +231,20 @@ test("an upgrade waits for active calls and drops a canceled queued write", asyn
   writeFileSync(join(old, "package.json"), JSON.stringify({ ...pkg, version: "5.1.0" }));
   const oldCli = join(old, "src", "cli.ts");
   const started = Promise.withResolvers<void>();
+  const probed = Promise.withResolvers<void>();
+  const allowInitialize = Promise.withResolvers<void>();
   const attempts = join(old, "write-attempts");
+  const rejectedInitialize = join(old, "initialize-refused");
   const finish = Promise.withResolvers<void>();
   const registry = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch() {
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/probe") {
+        probed.resolve();
+        await allowInitialize.promise;
+        return new Response();
+      }
       started.resolve();
       await finish.promise;
       return Response.json({ version: "5.1.0" });
@@ -258,6 +266,23 @@ test("an upgrade waits for active calls and drops a canceled queued write", asyn
       return response;
     };
   `);
+  const latePreload = join(old, "late-client.ts");
+  writeFileSync(latePreload, `
+    import { writeFileSync } from "node:fs";
+    const request = fetch;
+    let probed = false;
+    globalThis.fetch = async (input, options) => {
+      const response = await request(input, options);
+      if (!probed && String(input) === "http://localhost/health") {
+        probed = true;
+        await request(${JSON.stringify(new URL("/probe", registry.url).href)});
+      }
+      if (String(input) === "http://localhost/mcp" && response.status === 503) {
+        writeFileSync(${JSON.stringify(rejectedInitialize)}, "503");
+      }
+      return response;
+    };
+  `);
   f.env.JIYUU_MCP_NO_UPDATE_CHECK = "0";
   const service = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, oldCli, "serve"], {
     env: f.env, stdout: "ignore", stderr: "ignore",
@@ -267,11 +292,18 @@ test("an upgrade waits for active calls and drops a canceled queued write", asyn
     await until(() => health(f.socket));
     f.env.JIYUU_MCP_NO_UPDATE_CHECK = "1";
     const first = await f.connect([], oldCli, preload);
+    expect(first.getServerCapabilities()?.tools?.listChanged).toBe(true);
+    let toolChanges = 0;
+    first.setNotificationHandler(ToolListChangedNotificationSchema, () => { toolChanges++; });
     const active = info(first);
     const replied = active.then(() => true);
     await Promise.race([started.promise, Bun.sleep(3_000).then(() => { throw new Error("Registry call did not start"); })]);
+    const late = f.connect([], oldCli, latePreload);
+    await probed.promise;
     const upgraded = f.connect();
     await until(async () => (await health(f.socket))?.draining);
+    allowInitialize.resolve();
+    await until(() => existsSync(rejectedInitialize));
     expect(service.exitCode).toBeNull();
     expect(await Promise.race([replied, Bun.sleep(50).then(() => false)])).toBe(false);
     const cancel = new AbortController();
@@ -292,8 +324,13 @@ test("an upgrade waits for active calls and drops a canceled queued write", asyn
     expect(replacement.serviceVersion).toBe(RELEASE_VERSION);
     expect(replacement.servicePid).not.toBe(service.pid);
     expect(await info(first)).toMatchObject({ servicePid: replacement.servicePid, clientVersion: "5.1.0" });
+    expect((await info(await late)).servicePid).toBe(replacement.servicePid);
+    expect(toolChanges).toBe(1);
+    await info(first);
+    expect(toolChanges).toBe(1);
     expect(readFileSync(attempts, "utf8")).toBe("503\n");
   } finally {
+    allowInitialize.resolve();
     finish.resolve();
     await registry.stop(true);
   }

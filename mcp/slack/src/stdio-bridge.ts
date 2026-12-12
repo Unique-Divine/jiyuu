@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import {
-  CLIENT_VERSION_HEADER, errorCode, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
+  CLIENT_VERSION_HEADER, errorCode, READY_TIMEOUT_MS, SERVICE_URL, serviceDirectory, servicePaths, serviceStatus,
   socketDisappeared, socketMetadata,
 } from "../lib/service-paths.ts";
 
@@ -94,6 +94,7 @@ export async function runBridge() {
   const editAge = configuredAge === undefined ? undefined : parseEditAge(configuredAge) ?? DEFAULT_MAX_AGE_HOURS;
   let initialize: Message | undefined;
   let initialized: Message | undefined;
+  let serviceVersion: string | undefined;
   let connection: ReturnType<typeof connect> | undefined;
   let handshake = Promise.resolve();
   let migration: Promise<void> | undefined;
@@ -104,7 +105,7 @@ export async function runBridge() {
     output.flush();
   }
 
-  async function exchange(message?: Message, session?: Session) {
+  async function exchange(message?: Message, session?: Session, signal?: AbortSignal) {
     const info = socketMetadata(paths.socket);
     if (!info) throw new Refused();
     if ((info.mode & 0o777) !== 0o600) throw new Error("Slack MCP socket must have mode 0600");
@@ -130,7 +131,7 @@ export async function runBridge() {
         redirect: "error",
         headers,
         body: message && JSON.stringify(message),
-        signal: !message ? AbortSignal.timeout(500) : undefined,
+        signal: message ? signal : AbortSignal.timeout(500),
       });
     } catch (error) {
       if (errorCode(error) === "ECONNREFUSED" || errorCode(error) === "ENOENT") throw new Refused();
@@ -145,29 +146,46 @@ export async function runBridge() {
   }
 
   async function connect() {
-    if (!initialize) throw new Error("Slack MCP requires an initialize request");
+    const request = initialize;
+    if (!request) throw new Error("Slack MCP requires an initialize request");
     serviceDirectory(paths.run);
     await (migration ??= migrateLauncherCredentials());
-    const status = await serviceStatus(paths);
-    if (!status || status.draining || status.version !== RELEASE_VERSION) {
-      await (await import("../lib/service-launch.ts")).connectOrStart(paths);
+    const deadline = performance.now() + READY_TIMEOUT_MS;
+    const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
+    while (!signal.aborted) {
+      const status = await serviceStatus(paths);
+      if (!status || status.draining || status.version !== RELEASE_VERSION) {
+        await (await import("../lib/service-launch.ts")).connectOrStart(paths, deadline);
+      }
+      try {
+        const response = await exchange(request, undefined, signal);
+        const id = response.headers.get("mcp-session-id");
+        let reply: Message | undefined;
+        for await (const message of messages(response)) {
+          if (message.id === request.id) reply = message;
+        }
+        const protocol = reply?.result?.protocolVersion;
+        const version = (reply?.result?.serverInfo as { version?: unknown } | undefined)?.version;
+        if (!id || !reply || typeof protocol !== "string" || typeof version !== "string") {
+          throw new Error("Slack MCP service rejected initialization");
+        }
+        const session = { id, protocol };
+        if (initialized) {
+          const replay = await exchange(initialized, session, signal);
+          await replay.body?.cancel();
+          if (serviceVersion !== version) {
+            send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+          }
+        }
+        serviceVersion = version;
+        return { session, reply };
+      } catch (error) {
+        if (signal.aborted) break;
+        if (!(error instanceof Refused) && !socketDisappeared(error)) throw error;
+        await Bun.sleep(40);
+      }
     }
-    const response = await exchange(initialize);
-    const id = response.headers.get("mcp-session-id");
-    let reply: Message | undefined;
-    for await (const message of messages(response)) {
-      if (message.id === initialize.id) reply = message;
-    }
-    const protocol = reply?.result?.protocolVersion;
-    if (!id || !reply || typeof protocol !== "string") {
-      throw new Error("Slack MCP service rejected initialization");
-    }
-    const session = { id, protocol };
-    if (initialized) {
-      const replay = await exchange(initialized, session);
-      await replay.body?.cancel();
-    }
-    return { session, reply };
+    throw new Error(`Slack MCP timed out initializing the service. See ${paths.log} or journalctl --user -u slack-mcp.service`);
   }
 
   function getConnection() {
@@ -245,7 +263,13 @@ export async function runBridge() {
     }
     if (!initialize && isId(message.id) && message.method === "initialize") {
       initialize = message;
-      handshake = getConnection().then(({ reply }) => send(reply)).catch(error => {
+      handshake = getConnection().then(({ reply }) => {
+        const capabilities = reply.result?.capabilities as { tools?: Record<string, unknown> } | undefined;
+        send({
+          ...reply,
+          result: { ...reply.result, capabilities: { ...capabilities, tools: { ...capabilities?.tools, listChanged: true } } },
+        });
+      }).catch(error => {
         const detail = error instanceof Error && error.message.startsWith("Slack MCP")
           ? error.message
           : `Slack MCP initialization failed. See ${paths.log} or journalctl --user -u slack-mcp.service`;

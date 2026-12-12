@@ -204,7 +204,7 @@ export function createSlackServer(session?: ServiceSessionInfo) {
   const server = new Server(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
-      capabilities: { tools: {}, prompts: {}, resources: {} },
+      capabilities: { tools: session ? { listChanged: true } : {}, prompts: {}, resources: {} },
       instructions: MCP_INFO_INSTRUCTIONS,
     }
   );
