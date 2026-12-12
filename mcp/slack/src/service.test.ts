@@ -2,13 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { ToolListChangedNotificationSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { PingRequestSchema, ToolListChangedNotificationSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
   realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { EDIT_AGE_ENV } from "../lib/edit-age.ts";
 import { CLIENT_VERSION_HEADER } from "../lib/service-paths.ts";
@@ -417,6 +417,75 @@ test("a canceled HTTP call settles while drain waits for its handler, then times
   } finally {
     finish.resolve();
     await registry.stop(true);
+  }
+});
+
+test("an idle session stays open while its next request is still arriving", async () => {
+  const f = fixture();
+  const script = join(f.root, "short-idle.ts");
+  writeFileSync(script, `
+    import { runService } from ${JSON.stringify(join(import.meta.dir, "service.ts"))};
+    await runService({ sessionIdleMs: 250 });
+  `);
+  f.command([], script);
+  await until(() => health(f.socket));
+  const first = await fetch(mcpRequest(undefined, initialize), { unix: f.socket });
+  const id = first.headers.get("mcp-session-id")!;
+  await first.text();
+
+  const client = createConnection(f.socket);
+  const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+  const body = JSON.stringify(ping);
+  try {
+    const reply = new Promise<string>((resolve, reject) => {
+      let raw = "";
+      client.setEncoding("utf8");
+      client.on("data", chunk => { raw += chunk; });
+      client.on("end", () => resolve(raw));
+      client.on("error", reject);
+      client.on("connect", () => client.write([
+        "POST /mcp HTTP/1.1", "Host: localhost", "Connection: close",
+        "Content-Type: application/json", "Accept: application/json, text/event-stream",
+        `Mcp-Session-Id: ${id}`, `Content-Length: ${body.length}`, "", body[0],
+      ].join("\r\n")));
+    });
+    await Bun.sleep(650);
+    client.write(body.slice(1));
+    expect(await Promise.race([reply, Bun.sleep(1_000).then(() => "")])).toContain('data: {"result":{},"jsonrpc":"2.0","id":1}');
+  } finally {
+    client.destroy();
+  }
+  await Bun.sleep(650);
+  const expired = await fetch(mcpRequest(id, ping), { unix: f.socket });
+  expect(expired.status).toBe(404);
+});
+
+test("closing the transport settles its tracked HTTP request", async () => {
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => "test-session" });
+  const session = new ServiceSession(transport);
+  const server = new Server({ name: "close-test", version: "1.0.0" });
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  server.setRequestHandler(PingRequestSchema, async () => {
+    started.resolve();
+    await finish.promise;
+    return {};
+  });
+  await server.connect(transport);
+  const sdkClose = transport.onclose;
+  transport.onclose = () => { session.closedByTransport(); sdkClose?.(); };
+  const first = await session.handle(mcpRequest(undefined, initialize), () => {}, initialize);
+  await first.text();
+  const ping = { jsonrpc: "2.0", id: 1, method: "ping" } as const;
+  try {
+    const active = session.handle(mcpRequest("test-session", ping), () => {}, ping);
+    await started.promise;
+    expect(session.active).toBe(1);
+    await transport.close();
+    expect((await active).status).toBe(500);
+    expect(session.active).toBe(0);
+  } finally {
+    finish.resolve();
   }
 });
 

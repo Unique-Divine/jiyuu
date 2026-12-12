@@ -16,7 +16,7 @@ const DRAIN_TIMEOUT_MS = 30_000;
 const SESSION_IDLE_MS = 30 * 60_000;
 const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 
-export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
+export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS, sessionIdleMs = SESSION_IDLE_MS } = {}) {
   const paths = servicePaths();
   const invocationId = process.env.INVOCATION_ID;
   serviceDirectory(paths.run);
@@ -35,11 +35,11 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
   const stopped = Promise.withResolvers<void>();
   const idle = setInterval(() => {
     for (const session of sessions.values()) {
-      if (session.active === 0 && performance.now() - session.touched >= SESSION_IDLE_MS) {
+      if (session.active === 0 && performance.now() - session.touched >= sessionIdleMs) {
         void session.transport.close();
       }
     }
-  }, SESSION_IDLE_MS).unref();
+  }, sessionIdleMs).unref();
 
   function finishDrain() {
     if (active === 0) {
@@ -111,48 +111,55 @@ export async function runService({ drainTimeoutMs = DRAIN_TIMEOUT_MS } = {}) {
           const id = request.headers.get("mcp-session-id");
           const session = id === null ? undefined : sessions.get(id);
           if (id !== null && !session) return new Response(null, { status: 404 });
-          let message;
-          if (request.method === "POST") {
-            const parsed = JSONRPCMessageSchema.safeParse(await request.json().catch(() => undefined));
-            if (!parsed.success) return new Response(null, { status: 400 });
-            message = parsed.data;
-            const protocol = request.headers.get("mcp-protocol-version");
-            if (protocol !== null && !SUPPORTED_PROTOCOL_VERSIONS.includes(protocol)) {
-              return new Response(null, { status: 400 });
+          const received = request.method === "POST" ? session?.receive() : undefined;
+          try {
+            let message;
+            if (request.method === "POST") {
+              const parsed = JSONRPCMessageSchema.safeParse(await request.json().catch(() => undefined));
+              if (!parsed.success) return new Response(null, { status: 400 });
+              message = parsed.data;
+              const protocol = request.headers.get("mcp-protocol-version");
+              if (protocol !== null && !SUPPORTED_PROTOCOL_VERSIONS.includes(protocol)) {
+                return new Response(null, { status: 400 });
+              }
+              if (id !== null && sessions.get(id) !== session) return new Response(null, { status: 404 });
+              const canceled = session?.cancel(message);
+              if (canceled) return canceled;
             }
-            const canceled = session?.cancel(message);
-            if (canceled) return canceled;
+            if (draining) return new Response(null, { status: 503 });
+
+            // Slack can back off after rate limits, so let accepted calls finish.
+            http.timeout(request, 0);
+            if (session) return await session.handle(request, track, message);
+            if (!isJSONRPCRequest(message) || !isInitializeRequest(message)) return new Response(null, { status: 400 });
+
+            const version = request.headers.get(CLIENT_VERSION_HEADER);
+            const server = createSlackServer({
+              socketPath: paths.socket,
+              clientVersion: version && parseVersion(version) ? version : null,
+              clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
+            });
+            const transport = new WebStandardStreamableHTTPServerTransport({
+              sessionIdGenerator: () => crypto.randomUUID(),
+              onsessioninitialized: (id) => { sessions.set(id, newSession); },
+            });
+            const newSession = new ServiceSession(transport);
+            const ready = server.connect(transport).then(async () => {
+              const sdkClose = transport.onclose;
+              transport.onclose = () => {
+                if (transport.sessionId) sessions.delete(transport.sessionId);
+                newSession.closedByTransport();
+                sdkClose?.();
+              };
+              const response = await newSession.handle(request, () => {}, message);
+              if (!response.ok || !transport.sessionId) await transport.close();
+              return response;
+            });
+            track(ready);
+            return ready;
+          } finally {
+            received?.();
           }
-          if (draining) return new Response(null, { status: 503 });
-
-          // Slack can back off after rate limits, so let accepted calls finish.
-          http.timeout(request, 0);
-          if (session) return session.handle(request, track, message);
-          if (!isJSONRPCRequest(message) || !isInitializeRequest(message)) return new Response(null, { status: 400 });
-
-          const version = request.headers.get(CLIENT_VERSION_HEADER);
-          const server = createSlackServer({
-            socketPath: paths.socket,
-            clientVersion: version && parseVersion(version) ? version : null,
-            clientEditAge: parseEditAge(request.headers.get(EDIT_AGE_HEADER)),
-          });
-          const transport = new WebStandardStreamableHTTPServerTransport({
-            sessionIdGenerator: () => crypto.randomUUID(),
-            onsessioninitialized: (id) => { sessions.set(id, newSession); },
-          });
-          const newSession = new ServiceSession(transport);
-          const ready = server.connect(transport).then(async () => {
-            const sdkClose = transport.onclose;
-            transport.onclose = () => {
-              if (transport.sessionId) sessions.delete(transport.sessionId);
-              sdkClose?.();
-            };
-            const response = await newSession.handle(request, () => {}, message);
-            if (!response.ok || !transport.sessionId) await transport.close();
-            return response;
-          });
-          track(ready);
-          return ready;
         },
       });
     } finally {

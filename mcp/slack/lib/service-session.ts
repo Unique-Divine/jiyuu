@@ -3,12 +3,28 @@ import { CancelledNotificationSchema, isJSONRPCRequest, type JSONRPCMessage } fr
 
 export class ServiceSession {
   private readonly calls = new Map<string | number, () => void>();
+  private readonly exchanges = new Set<() => void>();
+  private receiving = 0;
+  private closed = false;
   touched = performance.now();
 
   constructor(readonly transport: WebStandardStreamableHTTPServerTransport) {}
 
   get active() {
-    return this.calls.size;
+    return this.receiving + this.exchanges.size;
+  }
+
+  receive() {
+    this.receiving++;
+    return () => {
+      this.receiving--;
+      this.touched = performance.now();
+    };
+  }
+
+  closedByTransport() {
+    this.closed = true;
+    for (const close of this.exchanges) close();
   }
 
   cancel(message: unknown) {
@@ -21,27 +37,30 @@ export class ServiceSession {
 
   handle(request: Request, track: (completion: Promise<Response>) => void, message?: JSONRPCMessage) {
     this.touched = performance.now();
+    if (this.closed) return new Response(null, { status: 404 });
     if (request.method === "DELETE" && this.active) return new Response(null, { status: 409 });
-    if (!isJSONRPCRequest(message)) {
-      const completion = this.transport.handleRequest(request, { parsedBody: message });
-      track(completion);
-      return completion;
-    }
-    const id = message.id;
-    if (this.calls.has(id)) return new Response(null, { status: 400 });
-    const canceled = Promise.withResolvers<Response>();
-    this.calls.set(id, () => canceled.resolve(new Response(null, { status: 202 })));
+    const id = isJSONRPCRequest(message) ? message.id : undefined;
+    if (id !== undefined && this.calls.has(id)) return new Response(null, { status: 400 });
+
+    const closed = Promise.withResolvers<Response>();
+    const close = () => closed.resolve(new Response(null, { status: 500 }));
+    if (request.method !== "DELETE") this.exchanges.add(close);
+
+    const canceled = id === undefined ? undefined : Promise.withResolvers<Response>();
+    if (id !== undefined && canceled) this.calls.set(id, () => canceled.resolve(new Response(null, { status: 202 })));
 
     // Consume the SDK stream even if the HTTP caller canceled or disconnected.
     // The handler can still finish a write and the SDK can free its stream entries.
-    const completion = this.transport.handleRequest(request, { parsedBody: message }).then(async response => {
-      if (!response.body) return response;
+    const reply = this.transport.handleRequest(request, { parsedBody: message }).then(async response => {
+      if (id === undefined || !response.body) return response;
       return new Response(await response.arrayBuffer(), response);
-    }).finally(() => {
-      this.calls.delete(id);
+    });
+    const completion = Promise.race([reply, closed.promise]).finally(() => {
+      this.exchanges.delete(close);
+      if (id !== undefined) this.calls.delete(id);
       this.touched = performance.now();
     });
     track(completion);
-    return Promise.race([completion, canceled.promise]);
+    return canceled ? Promise.race([completion, canceled.promise]) : completion;
   }
 }
