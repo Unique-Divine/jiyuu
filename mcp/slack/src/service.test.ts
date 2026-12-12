@@ -17,6 +17,7 @@ import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 
 const cli = join(import.meta.dir, "cli.ts");
 const tool = { name: "mcp_info" };
+const encryptSecrets = Bun.which("encrypt-secrets");
 const roots: ReturnType<typeof createFixture>[] = [];
 
 function fixture() {
@@ -166,6 +167,46 @@ test("refuses regular files, symlinks, and live sockets with broad permissions",
   }
   expect((await health(f.socket))?.pid).toBe(service.pid);
 });
+
+for (const valid of [false, true]) {
+  test.skipIf(valid && !encryptSecrets)(`a launcher with ${valid ? "valid" : "invalid"} credentials migrates on a warm join`, async () => {
+    const f = fixture();
+    if (encryptSecrets) symlinkSync(encryptSecrets, join(f.root, "encrypt-secrets"));
+    f.env.PATH = `${f.root}:${f.env.PATH}`;
+    const service = f.command(["serve"]);
+    const unconfigured = await f.connect();
+    expect((await info(unconfigured)).credentials.available).toBe(false);
+
+    let checks = 0;
+    const auth = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        checks++;
+        return Response.json(valid ? { ok: true } : { ok: false, error: "invalid_auth" });
+      },
+    });
+    const preload = join(f.root, "auth.ts");
+    writeFileSync(preload, `
+      const request = fetch;
+      globalThis.fetch = (input, options) => request(
+        String(input) === "https://slack.com/api/auth.test" ? ${JSON.stringify(auth.url.href)} : input,
+        options,
+      );
+    `);
+    try {
+      f.env.SLACK_TOKEN = "synthetic-token";
+      f.env.SLACK_COOKIE = "synthetic-cookie";
+      const configured = await f.connect([], cli, preload);
+      expect(checks).toBe(1);
+      expect(await info(configured)).toMatchObject({
+        servicePid: service.pid, credentials: { available: valid },
+      });
+      expect((await info(unconfigured)).credentials.available).toBe(valid);
+    } finally {
+      await auth.stop(true);
+    }
+  });
+}
 
 test("both clients reconnect after a killed service and replay their handshakes", async () => {
   const f = fixture();

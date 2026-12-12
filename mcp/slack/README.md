@@ -95,7 +95,10 @@ service listens only on its Unix socket.
 The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
 `mcp_info` reports the mode, socket path, service PID, and service and client
 versions. A client reconnects on its next call after a service restart. If a
-connection drops during a write, check Slack before retrying the write.
+connection drops during a write, check Slack before retrying the write. When a
+launcher supplies legacy credentials, the client checks for an encrypted
+profile and runs startup migration if it is missing, even if the service is
+already running.
 
 Set up the encrypted profile with `slack-mcp --setup` before enabling a
 systemd user unit on Linux. If your existing credentials are set only by the

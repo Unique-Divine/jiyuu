@@ -1,3 +1,6 @@
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { RELEASE_VERSION } from "../lib/public-metadata.ts";
 import { DEFAULT_MAX_AGE_HOURS, EDIT_AGE_ENV, EDIT_AGE_HEADER, parseEditAge } from "../lib/edit-age.ts";
 import {
@@ -70,6 +73,19 @@ async function* messages(response: Response): AsyncGenerator<Message> {
 
 class Refused extends Error {}
 
+async function migrateLauncherCredentials() {
+  let legacyFile = false;
+  try {
+    legacyFile = !!lstatSync(join(process.env.HOME || homedir(), ".slack-mcp-tokens.json"), { throwIfNoEntry: false });
+  } catch {
+    legacyFile = true;
+  }
+  if (legacyFile || process.env.SLACK_TOKEN || process.env.SLACK_COOKIE) {
+    const { migrateSlackAtStartup } = await import("../lib/legacy-credentials.ts");
+    await migrateSlackAtStartup();
+  }
+}
+
 export async function runBridge() {
   const paths = servicePaths();
   const output = Bun.stdout.writer();
@@ -80,6 +96,7 @@ export async function runBridge() {
   let initialized: Message | undefined;
   let connection: ReturnType<typeof connect> | undefined;
   let handshake = Promise.resolve();
+  let migration: Promise<void> | undefined;
   let stopping = false;
 
   function send(message: Message) {
@@ -130,6 +147,7 @@ export async function runBridge() {
   async function connect() {
     if (!initialize) throw new Error("Slack MCP requires an initialize request");
     serviceDirectory(paths.run);
+    await (migration ??= migrateLauncherCredentials());
     const status = await serviceStatus(paths);
     if (!status || status.draining || status.version !== RELEASE_VERSION) {
       await (await import("../lib/service-launch.ts")).connectOrStart(paths);
