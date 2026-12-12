@@ -32,15 +32,15 @@ and their duplication caused real problems:
 - **Versions drift.** `bunx …@latest` resolves when a chat starts. A chat
   opened before a release keeps the old build for its whole life, so two
   chats on the same machine could see different tool sets.
-- **Duplicated state.** Each server ran its own token health timer, rate
-  limiter, write log, and lookup caches. Rate limits from Slack apply to
-  the account, not the process, so 46 limiters didn't know about each
-  other.
+- **Duplicated state.** Each server ran its own token health timer, write
+  log, and lookup caches, and checked the same credentials on its own.
 - **Slow and flaky first connect.** Claude Code often failed to connect to
   Slack at startup, more than to other MCP servers. The stdio server
-  awaited the startup credential migration and a network token check
-  before it answered `initialize`. With a slow network or a cold `bunx`
-  cache, that exceeded the client's startup window.
+  awaited the startup credential migration and the token health check
+  before it answered `initialize`. With fresh credentials the health check
+  is local, but a legacy migration or a token refresh reaches the network.
+  With a slow network or a cold `bunx` cache, startup could exceed the
+  client's window.
 
 ### Constraints
 
@@ -60,21 +60,24 @@ and their duplication caused real problems:
   Hosted mode hides the `_unsafe` tools unless an operator sets
   `SLACK_MCP_ENABLE_UNSAFE_TOOLS=true`. The shared service always serves
   them.
-- **No surprise setup.** Someone who installs the package and opens a chat
-  must get a working Slack MCP without running an install command first.
+- **No surprise setup.** Opening a chat must start whatever server the
+  chat needs, with no install command first. Slack credentials still come
+  from `--setup` or a migration: without them the server starts and lists
+  its tools, and authenticated calls fail until a profile exists.
 
 ## Decision
 
 Each machine runs one long-lived Slack MCP service, `slack-mcp serve`, on
 the private Unix socket `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`.
-Strictly, there is one service per `BOKU_HOME`: the socket, locks, and
-checks all live in its run directory, so two `BOKU_HOME` directories on one
-machine run two services. Every machine here uses one.
 Plain `slack-mcp`, the command every chat already launches, becomes a thin
 stdio relay to that socket. If no service answers, the relay starts one
 itself and then connects. The service holds the credentials, token checks,
-rate limiting, caches, and every tool. Each relay only copies MCP messages
+caches, write log, and every tool. Each relay only copies MCP messages
 between its chat and the service.
+
+Strictly, there is one service per `BOKU_HOME`: the socket, locks, and
+checks all live in its run directory, so two `BOKU_HOME` directories on one
+machine run two services. Every machine here uses one.
 
 ![Each chat's relay forwards to one slack-mcp serve over mcp.sock](01-shared-service.png)
 
@@ -84,8 +87,8 @@ chat (Codex, Claude, Cursor)
        -> POST http://localhost/mcp over unix:mcp.sock
             -> slack-mcp serve     one per machine
                  -> one MCP Server + transport per chat session
-                 -> shared credentials, token timer, rate limiter,
-                    write log, user and channel caches
+                 -> shared credentials, token timer, write log,
+                    user and channel caches
                  -> Slack Web API
 ```
 
@@ -113,10 +116,12 @@ relay starts
                                          -> systemctl --user start slack-mcp
                                             if the unit is installed, enabled,
                                             and set to this BOKU_HOME
-                                         -> else, or if the unit's socket
-                                            doesn't appear in 2 s, spawn
-                                            detached `slack-mcp serve`,
-                                            logging to run/service.log
+                                         -> spawn detached `slack-mcp serve`,
+                                            logging to run/service.log, when
+                                            there is no such unit, when
+                                            `systemctl start` fails, or when
+                                            the unit started but its socket
+                                            didn't appear within 2 s
                                          -> wait for the socket (45 s bound)
                                          -> relay, or exit naming the step
                                             that failed and the log path
@@ -133,27 +138,35 @@ Because the relay falls back to a detached service whenever the unit is
 disabled, points at another `BOKU_HOME`, or doesn't bring its socket up,
 a service can be running outside systemd even on a machine with the unit
 installed. Its log is then `run/service.log`, not the systemd journal.
-`mcp_info` reports which one is running.
+`mcp_info` reports mode `service` either way, so check
+`systemctl --user status slack-mcp` for the PID it shows, or read both
+logs.
 
 The unit's `ExecStart` runs a small shell guard. It starts the installed
 entry `run/systemd-entry.ts` when that path resolves to a regular file.
 Otherwise it runs `bun x --bun @uniquedivine/mcp-slack@latest serve`. The
-entry is a symlink to the CLI of whichever install ran
-`service install`. A unit installed from a persistent checkout keeps that
-entry across reboots. A unit installed through `bunx` points into the
-`bunx` cache under `/tmp`, which a reboot clears, so the guard falls back.
-On userbox's first reboot the service came up through that fallback.
+entry is a symlink to a package's CLI. `service install` creates it, and
+a newer relay starting the unit points it at its own build, so after a
+reboot the unit can run a different build from the one that installed it.
+While the symlink's target survives, the unit keeps using it. When the
+target was in the `bunx` cache under `/tmp` and a reboot cleared it, the
+guard falls back. On userbox's first reboot the service came up through
+that fallback.
 
 ### Socket Safety
 
 These checks follow the Telegram MCP service on the same machines.
 
-- The run directory is mode 0700 and its parents must not be writable by
-  others. The socket is mode 0600.
+- The run directory is mode 0700. It, `slack-mcp`, and `BOKU_HOME` must
+  be owned by the user and not writable by others. Directories above
+  `BOKU_HOME` aren't checked. The socket is mode 0600.
 - Before connecting, the relay checks that the socket is a socket, owned
   by the user, with mode 0600.
 - The service replaces a stale socket only when it is a socket owned by
   the user and nothing answers on it.
+- The service answers only requests with `Host: localhost` and no
+  `Origin` header, which a browser can't send. A hand-made probe that sets
+  either gets 403.
 - The unit sets `UMask=0077` and holds no secrets. Credentials stay in the
   encrypted store under `$BOKU_HOME/slack-mcp/secrets`.
 
@@ -172,22 +185,24 @@ whenever the service restarted.
 
 ### One Version per Machine
 
-Every request carries the relay's package version in header
-`x-slack-mcp-client-version`. A relay newer than the service asks it to
+Every MCP request and drain request carries the relay's package version
+in header `x-slack-mcp-client-version`. The relay's `GET /health` probe,
+which reads the service's version, doesn't need it. A relay newer than the service asks it to
 drain with `POST /drain`. A draining service returns 503 to new work and
 exits once its calls in flight finish. The relay that asked then starts the
 new version, and every other chat reconnects to it through the replay. If
 calls are still running after 30 seconds, the old service stops draining
-and keeps serving, because exiting would interrupt a write. The upgrade
-waits for a later relay.
+and keeps serving, because exiting would interrupt a write. The relay that
+asked then fails to start, with an error naming the log, and its chat has
+no Slack until it retries. The upgrade waits for a later relay.
 
 A running service never drains for an older relay. Nothing stops an older
 relay from starting its own build when no service is running, though. If
 a newer detached service crashes, the next relay to notice may be an old
 one, and it starts the old build. The service records the newest version
-it has seen in `run/newest-version`, and an older service started after a
-newer one logs a warning, but it still serves, without the newer tools,
-until a newer relay drains it.
+it has seen in `run/newest-version`. An older build started after a newer
+one still serves, without the newer tools, until a newer relay drains it.
+The only sign is a warning on the relay's stderr.
 
 ### Per-Chat State
 
@@ -200,16 +215,18 @@ that belongs to one chat lives on its session:
   relay's and its own.
 - The update-check and upsell preferences.
 - Cancellation. A `notifications/cancelled` aborts that call's
-  `AbortSignal`, even while its request body is still arriving. A dropped
-  HTTP connection aborts the call that was using it. Closing the session
-  aborts all of its calls.
+  `AbortSignal`. If it arrives while the call's request body is still
+  uploading, before the call has a signal, the service records the
+  request ID and never dispatches the call. A dropped HTTP connection
+  aborts the call that was using it. Closing the session aborts all of its
+  calls.
 
 State that belongs to the Slack account is shared: credentials, the token
 health timer, the write log, and the user and channel caches.
 
-A relay that exits sends `DELETE` for each of its sessions and gives up
-after 600 ms. A session it didn't reach, or one with calls still running,
-stays open. The service sweeps sessions every 30 minutes and closes those
+A relay that exits normally sends `DELETE` for each of its sessions and
+gives up after 600 ms. A relay killed with `SIGKILL` sends nothing. A
+session it didn't reach, or one with calls still running, stays open. The service sweeps sessions every 30 minutes and closes those
 idle for 30 minutes, so a leftover session can stay open for nearly an
 hour.
 
@@ -222,8 +239,8 @@ and both send edits, and the second edit overwrites the first.
 ### Faster First Connect
 
 Once the service is running, the relay has no network work before
-connecting, so `initialize` costs the relay's startup plus a socket round
-trip. The service runs the startup credential migration and the token
+connecting. `initialize` costs the relay's startup, a `GET /health` probe
+of the service, and the forwarded request, all over the socket. The service runs the startup credential migration and the token
 health check once, when it starts, instead of once per chat.
 
 Two cases still wait on that work:
@@ -235,8 +252,9 @@ Two cases still wait on that work:
   `~/.slack-mcp-tokens.json` file, or `SLACK_TOKEN` and `SLACK_COOKIE` in
   its environment) migrates it into the encrypted store before it
   connects. That migration verifies the credentials with Slack, and the
-  45-second startup bound starts only after it. This happens once per
-  machine.
+  45-second startup bound starts only after it. Once it succeeds, the
+  legacy source is gone and later relays skip it. If Slack rejects the
+  credentials, the source stays, and every later relay tries again.
 
 ## Considered Options
 
@@ -250,8 +268,9 @@ Clients can connect to a Streamable HTTP MCP server by URL, which would
 remove the per-chat process entirely. They connect only over TCP, though,
 so this needs a localhost port with token authentication and a rewrite of
 every client config. It also loses auto-start: if the service isn't
-running, the chat has no Slack. Hosted mode also hides the `_unsafe` tools.
-Rejected in favor of the socket.
+running, the chat has no Slack. Hosted mode also hides the `_unsafe` tools
+unless an operator enables them, and it filters out the upload tool even
+then. Rejected in favor of the socket.
 
 ### A Native Relay Binary
 
@@ -278,8 +297,9 @@ could still go out. The shared cooldown was removed, so 429 handling is the
 same as in a standalone server. A request that can safely be retried backs
 off and retries on its own. A guarded write fails at once on 429 rather
 than retrying after its verification read goes stale. Slack applies rate
-limits per app, method, and workspace, so one chat's 429 doesn't stop
-another chat from sending the same request. Deferred for a redesign.
+limits per app, method, and workspace, so it can throttle two chats for
+the same request, and each handles its 429 alone. One chat's 429 doesn't
+stop another from sending. Deferred for a redesign.
 
 ## Consequences
 
@@ -301,7 +321,8 @@ servers, which is about half.
 
 `initialize` through the relay took 801 ms when the relay had to start the
 service first, and 113–144 ms once the service was running. Before, the
-stdio server answered `initialize` only after a network token check.
+stdio server answered `initialize` only after its startup credential work,
+which reaches the network for a legacy migration or a token refresh.
 
 ### What Changes for Users
 
@@ -309,8 +330,10 @@ stdio server answered `initialize` only after a network token check.
   relay.
 - A new release reaches every open shared-mode chat once any chat starts
   with it: that relay drains the old service, and the other relays
-  reconnect to the new one. A chat still running a pre-5.2 standalone
-  server keeps its old build until it restarts.
+  reconnect to the new one. Two exceptions: a chat still running a pre-5.2
+  standalone server keeps its old build until it restarts, and a drain
+  that times out leaves the old service serving while the upgrading
+  relay fails to start.
 - `mcp_info` reports the mode (`service` or `standalone`), the socket, the
   service PID and version, and the relay version.
 - Restarting a chat is no longer needed to recover from a service crash.
@@ -328,16 +351,19 @@ stdio server answered `initialize` only after a network token check.
   relay's `GET /health` probe only times out, and systemd has no watchdog
   for the service, so a hung service stays up until someone kills it.
 - Without the systemd unit, a detached service survives until it is
-  killed or the machine reboots, and nothing restarts it after a crash
-  until the next relay starts.
+  killed or the machine reboots. After a crash, nothing restarts it until
+  a relay sends its next request; any open relay does that on its own.
 - Unix sockets only. Windows users run it under WSL.
-- A unit installed through `bunx` links into the `bunx` cache under
-  `/tmp`. After a reboot it uses its `bun x …@latest` fallback, which
-  resolves the package again before the service starts.
+- When the unit's entry points into the `bunx` cache under `/tmp` and a
+  reboot clears it, the unit uses its `bun x …@latest` fallback, which
+  resolves the package again before the service starts. That was the case
+  on userbox.
 - Open follow-ups from review:
   - A redesigned shared 429 backoff.
-  - A guarded edit whose Slack response is lost in a reconnect can land
-    while the chat sees a failure.
+  - A guarded edit can land at Slack while its HTTP 200 response is lost,
+    even with the relay and service still connected, so the chat sees a
+    failure. The fix is to read the message back before suggesting a
+    retry.
   - An old build can replace a newer service after a crash.
   - The drain request trusts the version the relay claims.
   - `systemctl restart` can interrupt an upload still running after the
