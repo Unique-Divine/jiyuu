@@ -8,6 +8,7 @@ export function isSlackTimestamp(value: unknown): value is SlackTimestamp {
 export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
 export const SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]+$/;
 export const MAX_MESSAGE_FILES = 10;
+export const MAX_UPLOAD_MIB = 32;
 
 export function isSlackConversationId(value: unknown): value is SlackConversationId {
   return typeof value === "string" && SLACK_CONVERSATION_ID_PATTERN.test(value);

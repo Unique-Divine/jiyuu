@@ -265,9 +265,9 @@ Search messages across the workspace.
 ### slack_upload_file
 
 Upload a local file through the stdio server. The server checks that the path
-points to a nonempty regular file, requests an upload URL from Slack, posts
-the bytes to `https://files.slack.com`, and completes the upload. The byte
-request carries no session credentials.
+points to a nonempty regular file of at most 32 MiB, requests an upload URL
+from Slack, posts the bytes to `https://files.slack.com`, and completes the
+upload. The byte request carries no session credentials.
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
@@ -293,6 +293,12 @@ posts the file as its own message and the result reports `shared: true`.
   "shared": false
 }
 ```
+
+Slack allows one completion call per reserved file ID. If the server can't
+confirm completion, it returns `outcome_unknown` with the reserved `file_id`.
+Check that ID with Slack's `files.info` method and look for the original
+share in the destination conversation before retrying. A new upload can
+create a duplicate share.
 
 ---
 
@@ -791,7 +797,7 @@ slack-mcp write {"tool":"slack_delete_message","channel":"D063M4403MW","timestam
 | `status` | `uploaded`, `deleted`, `updated`, `probably_deleted`, `outcome_unknown`, `error`, or `thrown` |
 | `code` | The error code, such as `text_mismatch`, or `null` on success |
 | `age_hours` | The message's age in hours, once Slack has returned that message; otherwise `null` |
-| `file_id` | Slack file ID after a completed upload, or `null`. Uploads only. |
+| `file_id` | Slack file ID for a completed upload or one with an unknown completion outcome, otherwise `null`. Uploads only. |
 | `bytes` | Number of bytes read from the file, or `null`. Uploads only. |
 
 The line never includes tokens, cookies, file contents, or message text. `channel_id` and

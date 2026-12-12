@@ -15,7 +15,7 @@ import {
   isAutoRefreshAvailable,
   getLastExtractionError
 } from "./token-store.ts";
-import { slackAPI, uploadFile, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing } from "./slack-client.ts";
+import { slackAPI, uploadFile, FileCompletionOutcomeUnknown, resolveUser, formatTimestamp, sleep, checkTokenHealth, getUserCacheStats, manualRefreshAdvice, SlackCredentialsMissing } from "./slack-client.ts";
 import {
   saveProfile as workflowSaveProfile,
   listProfiles as workflowListProfiles,
@@ -38,7 +38,7 @@ import {
 } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { isSlackConversationId, isSlackObject, isSlackTimestamp, MAX_MESSAGE_FILES, SLACK_FILE_ID_PATTERN, type HistoryParams, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
+import { isSlackConversationId, isSlackObject, isSlackTimestamp, MAX_MESSAGE_FILES, MAX_UPLOAD_MIB, SLACK_FILE_ID_PATTERN, type HistoryParams, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
 import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
@@ -637,25 +637,47 @@ export async function handleUploadFile(args: ToolArguments = {}) {
         if (!stat.isFile() || stat.size === 0) {
           return invalidArgument("path", "path must point to a nonempty regular file.");
         }
-        bytes = await file.readFile();
+        if (stat.size > MAX_UPLOAD_MIB * 1024 * 1024) {
+          return invalidArgument("path", `The local file must be at most ${MAX_UPLOAD_MIB} MiB.`);
+        }
+        // Limit reads to the inspected size plus one byte to detect growth.
+        const buffer = Buffer.allocUnsafe(stat.size + 1);
+        let length = 0;
+        while (length < buffer.byteLength) {
+          const { bytesRead } = await file.read(buffer, length, buffer.byteLength - length, length);
+          if (bytesRead === 0) break;
+          length += bytesRead;
+        }
+        if (length !== stat.size) return invalidArgument("path", "The file size changed while reading it.");
+        bytes = buffer.subarray(0, length);
       } finally {
         await file.close();
       }
     } catch {
       return invalidArgument("path", "Could not read the local file.");
     }
-    if (bytes.byteLength === 0) return invalidArgument("path", "The local file is empty.");
-
     recorder.recordUpload(bytes.byteLength);
     const name = optionalString(filename) ?? basename(path);
-    const file = await uploadFile(bytes, {
-      filename: name,
-      title: optionalString(title),
-      alt_txt: alt_text,
-      channel_id,
-      thread_ts: optionalString(thread_ts),
-      initial_comment: optionalString(initial_comment),
-    });
+    let file;
+    try {
+      file = await uploadFile(bytes, {
+        filename: name,
+        title: optionalString(title),
+        alt_txt: alt_text,
+        channel_id,
+        thread_ts: optionalString(thread_ts),
+        initial_comment: optionalString(initial_comment),
+      });
+    } catch (error) {
+      if (!(error instanceof FileCompletionOutcomeUnknown)) throw error;
+      recorder.recordUpload(bytes.byteLength, error.fileId);
+      return messageWriteError(error.message, {
+        status: "outcome_unknown", file_id: error.fileId,
+      }, {
+        message: "Slack may have completed this upload.",
+        next_action: "Check the reserved file ID with Slack's files.info and look for the original share in the destination conversation, if one was requested, before retrying."
+      });
+    }
     recorder.recordUpload(bytes.byteLength, file.id);
     recorder.verify({ channel: channel_id !== undefined, timestamp: false });
     return asMcpJson({

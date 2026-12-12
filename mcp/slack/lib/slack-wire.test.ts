@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CallToolRequest, CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool as stdioCall } from "../src/server.ts";
 import { createHttpToolHandlers } from "../lib/http-tools.ts";
+import { MAX_UPLOAD_MIB } from "./slack-api-types.ts";
 import { clearUserCache, resolveUser, slackAPI } from "../lib/slack-client.ts";
 import fixtures from "./slack-wire.fixture.json";
 import { stubSlackApi } from "./slack-api-stub-fixture.ts";
@@ -32,7 +33,17 @@ const completeMethod = "files.completeUploadExternal";
 const uploadUrl = upload.providers[uploadMethod].upload_url;
 const fileBytes = new Uint8Array([0, 255, 1, 128]);
 
-for (const scenario of ["shared", "unshared", "reservation failed", "bad host", "redirect", "byte POST failed", "completion failed"] as const) {
+const badUploadUrls = {
+  "bad host": "https://files.slack.com.example.org/upload",
+  "insecure protocol": "http://files.slack.com/upload",
+  "blob URL": "blob:https://files.slack.com/upload",
+};
+
+for (const scenario of [
+  "shared", "unshared", "reservation failed", "bad host", "insecure protocol", "blob URL",
+  "redirect", "byte POST failed", "completion failed", "completion disconnected", "completion malformed",
+  "completion missing ID", "completion internal error",
+] as const) {
   test(`stdio replays file upload wire requests when ${scenario}`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "slack-upload-"));
     const path = join(dir, "source.png");
@@ -53,12 +64,22 @@ for (const scenario of ["shared", "unshared", "reservation failed", "bad host", 
         return new Response("upload fixture response", { status: scenario === "byte POST failed" ? 503 : 200 });
       }
     });
+    const badUrl = Object.hasOwn(badUploadUrls, scenario) ? badUploadUrls[scenario as keyof typeof badUploadUrls] : undefined;
     const api = stubSlackApi({
       [uploadMethod]: scenario === "reservation failed" ? { ok: false, error: "invalid_arguments" } : {
         ...upload.providers[uploadMethod],
-        upload_url: scenario === "bad host" ? "https://files.slack.com.example.org/upload" : uploadUrl,
+        upload_url: badUrl ?? uploadUrl,
       },
-      [completeMethod]: scenario === "completion failed" ? { ok: false, error: "invalid_channel" } : upload.providers[completeMethod],
+      [completeMethod]: () => {
+        switch (scenario) {
+          case "completion failed": return { ok: false, error: "invalid_channel" };
+          case "completion disconnected": throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+          case "completion malformed": return new Response("Bad Gateway", { status: 502 });
+          case "completion missing ID": return { ok: true, files: [] };
+          case "completion internal error": return { ok: false, error: "internal_error" };
+          default: return upload.providers[completeMethod];
+        }
+      },
     }, { url: uploadUrl, target: server.url });
     const logs: string[] = [];
     const restoreSink = setWriteLogSink(line => logs.push(line));
@@ -66,7 +87,7 @@ for (const scenario of ["shared", "unshared", "reservation failed", "bad host", 
       await writeFile(path, fileBytes);
       const result = await stdioCall(request("slack_upload_file",
         scenario === "unshared" ? { path } : { ...upload.arguments, path }));
-      const sentBytes = scenario !== "reservation failed" && scenario !== "bad host";
+      const sentBytes = scenario !== "reservation failed" && !badUrl;
       expect(requests).toEqual(sentBytes ? [{
         path: "/", bytes: [...fileBytes], type: "image/png", auth: null, cookie: null,
       }] : []);
@@ -89,16 +110,29 @@ for (const scenario of ["shared", "unshared", "reservation failed", "bad host", 
           tool: "slack_upload_file", status: "uploaded", file_id: upload.response.file_id, bytes: 4,
           channel: scenario === "shared" ? upload.arguments.channel_id : null,
         });
+      } else if (scenario.startsWith("completion ") && scenario !== "completion failed") {
+        expect(result.isError).toBe(true);
+        expect(payload(result)).toMatchObject({
+          status: "outcome_unknown", code: "file_completion_outcome_unknown", file_id: upload.response.file_id,
+          next_action: expect.stringContaining("original share"),
+        });
+        expect(api.calls).toEqual(upload.requests);
+        expect(logs).toHaveLength(1);
+        expect(JSON.parse(logs[0].slice("slack-mcp write ".length))).toMatchObject({
+          tool: "slack_upload_file", status: "outcome_unknown", file_id: upload.response.file_id, bytes: 4, channel: null,
+        });
       } else {
         const messages = {
           "reservation failed": "invalid_arguments",
           "bad host": "invalid_upload_url",
+          "insecure protocol": "invalid_upload_url",
+          "blob URL": "invalid_upload_url",
           "redirect": "Slack file upload failed (HTTP 307)",
           "byte POST failed": "Slack file upload failed (HTTP 503)",
           "completion failed": "invalid_channel",
         };
         expect(result.isError).toBe(true);
-        expect(payload(result)).toMatchObject({ code: "tool_call_failed", message: messages[scenario] });
+        expect(payload(result)).toMatchObject({ code: "tool_call_failed", message: messages[scenario as keyof typeof messages] });
         expect(api.calls).toEqual(scenario === "completion failed" ? upload.requests : upload.requests.slice(0, 1));
         expect(logs).toHaveLength(1);
         expect(JSON.parse(logs[0].slice("slack-mcp write ".length))).toMatchObject({
@@ -136,6 +170,12 @@ test("upload rejects invalid local inputs before contacting Slack", async () => 
       expect(result.isError).toBe(true);
       expect(payload(result)).toMatchObject({ code: "invalid_argument", field });
     }
+    await truncate(file, MAX_UPLOAD_MIB * 1024 * 1024 + 1);
+    const oversized = await stdioCall(request("slack_upload_file", { path: file }));
+    expect(oversized.isError).toBe(true);
+    expect(payload(oversized)).toMatchObject({
+      code: "invalid_argument", field: "path", message: `The local file must be at most ${MAX_UPLOAD_MIB} MiB.`,
+    });
     expect(api.calls).toEqual([]);
   } finally {
     api.restore();

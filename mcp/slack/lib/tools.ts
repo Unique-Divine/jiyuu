@@ -7,7 +7,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { activityTools } from "./activity.ts"
-import { MAX_MESSAGE_FILES, SLACK_FILE_ID_PATTERN } from "./slack-api-types.ts";
+import { MAX_MESSAGE_FILES, MAX_UPLOAD_MIB, SLACK_FILE_ID_PATTERN } from "./slack-api-types.ts";
 
 const FILE_IDS_PROPERTY = {
   type: "array",
@@ -288,7 +288,7 @@ export const TOOLS = [
   }),
   tool({
     name: "slack_upload_file" as const,
-    description: "Upload a local file to Slack. Only upload a file the user authorized. Prefer alt_text that describes the finding for each image. Omit channel_id to keep the file unshared and use the returned file_id in slack_send_message or slack_update_message. Pass channel_id to share the file as its own message.",
+    description: `Upload a local file of at most ${MAX_UPLOAD_MIB} MiB to Slack. Only upload a file the user authorized. Prefer alt_text that describes the finding for each image. Omit channel_id to keep the file unshared and use the returned file_id in slack_send_message or slack_update_message. Pass channel_id to share the file as its own message. If the result is outcome_unknown, check the reserved file_id and the intended share before retrying.`,
     inputSchema: {
       type: "object",
       properties: {
