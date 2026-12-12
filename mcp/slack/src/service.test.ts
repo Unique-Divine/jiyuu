@@ -449,6 +449,10 @@ if [ "$2" = start ]; then
 fi
 `, { mode: 0o700 });
   f.env.PATH = `${f.root}:${f.env.PATH}`;
+  f.env.SLACK_TOKEN = "fixture";
+  expect(await f.command(["service", "install"]).exited).toBe(1);
+  expect(existsSync(unit)).toBe(false);
+  delete f.env.SLACK_TOKEN;
   expect(await f.command(["service", "install"]).exited).toBe(0);
   expect(realpathSync(entry)).toBe(cli);
   expect(readFileSync(unit, "utf8")).toContain("UMask=0077\nRestart=on-failure");
@@ -457,7 +461,10 @@ fi
   expect(verify.exitCode, verify.stderr.toString()).toBe(0);
   expect(verify.stderr.toString()).not.toContain("slack-mcp.service");
   const client = await f.connect();
-  expect((await info(client)).mode).toBe("service");
+  expect(await info(client)).toMatchObject({
+    mode: "service",
+    credentials: { available: false, status: "missing", next_action: expect.stringContaining("--setup") },
+  });
   expect(existsSync(join(f.run, "service.log"))).toBe(false);
   expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
     "--user daemon-reload", "--user enable slack-mcp.service", "--user start slack-mcp.service",

@@ -85,17 +85,24 @@ items on request. Remove credentials from your client launcher after migration.
 ## Shared Slack Service
 
 The plain `slack-mcp` command starts the shared service on first use. Each MCP
-client has its own protocol session and edit-guard cache. The service holds
-the Slack login, background token checks, user cache, and write log. The run
-directory is private and the service listens only on its Unix socket.
+client has its own protocol session and edit-guard cache. The client can
+tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
+The service applies the lower limit. An on-demand detached service starts with
+the 168-hour service default. The service holds the Slack login, background
+token checks, user cache, and write log. The run directory is private and the
+service listens only on its Unix socket.
 
 The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
 `mcp_info` reports the mode, socket path, service PID, and service and client
 versions. A client reconnects on its next call after a service restart. If a
 connection drops during a write, check Slack before retrying the write.
 
-On Linux, enable a systemd user unit to start the service with your user
-manager and restart it after failures.
+Set up the encrypted profile with `slack-mcp --setup` before enabling a
+systemd user unit on Linux. If your existing credentials are set only by the
+MCP launcher, run
+`slack-mcp --migrate --from environment` with those settings first. The user
+unit starts independently of the launcher and reads the encrypted profile.
+Tool `mcp_info` reports when the service cannot find a usable profile.
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest service install
@@ -103,7 +110,10 @@ bunx @uniquedivine/mcp-slack@latest service install
 
 Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
 service writes to `service.log` beside the socket. A newer client drains the
-older service, waits for its active calls to finish, and starts the new version.
+older service and starts the new version after active calls finish. If the
+drain takes more than 30 seconds, the older service resumes accepting calls.
+The bridge drops canceled requests that are still queued. It treats a lost
+reply to an already dispatched write as an unknown outcome.
 
 Use `slack-mcp serve` to run the shared service in the foreground. Use
 `slack-mcp --standalone` for one stdio server per client. Both commands

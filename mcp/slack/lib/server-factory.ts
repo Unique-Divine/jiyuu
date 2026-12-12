@@ -121,7 +121,17 @@ function createMcpInfo(session?: ServiceSessionInfo) {
     clientVersion: session ? session.clientVersion : SERVER_VERSION,
   };
   const info = new JiyuuMcpInfo("slack", packageRoot, ["SLACK_"], {
-    details: () => ({ credentials: credentialStatus(), ...connection }),
+    details: () => {
+      const credentials = credentialStatus();
+      return {
+        ...connection,
+        credentials: credentials.available ? credentials : {
+          ...credentials,
+          status: "missing",
+          next_action: "Run slack-mcp --setup or slack-mcp --migrate from the launcher with the existing Slack credentials.",
+        },
+      };
+    },
     startup: () => updateCheck ??= checkForUpdate(info.identity.name, SERVER_VERSION),
   });
   return info;

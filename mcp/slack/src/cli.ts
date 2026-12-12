@@ -28,6 +28,12 @@ if (args.length === 0 || firstArg === "--standalone" || firstArg === "serve" || 
     } else if (args.length === 1 && firstArg === "serve") {
       await (await import("./service.ts")).runService();
     } else if (args.length === 2 && firstArg === "service" && args[1] === "install") {
+      if (process.env.SLACK_TOKEN || process.env.SLACK_COOKIE) {
+        const { credentialStatus } = await import("../lib/encrypted-credentials.ts");
+        if (!credentialStatus().available) {
+          throw new Error("Slack MCP requires an encrypted profile. Run --migrate --from environment before service install.");
+        }
+      }
       await (await import("../lib/service-launch.ts")).installService();
     } else {
       throw new Error("Slack MCP usage: slack-mcp [--standalone | serve | service install]");
