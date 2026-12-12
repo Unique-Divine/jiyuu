@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { storeCommand } from "./encrypt-secrets.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +33,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function getEntry(entry: "default" | "health"): Record<string, unknown> | null {
-  const bytes = storeCommand("get", tokenStoreDirectory(), entry);
+  const directory = tokenStoreDirectory();
+  try {
+    lstatSync(directory);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  const bytes = storeCommand("get", directory, entry);
   if (!bytes) return null;
   try {
     const data: unknown = JSON.parse(bytes.toString("utf8"));

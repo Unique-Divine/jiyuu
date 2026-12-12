@@ -24,7 +24,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { isSlackConversationId, isSlackObject, type SlackMessage, type SlackSuccess } from "./slack-api-types.ts";
 import type { VerifiedTarget } from "./write-log.ts";
 
-const selfUserIdByToken = new Map<string, string>();
+export type OwnershipCache = Map<string, string>;
+const selfUserIdByToken: OwnershipCache = new Map();
 
 /**
  * Slack errors from chat.delete and chat.update that have a clear meaning
@@ -192,15 +193,17 @@ export function writeFailureResult(error: unknown, details: Record<string, unkno
 /**
  * Signed-in user ID from auth.test, cached per session token.
  */
-export async function getSelfUserId(sessionToken = currentSessionToken()) {
-  const cached = selfUserIdByToken.get(sessionToken);
+export async function getSelfUserId(sessionToken = currentSessionToken(), cache = selfUserIdByToken) {
+  const cached = cache.get(sessionToken);
   if (cached) return cached;
 
-  const result = await slackAPI("auth.test", {}, { retryOnAuthFail: false });
+  const result = await slackAPI("auth.test", {}, {
+    retryOnAuthFail: false, expectedToken: sessionToken, allowAutoRefresh: false,
+  });
   if (!result.user_id) {
     throw new Error("auth.test returned no user_id");
   }
-  selfUserIdByToken.set(sessionToken, result.user_id);
+  cache.set(sessionToken, result.user_id);
   return result.user_id;
 }
 
@@ -287,6 +290,7 @@ type Ownership =
 
 type OwnMessageOptions = {
   expectedText?: unknown;
+  ownershipCache?: OwnershipCache;
   ignoreAge?: boolean;
   unsafeTool?: "slack_delete_message_unsafe" | "slack_update_message_unsafe";
   now?: number;
@@ -296,6 +300,7 @@ type OwnMessageOptions = {
 export async function checkOwnMessage(channelId: string, timestamp: string, options: OwnMessageOptions = {}): Promise<Ownership> {
   const {
     expectedText,
+    ownershipCache,
     ignoreAge = false,
     unsafeTool,
     now = Date.now(),
@@ -326,7 +331,7 @@ export async function checkOwnMessage(channelId: string, timestamp: string, opti
   let message;
   try {
     [selfId, message] = await Promise.all([
-      getSelfUserId(sessionToken),
+      getSelfUserId(sessionToken, ownershipCache),
       findMessage(channelId, timestamp)
     ]);
   } catch (error) {

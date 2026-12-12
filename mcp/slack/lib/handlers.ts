@@ -35,6 +35,7 @@ import {
   sessionChangedResult,
   validateTargetArgs,
   writeFailureResult,
+  type OwnershipCache,
 } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -43,6 +44,11 @@ import type { SlackToolName } from "./tools.ts";
 import type { WriteRecorder } from "./write-log.ts";
 
 type ToolArguments = Record<string, unknown>;
+type GuardedWriteOptions = {
+  ignoreAge: boolean;
+  recorder: WriteRecorder;
+  ownershipCache?: OwnershipCache;
+};
 type Conversation = {
   id: string;
   name?: string;
@@ -778,19 +784,19 @@ async function isGoneOnReread(channel: string, timestamp: string, selfId: string
  * Delete message handler. Refuses messages the signed-in user didn't send
  * before calling chat.delete, and maps known Slack errors to clear results.
  */
-export async function handleDeleteMessage(args: ToolArguments = {}) {
-  return withWriteLog("slack_delete_message", args, (recorder) => deleteMessage(args, { ignoreAge: false, recorder }));
+export async function handleDeleteMessage(args: ToolArguments = {}, ownershipCache?: OwnershipCache) {
+  return withWriteLog("slack_delete_message", args, (recorder) => deleteMessage(args, { ignoreAge: false, recorder, ownershipCache }));
 }
 
 /**
  * slack_delete_message_unsafe: the same delete with every guard except the
  * age window, for deliberate cleanup of older messages.
  */
-export async function handleDeleteMessageUnsafe(args: ToolArguments = {}) {
-  return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder }));
+export async function handleDeleteMessageUnsafe(args: ToolArguments = {}, ownershipCache?: OwnershipCache) {
+  return withWriteLog("slack_delete_message_unsafe", args, (recorder) => deleteMessage(args, { ignoreAge: true, recorder, ownershipCache }));
 }
 
-async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ignoreAge: boolean; recorder: WriteRecorder }) {
+async function deleteMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
 
@@ -800,6 +806,7 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
+    ownershipCache,
     ignoreAge,
     unsafeTool: "slack_delete_message_unsafe"
   });
@@ -858,19 +865,19 @@ async function deleteMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
  */
 export const UPDATE_TEXT_MAX_CHARS = 4000;
 
-export async function handleUpdateMessage(args: ToolArguments = {}) {
-  return withWriteLog("slack_update_message", args, (recorder) => updateMessage(args, { ignoreAge: false, recorder }));
+export async function handleUpdateMessage(args: ToolArguments = {}, ownershipCache?: OwnershipCache) {
+  return withWriteLog("slack_update_message", args, (recorder) => updateMessage(args, { ignoreAge: false, recorder, ownershipCache }));
 }
 
 /**
  * slack_update_message_unsafe: the same edit with every guard except the
  * age window, for deliberate cleanup of older messages.
  */
-export async function handleUpdateMessageUnsafe(args: ToolArguments = {}) {
-  return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder }));
+export async function handleUpdateMessageUnsafe(args: ToolArguments = {}, ownershipCache?: OwnershipCache) {
+  return withWriteLog("slack_update_message_unsafe", args, (recorder) => updateMessage(args, { ignoreAge: true, recorder, ownershipCache }));
 }
 
-async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ignoreAge: boolean; recorder: WriteRecorder }) {
+async function updateMessage(args: ToolArguments, { ignoreAge, recorder, ownershipCache }: GuardedWriteOptions) {
   const invalid = validateTargetArgs(args);
   if (invalid) return invalid;
   const { text, file_ids: fileIds } = args;
@@ -890,6 +897,7 @@ async function updateMessage(args: ToolArguments, { ignoreAge, recorder }: { ign
 
   const ownership = await checkOwnMessage(channel, timestamp, {
     expectedText: args.expected_text,
+    ownershipCache,
     ignoreAge,
     unsafeTool: "slack_update_message_unsafe"
   });
@@ -1310,9 +1318,7 @@ export async function handleTriage(args: ToolArguments = {}) {
 
 // ============ Shared Tool Dispatch Map ============
 // Single source of truth mapping every advertised tool name (lib/tools.ts)
-// to its handler. Both transports — stdio (src/server.ts) and HTTP
-// (src/server-http.ts) — dispatch through this map so the advertised tool
-// list and the dispatch surface cannot drift apart.
+// to its handler. Local sessions and hosted HTTP both use this registry.
 
 export const TOOL_HANDLERS = Object.freeze({
   ...activityHandlers,
@@ -1347,6 +1353,7 @@ export const TOOL_HANDLERS = Object.freeze({
 } satisfies Record<SlackToolName, (args: ToolArguments) => Promise<CallToolResult>>);
 
 // Dynamic names come from MCP clients, so only own registry entries are tools.
-export function lookupTool(name: string) {
+export function lookupTool(name: string):
+  ((args?: ToolArguments, ownershipCache?: OwnershipCache) => Promise<CallToolResult>) | undefined {
   return Object.hasOwn(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name as SlackToolName] : undefined;
 }

@@ -28,7 +28,7 @@ resolves the helper automatically. Your client config only needs the launch
 command below.
 
 Configure your client with `@latest` so `bunx` picks up new releases when the
-server restarts. After connecting, call `slack_health_check` to verify the Slack
+client reconnects. After connecting, call `slack_health_check` to verify the Slack
 user and workspace.
 
 ### Claude Code
@@ -65,7 +65,7 @@ a project:
 
 ### Update
 
-Restart the MCP server in your client to pick up the latest release. In
+Reconnect Slack MCP in your client to pick up the latest release. In
 Claude Code, run `/mcp` and reconnect the server. Updates reuse your encrypted
 profile. Tool `mcp_info` reports the running version and profile availability.
 
@@ -81,6 +81,33 @@ an unchanged legacy token file. Use `--doctor` to see which sources are present 
 `--migrate --from file` or `--migrate --from environment` if they disagree.
 On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
 items on request. Remove credentials from your client launcher after migration.
+
+## Shared Slack Service
+
+The plain `slack-mcp` command starts the shared service on first use. Each MCP
+client has its own protocol session and edit-guard cache. The service holds
+the Slack login, background token checks, user cache, and write log. The run
+directory is private and the service listens only on its Unix socket.
+
+The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
+`mcp_info` reports the mode, socket path, service PID, and service and client
+versions. A client reconnects on its next call after a service restart. If a
+connection drops during a write, check Slack before retrying the write.
+
+On Linux, enable a systemd user unit to start the service with your user
+manager and restart it after failures.
+
+```sh
+bunx @uniquedivine/mcp-slack@latest service install
+```
+
+Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
+service writes to `service.log` beside the socket. A newer client drains the
+older service, waits for its active calls to finish, and starts the new version.
+
+Use `slack-mcp serve` to run the shared service in the foreground. Use
+`slack-mcp --standalone` for one stdio server per client. Both commands
+offer the full local tool list, including uploads and the `_unsafe` tools.
 
 ## Tools
 
@@ -200,7 +227,8 @@ package executables at this checkout. Then configure the client:
 ```
 
 For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
-Restart the MCP connection after you relink or change code. Check the
+For source changes at the same package version, restart the shared service
+before reconnecting, or use `--standalone`. Check the
 connected Slack identity with `slack_health_check` before you write.
 
 ## Develop
