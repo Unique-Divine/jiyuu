@@ -396,6 +396,69 @@ test("initial and replayed initialized acknowledgements do not block tools/list"
   }
 });
 
+for (const holdReplay of [true, false]) {
+  test(`bridge EOF closes every session ${holdReplay ? "during" : "after"} reconnect`, async () => {
+    const backend = fixture();
+    backend.command(["serve"]);
+    await until(() => health(backend.socket));
+
+    const f = fixture();
+    mkdirSync(f.run, { recursive: true, mode: 0o700 });
+    const firstAccepted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const replayStarted = Promise.withResolvers<void>();
+    const releaseReplay = Promise.withResolvers<void>();
+    const opened: string[] = [];
+    const closed: string[] = [];
+    let refused = false;
+    const peer = Bun.serve({
+      unix: f.socket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        const body = request.method === "POST" ? await request.text() : undefined;
+        const method = path === "/mcp" && body ? JSON.parse(body).method : undefined;
+        if (method === "tools/list" && !refused) {
+          refused = true;
+          return new Response(null, { status: 503 });
+        }
+        if (method === "initialize" && refused && holdReplay) {
+          replayStarted.resolve();
+          await releaseReplay.promise;
+          return new Response(null, { status: 503 });
+        }
+        const response = await fetch(`http://localhost${path}`, {
+          unix: backend.socket, method: request.method, headers: request.headers, body,
+        });
+        if (method === "initialize") opened.push(response.headers.get("mcp-session-id")!);
+        if (request.method === "DELETE") closed.push(request.headers.get("mcp-session-id")!);
+        if (method === "ping") {
+          firstAccepted.resolve();
+          await releaseFirst.promise;
+        }
+        return response;
+      },
+    });
+    chmodSync(f.socket, 0o600);
+    try {
+      const client = await f.connect();
+      const pending = client.ping().catch(() => "disconnected");
+      await firstAccepted.promise;
+      const discovery = client.listTools().catch(() => undefined);
+      if (holdReplay) await replayStarted.promise;
+      else expect((await discovery)?.tools.length).toBeGreaterThan(0);
+      await client.close();
+      expect(await pending).toBe("disconnected");
+      expect(opened).toHaveLength(holdReplay ? 1 : 2);
+      expect(closed.sort()).toEqual(opened.sort());
+    } finally {
+      releaseFirst.resolve();
+      releaseReplay.resolve();
+      await peer.stop(true);
+      rmSync(f.socket, { force: true });
+    }
+  });
+}
+
 test("a slow credential status probe leaves health and initialize responsive", async () => {
   const f = fixture();
   const started = join(f.root, "probe-started");

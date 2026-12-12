@@ -18,7 +18,7 @@ type Message = {
   result?: Record<string, unknown>;
   error?: unknown;
 };
-type Session = { id: string; protocol: string };
+type Session = { id: string; protocol?: string };
 type Pending = { canceled: boolean; sending?: Session };
 
 function isId(value: unknown): value is Id {
@@ -90,6 +90,7 @@ export async function runBridge() {
   const paths = servicePaths();
   const output = Bun.stdout.writer();
   const pending = new Map<Id, Pending>();
+  const sessions = new Map<string, Session>();
   const editAge = parseEditAge(process.env[EDIT_AGE_ENV]) ?? DEFAULT_MAX_AGE_HOURS;
   const updatePreference = (process.env.JIYUU_MCP_NO_UPDATE_CHECK ?? "").trim().toLowerCase();
   const updateOptOut = !["", "0", "false", "no"].includes(updatePreference);
@@ -103,6 +104,7 @@ export async function runBridge() {
   let stopping = false;
 
   function send(message: Message) {
+    if (stopping) return;
     output.write(JSON.stringify(message) + "\n");
     output.flush();
   }
@@ -119,7 +121,7 @@ export async function runBridge() {
     });
     if (session) {
       headers.set("mcp-session-id", session.id);
-      headers.set("mcp-protocol-version", session.protocol);
+      if (session.protocol) headers.set("mcp-protocol-version", session.protocol);
     } else {
       headers.set(EDIT_AGE_HEADER, String(editAge));
       if (updateOptOut) headers.set(CLIENT_UPDATE_OPT_OUT_HEADER, "1");
@@ -149,6 +151,15 @@ export async function runBridge() {
     return response;
   }
 
+  async function closeSession(session: Session) {
+    try {
+      const response = await exchange(undefined, session);
+      await response.body?.cancel();
+    } catch {
+      // The service may already have discarded the session.
+    }
+  }
+
   async function connect() {
     const request = initialize;
     if (!request) throw new Error("Slack MCP requires an initialize request");
@@ -156,24 +167,36 @@ export async function runBridge() {
     await (migration ??= migrateLauncherCredentials());
     const deadline = performance.now() + READY_TIMEOUT_MS;
     const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
-    while (!signal.aborted) {
+    while (!stopping && !signal.aborted) {
       const status = await serviceStatus(paths, deadline);
+      if (stopping) break;
       if (!status || status.draining || status.version !== RELEASE_VERSION) {
         await (await import("../lib/service-launch.ts")).connectOrStart(paths, deadline);
       }
+      if (stopping) break;
       try {
         const response = await exchange(request, undefined, signal);
         const id = response.headers.get("mcp-session-id");
+        const session: Session | undefined = id ? { id } : undefined;
+        if (session) {
+          sessions.set(session.id, session);
+          if (stopping) {
+            // These headers arrived after shutdown took its session snapshot.
+            await closeSession(session);
+            break;
+          }
+        }
         let reply: Message | undefined;
         for await (const message of messages(response)) {
           if (message.id === request.id) reply = message;
         }
         const protocol = reply?.result?.protocolVersion;
         const version = (reply?.result?.serverInfo as { version?: unknown } | undefined)?.version;
-        if (!id || !reply || typeof protocol !== "string" || typeof version !== "string") {
+        if (stopping) break;
+        if (!session || !reply || typeof protocol !== "string" || typeof version !== "string") {
           throw new Error("Slack MCP service rejected initialization");
         }
-        const session = { id, protocol };
+        session.protocol = protocol;
         if (initialized) {
           void exchange(initialized, session, signal)
             .then(response => response.body?.cancel()).catch(() => {});
@@ -211,7 +234,7 @@ export async function runBridge() {
 
   async function relay(message: Message, request?: Pending) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (request?.canceled) return;
+      if (request?.canceled || stopping) return;
       const current = getConnection();
       const { session } = await current;
       if (request?.canceled || stopping) return;
@@ -248,15 +271,10 @@ export async function runBridge() {
   async function shutdown(code: number) {
     if (stopping) return;
     stopping = true;
-    if (!code && connection) {
-      await Promise.race([
-        connection.then(async ({ session }) => {
-          const response = await exchange(undefined, session);
-          await response.body?.cancel();
-        }).catch(() => {}),
-        Bun.sleep(600),
-      ]);
-    }
+    await Promise.race([
+      Promise.allSettled([...Array.from(sessions.values(), closeSession), connection]),
+      Bun.sleep(600),
+    ]);
     process.exit(code);
   }
 
@@ -281,6 +299,7 @@ export async function runBridge() {
           result: { ...reply.result, capabilities: { ...capabilities, tools: { ...capabilities?.tools, listChanged: true } } },
         });
       }).catch(error => {
+        if (stopping) return;
         const detail = error instanceof Error && error.message.startsWith("Slack MCP")
           ? error.message
           : `Slack MCP initialization failed. See ${paths.log} or journalctl --user -u slack-mcp.service`;
