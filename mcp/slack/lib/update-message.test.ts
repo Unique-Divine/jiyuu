@@ -68,8 +68,8 @@ test("slack_update_message is advertised as a destructive, idempotent write", ()
     "channel_id",
     "timestamp",
     "expected_text",
-    "text",
   ])
+  expect(tool.inputSchema.anyOf).toStrictEqual([{ required: ["text"] }, { required: ["file_ids"] }])
   expect(tool.annotations).toMatchObject({
     readOnlyHint: false,
     destructiveHint: true,
@@ -113,6 +113,38 @@ test("replays the own-message edit checks and exact Slack write", async () => {
   ])
   expect(stub!.wireCalls[2].contentType).toStartWith("application/json")
 })
+
+for (const name of ["slack_update_message", "slack_update_message_unsafe"] as const) {
+  test(`${name} resends the current text with file IDs`, async () => {
+    stub = stubSlackApi(slackWithMessage())
+    const ids = ["F000000001", "F000000002"];
+    const { text, ...target } = ARGS;
+    const result = await callTool({ params: { name, arguments: { ...target, file_ids: ids } } });
+    expect(result.isError).toBeUndefined();
+    expect(parsePayload(result)).toMatchObject({ old_text: OLD_TEXT, text: OLD_TEXT });
+    expect(stub.calls.at(-1)).toEqual({
+      method: "chat.update",
+      params: { channel: CHANNEL, ts: TS, text: OLD_TEXT, file_ids: ids, parse: "none" },
+    });
+
+    const wrongText = await callTool({
+      params: { name, arguments: { ...target, expected_text: NEW_TEXT, file_ids: ids } },
+    });
+    expect(parsePayload(wrongText).code).toBe("text_mismatch");
+    expect(methods().filter(method => method === "chat.update")).toHaveLength(1);
+  });
+}
+
+test("send and edit refuse invalid file ID lists before any Slack calls", async () => {
+  stub = stubSlackApi({});
+  for (const name of ["slack_send_message", "slack_update_message", "slack_update_message_unsafe"]) {
+    for (const file_ids of [null, "F000000001", [], ["D000000001"], ["F000000001", 1], Array(11).fill("F000000001")]) {
+      const result = await callTool({ params: { name, arguments: { ...ARGS, file_ids } } });
+      expect(parsePayload(result)).toMatchObject({ code: "invalid_argument", field: "file_ids" });
+    }
+  }
+  expect(methods()).toEqual([]);
+});
 
 test("refuses someone else's message locally with not_own_message", async () => {
   stub = stubSlackApi(slackWithMessage({ user: OTHER }))

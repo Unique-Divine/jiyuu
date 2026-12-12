@@ -460,11 +460,11 @@ export async function uploadFile(
       redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
+    await response.body?.cancel();
   } catch {
     // A fetch error can include the one-use upload URL.
     throw new Error("file_upload_failed");
   }
-  await response.body?.cancel();
   if (response.status !== 200) throw new Error(`Slack file upload failed (HTTP ${response.status})`);
 
   const { files } = await slackAPI("files.completeUploadExternal", {

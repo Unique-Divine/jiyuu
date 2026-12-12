@@ -7,7 +7,7 @@
  *
  * channel_id and timestamp come from the agent, so their shape proves
  * nothing: "C0NF1DENT1AL" looks like a channel ID. The log writes the channel
- * only after Slack answered conversations.history for it, and the timestamp
+ * only after a message lookup or successful file share, and the timestamp
  * only after Slack returned that message. Otherwise both are null, and so is
  * age_hours, since it comes from the timestamp.
  *

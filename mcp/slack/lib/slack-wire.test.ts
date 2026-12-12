@@ -269,6 +269,44 @@ test("a top-level send returns the result of its single Slack write", async () =
   } finally { api.restore(); }
 });
 
+for (const scenario of ["attached", "ignored", "edit rejected", "session changed"] as const) {
+  test(`send with file IDs reports the actual attachment result when ${scenario}`, async () => {
+    const channel = fixtures.history.arguments.channel_id;
+    const thread_ts = fixtures.thread.arguments.thread_ts;
+    const ts = "1700000001.000002";
+    const text = "Open <https://example.org|the report>";
+    const file_ids = ["F000000001"];
+    const files = file_ids.map(id => ({ id }));
+    const api = stubSlackApi({
+      "chat.postMessage": () => {
+        if (scenario === "session changed") api.setToken("xoxc-test-other-session");
+        return { ok: true, channel, ts, message: { ts, text, files: scenario === "attached" ? files : [] } };
+      },
+      "chat.update": scenario === "edit rejected"
+        ? { ok: false, error: "file_not_found" }
+        : { ok: true, channel, ts, message: { ts, text, files } },
+    });
+    try {
+      const result = await stdioCall(request("slack_send_message", {
+        channel_id: channel, text, thread_ts, file_ids,
+      }));
+      const posted = { method: "chat.postMessage", params: { channel, text, thread_ts, file_ids } };
+      const edited = { method: "chat.update", params: { channel, ts, text, file_ids, parse: "none" } };
+      expect(api.calls).toEqual(scenario === "attached" || scenario === "session changed" ? [posted] : [posted, edited]);
+      if (scenario === "attached" || scenario === "ignored") {
+        expect(result.isError).toBeUndefined();
+        expect(payload(result)).toEqual({ status: "sent", channel, ts, thread_ts, message: text, file_ids });
+      } else {
+        expect(result.isError).toBe(true);
+        expect(payload(result)).toMatchObject({
+          status: "sent_without_confirmed_files", channel, ts,
+          code: scenario === "edit rejected" ? "file_not_found" : "session_changed",
+        });
+      }
+    } finally { api.restore(); }
+  });
+}
+
 test("full export follows a cursor without has_more and reports a repeated cursor", async () => {
   const channel = fixtures.history.arguments.channel_id;
   const api = stubSlackApi({

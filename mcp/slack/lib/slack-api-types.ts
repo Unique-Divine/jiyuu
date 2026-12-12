@@ -7,6 +7,7 @@ export function isSlackTimestamp(value: unknown): value is SlackTimestamp {
 
 export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
 export const SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]+$/;
+export const MAX_MESSAGE_FILES = 10;
 
 export function isSlackConversationId(value: unknown): value is SlackConversationId {
   return typeof value === "string" && SLACK_CONVERSATION_ID_PATTERN.test(value);
@@ -79,7 +80,8 @@ type Empty = Record<never, never>;
 type ActivityRef = { type: string; key: string; feed_ts: string; ts?: string };
 type ChatTarget = { channel: string; ts: string };
 type UpdateMessage = ChatTarget & {
-  text: string;
+  text?: string;
+  file_ids?: string[];
   parse?: "none" | "full" | "client";
   link_names?: boolean;
   blocks?: unknown[];
@@ -97,7 +99,7 @@ interface SlackMethods {
   "search.messages": [{ query: string; count?: number; sort?: "score" | "timestamp"; sort_dir?: "asc" | "desc"; page?: number }, { messages?: { matches?: SlackMessage[]; total?: number } }];
   "users.info": [{ user: string }, { user: SlackUser }];
   "users.list": [{ limit?: number; cursor?: string }, CursorPage & { members?: SlackUser[] }];
-  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; parse?: "none" | "full" | "client"; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
+  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; file_ids?: string[]; parse?: "none" | "full" | "client"; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
   "chat.delete": [ChatTarget, Empty];
   "chat.update": [UpdateMessage, { channel?: string; ts?: string; text?: string; message?: SlackMessage }];
   "files.getUploadURLExternal": [{ filename: string; length: number; alt_txt?: string }, { upload_url: string; file_id: string }];
