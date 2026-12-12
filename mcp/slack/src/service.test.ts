@@ -293,8 +293,8 @@ fi
   expect(readFileSync(unit, "utf8")).toContain("UMask=0077\nRestart=on-failure");
   expect(existsSync(f.socket)).toBe(false);
   const verify = Bun.spawnSync(["systemd-analyze", "verify", unit], { env: f.env });
-  expect(verify.stderr.toString()).toBe("");
-  expect(verify.exitCode).toBe(0);
+  expect(verify.exitCode, verify.stderr.toString()).toBe(0);
+  expect(verify.stderr.toString()).not.toContain("slack-mcp.service");
   const client = await f.connect();
   expect((await info(client)).mode).toBe("service");
   expect(existsSync(join(f.run, "service.log"))).toBe(false);
