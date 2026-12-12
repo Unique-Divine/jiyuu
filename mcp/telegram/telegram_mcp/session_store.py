@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -61,14 +62,18 @@ def _state_dir(path: Path, *, private: bool = True) -> Path:
 class State:
     tool: Path
 
-    @classmethod
-    def discover(cls) -> "State":
+    @staticmethod
+    def base_dir() -> Path:
         override = os.environ.get("BOKU_HOME")
         base = Path(override) if override else Path.home() / ".boku"
         if not base.is_absolute():
             raise StoreError("BOKU_HOME must be an absolute path")
+        return base
+
+    @classmethod
+    def discover(cls) -> "State":
         # Older call-history writers may have created these parents as 0755.
-        _state_dir(base, private=False)
+        base = _state_dir(cls.base_dir(), private=False)
         tool = _state_dir(base / "telegram-mcp", private=False)
         for name in ("secrets", "logs", "run"):
             _state_dir(tool / name)
@@ -77,6 +82,10 @@ class State:
     @property
     def socket(self) -> Path:
         return self.tool / "run" / "broker-v1.sock"
+
+    @property
+    def mcp_socket(self) -> Path:
+        return self.tool / "run" / "mcp.sock"
 
 
 @dataclass(frozen=True, repr=False)
@@ -265,7 +274,7 @@ def lock_authorization(state: State, session: Session):
 
 
 @contextmanager
-def lock_file(state: State, filename: str, conflict: str):
+def lock_file(state: State, filename: str, conflict: str, *, timeout: float = 0):
     import fcntl
 
     path = state.tool / "run" / filename
@@ -278,10 +287,16 @@ def lock_file(state: State, filename: str, conflict: str):
             or stat.S_IMODE(info.st_mode) & 0o077
         ):
             raise StoreError("Telegram authorization lock is not private")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise StoreError(conflict) from None
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StoreError(conflict) from None
+                time.sleep(min(remaining, 0.05))
         yield
     finally:
         os.close(fd)
