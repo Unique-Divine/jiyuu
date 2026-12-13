@@ -18,7 +18,9 @@ import {
   isAutoRefreshAvailable,
 } from "./token-store.ts";
 import { platform as osPlatform } from "node:os";
+import { setTimeout as wait } from "node:timers/promises";
 import { decodeSlackEnvelope, decodeSlackSuccess, isSlackObject, type SlackMethod, type SlackParams, type SlackSuccess } from "./slack-api-types.ts";
+import { slackRequestSignal } from "./slack-request.ts";
 
 type Logger = Partial<Pick<Console, "error">>;
 type TokenHealthOptions = {
@@ -36,12 +38,25 @@ export interface SlackRequestOptions {
   logger?: Logger;
   expectedToken?: string;
   allowAutoRefresh?: boolean;
+  verifiedAt?: number;
 }
 
 export class SlackCredentialsMissing extends Error {
   constructor() {
     super("No encrypted Slack profile is available.");
   }
+}
+
+export class SlackWriteOutcomeUnknown extends Error {}
+
+class SlackAPIRejection extends Error {
+  constructor(code: string, readonly httpStatus: number) {
+    super(code);
+  }
+}
+
+function checkCanceled() {
+  if (slackRequestSignal.getStore()?.aborted) throw new SlackAPIRejection("request_cancelled", 409);
 }
 
 interface SlackAuthError extends Error {
@@ -73,6 +88,7 @@ const FORM_ENCODED_METHODS = new Set([
   "activity.markUnread",
   "messages.list",
   "conversations.replies",
+  "files.getUploadURLExternal",
   "search.messages",
   "search.all",
   "search.files",
@@ -80,6 +96,7 @@ const FORM_ENCODED_METHODS = new Set([
 ]);
 
 let lastRefreshAttempt = 0;
+const MAX_VERIFICATION_AGE_MS = 300;
 
 // ============ LRU Cache with TTL ============
 
@@ -285,7 +302,10 @@ export async function checkTokenHealth(logger: Logger = console, options: TokenH
 export async function slackAPI<M extends SlackMethod>(
   method: M, params: SlackParams<M>, options: SlackRequestOptions = {},
 ): Promise<SlackSuccess<M>> {
-  const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken, allowAutoRefresh = true } = options;
+  checkCanceled();
+  const { retryOnAuthFail = true, retryCount = 0, logger = console, expectedToken, allowAutoRefresh = true, verifiedAt } = options;
+  const guarded = verifiedAt !== undefined;
+  const maxRetries = guarded ? 0 : options.maxRetries ?? 3;
 
   const creds = loadTokensReadOnly();
   if (!creds) {
@@ -296,7 +316,7 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   // Proactive token health check (non-blocking, only on first attempt)
-  if (allowAutoRefresh && retryCount === 0) {
+  if (!guarded && allowAutoRefresh && retryCount === 0) {
     checkTokenHealth({ error: () => {} }).catch(() => {});
   }
 
@@ -327,12 +347,18 @@ export async function slackAPI<M extends SlackMethod>(
       body = JSON.stringify(params);
     }
 
+    // Check freshness at dispatch, after reading credentials and preparing the body.
+    if (guarded && performance.now() - verifiedAt > MAX_VERIFICATION_AGE_MS) {
+      throw new SlackAPIRejection("verification_expired", 409);
+    }
+    checkCanceled();
     response = await fetch(`https://slack.com/api/${method}`, {
       method: "POST",
       headers,
       body,
     });
   } catch (networkError) {
+    if (guarded && !(networkError instanceof SlackAPIRejection)) throw new SlackWriteOutcomeUnknown();
     // Retry on network errors with exponential backoff + jitter
     if (retryCount < maxRetries) {
       const message = networkError instanceof Error ? networkError.message : "";
@@ -354,7 +380,8 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   if (response.status === 429) {
-    if (retryCount >= maxRetries) throw new Error("ratelimited");
+    void response.body?.cancel().catch(() => {});
+    if (retryCount >= maxRetries) throw new SlackAPIRejection("ratelimited", response.status);
     await waitForRateLimit(response);
     return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
   }
@@ -369,13 +396,14 @@ export async function slackAPI<M extends SlackMethod>(
   if (!data) throw new Error(`Slack API ${method} returned an invalid response`);
 
   if (!data.ok) {
+    checkCanceled();
     if (data.error === "ratelimited" && retryCount < maxRetries) {
       await waitForRateLimit(response);
       return slackAPI(method, params, { ...options, retryCount: retryCount + 1 });
     }
 
     // Handle auth errors with auto-retry
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && !guarded && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
       // Chrome auto-heal can't run here, so don't try it or record it as a
       // failure; point to the manual refresh instead.
       const err: SlackAuthError = Object.assign(
@@ -392,7 +420,7 @@ export async function slackAPI<M extends SlackMethod>(
       );
       throw err;
     }
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && !guarded && allowAutoRefresh && retryOnAuthFail) {
       logger.error?.("Token expired, attempting Chrome auto-extraction...");
       const attemptAt = new Date().toISOString();
       const extractionError = await refreshFromChrome();
@@ -412,10 +440,10 @@ export async function slackAPI<M extends SlackMethod>(
       });
       throw err;
     }
-    throw new Error(data.error || "Slack API error");
+    throw new SlackAPIRejection(data.error || "Slack API error", response.status);
   }
 
-  async function waitForRateLimit(rateLimited: Response): Promise<void> {
+  async function waitForRateLimit(rateLimited: Response) {
     const value = rateLimited.headers.get("Retry-After");
     const parsed = value === null ? NaN : Number(value);
     const delay = Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
@@ -426,6 +454,73 @@ export async function slackAPI<M extends SlackMethod>(
   }
 
   return decodeSlackSuccess(method, data);
+}
+
+type FileUploadOptions = Omit<SlackParams<"files.completeUploadExternal">, "files"> & {
+  filename: string;
+  title?: string;
+  alt_txt?: string;
+};
+
+export class FileCompletionOutcomeUnknown extends Error {
+  constructor(readonly fileId: string) {
+    super("file_completion_outcome_unknown");
+  }
+}
+
+export async function uploadFile(
+  bytes: Uint8Array<ArrayBuffer>,
+  { filename, title, alt_txt, ...share }: FileUploadOptions,
+) {
+  checkCanceled();
+  const credentials = loadTokensReadOnly();
+  if (!credentials) throw new SlackCredentialsMissing();
+  const options = { expectedToken: credentials.token, allowAutoRefresh: false };
+  const { upload_url, file_id } = await slackAPI("files.getUploadURLExternal", {
+    filename, length: bytes.byteLength, alt_txt,
+  }, options);
+
+  const url = URL.parse(upload_url);
+  if (!url || url.protocol !== "https:" || url.origin !== "https://files.slack.com" || url.username || url.password) {
+    throw new Error("invalid_upload_url");
+  }
+
+  let response: Response;
+  checkCanceled();
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": Bun.file(filename).type || "application/octet-stream" },
+      body: bytes,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    await response.body?.cancel();
+  } catch {
+    // A fetch error can include the one-use upload URL.
+    throw new Error("file_upload_failed");
+  }
+  if (response.status !== 200) throw new Error(`Slack file upload failed (HTTP ${response.status})`);
+
+  let completion: SlackSuccess<"files.completeUploadExternal">;
+  try {
+    // Slack finalizes a reservation only once. A lost reply can hide a share.
+    completion = await slackAPI("files.completeUploadExternal", {
+      files: [{ id: file_id, title }], ...share,
+    }, { ...options, maxRetries: 0 });
+  } catch (error) {
+    if (error instanceof SlackCredentialsMissing || error instanceof Error && error.message === "session_changed") {
+      throw error;
+    }
+    if (error instanceof SlackAPIRejection && error.httpStatus < 500 &&
+        !["fatal_error", "internal_error", "file_update_failed", "request_timeout", "Slack API error"].includes(error.message)) {
+      throw error;
+    }
+    throw new FileCompletionOutcomeUnknown(file_id);
+  }
+  const file = completion.files.find(item => item.id === file_id);
+  if (!file) throw new FileCompletionOutcomeUnknown(file_id);
+  return file;
 }
 
 /**
@@ -480,6 +575,11 @@ export function toSlackTimestamp(isoDate: string) {
 /**
  * Sleep for rate limiting
  */
-export function sleep(ms: number) {
-  return new Promise<void>(resolve => setTimeout(resolve, ms));
+export async function sleep(ms: number) {
+  try {
+    await wait(ms, undefined, { signal: slackRequestSignal.getStore() });
+  } catch (error) {
+    checkCanceled();
+    throw error;
+  }
 }

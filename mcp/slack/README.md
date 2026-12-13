@@ -1,8 +1,8 @@
 # Slack MCP
 
 Read Slack channels, DMs, threads, and search results through your own
-browser session, and send, edit, or delete your messages when you ask. The
-server needs no Slack app and no admin approval.
+browser session. Send, edit, or delete your messages when you ask, and
+attach local files. The server needs no Slack app and no admin approval.
 
 Maintained by [Unique Divine](https://uniquedivine.com) in
 the [Unique-Divine/jiyuu repo](https://github.com/Unique-Divine/jiyuu).
@@ -28,7 +28,7 @@ resolves the helper automatically. Your client config only needs the launch
 command below.
 
 Configure your client with `@latest` so `bunx` picks up new releases when the
-server restarts. After connecting, call `slack_health_check` to verify the Slack
+client reconnects. After connecting, call `slack_health_check` to verify the Slack
 user and workspace.
 
 ### Claude Code
@@ -65,7 +65,7 @@ a project:
 
 ### Update
 
-Restart the MCP server in your client to pick up the latest release. In
+Reconnect Slack MCP in your client to pick up the latest release. In
 Claude Code, run `/mcp` and reconnect the server. Updates reuse your encrypted
 profile. Tool `mcp_info` reports the running version and profile availability.
 
@@ -82,22 +82,81 @@ an unchanged legacy token file. Use `--doctor` to see which sources are present 
 On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
 items on request. Remove credentials from your client launcher after migration.
 
+## Shared Slack Service
+
+The plain `slack-mcp` command starts the shared service on first use. Each MCP
+client has its own protocol session and edit-guard cache. The client can
+tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
+The service applies the lower limit. An on-demand detached service starts with
+the 168-hour service default. The service holds the Slack login, background
+token checks, user cache, and write log. When Slack rate-limits a request, any
+backoff applies to that call. The run directory is private and the service
+listens only on its Unix socket.
+
+The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
+`mcp_info` reports the mode, socket path, service PID, and service and client
+versions. A client reconnects on its next call after a service restart. If a
+connection drops during a write, check Slack before retrying the write. When a
+launcher supplies legacy credentials, the client checks for an encrypted
+profile and runs startup migration if it is missing, even if the service is
+already running.
+
+Set up the encrypted profile with `slack-mcp --setup` before enabling a
+systemd user unit on Linux. If your existing credentials are set only by the
+MCP launcher, run
+`slack-mcp --migrate --from environment` with those settings first. The user
+unit starts independently of the launcher and reads the encrypted profile.
+Tool `mcp_info` reports when the service cannot find a usable profile.
+
+```sh
+bunx @uniquedivine/mcp-slack@latest service install
+```
+
+User lingering keeps the unit available after the last logout. The installer
+checks that setting and reports when it is off. To check or enable it, use
+`loginctl show-user "$USER" --property=Linger` or `loginctl enable-linger "$USER"`.
+If the user manager cannot start an enabled unit, clients try detached startup.
+
+Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
+service writes to `service.log` beside the socket. A newer client drains the
+older service and starts the new version after active calls finish. If the
+drain takes more than 30 seconds, the older service resumes accepting calls.
+The bridge drops canceled requests that are still queued. It treats a lost
+reply to an already dispatched write as an unknown outcome.
+
+Use `slack-mcp serve` to run the shared service in the foreground. Use
+`slack-mcp --standalone` for one stdio server per client. Both commands
+offer the full local tool list, including uploads and the `_unsafe` tools.
+
 ## Tools
 
-The server has 27 Slack tools. The stdio server also lists tool `mcp_info`.
+The table lists 28 Slack tools. The stdio server also lists tools
+`slack_admin_delete_message` and `mcp_info`.
 [docs/API.md](docs/API.md) documents parameters, results, and errors.
 
 | Group | Tools |
 |-------|-------|
 | Session | `slack_health_check`, `slack_token_status`, `slack_refresh_tokens` |
 | Read | `slack_list_conversations`, `slack_conversations_history`, `slack_get_full_conversation`, `slack_get_thread`, `slack_search_messages`, `slack_conversations_unreads`, `slack_users_info`, `slack_list_users`, `slack_users_search` |
-| Write | `slack_send_message`, `slack_update_message`, `slack_update_message_unsafe`, `slack_delete_message`, `slack_delete_message_unsafe`, `slack_add_reaction`, `slack_remove_reaction`, `slack_conversations_mark` |
+| Write | `slack_upload_file`, `slack_send_message`, `slack_update_message`, `slack_update_message_unsafe`, `slack_delete_message`, `slack_delete_message_unsafe`, `slack_add_reaction`, `slack_remove_reaction`, `slack_conversations_mark` |
 | Activity inbox | `slack_activity_feed`, `slack_activity_action` |
 | Workflow profiles | `slack_workflow_save`, `slack_workflows` |
 | Hosted only | `slack_smart_search`, `slack_catch_me_up`, `slack_triage` |
 
 The three hosted-only tools call nothing locally and return error
 `tool_requires_hosted`.
+
+### Attach Files
+
+Call tool `slack_upload_file` with an absolute path and supply `alt_text` for
+images. Give it a `channel_id` to post the file as its own message, or omit
+the channel and pass the returned ID to `slack_send_message` or
+`slack_update_message` in the `file_ids` array.
+
+An edit that supplies `file_ids` replaces the message's file list. Include
+the IDs of files you want to keep. Omit `text` to keep the current message
+text and blocks. Pass the current text as `expected_text` for the edit
+guard. Local file uploads are available through stdio.
 
 ### Edit and Delete
 
@@ -129,9 +188,9 @@ Pass the same target and its SHA-256 fingerprint as `expected_sha256` with
 before deleting, then reads back the result. The tool is available through
 local stdio.
 
-Each edit or delete attempt writes one `slack-mcp write` JSON line to stderr
-with the tool, channel, timestamp, status, error code, and message age. The
-line never holds tokens, cookies, or message text.
+Each upload, edit, or delete attempt writes one `slack-mcp write` JSON line
+to stderr. Uploads log the file ID and byte count when available. The line
+never holds tokens, cookies, file contents, or message text.
 [Write Log](docs/API.md#write-log) lists the fields.
 
 ## Refresh Your Slack Session
@@ -187,7 +246,8 @@ package executables at this checkout. Then configure the client:
 ```
 
 For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
-Restart the MCP connection after you relink or change code. Check the
+For source changes at the same package version, restart the shared service
+before reconnecting, or use `--standalone`. Check the
 connected Slack identity with `slack_health_check` before you write.
 
 ## Develop

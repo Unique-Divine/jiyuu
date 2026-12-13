@@ -66,7 +66,7 @@ test("HTTP hides and refuses the _unsafe tools by default", async () => {
   }
   expect(stub!.calls).toStrictEqual([])
   // Every other tool stays listed.
-  expect(listed.length).toBe(TOOLS.length - UNSAFE_NAMES.length)
+  expect(listed.length).toBe(TOOLS.length - UNSAFE_NAMES.length - 1)
 })
 
 for (const value of ["1", "yes", "TRUE", ""]) {
@@ -80,7 +80,7 @@ for (const value of ["1", "yes", "TRUE", ""]) {
 test(`HTTP lists and dispatches the _unsafe tools with ${UNSAFE_TOOLS_ENV}=true`, async () => {
   const http = createHttpToolHandlers({ [UNSAFE_TOOLS_ENV]: "true" })
   const listed = (await http.listTools()).tools.map((t) => t.name)
-  expect(listed).toStrictEqual(TOOLS.map((t) => t.name))
+  expect(listed).toStrictEqual(TOOLS.map((t) => t.name).filter(name => name !== "slack_upload_file"))
 
   for (const name of UNSAFE_NAMES) {
     stub = stubSlackApi(slackWithOldMessage())
@@ -94,6 +94,17 @@ test(`HTTP lists and dispatches the _unsafe tools with ${UNSAFE_TOOLS_ENV}=true`
     clearSelfUserIdCache()
   }
 })
+
+test("HTTP excludes local file uploads even with unsafe message tools enabled", async () => {
+  stub = stubSlackApi({});
+  for (const env of [{}, { [UNSAFE_TOOLS_ENV]: "true" }]) {
+    const http = createHttpToolHandlers(env);
+    expect((await http.listTools()).tools.map(t => t.name)).not.toContain("slack_upload_file");
+    const result = await http.callTool({ params: { name: "slack_upload_file", arguments: {} } });
+    expect(parsePayload(result).code).toBe("unknown_tool");
+  }
+  expect(stub.calls).toEqual([]);
+});
 
 test("HTTP still dispatches the safe tools by default", async () => {
   const http = createHttpToolHandlers({})

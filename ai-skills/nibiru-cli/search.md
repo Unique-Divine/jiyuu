@@ -7,7 +7,10 @@ Historical event search requires a node with the event index enabled.
 
 The CLI parses and validates GraphQL locally. It translates `txs` to
 `tx_search`, historical `events` to `event_search`, and live `events` to
-WebSocket `subscribe`. Use `--gql` for inline requests, `--file` for a
+WebSocket `subscribe` with a structured `filter`. The node receives
+JSON-RPC and sends its RPC result shape. The CLI applies the GraphQL field
+selection after the response arrives, so selecting fewer fields trims CLI
+output. Use `--gql` for inline requests, `--file` for a
 document, or `--file -` for stdin. Pass variables as a JSON object with
 `--variables`, and select a named operation with `--operation` when the
 document contains several.
@@ -89,8 +92,11 @@ fi
 - `nextCursor` is the GraphQL field. `eventsNextCursor` is the CLI JSON key.
   Raw JSON-RPC uses `next_cursor`. Pass the opaque value back as `after`
   with the same filter and node. When the CLI returns `null`, pagination is
-  complete. The cursor keeps the first page's upper height and can become
-  invalid if a backfill changes coverage inside that window.
+  complete. The raw RPC uses `cursor` as the continuation input and omits
+  `next_cursor` at the end. The token stores the last returned event
+  position, the first page's upper height, and fingerprints of the filter
+  and covered intervals. New blocks above that height stay out of the
+  current search. A backfill inside the window can invalidate the cursor.
 - `eventsRange` is the CLI output for `coverage`. It contains inclusive
   indexed height intervals, including heights with zero events. Treat an
   empty result as conclusive only for covered heights.
@@ -107,6 +113,17 @@ fi
 - A query can request both `txs` and `events`. Root aliases rename the
   corresponding array and metadata prefixes. For example, `fills: events`
   gives `fills`, `fillsNextCursor`, and `fillsRange` if selected.
+
+### Interpret Empty Results and Cursor Errors
+
+| What You See | What to Check |
+| --- | --- |
+| `events: []` with coverage spanning the requested range | The covered heights had no matches. Check the event type and attribute encoding if you expected one. |
+| `events: []` with an empty or partial `eventsRange` | The index may be catching up or the node may lack retained history. Check a node whose coverage spans the requested heights. |
+| `event search indexing is disabled` | The RPC node has no historical event index available. Query a node that retains ABCI responses and serves `event_search`. |
+| `event index coverage changed; start a new search` | Drop `after`, restart with the same bounded filter, and deduplicate previously processed events. |
+| `event search cursor does not match the query` | Check that the filter and node match page one. Restart from page one when changing either. |
+| A null transaction hash or index | Check `phase`. Both fields are null for block-phase events. A `TX` row keeps its index even if the original block body was unavailable and the node could not recover its hash. |
 
 ## Live Events
 
@@ -136,22 +153,89 @@ nibiru q search --node "$WS" \
 ```
 
 `any` is OR across selectors. Each selector requires an event type and
-applies its conditions to one event. `blocks: true` emits a block tick even
-when `events` is empty. A matching transaction can produce a separate
-frame at the same height with `time: null`. Omit `blocks: true` to receive
-only matches. The CLI outputs one JSON object per frame until Ctrl-C or
-disconnect. For recovery, resubscribe and use historical event search to
-check covered heights since the last processed frame. Live filters have no
-height bounds or persistent replay cursor.
+applies all of its conditions to one event. The event bus first rejects
+notifications that cannot match. The subscriber checks each candidate event
+and emits it once, even if it matches several selectors.
+
+`blocks: true` emits one block tick with the block timestamp and any
+matching block-phase events. The `events` array is empty if none match.
+A matching transaction arrives in a separate frame at the same height
+with `time: null`. Omit `blocks: true` to receive only matching frames.
+The CLI outputs one JSON object per frame until Ctrl-C or disconnect.
+Include `txIndex` and `eventIndex` in the live selection if you need to
+merge frames with historical results.
+
+### Recover After a Disconnect
+
+Live filters accept no height bounds. The node keeps subscriptions in memory
+for the WebSocket connection. The stream has no replay cursor.
+
+1. Resubscribe with `blocks: true` and buffer the new frames. Note the
+   height of the first block tick at or above the last processed height.
+2. Run historical `events` queries from the last processed height through
+   that tick's height, inclusive. Run one historical query per live
+   selector using the same type, phase, and attribute conditions.
+3. Page through each result. Verify that `eventsRange` covers the full
+   interval. If the index is behind, retry the missing range when it catches
+   up. If responses are missing, use a node with the needed history before
+   marking the range complete.
+4. Merge the historical rows with buffered frames and deduplicate within the
+   chain by `height`, `phase`, `txIndex`, and `eventIndex`. The inclusive
+   overlap recovers other events at a height you had only partly processed.
+
+### Use a Raw WebSocket Query
+
+Send this JSON-RPC message to the BFT RPC path `/websocket` from a
+WebSocket client. Replace the example address in both conditions. Parentheses
+group the two alternatives. Without them, `AND` binds more tightly than `OR`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "subscribe",
+  "id": 1,
+  "params": {
+    "query": "tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader='nibi1...' OR wasm-sai/perp/market_order_cancelled.trader='nibi1...')"
+  }
+}
+```
+
+The legacy string subscription sends the full notification payload by
+default. Use the GraphQL live operation for structured same-event matching
+and frames containing the matched events. Indexed `tx_search` and
+`block_search` string queries only accept AND.
 
 ## What the Node Stores
 
-The node's KV transaction index, `tx_index.db`, stores transaction results
-by hash and secondary keys for height and indexed attributes.
-`event_search_v1.db` stores individual committed events and covered height
-ranges under the node's data directory. Its event positions include height,
-phase, transaction index, and event index. The node keeps the active
-subscription and its filter in memory for the connection.
+Both databases live under the node's configured data directory.
+The Nibiru node defaults to Pebble and can use a configured backend.
+
+- With the KV transaction indexer, database `tx_index.db` maps each
+  transaction hash to its protobuf-encoded result. Secondary keys map
+  heights and attributes marked for indexing to transaction hashes.
+- Database `event_search_v1.db` stores individual committed events as JSON
+  keyed by a versioned position. The position sorts by height, phase,
+  transaction index, and event index. Begin-block events sort before
+  transaction events, followed by end-block events. The stored attribute
+  array retains occurrences of repeated keys.
+
+For historical event lookup, the node chooses one index prefix. It prefers
+the first `eq` or `jsonStringEq` condition, then the event type, then an
+attribute name for a presence check. With no usable prefix condition, it
+scans event records within the selected heights. It loads each candidate
+event and checks the whole filter. An exact-value match on one event and a
+second condition on another event do not satisfy the same selector.
+
+The node catches up from retained, committed ABCI block results. It writes
+events, secondary keys, and indexed height coverage in a single database
+batch per height. A height with no events still contributes to coverage.
+Missing or unreadable results leave gaps, and coverage can lag the chain
+head. Retained results can supply transaction events even if the original
+block body is unavailable. A node with `discard_abci_responses` enabled
+does not start the historical event index.
+
+The node keeps the active subscription and its canonical filter key in
+memory. Neither database stores the GraphQL document or subscription.
 
 For additional examples and storage details, see the
 [Nibiru CLI search guide](https://github.com/SaiDotFun/nibiru/blob/main/docs/dev/cli/search.md)

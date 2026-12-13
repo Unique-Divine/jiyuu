@@ -14,7 +14,7 @@ import { isSlackObject } from "./slack-api-types.ts";
  * Design rules:
  * - Self-fix is always shown; the hosted option is shown second and is
  *   suppressed entirely by SLACK_MCP_NO_UPSELL=1.
- * - The long-form message is emitted at most once per process per hour;
+ * - The long-form message is emitted at most once per chat per hour;
  *   subsequent failures inside that window get a one-line version so agents
  *   in retry loops do not spam.
  * - Never reads or logs token values — it only inspects error codes and
@@ -33,7 +33,7 @@ export const AUTH_DEATH_SLACK_CODES = new Set([
   "account_inactive",
 ]);
 
-const THROTTLE_WINDOW_MS = 60 * 60 * 1000; // one long-form message per process per hour
+const THROTTLE_WINDOW_MS = 60 * 60 * 1000;
 
 const SETUP_CMD = "bunx @uniquedivine/mcp-slack --setup";
 const README_ANCHOR_URL =
@@ -41,14 +41,15 @@ const README_ANCHOR_URL =
 const HOSTED_SETUP_URL =
   "https://mcp.revasserlabs.com/setup?utm_source=lifeboat&utm_medium=npm&utm_campaign=token_death";
 
-// Module-level throttle state (shared across every transport in one process).
-let lastLongFormAt = 0;
+export type LifeboatState = { lastLongFormAt: number; noUpsell?: boolean };
+
+const defaultState: LifeboatState = { lastLongFormAt: 0 };
 
 /**
  * Reset the throttle. Intended for tests.
  */
 export function resetLifeboatThrottle() {
-  lastLongFormAt = 0;
+  defaultState.lastLongFormAt = 0;
 }
 
 /**
@@ -64,10 +65,6 @@ export function recoveryAdvice({ platformName }: { platformName: string }) {
     };
   }
   return null;
-}
-
-function upsellEnabled() {
-  return process.env.SLACK_MCP_NO_UPSELL !== "1";
 }
 
 /**
@@ -137,15 +134,18 @@ interface LifeboatPayload {
   hosted_option?: string;
 }
 
-export function buildLifeboatPayload(err: unknown, options: { now?: number; platformName?: string } = {}): LifeboatPayload {
-  const now = options?.now ?? Date.now();
+export function buildLifeboatPayload(
+  err: unknown, { now = Date.now(), platformName = osPlatform(), state = defaultState }: {
+    now?: number;
+    platformName?: string;
+    state?: LifeboatState;
+  } = {},
+): LifeboatPayload {
   const slackError = authDeathCode(err);
-  const upsell = upsellEnabled();
-  const advice = recoveryAdvice({
-    platformName: options?.platformName ?? osPlatform(),
-  });
+  const upsell = !state.noUpsell && process.env.SLACK_MCP_NO_UPSELL !== "1";
+  const advice = recoveryAdvice({ platformName });
 
-  const throttled = lastLongFormAt > 0 && now - lastLongFormAt < THROTTLE_WINDOW_MS;
+  const throttled = state.lastLongFormAt > 0 && now - state.lastLongFormAt < THROTTLE_WINDOW_MS;
 
   if (throttled && advice) {
     return {
@@ -172,7 +172,7 @@ export function buildLifeboatPayload(err: unknown, options: { now?: number; plat
     };
   }
 
-  lastLongFormAt = now;
+  state.lastLongFormAt = now;
 
   const payload: LifeboatPayload = {
     status: "error",
@@ -213,12 +213,12 @@ export function buildLifeboatPayload(err: unknown, options: { now?: number; plat
  * Wrap the recovery payload as an MCP tool-error response.
  * Used by both transports (stdio + HTTP) so the recovery surface is identical.
  */
-export function lifeboatResponse(err: unknown): CallToolResult {
+export function lifeboatResponse(err: unknown, state?: LifeboatState): CallToolResult {
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify(buildLifeboatPayload(err), null, 2),
+        text: JSON.stringify(buildLifeboatPayload(err, { state }), null, 2),
       },
     ],
     isError: true,

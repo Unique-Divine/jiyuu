@@ -1,4 +1,48 @@
 {
+  "upload": {
+    "arguments": {
+      "filename": "wire-image.png",
+      "title": "Fixture Image",
+      "alt_text": "An example image.",
+      "channel_id": "D000000001",
+      "thread_ts": "1700000000.000001",
+      "initial_comment": "Synthetic share"
+    },
+    "requests": [
+      {
+        "method": "files.getUploadURLExternal",
+        "params": { "filename": "wire-image.png", "length": "4", "alt_txt": "An example image." }
+      },
+      {
+        "method": "files.completeUploadExternal",
+        "params": {
+          "files": [{ "id": "F000000001", "title": "Fixture Image" }],
+          "channel_id": "D000000001",
+          "thread_ts": "1700000000.000001",
+          "initial_comment": "Synthetic share"
+        }
+      }
+    ],
+    "providers": {
+      "files.getUploadURLExternal": {
+        "ok": true,
+        "upload_url": "https://files.slack.com/upload/v1/fixture",
+        "file_id": "F000000001"
+      },
+      "files.completeUploadExternal": {
+        "ok": true,
+        "files": [{ "id": "F000000001", "title": "Fixture Image" }]
+      }
+    },
+    "response": {
+      "status": "uploaded",
+      "file_id": "F000000001",
+      "filename": "wire-image.png",
+      "title": "Fixture Image",
+      "bytes": 4,
+      "shared": true
+    }
+  },
   "history": {
     "arguments": {
       "channel_id": "C000000001",
