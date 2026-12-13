@@ -30,6 +30,7 @@ Each skill is a small, task-focused directory with a `SKILL.md` entrypoint
 and, when needed, supporting docs like `reference.md`, `REFERENCE.md`,
 `examples.md`, or schema notes. Public skills omit `metadata.private`. Do
 not nest a public skill under a jiyuu package directory.
+Use the filename `SKILL.md` only at `ai-skills/<skill>/SKILL.md`.
 
 Current skills cover workflows such as:
 

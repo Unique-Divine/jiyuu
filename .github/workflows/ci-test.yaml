@@ -25,6 +25,7 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
+      ai_skills: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ai_skills == 'true' }}
       typescript: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.typescript == 'true' }}
       tg_sai: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tg_sai == 'true' }}
       ts_jiyuu: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
@@ -70,6 +71,11 @@ jobs:
         uses: dorny/paths-filter@15192bc058cc28a13dbf6cde61f19e18988b7af6
         with:
           filters: |
+            ai_skills:
+            - ai-skills/**
+            - scripts/validate_skill.py
+            - scripts/validate_skill_test.py
+            - .github/workflows/ci-test.yaml
             typescript:
             - mdtoc/**
             - discord-nibiru/**
@@ -210,12 +216,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
-        if: needs.changes.outputs.typescript != 'true'
+        if: needs.changes.outputs.typescript != 'true' && needs.changes.outputs.ai_skills != 'true'
         run: echo "No relevant changes; check completed successfully."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.typescript == 'true'
+        if: needs.changes.outputs.typescript == 'true' || needs.changes.outputs.ai_skills == 'true'
         with:
           persist-credentials: false
+      - name: Set up uv for skill validation
+        if: needs.changes.outputs.ai_skills == 'true'
+        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+      - name: Validate agent skills
+        if: needs.changes.outputs.ai_skills == 'true'
+        shell: bash
+        run: |
+          if [[ -e ai-skills/SKILL.md || -L ai-skills/SKILL.md ]]; then
+            printf 'Only ai-skills/<skill>/SKILL.md is allowed. Invalid path: ai-skills/SKILL.md\n' >&2
+            exit 1
+          fi
+          shopt -s nullglob dotglob
+          skill_dirs=(ai-skills/*/)
+          if (( ${#skill_dirs[@]} )); then
+            uv run --with pyyaml --with pytest python scripts/validate_skill.py "${skill_dirs[@]}"
+          fi
+      - name: Test the skill validator
+        if: needs.changes.outputs.ai_skills == 'true'
+        run: uv run --with pyyaml --with pytest pytest -q scripts/validate_skill_test.py
       - name: Install bun
         uses: oven-sh/setup-bun@v1
         with:
