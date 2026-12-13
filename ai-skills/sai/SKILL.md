@@ -7,7 +7,7 @@ description: >-
   positions, balances, trade history, live watches, connecting a Sai account,
   previewing or submitting trades, paper trading, checking intents, installing or
   configuring the Sai MCP server, `sai config`, `sai doctor`, `sai update`,
-  `sai logs`,
+  `sai logs`, Sai Explore lookup links,
   fees, open interest, SLP vaults, referrals, or disagreements between
   on-chain and indexed data. Use agent skill `sai-ops` for contract and
   operator mutations.
@@ -47,6 +47,7 @@ executable. If you built from source, rebuild and replace the executable.
 | Find out what a command, MCP tool call, or trade did, from `sai logs` | [cli.md](cli.md#logs) |
 | Register the MCP server with an agent client, or use Sai MCP tools | [mcp.md](mcp.md) |
 | Preview, submit, or follow a live trade through the CLI or MCP | [trading-safety.md](trading-safety.md) |
+| Build a `sai.fun/explore` link, or say what a pasted address, hash, number, or URL opens | [Explore Lookups](workflows/explore-lookups.md) |
 | Simulate trades against Keeper prices and inspect runs, fills, or the journal | [Paper Trading](workflows/paper-trading.md) |
 | Live Perp and Oracle contract state: markets, collaterals, OI limits, fees, deposits, credits | [references/contracts.md](references/contracts.md) |
 | SLP Vault health, share price, deposit caps, epochs, raw vault state | [references/vaults.md](references/vaults.md) |
