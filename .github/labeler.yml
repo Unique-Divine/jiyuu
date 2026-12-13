@@ -44,3 +44,5 @@ Z-ci:
           - '**/justfile'
           - '*.just'
           - '**/*.just'
+# Keep the Actions event policy scoped to .github/workflows/github-labels.yml.
+# It allows pull_request_target for fork PRs and workflow_dispatch for replay.
