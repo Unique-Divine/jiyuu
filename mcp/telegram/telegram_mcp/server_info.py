@@ -29,6 +29,7 @@ from telegram_mcp.update_check import (
 PACKAGE_MODULE = "telegram_mcp"
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 FINGERPRINT_LENGTH = 12
+service_socket: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,9 @@ def build_mcp_info(
     """Assemble the ``mcp_info`` report from already-gathered facts."""
     return {
         "server": "telegram",
+        "mode": "service" if service_socket is not None else "standalone",
+        "socketPath": str(service_socket) if service_socket is not None else None,
+        "servicePid": os.getpid() if service_socket is not None else None,
         "name": identity.name,
         "version": identity.version,
         "provenance": {

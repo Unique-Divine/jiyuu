@@ -54,18 +54,18 @@ def _lock_saved_authorizations(stack: AsyncExitStack, state: State | None) -> No
                 stack.enter_context(lock_authorization(legacy_state, session))
 
 
-async def _main() -> None:
+async def _main(*, shared: bool = False) -> None:
     state = _runtime.STORED_STATE
     broker_enabled = os.environ.get("TELEGRAM_BROKER") == "1"
-    shared_http = broker_enabled or os.environ.get("TELEGRAM_MCP_SHARED") == "1"
     try:
-        if shared_http and state is None:
+        if shared and state is None:
             raise StoreError("Shared Telegram MCP requires explicitly selected encrypted profiles")
+        user_ids = {profile.user_id for profile in _runtime.STORED_PROFILES.values()}
+        if shared and len(user_ids) != len(_runtime.STORED_PROFILES):
+            raise StoreError("Shared Telegram MCP profiles must identify distinct accounts")
         bot = BotIdentity()
         if broker_enabled and state is not None:
-            bot = for_broker(
-                state, {profile.user_id for profile in _runtime.STORED_PROFILES.values()}
-            )
+            bot = for_broker(state, user_ids)
         async with AsyncExitStack() as stack:
             _lock_saved_authorizations(stack, state)
             stack.push_async_callback(_disconnect_clients)
@@ -85,8 +85,6 @@ async def _main() -> None:
                     )
                     for label, profile in _runtime.STORED_PROFILES.items()
                 }
-                if len(accounts) != len(_runtime.STORED_PROFILES):
-                    raise StoreError("Telegram broker profiles must identify distinct accounts")
                 manual_invites.active.update(
                     (id(owner.client), owner) for owner in accounts.values()
                 )
@@ -113,7 +111,7 @@ async def _main() -> None:
                 warm_task = asyncio.create_task(_warm_caches())
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
             print(f"Telegram client(s) started ({labels}). Running MCP server...", file=sys.stderr)
-            if shared_http and state is not None:
+            if shared and state is not None:
                 await serve_mcp(state, mcp)
             else:
                 await mcp.run_stdio_async()
@@ -161,8 +159,8 @@ def _configure_broker_tools(server: FastMCP) -> None:
             server._tool_manager.remove_tool(name)
 
 
-def main() -> None:
-    _configure_allowed_roots_from_cli(sys.argv[1:])
+def main(argv: list[str] | None = None, *, shared: bool = False) -> None:
+    _configure_allowed_roots_from_cli(argv if argv is not None else sys.argv[1:])
     if not _runtime.STORED_PROFILES:
         print(
             "Telegram MCP is using legacy credentials. Run telegram-mcp-migrate --help "
@@ -175,14 +173,13 @@ def main() -> None:
     # Read the latest release in the background; the first tool result after
     # it lands carries a one-line notice if this version is behind.
     server_info.update_notifier().start()
-    shared = (
-        os.environ.get("TELEGRAM_BROKER") == "1" or os.environ.get("TELEGRAM_MCP_SHARED") == "1"
-    )
+    state = _runtime.STORED_STATE
+    server_info.service_socket = state.mcp_socket if shared and state is not None else None
     call_history.configure(
         version=server_info.current_identity().version, transport="http" if shared else "stdio"
     )
     nest_asyncio.apply()
-    asyncio.run(_main())
+    asyncio.run(_main(shared=shared))
 
 
 if __name__ == "__main__":

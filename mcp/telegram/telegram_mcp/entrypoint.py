@@ -1,5 +1,6 @@
 """Check or import existing Telegram credentials before starting the MCP server."""
 
+import argparse
 import asyncio
 from contextlib import ExitStack
 import os
@@ -18,6 +19,7 @@ from .session_store import (
     State,
     StoreError,
     lock_authorization,
+    lock_file,
     lock_profile_writes,
     read_profile,
     resolve_helper,
@@ -133,13 +135,11 @@ async def doctor() -> int:
     return 0
 
 
-def prepare_launch() -> None:
-    assert_safe_distribution()
-    if "--doctor" in sys.argv[1:]:
-        raise SystemExit(asyncio.run(doctor()))
+def prepare_launch(*, shared: bool) -> None:
     source = _project_root_declares_distribution_name(Path(__file__).resolve().parents[1])
     if (
-        not source
+        shared
+        or not source
         or os.environ.get(STORED, "").strip()
         or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
     ):
@@ -148,10 +148,63 @@ def prepare_launch() -> None:
 
 
 def main() -> None:
+    argv = sys.argv[1:]
     try:
-        prepare_launch()
+        assert_safe_distribution()
+        if argv == ["--doctor"]:
+            raise SystemExit(asyncio.run(doctor()))
+        if argv[:2] == ["service", "install"]:
+            from .service import install_service
+
+            parser = argparse.ArgumentParser(prog="telegram-mcp service install")
+            parser.add_argument(
+                "--accounts", default=os.environ.get(STORED, "").strip() or "default"
+            )
+            install_service(parser.parse_args(argv[2:]).accounts)
+            return
+        if "-h" in argv or "--help" in argv:
+            print(
+                "Usage: telegram-mcp\n"
+                "       telegram-mcp serve [ALLOWED_ROOT ...]\n"
+                "       telegram-mcp --standalone [ALLOWED_ROOT ...]\n"
+                "       telegram-mcp service install [--accounts LABEL,LABEL]\n"
+                "       telegram-mcp --doctor"
+            )
+            return
+
+        if "--standalone" in argv:
+            os.environ.pop("TELEGRAM_BROKER", None)
+            argv.remove("--standalone")
+            _run_server(argv, shared=False)
+        elif argv[:1] == ["serve"] or any(
+            os.environ.get(name) == "1" for name in ("TELEGRAM_MCP_SHARED", "TELEGRAM_BROKER")
+        ):
+            from .service import socket_listening
+
+            state = State.discover()
+            conflict = "Telegram MCP service is already running"
+            with lock_file(state, "mcp-http.lock", conflict):
+                if socket_listening(state.mcp_socket):
+                    raise StoreError(conflict)
+                _run_server(argv[1:] if argv[:1] == ["serve"] else argv, shared=True)
+        elif argv:
+            raise StoreError(
+                "Use telegram-mcp --help. Configure allowed roots with serve or --standalone."
+            )
+        else:
+            from .stdio_bridge import run_client
+
+            run_client()
     except (StoreError, UnsafeInstallationError) as error:
         raise SystemExit(str(error)) from None
+
+
+def _run_server(argv: list[str], *, shared: bool) -> None:
+    prepare_launch(shared=shared)
     from .runner import main as run
 
-    run()
+    run(argv, shared=shared)
+
+
+if __name__ == "__main__":
+    main()
