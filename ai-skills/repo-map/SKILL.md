@@ -51,8 +51,12 @@ and query builders.
 ### Sai Exchange
 - `~/sai-web/webapp`: **Sai: web app** (lives in monorepo). Web
 frontend and API integrations. This uses the "sai-keeper" GraphQL interface.
-- `~/sai-perps`: **Official Sai protocol contracts** (EVM + Wasm). This repo defines what gets deployed onchain; the web app and sai-keeper both talk to these contracts. Used by trading tools and integrations.
-- `~/sai-keeper`: Defines the "sai-keeper" GraphQL interface for Sai.
+- `~/sai-perps` (`SaiDotFun/sai-perps`) contains the Sai protocol's Wasm and EVM
+  contracts.
+- `~/sai-keeper` indexes Sai events and runs GraphQL, DexPal REST, and
+  executors.
+- Use private agent skill `eng-sai` for contracts, Keeper implementation, and
+  Keeper PostgreSQL. Use agent skill `sai` for trading and protocol reads.
 - `~/nibiru/lib/sai-trading`: **Sai: Trading bot automation service**
 - `~/sai-docs`: Public-facing user documentation for Sai. Great conceptual
   resource.
@@ -117,7 +121,7 @@ Nibiru work lives under org **`NibiruChain`**. Local directory names often **dif
 | `nibi-ts-sdk` | `git@github.com:NibiruChain/ts-sdk.git` |
 | `nibi-web` | `git@github.com:NibiruChain/nibi-web.git` |
 | `sai-web` | `git@github.com:NibiruChain/sai-web.git` |
-| `sai-perps` | `git@github.com:NibiruChain/sai-perps.git` |
+| `sai-perps` | `git@github.com:SaiDotFun/sai-perps.git` |
 | `sai-keeper` | `git@github.com:NibiruChain/sai-keeper.git` |
 | `sai-docs` | `git@github.com:NibiruChain/sai-docs.git` |
 | `open-sai` | `git@github.com:Unique-Divine/open-sai.git` (personal org) |
