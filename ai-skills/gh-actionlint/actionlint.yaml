@@ -1,0 +1,43 @@
+# Default actionlint config for repositories without .github/actionlint.yaml.
+# Pass with -config-file; it replaces a repository config, never merges.
+# Blacksmith labels from https://docs.blacksmith.sh/blacksmith-runners/overview
+# (checked 2026-12-12). Deprecated Ubuntu 22.04 labels are left out.
+self-hosted-runner:
+  labels:
+    # Linux x64
+    - blacksmith-2vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404
+    - blacksmith-8vcpu-ubuntu-2404
+    - blacksmith-16vcpu-ubuntu-2404
+    - blacksmith-32vcpu-ubuntu-2404
+    - blacksmith-2vcpu-ubuntu-2604
+    - blacksmith-4vcpu-ubuntu-2604
+    - blacksmith-8vcpu-ubuntu-2604
+    - blacksmith-16vcpu-ubuntu-2604
+    - blacksmith-32vcpu-ubuntu-2604
+    # Linux Arm64
+    - blacksmith-2vcpu-ubuntu-2404-arm
+    - blacksmith-4vcpu-ubuntu-2404-arm
+    - blacksmith-8vcpu-ubuntu-2404-arm
+    - blacksmith-16vcpu-ubuntu-2404-arm
+    - blacksmith-32vcpu-ubuntu-2404-arm
+    - blacksmith-2vcpu-ubuntu-2604-arm
+    - blacksmith-4vcpu-ubuntu-2604-arm
+    - blacksmith-8vcpu-ubuntu-2604-arm
+    - blacksmith-16vcpu-ubuntu-2604-arm
+    - blacksmith-32vcpu-ubuntu-2604-arm
+    # Windows Server 2025 (public beta)
+    - blacksmith-2vcpu-windows-2025
+    - blacksmith-4vcpu-windows-2025
+    - blacksmith-8vcpu-windows-2025
+    - blacksmith-16vcpu-windows-2025
+    - blacksmith-32vcpu-windows-2025
+    # macOS (Apple M4)
+    - blacksmith-6vcpu-macos-latest
+    - blacksmith-12vcpu-macos-latest
+    - blacksmith-6vcpu-macos-27
+    - blacksmith-12vcpu-macos-27
+    - blacksmith-6vcpu-macos-26
+    - blacksmith-12vcpu-macos-26
+    - blacksmith-6vcpu-macos-15
+    - blacksmith-12vcpu-macos-15
