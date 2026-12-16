@@ -363,7 +363,7 @@ check that each account reports `sessionKind` as `encrypted`.
 
 After upgrading the package, restart the supervised `telegram-mcp` service
 before reconnecting clients. Restarting only the clients leaves the old
-service running. A service older than 3.0.2 on MCP SDK 1.30 or later rejects
+service running. A service older than 3.0.2 on MCP SDK 1.23.0 or later rejects
 every bridge request with HTTP 421.
 
 ## Share an account with tg-sai
