@@ -331,7 +331,7 @@ add this to Codex's MCP configuration. The package supplies the helper.
 ```toml
 [mcp_servers.telegram-mcp]
 command = "uvx"
-args = ["uniquedivine-telegram-mcp@3.0.1"]
+args = ["uniquedivine-telegram-mcp@latest"]
 
 [mcp_servers.telegram-mcp.env]
 TELEGRAM_STORED_ACCOUNTS = "default"
@@ -360,6 +360,11 @@ The bridge and service must run as the same user with the same `BOKU_HOME`.
 The bridge connects to a private Unix socket. Restarting an MCP client leaves
 the Telegram authorization open in the service. Use the `mcp_info` tool to
 check that each account reports `sessionKind` as `encrypted`.
+
+After upgrading the package, restart the supervised `telegram-mcp` service
+before reconnecting clients. Restarting only the clients leaves the old
+service running. A service older than 3.0.2 on MCP SDK 1.23.0 or later rejects
+every bridge request with HTTP 421.
 
 ## Share an account with tg-sai
 
