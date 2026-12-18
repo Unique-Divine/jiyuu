@@ -109,14 +109,23 @@ impl Fixture {
         db
     }
 
-    fn query_output(&self, bin: &Path, project: &str, cypher: &str) -> Output {
+    // Reuse a daemon only while the fixture database and backend stay unchanged.
+    fn query_on_daemon(
+        &self,
+        bin: &Path,
+        project: &str,
+        cypher: &str,
+    ) -> Output {
         let args =
             json!({"project": project, "query": cypher, "format": "json"});
-        let output = self
-            .command(bin)
+        self.command(bin)
             .args(["cli", "--quiet", "query_graph", &args.to_string()])
             .output()
-            .expect("query the graph");
+            .expect("query the graph")
+    }
+
+    fn query_output(&self, bin: &Path, project: &str, cypher: &str) -> Output {
+        let output = self.query_on_daemon(bin, project, cypher);
         self.stop_query_daemon(bin);
         output
     }
@@ -598,6 +607,8 @@ fn linear_query_reference_keeps_order_and_duplicate_projections() {
     }
     drop(db);
 
+    let reference = Fixture::reference_binary();
+    fixture.start_query_daemon(&reference, Some("c"));
     for (query, columns, rows) in [
         (
             "MATCH (a:Caller)-[r:CALLS]->(b:Service) WHERE a.name = 'kept' AND b.name = 'served' RETURN a, b.name, r.missing LIMIT 3",
@@ -643,12 +654,16 @@ fn linear_query_reference_keeps_order_and_duplicate_projections() {
             json!([]),
         ),
     ] {
-        let result = fixture.query_reference(CLIENT, query);
+        let output = fixture.query_on_daemon(&reference, CLIENT, query);
+        assert!(output.status.success(), "{output:?}");
+        let result = serde_json::from_slice(&output.stdout)
+            .expect("parse query response");
         fixture.compare_rust_query(CLIENT, query, &result);
         assert_eq!(result["columns"], columns, "{query}");
         assert_eq!(result["rows"], rows, "{query}");
         assert_eq!(result["total"], rows.as_array().unwrap().len(), "{query}");
     }
+    fixture.stop_query_daemon(&reference);
 }
 
 #[test]
@@ -763,8 +778,16 @@ RETURN rt.name, h.name, h.file_path, x.callers LIMIT 100"#;
     );
     fixture.stop_query_daemon(bin);
     if support::c_reference_bin().is_some() {
-        assert_eq!(clipped, fixture.query_reference(PROVIDER, QUERY));
-        assert_eq!(union, fixture.query_reference(PROVIDER, &union_query));
+        let reference = Fixture::reference_binary();
+        fixture.start_query_daemon(&reference, Some("c"));
+        for (query, expected) in [(QUERY, clipped), (&union_query, union)] {
+            let output = fixture.query_on_daemon(&reference, PROVIDER, query);
+            assert!(output.status.success(), "{output:?}");
+            let result: Value = serde_json::from_slice(&output.stdout)
+                .expect("parse query response");
+            assert_eq!(expected, result);
+        }
+        fixture.stop_query_daemon(&reference);
     }
 }
 
@@ -889,6 +912,8 @@ fn linear_cypher_filters_each_bound_node_before_expanding_it() {
     edge(&tx, CLIENT, relay, target, "TAIL_LINK", json!({}));
     tx.commit().expect("publish fixture data");
 
+    let reference = Fixture::reference_binary();
+    fixture.start_query_daemon(&reference, Some("c"));
     for (cypher, expected) in [
         (
             "MATCH (a:Start)-[:FWD]->(b:Target) WHERE a.name = 'selected' RETURN b.name",
@@ -928,12 +953,13 @@ fn linear_cypher_filters_each_bound_node_before_expanding_it() {
             FIXED_CHECKS,
             "expanded rejected adjacency: {cypher}"
         );
-        assert_eq!(
-            fixture.query_reference(CLIENT, cypher)["rows"],
-            json!(rows),
-            "{cypher}",
-        );
+        let output = fixture.query_on_daemon(&reference, CLIENT, cypher);
+        assert!(output.status.success(), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout)
+            .expect("parse query response");
+        assert_eq!(result["rows"], json!(rows), "{cypher}");
     }
+    fixture.stop_query_daemon(&reference);
 }
 
 #[test]
@@ -2353,28 +2379,34 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
                 printf('node%d', n) FROM seq;",
     )
     .expect("seed the scan");
-    let candidate = |query: &str| {
-        let bin = Path::new(MORI);
-        fixture.start_query_daemon(bin, Some("rust"));
+    let below = format!("{MATCH} LIMIT 99999");
+    let ceiling = format!("{MATCH} LIMIT 100000");
+    let queries = [below.as_str(), MATCH, ceiling.as_str()];
+    let reference = Fixture::reference_binary();
+    fixture.start_query_daemon(&reference, Some("c"));
+    let c =
+        queries.map(|query| fixture.query_on_daemon(&reference, CLIENT, query));
+    fixture.stop_query_daemon(&reference);
+
+    let bin = Path::new(MORI);
+    fixture.start_query_daemon(bin, Some("rust"));
+    let rust = queries.map(|query| {
         let before = fixture.rust_query_count();
-        let output = fixture.query_output(bin, CLIENT, query);
+        let output = fixture.query_on_daemon(bin, CLIENT, query);
         assert_eq!(fixture.rust_query_count() - before, 1, "{query}");
         output
-    };
-    let below = format!("{MATCH} LIMIT 99999");
-    let c = fixture.query_reference_output(CLIENT, &below);
-    let rust = candidate(&below);
+    });
+    fixture.stop_query_daemon(bin);
+
     assert!(
-        c.status.success() && rust.status.success(),
+        c[0].status.success() && rust[0].status.success(),
         "{c:?}\n{rust:?}"
     );
-    assert_eq!(c.stdout, rust.stdout);
-    let result: Value = serde_json::from_slice(&rust.stdout).unwrap();
+    assert_eq!(c[0].stdout, rust[0].stdout);
+    let result: Value = serde_json::from_slice(&rust[0].stdout).unwrap();
     assert_eq!(result["total"], 99_999);
 
-    for query in [MATCH, &format!("{MATCH} LIMIT 100000")] {
-        let c = fixture.query_reference_output(CLIENT, query);
-        let rust = candidate(query);
+    for (c, rust) in c[1..].iter().zip(&rust[1..]) {
         assert_eq!(c.status.code(), Some(1), "{c:?}");
         assert_eq!(rust.status.code(), c.status.code(), "{rust:?}");
         assert_eq!(rust.stdout, c.stdout);
@@ -2519,7 +2551,12 @@ fn linear_cypher_matches_the_native_result_ceiling() {
     tx.commit().expect("publish fixture data");
 
     let below_ceiling = format!("{MATCH} LIMIT 99999");
-    let reference = fixture.query_reference(CLIENT, &below_ceiling);
+    let bin = Fixture::reference_binary();
+    fixture.start_query_daemon(&bin, Some("c"));
+    let output = fixture.query_on_daemon(&bin, CLIENT, &below_ceiling);
+    assert!(output.status.success(), "{output:?}");
+    let reference: Value =
+        serde_json::from_slice(&output.stdout).expect("parse query response");
     let query = cypher_linear::classify(&below_ceiling).expect("classify query");
     let answer = query
         .execute_on(&db, CLIENT)
@@ -2529,7 +2566,8 @@ fn linear_cypher_matches_the_native_result_ceiling() {
     assert_eq!(reference["total_relation"], "eq");
 
     let at_ceiling = format!("{MATCH} LIMIT 100000");
-    let output = fixture.query_reference_output(CLIENT, &at_ceiling);
+    let output = fixture.query_on_daemon(&bin, CLIENT, &at_ceiling);
+    fixture.stop_query_daemon(&bin);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stderr)
@@ -2693,39 +2731,39 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
     fixture.stop_query_daemon(Path::new(MORI));
 
     let reference = Fixture::reference_binary();
-    for (limit, expected_status) in [(99_999, 0), (100_000, 1)] {
-        let cypher = format!("{MATCH} LIMIT {limit}");
-        let run = |bin: &Path, backend| {
-            fixture.start_query_daemon(bin, backend);
-            let before = fixture.rust_query_count();
-            let answer = fixture.query_output(bin, CLIENT, &cypher);
-            assert_eq!(
-                fixture.rust_query_count() - before,
-                usize::from(backend.is_none()),
-                "{cypher}"
-            );
-            assert_eq!(
-                answer.status.code(),
-                Some(expected_status),
-                "{answer:?}"
-            );
-            (answer.stdout, answer.stderr)
-        };
-        let rust = run(Path::new(MORI), None);
-        assert_eq!(rust, run(Path::new(MORI), Some("c")));
-        assert_eq!(rust, run(&reference, Some("c")));
-        if expected_status == 0 {
-            let page: Value = serde_json::from_slice(&rust.0).unwrap();
-            assert_eq!(page["total"], limit);
-            assert_eq!(page["total_relation"], "eq");
-        } else {
-            assert!(
-                String::from_utf8_lossy(&rust.1)
-                    .contains("result exceeded 100k rows"),
-                "{rust:?}"
-            );
-        }
-    }
+    let run = |bin: &Path, backend| {
+        fixture.start_query_daemon(bin, backend);
+        let answers =
+            [(99_999, 0), (100_000, 1)].map(|(limit, expected_status)| {
+                let cypher = format!("{MATCH} LIMIT {limit}");
+                let before = fixture.rust_query_count();
+                let answer = fixture.query_on_daemon(bin, CLIENT, &cypher);
+                assert_eq!(
+                    fixture.rust_query_count() - before,
+                    usize::from(backend.is_none()),
+                    "{cypher}"
+                );
+                assert_eq!(
+                    answer.status.code(),
+                    Some(expected_status),
+                    "{answer:?}"
+                );
+                (answer.stdout, answer.stderr)
+            });
+        fixture.stop_query_daemon(bin);
+        answers
+    };
+    let rust = run(Path::new(MORI), None);
+    assert_eq!(rust, run(Path::new(MORI), Some("c")));
+    assert_eq!(rust, run(&reference, Some("c")));
+    let page: Value = serde_json::from_slice(&rust[0].0).unwrap();
+    assert_eq!(page["total"], 99_999);
+    assert_eq!(page["total_relation"], "eq");
+    assert!(
+        String::from_utf8_lossy(&rust[1].1)
+            .contains("result exceeded 100k rows"),
+        "{rust:?}"
+    );
 }
 
 #[test]
