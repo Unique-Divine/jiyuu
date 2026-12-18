@@ -155,6 +155,7 @@ jobs:
           MORI_WITH_UI: "1"
           MORI_REUSE_UI: ${{ steps.ui-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 1G
         run: |
           set -euo pipefail
           export CFLAGS_EXTRA="-DCBM_VERSION=\"\\\"$VERSION\\\"\""
