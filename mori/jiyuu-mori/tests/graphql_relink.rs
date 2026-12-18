@@ -23,6 +23,9 @@ mod support;
 
 use cypher_linear::scalar_tests::GraphFixture;
 
+const MCP_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#;
+const MCP_READY: &str =
+    r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 const CLIENT: &str = "client";
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -145,21 +148,11 @@ impl Fixture {
     }
 
     fn start_query_daemon(&self, bin: &Path, backend: Option<&str>) {
-        self.start_query_daemon_with_env(bin, backend, &[]);
-    }
-
-    fn start_query_daemon_with_env(
-        &self,
-        bin: &Path,
-        backend: Option<&str>,
-        environment: &[(&str, &str)],
-    ) {
         if backend == Some("c") {
             // Indexing can leave a linked daemon running with its default.
             self.stop_query_daemon(Path::new(MORI));
         }
         let mut command = self.command(bin);
-        command.envs(environment.iter().copied());
         if let Some(backend) = backend {
             command.env("MORI_IMPL_QUERY", backend);
         }
@@ -213,11 +206,8 @@ impl Fixture {
             "name":"query_graph","arguments":args
         }});
         let requests = self.0.join("mcp-query-requests");
-        fs::write(&requests, format!(
-            "{}\n{}\n{call}\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        )).unwrap();
+        fs::write(&requests, format!("{}\n{}\n{call}\n", MCP_INIT, MCP_READY,))
+            .unwrap();
         let output = self
             .command(bin)
             .stdin(Stdio::from(fs::File::open(requests).unwrap()))
@@ -238,16 +228,8 @@ impl Fixture {
     }
 
     fn compare_query_pages(&self, cases: &[(&str, usize, bool)]) -> Vec<Value> {
-        self.compare_query_pages_with_env(cases, &[])
-    }
-
-    fn compare_query_pages_with_env(
-        &self,
-        cases: &[(&str, usize, bool)],
-        environment: &[(&str, &str)],
-    ) -> Vec<Value> {
         let run = |bin: &Path, backend: &str| {
-            self.start_query_daemon_with_env(bin, Some(backend), environment);
+            self.start_query_daemon(bin, Some(backend));
             let mut pages = Vec::new();
             for &(query, offset, supported) in cases {
                 let before = self.rust_query_count();
@@ -326,8 +308,75 @@ impl GraphFixture {
         assert_eq!(reference["total_relation"], "eq");
     }
 
+    // Each client owns its session daemon. Read one response at a time so a
+    // fallback on one query cannot hide a dispatch error on the next.
+    fn mcp_pages(
+        &self,
+        cases: &[(&str, usize, bool)],
+        environment: &[(&str, &str)],
+    ) -> Vec<Value> {
+        use std::io::{BufRead, BufReader, Write};
+        let run = |bin: &Path, backend: &str| {
+            let fixture = self.snapshot();
+            let mut child = fixture
+                .command(bin)
+                .envs(environment.iter().copied())
+                .env("MORI_IMPL_QUERY", backend)
+                .env("CBM_LOG_LEVEL", "debug")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut response = |id: usize| {
+                let line = lines.next().expect("MCP response").unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(reply["id"], id, "{line}");
+                assert!(reply["error"].is_null(), "{line}");
+                reply
+            };
+            writeln!(input, "{MCP_INIT}").unwrap();
+            response(1);
+            writeln!(input, "{MCP_READY}").unwrap();
+            let mut pages = Vec::new();
+            for (i, &(query, offset, supported)) in cases.iter().enumerate() {
+                let before = fixture.rust_query_count();
+                let args = json!({"project":CLIENT,"query":query,"format":"json","max_rows":1,"offset":offset});
+                let call = json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call","params":{"name":"query_graph","arguments":args}});
+                writeln!(input, "{call}").unwrap();
+                let reply = response(i + 2);
+                assert_ne!(reply["result"]["isError"], true, "{query}: {reply}");
+                assert_eq!(
+                    fixture.rust_query_count() - before,
+                    usize::from(backend == "rust" && supported),
+                    "{query}"
+                );
+                pages.push(
+                    reply["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+            drop(input);
+            assert!(child.wait().unwrap().success());
+            pages
+        };
+        let reference = run(&Fixture::reference_binary(), "c");
+        let candidate = run(Path::new(MORI), "rust");
+        cases
+            .iter()
+            .zip(reference.iter().zip(&candidate))
+            .map(|((query, offset, _), (c, rust))| {
+                assert_eq!(c, rust, "{query}, offset {offset}");
+                serde_json::from_str(rust).expect("parse matched query page")
+            })
+            .collect()
+    }
+
     fn compare_pages(&self, cases: &[(&str, usize, bool)]) -> Vec<Value> {
-        let pages = self.snapshot().compare_query_pages(cases);
+        let pages = self.mcp_pages(cases, &[]);
         for (&(query, offset, supported), page) in cases.iter().zip(&pages) {
             if supported {
                 assert_page(&self.compare(query), query, offset, page);
@@ -342,9 +391,7 @@ impl GraphFixture {
         environment: &[(&str, &str)],
         configure: impl Fn(&mut cypher_linear::ExecutionBudget<'_>),
     ) -> Vec<Value> {
-        let pages = self
-            .snapshot()
-            .compare_query_pages_with_env(cases, environment);
+        let pages = self.mcp_pages(cases, environment);
         for (&(source, offset, supported), page) in cases.iter().zip(&pages) {
             if !supported {
                 continue;
@@ -1147,11 +1194,14 @@ fn default_rust_query_preserves_two_hop_cursor_and_request_ids() {
             }),
         );
         let requests = fixture.0.join("query-requests");
-        fs::write(&requests, format!(
-            "{}\n{}\n{next}\n{ordered}\n{malformed}\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        )).unwrap();
+        fs::write(
+            &requests,
+            format!(
+                "{}\n{}\n{next}\n{ordered}\n{malformed}\n",
+                MCP_INIT, MCP_READY,
+            ),
+        )
+        .unwrap();
         let forwarded = fixture
             .command(bin)
             .stdin(Stdio::from(fs::File::open(requests).unwrap()))
@@ -2437,20 +2487,26 @@ fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
     assert_eq!(pages[0]["rows"], json!([["", "ninth"]]));
 }
 
+fn seed_zero_hop_scan(db: &Connection, count: i64) {
+    db.execute(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
+         INSERT INTO nodes(project, label, name, qualified_name)
+         SELECT 'client', 'Ceiling', CASE n WHEN 100000 THEN 'best' ELSE 'node' END,
+                printf('node%d', n) FROM seq",
+        [count],
+    )
+    .expect("seed the scan");
+}
+
 #[test]
 fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     use cypher_linear::{ExecutionBudget, ExecutionError};
 
     const MATCH: &str = "MATCH (n:Ceiling) RETURN n.name";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    db.execute_batch(
-        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 100000)
-         INSERT INTO nodes(project, label, name, qualified_name)
-         SELECT 'client', 'Ceiling', CASE n WHEN 100000 THEN 'best' ELSE 'node' END,
-                printf('node%d', n) FROM seq;",
-    )
-    .expect("seed the scan");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 100_000);
+    let fixture = graph.snapshot();
     let below = format!("{MATCH} LIMIT 99999");
     let ceiling = format!("{MATCH} LIMIT 100000");
     let queries = [below.as_str(), MATCH, ceiling.as_str()];
@@ -2492,7 +2548,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     }
 
     let ordered = format!("{MATCH} ORDER BY n.name LIMIT 1");
-    let at_limit = fixture.compare_query_pages(&[(&ordered, 0, true)]);
+    let at_limit = graph.mcp_pages(&[(&ordered, 0, true)], &[]);
     assert_eq!(at_limit[0]["rows"], json!([["best"]]));
     assert_eq!(at_limit[0]["total_relation"], "eq");
 
@@ -2506,18 +2562,37 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&Instant::now, &cancelled);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
+}
 
-    node(&db, CLIENT, "Ceiling", "aaa", "node100001", "ceiling.py");
+#[test]
+fn zero_hop_scan_matches_native_pages_over_the_row_ceiling() {
+    const MATCH: &str = "MATCH (n:Ceiling) RETURN n.name";
+    // Require the frozen binary even when running this test on its own.
+    Fixture::reference_binary();
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 100_000);
+    node(db, CLIENT, "Ceiling", "aaa", "node100001", "ceiling.py");
     let two = format!("{MATCH} ORDER BY n.name LIMIT 2");
     let zero = format!("{MATCH} ORDER BY n.name LIMIT 0");
-    let over_limit = fixture.compare_query_pages(&[
-        (&two, 0, true),
-        (&two, 1, true),
-        (&zero, 0, true),
-    ]);
+    let distinct =
+        "MATCH (n:Ceiling) RETURN DISTINCT n.name ORDER BY n.name LIMIT 3";
+    let distinct_cap = "MATCH (n:Ceiling) RETURN DISTINCT n.qualified_name ORDER BY n.qualified_name LIMIT 1";
+    let pages = graph.mcp_pages(
+        &[
+            (&two, 0, true),
+            (&two, 1, true),
+            (&zero, 0, true),
+            (distinct, 0, true),
+            (distinct, 2, true),
+            (distinct_cap, 0, true),
+        ],
+        &[],
+    );
+    let (over_limit, pages) = pages.split_at(3);
     assert_eq!(over_limit[0]["rows"], json!([["best"]]));
     assert_eq!(over_limit[1]["rows"], json!([["node"]]));
     assert_eq!(over_limit[0]["total"], 2);
@@ -2533,21 +2608,21 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
         assert_eq!(page["truncated"], true);
     }
 
-    let distinct =
-        "MATCH (n:Ceiling) RETURN DISTINCT n.name ORDER BY n.name LIMIT 3";
-    let distinct_cap = "MATCH (n:Ceiling) RETURN DISTINCT n.qualified_name ORDER BY n.qualified_name LIMIT 1";
-    let pages = fixture.compare_query_pages(&[
-        (distinct, 0, true),
-        (distinct, 2, true),
-        (distinct_cap, 0, true),
-    ]);
     assert_eq!(pages[0]["rows"], json!([["aaa"]]));
     assert_eq!(pages[1]["rows"], json!([["node"]]));
     assert_eq!(pages[1]["total"], 3);
     assert_eq!(pages[1]["total_relation"], "eq");
     assert_eq!(pages[2]["total_relation"], "gte");
     assert_eq!(pages[2]["truncation_reason"], "engine_limit");
+}
 
+#[test]
+fn zero_hop_scan_checks_budget_before_storage_failure() {
+    use cypher_linear::{ExecutionBudget, ExecutionError};
+
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 2_048);
     // All predicates miss. A budget check only at the end of the scan would
     // reach this unreadable row and report a storage error first.
     let tail = db
@@ -2557,13 +2632,13 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
             |row| row.get(0),
         )
         .unwrap();
-    fail_node_read(&db, tail);
+    fail_node_read(db, tail);
     let distinct = cypher_linear::classify(
         "MATCH (n:Ceiling) RETURN DISTINCT n.name LIMIT 1",
     )
     .unwrap();
     assert!(matches!(
-        distinct.execute_on(&db, CLIENT),
+        distinct.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -2572,7 +2647,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     )
     .unwrap();
     assert!(matches!(
-        query.execute_on(&db, CLIENT),
+        query.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -2583,7 +2658,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&Instant::now, &cancelled);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
     assert_eq!(checks.get(), 2);
@@ -2596,7 +2671,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&clock, &|| false);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Deadline)
     ));
     assert_eq!(checks.get(), 3);
@@ -2605,9 +2680,9 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
 #[test]
 fn linear_cypher_matches_the_native_result_ceiling() {
     const MATCH: &str = "MATCH (a:Caller)-[:CALLS]->(b:Service)-[:HANDLES]->(c:Target) RETURN c.name";
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().expect("begin fixture write");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().expect("begin fixture write");
     let service = node(&tx, CLIENT, "Service", "relay", "relay", "relay.py");
     // 650 edges expand to exactly 100,000 two-hop result rows.
     for n in 0..250 {
@@ -2622,38 +2697,45 @@ fn linear_cypher_matches_the_native_result_ceiling() {
     }
     tx.commit().expect("publish fixture data");
 
+    let fixture = graph.snapshot();
     let below_ceiling = format!("{MATCH} LIMIT 99999");
     let bin = Fixture::reference_binary();
-    fixture.start_query_daemon(&bin, Some("c"));
-    let output = fixture.query_on_daemon(&bin, CLIENT, &below_ceiling);
+    let at_ceiling = format!("{MATCH} LIMIT 100000");
+    let ((output, at_limit), answer) = std::thread::scope(|scope| {
+        let native = scope.spawn(|| {
+            fixture.start_query_daemon(&bin, Some("c"));
+            let below = fixture.query_on_daemon(&bin, CLIENT, &below_ceiling);
+            let at = fixture.query_on_daemon(&bin, CLIENT, &at_ceiling);
+            fixture.stop_query_daemon(&bin);
+            (below, at)
+        });
+        let query =
+            cypher_linear::classify(&below_ceiling).expect("classify query");
+        let answer =
+            query.execute_on(db, CLIENT).expect("execute below ceiling");
+        (native.join().unwrap(), answer)
+    });
     assert!(output.status.success(), "{output:?}");
     let reference: Value =
         serde_json::from_slice(&output.stdout).expect("parse query response");
-    let query = cypher_linear::classify(&below_ceiling).expect("classify query");
-    let answer = query
-        .execute_on(&db, CLIENT)
-        .expect("execute below ceiling");
     assert_eq!(reference["total"], answer.rows.len());
     assert_eq!(answer.rows.len(), 99_999);
     assert_eq!(reference["total_relation"], "eq");
 
-    let at_ceiling = format!("{MATCH} LIMIT 100000");
-    let output = fixture.query_on_daemon(&bin, CLIENT, &at_ceiling);
-    fixture.stop_query_daemon(&bin);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(at_limit.status.code(), Some(1), "{at_limit:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&at_limit.stderr)
             .contains("result exceeded 100k rows")
     );
 
     // Reading the next start node would fail in Rust. At the ceiling the
     // result is already known, so the evaluator must stop before that read.
-    let tail = node(&db, CLIENT, "Caller", "tail", "tail", "caller.py");
-    fail_node_read(&db, tail);
+    let tail = node(db, CLIENT, "Caller", "tail", "tail", "caller.py");
+    fail_node_read(db, tail);
     for cypher in [&at_ceiling, MATCH] {
         let query = cypher_linear::classify(cypher).expect("classify query");
         assert!(matches!(
-            query.execute_on(&db, CLIENT),
+            query.execute_on(db, CLIENT),
             Err(cypher_linear::ExecutionError::RowCeiling)
         ));
     }
@@ -2784,9 +2866,9 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
     const MATCH: &str = "MATCH (a:CapStart)-[:CALLS]->(hub:CapHub)
         MATCH (hub)-[:STEP]->(m:CapMiddle)
         MATCH (hub)-[:FINISH]->(leaf:CapLeaf) RETURN leaf.name";
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().unwrap();
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().unwrap();
     let hub = node(&tx, CLIENT, "CapHub", "hub", "cap.hub", "cap.py");
     // The three expansions multiply to 100,000 rows.
     for (label, kind, count) in [
@@ -2806,11 +2888,12 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
         }
     }
     tx.commit().unwrap();
-    drop(db);
-    fixture.stop_query_daemon(Path::new(MORI));
+    let fixture = graph.snapshot();
+    let linked_c = graph.snapshot();
+    let frozen = graph.snapshot();
 
     let reference = Fixture::reference_binary();
-    let run = |bin: &Path, backend| {
+    let run = |fixture: &Fixture, bin: &Path, backend| {
         fixture.start_query_daemon(bin, backend);
         let answers =
             [(99_999, 0), (100_000, 1)].map(|(limit, expected_status)| {
@@ -2832,9 +2915,14 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
         fixture.stop_query_daemon(bin);
         answers
     };
-    let rust = run(Path::new(MORI), None);
-    assert_eq!(rust, run(Path::new(MORI), Some("c")));
-    assert_eq!(rust, run(&reference, Some("c")));
+    let rust = std::thread::scope(|scope| {
+        let linked = scope.spawn(|| run(&linked_c, Path::new(MORI), Some("c")));
+        let frozen_c = scope.spawn(|| run(&frozen, &reference, Some("c")));
+        let rust = run(&fixture, Path::new(MORI), None);
+        assert_eq!(rust, linked.join().unwrap());
+        assert_eq!(rust, frozen_c.join().unwrap());
+        rust
+    });
     let page: Value = serde_json::from_slice(&rust[0].0).unwrap();
     assert_eq!(page["total"], 99_999);
     assert_eq!(page["total_relation"], "eq");
