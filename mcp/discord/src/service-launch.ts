@@ -50,27 +50,34 @@ export async function connectOrStart(paths: Paths, deadline: number) {
   const release = await acquireLock(join(paths.run, "start.lock"), deadline, "Discord MCP startup lock timed out")
   try {
     const isManaged = await managed(paths)
-    let requestedDrain = false
+    let drainingPid: number | undefined
+    let managedOwner = isManaged
     let launched = false
     let exited = false
     while (performance.now() < deadline) {
       const status = await serviceStatus(paths, deadline)
       if (usable(status)) return
       if (status?.drainTimedOut) throw new Error("Discord MCP upgrade deferred because calls are active")
-      if (status && isNewer(version, status.version) && !requestedDrain) {
-        if (isManaged || status.invocationId) throw new Error("Discord MCP managed daemon needs a package upgrade and service restart")
+      if (status?.invocationId) managedOwner = true
+      if (status && isNewer(version, status.version) && status.pid !== drainingPid) {
+        if (drainingPid !== undefined && managedOwner) {
+          throw new Error("Discord MCP managed service restarted with an older package. Upgrade its configured package.")
+        }
         const response = await fetch(SERVICE_URL + "/drain", {
           unix: paths.socket, method: "POST", redirect: "error",
           headers: { [CLIENT_VERSION_HEADER]: version }, signal: AbortSignal.timeout(1000),
         })
         if (!response.ok) throw new Error("Discord MCP could not drain the older daemon")
-        requestedDrain = true
+        drainingPid = status.pid
       }
       if (!status) {
         const free = await tryLock(join(paths.run, "serve.lock"))
         free?.()
         if (free && !launched) {
           launched = true
+          if (managedOwner && !isManaged) {
+            throw new Error("Discord MCP managed daemon stopped. Restart its service with the updated package.")
+          }
           if (isManaged) {
             const child = Bun.spawn(["systemctl", "--user", "start", "mcp-discord.service"], { stdout: "ignore", stderr: "ignore", timeout: 5000 })
             if (await child.exited !== 0) throw new Error("Discord MCP managed service could not start")

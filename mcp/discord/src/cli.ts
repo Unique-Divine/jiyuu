@@ -66,7 +66,7 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
     process.exit(1)
   }
 
-  const host = resolveHttpHost(args, process.env)
+  const host = privateDaemon ? "127.0.0.1" : resolveHttpHost(args, process.env)
   if (shared && (config !== undefined || !isLoopbackHost(host))) {
     error(
       "Shared HTTP requires an encrypted Discord profile and a loopback host. Run --setup.",

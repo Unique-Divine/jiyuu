@@ -47,6 +47,7 @@ export function socketMetadata(path: string) {
     if (!info.isSocket() || info.uid !== process.getuid!()) {
       throw new Error(`Discord MCP socket must be a Unix socket owned by you: ${path}`);
     }
+    if ((info.mode & 0o777) !== 0o600) throw new Error(`Discord MCP socket must have mode 0600: ${path}`);
     return info;
   } catch (error) {
     if (errorCode(error) !== "ENOENT") throw error;
