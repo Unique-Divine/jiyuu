@@ -39,7 +39,7 @@ function userSystemctl(args: string[]) {
   })
 }
 
-async function managed(paths: Paths) {
+export async function managedService(paths: Paths) {
   if (process.platform !== "linux") return false
   const root = join(homedir(), ".boku")
   let profile = root
@@ -65,7 +65,7 @@ export async function connectOrStart(paths: Paths, deadline: number) {
   if (usable(await serviceStatus(paths, deadline))) return
   const release = await acquireLock(join(paths.run, "start.lock"), deadline, "Discord MCP startup lock timed out")
   try {
-    const isManaged = await managed(paths)
+    const isManaged = await managedService(paths)
     let drainingPid: number | undefined
     let managedOwner = isManaged
     let launched = false

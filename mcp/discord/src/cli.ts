@@ -77,6 +77,10 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
   const paths = shared || doctor ? servicePaths() : undefined
   if (shared && paths) {
     serviceDirectory(paths.run)
+    if (!process.env.INVOCATION_ID && await (await import("./service-launch.js")).managedService(paths)) {
+      error("Discord MCP already has a managed user service. Start it with systemctl --user start mcp-discord.service.")
+      process.exit(1)
+    }
     await acquireLock(join(paths.run, "serve.lock"), performance.now(), "Discord MCP daemon is already running or starting")
     if (await socketListening(paths.socket)) throw new Error("Discord MCP daemon already listening")
     if (socketMetadata(paths.socket)) unlinkSync(paths.socket)
