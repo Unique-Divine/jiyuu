@@ -313,9 +313,7 @@ impl GraphFixture {
     fn snapshot(&self) -> Fixture {
         let fixture = Fixture::new();
         let path = fixture.0.join("cache/client.db");
-        self.db()
-            .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
-            .expect("write graph for the daemon");
+        self.dump(&path);
         fixture
     }
 
