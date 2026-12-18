@@ -132,10 +132,13 @@ export class StreamableHttpTransport implements MCPTransport {
         if (req.headers.host !== "localhost" || req.headers.origin) { res.sendStatus(403); return }
         next()
       })
-      privateApp.get("/health", (_req, res) => res.json({
-        version, pid: process.pid, ready: !!isReady?.(), draining: this.draining,
-        drainTimedOut: this.drainTimedOut, invocationId: process.env.INVOCATION_ID,
-      }))
+      privateApp.get("/health", (_req, res) => {
+        if (this.options.lifecycle?.active() === 0) this.drainTimedOut = false
+        res.json({
+          version, pid: process.pid, ready: !!isReady?.(), draining: this.draining,
+          drainTimedOut: this.drainTimedOut, invocationId: process.env.INVOCATION_ID,
+        })
+      })
       privateApp.post("/drain", (req, res) => {
         const candidate = req.get(CLIENT_VERSION_HEADER)
         if (!candidate || !isNewer(candidate, version) || this.draining || !this.options.lifecycle) {

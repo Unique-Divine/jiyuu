@@ -12,6 +12,17 @@ export async function runDiscordMcp({ legacyApp = false } = {}) {
     return index === -1 ? undefined : args[index + 1]
   }
 
+  if (args.includes("--help")) {
+    console.log(`Usage: mcp-discord [command or options]
+  (default), --transport stdio   Connect to the shared daemon
+  serve                          Run the private Unix socket daemon
+  --standalone                   Run a per-client stdio server
+  --transport http --shared      Share a loopback HTTP and Unix socket server
+  --transport http               Run an explicit hosted HTTP server
+  --setup                        Enroll an encrypted Discord bot profile
+  --doctor                       Check profile and daemon health`)
+    return
+  }
   if (args.includes("--setup")) {
     try {
       await (await import("./credentials.js")).setupDiscordCredentials()
