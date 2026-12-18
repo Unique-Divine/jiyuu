@@ -7,17 +7,18 @@ use std::time::Instant;
 use rusqlite::ffi::sqlite3;
 
 use super::{
-    Connection, ENGINE_LIMIT, ExecutionBudget, ExecutionError, classify,
+    Connection, ENGINE_LIMIT, ExecutionBudget, ExecutionError, ResultRows,
+    classify,
 };
 
 #[repr(C)]
 #[derive(Default)]
-struct NativeResult {
+pub(crate) struct NativeResult {
     columns: *const *const c_char,
     col_count: c_int,
     rows: *const *const *const c_char,
     row_count: c_int,
-    truncated: bool,
+    pub(crate) truncated: bool,
     error: *const c_char,
     warning: *const c_char,
 }
@@ -62,16 +63,21 @@ impl Drop for NativeResult {
 }
 
 impl NativeResult {
-    fn error(&self) -> Option<&[u8]> {
+    pub(crate) fn error(&self) -> Option<&[u8]> {
         (!self.error.is_null())
             .then(|| unsafe { CStr::from_ptr(self.error) }.to_bytes())
     }
 
-    fn columns(&self) -> Vec<&[u8]> {
+    pub(crate) fn warning(&self) -> Option<&[u8]> {
+        (!self.warning.is_null())
+            .then(|| unsafe { CStr::from_ptr(self.warning) }.to_bytes())
+    }
+
+    pub(crate) fn columns(&self) -> Vec<&[u8]> {
         unsafe { cells(self.columns, self.col_count) }
     }
 
-    fn rows(&self) -> Vec<Vec<&[u8]>> {
+    pub(crate) fn rows(&self) -> Vec<Vec<&[u8]>> {
         if self.row_count == 0 {
             return vec![];
         }
@@ -105,26 +111,44 @@ impl Drop for NativeStore {
     }
 }
 
-struct Fixture {
+pub(crate) struct GraphFixture {
     // Drop the borrowed connection before the native store that owns it.
     connection: Connection,
     store: NativeStore,
+    project: CString,
 }
 
-impl Fixture {
-    fn new() -> Self {
+impl GraphFixture {
+    pub(crate) fn new(project: &str) -> Self {
         let store = NativeStore(unsafe { cbm_store_open_memory() });
         assert!(!store.0.is_null());
         let fixture = Self {
+            // SAFETY: The store owns this handle and outlives the connection.
             connection: unsafe {
                 Connection::from_handle(cbm_store_get_db(store.0))
             }
             .unwrap(),
             store,
+            project: CString::new(project).unwrap(),
         };
-        fixture.connection.execute_batch(
-            "INSERT INTO projects VALUES ('p', 'now', '/tmp');
-             INSERT INTO nodes(project, label, name, qualified_name, properties) VALUES
+        fixture
+            .db()
+            .execute(
+                "INSERT INTO projects VALUES (?1, 'now', '/tmp')",
+                [project],
+            )
+            .unwrap();
+        fixture
+    }
+
+    pub(crate) fn db(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn scalar() -> Self {
+        let fixture = Self::new("p");
+        fixture.db().execute_batch(
+            "INSERT INTO nodes(project, label, name, qualified_name, properties) VALUES
                 ('p', 'Probe', 'éclair', 'first', '{\"offset\":\" 1suffix\"}'),
                 ('p', 'Probe', 'éclat', 'second', '{}'),
                 ('p', 'Probe', 'école', 'third', '{}'),
@@ -136,14 +160,14 @@ impl Fixture {
         fixture
     }
 
-    fn native(&self, source: &str) -> NativeResult {
+    pub(crate) fn native(&self, source: &str) -> NativeResult {
         let source = CString::new(source).unwrap();
         let mut result = NativeResult::default();
         let status = unsafe {
             cbm_cypher_execute(
                 self.store.0,
                 source.as_ptr(),
-                c"p".as_ptr(),
+                self.project.as_ptr(),
                 0,
                 &mut result,
             )
@@ -152,14 +176,21 @@ impl Fixture {
         result
     }
 
-    fn compare(&self, source: &str, expected: &[&[&[u8]]]) {
+    pub(crate) fn rust(
+        &self,
+        source: &str,
+    ) -> Result<ResultRows, ExecutionError> {
+        classify(source)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+            .execute_on(self.db(), self.project.to_str().unwrap())
+    }
+
+    pub(crate) fn compare(&self, source: &str) -> ResultRows {
         let native = self.native(source);
         assert_eq!(native.error(), None, "{source}");
-        assert_eq!(native.rows(), expected, "{source}");
-        let rust = classify(source)
-            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
-            .execute_on(&self.connection, "p")
-            .unwrap();
+        let rust = self
+            .rust(source)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(rust.rows, native.rows(), "{source}");
         assert_eq!(
             rust.columns
@@ -170,37 +201,63 @@ impl Fixture {
             "{source}"
         );
         assert_eq!(rust.truncated, native.truncated, "{source}");
+        assert_eq!(
+            rust.warning().as_deref().map(str::as_bytes),
+            native.warning(),
+            "{source}"
+        );
+        rust
+    }
+
+    fn assert_rows(&self, source: &str, expected: &[&[&[u8]]]) {
+        assert_eq!(self.compare(source).rows, expected, "{source}");
     }
 }
 
 #[test]
+fn evaluators_share_the_callers_transaction() {
+    let graph = GraphFixture::new("client");
+    let tx = graph.db().unchecked_transaction().unwrap();
+    tx.execute(
+        "INSERT INTO nodes(project, label, name, qualified_name)
+         VALUES ('client', 'Probe', 'pending', 'first')",
+        [],
+    )
+    .unwrap();
+    let source = "MATCH (n:Probe) RETURN n.name AS name";
+    graph.assert_rows(source, &[&[b"pending"]]);
+    tx.rollback().unwrap();
+    graph.assert_rows(source, &[]);
+}
+
+#[test]
 fn scalar_bytes_arity_and_stable_limit() {
-    let fixture = Fixture::new();
-    fixture.compare(
+    let fixture = GraphFixture::scalar();
+    fixture.assert_rows(
         "MATCH (n:Probe {qn: 'first'}) RETURN \
          LeFt(n.name, n.offset), right(n.name, 4, 'ignored') AS suffix, \
          replace(n.name, 'air', 'at') AS replacement, substring(n.name, 1, 1) AS split, \
          coalesce(n.missing, n.name) AS original",
         &[&[b"\xc3", b"lair", "éclat".as_bytes(), b"\xa9", "éclair".as_bytes()]],
     );
-    fixture.compare(
+    fixture.assert_rows(
         "MATCH (n:Probe {qn: 'first'}) RETURN replace(n.name, '') AS missing, \
          left(n.name, ' -1') AS negative, coalesce() AS empty",
         &[&[b"", b"", b""]],
     );
-    fixture.compare(
+    fixture.assert_rows(
         "MATCH (n:Binary) RETURN replace(n.name, 'a', '') AS removed, \
          replace(n.name, '', 'ignored') AS unchanged, \
          right(n.name, '9999999999999999999999999') AS all_bytes, \
          coalesce(n.name, 'fallback') AS original",
         &[&[b"\xff b", b"\xffa b", b"\xffa b", b"\xffa b"]],
     );
-    fixture.compare(
+    fixture.assert_rows(
         "MATCH (n:Probe) RETURN left(n.name, 2) AS prefix, n.qn AS qn \
          ORDER BY prefix DESC SKIP 1 LIMIT 1",
         &[&["é".as_bytes(), b"second"]],
     );
-    fixture.compare(
+    fixture.assert_rows(
         "MATCH (a:Probe)-[r:CALLS]->(b) WHERE replace(a.name, r.suffix, 'at') = b.name \
          WITH right(b.name, 2) AS tail WHERE left(tail, 1) = 'a' RETURN tail",
         &[&[b"at"]],
@@ -211,7 +268,7 @@ fn scalar_bytes_arity_and_stable_limit() {
          right('{long}', 700) AS suffix, replace('{long}', 'a', 'AA') AS replacement"
     );
     let expanded = long.replace('a', "AA");
-    fixture.compare(
+    fixture.assert_rows(
         &query,
         &[&[
             long.as_bytes(),
@@ -223,7 +280,7 @@ fn scalar_bytes_arity_and_stable_limit() {
 
 #[test]
 fn scalar_native_fallback_and_parser_offset() {
-    let fixture = Fixture::new();
+    let fixture = GraphFixture::scalar();
     let fallback = "MATCH (n:Probe {qn: 'first'}) RETURN \
         CASE WHEN right(n.name, 3) = 'air' THEN 'yes' ELSE 'no' END AS result";
     assert!(classify(fallback).is_err());
@@ -241,7 +298,7 @@ fn scalar_native_fallback_and_parser_offset() {
 
 #[test]
 fn wide_edge_projection_preserves_property_values() {
-    let fixture = Fixture::new();
+    let fixture = GraphFixture::scalar();
     for (expression, value) in
         [("r.suffix", &b"air"[..]), ("left(r.suffix, 1)", &b"a"[..])]
     {
@@ -255,13 +312,13 @@ fn wide_edge_projection_preserves_property_values() {
         );
         let mut expected: Vec<&[u8]> = vec![b"", b"", b"null", b"fore"];
         expected.extend(std::iter::repeat_n(value, 8));
-        fixture.compare(&query, &[&expected]);
+        fixture.assert_rows(&query, &[&expected]);
     }
 }
 
 #[test]
 fn native_to_string_preserves_edge_properties_and_long_fields() {
-    let fixture = Fixture::new();
+    let fixture = GraphFixture::scalar();
     let suffixes = std::iter::repeat_n("r.suffix", 8)
         .collect::<Vec<_>>()
         .join(", ");
@@ -291,7 +348,7 @@ fn native_to_string_preserves_edge_properties_and_long_fields() {
 
 #[test]
 fn scalar_engine_ceiling_and_cancellation() {
-    let fixture = Fixture::new();
+    let fixture = GraphFixture::scalar();
     fixture.connection.execute(
         "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < ?1)
          INSERT INTO nodes(project, label, name, qualified_name)
@@ -328,7 +385,7 @@ fn scalar_engine_ceiling_and_cancellation() {
         cbm_cypher_execute_with_budget(
             fixture.store.0,
             source.as_ptr(),
-            c"p".as_ptr(),
+            fixture.project.as_ptr(),
             0,
             &mut native,
             &budget,
