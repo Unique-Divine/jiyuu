@@ -1,4 +1,4 @@
-import { closeSync, constants, readFileSync } from "node:fs"
+import { closeSync, constants, existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import pkg from "../package.json" with { type: "json" }
@@ -26,6 +26,19 @@ export async function prepareCredentials(paths: Paths, config?: string) {
   }
 }
 
+// MCP clients often pass a minimal environment without the user bus variables.
+function userSystemctl(args: string[]) {
+  const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid!()}`
+  return Bun.spawn(["systemctl", "--user", ...args, "mcp-discord.service"], {
+    env: {
+      ...process.env,
+      XDG_RUNTIME_DIR: runtime,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtime}/bus`,
+    },
+    stdout: "ignore", stderr: "ignore", timeout: 5000,
+  })
+}
+
 async function managed(paths: Paths) {
   if (process.platform !== "linux") return false
   const root = join(homedir(), ".boku")
@@ -35,11 +48,14 @@ async function managed(paths: Paths) {
   } catch {}
   if (resolve(profile) !== paths.home) return false
   try {
-    const child = Bun.spawn(["systemctl", "--user", "is-enabled", "mcp-discord.service"], { stdout: "ignore", stderr: "ignore", timeout: 2000 })
-    return await child.exited === 0
-  } catch {
-    return false
+    if (await userSystemctl(["is-enabled"]).exited === 0) return true
+    if (await userSystemctl(["is-active"]).exited === 0) return true
+  } catch {}
+  const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  if (existsSync(join(config, "systemd/user/default.target.wants/mcp-discord.service"))) {
+    throw new Error("Discord MCP user service is enabled but its manager is unavailable")
   }
+  return false
 }
 
 export async function connectOrStart(paths: Paths, deadline: number) {
@@ -79,7 +95,7 @@ export async function connectOrStart(paths: Paths, deadline: number) {
             throw new Error("Discord MCP managed daemon stopped. Restart its service with the updated package.")
           }
           if (isManaged) {
-            const child = Bun.spawn(["systemctl", "--user", "start", "mcp-discord.service"], { stdout: "ignore", stderr: "ignore", timeout: 5000 })
+            const child = userSystemctl(["start"])
             if (await child.exited !== 0) throw new Error("Discord MCP managed service could not start")
           } else {
             const fd = openPrivateFile(paths.log, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT)

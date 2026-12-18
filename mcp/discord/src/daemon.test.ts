@@ -313,3 +313,35 @@ it("imports a legacy credential with closed stdin and diagnoses missing profiles
     rmSync(root, { recursive: true, force: true })
   }
 }, 15_000)
+
+it("finds an enabled user service without inherited systemd bus variables", async () => {
+  if (process.platform !== "linux") return
+  const { mkdirSync, writeFileSync } = await import("node:fs")
+  const root = mkdtempSync(join(tmpdir(), "discord-managed-"))
+  const profile = join(root, ".boku")
+  mkdirSync(profile, { mode: 0o700 })
+  const env = { ...credentialFixture(profile), HOME: root, JIYUU_MCP_NO_UPDATE_CHECK: "1" }
+  // The fake manager only recognizes clients that supply the missing runtime path.
+  writeFileSync(join(profile, "systemctl"), `#!/bin/sh
+test "$XDG_RUNTIME_DIR" = "/run/user/$(id -u)" || exit 1
+test "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=$XDG_RUNTIME_DIR/bus" || exit 1
+test "$2" = "is-enabled"
+`, { mode: 0o700 })
+  const client = new Client({ name: "managed fixture", version: "1" })
+  try {
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: ["--no-env-file", join(import.meta.dir, "index.ts")],
+      env, cwd: root, stderr: "pipe",
+    })
+    const stderr = new Promise<string>(resolve => {
+      let text = ""
+      transport.stderr?.on("data", chunk => { text += String(chunk) })
+      transport.stderr?.on("end", () => resolve(text))
+    })
+    await expect(client.connect(transport)).rejects.toThrow()
+    expect(await stderr).toContain("managed service could not start")
+  } finally {
+    await client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 10_000)
