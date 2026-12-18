@@ -342,6 +342,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - name: Cache Rust dependencies
+        if: needs.changes.outputs.tmux_watch == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - if: needs.changes.outputs.tmux_watch == 'true'
         name: Install just
         uses: extractions/setup-just@v3
@@ -370,6 +375,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - name: Cache Rust dependencies
+        if: needs.changes.outputs.evolve_sqlite == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - uses: extractions/setup-just@v3
         if: needs.changes.outputs.evolve_sqlite == 'true'
       - if: needs.changes.outputs.evolve_sqlite == 'true'
@@ -390,6 +400,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - name: Cache Rust dependencies
+        if: needs.changes.outputs.jiyuu_abi == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - uses: extractions/setup-just@v3
         if: needs.changes.outputs.jiyuu_abi == 'true'
       - if: needs.changes.outputs.jiyuu_abi == 'true'
@@ -411,6 +426,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - name: Cache Rust dependencies
+        if: needs.changes.outputs.gh_rev == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - if: needs.changes.outputs.gh_rev == 'true'
         name: Install just
         uses: extractions/setup-just@v3
@@ -654,6 +674,19 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Native suites clean their Cargo target directories between builds.
+      - name: Cache Cargo downloads
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-bin: false
+      - name: Install sccache for Rust compilation
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Enable Rust compiler cache
+        run: |
+          printf '%s\n' SCCACHE_GHA_ENABLED=true RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Compute cache keys
@@ -800,6 +833,11 @@ jobs:
         with:
           toolchain: stable
           components: clippy,rustfmt
+      - name: Cache Rust dependencies
+        if: needs.changes.outputs.jiyuu_mori == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - name: Install just
         if: needs.changes.outputs.jiyuu_mori == 'true'
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
@@ -861,6 +899,10 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
       - name: Compute cache keys
