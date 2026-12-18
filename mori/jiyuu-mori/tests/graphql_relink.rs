@@ -2437,20 +2437,26 @@ fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
     assert_eq!(pages[0]["rows"], json!([["", "ninth"]]));
 }
 
+fn seed_zero_hop_scan(db: &Connection, count: i64) {
+    db.execute(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
+         INSERT INTO nodes(project, label, name, qualified_name)
+         SELECT 'client', 'Ceiling', CASE n WHEN 100000 THEN 'best' ELSE 'node' END,
+                printf('node%d', n) FROM seq",
+        [count],
+    )
+    .expect("seed the scan");
+}
+
 #[test]
 fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     use cypher_linear::{ExecutionBudget, ExecutionError};
 
     const MATCH: &str = "MATCH (n:Ceiling) RETURN n.name";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    db.execute_batch(
-        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 100000)
-         INSERT INTO nodes(project, label, name, qualified_name)
-         SELECT 'client', 'Ceiling', CASE n WHEN 100000 THEN 'best' ELSE 'node' END,
-                printf('node%d', n) FROM seq;",
-    )
-    .expect("seed the scan");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 100_000);
+    let fixture = graph.snapshot();
     let below = format!("{MATCH} LIMIT 99999");
     let ceiling = format!("{MATCH} LIMIT 100000");
     let queries = [below.as_str(), MATCH, ceiling.as_str()];
@@ -2506,18 +2512,34 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&Instant::now, &cancelled);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
+}
 
-    node(&db, CLIENT, "Ceiling", "aaa", "node100001", "ceiling.py");
+#[test]
+fn zero_hop_scan_matches_native_pages_over_the_row_ceiling() {
+    const MATCH: &str = "MATCH (n:Ceiling) RETURN n.name";
+    // Require the frozen binary even when running this test on its own.
+    Fixture::reference_binary();
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 100_000);
+    node(db, CLIENT, "Ceiling", "aaa", "node100001", "ceiling.py");
     let two = format!("{MATCH} ORDER BY n.name LIMIT 2");
     let zero = format!("{MATCH} ORDER BY n.name LIMIT 0");
-    let over_limit = fixture.compare_query_pages(&[
+    let distinct =
+        "MATCH (n:Ceiling) RETURN DISTINCT n.name ORDER BY n.name LIMIT 3";
+    let distinct_cap = "MATCH (n:Ceiling) RETURN DISTINCT n.qualified_name ORDER BY n.qualified_name LIMIT 1";
+    let pages = graph.snapshot().compare_query_pages(&[
         (&two, 0, true),
         (&two, 1, true),
         (&zero, 0, true),
+        (distinct, 0, true),
+        (distinct, 2, true),
+        (distinct_cap, 0, true),
     ]);
+    let (over_limit, pages) = pages.split_at(3);
     assert_eq!(over_limit[0]["rows"], json!([["best"]]));
     assert_eq!(over_limit[1]["rows"], json!([["node"]]));
     assert_eq!(over_limit[0]["total"], 2);
@@ -2533,21 +2555,21 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
         assert_eq!(page["truncated"], true);
     }
 
-    let distinct =
-        "MATCH (n:Ceiling) RETURN DISTINCT n.name ORDER BY n.name LIMIT 3";
-    let distinct_cap = "MATCH (n:Ceiling) RETURN DISTINCT n.qualified_name ORDER BY n.qualified_name LIMIT 1";
-    let pages = fixture.compare_query_pages(&[
-        (distinct, 0, true),
-        (distinct, 2, true),
-        (distinct_cap, 0, true),
-    ]);
     assert_eq!(pages[0]["rows"], json!([["aaa"]]));
     assert_eq!(pages[1]["rows"], json!([["node"]]));
     assert_eq!(pages[1]["total"], 3);
     assert_eq!(pages[1]["total_relation"], "eq");
     assert_eq!(pages[2]["total_relation"], "gte");
     assert_eq!(pages[2]["truncation_reason"], "engine_limit");
+}
 
+#[test]
+fn zero_hop_scan_checks_budget_before_storage_failure() {
+    use cypher_linear::{ExecutionBudget, ExecutionError};
+
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    seed_zero_hop_scan(db, 2_048);
     // All predicates miss. A budget check only at the end of the scan would
     // reach this unreadable row and report a storage error first.
     let tail = db
@@ -2557,13 +2579,13 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
             |row| row.get(0),
         )
         .unwrap();
-    fail_node_read(&db, tail);
+    fail_node_read(db, tail);
     let distinct = cypher_linear::classify(
         "MATCH (n:Ceiling) RETURN DISTINCT n.name LIMIT 1",
     )
     .unwrap();
     assert!(matches!(
-        distinct.execute_on(&db, CLIENT),
+        distinct.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -2572,7 +2594,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     )
     .unwrap();
     assert!(matches!(
-        query.execute_on(&db, CLIENT),
+        query.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -2583,7 +2605,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&Instant::now, &cancelled);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
     assert_eq!(checks.get(), 2);
@@ -2596,7 +2618,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     };
     let mut budget = ExecutionBudget::new(&clock, &|| false);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Deadline)
     ));
     assert_eq!(checks.get(), 3);
@@ -2605,9 +2627,9 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
 #[test]
 fn linear_cypher_matches_the_native_result_ceiling() {
     const MATCH: &str = "MATCH (a:Caller)-[:CALLS]->(b:Service)-[:HANDLES]->(c:Target) RETURN c.name";
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().expect("begin fixture write");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().expect("begin fixture write");
     let service = node(&tx, CLIENT, "Service", "relay", "relay", "relay.py");
     // 650 edges expand to exactly 100,000 two-hop result rows.
     for n in 0..250 {
@@ -2622,38 +2644,45 @@ fn linear_cypher_matches_the_native_result_ceiling() {
     }
     tx.commit().expect("publish fixture data");
 
+    let fixture = graph.snapshot();
     let below_ceiling = format!("{MATCH} LIMIT 99999");
     let bin = Fixture::reference_binary();
-    fixture.start_query_daemon(&bin, Some("c"));
-    let output = fixture.query_on_daemon(&bin, CLIENT, &below_ceiling);
+    let at_ceiling = format!("{MATCH} LIMIT 100000");
+    let ((output, at_limit), answer) = std::thread::scope(|scope| {
+        let native = scope.spawn(|| {
+            fixture.start_query_daemon(&bin, Some("c"));
+            let below = fixture.query_on_daemon(&bin, CLIENT, &below_ceiling);
+            let at = fixture.query_on_daemon(&bin, CLIENT, &at_ceiling);
+            fixture.stop_query_daemon(&bin);
+            (below, at)
+        });
+        let query =
+            cypher_linear::classify(&below_ceiling).expect("classify query");
+        let answer =
+            query.execute_on(db, CLIENT).expect("execute below ceiling");
+        (native.join().unwrap(), answer)
+    });
     assert!(output.status.success(), "{output:?}");
     let reference: Value =
         serde_json::from_slice(&output.stdout).expect("parse query response");
-    let query = cypher_linear::classify(&below_ceiling).expect("classify query");
-    let answer = query
-        .execute_on(&db, CLIENT)
-        .expect("execute below ceiling");
     assert_eq!(reference["total"], answer.rows.len());
     assert_eq!(answer.rows.len(), 99_999);
     assert_eq!(reference["total_relation"], "eq");
 
-    let at_ceiling = format!("{MATCH} LIMIT 100000");
-    let output = fixture.query_on_daemon(&bin, CLIENT, &at_ceiling);
-    fixture.stop_query_daemon(&bin);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(at_limit.status.code(), Some(1), "{at_limit:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&at_limit.stderr)
             .contains("result exceeded 100k rows")
     );
 
     // Reading the next start node would fail in Rust. At the ceiling the
     // result is already known, so the evaluator must stop before that read.
-    let tail = node(&db, CLIENT, "Caller", "tail", "tail", "caller.py");
-    fail_node_read(&db, tail);
+    let tail = node(db, CLIENT, "Caller", "tail", "tail", "caller.py");
+    fail_node_read(db, tail);
     for cypher in [&at_ceiling, MATCH] {
         let query = cypher_linear::classify(cypher).expect("classify query");
         assert!(matches!(
-            query.execute_on(&db, CLIENT),
+            query.execute_on(db, CLIENT),
             Err(cypher_linear::ExecutionError::RowCeiling)
         ));
     }
@@ -2784,9 +2813,9 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
     const MATCH: &str = "MATCH (a:CapStart)-[:CALLS]->(hub:CapHub)
         MATCH (hub)-[:STEP]->(m:CapMiddle)
         MATCH (hub)-[:FINISH]->(leaf:CapLeaf) RETURN leaf.name";
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().unwrap();
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().unwrap();
     let hub = node(&tx, CLIENT, "CapHub", "hub", "cap.hub", "cap.py");
     // The three expansions multiply to 100,000 rows.
     for (label, kind, count) in [
@@ -2806,11 +2835,12 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
         }
     }
     tx.commit().unwrap();
-    drop(db);
-    fixture.stop_query_daemon(Path::new(MORI));
+    let fixture = graph.snapshot();
+    let linked_c = graph.snapshot();
+    let frozen = graph.snapshot();
 
     let reference = Fixture::reference_binary();
-    let run = |bin: &Path, backend| {
+    let run = |fixture: &Fixture, bin: &Path, backend| {
         fixture.start_query_daemon(bin, backend);
         let answers =
             [(99_999, 0), (100_000, 1)].map(|(limit, expected_status)| {
@@ -2832,9 +2862,14 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
         fixture.stop_query_daemon(bin);
         answers
     };
-    let rust = run(Path::new(MORI), None);
-    assert_eq!(rust, run(Path::new(MORI), Some("c")));
-    assert_eq!(rust, run(&reference, Some("c")));
+    let rust = std::thread::scope(|scope| {
+        let linked = scope.spawn(|| run(&linked_c, Path::new(MORI), Some("c")));
+        let frozen_c = scope.spawn(|| run(&frozen, &reference, Some("c")));
+        let rust = run(&fixture, Path::new(MORI), None);
+        assert_eq!(rust, linked.join().unwrap());
+        assert_eq!(rust, frozen_c.join().unwrap());
+        rust
+    });
     let page: Value = serde_json::from_slice(&rust[0].0).unwrap();
     assert_eq!(page["total"], 99_999);
     assert_eq!(page["total_relation"], "eq");
