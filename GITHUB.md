@@ -24,10 +24,11 @@ child zone.
 
 Code checks live in [the shared test workflow](.github/workflows/ci-test.yaml).
 Its `changes` job detects affected projects once. Downstream jobs use those
-outputs to select checks. Most unaffected jobs print a reason and succeed.
-Keep the `test` and `mdtoc-test` check names because branch protection requires
-them. Add a project's paths and shared dependencies to its filters when adding
-checks. Workflow and root Just changes match the shared path filters. Keep
+outputs to select checks. Unaffected jobs skip runner allocation where possible.
+The `test` and `mdtoc-test` jobs still print a reason and succeed because branch
+protection requires those check names. Add a project's paths and shared
+dependencies to its filters when adding checks. Workflow and root Just changes
+match the shared path filters. Keep
 workflow-level path restrictions out of Tests so PRs get the required checks.
 
 Python type errors and warnings fail CI, with native diagnostics and summaries
@@ -41,8 +42,10 @@ automation have separate workflows.
 
 A ready PR runs the affected Mori C and linked Rust suites on Ubuntu arm64.
 Routine pushes to `main` omit those two jobs. The daily Tests run at 04:53 UTC
-runs both suites on Ubuntu x64 against `main`. On Sundays it also runs arm64
-to refresh the ARM compiler caches for PRs. Release branch pushes retain both
+runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
+against `main`. On Sundays it also runs ARM64 to refresh the compiler caches.
+On the other days a separate ARM64 job warms the frozen C reference.
+Manual dispatch runs all project checks. Release branch pushes retain both
 architectures. Tagged releases use the separate Mori release workflow.
 
 Use one PR for a small batch of related changes. Use focused local tests while
