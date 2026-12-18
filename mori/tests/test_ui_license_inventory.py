@@ -34,7 +34,7 @@ class BrowserLicenseInventory(unittest.TestCase):
         package = json.loads(meta.read_text())
         package["exports"] = {"default": {"default": "./dist/transformers.web.js"}}
         meta.write_text(json.dumps(package))
-        (self.ui / "package-lock.json").write_text('{"lockfileVersion":3}')
+        (self.ui / "bun.lock").write_text('{"lockfileVersion":3}')
         (self.ui / "src").mkdir()
         (self.ui / "src/main.ts").write_text("new Worker('worker.js');")
         (self.ui / "src/worker.ts").write_text("import '@huggingface/transformers';")
@@ -48,7 +48,7 @@ class BrowserLicenseInventory(unittest.TestCase):
         inputs.append("index.html")
         self.proof = {
             "version": 1,
-            "lock_sha256": digest(self.ui / "package-lock.json"),
+            "lock_sha256": digest(self.ui / "bun.lock"),
             "inputs": {name: digest(self.ui / name) for name in inputs},
             "modules": inputs[:3] + ["index.html"], "externals": [],
             "chunks": ["assets/main.js", "assets/worker.js"],
@@ -138,7 +138,7 @@ class BrowserLicenseInventory(unittest.TestCase):
         self.assert_blocked()
 
     def test_changed_lockfile_blocks(self):
-        (self.ui / "package-lock.json").write_text("{}")
+        (self.ui / "bun.lock").write_text("{}")
         self.assert_blocked()
 
     def test_changed_source_blocks(self):

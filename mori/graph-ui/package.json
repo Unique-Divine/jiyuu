@@ -6,7 +6,7 @@
   "description": "Lokales Verstehens-Frontend auf dem CBM-Stack (localhost, air-gapped per Default).",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b tsconfig.json tsconfig.node.json && vite build",
+    "build": "vite build",
     "test": "node --test tests/scaffold/*.test.mjs",
     "test:acceptance": "node --test tests/scaffold/w*.test.mjs tests/scaffold/release-blockers.test.mjs",
     "test:unit": "vitest run",

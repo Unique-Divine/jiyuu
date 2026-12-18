@@ -1374,7 +1374,7 @@ git push origin mori/v0.14.0
 
 The workflow fails unless the tag equals `mori/v` plus `VERSION`. It builds
 four targets, each on a native runner, with the graph UI embedded (as
-`scripts/build.sh --with-ui` does; needs npm). On each it smoke-tests
+`scripts/build.sh --with-ui` does; needs bun). On each it smoke-tests
 `--version`, a tiny index and the UI index page from `mori daemon start
 --port=N`, runs the CLI parity check
 ([scripts/cli-parity.ts](scripts/cli-parity.ts)) against
