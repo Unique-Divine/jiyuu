@@ -33,6 +33,15 @@ For a new stack's branch preview gate, require the three per-target
 `mori-build-<target>` artifacts and combined artifact
 `mori-preview-<version>-<sha>` from a successful run on the exact stack head.
 
+## Graph UI Type Errors
+
+The package build runs `bun install --frozen-lockfile` and `bun run build`
+in `mori/graph-ui`. That bundles the UI with Vite and does not type check
+it. Job `Mori Graph UI typecheck` in workflow `CI` runs `bun check` and
+`bun check -p tsconfig.node.json` on pull requests that touch
+`mori/graph-ui` and on the daily run. A type error fails that job and leaves
+the package builds green.
+
 ## Investigate a Daily Failure
 
 The reporter files issues titled `Mori daily package check fails in <stage>`
