@@ -64,3 +64,28 @@ it("cold concurrent relays and a warm relay share one daemon", async () => {
     rmSync(root, { recursive: true, force: true })
   }
 }, 20_000)
+
+it("rejects conflicting legacy credentials and unrelated socket files", async () => {
+  const root = mkdtempSync(join(tmpdir(), "discord-unsafe-"))
+  const { mkdirSync, writeFileSync } = await import("node:fs")
+  const entry = join(import.meta.dir, "index.ts")
+  const env = { ...credentialFixture(root, "fixture-token"), HOME: root, JIYUU_MCP_NO_UPDATE_CHECK: "1" }
+  try {
+    const conflict = Bun.spawn([process.execPath, "--no-env-file", entry, "--transport", "stdio"], {
+      env: { ...env, DISCORD_TOKEN: "different-fixture-token" }, stdin: "ignore", stderr: "pipe", stdout: "ignore",
+    })
+    expect(await conflict.exited).toBe(1)
+    expect(await new Response(conflict.stderr).text()).toContain("profile differs")
+    const run = join(root, "discord-mcp/run")
+    mkdirSync(run, { recursive: true, mode: 0o700 })
+    const socket = join(run, "mcp.sock")
+    writeFileSync(socket, "unrelated", { mode: 0o600 })
+    const daemon = Bun.spawn([process.execPath, "--no-env-file", entry, "serve"], {
+      env, stdin: "ignore", stderr: "pipe", stdout: "ignore",
+    })
+    expect(await daemon.exited).toBe(1)
+    expect(readFileSync(socket, "utf8")).toBe("unrelated")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
