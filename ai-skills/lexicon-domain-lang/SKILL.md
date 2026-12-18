@@ -108,7 +108,8 @@ causes friction.
 
 - **Decisions and their reasons.** Record those where the repository records
   decisions (an epic, an ADR, a spec) and link to them from the term with
-  `_See_`.
+  `_See_`. To write an ADR that Mori can index, follow `workflows/adrs.md` in
+  agent skill `mori-graph`.
 - **Implementation detail.** No line numbers, algorithms, or file layouts in
   a definition. A `_See_` link can point to them.
 - **General programming words.** Only terms with a meaning specific to this

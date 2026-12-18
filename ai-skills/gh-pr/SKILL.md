@@ -38,6 +38,9 @@ When using this skill:
    - Use `${TMPDIR:-/tmp}/<owner>__<repo>/` as the repository directory.
    - Create the directory if it does not exist.
    - Use `${TMPDIR:-/tmp}/<owner>__<repo>/gh-pr.md` as the output path.
+   - When several PRs for one repository are in progress at once, such as
+     parallel agents, use `gh-pr-<branch>.md` in that directory, with `/` in
+     the branch name replaced by `-`, so one draft does not overwrite another.
    - If that file already exists, read it before drafting its replacement.
    - When a task refers to `gh-pr.md`, read it from this path. Do not create,
      read, or stage `./gh-pr.md` in the repository root.
@@ -114,6 +117,33 @@ distinct behavior reviewers need to understand. The numbers aid scanning; they
 do not describe implementation or runtime sequence.>
 
 ````
+
+## Images and Video
+
+To put a screenshot or recording in a PR body, upload it with flag `--attach`
+of commands `gh pr create` and `gh pr edit`. Reference each file from the body
+by relative path, and the command rewrites the reference to the uploaded
+asset's URL:
+
+```markdown
+![Dashboard at phone width](./dashboard-phone.png)
+```
+
+```sh
+gh pr edit 123 --body-file gh-pr.md \
+  --attach ./dashboard-phone.png --attach ./dashboard-desktop.png
+```
+
+- Keep the image files beside the body file. A path in the body file resolves
+  from that file's directory, then from the working directory.
+- An attached file that the body does not reference is appended to the end.
+- To set alt text for an unreferenced image, write it after `#`, as in
+  `--attach './login.png#The login error state'`.
+- Commands `gh pr comment`, `gh issue create`, and `gh issue comment` take the
+  same flag.
+- Do not commit screenshots to the PR branch or push them to a separate
+  branch to get a URL. Run `gh pr edit --help` if flag `--attach` is missing;
+  the installed `gh` may predate it.
 
 ## Stark Jobs
 

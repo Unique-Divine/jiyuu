@@ -45,7 +45,8 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
-      # npm builds the graph UI (mori/graph-ui), which the binary embeds.
+      # Bun installs and Vite (on Node) builds the graph UI (mori/graph-ui),
+      # which the binary embeds.
       - &install-release-node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

@@ -112,19 +112,19 @@ echo "=== License gate 3/3: UI npm production tree ==="
 # The -ui archives ship the compiled frontend in an external asset pack; its
 # production dependency tree must be allow-listed too. --ignore-scripts: no
 # dependency postinstall code runs inside the security job.
-if command -v npm &>/dev/null && [ -f graph-ui/package-lock.json ]; then
+if command -v bun &>/dev/null && [ -f graph-ui/bun.lock ]; then
     if [ ! -d graph-ui/node_modules ]; then
-        (cd graph-ui && npm ci --ignore-scripts --silent)
+        (cd graph-ui && bun install --frozen-lockfile --ignore-scripts --silent)
     fi
     # The optional native image-processing package may be absent from the
     # browser export. Establish that from this candidate's actual app/worker
     # build, not package-name or platform guesses. Evidence stays outside dist.
-    (cd graph-ui && npm run build)
+    (cd graph-ui && bun run build)
     python3 scripts/ui_browser_licenses.py graph-ui
     python3 tests/test_ui_license_inventory.py
     python3 scripts/license-gate-check-npm.py graph-ui scripts/license-policy.json
 else
-    echo "FAIL: npm or graph-ui/package-lock.json unavailable — UI tree unchecked"
+    echo "FAIL: bun or graph-ui/bun.lock unavailable — UI tree unchecked"
     exit 1
 fi
 

@@ -182,7 +182,7 @@ if [[ -n "$RETRACE_FROM" ]]; then
     done < "$RETRACE_FROM"
 fi
 
-# Step 1: Clean C build artifacts only (not node_modules — npm ci handles that).
+# Step 1: Clean C build artifacts only (not node_modules — bun install handles that).
 # --reuse-vendored keeps the third-party objects of the --vendored-only run.
 if [[ "$PHASE" == reuse ]]; then
     if [[ ! -d "$BUILD_DIR" ]]; then

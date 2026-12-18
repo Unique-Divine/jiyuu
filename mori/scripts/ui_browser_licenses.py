@@ -39,7 +39,7 @@ def validate_browser_build(ui_dir):
         proof = json.loads((root / ".vite/license-build.json").read_text())
         if proof["version"] != 1 or proof["worker_builds"] < 1:
             raise ValueError("app and worker build inventories are required")
-        if proof["lock_sha256"] != sha256(root / "package-lock.json"):
+        if proof["lock_sha256"] != sha256(root / "bun.lock"):
             raise ValueError("browser build lockfile changed")
         inputs, outputs = proof["inputs"], proof["outputs"]
         if not inputs or not outputs:
@@ -95,7 +95,7 @@ def validate_browser_build(ui_dir):
                 continue
             raise ValueError(f"browser asset has unknown provenance: {name}")
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("browser build evidence is missing or incomplete; run npm run build") from exc
+        raise ValueError("browser build evidence is missing or incomplete; run bun run build") from exc
 
 
 if __name__ == "__main__":

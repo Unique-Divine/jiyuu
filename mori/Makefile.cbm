@@ -1537,7 +1537,7 @@ cbm: $(BUILD_DIR)/codebase-memory-mcp
 # name, and the archive is rebuilt from scratch so no stale member survives.
 #
 # LIBMORI_WITH_UI=1 links the graph UI as cbm-with-ui does: the `embed`
-# target builds graph-ui (needs npm), embedded_assets.c replaces
+# target builds graph-ui (needs bun), embedded_assets.c replaces
 # embedded_stub.c and the embedded asset objects join the archive. It is part
 # of BUILD_CONFIG_SIG, so switching it rebuilds the archive from scratch.
 LIBMORI_DIR = $(BUILD_DIR)/libmori
@@ -1603,7 +1603,7 @@ libmori-c: $(LIBMORI_A)
 # The UI build uses neither Playwright browsers nor optional ONNX Runtime
 # native GPU packages. Browser inference uses onnxruntime-web.
 frontend:
-	cd graph-ui && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL=skip npm ci && npm run build
+	cd graph-ui && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL=skip bun install --frozen-lockfile && bun run build
 
 embed: frontend
 	scripts/embed-frontend.sh graph-ui/dist $(BUILD_DIR)/embedded
