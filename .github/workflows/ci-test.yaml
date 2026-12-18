@@ -748,6 +748,8 @@ jobs:
         run: |
           echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)" >> "$GITHUB_OUTPUT"
           echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+          echo "source=$(git rev-parse HEAD:mori)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -759,7 +761,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ steps.keys.outputs.image }}-${{ steps.keys.outputs.source }}
           restore-keys: |
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
@@ -871,7 +873,7 @@ jobs:
       # Dispatches can reuse caches on the same branch for warm measurements.
       # Main runs populate caches visible to unrelated PRs.
       - name: Save updated compiler cache
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
@@ -975,6 +977,8 @@ jobs:
         run: |
           echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)" >> "$GITHUB_OUTPUT"
           echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+          echo "source=$(git rev-parse HEAD:mori)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -986,7 +990,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ steps.keys.outputs.image }}-${{ steps.keys.outputs.source }}
           restore-keys: |
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
@@ -1083,7 +1087,7 @@ jobs:
       # Dispatches can reuse caches on the same branch for warm measurements.
       # Main runs populate caches visible to unrelated PRs.
       - name: Save updated compiler cache
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
