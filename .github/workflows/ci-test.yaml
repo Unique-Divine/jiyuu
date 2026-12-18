@@ -770,8 +770,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
           restore-keys: |
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
@@ -1019,8 +1022,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
           restore-keys: |
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
