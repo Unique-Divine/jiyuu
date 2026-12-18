@@ -21,6 +21,8 @@ mod cypher_ffi;
 mod cypher_linear;
 mod support;
 
+use cypher_linear::scalar_tests::GraphFixture;
+
 const CLIENT: &str = "client";
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -134,23 +136,6 @@ impl Fixture {
         let bin = Self::reference_binary();
         self.start_query_daemon(&bin, Some("c"));
         self.query_output(&bin, project, cypher)
-    }
-
-    fn compare_rust_query(
-        &self,
-        project: &str,
-        cypher: &str,
-        reference: &Value,
-    ) {
-        let db = self.0.join("cache").join(format!("{project}.db"));
-        let query = cypher_linear::classify(cypher)
-            .expect("query belongs to the Rust subset");
-        let answer = query.execute(&db, project).expect("execute in Rust");
-        assert_eq!(reference["columns"], json!(answer.columns), "{cypher}");
-        assert_eq!(reference["rows"], json!(utf8_rows(&answer)), "{cypher}");
-        assert_eq!(reference["total"], answer.rows.len(), "{cypher}");
-        assert!(!answer.truncated, "{cypher}");
-        assert_eq!(reference["total_relation"], "eq");
     }
 
     fn query_reference(&self, project: &str, cypher: &str) -> Value {
@@ -320,6 +305,97 @@ impl Fixture {
                     .expect("parse property")
             })
             .collect()
+    }
+}
+
+impl GraphFixture {
+    // The CLI and frozen binary read a file. Give them the same seeded graph.
+    fn snapshot(&self) -> Fixture {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("cache/client.db");
+        self.dump(&path);
+        fixture
+    }
+
+    fn compare_reference(&self, cypher: &str, reference: &Value) {
+        let answer = self.compare(cypher);
+        assert_eq!(reference["columns"], json!(answer.columns), "{cypher}");
+        assert_eq!(reference["rows"], json!(utf8_rows(&answer)), "{cypher}");
+        assert_eq!(reference["total"], answer.rows.len(), "{cypher}");
+        assert!(!answer.truncated, "{cypher}");
+        assert_eq!(reference["total_relation"], "eq");
+    }
+
+    fn compare_pages(&self, cases: &[(&str, usize, bool)]) -> Vec<Value> {
+        let pages = self.snapshot().compare_query_pages(cases);
+        for (&(query, offset, supported), page) in cases.iter().zip(&pages) {
+            if supported {
+                assert_page(&self.compare(query), query, offset, page);
+            }
+        }
+        pages
+    }
+
+    fn compare_pages_with_budget(
+        &self,
+        cases: &[(&str, usize, bool)],
+        environment: &[(&str, &str)],
+        configure: impl Fn(&mut cypher_linear::ExecutionBudget<'_>),
+    ) -> Vec<Value> {
+        let pages = self
+            .snapshot()
+            .compare_query_pages_with_env(cases, environment);
+        for (&(source, offset, supported), page) in cases.iter().zip(&pages) {
+            if !supported {
+                continue;
+            }
+            let mut budget =
+                cypher_linear::ExecutionBudget::new(&Instant::now, &|| false);
+            configure(&mut budget);
+            let result = cypher_linear::classify(source)
+                .unwrap()
+                .execute_with_budget(self.db(), CLIENT, &mut budget)
+                .unwrap();
+            assert_page(&result, source, offset, page);
+        }
+        pages
+    }
+}
+
+fn assert_page(
+    result: &cypher_linear::ResultRows,
+    query: &str,
+    offset: usize,
+    page: &Value,
+) {
+    assert_eq!(page["columns"], json!(result.columns), "{query}");
+    assert_eq!(page["total"], result.rows.len(), "{query}");
+    assert_eq!(
+        page["has_more"],
+        result.truncated || offset + 1 < result.rows.len(),
+        "{query}"
+    );
+    assert_eq!(page["warning"], json!(result.warning()), "{query}");
+    let rows = page["rows"].as_array().unwrap();
+    let Some(row) = result.rows.get(offset) else {
+        assert!(rows.is_empty(), "{query}, offset {offset}");
+        return;
+    };
+    assert_eq!(rows.len(), 1, "{query}, offset {offset}");
+    let cells = rows[0].as_array().unwrap();
+    assert_eq!(cells.len(), row.len(), "{query}");
+    for (cell, bytes) in cells.iter().zip(row) {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => assert_eq!(cell, text, "{query}"),
+            Err(_) => {
+                use std::fmt::Write;
+                let mut encoded = String::from("@bytes:");
+                for byte in bytes {
+                    write!(encoded, "{byte:02x}").unwrap();
+                }
+                assert_eq!(cell, encoded.as_str(), "{query}");
+            }
+        }
     }
 }
 
@@ -564,27 +640,21 @@ fn graphql_relinks_keep_exact_resolver_and_reconcile_callers() {
 
 #[test]
 fn linear_query_reference_keeps_order_and_duplicate_projections() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let first = node(&db, CLIENT, "Caller", "other", "caller.other", "z.py");
-    let second = node(&db, CLIENT, "Caller", "kept", "caller.kept", "a.py");
-    let last = node(&db, CLIENT, "Caller", "kept", "caller.last", "b.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let first = node(db, CLIENT, "Caller", "other", "caller.other", "z.py");
+    let second = node(db, CLIENT, "Caller", "kept", "caller.kept", "a.py");
+    let last = node(db, CLIENT, "Caller", "kept", "caller.last", "b.py");
     let target = node(
-        &db,
+        db,
         CLIENT,
         "Service",
         "served",
         "service.served",
         "service.py",
     );
-    let peer = node(
-        &db,
-        CLIENT,
-        "Service",
-        "served",
-        "service.other",
-        "other.py",
-    );
+    let peer =
+        node(db, CLIENT, "Service", "served", "service.other", "other.py");
     // Insert the higher-id target first so sorting by node ID changes the answer.
     for (source, destination, tag) in [
         (first, target, "first"),
@@ -593,7 +663,7 @@ fn linear_query_reference_keeps_order_and_duplicate_projections() {
         (last, target, "last"),
     ] {
         edge(
-            &db,
+            db,
             CLIENT,
             source,
             destination,
@@ -603,9 +673,9 @@ fn linear_query_reference_keeps_order_and_duplicate_projections() {
     }
     for (source, destination) in [(peer, last), (target, last), (target, first)]
     {
-        edge(&db, CLIENT, source, destination, "HANDLES", json!({}));
+        edge(db, CLIENT, source, destination, "HANDLES", json!({}));
     }
-    drop(db);
+    let fixture = graph.snapshot();
 
     let reference = Fixture::reference_binary();
     fixture.start_query_daemon(&reference, Some("c"));
@@ -658,7 +728,7 @@ fn linear_query_reference_keeps_order_and_duplicate_projections() {
         assert!(output.status.success(), "{output:?}");
         let result = serde_json::from_slice(&output.stdout)
             .expect("parse query response");
-        fixture.compare_rust_query(CLIENT, query, &result);
+        graph.compare_reference(query, &result);
         assert_eq!(result["columns"], columns, "{query}");
         assert_eq!(result["rows"], rows, "{query}");
         assert_eq!(result["total"], rows.as_array().unwrap().len(), "{query}");
@@ -793,9 +863,11 @@ RETURN rt.name, h.name, h.file_path, x.callers LIMIT 100"#;
 
 #[test]
 fn linear_cypher_reads_through_the_callers_transaction() {
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let snapshot = db.transaction().expect("begin caller's transaction");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let snapshot = db
+        .unchecked_transaction()
+        .expect("begin caller's transaction");
     let caller = node(&snapshot, CLIENT, "Caller", "a", "caller.a", "a.py");
     let callee = node(&snapshot, CLIENT, "Callee", "b", "callee.b", "b.py");
     edge(&snapshot, CLIENT, caller, callee, "CALLS", json!({}));
@@ -810,7 +882,7 @@ fn linear_cypher_reads_through_the_callers_transaction() {
     assert_eq!(utf8_rows(&answer), [["b"]]);
 
     snapshot.rollback().expect("caller owns transaction");
-    let answer = query.execute_on(&db, CLIENT).expect("read after rollback");
+    let answer = query.execute_on(db, CLIENT).expect("read after rollback");
     assert!(answer.rows.is_empty());
 }
 
@@ -818,9 +890,9 @@ fn linear_cypher_reads_through_the_callers_transaction() {
 fn linear_cypher_stops_inside_high_fanout_adjacency() {
     use cypher_linear::{ExecutionBudget, ExecutionError};
 
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().expect("begin fixture write");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().expect("begin fixture write");
     let caller = node(&tx, CLIENT, "Caller", "a", "a", "a.py");
     let relay = node(&tx, CLIENT, "Relay", "b", "b", "b.py");
     edge(&tx, CLIENT, caller, relay, "CALLS", json!({}));
@@ -837,13 +909,13 @@ fn linear_cypher_stops_inside_high_fanout_adjacency() {
         "MATCH (a:Caller)-[:CALLS]->(b:Relay)-[:CALLS]->(c:Wanted) RETURN c.name",
     )
     .expect("classify bounded query");
-    assert!(query.execute_on(&db, CLIENT).unwrap().rows.is_empty());
+    assert!(query.execute_on(db, CLIENT).unwrap().rows.is_empty());
 
     // If the budget were tested only after collecting adjacency, the scan
     // would return this storage error instead of the deadline or cancellation.
-    fail_node_read(&db, tail);
+    fail_node_read(db, tail);
     assert!(matches!(
-        query.execute_on(&db, CLIENT),
+        query.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -861,7 +933,7 @@ fn linear_cypher_stops_inside_high_fanout_adjacency() {
     };
     let mut deadline = ExecutionBudget::new(&clock, &|| false);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut deadline),
+        query.execute_with_budget(db, CLIENT, &mut deadline),
         Err(ExecutionError::Deadline)
     ));
     assert_eq!(checks.get(), 3);
@@ -877,7 +949,7 @@ fn linear_cypher_stops_inside_high_fanout_adjacency() {
     };
     let mut budget = ExecutionBudget::shared(&request_status, &|| 30_000);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
     assert_eq!(checks.get(), 2);
@@ -885,9 +957,9 @@ fn linear_cypher_stops_inside_high_fanout_adjacency() {
 
 #[test]
 fn linear_cypher_filters_each_bound_node_before_expanding_it() {
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
-    let tx = db.transaction().expect("begin fixture write");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let tx = db.unchecked_transaction().expect("begin fixture write");
     let rejected_start =
         node(&tx, CLIENT, "Start", "ignored", "start.skip", "a.py");
     let start = node(&tx, CLIENT, "Start", "selected", "start.keep", "a.py");
@@ -912,6 +984,7 @@ fn linear_cypher_filters_each_bound_node_before_expanding_it() {
     edge(&tx, CLIENT, relay, target, "TAIL_LINK", json!({}));
     tx.commit().expect("publish fixture data");
 
+    let fixture = graph.snapshot();
     let reference = Fixture::reference_binary();
     fixture.start_query_daemon(&reference, Some("c"));
     for (cypher, expected) in [
@@ -944,8 +1017,9 @@ fn linear_cypher_filters_each_bound_node_before_expanding_it() {
         let query = cypher_linear::classify(cypher)
             .unwrap_or_else(|_| panic!("classify bounded query: {cypher}"));
         let answer = query
-            .execute_with_budget(&db, CLIENT, &mut budget)
+            .execute_with_budget(db, CLIENT, &mut budget)
             .unwrap_or_else(|error| panic!("{cypher}: {error:?}"));
+        assert_eq!(answer.rows, graph.compare(cypher).rows, "{cypher}");
         let rows = utf8_rows(&answer);
         assert_eq!(rows, [[expected]], "{cypher}");
         assert_eq!(
@@ -964,8 +1038,8 @@ fn linear_cypher_filters_each_bound_node_before_expanding_it() {
 
 #[test]
 fn linear_cypher_keeps_its_graph_when_a_replacement_publishes() {
-    let fixture = Fixture::new();
-    let mut db = fixture.index(CLIENT);
+    let fixture = GraphFixture::new(CLIENT).snapshot();
+    let mut db = fixture.db(CLIENT);
     db.execute_batch("PRAGMA journal_mode = DELETE;")
         .expect("use a single-file database");
     let tx = db.transaction().expect("begin fixture write");
@@ -1018,17 +1092,19 @@ fn default_rust_query_preserves_two_hop_cursor_and_request_ids() {
     const QUERY: &str = "MATCH (a:Caller)-[:CALLS]->(b:Service)-[:HANDLES]->(c:Target) RETURN c.name";
     const ORDERED: &str = "MATCH (a:Caller)-[:CALLS]->(b:Service)-[:HANDLES]->(c:Target) RETURN c.name ORDER BY c.file_path";
     const MALFORMED: &str = "MATCH (a:Caller)-[:CALLS]->(b:Service)-[:HANDLES]->(c:Target) RETURN c.name ORDER BY labels(c)";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let caller = node(&db, CLIENT, "Caller", "caller", "caller", "caller.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let caller = node(db, CLIENT, "Caller", "caller", "caller", "caller.py");
     let service =
-        node(&db, CLIENT, "Service", "service", "service", "service.py");
-    edge(&db, CLIENT, caller, service, "CALLS", json!({}));
+        node(db, CLIENT, "Service", "service", "service", "service.py");
+    edge(db, CLIENT, caller, service, "CALLS", json!({}));
     for name in ["first", "second"] {
-        let target = node(&db, CLIENT, "Target", name, name, "target.py");
-        edge(&db, CLIENT, service, target, "HANDLES", json!({}));
+        let target = node(db, CLIENT, "Target", name, name, "target.py");
+        edge(db, CLIENT, service, target, "HANDLES", json!({}));
     }
-    drop(db);
+    graph.compare(QUERY);
+    graph.compare(ORDERED);
+    let fixture = graph.snapshot();
 
     let run = |bin: &Path, backend: Option<&str>| {
         fixture.start_query_daemon(bin, backend);
@@ -1129,25 +1205,24 @@ fn default_rust_query_preserves_two_hop_cursor_and_request_ids() {
 fn zero_hop_impact_query_uses_rust_and_matches_c_pages() {
     // Graph UI declarationsInFiles("Function", ["a.py", "z.py"]).
     const IMPACT: &str = r#"MATCH (n:Function) WHERE n.file_path = "a.py" OR n.file_path = "z.py" RETURN n.name, n.qualified_name, n.file_path, n.start_line, n.end_line, n.is_test LIMIT 1000"#;
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let z = node(&db, CLIENT, "Function", "zeta", "client.zeta", "z.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let z = node(db, CLIENT, "Function", "zeta", "client.zeta", "z.py");
     db.execute(
         r#"UPDATE nodes SET start_line = 7, end_line = 11, properties = '{"is_test":true}' WHERE id = ?"#,
         [z],
     )
     .unwrap();
-    node(&db, CLIENT, "Function", "alpha", "client.alpha", "a.py");
+    node(db, CLIENT, "Function", "alpha", "client.alpha", "a.py");
     node(
-        &db,
+        db,
         CLIENT,
         "Function",
         "excluded",
         "client.excluded",
         "b.py",
     );
-    node(&db, CLIENT, "Method", "method", "client.method", "a.py");
-    drop(db);
+    node(db, CLIENT, "Method", "method", "client.method", "a.py");
 
     let cases = [
         (IMPACT, 0, true),
@@ -1181,7 +1256,7 @@ fn zero_hop_impact_query_uses_rust_and_matches_c_pages() {
         ),
         ("MATCH (n:Function) RETURN count(n)", 0, true),
     ];
-    let candidate = fixture.compare_query_pages(&cases);
+    let candidate = graph.compare_pages(&cases);
     let page = |i: usize| &candidate[i];
     let first = page(0);
     assert_eq!(
@@ -1215,8 +1290,8 @@ fn zero_hop_impact_query_uses_rust_and_matches_c_pages() {
 
 #[test]
 fn zero_hop_property_byte_boundaries_and_wide_projection_match_c() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let split = format!("{}é", "a".repeat(510));
     let exact = format!("{}é", "a".repeat(509));
     let capped = "a".repeat(511);
@@ -1225,7 +1300,7 @@ fn zero_hop_property_byte_boundaries_and_wide_projection_match_c() {
         ("exact", exact.clone()),
         ("capped", format!("{capped}é")),
     ] {
-        let id = node(&db, CLIENT, "Boundary", name, name, "boundary.py");
+        let id = node(db, CLIENT, "Boundary", name, name, "boundary.py");
         db.execute(
             "UPDATE nodes SET properties = ? WHERE id = ?",
             params![json!({"value": value}).to_string(), id],
@@ -1239,7 +1314,7 @@ fn zero_hop_property_byte_boundaries_and_wide_projection_match_c() {
         .clone()
         .zip(values.iter().map(|value| json!(value)))
         .collect();
-    let id = node(&db, CLIENT, "Wide", "wide", "wide", "wide.py");
+    let id = node(db, CLIENT, "Wide", "wide", "wide", "wide.py");
     db.execute(
         "UPDATE nodes SET properties = ? WHERE id = ?",
         params![Value::Object(properties).to_string(), id],
@@ -1257,7 +1332,7 @@ fn zero_hop_property_byte_boundaries_and_wide_projection_match_c() {
     let capped_match = format!(
         "MATCH (n:Boundary {{value: '{capped}'}}) RETURN n.name, n.value"
     );
-    let pages = fixture.compare_query_pages(&[
+    let pages = graph.compare_pages(&[
         (&no_match, 0, true),
         (&exact_match, 0, true),
         (&capped_match, 0, true),
@@ -1273,25 +1348,22 @@ fn zero_hop_property_byte_boundaries_and_wide_projection_match_c() {
 #[test]
 fn split_projection_uses_native_mcp_serialization_and_cursor() {
     const QUERY: &str = "MATCH (n:Projection) RETURN n.value";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let first = "a".repeat(510);
     let second = "b".repeat(510);
     for (name, value) in [
         ("first", format!("{first}é")),
         ("second", format!("{second}€")),
     ] {
-        let id = node(&db, CLIENT, "Projection", name, name, "projection.py");
+        let id = node(db, CLIENT, "Projection", name, name, "projection.py");
         db.execute(
             "UPDATE nodes SET properties = ? WHERE id = ?",
             params![json!({"value": value}).to_string(), id],
         )
         .unwrap();
     }
-    let materialized = cypher_linear::classify(QUERY)
-        .unwrap()
-        .execute_on(&db, CLIENT)
-        .unwrap();
+    let materialized = graph.compare(QUERY);
     assert_eq!(
         materialized.rows,
         [
@@ -1299,7 +1371,7 @@ fn split_projection_uses_native_mcp_serialization_and_cursor() {
             [[second.as_bytes(), &[0xe2]].concat()],
         ]
     );
-    drop(db);
+    let fixture = graph.snapshot();
 
     let run = |bin: &Path, backend: &str| {
         fixture.start_query_daemon(bin, Some(backend));
@@ -1349,10 +1421,10 @@ fn ordered_graph_ui_calls_match_native_ties_limits_and_cursor_pages() {
     const IN: &str = r#"MATCH (a)-[r:CALLS]->(b) WHERE b.qualified_name = "client.target" RETURN a.name, a.qualified_name, a.file_path, a.start_line, a.is_test, r.line ORDER BY r.line LIMIT 4"#;
     const ALIASED: &str = r#"MATCH (a)-[r:CALLS]->(b) WHERE b.qualified_name = "client.target" RETURN a.name AS symbol, r.line AS line ORDER BY line DESC, symbol ASC LIMIT 4"#;
     const JOINED: &str = r#"MATCH (a)-[r:CALLS]->(b) MATCH (b)-[:CALLS]->(c) WHERE c.qualified_name = "client.caller" RETURN a.name AS symbol, r.line AS line ORDER BY line DESC, symbol ASC LIMIT 4"#;
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let caller = node(
-        &db,
+        db,
         CLIENT,
         "Function",
         "caller",
@@ -1360,14 +1432,14 @@ fn ordered_graph_ui_calls_match_native_ties_limits_and_cursor_pages() {
         "calls.py",
     );
     let target = node(
-        &db,
+        db,
         CLIENT,
         "Function",
         "target",
         "client.target",
         "calls.py",
     );
-    edge(&db, CLIENT, target, caller, "CALLS", json!({}));
+    edge(db, CLIENT, target, caller, "CALLS", json!({}));
     for (name, props) in [
         ("ten", json!({"line": 10})),
         ("two-z", json!({"line": 2})),
@@ -1377,25 +1449,28 @@ fn ordered_graph_ui_calls_match_native_ties_limits_and_cursor_pages() {
         ("prefix", json!({"line": "2x"})),
     ] {
         let called = node(
-            &db,
+            db,
             CLIENT,
             "Function",
             name,
             &format!("out.{name}"),
             "calls.py",
         );
-        edge(&db, CLIENT, caller, called, "CALLS", props.clone());
+        edge(db, CLIENT, caller, called, "CALLS", props.clone());
         let calling = node(
-            &db,
+            db,
             CLIENT,
             "Function",
             name,
             &format!("in.{name}"),
             "calls.py",
         );
-        edge(&db, CLIENT, calling, target, "CALLS", props);
+        edge(db, CLIENT, calling, target, "CALLS", props);
     }
-    drop(db);
+    for source in [OUT, IN, ALIASED, JOINED] {
+        graph.compare(source);
+    }
+    let fixture = graph.snapshot();
 
     let run = |bin: &Path, backend: &str| {
         fixture.start_query_daemon(bin, Some(backend));
@@ -1455,27 +1530,26 @@ fn ordered_graph_ui_calls_match_native_ties_limits_and_cursor_pages() {
 
 #[test]
 fn graph_ui_span_and_string_predicates_execute_in_rust() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     for (name, path, start, end) in [
         ("parse_outer", "span.py", 1, 40),
         ("parse_inner", "span.py", 10, 10),
         ("parse_after", "span.py", 11, 20),
         ("helper_inner", "other.py", 10, 10),
     ] {
-        let id = node(&db, CLIENT, "SpanProbe", name, name, path);
+        let id = node(db, CLIENT, "SpanProbe", name, name, path);
         db.execute(
             "UPDATE nodes SET start_line = ?, end_line = ? WHERE id = ?",
             params![start, end, id],
         )
         .unwrap();
     }
-    let caller = node(&db, CLIENT, "TextProbe", "caller", "caller", "span.py");
+    let caller = node(db, CLIENT, "TextProbe", "caller", "caller", "span.py");
     for name in ["parse_first", "parse_second", "skip"] {
-        let callee = node(&db, CLIENT, "TextProbe", name, name, "span.py");
-        edge(&db, CLIENT, caller, callee, "CALLS", json!({}));
+        let callee = node(db, CLIENT, "TextProbe", name, name, "span.py");
+        edge(db, CLIENT, caller, callee, "CALLS", json!({}));
     }
-    drop(db);
 
     // Matches the Graph UI enclosing-symbol query, including span boundaries.
     let span = "MATCH (n:SpanProbe) WHERE n.file_path = 'span.py' AND n.start_line <= 10 AND n.end_line >= 10 RETURN n.name, n.start_line ORDER BY n.start_line DESC LIMIT 10";
@@ -1506,7 +1580,7 @@ fn graph_ui_span_and_string_predicates_execute_in_rust() {
     ];
     let inputs: Vec<_> = cases.iter().map(|(case, _)| *case).collect();
     for (page, ((query, _, _), rows)) in
-        fixture.compare_query_pages(&inputs).iter().zip(cases)
+        graph.compare_pages(&inputs).iter().zip(cases)
     {
         assert_eq!(page["rows"], rows, "{query}");
     }
@@ -1514,12 +1588,12 @@ fn graph_ui_span_and_string_predicates_execute_in_rust() {
 
 #[test]
 fn cypher_expressions_match_the_native_query_pages() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let lower = node(&db, CLIENT, "ExprLower", "éclair", "lower", "expr.py");
-    let upper = node(&db, CLIENT, "ExprUpper", "Éclair", "upper", "expr.py");
-    let bracket = node(&db, CLIENT, "ExprLower", "[", "bracket", "expr.py");
-    let refused = node(&db, CLIENT, "ExprLower", "late", "late", "expr.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let lower = node(db, CLIENT, "ExprLower", "éclair", "lower", "expr.py");
+    let upper = node(db, CLIENT, "ExprUpper", "Éclair", "upper", "expr.py");
+    let bracket = node(db, CLIENT, "ExprLower", "[", "bracket", "expr.py");
+    let refused = node(db, CLIENT, "ExprLower", "late", "late", "expr.py");
     let oversized = "((((a){20}){20}){20}){20}";
     for (id, properties) in [
         (lower, json!({"regex":"^é", "offset":"0", "out_degree":99})),
@@ -1540,9 +1614,8 @@ fn cypher_expressions_match_the_native_query_pages() {
         (lower, bracket, "IMPORTS"),
         (bracket, lower, "calls"),
     ] {
-        edge(&db, CLIENT, source, target, kind, json!({}));
+        edge(db, CLIENT, source, target, kind, json!({}));
     }
-    drop(db);
 
     let cases = [
         (
@@ -1624,7 +1697,7 @@ fn cypher_expressions_match_the_native_query_pages() {
             true,
         ),
     ];
-    let pages = fixture.compare_query_pages(&cases);
+    let pages = graph.compare_pages(&cases);
     assert_eq!(pages[0]["total"], 5);
     assert_eq!(pages[0]["rows"], json!([["Éclair"]]));
     assert_eq!(pages[1]["rows"], json!([["Éclair"]]));
@@ -1652,10 +1725,23 @@ fn cypher_expressions_match_the_native_query_pages() {
 
 #[test]
 fn coalesce_checks_the_first_return_argument_scope() {
-    let fixture = Fixture::new();
-    drop(fixture.index(CLIENT));
+    let graph = GraphFixture::new(CLIENT);
+    node(
+        graph.db(),
+        CLIENT,
+        "Function",
+        "placeholder",
+        "client.placeholder",
+        "placeholder.py",
+    );
+    let fixture = graph.snapshot();
     let missing =
         "MATCH (n:Function) WITH n.name RETURN coalesce(n.name, '') AS value";
+    let diagnostic = cypher_linear::classify(missing)
+        .unwrap_err()
+        .diagnostic()
+        .unwrap();
+    assert_eq!(graph.native(missing).error(), Some(diagnostic.as_bytes()));
     let bin = Path::new(MORI);
     fixture.start_query_daemon(bin, None);
     let before = fixture.rust_query_count();
@@ -1674,35 +1760,34 @@ fn coalesce_checks_the_first_return_argument_scope() {
 
     let valid = "MATCH (n:Function) WHERE n.name = 'placeholder' WITH n.name AS name RETURN coalesce(name, n.name) AS value";
     let pages = fixture.compare_query_pages(&[(valid, 0, true)]);
+    assert_page(&graph.compare(valid), valid, 0, &pages[0]);
     assert_eq!(pages[0]["rows"], json!([["placeholder"]]));
 }
 
 #[test]
 fn two_hop_regex_warnings_follow_native_traversal() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let start = node(&db, CLIENT, "StartProbe", "start", "start", "regex.py");
-    let middle =
-        node(&db, CLIENT, "MiddleProbe", "middle", "middle", "regex.py");
-    let end = node(&db, CLIENT, "EndProbe", "end", "end", "regex.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let start = node(db, CLIENT, "StartProbe", "start", "start", "regex.py");
+    let middle = node(db, CLIENT, "MiddleProbe", "middle", "middle", "regex.py");
+    let end = node(db, CLIENT, "EndProbe", "end", "end", "regex.py");
     let oversized = "((((a){20}){20}){20}){20}";
     edge(
-        &db,
+        db,
         CLIENT,
         start,
         middle,
         "CALLS",
         json!({"regex": oversized}),
     );
-    edge(&db, CLIENT, middle, end, "HANDLES", json!({}));
-    drop(db);
+    edge(db, CLIENT, middle, end, "HANDLES", json!({}));
 
     let missing = "MATCH (a:StartProbe)-[r:CALLS]->(b)-[:SERVES]->(c) WHERE b.name =~ r.regex RETURN c.name";
     let complete = "MATCH (a:StartProbe)-[r:CALLS]->(b)-[:HANDLES]->(c) WHERE b.name =~ r.regex RETURN c.name";
     let inline = format!(
         "MATCH (a:StartProbe)-[:CALLS]->(b)-[:HANDLES]->(c {{name:'{oversized}'}}) WHERE b.name = 'unmatched' RETURN c.name"
     );
-    let pages = fixture.compare_query_pages(&[
+    let pages = graph.compare_pages(&[
         (missing, 0, true),
         (complete, 0, true),
         (&inline, 0, true),
@@ -1722,9 +1807,9 @@ fn two_hop_regex_warnings_follow_native_traversal() {
 
 #[test]
 fn bounded_count_projects_native_groups_and_empty_results_in_rust() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let first = node(&db, CLIENT, "SourceProbe", "seed", "seed", "group.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let first = node(db, CLIENT, "SourceProbe", "seed", "seed", "group.py");
     for (name, bucket) in [
         ("one", "beta"),
         ("two", "alpha"),
@@ -1732,7 +1817,7 @@ fn bounded_count_projects_native_groups_and_empty_results_in_rust() {
         ("four", "gamma"),
         ("five", "alpha"),
     ] {
-        let id = node(&db, CLIENT, "CountProbe", name, name, "group.py");
+        let id = node(db, CLIENT, "CountProbe", name, name, "group.py");
         db.execute(
             "UPDATE nodes SET properties = ? WHERE id = ?",
             params![json!({"bucket":bucket}).to_string(), id],
@@ -1745,7 +1830,7 @@ fn bounded_count_projects_native_groups_and_empty_results_in_rust() {
             )
             .unwrap();
         }
-        edge(&db, CLIENT, first, id, "CALLS", json!({}));
+        edge(db, CLIENT, first, id, "CALLS", json!({}));
     }
     // The GROUP BY cell clips direct string fields at the same boundary as
     // native, even when the prefix ends midway through a UTF-8 scalar.
@@ -1754,9 +1839,8 @@ fn bounded_count_projects_native_groups_and_empty_results_in_rust() {
         (format!("{prefix}é"), "one_clip"),
         (format!("{prefix}ê"), "two_clip"),
     ] {
-        node(&db, CLIENT, "ClipProbe", &name, qn, "group.py");
+        node(db, CLIENT, "ClipProbe", &name, qn, "group.py");
     }
-    drop(db);
 
     let grouped = "MATCH (n) WHERE n.file_path = 'group.py' RETURN n.label AS label, count(*) AS total ORDER BY total DESC, label";
     let ties =
@@ -1796,7 +1880,7 @@ fn bounded_count_projects_native_groups_and_empty_results_in_rust() {
     ];
     let inputs: Vec<_> = cases.iter().map(|(case, _)| *case).collect();
     for (page, ((query, _, _), rows)) in
-        fixture.compare_query_pages(&inputs).iter().zip(cases)
+        graph.compare_pages(&inputs).iter().zip(cases)
     {
         assert_eq!(page["rows"], rows, "{query}");
     }
@@ -1816,20 +1900,14 @@ fn ordered_count_overflow_ranks_late_groups_in_rust() {
         MATCH (hub)-[:STEP]->(m:RankMiddle)
         MATCH (m)-[:FINISH]->(n:RankProbe)
         RETURN n.name, count(*) AS total ORDER BY total DESC LIMIT 1";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let start = node(&db, CLIENT, "RankStart", "start", "rank.start", "rank.py");
-    let hub = node(&db, CLIENT, "RankHub", "hub", "rank.hub", "rank.py");
-    let middle = node(
-        &db,
-        CLIENT,
-        "RankMiddle",
-        "middle",
-        "rank.middle",
-        "rank.py",
-    );
-    edge(&db, CLIENT, start, hub, "CALLS", json!({}));
-    edge(&db, CLIENT, hub, middle, "STEP", json!({}));
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let start = node(db, CLIENT, "RankStart", "start", "rank.start", "rank.py");
+    let hub = node(db, CLIENT, "RankHub", "hub", "rank.hub", "rank.py");
+    let middle =
+        node(db, CLIENT, "RankMiddle", "middle", "rank.middle", "rank.py");
+    edge(db, CLIENT, start, hub, "CALLS", json!({}));
+    edge(db, CLIENT, hub, middle, "STEP", json!({}));
     let mut tail = 0;
     for (index, name) in [
         "10", "beta", "alpha", "winner", "winner", "winner", "2", "", "beta",
@@ -1839,19 +1917,19 @@ fn ordered_count_overflow_ranks_late_groups_in_rust() {
     .enumerate()
     {
         tail = node(
-            &db,
+            db,
             CLIENT,
             "RankProbe",
             name,
             &format!("rank.{index}"),
             "rank.py",
         );
-        edge(&db, CLIENT, middle, tail, "FINISH", json!({}));
+        edge(db, CLIENT, middle, tail, "FINISH", json!({}));
     }
     let mut budget = ExecutionBudget::new(&Instant::now, &|| false);
     budget.set_ordered_count_group_limit_for_tests(2);
     let query = cypher_linear::classify(QUERY).unwrap();
-    let result = query.execute_with_budget(&db, CLIENT, &mut budget).unwrap();
+    let result = query.execute_with_budget(db, CLIENT, &mut budget).unwrap();
     assert_eq!(utf8_rows(&result), [["winner", "3"]]);
 
     let checks = Cell::new(0);
@@ -1863,26 +1941,27 @@ fn ordered_count_overflow_ranks_late_groups_in_rust() {
     let mut budget = ExecutionBudget::new(&Instant::now, &cancelled);
     budget.set_ordered_count_group_limit_for_tests(2);
     assert!(matches!(
-        query.execute_with_budget(&db, CLIENT, &mut budget),
+        query.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Cancelled)
     ));
     assert!(db.is_autocommit());
-    drop(db);
 
-    let pages = fixture.compare_query_pages_with_env(
-        &[
-            (QUERY, 0, true),
-            (TIES, 0, true),
-            (TIES, 1, true),
-            (TIES, 2, true),
-            (NUMERIC, 0, true),
-            (NUMERIC, 1, true),
-            (NUMERIC, 2, true),
-            (ZERO, 0, true),
-            (WIDE, 0, false),
-            (THREE_MATCH, 0, true),
-        ],
+    let cases = [
+        (QUERY, 0, true),
+        (TIES, 0, true),
+        (TIES, 1, true),
+        (TIES, 2, true),
+        (NUMERIC, 0, true),
+        (NUMERIC, 1, true),
+        (NUMERIC, 2, true),
+        (ZERO, 0, true),
+        (WIDE, 0, false),
+        (THREE_MATCH, 0, true),
+    ];
+    let pages = graph.compare_pages_with_budget(
+        &cases,
         &[("MORI_TEST_ORDERED_COUNT_GROUP_LIMIT", "2")],
+        |budget| budget.set_ordered_count_group_limit_for_tests(2),
     );
     assert_eq!(pages[0]["rows"], json!([["winner", "3"]]));
     assert_eq!(pages[1]["rows"], json!([["winner", "3"]]));
@@ -1895,20 +1974,19 @@ fn ordered_count_overflow_ranks_late_groups_in_rust() {
     assert_eq!(pages[8]["rows"], json!([["winner", "3"]]));
     assert_eq!(pages[9]["rows"], json!([["winner", "3"]]));
 
-    let db = fixture.db(CLIENT);
-    fail_node_read(&db, tail);
+    fail_node_read(db, tail);
     // A wide window gives up at overflow, before reading the failing row.
     let mut budget = ExecutionBudget::new(&Instant::now, &|| false);
     budget.set_ordered_count_group_limit_for_tests(2);
     let wide = cypher_linear::classify(WIDE).unwrap();
     assert!(matches!(
-        wide.execute_with_budget(&db, CLIENT, &mut budget),
+        wide.execute_with_budget(db, CLIENT, &mut budget),
         Err(ExecutionError::Unsupported)
     ));
     // A later SQLite error must still be detected for LIMIT 0.
     let query = cypher_linear::classify(ZERO).unwrap();
     assert!(matches!(
-        query.execute_on(&db, CLIENT),
+        query.execute_on(db, CLIENT),
         Err(ExecutionError::Storage(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "integer overflow"
     ));
@@ -1917,8 +1995,8 @@ fn ordered_count_overflow_ranks_late_groups_in_rust() {
 #[test]
 fn ordered_count_overflow_uses_rust_by_default() {
     const QUERY: &str = "MATCH (n:RankProbe) RETURN n.name, count(*) AS total ORDER BY total DESC LIMIT 1";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     db.execute_batch(
         "WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 16387)
          INSERT INTO nodes(project, label, name, qualified_name)
@@ -1927,7 +2005,7 @@ fn ordered_count_overflow_uses_rust_by_default() {
                 printf('rank.%d', n) FROM seq;",
     )
     .unwrap();
-    drop(db);
+    let fixture = graph.snapshot();
 
     let reference = fixture.query_reference_output(CLIENT, QUERY);
     assert!(reference.status.success(), "{reference:?}");
@@ -1939,34 +2017,34 @@ fn ordered_count_overflow_uses_rust_by_default() {
     assert_eq!(fixture.rust_query_count() - before, 1);
     assert_eq!(candidate.stdout, reference.stdout);
     let page: Value = serde_json::from_slice(&candidate.stdout).unwrap();
+    assert_page(&graph.compare(QUERY), QUERY, 0, &page);
     assert_eq!(page["rows"], json!([["winner", "2"]]));
 }
 
 #[test]
 fn untyped_one_hop_and_introspection_match_native_in_rust() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let root = node(&db, CLIENT, "AdjRoot", "root", "adj.root", "adj.py");
-    let alpha = node(&db, CLIENT, "AdjLeaf", "alpha", "adj.alpha", "adj.py");
-    let beta = node(&db, CLIENT, "AdjLeaf", "beta", "adj.beta", "adj.py");
-    let peer = node(&db, CLIENT, "AdjPeer", "peer", "adj.peer", "adj.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let root = node(db, CLIENT, "AdjRoot", "root", "adj.root", "adj.py");
+    let alpha = node(db, CLIENT, "AdjLeaf", "alpha", "adj.alpha", "adj.py");
+    let beta = node(db, CLIENT, "AdjLeaf", "beta", "adj.beta", "adj.py");
+    let peer = node(db, CLIENT, "AdjPeer", "peer", "adj.peer", "adj.py");
     for (from, to, kind) in [
         (root, alpha, "CALLS"),
         (root, alpha, "IMPORTS"),
         (root, beta, "IMPORTS"),
         (peer, root, "REFERENCES"),
     ] {
-        edge(&db, CLIENT, from, to, kind, json!({}));
+        edge(db, CLIENT, from, to, kind, json!({}));
     }
     node(
-        &db,
+        db,
         CLIENT,
         &format!("{}€", "a".repeat(508)),
         "raw",
         "adj.raw",
         "adj.py",
     );
-    drop(db);
 
     let groups = "MATCH (:AdjRoot)-[r]->(:AdjLeaf) RETURN type(r) AS t, count(*) AS n ORDER BY t";
     let reversed = "MATCH (a)-[r]->(b:AdjLeaf) WHERE b.qualified_name = 'adj.alpha' RETURN a.name, b.name, TYPE(r) AS t ORDER BY t";
@@ -1998,7 +2076,7 @@ fn untyped_one_hop_and_introspection_match_native_in_rust() {
         ((undirected, 0, true), json!([["peer", "REFERENCES"]])),
     ];
     let inputs: Vec<_> = cases.iter().map(|(case, _)| *case).collect();
-    let pages = fixture.compare_query_pages(&inputs);
+    let pages = graph.compare_pages(&inputs);
     for (page, ((query, _, _), rows)) in pages.iter().zip(cases) {
         assert_eq!(page["rows"], rows, "{query}");
     }
@@ -2015,10 +2093,10 @@ fn untyped_one_hop_and_introspection_match_native_in_rust() {
 
 #[test]
 fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let root = node(
-        &db,
+        db,
         CLIENT,
         "DistinctRoot",
         "root",
@@ -2027,12 +2105,11 @@ fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
     );
     for index in 0..24 {
         let name = format!("leaf{index}");
-        let leaf =
-            node(&db, CLIENT, "DistinctLeaf", &name, &name, "distinct.py");
-        edge(&db, CLIENT, root, leaf, "CALLS", json!({}));
+        let leaf = node(db, CLIENT, "DistinctLeaf", &name, &name, "distinct.py");
+        edge(db, CLIENT, root, leaf, "CALLS", json!({}));
         if index == 23 {
-            edge(&db, CLIENT, root, leaf, "HAS_BRANCH", json!({}));
-            edge(&db, CLIENT, root, leaf, "REFERENCES", json!({}));
+            edge(db, CLIENT, root, leaf, "HAS_BRANCH", json!({}));
+            edge(db, CLIENT, root, leaf, "REFERENCES", json!({}));
         }
     }
     for (index, (name, value)) in [("a", "b:c"), ("a:b", "c"), ("a", "b:c")]
@@ -2040,7 +2117,7 @@ fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
         .enumerate()
     {
         let id = node(
-            &db,
+            db,
             CLIENT,
             "DistinctTuple",
             name,
@@ -2057,7 +2134,7 @@ fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
         [b"raw\xff\0one", b"raw\xff\0two"].into_iter().enumerate()
     {
         let id = node(
-            &db,
+            db,
             CLIENT,
             "DistinctBytes",
             "raw",
@@ -2070,7 +2147,6 @@ fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
         )
         .unwrap();
     }
-    drop(db);
 
     let edge_types = "MATCH (:DistinctRoot)-[r]->(:DistinctLeaf) RETURN DISTINCT type(r) AS t LIMIT 2";
     let ordered = "MATCH (:DistinctRoot)-[r]->(:DistinctLeaf) RETURN DISTINCT type(r) AS t ORDER BY t DESC LIMIT 2";
@@ -2098,7 +2174,7 @@ fn distinct_edge_types_labels_and_tuples_match_native_in_rust() {
         ((ties, 1, true), json!([["tuple.py", "a:b", "c"]])),
     ];
     let inputs: Vec<_> = cases.iter().map(|(case, _)| *case).collect();
-    let pages = fixture.compare_query_pages(&inputs);
+    let pages = graph.compare_pages(&inputs);
     for (page, ((query, _, _), rows)) in pages.iter().zip(cases) {
         assert_eq!(page["rows"], rows, "{query}");
     }
@@ -2112,21 +2188,20 @@ fn union_collect_and_star_match_native_pages() {
     const UNION_ALL: &str = "MATCH (a:RowSource)-[:CALLS]->(b) RETURN b.name AS val ORDER BY val SKIP 1 LIMIT 2 UNION ALL MATCH (n:RowSource) RETURN n.name ORDER BY n.name";
     const STAR: &str = "MATCH (:RowSource)-[]->(:RowTarget)-[r:USES|CALLS]->(n) RETURN DISTINCT * ORDER BY r.name, n.name DESC SKIP 1 LIMIT 2";
     const COLLECT: &str = "MATCH (a:RowSource)-[r:CALLS]->(b) RETURN b.label AS kind, collect(DISTINCT r.amount) AS vals ORDER BY kind";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let source = node(&db, CLIENT, "RowSource", "same", "source", "source.py");
-    let first = node(&db, CLIENT, "RowTarget", "same", "first", "target.py");
-    let second = node(&db, CLIENT, "RowTarget", "same", "second", "target.py");
-    let third = node(&db, CLIENT, "RowTarget", "other", "third", "target.py");
-    edge(&db, CLIENT, source, first, "CALLS", json!({"amount": 2}));
-    edge(&db, CLIENT, source, second, "CALLS", json!({"amount": 2}));
-    edge(&db, CLIENT, source, third, "CALLS", json!({"amount": null}));
-    edge(&db, CLIENT, first, second, "CALLS", json!({}));
-    edge(&db, CLIENT, first, third, "USES", json!({}));
-    edge(&db, CLIENT, second, third, "USES", json!({}));
-    drop(db);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let source = node(db, CLIENT, "RowSource", "same", "source", "source.py");
+    let first = node(db, CLIENT, "RowTarget", "same", "first", "target.py");
+    let second = node(db, CLIENT, "RowTarget", "same", "second", "target.py");
+    let third = node(db, CLIENT, "RowTarget", "other", "third", "target.py");
+    edge(db, CLIENT, source, first, "CALLS", json!({"amount": 2}));
+    edge(db, CLIENT, source, second, "CALLS", json!({"amount": 2}));
+    edge(db, CLIENT, source, third, "CALLS", json!({"amount": null}));
+    edge(db, CLIENT, first, second, "CALLS", json!({}));
+    edge(db, CLIENT, first, third, "USES", json!({}));
+    edge(db, CLIENT, second, third, "USES", json!({}));
 
-    let pages = fixture.compare_query_pages(&[
+    let pages = graph.compare_pages(&[
         (UNION, 0, true),
         (UNION, 1, true),
         (UNION_ALL, 0, true),
@@ -2171,18 +2246,17 @@ fn union_collect_and_star_match_native_pages() {
         pages[5]["rows"],
         json!([["RowTarget", r#"["2","2","null"]"#]])
     );
-    fixture.compare_rust_query(
-        CLIENT,
+    graph.compare_reference(
         COLLECT,
-        &fixture.query_reference(CLIENT, COLLECT),
+        &graph.snapshot().query_reference(CLIENT, COLLECT),
     );
 }
 
 #[test]
 fn ordered_aliases_keep_lexical_keys_and_raw_split_bytes() {
     const QUERY: &str = "MATCH (n:SortProbe) RETURN n.name AS symbol, n.value AS key ORDER BY key ASC";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let prefix = "a".repeat(510);
     for (name, key) in [
         ("euro", format!("{prefix}€")),
@@ -2190,16 +2264,15 @@ fn ordered_aliases_keep_lexical_keys_and_raw_split_bytes() {
         ("two", "2".to_owned()),
         ("ten", "10".to_owned()),
     ] {
-        let id = node(&db, CLIENT, "SortProbe", name, name, "sort.py");
+        let id = node(db, CLIENT, "SortProbe", name, name, "sort.py");
         db.execute(
             "UPDATE nodes SET properties = ? WHERE id = ?",
             params![json!({"value": key}).to_string(), id],
         )
         .unwrap();
     }
-    drop(db);
     let empty = format!("{QUERY} LIMIT 0");
-    let pages = fixture.compare_query_pages(&[
+    let pages = graph.compare_pages(&[
         (QUERY, 0, true),
         (QUERY, 1, true),
         (QUERY, 2, true),
@@ -2222,11 +2295,11 @@ fn ordered_aliases_keep_lexical_keys_and_raw_split_bytes() {
 #[test]
 fn ordered_cross_edge_queries_preserve_malformed_sqlite_text() {
     const PROJECTION: &str = "MATCH (n:RawSource)-[r:CALLS]->(m) WHERE n.anchor = 'visible' AND n.hidden = '' RETURN n, n.name, n.raw, n.hidden, m.raw, r.note, r ORDER BY r.note LIMIT 2";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let source = node(&db, CLIENT, "RawSource", "source", "source", "raw.py");
-    let target = node(&db, CLIENT, "Function", "target", "target", "raw.py");
-    edge(&db, CLIENT, source, target, "CALLS", json!({}));
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let source = node(db, CLIENT, "RawSource", "source", "source", "raw.py");
+    let target = node(db, CLIENT, "Function", "target", "target", "raw.py");
+    edge(db, CLIENT, source, target, "CALLS", json!({}));
     db.execute(
         "UPDATE nodes SET name = CAST(? AS TEXT), properties = CAST(? AS TEXT) WHERE id = ?",
         params![
@@ -2246,11 +2319,10 @@ fn ordered_cross_edge_queries_preserve_malformed_sqlite_text() {
         params![b"{\"note\":\"e\xfe\"}\0ignored".as_slice(), source, target],
     )
     .unwrap();
-    drop(db);
 
     let no_channel = "MATCH (n:RawSource)-[r:CROSS_CHANNEL]->(m) RETURN n.raw, r.note ORDER BY r.note LIMIT 2";
     let no_http = "MATCH (n:RawSource)-[r:CROSS_HTTP_CALLS]->(m) RETURN n.raw, r.note ORDER BY r.note LIMIT 2";
-    let pages = fixture.compare_query_pages(&[
+    let pages = graph.compare_pages(&[
         (no_channel, 0, true),
         (no_http, 0, true),
         (PROJECTION, 0, true),
@@ -2274,11 +2346,11 @@ fn ordered_cross_edge_queries_preserve_malformed_sqlite_text() {
 #[test]
 fn cypher_projects_blobs_in_text_affinity_columns_like_c() {
     const QUERY: &str = "MATCH (n:BlobSource)-[r:CALLS]->(m) WHERE n.anchor = 'visible' RETURN n.name, n.raw, n.hidden, r.note, r ORDER BY r.note";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let source = node(&db, CLIENT, "BlobSource", "source", "source", "blob.py");
-    let target = node(&db, CLIENT, "Function", "target", "target", "blob.py");
-    edge(&db, CLIENT, source, target, "CALLS", json!({}));
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let source = node(db, CLIENT, "BlobSource", "source", "source", "blob.py");
+    let target = node(db, CLIENT, "Function", "target", "target", "blob.py");
+    edge(db, CLIENT, source, target, "CALLS", json!({}));
     db.execute(
         "UPDATE nodes SET name = ?, properties = ? WHERE id = ?",
         params![
@@ -2306,9 +2378,8 @@ fn cypher_projects_blobs_in_text_affinity_columns_like_c() {
         storage_classes,
         ("blob".into(), "blob".into(), "blob".into())
     );
-    drop(db);
 
-    let pages = fixture.compare_query_pages(&[(QUERY, 0, true)]);
+    let pages = graph.compare_pages(&[(QUERY, 0, true)]);
     assert_eq!(
         pages[0]["rows"],
         json!([[
@@ -2325,20 +2396,20 @@ fn cypher_projects_blobs_in_text_affinity_columns_like_c() {
 fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
     const WIDE: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine AS last";
     const NARROW: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.nine AS last";
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let caller =
-        node(&db, CLIENT, "AliasSource", "caller", "caller", "calls.py");
-    let target = node(&db, CLIENT, "Function", "target", "target", "calls.py");
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let caller = node(db, CLIENT, "AliasSource", "caller", "caller", "calls.py");
+    let target = node(db, CLIENT, "Function", "target", "target", "calls.py");
     edge(
-        &db,
+        db,
         CLIENT,
         caller,
         target,
         "CALLS",
         json!({"nine": "ninth"}),
     );
-    drop(db);
+    graph.compare(WIDE);
+    let fixture = graph.snapshot();
 
     // Compare the current evaluators. The pinned C reference predates the
     // fix for the ninth lookup overwriting the first empty property.
@@ -2361,6 +2432,7 @@ fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
         );
     }
     let pages = fixture.compare_query_pages(&[(NARROW, 0, true)]);
+    assert_page(&graph.compare(NARROW), NARROW, 0, &pages[0]);
     assert_eq!(pages[0]["columns"], json!(["first", "last"]));
     assert_eq!(pages[0]["rows"], json!([["", "ninth"]]));
 }
@@ -2607,33 +2679,48 @@ fn three_match_default_dispatch_matches_both_c_evaluators() {
         MATCH (hub)-[:STEP]->(m:ThreeMiddle) MATCH (leaf:ThreeLeaf)
         RETURN leaf.name ORDER BY leaf.name LIMIT 1";
 
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
     let add_node =
-        |label, name, qn| node(&db, CLIENT, label, name, qn, "three.py");
+        |label, name, qn| node(db, CLIENT, label, name, qn, "three.py");
     let hub = add_node("ThreeHub", "hub", "three.hub");
     let dead = add_node("ThreeHub", "dead", "three.dead");
     let middle = add_node("ThreeMiddle", "middle", "three.middle");
     for qn in ["three.first", "three.second"] {
         let start = add_node("ThreeStart", "start", qn);
-        edge(&db, CLIENT, start, hub, "CALLS", json!({"line": 10}));
-        edge(&db, CLIENT, start, dead, "CALLS", json!({"line": 99}));
+        edge(db, CLIENT, start, hub, "CALLS", json!({"line": 10}));
+        edge(db, CLIENT, start, dead, "CALLS", json!({"line": 99}));
     }
-    edge(&db, CLIENT, hub, middle, "STEP", json!({}));
+    edge(db, CLIENT, hub, middle, "STEP", json!({}));
     for (name, rank) in [("zulu", 2), ("alpha", 1), ("ignored", 0)] {
         let leaf = add_node("ThreeLeaf", name, name);
-        edge(&db, CLIENT, leaf, hub, "FINISH", json!({"rank": rank}));
+        edge(db, CLIENT, leaf, hub, "FINISH", json!({"rank": rank}));
         if name == "alpha" {
-            edge(&db, CLIENT, middle, leaf, "PUBLISH", json!({}));
+            edge(db, CLIENT, middle, leaf, "PUBLISH", json!({}));
         }
     }
-    drop(db);
+    let fixture = graph.snapshot();
     fixture.stop_query_daemon(Path::new(MORI));
 
     let ordered = format!("{MATCH} ORDER BY priority, target DESC");
     let window = format!("{ordered} SKIP 1 LIMIT 2");
     let empty = format!("{ordered} LIMIT 0");
     let tied = format!("{MATCH} ORDER BY line LIMIT 3");
+    let cases = [
+        (MATCH, true),
+        (window.as_str(), true),
+        (empty.as_str(), true),
+        (BOUND_PAIR, true),
+        (FALLBACK, false),
+        (tied.as_str(), true),
+        (SECOND_CLAUSE_ANCHOR, true),
+    ];
+    graph.compare(&ordered);
+    for (source, supported) in cases {
+        if supported {
+            graph.compare(source);
+        }
+    }
     let run = |bin: &Path, backend: Option<&str>| {
         fixture.start_query_daemon(bin, backend);
         let query = |args, supported| {
@@ -2657,15 +2744,7 @@ fn three_match_default_dispatch_matches_both_c_evaluators() {
             true,
         );
         let mut pages = vec![first, second];
-        for (cypher, supported) in [
-            (MATCH, true),
-            (window.as_str(), true),
-            (empty.as_str(), true),
-            (BOUND_PAIR, true),
-            (FALLBACK, false),
-            (tied.as_str(), true),
-            (SECOND_CLAUSE_ANCHOR, true),
-        ] {
+        for (cypher, supported) in cases {
             pages.push(query(
                 json!({"project":CLIENT,"query":cypher,"format":"json"}),
                 supported,
@@ -2768,49 +2847,50 @@ fn three_match_default_dispatch_matches_c_at_the_row_ceiling() {
 
 #[test]
 fn optional_and_bounded_paths_match_native_query_pages() {
-    let fixture = Fixture::new();
-    let db = fixture.index(CLIENT);
-    let a = node(&db, CLIENT, "PathProbe", "a", "path.a", "path.py");
-    let b = node(&db, CLIENT, "PathProbe", "b", "path.b", "path.py");
-    let c = node(&db, CLIENT, "PathProbe", "c", "path.c", "path.py");
-    edge(&db, CLIENT, a, b, "CALLS", json!({}));
-    edge(&db, CLIENT, b, c, "CALLS", json!({}));
-    drop(db);
+    let graph = GraphFixture::new(CLIENT);
+    let db = graph.db();
+    let a = node(db, CLIENT, "PathProbe", "a", "path.a", "path.py");
+    let b = node(db, CLIENT, "PathProbe", "b", "path.b", "path.py");
+    let c = node(db, CLIENT, "PathProbe", "c", "path.c", "path.py");
+    edge(db, CLIENT, a, b, "CALLS", json!({}));
+    edge(db, CLIENT, b, c, "CALLS", json!({}));
 
-    let pages = fixture.compare_query_pages_with_env(
-        &[
-            (
-                "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[r:CALLS]->(b) WHERE b IS NULL RETURN a.name, b.name, r.type ORDER BY a.name",
-                0,
-                true,
-            ),
-            (
-                "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[:CALLS]->(b) WHERE substring(b.name, 0) = 'b' RETURN a.name ORDER BY a.name",
-                0,
-                true,
-            ),
-            (
-                "MATCH (a:PathProbe) WITH a.name, a AS item WHERE coalesce(a.name, '') = 'b' RETURN item.name",
-                0,
-                true,
-            ),
-            (
-                "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[r:CALLS]->(b) RETURN *",
-                0,
-                false,
-            ),
-            (
-                "MATCH (a)-[r:CALLS]->(b:PathProbe) WHERE b.name = 'b' RETURN *",
-                0,
-                false,
-            ),
-            (
-                "MATCH (a:PathProbe {name: 'a'})-[:CALLS*1..3]->(b) RETURN b.name",
-                0,
-                true,
-            ),
-        ],
+    let cases = [
+        (
+            "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[r:CALLS]->(b) WHERE b IS NULL RETURN a.name, b.name, r.type ORDER BY a.name",
+            0,
+            true,
+        ),
+        (
+            "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[:CALLS]->(b) WHERE substring(b.name, 0) = 'b' RETURN a.name ORDER BY a.name",
+            0,
+            true,
+        ),
+        (
+            "MATCH (a:PathProbe) WITH a.name, a AS item WHERE coalesce(a.name, '') = 'b' RETURN item.name",
+            0,
+            true,
+        ),
+        (
+            "MATCH (a:PathProbe) OPTIONAL MATCH (a)-[r:CALLS]->(b) RETURN *",
+            0,
+            false,
+        ),
+        (
+            "MATCH (a)-[r:CALLS]->(b:PathProbe) WHERE b.name = 'b' RETURN *",
+            0,
+            false,
+        ),
+        (
+            "MATCH (a:PathProbe {name: 'a'})-[:CALLS*1..3]->(b) RETURN b.name",
+            0,
+            true,
+        ),
+    ];
+    let pages = graph.compare_pages_with_budget(
+        &cases,
         &[("CBM_CYPHER_MAX_DEPTH", "1")],
+        |budget| budget.path_depth_cap = 1,
     );
     assert_eq!(pages[0]["rows"], json!([["c", "", ""]]));
     assert_eq!(pages[1]["rows"], json!([["a"]]));
