@@ -44,6 +44,7 @@ jobs:
       mcp_manifest: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
       mori: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori == 'true' }}
       mori_makefile: ${{ steps.paths.outputs.mori_makefile }}
+      graph_ui: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.graph_ui == 'true' }}
       jiyuu_mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
       mori_linked: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_linked == 'true' }}
       mori_heavy: >-
@@ -189,6 +190,9 @@ jobs:
             - justfile
             mori_makefile:
             - mori/Makefile.cbm
+            graph_ui:
+            - mori/graph-ui/**
+            - .github/workflows/ci-test.yaml
             jiyuu_mori:
             - mori/jiyuu-mori/**
             - mori/src/**/*.rs
@@ -240,6 +244,35 @@ jobs:
           home="$(mktemp -d)"
           env -i PATH="$PATH" HOME="$home" TMPDIR="$RUNNER_TEMP" bun test
         if: needs.changes.outputs.tg_sai == 'true'
+    needs: changes
+  # The package build bundles the graph UI without type checking it, so a
+  # type error fails here and not in the Mori binary builds.
+  mori-graph-ui:
+    name: Mori Graph UI typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Unaffected project
+        if: needs.changes.outputs.graph_ui != 'true'
+        run: echo "No relevant changes; check completed successfully."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.graph_ui == 'true'
+        with:
+          persist-credentials: false
+      - name: Install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.3
+        if: needs.changes.outputs.graph_ui == 'true'
+      - name: Install graph UI dependencies
+        working-directory: mori/graph-ui
+        run: bun install --frozen-lockfile
+        if: needs.changes.outputs.graph_ui == 'true'
+      - name: Typecheck the graph UI
+        working-directory: mori/graph-ui
+        run: |
+          bun check
+          bun check -p tsconfig.node.json
+        if: needs.changes.outputs.graph_ui == 'true'
     needs: changes
   mdtoc-test:
     if: github.event_name != 'schedule'
