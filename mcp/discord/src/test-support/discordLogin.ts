@@ -15,7 +15,7 @@ Client.prototype.login = async function (token) {
   )
   if (process.env.FIXTURE_LOGIN_FAIL)
     throw Error(`fixture login rejected ${token}`)
-  await new Promise<void>((resolve) => process.once("SIGUSR1", resolve))
+  if (!process.env.FIXTURE_AUTO_READY) await new Promise<void>((resolve) => process.once("SIGUSR1", resolve))
   this.ws.status = Status.Ready
   const shard = { status: Status.Ready } satisfies Pick<
     WebSocketShard,

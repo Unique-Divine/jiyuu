@@ -128,10 +128,29 @@ to check the profile, then remove the old token from your client configuration.
 
 Run `--setup` in a private terminal and enter the bot token at the hidden
 prompt. If the npm helper is missing, Discord checks PATH and then downloads and verifies the pinned Jiyuu binary. Discord uses the npm [`encrypt-secrets`](../../encrypt-secrets) helper to load
-the token from the encrypted profile. The `discord_login` tool reconnects
-using that profile.
+the token from the encrypted profile. The `discord_login` tool is available in standalone mode.
 
-### Stdio Transport
+### Shared Stdio Transport
+
+The plain command `bunx @uniquedivine/mcp-discord@latest` starts a lightweight
+stdio relay. The relay starts or attaches to one daemon per encrypted profile
+through `${BOKU_HOME:-$HOME/.boku}/discord-mcp/run/mcp.sock`. The daemon owns
+the Discord gateway connection. Multiple relay processes in a process monitor
+are expected. They share the daemon's client and credentials.
+
+The command `--transport stdio` uses the same relay. Run `--standalone` to
+restore the previous per-chat behavior, including runtime login. Run
+`--doctor` to inspect the profile and service. Starting `serve` directly runs
+the private daemon; ordinary clients do not need this command.
+
+Restart chats running older standalone releases once after upgrading.
+A newer relay replaces an older detached daemon after active calls finish.
+If the drain takes too long, the upgrade is deferred. A lost tool response
+may have executed, so check Discord before retrying a write.
+
+See [shared service ADR](docs/adr/01-shared-service.md) for lifecycle details.
+
+### Stdio Configuration
 
 `src/index.ts` is the stdio entrypoint for command-based MCP clients. From a
 source checkout:
@@ -160,12 +179,16 @@ bun --no-env-file x @uniquedivine/mcp-discord@latest --transport http --shared -
 ```
 
 Point clients at `http://127.0.0.1:8123/mcp`. All HTTP sessions share one
-Discord client and bot identity. The shared process loads the encrypted
+Discord client and bot identity. The same process also accepts private Unix socket relays. The shared process loads the encrypted
 profile and omits `discord_login`. `GET /healthz` returns 200 when
 the Discord client is ready and 503 while it is connecting or disconnected.
 When systemd supplies a valid `INVOCATION_ID`, readiness responses include
 `X-Discord-MCP-Invocation-ID` so the service manager can identify the instance.
 An initial login failure exits with an error so a service manager can retry.
+
+For a legacy systemd HTTP-only deployment, upgrade the service package and restart
+the unit before connecting the relay. The package respects an enabled
+`mcp-discord.service` for the default profile.
 
 Shared HTTP only binds to loopback and trusts local processes. Anyone who
 can reach the port can call tools with the bot's permissions, including
