@@ -827,6 +827,8 @@ jobs:
       - name: Run candidate grammar and extraction suites
         id: mori-native-baseline
         working-directory: mori
+        env:
+          CBM_TEST_PARALLEL_SUITES: '1'
         run: |
           set -o pipefail
           just test-native 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
@@ -846,6 +848,13 @@ jobs:
           --arch "$MORI_ARCH" --outcome "$BASELINE_OUTCOME"
           --baseline-suites "$(just --justfile mori/justfile --evaluate default_suites)"
           --log "$RUNNER_TEMP/mori-native-baseline.log"
+      - name: Upload failed candidate suite logs
+        if: failure() && steps.mori-native-baseline.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mori-native-failures-${{ matrix.arch }}
+          path: mori/build/c/test-logs/failed
+          if-no-files-found: ignore
       - name: Run Rust, JVM, and C# documentation-link suites
         working-directory: mori
         run: scripts/test.sh --suites "doc_mentions_rs doc_mentions_jvm doc_mentions"

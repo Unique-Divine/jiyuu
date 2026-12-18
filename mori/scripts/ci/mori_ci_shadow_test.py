@@ -2,7 +2,7 @@ import argparse
 import subprocess
 
 import pytest
-from mori_ci_shadow import exact_diff, report, select
+from mori_ci_shadow import exact_diff, observe, report, select
 
 BASELINE = frozenset(
     {"edge_types_probe", "pipeline", "pipeline_frozen", "doclinks", "httpd"}
@@ -112,3 +112,23 @@ def test_detects_failure_outside_focused_subset(merge_checkout, tmp_path):
     assert result["comparison_complete"] is True
     log.write_text("could not link candidate\n")
     assert report(args)["comparison_complete"] is False
+
+
+@pytest.mark.parametrize("rc, failures, expected", [(0, 0, []), (1, 2, ["httpd", "httpd"]), (124, 0, ["httpd"])])
+def test_parallel_results(rc, failures, expected):
+    row = f"httpd rc={rc} pass=15 fail={failures} skip=2 secs=5"
+    log = (
+        "=== parallel test run: 2 of 2 suites (shard 1/1, 1 serial-tail), 4 jobs ===\n"
+        "  doclinks rc=0 pass=3813 fail=0 skip=0 secs=1\n"
+        f"  {row}\n"
+        f"── 8 slowest suites ──\n{row}\n{row}\n"
+        f"  3828 passed, {failures} failed, 2 skipped  (2 selected suites, 4 jobs; selection {'a' * 64})\n"
+    )
+    observed = observe(log, frozenset({"httpd", "doclinks"}))
+    assert observed.seen == {"httpd", "doclinks"}
+    assert observed.failed == expected
+    assert observed.totals == (3828, failures, 2)
+    # A repetition in the actual scheduler stream or a missing result makes
+    # the comparison incomplete even if a summary was printed.
+    assert observe(log.replace(f"  {row}\n", f"  {row}\n  {row}\n"), BASELINE).totals is None
+    assert observe(log.replace(f"  {row}\n", ""), BASELINE).totals is None
