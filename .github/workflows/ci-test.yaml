@@ -746,10 +746,12 @@ jobs:
       - name: Compute cache keys
         id: keys
         run: |
-          echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)" >> "$GITHUB_OUTPUT"
-          echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
-          echo "source=$(git rev-parse HEAD:mori)" >> "$GITHUB_OUTPUT"
-          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          {
+            echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)"
+            echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)"
+            echo "source=$(git ls-tree HEAD mori Cargo.lock Cargo.toml .cargo .github/workflows/ci-test.yaml | sha256sum | cut -d' ' -f1)"
+            echo "image=${ImageVersion:-unknown}"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -975,10 +977,12 @@ jobs:
       - name: Compute cache keys
         id: keys
         run: |
-          echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)" >> "$GITHUB_OUTPUT"
-          echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
-          echo "source=$(git rev-parse HEAD:mori)" >> "$GITHUB_OUTPUT"
-          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          {
+            echo "grammars=$(jq -r .sha256 mori/grammars.lock.json)"
+            echo "cc=$(gcc -dumpmachine)-gcc$(gcc -dumpfullversion)"
+            echo "source=$(git ls-tree HEAD mori Cargo.lock Cargo.toml .cargo .github/workflows/ci-test.yaml | sha256sum | cut -d' ' -f1)"
+            echo "image=${ImageVersion:-unknown}"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
