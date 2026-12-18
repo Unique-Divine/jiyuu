@@ -70,13 +70,81 @@ jobs:
         name: Install build dependencies (macOS)
         if: fromJSON(inputs.platform).goos == 'darwin'
         run: command -v zstd || brew install zstd
+      - name: Identify grammar archive
+        id: grammar-key
+        run: echo "sha256=$(jq -r .sha256 grammars.lock.json)" >> "$GITHUB_OUTPUT"
       - name: Cache grammar archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
-          key: mori-grammars-${{ hashFiles('mori/grammars.lock.json') }}
+          key: mori-grammars-${{ steps.grammar-key.outputs.sha256 }}
       - name: Fetch grammars
         run: bun scripts/grammars-fetch.ts
+      - name: Install compiler cache
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            command -v ccache || sudo apt-get install -y ccache
+          else
+            command -v ccache || brew install ccache
+          fi
+      - name: Identify release build caches
+        id: build-keys
+        run: |
+          set -euo pipefail
+          # Cargo also builds native dependencies against the runner's SDK.
+          toolchain="$( {
+            rustc -vV
+            "$CC" --version
+            "$CXX" --version
+            printf '%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+            if [[ "$RUNNER_OS" == macOS ]]; then xcrun --show-sdk-version; fi
+          } | shasum -a 256 | cut -d' ' -f1)"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+          echo "ui=$(git rev-parse HEAD:mori/graph-ui)-$(bun --version)-$(node --version)" >> "$GITHUB_OUTPUT"
+      - name: Restore native compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/mori-release-ccache
+          key: mori-release-ccache-${{ env.RUST_TARGET }}-${{ steps.build-keys.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mori-release-ccache-${{ env.RUST_TARGET }}-${{ steps.build-keys.outputs.toolchain }}-
+            mori-release-ccache-${{ env.RUST_TARGET }}-
+      # Cache dependencies, but rebuild the candidate and its native link.
+      - name: Cache Cargo downloads and release compilation
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            ~/.cargo/git/db
+            target/release
+            target/${{ env.RUST_TARGET }}/release
+            !target/**/release/build/jiyuu-mori*
+            !target/**/release/build/mori-native-sys*
+            !target/**/release/.fingerprint/jiyuu-mori-*
+            !target/**/release/.fingerprint/mori-native-sys-*
+            !target/**/release/deps/mori-*
+            !target/**/release/deps/libjiyuu_mori*
+            !target/**/release/deps/libmori_native_sys*
+            !target/**/release/mori
+            !target/**/release/libjiyuu_mori.rlib
+          key: mori-release-cargo-${{ env.RUST_TARGET }}-${{ steps.build-keys.outputs.toolchain }}-${{ hashFiles('Cargo.lock', '.github/workflows/mori-package-target.yml') }}-${{ inputs.source_sha }}-${{ inputs.version }}
+          restore-keys: |
+            mori-release-cargo-${{ env.RUST_TARGET }}-${{ steps.build-keys.outputs.toolchain }}-${{ hashFiles('Cargo.lock', '.github/workflows/mori-package-target.yml') }}-
+      - name: Cache Bun downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: mori-release-bun-${{ env.RUST_TARGET }}-${{ hashFiles('mori/graph-ui/bun.lock') }}
+      - name: Cache built UI and its build inventory
+        id: ui-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mori/graph-ui/dist
+            mori/graph-ui/.vite/license-build.json
+          key: mori-release-ui-${{ env.RUST_TARGET }}-${{ steps.build-keys.outputs.toolchain }}-${{ steps.build-keys.outputs.ui }}
       # Cargo's build.rs links the libmori-c archive whole. MORI_WITH_UI=1
       # embeds the graph UI, as scripts/build.sh --with-ui does.
       # Linux links glibc statically (+crt-static), like the C release's
@@ -85,16 +153,22 @@ jobs:
       - name: Build mori
         env:
           MORI_WITH_UI: "1"
+          MORI_REUSE_UI: ${{ steps.ui-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          CCACHE_COMPILERCHECK: content
         run: |
           set -euo pipefail
           export CFLAGS_EXTRA="-DCBM_VERSION=\"\\\"$VERSION\\\"\""
           MORI_MAKE_JOBS="$(getconf _NPROCESSORS_ONLN)"
           export MORI_MAKE_JOBS
+          export CCACHE_DIR="$HOME/.cache/mori-release-ccache"
+          export CC="ccache $CC" CXX="ccache $CXX"
+          ccache --zero-stats
           if [[ "$RUNNER_OS" == Linux ]]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
           fi
           cargo build --release --locked --features c-backend \
             --target "$RUST_TARGET" --manifest-path jiyuu-mori/Cargo.toml
+          ccache --show-stats
           archive_members="$(ar t build/mori-rs/libmori-c.a)"
           if grep -Fxq index_drivers_reference.o <<< "$archive_members"; then
             echo "::error::release archive includes the retired C index drivers"

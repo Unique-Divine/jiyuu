@@ -14,7 +14,9 @@
 //!   objects compile once).
 //! - `MORI_MAKE_JOBS`: make parallelism (default 4).
 //! - `MORI_WITH_UI=1`: link the graph UI (make `LIBMORI_WITH_UI=1`, which
-//!   builds `graph-ui` with npm).
+//!   builds `graph-ui` with Bun).
+//! - `MORI_REUSE_UI=1`: release CI may reuse an exact cached UI build after
+//!   its inventory is verified against the installed dependencies.
 //! - `CC`, `CXX`, `CFLAGS_EXTRA`, `TEST_SEAMS`: passed to make as
 //!   `scripts/build.sh` would.
 //!

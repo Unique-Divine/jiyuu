@@ -17,6 +17,10 @@ on:
         description: Populate the three preview C reference caches on main
         type: boolean
         default: false
+      full_preview:
+        description: Build all four platforms in a branch dry run
+        type: boolean
+        default: false
       daily_check:
         description: Run the four daily checks on main without filing issues
         type: boolean
@@ -63,14 +67,15 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           PREWARM_ORACLE: ${{ inputs.prewarm_oracle }}
           DAILY_CHECK: ${{ inputs.daily_check }}
+          FULL_PREVIEW: ${{ inputs.full_preview }}
         run: |
           set -euo pipefail
-          plan="$(bun scripts/release.ts plan "$EVENT_NAME" "$REF" "$GITHUB_REPOSITORY" "$DRY_RUN" "$PREWARM_ORACLE" "$DAILY_CHECK")"
+          plan="$(bun scripts/release.ts plan "$EVENT_NAME" "$REF" "$GITHUB_REPOSITORY" "$DRY_RUN" "$PREWARM_ORACLE" "$DAILY_CHECK" "$FULL_PREVIEW")"
           sha="$(git rev-parse HEAD)"
           {
             jq -r 'to_entries[] | "\(.key)=\(.value | if type == "string" then . else tojson end)"' <<< "$plan"
             echo "source_sha=$sha"
-            jq -r --arg sha "$sha" '"artifact=mori\(if .mode == "preview" then "-preview" else "" end)-\(.version)-\($sha)"' <<< "$plan"
+            jq -r --arg sha "$sha" '"artifact=mori\(if (.mode | startswith("preview")) then "-preview" else "" end)-\(.version)-\($sha)"' <<< "$plan"
           } >> "$GITHUB_OUTPUT"
           jq -r '"Mori \(.version), mode \(.mode), publish \(.publish)"' <<< "$plan" >> "$GITHUB_STEP_SUMMARY"
 

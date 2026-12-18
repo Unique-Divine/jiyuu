@@ -18,6 +18,7 @@ pub fn build() {
     println!("cargo:rerun-if-env-changed=MORI_C_BUILD_DIR");
     println!("cargo:rerun-if-env-changed=MORI_MAKE_JOBS");
     println!("cargo:rerun-if-env-changed=MORI_WITH_UI");
+    println!("cargo:rerun-if-env-changed=MORI_REUSE_UI");
     if let Err(message) = build_and_link() {
         panic!("mori-native-sys build.rs: {message}");
     }
@@ -55,7 +56,12 @@ fn build_and_link() -> Result<(), String> {
             "graph-ui/src",
             "graph-ui/index.html",
             "graph-ui/package.json",
-            "graph-ui/package-lock.json",
+            "graph-ui/bun.lock",
+            "graph-ui/tools/license-build-inventory.ts",
+            "graph-ui/stubs",
+            "graph-ui/vendor",
+            "scripts/embed-frontend.sh",
+            "scripts/ui_browser_licenses.py",
             "graph-ui/vite.config.ts",
             "graph-ui/tsconfig.json",
             "graph-ui/tsconfig.node.json",
