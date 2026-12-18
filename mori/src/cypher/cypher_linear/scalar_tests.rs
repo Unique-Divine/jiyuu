@@ -32,6 +32,7 @@ struct NativeBudget {
 
 unsafe extern "C" {
     fn cbm_store_open_memory() -> *mut c_void;
+    fn cbm_store_generation_advance(store: *mut c_void) -> c_int;
     fn cbm_store_get_db(store: *mut c_void) -> *mut sqlite3;
     fn cbm_store_dump_to_file(store: *mut c_void, path: *const c_char) -> c_int;
     fn cbm_store_close(store: *mut c_void);
@@ -123,6 +124,8 @@ impl GraphFixture {
     pub(crate) fn new(project: &str) -> Self {
         let store = NativeStore(unsafe { cbm_store_open_memory() });
         assert!(!store.0.is_null());
+        // Seed one cursor generation shared by every snapshot of this graph.
+        assert_eq!(unsafe { cbm_store_generation_advance(store.0) }, 0);
         let fixture = Self {
             // SAFETY: The store owns this handle and outlives the connection.
             connection: unsafe {
