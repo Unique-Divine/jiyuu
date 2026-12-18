@@ -39,11 +39,29 @@ with-c-reference +COMMAND:
   fi
   "$@"
 
-# Install the candidate's grammars first. MORI_MAKE_JOBS defaults to 4.
-# Check the Rust-linked binary against the pinned C reference.
+# Check the Rust-linked binary against the pinned C reference after installing grammars (MORI_MAKE_JOBS defaults to 4).
 check-linked:
   cargo clippy --locked --all-targets --features c-backend -- -D warnings
   just with-c-reference cargo test --locked --all-targets --features c-backend
+
+# CI shard for every linked target except the GraphQL integration binary.
+check-linked-rest:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  cargo clippy --locked --all-targets --features c-backend -- -D warnings
+  tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+    .packages[] | select(.name == "jiyuu-mori") | .targets[] |
+    select(.kind == ["test"] and .name != "graphql_relink") | .name
+  ')"
+  args=(--lib --bins --examples --benches)
+  while IFS= read -r target; do
+    args+=(--test "$target")
+  done <<< "$tests"
+  just with-c-reference cargo test --locked --features c-backend "${args[@]}"
+
+# CI shard for the complete GraphQL integration binary.
+check-linked-graphql:
+  just with-c-reference cargo test --locked --features c-backend --test graphql_relink
 
 # Compare the debug mori CLI with the pinned C reference.
 parity:

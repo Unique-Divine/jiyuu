@@ -770,8 +770,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
           restore-keys: |
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
@@ -827,6 +830,8 @@ jobs:
       - name: Run candidate grammar and extraction suites
         id: mori-native-baseline
         working-directory: mori
+        env:
+          CBM_TEST_PARALLEL_SUITES: '1'
         run: |
           set -o pipefail
           just test-native 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
@@ -846,6 +851,13 @@ jobs:
           --arch "$MORI_ARCH" --outcome "$BASELINE_OUTCOME"
           --baseline-suites "$(just --justfile mori/justfile --evaluate default_suites)"
           --log "$RUNNER_TEMP/mori-native-baseline.log"
+      - name: Upload failed candidate suite logs
+        if: failure() && steps.mori-native-baseline.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mori-native-failures-${{ matrix.arch }}
+          path: mori/build/c/test-logs/failed
+          if-no-files-found: ignore
       - name: Run Rust, JVM, and C# documentation-link suites
         working-directory: mori
         run: scripts/test.sh --suites "doc_mentions_rs doc_mentions_jvm doc_mentions"
@@ -940,13 +952,14 @@ jobs:
   # cache.
   jiyuu-mori-linked:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori_linked == 'true'
-    name: jiyuu-mori linked / ${{ matrix.arch }}
+    name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
+        shard: [rest, graphql]
     env:
       CCACHE_MAXSIZE: 1G
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
@@ -978,6 +991,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
+          key: ${{ matrix.shard == 'graphql' && 'graphql' || '' }}
           cache-bin: false
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
@@ -1008,8 +1022,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
           restore-keys: |
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-${{ steps.keys.outputs.grammars }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-rs-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
@@ -1047,14 +1064,19 @@ jobs:
           reference="$RUNNER_TEMP/mori-test-c-reference"
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
-      - &reference-save
-        name: Save the verified C test reference
-        if: steps.c-cache.outputs.cache-hit != 'true'
+      # Both shards verify the reference. The rest shard publishes shared caches.
+      - name: Save the verified C test reference
+        if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *reference-cache
       - name: Check linked
-        run: just --justfile mori/jiyuu-mori/justfile check-linked
+        if: matrix.shard == 'rest'
+        run: just --justfile mori/jiyuu-mori/justfile check-linked-rest
+      - name: Check linked GraphQL
+        if: matrix.shard == 'graphql'
+        run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
       - name: Verify replay harness against the pinned C reference
+        if: matrix.shard == 'rest'
         working-directory: mori
         run: |
           set -euo pipefail
@@ -1062,15 +1084,17 @@ jobs:
           python3 -I parity/parity.py ci "${args[@]}"
           python3 -I parity/parity.py ci "${args[@]}" --corrupt all
       - name: CLI parity
+        if: matrix.shard == 'rest'
         run: just --justfile mori/jiyuu-mori/justfile parity
       # The linked job covers every path that previously triggered the Mori
       # PR smoke. Cargo-only changes still report the check without gating.
       - name: Smoke-test the linked candidate
+        if: matrix.shard == 'rest'
         id: linked-smoke
         continue-on-error: ${{ github.event_name == 'push' || needs.changes.outputs.mori != 'true' }}
         run: mori/scripts/smoke-built-binary.sh "$PWD/target/debug/mori"
       - name: Report linked smoke result
-        if: always()
+        if: always() && matrix.shard == 'rest'
         env:
           ARCH: ${{ matrix.arch }}
           SMOKE_RESULT: ${{ steps.linked-smoke.outcome }}
@@ -1079,6 +1103,7 @@ jobs:
             "$ARCH" "$SMOKE_RESULT" >> "$GITHUB_STEP_SUMMARY"
       # The release reference includes the accepted GraphQL fixture behavior.
       - name: Public graph and tool replay
+        if: matrix.shard == 'rest'
         env:
           GH_TOKEN: ${{ github.token }}
           ARCH: ${{ matrix.arch }}
@@ -1105,7 +1130,7 @@ jobs:
       # Dispatches can reuse caches on the same branch for warm measurements.
       # Main runs populate caches visible to unrelated PRs.
       - name: Save updated compiler cache
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'rest' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
@@ -1131,7 +1156,10 @@ jobs:
       - *reference-key
       - *reference-restore
       - *reference-ensure
-      - *reference-save
+      - name: Save the verified C test reference
+        if: steps.c-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *reference-cache
   # Publish jobs, one per distributable package. Each runs only on a push to
   # main after the tests pass, and only when its package changed and npm
   # doesn't have its version yet. Releases use npm trusted publishing (OIDC):

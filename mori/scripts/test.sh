@@ -51,6 +51,8 @@ Make passthrough (VAR=VAL, forwarded verbatim):
 
 Environment:
   CBM_TEST_SEQUENTIAL=1   Single-process runner instead of the parallel harness.
+  CBM_TEST_PARALLEL_SUITES=1  Run the explicit --suites list through the parallel
+                             harness. Used by candidate CI only.
   CBM_RUN_HANG_TEST=1     Opt-in C++ index-hang regression (#410, needs prod).
   CBM_NO_CCACHE=1         Disable the content-verified compiler cache.
   CBM_TEST_SHARD/_LEG     Set by CI's sharded legs; leave unset locally.
@@ -263,6 +265,19 @@ if [ -n "$SUITES" ]; then
     echo "=== test.sh: ITERATION mode — suites: $SUITES (incremental build) ==="
     make -j"$NPROC" -f Makefile.cbm "$BUILD_DIR/test-runner" ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"}
     assert_test_runner_build_config "$BUILD_DIR/test-runner" "$EXPECTED_SANITIZED"
+    if [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ]; then
+        # Candidate CI must run the whole explicit list without inherited filters.
+        if [[ -n "${CBM_TEST_ONLY:-}${CBM_TEST_ONLY_FILE:-}${CBM_TEST_SELECTION_DIR:-}${CBM_TEST_SELECTION_OPTIONAL:-}${CBM_TEST_SHARD:-}${MORI_GRAPHQL_FIXTURE_WITNESS:-}" ]]; then
+            echo "FAIL: parallel --suites cannot be combined with test filters, sharding or the GraphQL witness" >&2
+            exit 1
+        fi
+        selection=$(mktemp)
+        trap 'rm -f "$selection"' EXIT
+        # shellcheck disable=SC2086 # split the explicit suite list into selection tokens
+        printf '%s\n' $SUITES > "$selection"
+        CBM_TEST_SELECTION_FILE="$selection" bash scripts/run-tests-parallel.sh "$BUILD_DIR/test-runner"
+        exit "$?"
+    fi
     # shellcheck disable=SC2086  # suite list is deliberately word-split
     "$BUILD_DIR/test-runner" $SUITES
     exit "$?"
