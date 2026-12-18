@@ -75,6 +75,7 @@ export function isDiscordReady(client: Client): boolean {
 }
 
 export class DiscordMCPServer {
+  activeCalls = 0
   private toolContext: ReturnType<typeof createToolContext>
   private clientStatusInterval: NodeJS.Timeout | null = null
 
@@ -85,8 +86,10 @@ export class DiscordMCPServer {
       "discord",
       fileURLToPath(new URL("..", import.meta.url)),
       ["DISCORD_"],
+      { details: () => ({ executionMode: this.shared ? "shared" : "standalone", daemonPid: process.pid, daemonVersion: this.mcpInfo.identity.version, ready: isDiscordReady(this.client) }) },
     ),
     private shared = false,
+    private draining = () => false,
   ) {
     this.toolContext = createToolContext(client)
   }
@@ -120,11 +123,17 @@ export class DiscordMCPServer {
     // Handle tool execution requests. The first successful result after the
     // background update check finds a newer release carries a one-line notice.
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      if (this.draining()) return { isError: true, content: [{ type: "text", text: "Discord MCP is draining. Retry after reconnecting." }] }
+      this.activeCalls++
+      try {
       const result =
         request.params.name === MCP_INFO_TOOL.name
           ? await this.mcpInfo.callTool()
           : await this.callTool(request)
       return withUpdateNotice(result, this.mcpInfo.notifier)
+      } finally {
+        this.activeCalls--
+      }
     })
     return server
   }
