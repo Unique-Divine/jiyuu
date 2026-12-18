@@ -25,27 +25,28 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      typescript: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.typescript == 'true' }}
-      tg_sai: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tg_sai == 'true' }}
-      ts_jiyuu: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
-      ts_bash: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_bash == 'true' }}
-      mdtoc: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mdtoc == 'true' }}
-      ctxcat: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ctxcat == 'true' }}
-      gocovmerge: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
-      tmux_watch: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
-      gh_rev: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
-      jiyuu_abi: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
-      evolve_sqlite: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.evolve_sqlite == 'true' }}
-      discord: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.discord == 'true' }}
-      slack: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.slack == 'true' }}
-      telegram: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.telegram == 'true' }}
-      python_mcp: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_mcp == 'true' }}
-      python_tg: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_tg == 'true' }}
-      mcp_manifest: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
+      typescript: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.typescript == 'true' }}
+      tg_sai: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.tg_sai == 'true' }}
+      ts_jiyuu: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
+      ts_bash: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_bash == 'true' }}
+      mdtoc: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mdtoc == 'true' }}
+      ctxcat: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ctxcat == 'true' }}
+      gocovmerge: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
+      tmux_watch: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
+      gh_rev: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
+      jiyuu_abi: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
+      evolve_sqlite: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.evolve_sqlite == 'true' }}
+      discord: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.discord == 'true' }}
+      slack: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.slack == 'true' }}
+      telegram: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.telegram == 'true' }}
+      python_mcp: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_mcp == 'true' }}
+      python_tg: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_tg == 'true' }}
+      mcp_manifest: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
       mori: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori == 'true' }}
+      mori_scripts: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_scripts == 'true' }}
       mori_makefile: ${{ steps.paths.outputs.mori_makefile }}
       graph_ui: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.graph_ui == 'true' }}
-      jiyuu_mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
+      jiyuu_mori: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
       mori_linked: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_linked == 'true' }}
       mori_heavy: >-
         ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
@@ -58,9 +59,9 @@ jobs:
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
             '["arm64","x64"]' || '["arm64"]' }}
     steps:
-      - name: Use the full Mori suites on the daily run
+      - name: Use full CI on the daily run
         if: github.event_name == 'schedule'
-        run: echo "Running Mori C and linked Rust on Ubuntu x64."
+        run: echo "Running all project checks, with Mori C and linked Rust on Ubuntu x64."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'schedule'
         with:
@@ -81,6 +82,10 @@ jobs:
             - mcp/scripts/**
             - mori/scripts/**
             - mori/grammars.lock.json
+            - mori/site-manifest.json
+            - mori/VERSION
+            - .github/workflows/mori-release.yml
+            - .github/workflows/mori-package-target.yml
             - package.json
             - bun.lock
             - bun.lockb
@@ -125,6 +130,7 @@ jobs:
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             - justfile
             evolve_sqlite:
@@ -132,18 +138,21 @@ jobs:
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             jiyuu_abi:
             - jiyuu-abi/**
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             gh_rev:
             - gh-rev/**
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             - justfile
             discord:
@@ -188,6 +197,20 @@ jobs:
             - mori/**
             - .github/workflows/ci-test.yaml
             - justfile
+            mori_scripts:
+            - mori/scripts/**
+            - mori/grammars.lock.json
+            - mori/site-manifest.json
+            - mori/VERSION
+            - .github/workflows/mori-release.yml
+            - .github/workflows/mori-package-target.yml
+            - package.json
+            - bun.lock
+            - bun.lockb
+            - tsconfig.json
+            - bunfig.toml
+            - .github/workflows/ci-test.yaml
+            - justfile
             mori_makefile:
             - mori/Makefile.cbm
             graph_ui:
@@ -197,9 +220,11 @@ jobs:
             - mori/jiyuu-mori/**
             - mori/src/**/*.rs
             - mori/internal/cbm/**/*.rs
+            - mori/tests/fixtures/**
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             - justfile
             mori_linked:
@@ -207,10 +232,10 @@ jobs:
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
+            - rustfmt.toml
             - .github/workflows/ci-test.yaml
             - justfile
   test:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -237,7 +262,7 @@ jobs:
       - name: Test Mori grammar scripts
         working-directory: mori
         run: bun test scripts
-        if: needs.changes.outputs.typescript == 'true'
+        if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test tg-sai
         working-directory: ts-pkg/tg-sai
         run: |
@@ -248,6 +273,7 @@ jobs:
   # The package build bundles the graph UI without type checking it, so a
   # type error fails here and not in the Mori binary builds.
   mori-graph-ui:
+    if: needs.changes.outputs.graph_ui == 'true'
     name: Mori Graph UI typecheck
     runs-on: ubuntu-latest
     steps:
@@ -275,7 +301,6 @@ jobs:
         if: needs.changes.outputs.graph_ui == 'true'
     needs: changes
   mdtoc-test:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -300,7 +325,7 @@ jobs:
         working-directory: mdtoc
     needs: changes
   go-tools:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.ctxcat == 'true' || needs.changes.outputs.gocovmerge == 'true'
     runs-on: ubuntu-latest
     needs: changes
     steps:
@@ -327,7 +352,7 @@ jobs:
         working-directory: gocovmerge
         run: go test ./...
   tmux-agent-watch:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.tmux_watch == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -356,7 +381,7 @@ jobs:
         run: just --justfile tmux-agent-watch/justfile test
     needs: changes
   evolve-sqlite:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.evolve_sqlite == 'true'
     runs-on: ubuntu-latest
     steps:
       - if: needs.changes.outputs.evolve_sqlite != 'true'
@@ -376,7 +401,7 @@ jobs:
         run: just --justfile evolve-sqlite/justfile check
     needs: changes
   jiyuu-abi:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.jiyuu_abi == 'true'
     runs-on: ubuntu-latest
     steps:
       - if: needs.changes.outputs.jiyuu_abi != 'true'
@@ -396,7 +421,7 @@ jobs:
         run: just --justfile jiyuu-abi/justfile check
     needs: changes
   gh-rev:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.gh_rev == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -419,7 +444,7 @@ jobs:
         run: just --justfile gh-rev/justfile check
     needs: changes
   discord:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.discord == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -453,7 +478,7 @@ jobs:
         if: needs.changes.outputs.discord == 'true'
     needs: changes
   slack:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.slack == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -491,7 +516,7 @@ jobs:
         if: needs.changes.outputs.slack == 'true'
     needs: changes
   telegram:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.telegram == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -535,7 +560,7 @@ jobs:
   # Site manifests feed the MCP pages on uniquedivine.com. Listing Telegram's
   # tools imports the package, so this job needs its locked uv environment.
   mcp-manifest:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.mcp_manifest == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -563,7 +588,8 @@ jobs:
         if: needs.changes.outputs.mcp_manifest == 'true'
     needs: changes
   python-typecheck:
-    if: github.event_name != 'schedule'
+    # Telegram publishing also depends on this matrix, including helper-only changes.
+    if: needs.changes.outputs.python_mcp == 'true' || needs.changes.outputs.python_tg == 'true' || needs.changes.outputs.telegram == 'true'
     name: Python types / ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -784,7 +810,7 @@ jobs:
     needs: changes
   # Pure-Rust checks for crate jiyuu-mori: no C toolchain, no grammars.
   jiyuu-mori:
-    if: github.event_name != 'schedule'
+    if: needs.changes.outputs.jiyuu_mori == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
