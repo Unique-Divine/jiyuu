@@ -105,6 +105,17 @@ gh run view "$run" --repo Unique-Divine/jiyuu \
 The command prints the run URL on success and exits nonzero if the receipt
 is missing a passing suite or the run metadata differs.
 
+For paired cache benchmarks, use a fresh `cache_namespace` value on the
+first manual dispatch. Repeat the dispatch on the identical head with that
+same value. The namespace isolates the grammar archive, native compiler,
+C reference, Cargo and Rust compiler caches from ordinary CI. Runner images
+and dependency setup actions may still have their own pre-existing caches.
+
+```sh
+gh workflow run ci-test.yaml --ref "$tip_branch" \
+  -f mori_both_arches=true -f cache_namespace="$benchmark_id"
+```
+
 ## Path-Managed Labels
 
 The table describes Jiyuu's [PR mappings](.github/labeler.yml). CI checks that

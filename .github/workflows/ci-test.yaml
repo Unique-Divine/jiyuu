@@ -9,6 +9,10 @@ name: CI
         description: Run Mori C and linked Rust on both Ubuntu architectures
         type: boolean
         default: false
+      cache_namespace:
+        description: Optional unique cache namespace for paired cold/warm benchmarks
+        type: string
+        default: ''
   schedule:
     - cron: '53 4 * * 1-6'
     - cron: '53 4 * * 0'
@@ -19,6 +23,8 @@ name: CI
 permissions:
   contents: read
   pull-requests: read
+env:
+  MORI_CACHE_NAMESPACE: ${{ inputs.cache_namespace && format('benchmark-{0}-', inputs.cache_namespace) || '' }}
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'ci' }}
   cancel-in-progress: ${{ ! (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
@@ -61,6 +67,11 @@ jobs:
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
             '["arm64","x64"]' || '["arm64"]' }}
     steps:
+      - name: Validate benchmark cache namespace
+        if: inputs.cache_namespace != ''
+        env:
+          CACHE_NAMESPACE: ${{ inputs.cache_namespace }}
+        run: '[[ "$CACHE_NAMESPACE" =~ ^[a-zA-Z0-9_-]{1,64}$ ]]'
       - name: Use the full Mori suites on the daily run
         if: github.event_name == 'schedule'
         run: echo "Running the scheduled Mori C and linked Rust suites."
@@ -375,6 +386,7 @@ jobs:
         if: needs.changes.outputs.tmux_watch == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - if: needs.changes.outputs.tmux_watch == 'true'
         name: Install just
@@ -408,6 +420,7 @@ jobs:
         if: needs.changes.outputs.evolve_sqlite == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - uses: extractions/setup-just@v3
         if: needs.changes.outputs.evolve_sqlite == 'true'
@@ -433,6 +446,7 @@ jobs:
         if: needs.changes.outputs.jiyuu_abi == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - uses: extractions/setup-just@v3
         if: needs.changes.outputs.jiyuu_abi == 'true'
@@ -459,6 +473,7 @@ jobs:
         if: needs.changes.outputs.gh_rev == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - if: needs.changes.outputs.gh_rev == 'true'
         name: Install just
@@ -712,13 +727,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - name: Install sccache for Rust compilation
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.21.0
       - name: Enable Rust compiler cache
+        env:
+          CACHE_NAMESPACE: ${{ inputs.cache_namespace }}
         run: |
+          if [[ -n "$CACHE_NAMESPACE" ]]; then
+            printf 'SCCACHE_GHA_VERSION=benchmark-%s\n' "$CACHE_NAMESPACE" >> "$GITHUB_ENV"
+          fi
           printf '%s\n' SCCACHE_GHA_ENABLED=true RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
@@ -731,18 +752,18 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
-          key: mori-grammars-${{ steps.keys.outputs.grammars }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Both jobs share a compiler, grammar, and Makefile prefix.
       - name: Restore compiler cache
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
-            mori-ccache-${{ steps.keys.outputs.cc }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
       - name: Fetch grammars
         run: just --justfile mori/justfile grammars
       - name: Reset compiler cache statistics
@@ -878,6 +899,7 @@ jobs:
         if: needs.changes.outputs.jiyuu_mori == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - name: Install just
         if: needs.changes.outputs.jiyuu_mori == 'true'
@@ -944,6 +966,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
           cache-bin: false
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
@@ -956,18 +979,18 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
-          key: mori-grammars-${{ steps.keys.outputs.grammars }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Prefer a linked cache, then fall back to the common native prefix.
       - name: Restore compiler cache
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
-            mori-ccache-${{ steps.keys.outputs.cc }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
       - name: Fetch grammars
         run: just --justfile mori/justfile grammars
       - name: Reset compiler cache statistics
@@ -992,7 +1015,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &reference-cache
           path: ${{ runner.temp }}/mori-test-c-reference
-          key: mori-c-reference-${{ steps.c-oracle.outputs.key }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-c-reference-${{ steps.c-oracle.outputs.key }}
       - &reference-ensure
         name: Verify or build the frozen C test reference
         env:
