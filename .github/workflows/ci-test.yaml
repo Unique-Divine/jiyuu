@@ -15,7 +15,7 @@ jobs:
       matrix:
         arch: [arm64]
         shard: [rest]
-        mode: [serial, parallel]
+        mode: [4, 8]
         sample: [1, 2]
     env:
       CCACHE_MAXSIZE: 1G
@@ -122,17 +122,36 @@ jobs:
           reference="$RUNNER_TEMP/mori-test-c-reference"
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
+      - name: Install nextest
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-aarch64-unknown-linux-gnu.tar.gz -o nx.tgz
+          echo '991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80  nx.tgz' | sha256sum -c
+          mkdir nx
+          tar xzf nx.tgz -C nx cargo-nextest
+          echo "$RUNNER_TEMP/nx" >> "$GITHUB_PATH"
       - name: Check linked
-        if: matrix.shard == 'rest'
         working-directory: mori/jiyuu-mori
         env:
           CARGO_TERM_COLOR: never
-          MODE: ${{ matrix.mode }}
+          THREADS: ${{ matrix.mode }}
         run: |
+          set -euo pipefail
           nproc
-          cat /sys/fs/cgroup/cpu.max || true
-          ls -lh ../../target/debug/mori ../../target/debug/deps/*jiyuu_mori* || true
-          /usr/bin/time -v python3 ../../arm64_trial.py "$MODE"
+          mkdir -p "$RUNNER_TEMP/trial"
+          cargo clippy --locked --all-targets --features c-backend -- -D warnings
+          tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+            .packages[] | select(.name == "jiyuu-mori") | .targets[] |
+            select(.kind == ["test"] and .name != "graphql_relink") | .name
+          ')"
+          args=(--lib --bins --examples --benches)
+          while IFS= read -r target; do
+            args+=(--test "$target")
+          done <<< "$tests"
+          /usr/bin/time -v cargo nextest run --locked --features c-backend "${args[@]}" \
+            --test-threads "$THREADS" --no-fail-fast --status-level all --failure-output final \
+            2>&1 | tee "$RUNNER_TEMP/trial/nextest.log"
       - name: Save test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
