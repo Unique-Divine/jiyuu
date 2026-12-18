@@ -40,8 +40,8 @@ automation have separate workflows.
 
 ### Mori CI and Stack Landings
 
-A ready PR runs the affected Mori C and linked Rust suites on Ubuntu arm64.
-Routine pushes to `main` omit those two jobs. The daily Tests run at 04:53 UTC
+A ready PR runs the affected Mori C and two linked Rust shards on Ubuntu arm64.
+Routine pushes to `main` omit those jobs. The daily Tests run at 04:53 UTC
 runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
 against `main`. On Sundays it also runs ARM64 to refresh the compiler caches.
 On the other days a separate ARM64 job warms the frozen C reference.
@@ -71,9 +71,10 @@ its parts need separate review or can be understood more easily as separate PRs.
 
 4. Record the full run URL and verify that it succeeded on the exact tip.
    The latest attempt must show success for `Run candidate grammar and
-   extraction suites` in `Mori C / arm64` and `Check linked` in
-   `jiyuu-mori linked / arm64`. When both architectures were selected, check
-   the same jobs and steps for x64. Require successful job and step results.
+   extraction suites` in `Mori C / arm64`, `Check linked` in
+   `jiyuu-mori linked / arm64`, and `Check linked GraphQL` in
+   `jiyuu-mori linked GraphQL / arm64`. When both architectures were selected,
+   check the same jobs and steps for x64. Require successful job and step results.
    A skipped job or an unaffected-project result provides no test evidence.
    Check the base and the member heads again at landing. If they moved,
    update the candidate and its validation. Follow the usual review and
@@ -93,7 +94,8 @@ gh run view "$run" --repo Unique-Divine/jiyuu \
     select(all($arches[]; . as $arch |
       all(
         {job: ("Mori C / " + $arch), step: "Run candidate grammar and extraction suites"},
-        {job: ("jiyuu-mori linked / " + $arch), step: "Check linked"};
+        {job: ("jiyuu-mori linked / " + $arch), step: "Check linked"},
+        {job: ("jiyuu-mori linked GraphQL / " + $arch), step: "Check linked GraphQL"};
         . as $suite |
         any($run.jobs[]; .name == $suite.job and .conclusion == "success"
           and any(.steps[]; .name == $suite.step and .conclusion == "success"))
