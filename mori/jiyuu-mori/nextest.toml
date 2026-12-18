@@ -1,0 +1,9 @@
+[profile.mori-ci]
+test-threads = 8
+fail-fast = false
+status-level = "all"
+failure-output = "final"
+
+[profile.mori-ci.junit]
+path = "junit.xml"
+report-skipped = "ignored"
