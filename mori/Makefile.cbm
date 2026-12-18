@@ -1602,8 +1602,12 @@ libmori-c: $(LIBMORI_A)
 
 # The UI build uses neither Playwright browsers nor optional ONNX Runtime
 # native GPU packages. Browser inference uses onnxruntime-web.
+# Release CI opts into reuse only for an exact UI source and toolchain cache.
 frontend:
-	cd graph-ui && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL=skip bun install --frozen-lockfile && bun run build
+	cd graph-ui && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL=skip bun install --frozen-lockfile
+	@if [ "$(MORI_REUSE_UI)" = 1 ] && python3 scripts/ui_browser_licenses.py graph-ui; then \
+		echo "Reusing verified graph UI"; \
+	else cd graph-ui && bun run build; fi
 
 embed: frontend
 	scripts/embed-frontend.sh graph-ui/dist $(BUILD_DIR)/embedded
