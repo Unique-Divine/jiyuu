@@ -23,6 +23,9 @@ mod support;
 
 use cypher_linear::scalar_tests::GraphFixture;
 
+const MCP_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#;
+const MCP_READY: &str =
+    r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 const CLIENT: &str = "client";
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -145,21 +148,11 @@ impl Fixture {
     }
 
     fn start_query_daemon(&self, bin: &Path, backend: Option<&str>) {
-        self.start_query_daemon_with_env(bin, backend, &[]);
-    }
-
-    fn start_query_daemon_with_env(
-        &self,
-        bin: &Path,
-        backend: Option<&str>,
-        environment: &[(&str, &str)],
-    ) {
         if backend == Some("c") {
             // Indexing can leave a linked daemon running with its default.
             self.stop_query_daemon(Path::new(MORI));
         }
         let mut command = self.command(bin);
-        command.envs(environment.iter().copied());
         if let Some(backend) = backend {
             command.env("MORI_IMPL_QUERY", backend);
         }
@@ -213,11 +206,8 @@ impl Fixture {
             "name":"query_graph","arguments":args
         }});
         let requests = self.0.join("mcp-query-requests");
-        fs::write(&requests, format!(
-            "{}\n{}\n{call}\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        )).unwrap();
+        fs::write(&requests, format!("{}\n{}\n{call}\n", MCP_INIT, MCP_READY,))
+            .unwrap();
         let output = self
             .command(bin)
             .stdin(Stdio::from(fs::File::open(requests).unwrap()))
@@ -238,16 +228,8 @@ impl Fixture {
     }
 
     fn compare_query_pages(&self, cases: &[(&str, usize, bool)]) -> Vec<Value> {
-        self.compare_query_pages_with_env(cases, &[])
-    }
-
-    fn compare_query_pages_with_env(
-        &self,
-        cases: &[(&str, usize, bool)],
-        environment: &[(&str, &str)],
-    ) -> Vec<Value> {
         let run = |bin: &Path, backend: &str| {
-            self.start_query_daemon_with_env(bin, Some(backend), environment);
+            self.start_query_daemon(bin, Some(backend));
             let mut pages = Vec::new();
             for &(query, offset, supported) in cases {
                 let before = self.rust_query_count();
@@ -326,8 +308,75 @@ impl GraphFixture {
         assert_eq!(reference["total_relation"], "eq");
     }
 
+    // Each client owns its session daemon. Read one response at a time so a
+    // fallback on one query cannot hide a dispatch error on the next.
+    fn mcp_pages(
+        &self,
+        cases: &[(&str, usize, bool)],
+        environment: &[(&str, &str)],
+    ) -> Vec<Value> {
+        use std::io::{BufRead, BufReader, Write};
+        let run = |bin: &Path, backend: &str| {
+            let fixture = self.snapshot();
+            let mut child = fixture
+                .command(bin)
+                .envs(environment.iter().copied())
+                .env("MORI_IMPL_QUERY", backend)
+                .env("CBM_LOG_LEVEL", "debug")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut response = |id: usize| {
+                let line = lines.next().expect("MCP response").unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(reply["id"], id, "{line}");
+                assert!(reply["error"].is_null(), "{line}");
+                reply
+            };
+            writeln!(input, "{MCP_INIT}").unwrap();
+            response(1);
+            writeln!(input, "{MCP_READY}").unwrap();
+            let mut pages = Vec::new();
+            for (i, &(query, offset, supported)) in cases.iter().enumerate() {
+                let before = fixture.rust_query_count();
+                let args = json!({"project":CLIENT,"query":query,"format":"json","max_rows":1,"offset":offset});
+                let call = json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call","params":{"name":"query_graph","arguments":args}});
+                writeln!(input, "{call}").unwrap();
+                let reply = response(i + 2);
+                assert_ne!(reply["result"]["isError"], true, "{query}: {reply}");
+                assert_eq!(
+                    fixture.rust_query_count() - before,
+                    usize::from(backend == "rust" && supported),
+                    "{query}"
+                );
+                pages.push(
+                    reply["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+            drop(input);
+            assert!(child.wait().unwrap().success());
+            pages
+        };
+        let reference = run(&Fixture::reference_binary(), "c");
+        let candidate = run(Path::new(MORI), "rust");
+        cases
+            .iter()
+            .zip(reference.iter().zip(&candidate))
+            .map(|((query, offset, _), (c, rust))| {
+                assert_eq!(c, rust, "{query}, offset {offset}");
+                serde_json::from_str(rust).expect("parse matched query page")
+            })
+            .collect()
+    }
+
     fn compare_pages(&self, cases: &[(&str, usize, bool)]) -> Vec<Value> {
-        let pages = self.snapshot().compare_query_pages(cases);
+        let pages = self.mcp_pages(cases, &[]);
         for (&(query, offset, supported), page) in cases.iter().zip(&pages) {
             if supported {
                 assert_page(&self.compare(query), query, offset, page);
@@ -342,9 +391,7 @@ impl GraphFixture {
         environment: &[(&str, &str)],
         configure: impl Fn(&mut cypher_linear::ExecutionBudget<'_>),
     ) -> Vec<Value> {
-        let pages = self
-            .snapshot()
-            .compare_query_pages_with_env(cases, environment);
+        let pages = self.mcp_pages(cases, environment);
         for (&(source, offset, supported), page) in cases.iter().zip(&pages) {
             if !supported {
                 continue;
@@ -1147,11 +1194,14 @@ fn default_rust_query_preserves_two_hop_cursor_and_request_ids() {
             }),
         );
         let requests = fixture.0.join("query-requests");
-        fs::write(&requests, format!(
-            "{}\n{}\n{next}\n{ordered}\n{malformed}\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"query-test","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        )).unwrap();
+        fs::write(
+            &requests,
+            format!(
+                "{}\n{}\n{next}\n{ordered}\n{malformed}\n",
+                MCP_INIT, MCP_READY,
+            ),
+        )
+        .unwrap();
         let forwarded = fixture
             .command(bin)
             .stdin(Stdio::from(fs::File::open(requests).unwrap()))
@@ -2498,7 +2548,7 @@ fn zero_hop_scan_checks_budget_and_matches_native_row_ceiling() {
     }
 
     let ordered = format!("{MATCH} ORDER BY n.name LIMIT 1");
-    let at_limit = fixture.compare_query_pages(&[(&ordered, 0, true)]);
+    let at_limit = graph.mcp_pages(&[(&ordered, 0, true)], &[]);
     assert_eq!(at_limit[0]["rows"], json!([["best"]]));
     assert_eq!(at_limit[0]["total_relation"], "eq");
 
@@ -2531,14 +2581,17 @@ fn zero_hop_scan_matches_native_pages_over_the_row_ceiling() {
     let distinct =
         "MATCH (n:Ceiling) RETURN DISTINCT n.name ORDER BY n.name LIMIT 3";
     let distinct_cap = "MATCH (n:Ceiling) RETURN DISTINCT n.qualified_name ORDER BY n.qualified_name LIMIT 1";
-    let pages = graph.snapshot().compare_query_pages(&[
-        (&two, 0, true),
-        (&two, 1, true),
-        (&zero, 0, true),
-        (distinct, 0, true),
-        (distinct, 2, true),
-        (distinct_cap, 0, true),
-    ]);
+    let pages = graph.mcp_pages(
+        &[
+            (&two, 0, true),
+            (&two, 1, true),
+            (&zero, 0, true),
+            (distinct, 0, true),
+            (distinct, 2, true),
+            (distinct_cap, 0, true),
+        ],
+        &[],
+    );
     let (over_limit, pages) = pages.split_at(3);
     assert_eq!(over_limit[0]["rows"], json!([["best"]]));
     assert_eq!(over_limit[1]["rows"], json!([["node"]]));
