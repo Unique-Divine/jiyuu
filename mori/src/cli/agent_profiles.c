@@ -67,14 +67,19 @@ typedef struct {
     const char *skill;
     const char *display_names[CBM_GRAPH_TIER_COUNT];
     const char *server_phrase;
+    bool mori_slug;
 } profile_names_t;
 
-static const profile_names_t current_names = {
-    .server_key = CBM_MCP_SERVER_KEY,
-    .skill = "mori-graph",
-    .display_names = {"Mori Graph Scout", "Mori Graph Verify", "Mori Graph Auditor"},
-    .server_phrase = "the " CBM_MCP_SERVER_KEY " MCP server",
-};
+#define MORI_PROFILE_NAMES                                                            \
+    .server_key = CBM_MCP_SERVER_KEY, .skill = "mori-graph",                          \
+    .display_names = {"Mori Graph Scout", "Mori Graph Verify", "Mori Graph Auditor"}, \
+    .server_phrase = "the " CBM_MCP_SERVER_KEY " MCP server"
+
+static const profile_names_t current_names = {MORI_PROFILE_NAMES, .mori_slug = true};
+
+/* The first Mori rendering retained the old filenames and frontmatter IDs. */
+static const profile_names_t previous_names = {MORI_PROFILE_NAMES};
+#undef MORI_PROFILE_NAMES
 
 static const profile_names_t legacy_names = {
     .server_key = CBM_MCP_SERVER_KEY_LEGACY,
@@ -174,11 +179,24 @@ static void profile_buffer_discard(profile_buffer_t *buffer) {
 
 const char *cbm_graph_tier_slug(cbm_graph_tier_t tier) {
     static const char *const slugs[CBM_GRAPH_TIER_COUNT] = {
+        "mori-graph-scout",
+        "mori-graph",
+        "mori-graph-auditor",
+    };
+    return tier_valid(tier) ? slugs[tier] : NULL;
+}
+
+const char *cbm_graph_tier_legacy_slug(cbm_graph_tier_t tier) {
+    static const char *const slugs[CBM_GRAPH_TIER_COUNT] = {
         "codebase-memory-scout",
         "codebase-memory",
         "codebase-memory-auditor",
     };
     return tier_valid(tier) ? slugs[tier] : NULL;
+}
+
+static const char *profile_slug(cbm_graph_tier_t tier, const profile_names_t *names) {
+    return names->mori_slug ? cbm_graph_tier_slug(tier) : cbm_graph_tier_legacy_slug(tier);
 }
 
 static const char *tier_display_name(cbm_graph_tier_t tier, const profile_names_t *names) {
@@ -189,7 +207,8 @@ const char *cbm_graph_tier_display_name(cbm_graph_tier_t tier) {
     return tier_display_name(tier, &current_names);
 }
 
-static const char *profile_description(cbm_graph_tier_t tier, cbm_graph_access_t access) {
+static const char *profile_description(cbm_graph_tier_t tier, cbm_graph_access_t access,
+                                       const profile_names_t *names, char description[256]) {
     static const char *const direct[CBM_GRAPH_TIER_COUNT] = {
         "Fast positive, provisional graph lookup with check_index_coverage and source read/grep "
         "fallback.",
@@ -205,7 +224,11 @@ static const char *profile_description(cbm_graph_tier_t tier, cbm_graph_access_t
         "Audit read-only handoff; parent agent must supply coverage evidence; child must not call "
         "or claim access to MCP.",
     };
-    return access == CBM_GRAPH_ACCESS_DIRECT ? direct[tier] : handoff[tier];
+    const char *text = access == CBM_GRAPH_ACCESS_DIRECT ? direct[tier] : handoff[tier];
+    if (!names->mori_slug)
+        return text;
+    snprintf(description, 256, "Mori. %s", text);
+    return description;
 }
 
 static char *render_graph_prompt(cbm_graph_tier_t tier, cbm_graph_access_t access,
@@ -483,10 +506,12 @@ static char *render_kiro_profile(cbm_graph_tier_t tier, cbm_graph_access_t acces
         return NULL;
     }
     yyjson_mut_doc_set_root(doc, root);
-    const char *slug = cbm_graph_tier_slug(tier);
+    const char *slug = profile_slug(tier, names);
+    char description_buffer[256];
     bool ok =
         yyjson_mut_obj_add_strcpy(doc, root, "name", slug) &&
-        yyjson_mut_obj_add_strcpy(doc, root, "description", profile_description(tier, access)) &&
+        yyjson_mut_obj_add_strcpy(doc, root, "description",
+                                  profile_description(tier, access, names, description_buffer)) &&
         yyjson_mut_obj_add_strcpy(doc, root, "prompt", prompt) &&
         yyjson_mut_arr_add_str(doc, tools, "read") && yyjson_mut_arr_add_str(doc, tools, "grep") &&
         yyjson_mut_arr_add_str(doc, tools, "glob");
@@ -528,10 +553,12 @@ static bool append_codex_profile(profile_buffer_t *buffer, cbm_graph_tier_t tier
                                  cbm_graph_access_t access, const char *binary_path,
                                  const char *prompt, bool rc1_transportless,
                                  const profile_names_t *names) {
+    char description_buffer[256];
     if (!profile_buffer_append(buffer, "name = \"") ||
-        !profile_buffer_append(buffer, cbm_graph_tier_slug(tier)) ||
+        !profile_buffer_append(buffer, profile_slug(tier, names)) ||
         !profile_buffer_append(buffer, "\"\ndescription = \"") ||
-        !profile_buffer_append(buffer, profile_description(tier, access)) ||
+        !profile_buffer_append(buffer,
+                               profile_description(tier, access, names, description_buffer)) ||
         !profile_buffer_append(buffer, "\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = "
                                        "\"\"\"\n") ||
         !profile_buffer_append(buffer, prompt) || !profile_buffer_append(buffer, "\"\"\"\n")) {
@@ -560,6 +587,10 @@ static bool append_codex_profile(profile_buffer_t *buffer, cbm_graph_tier_t tier
             return false;
         }
     }
+    if (names->mori_slug &&
+        !profile_buffer_append(buffer, "env_vars = [\"MORI_CACHE_DIR\", \"MORI_RUNTIME_DIR\", "
+                                       "\"CBM_CACHE_DIR\", \"CBM_RUNTIME_DIR\"]\n"))
+        return false;
     return profile_buffer_append(buffer, "enabled_tools = [") &&
            append_toml_mcp_tools(buffer, CBM_GRAPH_DIALECT_CODEX, names, tier, false) &&
            profile_buffer_append(buffer, "]\n");
@@ -571,8 +602,10 @@ static bool append_codex_profile(profile_buffer_t *buffer, cbm_graph_tier_t tier
 static bool append_opencode_profile(profile_buffer_t *buffer, cbm_graph_tier_t tier,
                                     cbm_graph_access_t access, const char *prompt,
                                     bool before_tool_search, const profile_names_t *names) {
+    char description_buffer[256];
     return profile_buffer_append(buffer, "---\ndescription: ") &&
-           profile_buffer_append(buffer, profile_description(tier, access)) &&
+           profile_buffer_append(buffer,
+                                 profile_description(tier, access, names, description_buffer)) &&
            profile_buffer_append(buffer, "\nmode: subagent\npermission:\n  \"*\": deny\n  read: "
                                          "allow\n  grep: allow\n  glob: allow\n") &&
            (before_tool_search ||
@@ -586,9 +619,10 @@ static bool render_profile_text(profile_buffer_t *buffer, cbm_graph_profile_dial
                                 cbm_graph_tier_t tier, cbm_graph_access_t access,
                                 const char *binary_path, const char *prompt,
                                 const profile_names_t *names) {
-    const char *slug = cbm_graph_tier_slug(tier);
+    const char *slug = profile_slug(tier, names);
+    char description_buffer[256];
     const char *display = tier_display_name(tier, names);
-    const char *description = profile_description(tier, access);
+    const char *description = profile_description(tier, access, names, description_buffer);
     bool direct = access == CBM_GRAPH_ACCESS_DIRECT;
     switch (dialect) {
     case CBM_GRAPH_DIALECT_CLAUDE:
@@ -796,6 +830,11 @@ static char *render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph
 char *cbm_render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
                                cbm_graph_access_t access, const char *binary_path) {
     return render_graph_profile(dialect, tier, access, binary_path, &current_names);
+}
+
+char *cbm_render_graph_profile_previous(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
+                                        cbm_graph_access_t access, const char *binary_path) {
+    return render_graph_profile(dialect, tier, access, binary_path, &previous_names);
 }
 
 char *cbm_render_graph_profile_legacy(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,

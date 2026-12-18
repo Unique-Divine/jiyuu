@@ -231,10 +231,12 @@ pub(super) fn lifecycle_context(
             .field(c"agent_type")
             .or_else(|| root.field(c"agentType"))
         {
-            Some(b"scout" | b"codebase-memory-scout") => "Tier 1 quick scout",
-            Some(b"auditor" | b"codebase-memory-auditor") => {
-                "Tier 3 full graph verification"
+            Some(b"scout" | b"mori-graph-scout" | b"codebase-memory-scout") => {
+                "Tier 1 quick scout"
             }
+            Some(
+                b"auditor" | b"mori-graph-auditor" | b"codebase-memory-auditor",
+            ) => "Tier 3 full graph verification",
             _ => "Tier 2 verification",
         }
     } else {

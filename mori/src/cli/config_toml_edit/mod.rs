@@ -78,6 +78,12 @@ enum Edit {
     Foreign,
 }
 
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn decode_basic_string(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (value, consumed) = syntax::parse_string(bytes).ok()?;
+    (consumed == bytes.len()).then_some(value)
+}
+
 fn escape_basic(input: &[u8], out: &mut [u8]) -> Result<usize> {
     escape_basic_with(input, out.len(), |offset, bytes| {
         out[offset..offset + bytes.len()].copy_from_slice(bytes);

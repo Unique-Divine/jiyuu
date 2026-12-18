@@ -1,9 +1,13 @@
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
+use std::path::Path;
 use std::ptr::NonNull;
 
 use super::{PATH_CAPACITY, sibling_path};
-use crate::{ffi_output, stdio::c_transport::FileStream};
+use crate::{
+    config_text_edit::file::Target, config_toml_edit, ffi_output,
+    stdio::c_transport::FileStream,
+};
 
 // Tier, access, and dialect values from cli/agent_profiles.h.
 const TIERS: [c_int; 3] = [0, 1, 2];
@@ -52,8 +56,15 @@ struct Services {
 
 unsafe extern "C" {
     fn cbm_graph_tier_slug(tier: c_int) -> *const c_char;
+    fn cbm_graph_tier_legacy_slug(tier: c_int) -> *const c_char;
     fn cbm_graph_dialect_direct_capable(dialect: c_int) -> bool;
     fn cbm_render_graph_profile(
+        dialect: c_int,
+        tier: c_int,
+        access: c_int,
+        binary_path: *const c_char,
+    ) -> *mut c_char;
+    fn cbm_render_graph_profile_previous(
         dialect: c_int,
         tier: c_int,
         access: c_int,
@@ -111,6 +122,19 @@ impl Drop for Rendered {
         // SAFETY: The renderer allocated this string. Use its native allocator.
         unsafe { (self.free)(self.content.as_ptr().cast()) };
     }
+}
+
+// The command may contain a versioned path. It supplies the one variable
+// field in the template, and the document editor still checks every byte.
+fn codex_profile_command(path: &CStr) -> Option<CString> {
+    let path = Path::new(path.to_str().ok()?);
+    let snapshot = Target::open_validated(path).ok()?.read().ok()?;
+    let command = snapshot
+        .content()?
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"command = "))?;
+    let command = command.strip_suffix(b"\r").unwrap_or(command);
+    CString::new(config_toml_edit::decode_basic_string(command)?).ok()
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +197,7 @@ impl Document {
         services: &Services,
         tier: c_int,
         access: c_int,
+        paths: [Option<&CStr>; 2],
     ) -> Vec<Rendered> {
         let mut versions = Vec::new();
         let mut keep =
@@ -190,12 +215,31 @@ impl Document {
                     keep(cbm_render_graph_profile(
                         dialect, tier, alternate, binary,
                     ));
-                    keep(cbm_render_graph_profile_legacy(
-                        dialect, tier, access, binary,
-                    ));
-                    keep(cbm_render_graph_profile_legacy(
-                        dialect, tier, alternate, binary,
-                    ));
+                    let previous_commands = if dialect == CODEX {
+                        paths.map(|path| path.and_then(codex_profile_command))
+                    } else {
+                        [None, None]
+                    };
+                    for binary in std::iter::once(binary).chain(
+                        previous_commands
+                            .iter()
+                            .flatten()
+                            .map(|value| value.as_ptr()),
+                    ) {
+                        for mode in [access, alternate] {
+                            keep(cbm_render_graph_profile_previous(
+                                dialect, tier, mode, binary,
+                            ));
+                            keep(cbm_render_graph_profile_legacy(
+                                dialect, tier, mode, binary,
+                            ));
+                            if dialect == CODEX {
+                                keep(cbm_render_graph_profile(
+                                    dialect, tier, mode, binary,
+                                ));
+                            }
+                        }
+                    }
                     if dialect == CODEX && access == DIRECT {
                         keep(cbm_render_graph_profile_codex_rc1(tier));
                     }
@@ -276,7 +320,7 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                 continue;
             };
             let path_ptr = ffi_output::c_str(path);
-            let path = path.to_bytes();
+            let path_bytes = path.to_bytes();
             let kind_bytes = kind.to_bytes();
 
             match action {
@@ -286,7 +330,7 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                     path_ptr,
                 ),
                 Action::PreviewInstall => {
-                    write_stdout(&[b"  ", kind_bytes, b": ", path, b"\n"])
+                    write_stdout(&[b"  ", kind_bytes, b": ", path_bytes, b"\n"])
                 }
                 Action::PreviewUninstall => write_stdout(&[
                     b"  ",
@@ -294,7 +338,7 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                     b" ",
                     kind_bytes,
                     b": would remove owned profile ",
-                    path,
+                    path_bytes,
                     b"\n",
                 ]),
                 Action::Install | Action::Uninstall => {
@@ -304,8 +348,20 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                         error(render_op, path_ptr);
                         continue;
                     };
-                    let released =
-                        document.released(profiles, services, tier, access);
+                    let mut legacy_buffer = [0; PATH_CAPACITY];
+                    let legacy = sibling_path(
+                        verify,
+                        CStr::from_ptr(cbm_graph_tier_legacy_slug(tier))
+                            .to_bytes(),
+                        &mut legacy_buffer,
+                    );
+                    let released = document.released(
+                        profiles,
+                        services,
+                        tier,
+                        access,
+                        [Some(path), legacy],
+                    );
                     let mut contents: Vec<_> =
                         released.iter().map(Rendered::as_ptr).collect();
                     if tier == VERIFY
@@ -330,8 +386,20 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                     } else {
                         -1
                     };
-                    drop(released);
-                    drop(current);
+                    if (uninstalling || result == 0)
+                        && let Some(legacy) = legacy
+                    {
+                        let legacy_ptr = ffi_output::c_str(legacy);
+                        if cbm_text_remove_owned_document_any(
+                            legacy_ptr,
+                            current.as_ptr(),
+                            contents.as_ptr(),
+                            contents.len(),
+                        ) < 0
+                        {
+                            error(uninstall_op, legacy_ptr);
+                        }
+                    }
 
                     if uninstalling {
                         if result < 0 {
@@ -343,8 +411,8 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                                 b": removed owned profile "
                             };
                             write_stdout(&[
-                                b"  ", label, b" ", kind_bytes, message, path,
-                                b"\n",
+                                b"  ", label, b" ", kind_bytes, message,
+                                path_bytes, b"\n",
                             ]);
                         }
                     } else {
@@ -355,7 +423,7 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                                 b": "
                             };
                             write_stdout(&[
-                                b"  ", kind_bytes, message, path, b"\n",
+                                b"  ", kind_bytes, message, path_bytes, b"\n",
                             ]);
                         }
                         if result != 0 {

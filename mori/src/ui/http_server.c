@@ -1131,7 +1131,7 @@ static void handle_ui_log_get(ui_response_t *c, const cbm_http_req_t *req) {
 #endif
 #include <signal.h>
 
-/* GET /api/processes — list codebase-memory-mcp processes via ps */
+/* GET /api/processes — list Mori processes via ps */
 static void handle_processes(ui_response_t *c) {
     char buf[8192];
     int pos = 0;
@@ -1163,14 +1163,15 @@ static void handle_processes(ui_response_t *c) {
         (int)_getpid(), (double)rss_bytes / (1024.0 * 1024.0), user_s, sys_s,
         self_memory_available ? "true" : "false");
 
-    /* Enumerate all codebase-memory-mcp.exe processes via toolhelp snapshot */
+    /* Enumerate Mori and legacy processes via the toolhelp snapshot. */
     int proc_count = 0;
     HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (hSnap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32 pe;
         pe.dwSize = sizeof(pe);
         for (BOOL ok = Process32First(hSnap, &pe); ok; ok = Process32Next(hSnap, &pe)) {
-            if (_stricmp(pe.szExeFile, "codebase-memory-mcp.exe") == 0) {
+            if (_stricmp(pe.szExeFile, "mori.exe") == 0 ||
+                _stricmp(pe.szExeFile, "codebase-memory-mcp.exe") == 0) {
                 HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
                                            pe.th32ProcessID);
                 if (hProc) {
@@ -1215,11 +1216,11 @@ static void handle_processes(ui_response_t *c) {
                         buf, sizeof(buf), &pos,
                         "{\"pid\":%lu,\"cpu\":%.1f,\"rss_mb\":%.1f,"
                         "\"elapsed\":\"%lu-%02lu:%02lu:%02lu\","
-                        "\"command\":\"codebase-memory-mcp\","
+                        "\"command\":\"%s\","
                         "\"is_self\":%s,\"cpu_available\":%s,\"memory_available\":%s}",
                         pe.th32ProcessID, cpu_user + cpu_sys, (double)proc_rss / (1024.0 * 1024.0),
                         elapsed_sec / 86400, (elapsed_sec % 86400) / 3600,
-                        (elapsed_sec % 3600) / 60, elapsed_sec % 60,
+                        (elapsed_sec % 3600) / 60, elapsed_sec % 60, pe.szExeFile,
                         pe.th32ProcessID == (DWORD)_getpid() ? "true" : "false",
                         cpu_available ? "true" : "false", memory_available ? "true" : "false");
                     if (pos >= (int)sizeof(buf)) {
@@ -1253,7 +1254,7 @@ static void handle_processes(ui_response_t *c) {
         self_memory_available ? "true" : "false");
 
     FILE *fp = popen("LC_ALL=C ps -eo pid,pcpu,rss,etime,comm 2>/dev/null"
-                     " | grep '[c]odebase-memory-mcp'",
+                     " | grep -E '([m]ori|[c]odebase-memory-mcp)$'",
                      "r");
     int proc_count = 0;
     if (fp) {
@@ -1764,9 +1765,9 @@ static void handle_index_start(cbm_http_server_t *server, ui_response_t *c,
         replyf(c, 400, c->cors_json, "{\"error\":\"cannot resolve root_path\"}");
         return;
     }
-    if (!cbm_workspace_root_allowed(canonical_root, cbm_workspace_home_dir(),
-                                    cbm_workspace_cache_dir(), getenv("CBM_ALLOWED_ROOT"),
-                                    boundary_err, sizeof(boundary_err))) {
+    if (!cbm_workspace_root_allowed(
+            canonical_root, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
+            cbm_runtime_getenv("CBM_ALLOWED_ROOT"), boundary_err, sizeof(boundary_err))) {
         yyjson_doc_free(doc);
         char escaped[1024];
         cbm_json_escape(escaped, (int)sizeof(escaped), boundary_err);

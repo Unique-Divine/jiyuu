@@ -98,10 +98,8 @@ reports `run_all`. Static reachability alone never omits a suite.
    ```
 
    **Version note.** The snippet needs `mori/v0.14.0` or later, the first
-   release with `mori-<version>-<target>.tar.gz` archives and a `mori`
-   binary. `mori/v0.13.x` ships `codebase-memory-mcp-<version>-<target>.tar.gz`
-   with a `codebase-memory-mcp` binary; change the asset and member names to
-   use it. Every Mori release has `test-impact select` and `publish`, with
+   release with `mori-<version>-<target>.tar.gz` archives. The executable
+   has `test-impact select` and `publish`, with
    `key: "path"`, `unreferenced`, `--vetoed-out` and `run_all_rules`.
 
 2. **Full git history.** Check out with `fetch-depth: 0` in every job that
@@ -168,8 +166,8 @@ jobs:
           ./ci/coverage-map.sh --out "$RUNNER_TEMP/coverage"
       - name: Publish the bundle
         run: |
-          export CBM_CACHE_DIR="$RUNNER_TEMP/ti-cache"
-          export CBM_RUNTIME_DIR="$(mktemp -d /tmp/cbm-rt.XXXXXX)"   # short: sun_path
+          export MORI_CACHE_DIR="$RUNNER_TEMP/ti-cache"
+          export MORI_RUNTIME_DIR="$(mktemp -d /tmp/cbm-rt.XXXXXX)"   # short: sun_path
           mkdir -p "$RUNNER_TEMP/ti-work" && chmod 700 "$RUNNER_TEMP/ti-work"
           "$RUNNER_TEMP/cbm/mori" test-impact publish \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/bundle" \

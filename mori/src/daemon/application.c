@@ -1098,36 +1098,11 @@ static void application_tmp_unlock(void) {
     atomic_flag_clear_explicit(&g_application_tmp_lock, memory_order_release);
 }
 
-static bool application_cache_dir(char out[APPLICATION_PATH_CAP]) {
-    char configured[APPLICATION_PATH_CAP] = {0};
-    if (cbm_safe_getenv("CBM_CACHE_DIR", configured, sizeof(configured), NULL) && configured[0]) {
-        int written = snprintf(out, APPLICATION_PATH_CAP, "%s", configured);
-        if (written <= 0 || written >= APPLICATION_PATH_CAP) {
-            return false;
-        }
-        cbm_normalize_path_sep(out);
-        return true;
-    }
-    char home[APPLICATION_PATH_CAP] = {0};
-    if (!cbm_safe_getenv("HOME", home, sizeof(home), NULL) || !home[0]) {
-        (void)cbm_safe_getenv("USERPROFILE", home, sizeof(home), NULL);
-    }
-    if (!home[0]) {
-        return false;
-    }
-    int written = snprintf(out, APPLICATION_PATH_CAP, "%s/.cache/codebase-memory-mcp", home);
-    if (written <= 0 || written >= APPLICATION_PATH_CAP) {
-        return false;
-    }
-    cbm_normalize_path_sep(out);
-    return true;
-}
-
 static bool application_unique_recovery_file(char out[APPLICATION_PATH_CAP], const char *kind) {
-    char cache[APPLICATION_PATH_CAP] = {0};
+    const char *cache = cbm_resolve_cache_dir();
     char directory[APPLICATION_PATH_CAP] = {0};
     int written;
-    if (application_cache_dir(cache)) {
+    if (cache) {
         written = snprintf(directory, sizeof(directory), "%s/logs", cache);
         if (written <= 0 || written >= (int)sizeof(directory) ||
             !cbm_mkdir_p_ex(directory, 0700, CBM_MKDIR_FOLLOW_OWNED)) {
@@ -4546,7 +4521,7 @@ static bool application_named_watch_valid(cbm_daemon_application_t *application,
          !cbm_canonical_path(entry->root, canonical, sizeof(canonical)) ||
          !application_watch_root_matches(canonical, entry->root) ||
          !cbm_workspace_root_allowed(canonical, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
-                                     getenv("CBM_ALLOWED_ROOT"), NULL, 0))) {
+                                     cbm_runtime_getenv("CBM_ALLOWED_ROOT"), NULL, 0))) {
         return false;
     }
     for (size_t i = 0; i < at; i++) {

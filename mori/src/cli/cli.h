@@ -484,7 +484,7 @@ void cbm_cli_set_decompress_max_for_test(size_t max_bytes);
 
 /* ── Index management ─────────────────────────────────────────── */
 
-/* List .db files in the cache directory (~/.cache/codebase-memory-mcp/).
+/* List .db files in the cache directory (~/.cache/mori/).
  * Prints each file path to stdout. Returns count of .db files found. */
 int cbm_list_indexes(const char *home_dir);
 

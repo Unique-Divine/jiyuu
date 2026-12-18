@@ -1118,7 +1118,7 @@ TEST(cli_activation_refusal_note_reaches_diagnostic_issue1416) {
 TEST(cli_activation_refusal_shows_the_detail_it_points_at_issue1537) {
     cbm_activation_transaction_note_refusal_for_testing(NULL, 0UL);
     cbm_daemon_ipc_set_validation_detail_for_testing(
-        "/home/u/.cache/codebase-memory-mcp: ancestor '.cache' is not a usable "
+        "/home/u/.cache/mori: ancestor '.cache' is not a usable "
         "private-directory parent");
 
     cli_activation_fake_t failed = {
@@ -2587,7 +2587,7 @@ static bool cli_mori_path_exists(const char *path) {
 }
 
 /* install registers the running binary as mori-graph for Claude Code and
- * Codex, twice without change, and writes no skill, agent profile, or hook. */
+ * Codex and writes profiles without installing skills or hooks. */
 TEST(cli_install_registers_mori_graph_without_skills) {
     char home[256];
     snprintf(home, sizeof(home), "/tmp/cli-mori-install-XXXXXX");
@@ -2621,20 +2621,22 @@ TEST(cli_install_registers_mori_graph_without_skills) {
     cli_mori_env_leave(saved);
 
     char skills[640];
-    char agents[640];
+    char agent[640];
     char hooks[640];
     snprintf(skills, sizeof(skills), "%s/.claude/skills", home);
-    snprintf(agents, sizeof(agents), "%s/.claude/agents", home);
+    snprintf(agent, sizeof(agent), "%s/.claude/agents/mori-graph.md", home);
     snprintf(hooks, sizeof(hooks), "%s/.claude/hooks", home);
     bool wrote_extras =
-        cli_mori_path_exists(skills) || cli_mori_path_exists(agents) || cli_mori_path_exists(hooks);
+        cli_mori_path_exists(skills) || cli_mori_path_exists(hooks);
 
+    const char *const agent_terms[] = {"name: mori-graph", "description: Mori."};
+    bool agent_ok = test_file_contains_all(agent, agent_terms, 2U);
     bool claude_ok = claude_first && strstr(claude_first, "\"mori-graph\"") &&
                      strstr(claude_first, "\"/opt/mori/bin/mori\"") &&
                      !strstr(claude_first, "codebase-memory-mcp");
     bool codex_ok = codex_first && strstr(codex_first, "[mcp_servers.mori-graph]") &&
                     strstr(codex_first, "command = \"/opt/mori/bin/mori\"") &&
-                    strstr(codex_first, "CBM_CACHE_DIR") &&
+                    strstr(codex_first, "MORI_CACHE_DIR") &&
                     !strstr(codex_first, "codebase-memory-mcp");
     bool idempotent = claude_second && codex_second && claude_first && codex_first &&
                       strcmp(claude_first, claude_second) == 0 &&
@@ -2655,6 +2657,7 @@ TEST(cli_install_registers_mori_graph_without_skills) {
     ASSERT_TRUE(idempotent);
     ASSERT_EQ(upgrade_rc, 1);
     ASSERT_TRUE(preserves_claude_command);
+    ASSERT_TRUE(agent_ok);
     ASSERT_FALSE(wrote_extras);
     PASS();
 }
@@ -6614,7 +6617,7 @@ TEST(cli_new_agent_install_plans_use_documented_paths) {
         "/.grok/config.toml",
         "/.grok/rules/codebase-memory.md",
         "/.grok/skills/codebase-memory/SKILL.md",
-        "/.grok/agents/codebase-memory.md",
+        "/.grok/agents/mori-graph.md",
         "\"agentty\"",
         "/.agentty/mcp.json",
         "/.agentty/skills/codebase-memory/SKILL.md",
@@ -7301,32 +7304,32 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                          strstr(plan, "\"prompt_files_planned\"") &&
                          strstr(plan, "\"instruction_files_planned\"");
     const char *const planned[] = {
-        "/.claude/agents/codebase-memory.md",
-        "/vendor-codex/agents/codebase-memory.toml",
+        "/.claude/agents/mori-graph.md",
+        "/vendor-codex/agents/mori-graph.toml",
         "/.cursor/skills/codebase-memory/SKILL.md",
-        "/.cursor/agents/codebase-memory.md",
+        "/.cursor/agents/mori-graph.md",
         "/.config/opencode/skills/codebase-memory/SKILL.md",
-        "/.config/opencode/agents/codebase-memory.md",
+        "/.config/opencode/agents/mori-graph.md",
         "/vendor-qwen/skills/codebase-memory/SKILL.md",
-        "/vendor-qwen/agents/codebase-memory.md",
+        "/vendor-qwen/agents/mori-graph.md",
         "/vendor-copilot/skills/codebase-memory/SKILL.md",
-        "/vendor-copilot/agents/codebase-memory.agent.md",
+        "/vendor-copilot/agents/mori-graph.agent.md",
         "/.cline/mcp.json",
         "/vendor-cline-data/settings/cline_mcp_settings.json",
         "/.cline/rules/codebase-memory-mcp.md",
         "/.cline/skills/codebase-memory/SKILL.md",
         "/vendor-kiro/skills/codebase-memory/SKILL.md",
-        "/vendor-kiro/agents/codebase-memory.json",
+        "/vendor-kiro/agents/mori-graph.json",
         "/vendor-vibe/skills/codebase-memory/SKILL.md",
-        "/vendor-vibe/agents/codebase-memory.toml",
-        "/vendor-vibe/prompts/codebase-memory.md",
+        "/vendor-vibe/agents/mori-graph.toml",
+        "/vendor-vibe/prompts/mori-graph.md",
         "/vendor-grok/skills/codebase-memory/SKILL.md",
-        "/vendor-grok/agents/codebase-memory.md",
-        "/vendor-grok/agents/codebase-memory-scout.md",
-        "/vendor-grok/agents/codebase-memory-auditor.md",
-        "/.config/kilo/agents/codebase-memory.md",
+        "/vendor-grok/agents/mori-graph.md",
+        "/vendor-grok/agents/mori-graph-scout.md",
+        "/vendor-grok/agents/mori-graph-auditor.md",
+        "/.config/kilo/agents/mori-graph.md",
         "/.factory/skills/codebase-memory/SKILL.md",
-        "/.factory/droids/codebase-memory.md",
+        "/.factory/droids/mori-graph.md",
         "/.agents/skills/codebase-memory/SKILL.md",
     };
     bool paths_planned = plan != NULL;
@@ -7342,8 +7345,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
     const char *const graph_terms[] = {"codebase-memory", "search_graph", "trace_path"};
     bool files_ok = install_rc == 0;
 
-    snprintf(path, sizeof(path), "%s/.claude/agents/codebase-memory.md", tmpdir);
-    const char *const claude_terms[] = {"name: codebase-memory",
+    snprintf(path, sizeof(path), "%s/.claude/agents/mori-graph.md", tmpdir);
+    const char *const claude_terms[] = {"name: mori-graph",
                                         "mcpServers: [mori-graph]",
                                         "mcp__mori-graph__search_graph",
                                         "mcp__mori-graph__check_index_coverage",
@@ -7352,8 +7355,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                                         "search_graph"};
     files_ok = files_ok && test_file_contains_all(path, claude_terms, 7U);
 
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.toml", codex_home);
-    const char *const codex_terms[] = {"name = \"codebase-memory\"",
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.toml", codex_home);
+    const char *const codex_terms[] = {"name = \"mori-graph\"",
                                        "description = ",
                                        "developer_instructions = ",
                                        "sandbox_mode = \"read-only\"",
@@ -7368,8 +7371,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                !strstr(profile, "manage_adr") && !strstr(profile, "ingest_traces");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/.cursor/agents/codebase-memory.md", tmpdir);
-    const char *const cursor_terms[] = {"name: codebase-memory", "model: inherit", "readonly: true",
+    snprintf(path, sizeof(path), "%s/.cursor/agents/mori-graph.md", tmpdir);
+    const char *const cursor_terms[] = {"name: mori-graph", "model: inherit", "readonly: true",
                                         "parent agent", "search_graph"};
     files_ok = files_ok && test_file_contains_all(path, cursor_terms, 5);
     profile = read_test_file_alloc(path);
@@ -7377,7 +7380,7 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                !strstr(profile, "Use codebase-memory-mcp for read-only structural discovery");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/.config/opencode/agents/codebase-memory.md", tmpdir);
+    snprintf(path, sizeof(path), "%s/.config/opencode/agents/mori-graph.md", tmpdir);
     const char *const opencode_terms[] = {"description:",
                                           "mode: subagent",
                                           "\"*\": deny",
@@ -7386,8 +7389,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                                           "check_index_coverage"};
     files_ok = files_ok && test_file_contains_all(path, opencode_terms, 6U);
 
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.md", qwen_home);
-    const char *const qwen_terms[] = {"name: codebase-memory",
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.md", qwen_home);
+    const char *const qwen_terms[] = {"name: mori-graph",
                                       "model: inherit",
                                       "approvalMode: plan",
                                       "tools:",
@@ -7405,8 +7408,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                strstr(profile, "SessionStart") && strstr(profile, "SubagentStart");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.agent.md", copilot_home);
-    const char *const copilot_terms[] = {"name: codebase-memory", "description:", "search_graph",
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.agent.md", copilot_home);
+    const char *const copilot_terms[] = {"name: mori-graph", "description:", "search_graph",
                                          "mori-graph/check_index_coverage"};
     files_ok = files_ok && test_file_contains_all(path, copilot_terms, 4U);
     profile = read_test_file_alloc(path);
@@ -7414,8 +7417,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
         files_ok && profile && !strstr(profile, "mcp-servers:") && !strstr(profile, "permissions:");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.json", kiro_home);
-    const char *const kiro_terms[] = {"\"name\": \"codebase-memory\"",
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.json", kiro_home);
+    const char *const kiro_terms[] = {"\"name\": \"mori-graph\"",
                                       "\"tools\"",
                                       "\"read\"",
                                       "\"@mori-graph/search_graph\"",
@@ -7488,7 +7491,7 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
     snprintf(path, sizeof(path), "%s/skills/codebase-memory/SKILL.md", vibe_home);
     files_ok = files_ok && test_file_contains_all(path, graph_terms, 3);
 
-    snprintf(path, sizeof(path), "%s/.config/kilo/agents/codebase-memory.md", tmpdir);
+    snprintf(path, sizeof(path), "%s/.config/kilo/agents/mori-graph.md", tmpdir);
     const char *const kilo_agent_terms[] = {"mode: subagent",
                                             "\"*\": deny",
                                             "\"mori-graph_search_graph\": allow",
@@ -7502,10 +7505,10 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                !strstr(profile, "delete_project") && !strstr(profile, "manage_adr");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.toml", vibe_home);
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.toml", vibe_home);
     const char *const vibe_agent_terms[] = {"agent_type = \"subagent\"",
                                             "safety = \"safe\"",
-                                            "system_prompt_id = \"codebase-memory\"",
+                                            "system_prompt_id = \"mori-graph\"",
                                             "\"mori-graph_search_graph\"",
                                             "\"mori-graph_get_code_snippet\"",
                                             "\"mori-graph_check_index_coverage\""};
@@ -7514,14 +7517,14 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
     files_ok = files_ok && profile && !strstr(profile, "mori-graph_*") &&
                !strstr(profile, "delete_project") && !strstr(profile, "manage_adr");
     free(profile);
-    snprintf(path, sizeof(path), "%s/prompts/codebase-memory.md", vibe_home);
+    snprintf(path, sizeof(path), "%s/prompts/mori-graph.md", vibe_home);
     const char *const prompt_terms[] = {"mori-graph", "search_graph", "trace_path"};
     files_ok = files_ok && test_file_contains_all(path, prompt_terms, 3U);
     snprintf(path, sizeof(path), "%s/skills/codebase-memory/SKILL.md", grok_home);
     files_ok = files_ok && test_file_contains_all(path, graph_terms, 3);
-    snprintf(path, sizeof(path), "%s/agents/codebase-memory.md", grok_home);
+    snprintf(path, sizeof(path), "%s/agents/mori-graph.md", grok_home);
     const char *const grok_agent_terms[] = {
-        "name: codebase-memory\n",
+        "name: mori-graph\n",
         "tools: read_file, grep, list_dir, search_tool, use_tool",
         "mcpInheritance:\n  named:\n    - mori-graph",
         "mori-graph__search_graph",
@@ -7533,8 +7536,8 @@ TEST(cli_durable_profiles_follow_current_vendor_paths) {
                !strstr(profile, "delete_project") && !strstr(profile, "manage_adr");
     free(profile);
 
-    snprintf(path, sizeof(path), "%s/.factory/droids/codebase-memory.md", tmpdir);
-    const char *const factory_agent_terms[] = {"name: codebase-memory",
+    snprintf(path, sizeof(path), "%s/.factory/droids/mori-graph.md", tmpdir);
+    const char *const factory_agent_terms[] = {"name: mori-graph",
                                                "model: inherit",
                                                "tools: [\"Read\", \"LS\", \"Grep\", \"Glob\"",
                                                "mcp__mori-graph__search_graph",
@@ -7758,7 +7761,7 @@ TEST(cli_owned_durable_profiles_preserve_user_files) {
     write_test_file(path, "{}\n");
 
     char cursor_agent[768];
-    snprintf(cursor_agent, sizeof(cursor_agent), "%s/.cursor/agents/codebase-memory.md", tmpdir);
+    snprintf(cursor_agent, sizeof(cursor_agent), "%s/.cursor/agents/mori-graph.md", tmpdir);
     const char *foreign_cursor = "---\nname: codebase-memory\n---\nUser-owned Cursor agent.\n";
     write_test_file(cursor_agent, foreign_cursor);
 
@@ -7770,11 +7773,11 @@ TEST(cli_owned_durable_profiles_preserve_user_files) {
     char codex_agent[768];
     char copilot_skill[768];
     char opencode_agent[768];
-    snprintf(codex_agent, sizeof(codex_agent), "%s/.codex/agents/codebase-memory.toml", tmpdir);
+    snprintf(codex_agent, sizeof(codex_agent), "%s/.codex/agents/mori-graph.toml", tmpdir);
     snprintf(copilot_skill, sizeof(copilot_skill), "%s/.copilot/skills/codebase-memory/SKILL.md",
              tmpdir);
-    snprintf(opencode_agent, sizeof(opencode_agent),
-             "%s/.config/opencode/agents/codebase-memory.md", tmpdir);
+    snprintf(opencode_agent, sizeof(opencode_agent), "%s/.config/opencode/agents/mori-graph.md",
+             tmpdir);
     struct stat file_state;
     bool exact_installed = stat(codex_agent, &file_state) == 0 &&
                            stat(copilot_skill, &file_state) == 0 &&
@@ -7825,9 +7828,13 @@ TEST(cli_tiered_codex_profiles_migrate_preserve_and_uninstall) {
     char verify_path[640];
     char auditor_path[640];
     snprintf(agents_dir, sizeof(agents_dir), "%s/.codex/agents", tmpdir);
-    snprintf(scout_path, sizeof(scout_path), "%s/codebase-memory-scout.toml", agents_dir);
-    snprintf(verify_path, sizeof(verify_path), "%s/codebase-memory.toml", agents_dir);
-    snprintf(auditor_path, sizeof(auditor_path), "%s/codebase-memory-auditor.toml", agents_dir);
+    snprintf(scout_path, sizeof(scout_path), "%s/mori-graph-scout.toml", agents_dir);
+    snprintf(verify_path, sizeof(verify_path), "%s/mori-graph.toml", agents_dir);
+    snprintf(auditor_path, sizeof(auditor_path), "%s/mori-graph-auditor.toml", agents_dir);
+    char old_scout[640], old_verify[640], old_auditor[640];
+    snprintf(old_scout, sizeof(old_scout), "%s/codebase-memory-scout.toml", agents_dir);
+    snprintf(old_verify, sizeof(old_verify), "%s/codebase-memory.toml", agents_dir);
+    snprintf(old_auditor, sizeof(old_auditor), "%s/codebase-memory-auditor.toml", agents_dir);
     test_mkdirp(agents_dir);
 
     const char *legacy_verify =
@@ -7846,12 +7853,12 @@ TEST(cli_tiered_codex_profiles_migrate_preserve_and_uninstall) {
         "\"\"\"\n";
     const char *foreign_scout =
         "name = \"codebase-memory-scout\"\nuser_note = \"preserve scout\"\n";
-    write_test_file(verify_path, legacy_verify);
-    write_test_file(scout_path, foreign_scout);
+    write_test_file(old_verify, legacy_verify);
+    write_test_file(old_scout, foreign_scout);
     char *rc1_auditor = cbm_render_graph_profile_codex_rc1(CBM_GRAPH_TIER_AUDIT);
     if (!rc1_auditor)
         FAIL("rc.1 auditor rendering must be available");
-    write_test_file(auditor_path, rc1_auditor);
+    write_test_file(old_auditor, rc1_auditor);
     free(rc1_auditor);
 
     /* Uninstall renders expected content with the installed binary path, so
@@ -7872,30 +7879,31 @@ TEST(cli_tiered_codex_profiles_migrate_preserve_and_uninstall) {
     free(plan);
 
     int install_rc = cbm_install_agent_configs(tmpdir, installed_binary, false, false);
-    char *scout = read_test_file_alloc(scout_path);
+    char *scout = read_test_file_alloc(old_scout);
     char *verify = read_test_file_alloc(verify_path);
     char *auditor = read_test_file_alloc(auditor_path);
-    bool installed =
-        install_rc != 0 && scout && strcmp(scout, foreign_scout) == 0 && verify &&
-        strcmp(verify, legacy_verify) != 0 && strstr(verify, "Tier 2") &&
-        strstr(verify, "name = \"codebase-memory\"") && strstr(verify, expected_command) &&
-        strstr(verify, "args = [\"--tool-profile=analysis\"]") &&
-        strstr(verify, "check_index_coverage") && auditor && strstr(auditor, expected_command) &&
-        strstr(auditor, "args = [\"--tool-profile=analysis\"]") && strstr(auditor, "Tier 3") &&
-        strstr(auditor, "check_index_coverage") && !strstr(verify, "index_repository") &&
-        !strstr(verify, "delete_project") && !strstr(verify, "manage_adr") &&
-        !strstr(verify, "ingest_traces") && !strstr(auditor, "index_repository") &&
-        !strstr(auditor, "delete_project") && !strstr(auditor, "manage_adr") &&
-        !strstr(auditor, "ingest_traces");
+    bool installed = install_rc == 0 && !cbm_file_exists(old_verify) &&
+                     !cbm_file_exists(old_auditor) && scout && strcmp(scout, foreign_scout) == 0 &&
+                     verify && strcmp(verify, legacy_verify) != 0 && strstr(verify, "Tier 2") &&
+                     strstr(verify, "name = \"mori-graph\"") && strstr(verify, expected_command) &&
+                     strstr(verify, "args = [\"--tool-profile=analysis\"]") &&
+                     strstr(verify, "check_index_coverage") && auditor &&
+                     strstr(auditor, expected_command) &&
+                     strstr(auditor, "args = [\"--tool-profile=analysis\"]") &&
+                     strstr(auditor, "Tier 3") && strstr(auditor, "check_index_coverage") &&
+                     !strstr(verify, "index_repository") && !strstr(verify, "delete_project") &&
+                     !strstr(verify, "manage_adr") && !strstr(verify, "ingest_traces") &&
+                     !strstr(auditor, "index_repository") && !strstr(auditor, "delete_project") &&
+                     !strstr(auditor, "manage_adr") && !strstr(auditor, "ingest_traces");
     free(scout);
     free(verify);
     free(auditor);
 
-    const char *modified_verify = "name = \"codebase-memory\"\nuser_note = \"preserve verify\"\n";
+    const char *modified_verify = "name = \"mori-graph\"\nuser_note = \"preserve verify\"\n";
     write_test_file(verify_path, modified_verify);
     char *argv[] = {"uninstall", "--yes"};
     int uninstall_rc = cli_test_cmd_uninstall(2, argv);
-    scout = read_test_file_alloc(scout_path);
+    scout = read_test_file_alloc(old_scout);
     verify = read_test_file_alloc(verify_path);
     struct stat state;
     bool ownership_safe = uninstall_rc == 0 && scout && strcmp(scout, foreign_scout) == 0 &&
@@ -7963,14 +7971,17 @@ TEST(cli_tiered_opencode_profiles_migrate_v0108_render) {
     snprintf(agents_dir, sizeof(agents_dir), "%s/.config/opencode/agents", tmpdir);
     test_mkdirp(agents_dir);
     char paths[CBM_GRAPH_TIER_COUNT][640];
+    char legacy_paths[CBM_GRAPH_TIER_COUNT][640];
     bool seeded = true;
     for (int t = 0; t < (int)CBM_GRAPH_TIER_COUNT; t++) {
         cbm_graph_tier_t tier = (cbm_graph_tier_t)t;
         snprintf(paths[t], sizeof(paths[t]), "%s/%s.md", agents_dir, cbm_graph_tier_slug(tier));
+        snprintf(legacy_paths[t], sizeof(legacy_paths[t]), "%s/%s.md", agents_dir,
+                 cbm_graph_tier_legacy_slug(tier));
         char *old = opencode_profile_before_tool_search(tier);
         seeded = seeded && old != NULL;
         if (old) {
-            write_test_file(paths[t], old);
+            write_test_file(legacy_paths[t], old);
             free(old);
         }
     }
@@ -7982,7 +7993,8 @@ TEST(cli_tiered_opencode_profiles_migrate_v0108_render) {
     bool migrated = true;
     for (int t = 0; t < (int)CBM_GRAPH_TIER_COUNT; t++) {
         char *after = read_test_file_alloc(paths[t]);
-        migrated = migrated && after && strstr(after, "  tool_search: allow\n") &&
+        migrated = migrated && !cbm_file_exists(legacy_paths[t]) && after &&
+                   strstr(after, "  tool_search: allow\n") &&
                    strstr(after, "  tool_search_regex: allow\n");
         free(after);
     }
@@ -7991,7 +8003,7 @@ TEST(cli_tiered_opencode_profiles_migrate_v0108_render) {
     for (int t = 0; t < (int)CBM_GRAPH_TIER_COUNT; t++) {
         char *old = opencode_profile_before_tool_search((cbm_graph_tier_t)t);
         if (old) {
-            write_test_file(paths[t], old);
+            write_test_file(legacy_paths[t], old);
             free(old);
         }
     }
@@ -8000,7 +8012,7 @@ TEST(cli_tiered_opencode_profiles_migrate_v0108_render) {
     bool removed = true;
     struct stat state;
     for (int t = 0; t < (int)CBM_GRAPH_TIER_COUNT; t++) {
-        removed = removed && stat(paths[t], &state) != 0;
+        removed = removed && stat(paths[t], &state) != 0 && !cbm_file_exists(legacy_paths[t]);
     }
 
     for (size_t i = 0U; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
@@ -8011,7 +8023,7 @@ TEST(cli_tiered_opencode_profiles_migrate_v0108_render) {
         FAIL("v0.10.8 OpenCode profile bytes could not be derived");
     ASSERT_EQ(install_rc, 0);
     if (!migrated)
-        FAIL("v0.10.8 OpenCode profiles must be upgraded in place, not preserved as modified");
+        FAIL("v0.10.8 OpenCode profiles must be migrated to the Mori profile names");
     ASSERT_EQ(uninstall_rc, 0);
     if (!removed)
         FAIL("uninstall must remove v0.10.8 OpenCode profiles as owned");
@@ -8035,9 +8047,9 @@ TEST(cli_tiered_vibe_installs_matching_agent_prompt_sets) {
     cbm_setenv("VIBE_HOME", vibe_home, 1);
 
     const char *const slugs[] = {
-        "codebase-memory-scout",
-        "codebase-memory",
-        "codebase-memory-auditor",
+        "mori-graph-scout",
+        "mori-graph",
+        "mori-graph-auditor",
     };
     const char *const tier_markers[] = {"Tier 1", "Tier 2", "Tier 3"};
     char agent_paths[3][640];
@@ -8115,9 +8127,9 @@ TEST(cli_tiered_grok_installs_profiles_and_withholds_hooks) {
     write_test_file(config_path, "[cli]\ninstaller = \"internal\"\n");
 
     const char *const slugs[] = {
-        "codebase-memory-scout",
-        "codebase-memory",
-        "codebase-memory-auditor",
+        "mori-graph-scout",
+        "mori-graph",
+        "mori-graph-auditor",
     };
     const char *const tier_markers[] = {"Tier 1", "Tier 2", "Tier 3"};
     char agent_paths[3][640];
@@ -8242,7 +8254,7 @@ TEST(cli_junie_current_durable_context_contract) {
     char settings_path[640];
     snprintf(junie_dir, sizeof(junie_dir), "%s/.junie", tmpdir);
     snprintf(skill_path, sizeof(skill_path), "%s/skills/codebase-memory/SKILL.md", junie_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", junie_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", junie_dir);
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", junie_dir);
     test_mkdirp(junie_dir);
 
@@ -8258,7 +8270,7 @@ TEST(cli_junie_current_durable_context_contract) {
 
     int install_rc = cbm_install_agent_configs(tmpdir, "/opt/codebase-memory-mcp", false, false);
     const char *const skill_terms[] = {"name: codebase-memory", "search_graph", "trace_path"};
-    const char *const agent_terms[] = {"name: \"codebase-memory\"",
+    const char *const agent_terms[] = {"name: \"mori-graph\"",
                                        "description:",
                                        "tools: [\"Read\", \"Grep\", \"Glob\"]",
                                        "mcpServers: [\"codebase-memory-analysis\"]",
@@ -8899,7 +8911,7 @@ TEST(cli_agent_client_registry_routes_plan_install_and_uninstall) {
 #endif
     snprintf(qoder_settings, sizeof(qoder_settings), "%s/settings.json", qoder_dir);
     snprintf(qoder_skill, sizeof(qoder_skill), "%s/skills/codebase-memory/SKILL.md", qoder_dir);
-    snprintf(qoder_agent, sizeof(qoder_agent), "%s/agents/codebase-memory.md", qoder_dir);
+    snprintf(qoder_agent, sizeof(qoder_agent), "%s/agents/mori-graph.md", qoder_dir);
     snprintf(amazon_config, sizeof(amazon_config), "%s/default.json", amazon_dir);
     snprintf(pi_instructions, sizeof(pi_instructions), "%s/AGENTS.md", pi_dir);
     snprintf(pi_skill, sizeof(pi_skill), "%s/skills/codebase-memory/SKILL.md", pi_dir);
@@ -8977,7 +8989,7 @@ TEST(cli_agent_client_registry_routes_plan_install_and_uninstall) {
     yyjson_doc_free(qoder_doc);
     free(qoder_data);
 
-    const char *const qoder_agent_terms[] = {"name: codebase-memory",
+    const char *const qoder_agent_terms[] = {"name: mori-graph",
                                              "description:",
                                              "tools: Read,Grep,Glob,mcp__mori-graph__",
                                              "mcp__mori-graph__check_index_coverage",
@@ -9158,7 +9170,7 @@ TEST(cli_registry_installs_kimi_rovo_amp_durable_context) {
     snprintf(kimi_skill, sizeof(kimi_skill), "%s/skills/codebase-memory/SKILL.md", kimi_home);
     snprintf(rovo_mcp, sizeof(rovo_mcp), "%s/mcp.json", rovo_home);
     snprintf(rovo_skill, sizeof(rovo_skill), "%s/skills/codebase-memory/SKILL.md", rovo_home);
-    snprintf(rovo_agent, sizeof(rovo_agent), "%s/subagents/codebase-memory.md", rovo_home);
+    snprintf(rovo_agent, sizeof(rovo_agent), "%s/subagents/mori-graph.md", rovo_home);
     snprintf(amp_mcp, sizeof(amp_mcp), "%s/.config/agents/skills/codebase-memory/mcp.json", tmpdir);
     snprintf(amp_instructions, sizeof(amp_instructions), "%s/AGENTS.md", amp_home);
     snprintf(amp_skill, sizeof(amp_skill), "%s/.config/agents/skills/codebase-memory/SKILL.md",
@@ -9219,8 +9231,8 @@ TEST(cli_registry_installs_kimi_rovo_amp_durable_context) {
     const char *const kimi_hook_terms[] = {"theme = \"dark\"", "[[hooks]]",
                                            "event = \"UserPromptSubmit\"", "--dialect kimi",
                                            "timeout = 5"};
-    const char *const rovo_terms[] = {"name: codebase-memory", "tools:",        "open_files",
-                                      "expand_code_chunks",    "expand_folder", "grep"};
+    const char *const rovo_terms[] = {"name: mori-graph",   "tools:",        "open_files",
+                                      "expand_code_chunks", "expand_folder", "grep"};
     bool installed =
         first_rc == 0 && kimi_instructions_once && kimi_config_once &&
         strstr(kimi_instructions_once, kimi_personal) &&
@@ -9362,11 +9374,11 @@ TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir) {
     snprintf(omp_default_mcp, sizeof(omp_default_mcp), "%s/mcp.json", omp_default_dir);
     snprintf(omp_profile_mcp, sizeof(omp_profile_mcp), "%s/mcp.json", omp_profile_dir);
     snprintf(omp_relocated_mcp, sizeof(omp_relocated_mcp), "%s/mcp.json", omp_relocated_dir);
-    snprintf(omp_default_agent, sizeof(omp_default_agent), "%s/agents/codebase-memory.md",
+    snprintf(omp_default_agent, sizeof(omp_default_agent), "%s/agents/mori-graph.md",
              omp_default_dir);
-    snprintf(omp_profile_agent, sizeof(omp_profile_agent), "%s/agents/codebase-memory.md",
+    snprintf(omp_profile_agent, sizeof(omp_profile_agent), "%s/agents/mori-graph.md",
              omp_profile_dir);
-    snprintf(omp_relocated_agent, sizeof(omp_relocated_agent), "%s/agents/codebase-memory.md",
+    snprintf(omp_relocated_agent, sizeof(omp_relocated_agent), "%s/agents/mori-graph.md",
              omp_relocated_dir);
     test_mkdirp(omp_default_dir);
     test_mkdirp(omp_profile_dir);
@@ -9486,9 +9498,9 @@ TEST(cli_registry_omp_named_profile_install_and_uninstall_preserve_user_content)
     snprintf(mcp_path, sizeof(mcp_path), "%s/mcp.json", agent_dir);
     snprintf(instructions_path, sizeof(instructions_path), "%s/AGENTS.md", agent_dir);
     snprintf(skill_path, sizeof(skill_path), "%s/skills/codebase-memory/SKILL.md", agent_dir);
-    snprintf(scout_path, sizeof(scout_path), "%s/agents/codebase-memory-scout.md", agent_dir);
-    snprintf(verify_path, sizeof(verify_path), "%s/agents/codebase-memory.md", agent_dir);
-    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/codebase-memory-auditor.md", agent_dir);
+    snprintf(scout_path, sizeof(scout_path), "%s/agents/mori-graph-scout.md", agent_dir);
+    snprintf(verify_path, sizeof(verify_path), "%s/agents/mori-graph.md", agent_dir);
+    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/mori-graph-auditor.md", agent_dir);
 #ifdef _WIN32
     snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-mcp.exe", tmpdir);
 #else
@@ -9580,7 +9592,7 @@ TEST(cli_registry_omp_relocated_dry_run_is_non_mutating) {
     snprintf(mcp_path, sizeof(mcp_path), "%s/mcp.json", agent_dir);
     snprintf(instructions_path, sizeof(instructions_path), "%s/AGENTS.md", agent_dir);
     snprintf(skill_path, sizeof(skill_path), "%s/skills/codebase-memory/SKILL.md", agent_dir);
-    snprintf(verify_path, sizeof(verify_path), "%s/agents/codebase-memory.md", agent_dir);
+    snprintf(verify_path, sizeof(verify_path), "%s/agents/mori-graph.md", agent_dir);
 #ifdef _WIN32
     snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-mcp.exe", tmpdir);
 #else
@@ -10045,18 +10057,17 @@ TEST(cli_registry_installs_codebuddy_bob_and_pochi_durable_context) {
     snprintf(codebuddy_memory, sizeof(codebuddy_memory), "%s/CODEBUDDY.md", codebuddy_dir);
     snprintf(codebuddy_skill, sizeof(codebuddy_skill), "%s/skills/codebase-memory/SKILL.md",
              codebuddy_dir);
-    snprintf(codebuddy_agent, sizeof(codebuddy_agent), "%s/agents/codebase-memory.md",
-             codebuddy_dir);
+    snprintf(codebuddy_agent, sizeof(codebuddy_agent), "%s/agents/mori-graph.md", codebuddy_dir);
     snprintf(codebuddy_settings, sizeof(codebuddy_settings), "%s/settings.json", codebuddy_dir);
     snprintf(bob_ide_mcp, sizeof(bob_ide_mcp), "%s/mcp.json", bob_dir);
     snprintf(bob_shell_mcp, sizeof(bob_shell_mcp), "%s/mcp_settings.json", bob_dir);
     snprintf(bob_rule, sizeof(bob_rule), "%s/rules/codebase-memory.md", bob_dir);
     snprintf(bob_skill, sizeof(bob_skill), "%s/skills/codebase-memory/SKILL.md", bob_dir);
-    snprintf(bob_agent, sizeof(bob_agent), "%s/agents/codebase-memory.md", bob_dir);
+    snprintf(bob_agent, sizeof(bob_agent), "%s/agents/mori-graph.md", bob_dir);
     snprintf(pochi_mcp, sizeof(pochi_mcp), "%s/config.jsonc", pochi_dir);
     snprintf(pochi_rules, sizeof(pochi_rules), "%s/README.pochi.md", pochi_dir);
     snprintf(pochi_skill, sizeof(pochi_skill), "%s/skills/codebase-memory/SKILL.md", pochi_dir);
-    snprintf(pochi_agent, sizeof(pochi_agent), "%s/agents/codebase-memory.md", pochi_dir);
+    snprintf(pochi_agent, sizeof(pochi_agent), "%s/agents/mori-graph.md", pochi_dir);
 
     const char *codebuddy_personal = "# Personal CodeBuddy memory\n";
     const char *bob_personal = "# Personal Bob rule\n";
@@ -10296,7 +10307,7 @@ TEST(cli_codex_install_uses_global_activation_pointer_issue1689) {
     snprintf(agents_path, sizeof(agents_path), "%s/AGENTS.md", codex_home);
     snprintf(config_path, sizeof(config_path), "%s/config.toml", codex_home);
     snprintf(skill_path, sizeof(skill_path), "%s/.agents/skills/codebase-memory/SKILL.md", tmpdir);
-    snprintf(profile_path, sizeof(profile_path), "%s/agents/codebase-memory.toml", codex_home);
+    snprintf(profile_path, sizeof(profile_path), "%s/agents/mori-graph.toml", codex_home);
 #ifdef _WIN32
     snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-mcp.exe", tmpdir);
 #else
@@ -10423,12 +10434,8 @@ TEST(cli_grok_respects_grok_home) {
     cbm_detected_agents_t agents = cbm_detect_agents(tmpdir);
     char *json = cbm_build_install_plan_json(tmpdir, "/usr/local/bin/codebase-memory-mcp");
     const char *const suffixes[] = {
-        "/config.toml",
-        "/rules/codebase-memory.md",
-        "/skills/codebase-memory/SKILL.md",
-        "/agents/codebase-memory.md",
-        "/agents/codebase-memory-scout.md",
-        "/agents/codebase-memory-auditor.md",
+        "/config.toml",          "/rules/codebase-memory.md",   "/skills/codebase-memory/SKILL.md",
+        "/agents/mori-graph.md", "/agents/mori-graph-scout.md", "/agents/mori-graph-auditor.md",
     };
     bool planned = json != NULL;
     for (size_t i = 0U; planned && i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
@@ -10892,10 +10899,9 @@ TEST(cli_gemini_installs_dedicated_graph_subagent) {
     char auditor_path[640];
     snprintf(gemini_dir, sizeof(gemini_dir), "%s/.gemini", tmpdir);
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", gemini_dir);
-    snprintf(scout_path, sizeof(scout_path), "%s/agents/codebase-memory-scout.md", gemini_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", gemini_dir);
-    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/codebase-memory-auditor.md",
-             gemini_dir);
+    snprintf(scout_path, sizeof(scout_path), "%s/agents/mori-graph-scout.md", gemini_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", gemini_dir);
+    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/mori-graph-auditor.md", gemini_dir);
     test_mkdirp(gemini_dir);
     write_test_file(settings_path, "{}\n");
 
@@ -10913,17 +10919,16 @@ TEST(cli_gemini_installs_dedicated_graph_subagent) {
 #endif
     free(settings);
     char *agent = read_test_file_alloc(agent_path);
-    bool content_ok = agent && strstr(agent, "name: codebase-memory") &&
-                      strstr(agent, "kind: local") && strstr(agent, "search_graph") &&
-                      strstr(agent, "graph project") && strstr(agent, "tools:") &&
-                      strstr(agent, "read_file") && strstr(agent, "grep_search") &&
+    bool content_ok = agent && strstr(agent, "name: mori-graph") && strstr(agent, "kind: local") &&
+                      strstr(agent, "search_graph") && strstr(agent, "graph project") &&
+                      strstr(agent, "tools:") && strstr(agent, "read_file") &&
+                      strstr(agent, "grep_search") &&
                       strstr(agent, "mcp_mori-graph_search_graph") &&
                       strstr(agent, "mcp_mori-graph_check_index_coverage") &&
                       !strstr(agent, "mcp_mori-graph_delete_project");
     free(agent);
-    const char *const scout_terms[] = {"name: codebase-memory-scout", "Tier 1",
-                                       "check_index_coverage"};
-    const char *const auditor_terms[] = {"name: codebase-memory-auditor", "Tier 3",
+    const char *const scout_terms[] = {"name: mori-graph-scout", "Tier 1", "check_index_coverage"};
+    const char *const auditor_terms[] = {"name: mori-graph-auditor", "Tier 3",
                                          "check_index_coverage"};
     content_ok = content_ok && test_file_contains_all(scout_path, scout_terms, 3U) &&
                  test_file_contains_all(auditor_path, auditor_terms, 3U);
@@ -11465,10 +11470,9 @@ TEST(cli_augment_installs_session_context_and_subagent) {
     char coverage_script_path[640];
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", augment_dir);
     snprintf(rule_path, sizeof(rule_path), "%s/rules/codebase-memory.md", augment_dir);
-    snprintf(scout_path, sizeof(scout_path), "%s/agents/codebase-memory-scout.md", augment_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", augment_dir);
-    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/codebase-memory-auditor.md",
-             augment_dir);
+    snprintf(scout_path, sizeof(scout_path), "%s/agents/mori-graph-scout.md", augment_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", augment_dir);
+    snprintf(auditor_path, sizeof(auditor_path), "%s/agents/mori-graph-auditor.md", augment_dir);
 #ifdef _WIN32
     snprintf(session_script_path, sizeof(session_script_path),
              "%s/hooks/codebase-memory-session.ps1", augment_dir);
@@ -11492,7 +11496,7 @@ TEST(cli_augment_installs_session_context_and_subagent) {
                        strstr(settings, "\"matcher\": \"view\"") &&
                        test_count_substring(settings, "\"matcher\"") == 1U;
     bool context_ok = rule && strstr(rule, "search_graph") && strstr(rule, "subagent") && agent &&
-                      strstr(agent, "name: codebase-memory") && strstr(agent, "graph project") &&
+                      strstr(agent, "name: mori-graph") && strstr(agent, "graph project") &&
                       strstr(agent, "must not call or claim access to MCP") &&
                       strstr(agent, "coverage evidence with ranges/reasons") && session_script &&
                       strstr(session_script, binary) && strstr(session_script, "hook-augment") &&
@@ -11514,9 +11518,9 @@ TEST(cli_augment_installs_session_context_and_subagent) {
     free(coverage_script);
 
     char *plan = cbm_build_install_plan_json(tmpdir, binary);
-    const char *const scout_terms[] = {"name: codebase-memory-scout", "Scout handoff",
+    const char *const scout_terms[] = {"name: mori-graph-scout", "Scout handoff",
                                        "must not call or claim access to MCP"};
-    const char *const auditor_terms[] = {"name: codebase-memory-auditor", "Auditor handoff",
+    const char *const auditor_terms[] = {"name: mori-graph-auditor", "Auditor handoff",
                                          "coverage evidence with ranges/reasons"};
     context_ok = context_ok && test_file_contains_all(scout_path, scout_terms, 3U) &&
                  test_file_contains_all(auditor_path, auditor_terms, 3U);
@@ -13048,7 +13052,7 @@ TEST(cli_vscode_only_installs_copilot_durable_context) {
     char copilot_instructions_path[640];
     snprintf(hook_path, sizeof(hook_path), "%s/.copilot/hooks/codebase-memory-mcp.json", tmpdir);
     snprintf(skill_path, sizeof(skill_path), "%s/.copilot/skills/codebase-memory/SKILL.md", tmpdir);
-    snprintf(agent_path, sizeof(agent_path), "%s/.copilot/agents/codebase-memory.agent.md", tmpdir);
+    snprintf(agent_path, sizeof(agent_path), "%s/.copilot/agents/mori-graph.agent.md", tmpdir);
     snprintf(copilot_mcp_path, sizeof(copilot_mcp_path), "%s/.copilot/mcp-config.json", tmpdir);
     snprintf(copilot_instructions_path, sizeof(copilot_instructions_path),
              "%s/.copilot/copilot-instructions.md", tmpdir);
@@ -13214,9 +13218,9 @@ TEST(cli_read_only_agents_do_not_receive_mutating_mcp_server) {
     char qoder_agent[640];
     char junie_agent[640];
     char kiro_agent[640];
-    snprintf(qoder_agent, sizeof(qoder_agent), "%s/agents/codebase-memory.md", qoder_dir);
-    snprintf(junie_agent, sizeof(junie_agent), "%s/agents/codebase-memory.md", junie_dir);
-    snprintf(kiro_agent, sizeof(kiro_agent), "%s/agents/codebase-memory.json", kiro_dir);
+    snprintf(qoder_agent, sizeof(qoder_agent), "%s/agents/mori-graph.md", qoder_dir);
+    snprintf(junie_agent, sizeof(junie_agent), "%s/agents/mori-graph.md", junie_dir);
+    snprintf(kiro_agent, sizeof(kiro_agent), "%s/agents/mori-graph.json", kiro_dir);
     char *qoder = read_test_file_alloc(qoder_agent);
     char *junie = read_test_file_alloc(junie_agent);
     char *kiro = read_test_file_alloc(kiro_agent);
@@ -13263,7 +13267,7 @@ TEST(cli_junie_foreign_analysis_alias_falls_back_to_parent_handoff) {
     snprintf(junie_dir, sizeof(junie_dir), "%s/.junie", tmpdir);
     snprintf(mcp_dir, sizeof(mcp_dir), "%s/mcp", junie_dir);
     snprintf(config_path, sizeof(config_path), "%s/mcp.json", mcp_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", junie_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", junie_dir);
     test_mkdirp(mcp_dir);
     const char *foreign =
         "{\"mcpServers\":{\"codebase-memory-analysis\":{\"command\":\"/opt/user-tool\","
@@ -13662,7 +13666,7 @@ TEST(cli_codex_migrates_to_single_hook_representation) {
     char skill_path[768];
     char agent_path[768];
     snprintf(skill_path, sizeof(skill_path), "%s/.agents/skills/codebase-memory/SKILL.md", tmpdir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.toml", codex_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.toml", codex_dir);
     struct stat state;
     hooks = read_test_file_alloc(hooks_path);
     char *agents_after_uninstall = read_test_file_alloc(agents_path);
@@ -13724,7 +13728,7 @@ TEST(cli_codex_pointer_migration_precedes_hook_preflight_issue1689) {
     snprintf(config_path, sizeof(config_path), "%s/config.toml", codex_dir);
     snprintf(agents_path, sizeof(agents_path), "%s/AGENTS.md", codex_dir);
     snprintf(skill_path, sizeof(skill_path), "%s/skills/codebase-memory/SKILL.md", codex_dir);
-    snprintf(profile_path, sizeof(profile_path), "%s/agents/codebase-memory.toml", codex_dir);
+    snprintf(profile_path, sizeof(profile_path), "%s/agents/mori-graph.toml", codex_dir);
     if (test_mkdirp(codex_dir) != 0) {
         test_rmdir_r(tmpdir);
         FAIL("failed to create Codex cleanup preflight fixture directory");
@@ -17001,7 +17005,7 @@ TEST(cli_hook_augment_deadline_breadcrumb_issue858) {
 
 /* ── hook-augment breadcrumb log location ──────────────────────────
  * Arming the deadline opens the breadcrumb log with O_CREAT. Its path was
- * "$HOME/.cache/codebase-memory-mcp/logs/hook-augment-timeouts.log" built in
+ * "$HOME/.cache/mori/logs/hook-augment-timeouts.log" built in
  * 1 KiB buffers with no length check, so a long HOME created a file at a
  * cut-off name, and CBM_CACHE_DIR, which every other cbm log honours, was
  * ignored. These run the real entry point in a child with a no-op Bash
@@ -17132,7 +17136,7 @@ static int hl_count_strays(const char *dir, const char *keep_a, const char *keep
 }
 #endif
 
-/* A HOME of ~1 KiB: the log path "<HOME>/.cache/codebase-memory-mcp/logs/
+/* A HOME of ~1 KiB: the log path "<HOME>/.cache/mori/logs/
  * hook-augment-timeouts.log" does not fit the buffer. The old code opened its
  * cut-off prefix ".../logs/hook-augme" with O_CREAT. Nothing may be created at
  * a cut path (nothing at all under the synthetic root), and the hook must
@@ -17149,7 +17153,7 @@ TEST(cli_hook_augment_log_long_home_creates_no_cut_path) {
     char home[HL_PATH_CAP];
     bool built = hl_long_dir(home, sizeof(home), root, HL_HOME_LEN) && th_mkdir_p(home) == 0;
     char cut[HL_PATH_CAP];
-    hl_cut_name(cut, home, ".cache/codebase-memory-mcp/logs/hook-augment-timeouts.log");
+    hl_cut_name(cut, home, ".cache/mori/logs/hook-augment-timeouts.log");
 
     int rc = built ? hl_run_hook(home, NULL) : -1;
     bool cut_exists = cbm_file_exists(cut);
@@ -17221,11 +17225,10 @@ TEST(cli_hook_augment_log_honours_cache_dir) {
 #endif
 }
 
-/* Positive control: with a normal HOME and no CBM_CACHE_DIR the breadcrumb log
- * stays exactly where it always was,
- * "$HOME/.cache/codebase-memory-mcp/logs/hook-augment-timeouts.log", and the
+/* With a normal HOME and no cache override, the breadcrumb log goes under
+ * "$HOME/.cache/mori/logs/hook-augment-timeouts.log", and the
  * hook creates nothing else. */
-TEST(cli_hook_augment_log_default_location_unchanged) {
+TEST(cli_hook_augment_log_mori_default_location) {
 #ifdef _WIN32
     SKIP_PLATFORM("in-process deadline breadcrumb log is POSIX-only");
 #else
@@ -17237,7 +17240,7 @@ TEST(cli_hook_augment_log_default_location_unchanged) {
     char expected[640];
     snprintf(home, sizeof(home), "%s/home", root);
     snprintf(expected, sizeof(expected),
-             "%s/.cache/codebase-memory-mcp/logs/hook-augment-timeouts.log", home);
+             "%s/.cache/mori/logs/hook-augment-timeouts.log", home);
     bool made = th_mkdir_p(home) == 0;
 
     int rc = made ? hl_run_hook(home, NULL) : -1;
@@ -18645,7 +18648,7 @@ TEST(cli_sha256_hardware_matches_portable_issue2441) {
  * frontmatter scalar whose value contains ": " must be quoted. Pinning only
  * the current text would let the next added skill reintroduce it. */
 /* #1558: ui_enabled governs a loopback HTTP listener, and the ONLY way to turn
- * it off was hand-editing ~/.cache/codebase-memory-mcp/config.json — it was
+ * it off was hand-editing ~/.cache/mori/config.json — it was
  * absent from CONFIG_KEYS, so `config list` could not show it and `config set`
  * rejected it. A reporter spent two debugging sessions finding the switch. A
  * network surface a user cannot discover how to disable is not an acceptable
@@ -19691,7 +19694,7 @@ SUITE(cli) {
     RUN_TEST(cli_hook_augment_deadline_breadcrumb_issue858);
     RUN_TEST(cli_hook_augment_log_long_home_creates_no_cut_path);
     RUN_TEST(cli_hook_augment_log_honours_cache_dir);
-    RUN_TEST(cli_hook_augment_log_default_location_unchanged);
+    RUN_TEST(cli_hook_augment_log_mori_default_location);
     RUN_TEST(cli_upsert_claude_hook_fresh);
     RUN_TEST(cli_upsert_claude_hook_existing);
     RUN_TEST(cli_tool_hooks_preserve_foreign_same_matcher);

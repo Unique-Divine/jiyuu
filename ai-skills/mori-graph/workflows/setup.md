@@ -29,12 +29,16 @@ session starts the daemon for the selected version:
 mori daemon stop
 ```
 
-When upgrading from C 0.13.1, stop its daemon with `codebase-memory-mcp`.
-Keep its mise pin and paths for rollback. After installing the new release,
-update the MCP command and hooks as described below.
+### Migrate an Existing Install
 
-Remove any hand-built `mori` or `codebase-memory-mcp` earlier on `PATH`
-(for example in `~/.local/bin`), or it keeps shadowing the release.
+For a one-time upgrade from C 0.13.1, run `codebase-memory-mcp daemon stop`
+with the old executable's runtime environment before switching the mise pin.
+Historical releases carry their own rollback executable. Keep the previous
+pin and, if you roll back, point its cache override at the migrated cache.
+For Claude Code, update the hook command and use the
+`Read|mcp__.*mori-graph__.*` matcher in `PostToolUse`.
+
+Remove hand-built executables earlier on `PATH` if they shadow the mise shim.
 
 Without mise, download the archive from the release page, check it against
 `checksums.txt`, and unpack `mori` onto `PATH`. On macOS, a browser download
@@ -59,20 +63,15 @@ list tools. Claude Code hooks that run `mori hook-augment` work through the
 same binary path; [Hooks and Tool Profiles](https://github.com/Unique-Divine/jiyuu/blob/main/mori/README.md#hooks-and-tool-profiles)
 in Mori's README lists the hook entries and the `--tool-profile` option.
 
-The installer and updater built into 0.13.1 still contact the upstream
-project's releases. Use the registration commands above and install through
-mise or the Jiyuu release archive.
-
 When switching an existing `mori-graph` entry, change its command path
 and keep its arguments and environment. The `mori` shim stays the same
 across Mori upgrades. If the shim is unavailable, register the executable
-from `mise which mori` and update its path on upgrades. On rollback across
-the rename, restore the previous `codebase-memory-mcp` command and hook paths.
+from `mise which mori` and update its path on upgrades.
 
-In Claude Code, update the graph-tool `PostToolUse` matcher to
-`Read|mcp__.*(mori-graph|codebase-memory-mcp)__.*` with the Mori hook.
-Otherwise the legacy matcher misses `mori-graph` calls that reset the
-search reminder. Keep the original matcher for rollback.
+Run `mori install` to register detected Claude Code and Codex clients and
+install the `mori-graph`, `mori-graph-scout`, and `mori-graph-auditor` agent
+profiles. Mori removes an old profile only if its contents match a released
+template.
 
 ## Build From Source
 
@@ -90,8 +89,7 @@ mori cli --quiet index_repository --repo_path ~/some-repo
   the repo root. JSON keys alone can outnumber code nodes ten to one. In repos
   you don't own, keep the file out of git with
   `echo /.cbmignore >> "$(git rev-parse --git-path info/exclude)"`.
-- **Map extra extensions** in `~/.config/codebase-memory-mcp/config.json`
-  (the path keeps its imported name), for example
+- **Map extra extensions** in `~/.config/mori/config.json`, for example
   `{"extra_extensions": {".graphqls": "graphql"}}` on builds that don't map it
   already.
 - **Retry a busy repo.** `aborted_previous_preserved` means files changed

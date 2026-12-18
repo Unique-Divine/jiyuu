@@ -6,8 +6,7 @@
  * before the rename register the server as `codebase-memory-mcp`; code that
  * recognizes tool names accepts both keys, new key first.
  *
- * Internal identifiers, CBM_* environment variables, cache paths, and database
- * formats keep their codebase-memory names.
+ * The platform layer accepts the original environment names as aliases.
  */
 #ifndef CBM_MORI_NAMES_H
 #define CBM_MORI_NAMES_H

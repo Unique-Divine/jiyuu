@@ -661,8 +661,11 @@ static char *snapshot(sqlite3 *db, const char *cache) {
         yyjson_mut_obj_add_bool(doc, item, "editable", editable);
         if (!editable)
             json_string(doc, item, "readOnlyReason", setting->description);
-        if (setting->storage == SET_ENV || setting->storage == SET_REFERENCE)
-            json_string(doc, item, "environment", setting->key);
+        if (setting->storage == SET_ENV || setting->storage == SET_REFERENCE) {
+            char environment[SETTINGS_VALUE_CAP];
+            (void)snprintf(environment, sizeof(environment), "MORI_%s", setting->key + 4);
+            json_string(doc, item, "environment", environment);
+        }
         if (setting->storage == SET_CONFIG || setting->storage == SET_UI) {
             char command[SETTINGS_VALUE_CAP];
             (void)snprintf(command, sizeof(command), "config set %s <value>", setting->key);

@@ -252,7 +252,7 @@ static const char CLI_ACTIVATION_REFUSED_MESSAGE[] =
     "error: this is NOT a running-session problem — the reservation itself "
     "failed (coordination lock, leftover state, or permissions). Nothing needs "
     "to be closed. Check the errors above, and report this with the output of "
-    "'ls -la \"${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}\"' if it "
+    "'ls -la \"${MORI_CACHE_DIR:-$HOME/.cache/mori}\"' if it "
     "persists.";
 static const char CLI_ACTIVATION_PARTIAL_MESSAGE[] =
     "error: activation stopped after one or more agent configuration or "
@@ -321,7 +321,7 @@ static void cli_activation_diagnostic(const cbm_cli_activation_ops_t *ops, const
                        "trust, remove the flagged permission grant (icacls <dir> /remove:g <sid>; "
                        "an INHERITED grant needs icacls <dir> /inheritance:r /grant:r "
                        "\"%%USERNAME%%\":(OI)(CI)F instead, because /remove:g cannot delete one) "
-                       "or use an owner-private directory for --dir/CBM_CACHE_DIR, then retry.",
+                       "or use an owner-private directory for --dir/MORI_CACHE_DIR, then retry.",
                        note);
         diagnostic = attributed;
     } else if (diagnostic == CLI_ACTIVATION_REFUSED_MESSAGE) {
@@ -879,8 +879,8 @@ static bool cli_activation_production_context_init(cli_activation_production_con
     context->deadline_ms = cli_activation_deadline_after(CLI_ACTIVATION_DRAIN_TIMEOUT_MS);
     context->control_deadline_ms = cli_activation_deadline_after(CLI_ACTIVATION_CONTROL_TIMEOUT_MS);
     char original_cache_buffer[CLI_BUF_4K];
-    const char *original_cache_environment = cbm_safe_getenv("CBM_CACHE_DIR", original_cache_buffer,
-                                                             sizeof(original_cache_buffer), NULL);
+    const char *original_cache_environment = cbm_safe_getenv(
+        "MORI_CACHE_DIR", original_cache_buffer, sizeof(original_cache_buffer), NULL);
     context->original_cache_environment_present = original_cache_environment != NULL;
     if (context->original_cache_environment_present) {
         context->original_cache_environment = strdup(original_cache_environment);
@@ -902,7 +902,7 @@ static bool cli_activation_production_context_init(cli_activation_production_con
         return false;
     }
     cbm_normalize_path_sep(context->canonical_cache);
-    if (cbm_setenv("CBM_CACHE_DIR", context->canonical_cache, 1) != 0) {
+    if (cbm_setenv("MORI_CACHE_DIR", context->canonical_cache, 1) != 0) {
         return false;
     }
     context->cache_environment_overridden = true;
@@ -970,8 +970,8 @@ static void cli_activation_production_context_close(cli_activation_production_co
     if (context->cache_environment_overridden) {
         int restore_result =
             context->original_cache_environment_present
-                ? cbm_setenv("CBM_CACHE_DIR", context->original_cache_environment, 1)
-                : cbm_unsetenv("CBM_CACHE_DIR");
+                ? cbm_setenv("MORI_CACHE_DIR", context->original_cache_environment, 1)
+                : cbm_unsetenv("MORI_CACHE_DIR");
         if (restore_result != 0) {
             context->cleanup_ok = false;
         }
@@ -8109,7 +8109,7 @@ static const cbm_config_cli_key_t CONFIG_KEYS[] = {
 };
 
 /* #1558: ui_enabled and ui_port were reachable ONLY by hand-editing
- * ~/.cache/codebase-memory-mcp/config.json. They were absent from CONFIG_KEYS,
+ * ~/.cache/mori/config.json. They were absent from CONFIG_KEYS,
  * so `config list` could not show them and `config set` rejected them — while
  * ui_enabled governs a loopback HTTP listener. A user who wants that surface
  * off should not have to read our source to find the switch, and a reporter
@@ -8992,7 +8992,7 @@ static void install_claude_code_config(const char *home, const char *binary_path
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", config_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", config_dir);
 
     /* Plan mode: record the planned writes and return without mutating (#388). */
     if (g_install_plan) {
@@ -9552,7 +9552,7 @@ static void install_copilot_durable_context(const char *home, const char *binary
     snprintf(hooks_dir, sizeof(hooks_dir), "%s/hooks", config_dir);
     snprintf(hook_path, sizeof(hook_path), "%s/hooks/codebase-memory-mcp.json", config_dir);
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.agent.md", config_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.agent.md", config_dir);
     install_agent_skill("Copilot", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
         (cbm_tiered_profile_set_t){
@@ -9737,7 +9737,7 @@ static void install_qoder_durable_context(const char *home, const char *binary_p
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/.qoder/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.qoder/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.qoder/agents/mori-graph.md", home);
     install_agent_skill("Qoder CLI", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
         (cbm_tiered_profile_set_t){
@@ -10037,7 +10037,7 @@ static void install_rovo_durable_context(const char *home, bool force, bool dry_
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.rovodev/AGENTS.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.rovodev/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.rovodev/subagents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.rovodev/subagents/mori-graph.md", home);
     install_managed_agent_instructions("Rovo Dev CLI", instructions_path, dry_run);
     install_agent_skill("Rovo Dev CLI", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
@@ -10065,7 +10065,7 @@ static void install_codebuddy_durable_context(const char *home, bool force, bool
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.codebuddy/CODEBUDDY.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.codebuddy/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.codebuddy/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.codebuddy/agents/mori-graph.md", home);
     install_managed_agent_instructions("CodeBuddy Code CLI", instructions_path, dry_run);
     install_agent_skill("CodeBuddy Code CLI", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
@@ -10095,7 +10095,7 @@ static void install_pochi_durable_context(const char *home, bool force, bool dry
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.pochi/README.pochi.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.pochi/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.pochi/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.pochi/agents/mori-graph.md", home);
     install_managed_agent_instructions("Pochi", instructions_path, dry_run);
     install_agent_skill("Pochi", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
@@ -10126,7 +10126,7 @@ static void install_omp_durable_context(const cbm_agent_registry_context_t *regi
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", agent_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", agent_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", agent_dir);
     install_agent_skill("Oh My Pi (omp)", skills_dir, force, dry_run);
     install_tiered_agent_profiles(
         (cbm_tiered_profile_set_t){
@@ -10227,7 +10227,7 @@ static void install_gemini_config(const char *home, const char *binary_path, boo
     char ap[CLI_BUF_1K];
     snprintf(cp, sizeof(cp), "%s/.gemini/settings.json", home);
     snprintf(ip, sizeof(ip), "%s/.gemini/GEMINI.md", home);
-    snprintf(ap, sizeof(ap), "%s/.gemini/agents/codebase-memory.md", home);
+    snprintf(ap, sizeof(ap), "%s/.gemini/agents/mori-graph.md", home);
     install_generic_agent_config("Gemini CLI", binary_path, cp, ip, dry_run,
                                  cbm_install_editor_mcp);
     install_tiered_agent_profiles(
@@ -10290,7 +10290,7 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
         cbm_codex_config_dir(home, config_dir, sizeof(config_dir));
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.toml", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.toml", config_dir);
         /* A broken hook config must not keep legacy full guidance active. */
         bool pointer_installed = install_codex_activation_pointer(ip, dry_run);
         char command[CLI_BUF_8K];
@@ -10408,7 +10408,7 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
         cbm_opencode_config_path(home, cp, sizeof(cp));
         snprintf(ip, sizeof(ip), "%s/.config/opencode/AGENTS.md", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.config/opencode/skills", home);
-        snprintf(ap, sizeof(ap), "%s/.config/opencode/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.config/opencode/agents/mori-graph.md", home);
         install_generic_agent_config("OpenCode", binary_path, cp, ip, dry_run,
                                      cbm_upsert_opencode_mcp);
         install_agent_skill("OpenCode", skills_dir, force, dry_run);
@@ -10614,7 +10614,7 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
         char ap[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.config/kilo/kilo.jsonc", home);
         snprintf(ip, sizeof(ip), "%s/.config/kilo/rules/codebase-memory-mcp.md", home);
-        snprintf(ap, sizeof(ap), "%s/.config/kilo/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.config/kilo/agents/mori-graph.md", home);
         install_generic_agent_config("KiloCode", binary_path, cp, ip, dry_run, cbm_upsert_kilo_mcp);
         install_tiered_agent_profiles(
             (cbm_tiered_profile_set_t){
@@ -10687,7 +10687,7 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
         char ap[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.cursor/mcp.json", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.cursor/skills", home);
-        snprintf(ap, sizeof(ap), "%s/.cursor/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.cursor/agents/mori-graph.md", home);
         install_generic_agent_config("Cursor", binary_path, cp, NULL, dry_run,
                                      cbm_install_editor_mcp);
         install_agent_skill("Cursor", skills_dir, force, dry_run);
@@ -10780,7 +10780,7 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
         snprintf(cp, sizeof(cp), "%s/settings/mcp.json", kiro_home);
         snprintf(ip, sizeof(ip), "%s/steering/codebase-memory.md", kiro_home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", kiro_home);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.json", kiro_home);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.json", kiro_home);
         install_generic_agent_config("Kiro", binary_path, cp, ip, dry_run, cbm_install_editor_mcp);
         install_agent_skill("Kiro", skills_dir, force, dry_run);
         char *legacy_agent_content = cbm_build_legacy_kiro_verify_agent_content(binary_path);
@@ -10806,7 +10806,7 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
         snprintf(cp, sizeof(cp), "%s/.junie/mcp/mcp.json", home);
         snprintf(sd, sizeof(sd), "%s/.junie/mcp", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.junie/skills", home);
-        snprintf(agent_path, sizeof(agent_path), "%s/.junie/agents/codebase-memory.md", home);
+        snprintf(agent_path, sizeof(agent_path), "%s/.junie/agents/mori-graph.md", home);
         if (!dry_run && !g_install_plan) {
             cbm_mkdir_p_ex(sd, CLI_OCTAL_PERM, CBM_MKDIR_FOLLOW_OWNED);
         }
@@ -10902,7 +10902,7 @@ static void install_additional_agent_configs(const cbm_detected_agents_t *agents
         char coverage_hp[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.augment/settings.json", home);
         snprintf(ip, sizeof(ip), "%s/.augment/rules/codebase-memory.md", home);
-        snprintf(ap, sizeof(ap), "%s/.augment/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.augment/agents/mori-graph.md", home);
         snprintf(session_hp, sizeof(session_hp), "%s/.augment/hooks/%s", home,
                  AUGMENT_SESSION_SCRIPT);
         snprintf(coverage_hp, sizeof(coverage_hp), "%s/.augment/hooks/%s", home,
@@ -10994,7 +10994,7 @@ static void install_additional_agent_configs(const cbm_detected_agents_t *agents
         snprintf(cp, sizeof(cp), "%s/settings.json", qwen_home);
         snprintf(ip, sizeof(ip), "%s/QWEN.md", qwen_home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", qwen_home);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.md", qwen_home);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.md", qwen_home);
         install_generic_agent_config("Qwen Code", binary_path, cp, ip, dry_run,
                                      cbm_install_editor_mcp);
         install_agent_skill("Qwen Code", skills_dir, force, dry_run);
@@ -11053,7 +11053,7 @@ static void install_additional_agent_configs(const cbm_detected_agents_t *agents
         snprintf(cp, sizeof(cp), "%s/.factory/mcp.json", home);
         snprintf(ip, sizeof(ip), "%s/.factory/AGENTS.md", home);
         snprintf(hp, sizeof(hp), "%s/.factory/hooks.json", home);
-        snprintf(ap, sizeof(ap), "%s/.factory/droids/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.factory/droids/mori-graph.md", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.factory/skills", home);
         install_generic_agent_config("Factory Droid", binary_path, cp, ip, dry_run,
                                      cbm_upsert_factory_mcp);
@@ -11134,8 +11134,8 @@ static void install_additional_agent_configs(const cbm_detected_agents_t *agents
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.toml", config_dir);
-        snprintf(prompt_path, sizeof(prompt_path), "%s/prompts/codebase-memory.md", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.toml", config_dir);
+        snprintf(prompt_path, sizeof(prompt_path), "%s/prompts/mori-graph.md", config_dir);
         install_generic_agent_config("Mistral Vibe", binary_path, cp, ip, dry_run,
                                      cbm_upsert_vibe_mcp);
         install_agent_skill("Mistral Vibe", skills_dir, force, dry_run);
@@ -11163,7 +11163,7 @@ static void install_additional_agent_configs(const cbm_detected_agents_t *agents
          * every project; an owned file there never touches a user AGENTS.md. */
         snprintf(ip, sizeof(ip), "%s/rules/codebase-memory.md", config_dir);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.md", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.md", config_dir);
         install_generic_agent_config("Grok Build", binary_path, cp, ip, dry_run,
                                      cbm_upsert_grok_mcp);
         install_agent_skill("Grok Build", skills_dir, force, dry_run);
@@ -11668,9 +11668,7 @@ char *cbm_build_install_plan_json(const char *home, const char *binary_path) {
     return cbm_build_install_plan_json_options(home, binary_path, false);
 }
 
-/* Codex user config block for the mori-graph server. Its markers differ from
- * the codebase-memory-mcp block an older install wrote, so both can coexist
- * until `uninstall` removes the old one. */
+/* Write the Mori block before removing a managed legacy registration. */
 #define MORI_CODEX_TABLE "mcp_servers." CBM_MCP_SERVER_KEY
 #define MORI_CODEX_SECTION "[" MORI_CODEX_TABLE "]"
 #define MORI_CODEX_MCP_BEGIN "# >>> " CBM_MCP_SERVER_KEY " MCP >>>"
@@ -11693,11 +11691,12 @@ int cbm_install_mori_codex_mcp(const char *binary_path, const char *config_path)
     /* Codex forwards only the listed variables to stdio servers; both decide
      * which cache and daemon the server talks to (#1562, #1664). */
     char block[CLI_BUF_8K];
-    int written = snprintf(block, sizeof(block),
-                           MORI_CODEX_SECTION "\ncommand = \"%s\"\nargs = []\n"
-                                              "env_vars = [\"CBM_CACHE_DIR\", "
-                                              "\"CBM_RUNTIME_DIR\"]\n",
-                           escaped);
+    int written =
+        snprintf(block, sizeof(block),
+                 MORI_CODEX_SECTION "\ncommand = \"%s\"\nargs = []\n"
+                                    "env_vars = [\"MORI_CACHE_DIR\", \"MORI_RUNTIME_DIR\", "
+                                    "\"CBM_CACHE_DIR\", \"CBM_RUNTIME_DIR\"]\n",
+                 escaped);
     if (written < 0 || (size_t)written >= sizeof(block)) {
         return CLI_ERR;
     }
@@ -11709,17 +11708,10 @@ int cbm_install_mori_codex_mcp(const char *binary_path, const char *config_path)
 
 static void install_print_usage(FILE *out) {
     (void)fprintf(out, "usage: " CBM_COMMAND_NAME " install [--dry-run]\n\n"
-                       "Registers this binary as the " CBM_MCP_SERVER_KEY
-                       " MCP server for Claude Code (~/.claude.json)\n"
-                       "and Codex (~/.codex/config.toml) when they are present. It downloads\n"
-                       "nothing and writes no agent skills, hooks, or agent profiles.\n"
-                       "The registration uses this binary's absolute path. To migrate a\n"
-                       "manual registration, edit its command in the client config. The default\n"
-                       "mise shim path is ~/.local/share/mise/shims/mori. It stays the same\n"
-                       "across Mori upgrades. Restore the previous codebase-memory-mcp path\n"
-                       "if you roll back across the executable rename.\n\n"
-                       "In Claude Code, also update the hook-augment command and its graph\n"
-                       "PostToolUse matcher to Read|mcp__.*(mori-graph|codebase-memory-mcp)__.*\n");
+                       "Registers the " CBM_MCP_SERVER_KEY " MCP server and installs Mori graph\n"
+                       "agent profiles for Claude Code and Codex when they are present.\n"
+                       "The registration uses this binary's absolute path. Use the mise shim\n"
+                       "for a manual registration that survives upgrades.\n");
 }
 
 /* One client registration: report, or write unless dry_run. Returns false on
@@ -11778,28 +11770,66 @@ int cbm_cmd_install(int argc, char **argv) {
     printf("Registering %s as the %s MCP server.\n\n", self_path, CBM_MCP_SERVER_KEY);
     bool any_client = false;
     bool ok = true;
+    g_agent_install_errors = 0;
     cli_config_follow_begin(home);
 
     if (cbm_claude_code_detected(home)) {
         char user_root[CLI_BUF_1K];
-        cbm_claude_user_root(home, user_root, sizeof(user_root));
+        char config_dir[CLI_BUF_1K];
         char config_path[CLI_BUF_1K];
+        char agent_path[CLI_BUF_1K];
+        char legacy_binary[CLI_BUF_1K];
+        const char *legacy_name = CBM_MCP_SERVER_KEY_LEGACY;
+#ifdef _WIN32
+        legacy_name = CBM_MCP_SERVER_KEY_LEGACY ".exe";
+#endif
+        snprintf(legacy_binary, sizeof(legacy_binary), "%s/.local/bin/%s", home, legacy_name);
+        cbm_claude_user_root(home, user_root, sizeof(user_root));
+        cbm_claude_config_dir(home, config_dir, sizeof(config_dir));
         snprintf(config_path, sizeof(config_path), "%s/.claude.json", user_root);
+        snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", config_dir);
         any_client = true;
-        ok = install_register_client("Claude Code", config_path, self_path, dry_run,
-                                     cbm_install_mori_claude_mcp) &&
-             ok;
+        if (install_register_client("Claude Code", config_path, self_path, dry_run,
+                                    cbm_install_mori_claude_mcp)) {
+            install_tiered_agent_profiles(
+                (cbm_tiered_profile_set_t){
+                    .label = "Claude Code",
+                    .verify_path = agent_path,
+                    .binary_path = self_path,
+                    .legacy_verify_content = legacy_claude_verify_agent_content,
+                    .dialect = CBM_GRAPH_DIALECT_CLAUDE,
+                },
+                dry_run);
+            if (!dry_run && cbm_remove_editor_mcp_owned(legacy_binary, config_path) != CLI_OK)
+                record_agent_config_error(false, "Claude Code", "legacy_mcp_cleanup", config_path);
+        } else {
+            ok = false;
+        }
     }
 
     char codex_dir[CLI_BUF_1K];
     cbm_codex_config_dir(home, codex_dir, sizeof(codex_dir));
     if (codex_dir[0] && (dir_exists(codex_dir) || cbm_agent_cli_exists("codex", home))) {
         char config_path[CLI_BUF_1K];
+        char agent_path[CLI_BUF_1K];
         snprintf(config_path, sizeof(config_path), "%s/config.toml", codex_dir);
+        snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.toml", codex_dir);
         any_client = true;
-        ok = install_register_client("Codex", config_path, self_path, dry_run,
-                                     cbm_install_mori_codex_mcp) &&
-             ok;
+        if (install_register_client("Codex", config_path, self_path, dry_run,
+                                    cbm_install_mori_codex_mcp)) {
+            install_tiered_agent_profiles(
+                (cbm_tiered_profile_set_t){
+                    .label = "Codex CLI",
+                    .verify_path = agent_path,
+                    .binary_path = self_path,
+                    .dialect = CBM_GRAPH_DIALECT_CODEX,
+                },
+                dry_run);
+            if (!dry_run && cbm_remove_codex_mcp(config_path) != CLI_OK)
+                record_agent_config_error(false, "Codex CLI", "legacy_mcp_cleanup", config_path);
+        } else {
+            ok = false;
+        }
     }
     cbm_config_edit_path_follow_clear();
 
@@ -11815,7 +11845,7 @@ int cbm_cmd_install(int argc, char **argv) {
     if (dry_run) {
         printf("\n(dry-run — no files were modified)\n");
     }
-    return ok ? 0 : CLI_TRUE;
+    return ok && g_agent_install_errors == 0 ? 0 : CLI_TRUE;
 }
 
 /* ── Subcommand: uninstall ────────────────────────────────────── */
@@ -11832,7 +11862,7 @@ static void uninstall_claude_code(const char *home, const char *installed_binary
     int removed = cbm_remove_skills(skills_dir, dry_run);
     printf("Claude Code: removed %d skill(s)\n", removed);
     char agent_path[CLI_BUF_1K];
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", config_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", config_dir);
     uninstall_tiered_agent_profiles(
         (cbm_tiered_profile_set_t){
             .label = "Claude Code",
@@ -11966,7 +11996,7 @@ static void uninstall_copilot_durable_context(const char *home, bool dry_run) {
     cbm_copilot_config_dir(home, config_dir, sizeof(config_dir));
     snprintf(hook_path, sizeof(hook_path), "%s/hooks/codebase-memory-mcp.json", config_dir);
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.agent.md", config_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.agent.md", config_dir);
     cbm_agent_installed_binary_path(home, binary_path, sizeof(binary_path));
     if (!dry_run && cbm_remove_copilot_hooks(hook_path, binary_path) != CLI_OK) {
         record_agent_config_error(true, "Copilot", "lifecycle_hook_uninstall", hook_path);
@@ -12010,7 +12040,7 @@ static void uninstall_qoder_durable_context(const char *home, const char *binary
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/.qoder/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.qoder/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.qoder/agents/mori-graph.md", home);
     bool cleanup_ok = true;
     if (!dry_run && config_resolved &&
         cbm_remove_qoder_context_hook(settings_path, binary_path) != CLI_OK) {
@@ -12163,7 +12193,7 @@ static void uninstall_rovo_durable_context(const char *home, bool dry_run) {
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.rovodev/AGENTS.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.rovodev/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.rovodev/subagents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.rovodev/subagents/mori-graph.md", home);
     uninstall_managed_agent_instructions("Rovo Dev CLI", instructions_path, dry_run);
     uninstall_agent_skill("Rovo Dev CLI", skills_dir, dry_run);
     uninstall_tiered_agent_profiles(
@@ -12191,7 +12221,7 @@ static void uninstall_codebuddy_durable_context(const char *home, bool dry_run) 
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.codebuddy/CODEBUDDY.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.codebuddy/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.codebuddy/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.codebuddy/agents/mori-graph.md", home);
     uninstall_managed_agent_instructions("CodeBuddy Code CLI", instructions_path, dry_run);
     uninstall_agent_skill("CodeBuddy Code CLI", skills_dir, dry_run);
     uninstall_tiered_agent_profiles(
@@ -12222,7 +12252,7 @@ static void uninstall_pochi_durable_context(const char *home, bool dry_run) {
     char agent_path[CLI_BUF_1K];
     snprintf(instructions_path, sizeof(instructions_path), "%s/.pochi/README.pochi.md", home);
     snprintf(skills_dir, sizeof(skills_dir), "%s/.pochi/skills", home);
-    snprintf(agent_path, sizeof(agent_path), "%s/.pochi/agents/codebase-memory.md", home);
+    snprintf(agent_path, sizeof(agent_path), "%s/.pochi/agents/mori-graph.md", home);
     uninstall_managed_agent_instructions("Pochi", instructions_path, dry_run);
     uninstall_agent_skill("Pochi", skills_dir, dry_run);
     uninstall_tiered_agent_profiles(
@@ -12253,7 +12283,7 @@ static void uninstall_omp_durable_context(const cbm_agent_registry_context_t *re
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", agent_dir);
-    snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.md", agent_dir);
+    snprintf(agent_path, sizeof(agent_path), "%s/agents/mori-graph.md", agent_dir);
     uninstall_agent_skill("Oh My Pi (omp)", skills_dir, dry_run);
     uninstall_tiered_agent_profiles(
         (cbm_tiered_profile_set_t){
@@ -12344,7 +12374,7 @@ static void uninstall_gemini_config(const char *home, bool dry_run) {
     char ap[CLI_BUF_1K];
     snprintf(cp, sizeof(cp), "%s/.gemini/settings.json", home);
     snprintf(ip, sizeof(ip), "%s/.gemini/GEMINI.md", home);
-    snprintf(ap, sizeof(ap), "%s/.gemini/agents/codebase-memory.md", home);
+    snprintf(ap, sizeof(ap), "%s/.gemini/agents/mori-graph.md", home);
     if (!dry_run) {
         if (cbm_remove_editor_mcp_owned(installed_binary, cp) != CLI_OK) {
             record_agent_config_error(true, "Gemini CLI", "mcp_uninstall", cp);
@@ -12387,7 +12417,7 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
         cbm_codex_config_dir(home, config_dir, sizeof(config_dir));
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.toml", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.toml", config_dir);
         bool pointer_removed = uninstall_codex_activation_pointer(ip, dry_run);
         cbm_agent_installed_binary_path(home, installed_binary, sizeof(installed_binary));
         char hook_command[CLI_BUF_8K];
@@ -12453,7 +12483,7 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
         cbm_opencode_config_path(home, cp, sizeof(cp));
         snprintf(ip, sizeof(ip), "%s/.config/opencode/AGENTS.md", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.config/opencode/skills", home);
-        snprintf(ap, sizeof(ap), "%s/.config/opencode/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.config/opencode/agents/mori-graph.md", home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"OpenCode", cp, ip}, dry_run,
                                   cbm_remove_opencode_mcp_owned);
         uninstall_agent_skill("OpenCode", skills_dir, dry_run);
@@ -12526,7 +12556,7 @@ static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const c
         char ap[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.config/kilo/kilo.jsonc", home);
         snprintf(ip, sizeof(ip), "%s/.config/kilo/rules/codebase-memory-mcp.md", home);
-        snprintf(ap, sizeof(ap), "%s/.config/kilo/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.config/kilo/agents/mori-graph.md", home);
         if (!dry_run) {
             if (cbm_remove_kilo_mcp_owned(installed_binary, cp) != CLI_OK) {
                 record_agent_config_error(true, "KiloCode", "mcp_uninstall", cp);
@@ -12595,7 +12625,7 @@ static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const c
         char ap[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.cursor/mcp.json", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.cursor/skills", home);
-        snprintf(ap, sizeof(ap), "%s/.cursor/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.cursor/agents/mori-graph.md", home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Cursor", cp, NULL}, dry_run,
                                   cbm_remove_editor_mcp_owned);
         uninstall_agent_skill("Cursor", skills_dir, dry_run);
@@ -12657,7 +12687,7 @@ static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const c
         snprintf(cp, sizeof(cp), "%s/settings/mcp.json", kiro_home);
         snprintf(ip, sizeof(ip), "%s/steering/codebase-memory.md", kiro_home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", kiro_home);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.json", kiro_home);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.json", kiro_home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Kiro", cp, ip}, dry_run,
                                   cbm_remove_editor_mcp_owned);
         uninstall_agent_skill("Kiro", skills_dir, dry_run);
@@ -12682,7 +12712,7 @@ static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const c
         char agent_path[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.junie/mcp/mcp.json", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.junie/skills", home);
-        snprintf(agent_path, sizeof(agent_path), "%s/.junie/agents/codebase-memory.md", home);
+        snprintf(agent_path, sizeof(agent_path), "%s/.junie/agents/mori-graph.md", home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Junie", cp, NULL}, dry_run,
                                   cbm_remove_junie_mcp_owned);
         uninstall_agent_skill("Junie", skills_dir, dry_run);
@@ -12751,7 +12781,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         char binary_path[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.augment/settings.json", home);
         snprintf(ip, sizeof(ip), "%s/.augment/rules/codebase-memory.md", home);
-        snprintf(ap, sizeof(ap), "%s/.augment/agents/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.augment/agents/mori-graph.md", home);
         snprintf(session_hp, sizeof(session_hp), "%s/.augment/hooks/%s", home,
                  AUGMENT_SESSION_SCRIPT);
         snprintf(coverage_hp, sizeof(coverage_hp), "%s/.augment/hooks/%s", home,
@@ -12817,7 +12847,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         snprintf(cp, sizeof(cp), "%s/settings.json", qwen_home);
         snprintf(ip, sizeof(ip), "%s/QWEN.md", qwen_home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", qwen_home);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.md", qwen_home);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.md", qwen_home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Qwen Code", cp, ip}, dry_run,
                                   cbm_remove_editor_mcp_owned);
         if (!dry_run) {
@@ -12862,7 +12892,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         snprintf(cp, sizeof(cp), "%s/.factory/mcp.json", home);
         snprintf(ip, sizeof(ip), "%s/.factory/AGENTS.md", home);
         snprintf(hp, sizeof(hp), "%s/.factory/hooks.json", home);
-        snprintf(ap, sizeof(ap), "%s/.factory/droids/codebase-memory.md", home);
+        snprintf(ap, sizeof(ap), "%s/.factory/droids/mori-graph.md", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.factory/skills", home);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Factory Droid", cp, ip}, dry_run,
                                   cbm_remove_factory_mcp_owned);
@@ -12918,8 +12948,8 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.toml", config_dir);
-        snprintf(prompt_path, sizeof(prompt_path), "%s/prompts/codebase-memory.md", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.toml", config_dir);
+        snprintf(prompt_path, sizeof(prompt_path), "%s/prompts/mori-graph.md", config_dir);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Mistral Vibe", cp, ip}, dry_run,
                                   cbm_remove_vibe_mcp_owned);
         uninstall_agent_skill("Mistral Vibe", skills_dir, dry_run);
@@ -12944,7 +12974,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/rules/codebase-memory.md", config_dir);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
-        snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.md", config_dir);
+        snprintf(ap, sizeof(ap), "%s/agents/mori-graph.md", config_dir);
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Grok Build", cp, ip}, dry_run,
                                   cbm_remove_grok_mcp_owned);
         uninstall_agent_skill("Grok Build", skills_dir, dry_run);
@@ -13164,7 +13194,7 @@ int cbm_cmd_uninstall(int argc, char **argv) {
         if (argv && argv[i] && (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
             printf(
                 "Usage: mori uninstall [options]\n\n"
-                "Removes what older codebase-memory-mcp installs wrote: the binary in\n"
+                "Removes what older installers wrote: the binary in\n"
                 "~/.local/bin and its agent configurations. The mori-graph entries that\n"
                 "`mori install` writes stay; remove them with `claude mcp remove mori-graph`\n"
                 "and `codex mcp remove mori-graph`.\n"

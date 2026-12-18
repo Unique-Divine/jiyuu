@@ -5763,7 +5763,7 @@ TEST(daemon_ipc_posix_foreign_owned_ancestor_refusal_names_directory_issue1717) 
     ASSERT_TRUE(!result.cache_created); /* nothing is created below a foreign ancestor */
     ASSERT_NOT_NULL(strstr(result.detail, "/shared-fs'"));
     ASSERT_NOT_NULL(strstr(result.detail, owner_text));
-    ASSERT_NOT_NULL(strstr(result.detail, "CBM_CACHE_DIR"));
+    ASSERT_NOT_NULL(strstr(result.detail, "MORI_CACHE_DIR"));
     ASSERT_TRUE(strstr(result.detail, "errno") == NULL);
     ASSERT_TRUE(result.secured_without_seam);
     PASS();
@@ -5803,7 +5803,7 @@ TEST(daemon_ipc_posix_foreign_owned_ancestor_long_path_keeps_remedy_issue1717) {
     ipc_test_foreign_ancestor_run("posix-foreign-long", IPC_TEST_FOREIGN_MAX_DEPTH, named_uid,
                                   &result);
     static const char remedy[] =
-        "Use a location whose parent directories are yours or root's (e.g. set CBM_CACHE_DIR)";
+        "Use a location whose parent directories are yours or root's (e.g. set MORI_CACHE_DIR)";
 
     ASSERT_TRUE(result.paths_ok);
     ASSERT_TRUE(result.foreign_path_length > 384); /* the input really overflows */
@@ -6057,7 +6057,7 @@ static bool ipc_test_network_warning_emitted(unsigned long magic, const char *fs
     char expected[32];
     (void)snprintf(expected, sizeof(expected), "fs=%s", fs_name);
     const char *line = strstr(ipc_test_log_capture, "daemon.cache_root_network_fs");
-    return warned && line && strstr(line, expected) && strstr(line, "CBM_CACHE_DIR") &&
+    return warned && line && strstr(line, expected) && strstr(line, "MORI_CACHE_DIR") &&
            strstr(line, "path=/shared/fs/me/.cache/cbm");
 }
 
