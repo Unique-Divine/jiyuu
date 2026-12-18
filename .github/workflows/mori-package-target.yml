@@ -82,10 +82,20 @@ jobs:
         run: bun scripts/grammars-fetch.ts
       - name: Install compiler cache
         run: |
+          set -euo pipefail
+          if command -v ccache; then
+            exit 0
+          fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            command -v ccache || sudo apt-get install -y ccache
+            sudo apt-get install -y ccache
           else
-            command -v ccache || brew install ccache
+            # The upstream universal binary avoids Homebrew's slow Intel build.
+            archive="$RUNNER_TEMP/ccache-4.14.4-darwin.tar.gz"
+            curl --fail --location --retry 3 -o "$archive" https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz
+            printf '%s  %s\n' de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72 "$archive" | shasum -a 256 -c -
+            tar -xzf "$archive" -C "$RUNNER_TEMP" ccache-4.14.4-darwin/ccache
+            "$RUNNER_TEMP/ccache-4.14.4-darwin/ccache" --version
+            echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
           fi
       - name: Identify release build caches
         id: build-keys
@@ -94,6 +104,7 @@ jobs:
           # Cargo also builds native dependencies against the runner's SDK.
           toolchain="$( {
             rustc -vV
+            ccache --version
             "$CC" --version
             "$CXX" --version
             printf '%s\n' "${ImageOS:-}" "${ImageVersion:-}"
