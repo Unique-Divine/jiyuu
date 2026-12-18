@@ -25,28 +25,28 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      typescript: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.typescript == 'true' }}
-      tg_sai: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.tg_sai == 'true' }}
-      ts_jiyuu: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
-      ts_bash: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_bash == 'true' }}
-      mdtoc: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mdtoc == 'true' }}
-      ctxcat: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.ctxcat == 'true' }}
-      gocovmerge: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
-      tmux_watch: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
-      gh_rev: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
-      jiyuu_abi: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
-      evolve_sqlite: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.evolve_sqlite == 'true' }}
-      discord: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.discord == 'true' }}
-      slack: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.slack == 'true' }}
-      telegram: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.telegram == 'true' }}
-      python_mcp: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_mcp == 'true' }}
-      python_tg: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_tg == 'true' }}
-      mcp_manifest: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
+      typescript: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.typescript == 'true' }}
+      tg_sai: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tg_sai == 'true' }}
+      ts_jiyuu: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
+      ts_bash: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_bash == 'true' }}
+      mdtoc: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mdtoc == 'true' }}
+      ctxcat: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ctxcat == 'true' }}
+      gocovmerge: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
+      tmux_watch: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
+      gh_rev: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
+      jiyuu_abi: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
+      evolve_sqlite: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.evolve_sqlite == 'true' }}
+      discord: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.discord == 'true' }}
+      slack: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.slack == 'true' }}
+      telegram: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.telegram == 'true' }}
+      python_mcp: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_mcp == 'true' }}
+      python_tg: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_tg == 'true' }}
+      mcp_manifest: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
       mori: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori == 'true' }}
-      mori_scripts: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_scripts == 'true' }}
+      mori_scripts: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_scripts == 'true' }}
       mori_makefile: ${{ steps.paths.outputs.mori_makefile }}
       graph_ui: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.graph_ui == 'true' }}
-      jiyuu_mori: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
+      jiyuu_mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
       mori_linked: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_linked == 'true' }}
       mori_heavy: >-
         ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
@@ -59,9 +59,9 @@ jobs:
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
             '["arm64","x64"]' || '["arm64"]' }}
     steps:
-      - name: Use full CI on the daily run
+      - name: Use the full Mori suites on the daily run
         if: github.event_name == 'schedule'
-        run: echo "Running all project checks, with Mori C and linked Rust on Ubuntu x64."
+        run: echo "Running Mori C and linked Rust on Ubuntu x64."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'schedule'
         with:
@@ -236,6 +236,7 @@ jobs:
             - .github/workflows/ci-test.yaml
             - justfile
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project
@@ -301,6 +302,7 @@ jobs:
         if: needs.changes.outputs.graph_ui == 'true'
     needs: changes
   mdtoc-test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Unaffected project

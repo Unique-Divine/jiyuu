@@ -41,9 +41,9 @@ automation have separate workflows.
 
 A ready PR runs the affected Mori C and linked Rust suites on Ubuntu arm64.
 Routine pushes to `main` omit those two jobs. The daily Tests run at 04:53 UTC
-runs all project checks against `main`, including both Mori suites on Ubuntu
-x64. Release branch pushes retain both architectures. Tagged releases use the
-separate Mori release workflow.
+runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
+against `main`. Manual dispatch runs all project checks. Release branch pushes
+retain both architectures. Tagged releases use the separate Mori release workflow.
 
 Use one PR for a small batch of related changes. Use focused local tests while
 editing and push once after the review round is ready. Use a forward stack when
