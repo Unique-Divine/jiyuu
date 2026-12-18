@@ -50,3 +50,16 @@ class CacheTest(unittest.TestCase):
                 first = cache.key(cache.identity("linux-x64"))
                 linker.write_bytes(b"linker two")
                 self.assertNotEqual(first, cache.key(cache.identity("linux-x64")))
+
+    def test_cache_keys_distinguish_target_and_runner_architecture(self) -> None:
+        with (
+            patch.object(cache.platform, "system", return_value="Linux"),
+            patch.object(cache.platform, "machine", return_value="aarch64") as machine,
+            patch.object(cache, "output", return_value="fixed tool version"),
+            patch.object(cache.shutil, "which", return_value=cache.__file__),
+        ):
+            arm = cache.key(cache.identity("linux-arm64"))
+            self.assertEqual(arm, cache.key(cache.identity("linux-arm64")))
+            self.assertNotEqual(arm, cache.key(cache.identity("linux-x64")))
+            machine.return_value = "x86_64"
+            self.assertNotEqual(arm, cache.key(cache.identity("linux-arm64")))
