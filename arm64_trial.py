@@ -38,7 +38,8 @@ def parallel() -> dict[str, str]:
 
     def run(name: str) -> str:
         start = time.monotonic()
-        proc = subprocess.run([targets[name]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.run([targets[name]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        (out / (name + ".stderr")).write_text(proc.stderr)
         (out / (name + ".log")).write_text(proc.stdout)
         print(name, proc.returncode, round(time.monotonic()-start, 2), flush=True)
         proc.check_returncode()
@@ -53,12 +54,15 @@ def main() -> None:
     print("available CPUs", len(os.sched_getaffinity(0)), "Rust threads", os.getenv("RUST_TEST_THREADS","default"), flush=True)
     start = time.monotonic()
     if sys.argv[1] == "serial":
-        with (out / "serial.log").open("w") as f:
-            subprocess.run(["just", "check-linked-rest"], stdout=f, stderr=subprocess.STDOUT, check=True)
-        text = (out / "serial.log").read_text()
-        print(text)
-        groups = re.split(r"^\s*Running (?:unittests )?(\S+) \(",text,flags=re.M)
-        results = dict(zip(groups[1::2], groups[2::2], strict=True))
+        proc = subprocess.run(["just", "check-linked-rest"], capture_output=True, text=True)
+        (out / "serial.log").write_text(proc.stdout)
+        (out / "serial.stderr").write_text(proc.stderr)
+        print(proc.stderr)
+        print(proc.stdout)
+        proc.check_returncode()
+        names = re.findall(r"^\s*Running (?:unittests )?(\S+) \(",proc.stderr,flags=re.M)
+        groups = re.split(r"^running \d+ tests?$",proc.stdout,flags=re.M)[1:]
+        results = dict(zip(names, groups, strict=True))
     else:
         results = parallel()
     wall = time.monotonic() - start
