@@ -891,17 +891,20 @@ jobs:
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &reference-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install build dependencies
+      - &reference-dependencies
+        name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache jq zlib1g-dev zstd
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo /usr/lib/ccache >> "$GITHUB_PATH"
-      - name: Install bun
+      - &reference-bun
+        name: Install bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
@@ -947,19 +950,23 @@ jobs:
           done
           ccache --show-stats
           ccache --zero-stats
-      - name: Identify the frozen C test reference
+      - &reference-key
+        name: Identify the frozen C test reference
         id: c-oracle
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           key="$(python3 mori/scripts/c_reference_cache.py key "linux-$ARCH")"
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-      - name: Cache the frozen C test reference
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+      - &reference-restore
+        name: Restore the frozen C test reference
+        id: c-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &reference-cache
           path: ${{ runner.temp }}/mori-test-c-reference
           key: mori-c-reference-${{ steps.c-oracle.outputs.key }}
-      - name: Verify or build the frozen C test reference
+      - &reference-ensure
+        name: Verify or build the frozen C test reference
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -967,6 +974,11 @@ jobs:
           reference="$RUNNER_TEMP/mori-test-c-reference"
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
+      - &reference-save
+        name: Save the verified C test reference
+        if: steps.c-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *reference-cache
       - name: Check linked
         run: just --justfile mori/jiyuu-mori/justfile check-linked
       - name: Verify replay harness against the pinned C reference
@@ -1026,6 +1038,27 @@ jobs:
           path: ~/.cache/ccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
     needs: changes
+  # PR caches are scoped to their merge ref. Keep an arm64 reference on
+  # main for subsequent PRs, while the daily x64 job runs the full suites.
+  mori-reference-arm64:
+    name: Warm Mori C test reference / arm64
+    if: github.event_name == 'schedule' && github.event.schedule != '53 4 * * 0' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        arch: [arm64]
+    env:
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - *reference-checkout
+      - *reference-dependencies
+      - *reference-bun
+      - *reference-key
+      - *reference-restore
+      - *reference-ensure
+      - *reference-save
   # Publish jobs, one per distributable package. Each runs only on a push to
   # main after the tests pass, and only when its package changed and npm
   # doesn't have its version yet. Releases use npm trusted publishing (OIDC):
