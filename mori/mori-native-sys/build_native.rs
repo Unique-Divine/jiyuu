@@ -55,7 +55,7 @@ fn build_and_link() -> Result<(), String> {
             "graph-ui/src",
             "graph-ui/index.html",
             "graph-ui/package.json",
-            "graph-ui/package-lock.json",
+            "graph-ui/bun.lock",
             "graph-ui/vite.config.ts",
             "graph-ui/tsconfig.json",
             "graph-ui/tsconfig.node.json",
