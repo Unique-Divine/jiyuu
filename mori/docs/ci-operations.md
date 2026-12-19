@@ -35,12 +35,17 @@ For a new stack's branch preview gate, require the three per-target
 
 ## Graph UI Type Errors
 
-The package build runs `bun install --frozen-lockfile` and `bun run build`
-in `mori/graph-ui`. That bundles the UI with Vite and does not type check
-it. Job `Mori Graph UI typecheck` in workflow `CI` runs `bun check` and
+The package build runs `bun scripts/graph-ui.ts embed` (recipe `just embed`),
+which installs from `bun.lock` and bundles the UI with Vite. It does not
+type check the UI. Run `just ui-check` in `mori/` for that. Job
+`Mori Graph UI typecheck` in workflow `CI` runs `bun check` and
 `bun check -p tsconfig.node.json` on pull requests that touch
 `mori/graph-ui` and on the daily run. A type error fails that job and leaves
 the package builds green.
+
+`Makefile.cbm` holds the C object graph and its flags. Run its targets
+through `just`, for example `just build-ui`, `just lint --ci`, or
+`just c cbm BUILD_DIR=build/x`. `just --list` in `mori/` shows the recipes.
 
 ## Investigate a Daily Failure
 

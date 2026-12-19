@@ -21,12 +21,12 @@ usage() {
 Usage: scripts/lint.sh [--ci] [VAR=VAL ...]
 
 The canonical lint entry: CI (_lint.yml) calls this script; it drives the same
-Makefile.cbm lint targets `make lint`/`make lint-ci` run, plus the no-skips
+Makefile.cbm lint targets, as `just lint` and `just lint --ci` run them, plus the no-skips
 policy check. Runs clang-tidy + cppcheck + clang-format by default.
 
 Options:
   --ci            CI mode: cppcheck + clang-format only (no clang-tidy) —
-                  exactly what _lint.yml gates on. `make lint-ci` uses this.
+                  exactly what _lint.yml gates on. `just lint --ci` uses this.
   VAR=VAL         Forwarded to make, e.g. CLANG_FORMAT=clang-format-20.
                   NOTE: the project formatter is the Homebrew LLVM build; a
                   standalone clang-format-20 produces false whole-file drift.

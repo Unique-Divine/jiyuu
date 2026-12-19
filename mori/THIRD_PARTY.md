@@ -61,7 +61,7 @@ resets it at the start of every deserialize; lexing logic and the serialized
 state are unchanged. It is recorded with the other scanner patches in
 MANIFEST.md's "Local source patches" table and pinned by
 `scripts/vendored-checksums.txt`. **On re-vendor: re-apply this patch**;
-`make -f Makefile.cbm lint-vendored-scanners` fails while the globals are back.
+`just lint-vendored-scanners` fails while the globals are back.
 
 License summary:
 

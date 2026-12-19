@@ -10,8 +10,9 @@ echo "pre-commit: running all linters in parallel..."
 # clang-tidy runs diff-scoped (lint-tidy-diff, see scripts/lint-tidy-diff.sh):
 # the full lint-tidy sweep surfaces thousands of pre-existing findings that
 # have nothing to do with this commit and would block every contributor who
-# has clang-tidy on PATH. `make lint-tidy` remains available for a full audit.
-make -j3 -f Makefile.cbm lint-ci lint-tidy-diff
+# has clang-tidy on PATH. `just c lint-tidy` remains available for a full audit.
+just lint --ci
+just lint-tidy-diff
 
 echo "pre-commit: security audit (source-level)..."
 scripts/security-audit.sh
@@ -25,5 +26,5 @@ echo "pre-commit: building and running tests..."
         unset "$variable"
     done < <(git rev-parse --local-env-vars)
 
-    make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -f Makefile.cbm test
+    just c test
 )

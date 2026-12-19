@@ -57,17 +57,17 @@ in Agent configuration.
 
 ## Build and preview
 
-From the repository root:
+From `mori/`:
 
 ```sh
-make -f Makefile.cbm cbm-with-ui
+just build-ui
 ```
 
 This installs the locked frontend dependencies, builds `dist/` and embeds it in the
 native binary. For frontend development, run `bun install` and `bun run dev` in
 this directory. Vite listens on 5173 and proxies `/api` and `/rpc` to the local
 server on 9749. `bun run build` creates a production bundle without type checking;
-run `bun check` and `bun check -p tsconfig.node.json` for types.
+run `just ui-check` in `mori/` for types.
 
 The standalone test preview in `tools/lib/static-proxy.mjs` snapshots `dist/` when
 it starts. Restart that preview after building and compare the served `index.html`

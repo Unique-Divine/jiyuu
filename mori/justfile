@@ -15,8 +15,73 @@ grammars *ARGS:
     bun scripts/grammars-fetch.ts {{ARGS}}
 
 # Build build/c/codebase-memory-mcp after installing the grammars.
-build: grammars
-    scripts/build.sh
+build *ARGS: grammars
+    scripts/build.sh {{ARGS}}
+
+# Build the C binary with the graph UI embedded.
+build-ui *ARGS: grammars
+    scripts/build.sh --with-ui {{ARGS}}
+
+# Install the graph UI dependencies and bundle graph-ui/dist.
+frontend:
+    bun scripts/graph-ui.ts frontend
+
+# Bundle the graph UI and write its objects into BUILD_DIR/embedded.
+embed BUILD_DIR="build/c":
+    bun scripts/graph-ui.ts embed "{{BUILD_DIR}}"
+
+# Type check the graph UI (bundling does not).
+ui-check:
+    cd graph-ui && bun install --frozen-lockfile && bun check && bun check -p tsconfig.node.json
+
+# Run the graph UI unit tests, scans, acceptance checks, type check and build.
+ui-test:
+    scripts/ci/test-ui.sh
+
+# Run one Makefile.cbm target; make keeps the C object graph and its flags.
+[positional-arguments]
+c TARGET *ARGS:
+    make -j"$(getconf _NPROCESSORS_ONLN)" -f Makefile.cbm "$@"
+
+# Remove a C build directory (default build/c).
+clean-c BUILD_DIR="build/c":
+    make -f Makefile.cbm clean-c BUILD_DIR="{{BUILD_DIR}}"
+
+# Remove build output, node_modules and generated sources.
+clean:
+    scripts/clean.sh
+
+# Run every linter, or the CI set with --ci (no clang-tidy).
+lint *ARGS:
+    scripts/lint.sh {{ARGS}}
+
+# clang-tidy on the files changed in the index, as the pre-commit hook runs it.
+lint-tidy-diff: (c "lint-tidy-diff")
+
+# Gate on raw allocator calls outside the memory core.
+lint-memory-core: (c "lint-memory-core")
+
+# Gate on global state in vendored grammar scanners.
+lint-vendored-scanners: (c "lint-vendored-scanners")
+
+# clang-analyzer memory checks; --ci runs the gating variant.
+lint-mem MODE="":
+    just c {{ if MODE == "--ci" { "lint-mem-ci" } else { "lint-mem" } }}
+
+# Build the fuzz harness in build/fuzz.
+fuzz: (c "fuzz")
+
+# ASan and UBSan test run with the Homebrew LLVM toolchain.
+diag: (c "diag")
+
+# Leak check on macOS with the Homebrew LLVM toolchain.
+test-lsan: (c "test-lsan")
+
+# ThreadSanitizer test run.
+test-tsan: (c "test-tsan")
+
+# Build the C binary and run the security audit scripts against it.
+security: (c "security")
 
 # Fixture parity runs in its own /tmp dir, so parallel runs don't collide.
 # Run grammar suites, language-count, vendored-checksum, and parity checks.
@@ -67,6 +132,7 @@ test-all: grammars
 # Test the grammar archive scripts.
 scripts-test:
     bun test scripts
+    uvx pytest -q scripts/ui_prod_tree_test.py
 
 # Run the script tests, the build and the targeted suites.
 check: scripts-test build test

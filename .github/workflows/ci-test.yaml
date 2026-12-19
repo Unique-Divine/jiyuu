@@ -796,9 +796,9 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/mori-standalone-cache.XXXXXX")
           export CCACHE_DIR="$scratch/cache"
           build_dir=build/c-standalone-cache
-          args=(-f Makefile.cbm -j "$(nproc)" "BUILD_DIR=$build_dir" 'CC=ccache gcc' 'CXX=ccache g++' cbm)
+          args=(cbm "BUILD_DIR=$build_dir" 'CC=ccache gcc' 'CXX=ccache g++')
           echo "Cold standalone build"
-          time make "${args[@]}"
+          time just c "${args[@]}"
 
           # Keep vendored objects and rerun first-party compiles with a warm cache.
           mv "$build_dir/standalone" "$scratch/cold-objects"
@@ -808,7 +808,7 @@ jobs:
           printf '\nenum { MORI_STANDALONE_CACHE_PROBE = 1 };\n' >> src/main.c
           ccache --zero-stats
           echo "Warm standalone build with one changed source"
-          time make "${args[@]}"
+          time just c "${args[@]}"
 
           read -r hits misses < <(ccache --print-stats | awk '
             $1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hits += $2 }
