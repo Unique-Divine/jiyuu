@@ -1,31 +1,45 @@
-# Smart CI: pull-request test selection on GitHub Actions
+# Smart CI for Pull Requests on GitHub Actions
 
-Smart CI runs, for each pull request, only the CI jobs and tests that the
-change can reach. This page explains how the workflows Mori was imported
-with do it, and how a repository on GitHub Actions could do the same with the
-released `mori` binary.
+## Status
 
-Jiyuu's CI doesn't run Smart CI for Mori. The selection scripts under
-`scripts/ci/` and the test conventions are kept, so "this repository" below
-means the imported workflows and Mori's C test suites, not Jiyuu's CI.
+Accepted
 
-Status: experimental. Every answer carries `"experimental": true`. In the
-imported workflows the selection narrows real test runs by default, fork PRs
-included; the repository variable `TEST_IMPACT_MODE` set to anything but
-`gate` turns it off for same-repository PRs (fork PRs get no variables: see
-(d)), and it then runs in report-only (shadow) mode.
+## Context
 
-> **Read the scope section before you start.** The lane layer is a pattern
-> any repository can copy. The test layer narrows only C/C++ code whose tests
+A pull request can affect a few tests in a large suite. Smart CI uses the
+changed files to select jobs, then uses the code graph and per-test coverage
+to select tests within a job.
+
+This record describes the workflows imported with Mori. In the examples,
+“this repository” refers to those workflows and Mori's C test suites.
+[Jiyuu's workflow](../../../.github/workflows/ci-test.yaml) runs the native
+suites and then [reports a proposed selection](../../scripts/ci/mori_ci_shadow.py).
+That report does not change which tests run.
+
+## Decision
+
+Narrow a test run only when the selector can account for the change and
+show why it can omit the other tests. If evidence is missing or selection
+fails, run the full suite.
+
+### Experimental Scope
+
+The test-impact engine is experimental. Each response includes
+`"experimental": true`. The imported workflows apply the selection by
+default, including on pull requests from forks. To compare selections with
+full runs, use [shadow mode](#d-the-mode-switch).
+
+> **[Check whether your repository can use Smart CI](#can-your-repository-use-it).**
+> Any repository can adapt the lane selection rules. The test layer
+> narrows only C/C++ code whose tests
 > follow this repository's test-framework conventions (or declared
 > equivalents), and only with a per-test coverage map that you must produce
 > yourself. In any other repository the engine answers "run everything". That
 > is safe, but it saves nothing.
 
-## The guarantee
+### When to Run Everything
 
-Smart CI never runs fewer tests unless it can show that the omitted tests
-cannot be affected. When it is unsure, it runs everything:
+Run the full suite in any of these cases.
 
 - a path that no rule knows, an empty or truncated file list, or a change to
   the selection's own configuration, tooling or workflows;
@@ -40,7 +54,7 @@ cannot be affected. When it is unsure, it runs everything:
 
 Each of these makes the run cost more CI minutes. None of them loses coverage.
 
-## Two layers
+### Two Layers
 
 ```
 changed files ──► Layer 1: lane selector ──► which CI jobs run
@@ -61,7 +75,7 @@ merge base + PR ─► Layer 2: test-impact engine ─► which suites / tests r
 | Unknown input | Every lane runs | Every test runs (`run_all` with reasons) |
 | Portable? | As a pattern: you write your own rules | C/C++ with supported test conventions only (see below) |
 
-## Can your repository use it?
+## Can Your Repository Use It?
 
 | Piece | General? | What you provide |
 |---|---|---|
@@ -128,7 +142,7 @@ Copy these files from this repository and adapt the marked lines:
 | `scripts/ci/test-impact-select.sh` | `--lane unit` (your lane name) and the `PLATFORM` default (must equal the producer's). |
 | `scripts/test-impact/selection.py` | Nothing, if your runner accepts `suite` / `suite:test` lines. |
 
-### (a) Producer: publish a bundle for every commit on main
+### (a) Publish a Bundle for Every Commit on `main`
 
 The bundle holds the commit's frozen graph, its coverage map and a
 `receipt.json` that binds both by SHA-256. It is uploaded as the Actions
@@ -198,7 +212,7 @@ publish carries it forward unchanged. A map whose oldest observation is more
 than 7 days old is refused (`TOO_OLD`), so a full refresh has to run more often
 than that.
 
-### (b) PR job, shadow mode (report only)
+### (b) Report Selections in Shadow Mode
 
 ```yaml
   test-impact-shadow:
@@ -248,7 +262,7 @@ base, or the ancestor whose bundle was admitted), not from the PR. A PR cannot
 loosen its own selection. A PR that changes the config runs
 everything (`builtin:test-impact-config`).
 
-### (c) Gate job and the test job
+### (c) Gate the Test Job
 
 ```yaml
   select-tests:
@@ -368,7 +382,7 @@ not clang: code under a compiler `#if` has static evidence only too, and
 `--platform` names the producer's platform, so the engine's platform check
 admits the map by construction.
 
-### (d) The mode switch
+### (d) The Mode Switch
 
 The expression `(vars.TEST_IMPACT_MODE || 'gate') == 'gate'` makes gate the
 default: a pull request from a fork gets no repository variables, so a test of
@@ -393,7 +407,7 @@ narrow its own tests by changing them.
 Do not add `select-tests` to your required checks or to the aggregate gate.
 When it breaks, PRs cost more minutes. They do not lose coverage.
 
-### Optional: Layer 1 (lanes)
+### Optional Lane Selection (Layer 1)
 
 `scripts/ci/select-lanes.sh` is this repository's lane rule set. A `changes`
 job lists the PR's files (the `pulls/{n}/files` API, with a git fallback),
@@ -413,7 +427,7 @@ For your own version, keep these properties:
   failure had its catching lane selected. This repository's equivalent is
   `scripts/test-impact/replay-selector.sh`.
 
-## Configuration: `.codebase-memory.json` → `test_impact`
+## Configure `test_impact` in `.codebase-memory.json`
 
 | Key | Values | Default |
 |---|---|---|
@@ -470,7 +484,7 @@ Built-in rules, applied after yours:
 the bytes of any of them, or the `--platform` label, makes the existing coverage
 map incompatible until the producer publishes a new one.
 
-## Rollout and evidence
+## Rollout and Evidence
 
 1. **Shadow.** Run (a) and (b) with `'shadow'` as the default in the
    `select-tests` expression (d).
@@ -513,9 +527,14 @@ coverage is incomplete), `INVENTORY_UNKNOWN` (the suite cannot be read with
 certainty), `CONDITIONAL` (`#if`-registered), `STATIC` / `CHANGED` / `COVERAGE`
 / `RULE` (the evidence that selected it).
 
-## Failure modes
+## Consequences
 
-Every row below costs CI minutes, not coverage.
+A narrower run saves time only when the repository can supply compatible
+coverage and a runner that honors the selection. Maintaining the coverage
+bundle adds work to `main`. In shadow mode, the full run lets maintainers
+check which failures the proposed selection would have missed.
+
+### Failure Modes
 
 | What happens | Result |
 |---|---|
@@ -528,7 +547,7 @@ Every row below costs CI minutes, not coverage.
 | `select-tests` skipped (shadow) or failed | Everything runs (`!cancelled()` on the test job). |
 | The selection names a suite or test that the build lacks | The test run **fails**: a plumbing fault, reported, never skipped. |
 
-## Known limits
+### Known Limits
 
 - Narrowing covers C-family source and C test conventions only. Everything
   else is decided by rules or runs everything.
