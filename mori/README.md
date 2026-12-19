@@ -131,7 +131,7 @@ alone does not show what ran.
 **Test selection (experimental).** Mori can choose which C and C++ tests a
 change reaches from static reachability plus per-test coverage, falling back
 to running everything when evidence is missing. See
-[docs/SMART_CI.md](docs/SMART_CI.md).
+[ADR 02 on Smart CI](docs/adr/02-smart-ci.md).
 
 A graph answer is a lead, not proof. Before treating a missing result as
 "nothing uses this", call `check_index_coverage` for the paths involved: a
