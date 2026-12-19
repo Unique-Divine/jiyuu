@@ -201,7 +201,9 @@ if [[ "$PHASE" == vendored ]]; then
     echo "=== Third-party objects built in ${BUILD_DIR} (no binary) ==="
     exit 0
 elif $WITH_UI; then
-    bun scripts/graph-ui.ts embed "$BUILD_DIR"
+    # The embed step compiles with the same VAR=VAL overrides make receives
+    # (ARCHFLAGS, LD, MORI_REUSE_UI), so its objects match the linked product.
+    env "${EXTRA_MAKE_ARGS[@]+"${EXTRA_MAKE_ARGS[@]}"}" bun scripts/graph-ui.ts embed "$BUILD_DIR"
     "$MAKE" -j"$NPROC" -f Makefile.cbm cbm-with-ui \
         CFLAGS_EXTRA="$CFLAGS_EXTRA" "${EXTRA_MAKE_ARGS[@]+"${EXTRA_MAKE_ARGS[@]}"}"
 else

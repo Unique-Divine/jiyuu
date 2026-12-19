@@ -1515,7 +1515,7 @@ define standalone-link-inputs
 endef
 endif
 
-$(BUILD_DIR)/codebase-memory-mcp: $(STANDALONE_OBJS) $(OBJS_VENDORED_PROD) $(NATIVE_ENGINE_ARCHIVE) $(BUILD_DIR)/.standalone-link-config
+$(BUILD_DIR)/codebase-memory-mcp: $(STANDALONE_OBJS) $(OBJS_VENDORED_PROD) $(STANDALONE_EMBED_OBJS) $(NATIVE_ENGINE_ARCHIVE) $(BUILD_DIR)/.standalone-link-config
 	$(standalone-link-inputs)
 	$(CC) $(STANDALONE_FLAGS) -o $@ \
 		$(STANDALONE_LINK_INPUTS) $(OBJS_VENDORED_PROD) \
@@ -1582,14 +1582,21 @@ $(PROD_MISSING_DEPS:.d=.o): prod-missing-depfile
 endif
 -include $(PROD_KNOWN_DEPS)
 
-# scripts/graph-ui.ts generates this file with the asset objects. Make only
-# compiles and links them, so a UI build without them stops here.
-src/ui/embedded_assets.c:
+# scripts/graph-ui.ts writes the asset table beside the asset objects in
+# BUILD_DIR/embedded, so each build directory links a matching pair. The
+# name src/ui/embedded_assets.c in the source lists stands for that table.
+# Make only compiles and links, so a UI build without the table stops here.
+EMBED_TABLE = $(BUILD_DIR)/embedded/embedded_assets.c
+$(EMBED_TABLE):
 	@echo "error: $@ is missing. Run 'just embed $(BUILD_DIR)' in mori/ first." >&2; exit 1
+$(STANDALONE_DIR)/src/ui/embedded_assets.o: $(EMBED_TABLE) Makefile.cbm $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(STANDALONE_FLAGS))
+$(LIBMORI_DIR)/src/ui/embedded_assets.o: $(EMBED_TABLE) $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(CFLAGS_PROD))
 
-# LIBMORI_EMBED_OBJS is a wildcard, so it is read when this recipe runs.
-# Invalidate warm archives when the source list drops a member.
-$(LIBMORI_A): $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) Makefile.cbm
+# Invalidate warm archives when the source list drops a member. Asset names
+# carry content hashes, so a changed bundle also changes the table.
+$(LIBMORI_A): $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) $(LIBMORI_EMBED_OBJS) Makefile.cbm
 	rm -f $@ $@.tmp
 	$(AR) qc $@.tmp $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) \
 		$(LIBMORI_EMBED_OBJS)

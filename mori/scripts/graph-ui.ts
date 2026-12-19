@@ -7,7 +7,7 @@
 //       verifies against the current sources.
 //   bun scripts/graph-ui.ts embed [BUILD_DIR]
 //       Run `frontend`, then write one object file per dist file into
-//       BUILD_DIR/embedded and generate src/ui/embedded_assets.c.
+//       BUILD_DIR/embedded and generate embedded_assets.c beside them.
 //       BUILD_DIR is relative to mori/ (default build/c).
 //
 // `just frontend`, `just embed`, scripts/build.sh --with-ui and
@@ -19,7 +19,6 @@ import { dirname, join, relative, resolve, sep } from "node:path"
 
 const ROOT = dirname(import.meta.dir)
 const UI = join(ROOT, "graph-ui")
-const ASSETS_C = join(ROOT, "src/ui/embedded_assets.c")
 
 const CONTENT_TYPES: Record<string, string> = {
   html: "text/html",
@@ -65,7 +64,7 @@ export function byteArrayC(rel: string, bytes: Uint8Array): string {
 }
 
 /**
- * src/ui/embedded_assets.c for `files` (paths relative to dist, `/`-separated).
+ * embedded_assets.c for `files` (paths relative to dist, `/`-separated).
  * Linux objects come from `ld -r -b binary` and expose _start/_end; other
  * hosts compile byteArrayC and expose _data/_size.
  */
@@ -160,8 +159,11 @@ function compiler(): string[] {
   return cc.split(/\s+/).filter(Boolean)
 }
 
-/** Write the object files and embedded_assets.c for `dist` into `outDir`. */
-export function embed(dist: string, outDir: string, assetsPath: string, linux: boolean): string[] {
+/**
+ * Write the object files and embedded_assets.c for `dist` into `outDir`.
+ * The table sits with its objects so two build directories cannot mix them.
+ */
+export function embed(dist: string, outDir: string, linux: boolean): string[] {
   const files = distFiles(dist)
   // Asset names carry content hashes, so objects of an older build are stale.
   rmSync(outDir, { recursive: true, force: true })
@@ -179,7 +181,8 @@ export function embed(dist: string, outDir: string, assetsPath: string, linux: b
       rmSync(source)
     }
   }
-  writeFileSync(assetsPath, assetsC(files, linux))
+  // Written last: make stops on a missing table after a failed embed.
+  writeFileSync(join(outDir, "embedded_assets.c"), assetsC(files, linux))
   return files
 }
 
@@ -213,7 +216,7 @@ if (import.meta.main) {
     } else if (command === "embed" && rest.length === 0) {
       frontend()
       const outDir = join(resolve(ROOT, buildDir), "embedded")
-      const files = embed(join(UI, "dist"), outDir, ASSETS_C, process.platform === "linux")
+      const files = embed(join(UI, "dist"), outDir, process.platform === "linux")
       console.log(`Embedded ${files.length} graph UI files in ${outDir}`)
     } else {
       console.error("usage: bun scripts/graph-ui.ts frontend | embed [BUILD_DIR]")

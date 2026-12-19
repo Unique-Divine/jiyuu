@@ -68,10 +68,12 @@ for (const linux of process.platform === "linux" ? [true, false] : [false]) {
     mkdirSync(join(out, "embedded"))
     writeFileSync(join(out, "embedded/embed_old.o"), "")
 
-    const files = embed(dir, join(out, "embedded"), join(out, "embedded_assets.c"), linux)
+    const files = embed(dir, join(out, "embedded"), linux)
     expect(files).toEqual(["assets/a.js", "index.html"])
-    const objects = readdirSync(join(out, "embedded")).sort()
-    expect(objects).toEqual(["embed_assets_a_js.o", "embed_index_html.o"])
+    // The table is written beside its objects, so a build directory holds a matching pair.
+    const written = readdirSync(join(out, "embedded")).sort()
+    expect(written).toEqual(["embed_assets_a_js.o", "embed_index_html.o", "embedded_assets.c"])
+    const objects = written.filter((name) => name.endsWith(".o"))
 
     writeFileSync(
       join(out, "ui/embedded_assets.h"),
@@ -91,7 +93,7 @@ for (const linux of process.platform === "linux" ? [true, false] : [false]) {
       ].join("\n"),
     )
     const cc = Bun.spawnSync(
-      ["cc", "-I", out, "-o", join(out, "probe"), join(out, "main.c"), join(out, "embedded_assets.c"),
+      ["cc", "-I", out, "-o", join(out, "probe"), join(out, "main.c"), join(out, "embedded/embedded_assets.c"),
         ...objects.map((o) => join(out, "embedded", o))],
       { stderr: "pipe" },
     )
@@ -103,3 +105,20 @@ for (const linux of process.platform === "linux" ? [true, false] : [false]) {
     rmSync(out, { recursive: true })
   })
 }
+
+test("embedding a second build directory leaves the first one's table and objects paired", () => {
+  const linux = process.platform === "linux"
+  const older = dist({ "index.html": "<p>old</p>", "assets/old.js": "1" })
+  const newer = dist({ "index.html": "<p>new</p>" })
+  const a = join(older, "..", `${older.split("/").pop()}-a`)
+  const b = join(newer, "..", `${newer.split("/").pop()}-b`)
+
+  embed(older, a, linux)
+  embed(newer, b, linux)
+
+  // The table in A still lists the asset its own objects hold.
+  expect(readFileSync(join(a, "embedded_assets.c"), "utf8")).toContain('"/assets/old.js"')
+  expect(readdirSync(a)).toContain("embed_assets_old_js.o")
+  expect(readFileSync(join(b, "embedded_assets.c"), "utf8")).not.toContain("old.js")
+  for (const dir of [older, newer, a, b]) rmSync(dir, { recursive: true })
+})
