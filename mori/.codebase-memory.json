@@ -35,7 +35,7 @@
           "scripts/clean.sh",
           "scripts/suite-failure-report.sh",
           "scripts/ci/verify-shard-union.sh",
-          "scripts/embed-frontend.sh",
+          "scripts/graph-ui.ts",
           "/.gitattributes"
         ],
         "action": "run_all"

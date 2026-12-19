@@ -13,8 +13,8 @@
 //!   (default `build/mori-rs`, shared by every cargo profile so the grammar
 //!   objects compile once).
 //! - `MORI_MAKE_JOBS`: make parallelism (default 4).
-//! - `MORI_WITH_UI=1`: link the graph UI (make `LIBMORI_WITH_UI=1`, which
-//!   builds `graph-ui` with Bun).
+//! - `MORI_WITH_UI=1`: build and embed the graph UI with
+//!   `bun scripts/graph-ui.ts embed`, then link it (make `LIBMORI_WITH_UI=1`).
 //! - `MORI_REUSE_UI=1`: release CI may reuse an exact cached UI build after
 //!   its inventory is verified against the installed dependencies.
 //! - `CC`, `CXX`, `CFLAGS_EXTRA`, `TEST_SEAMS`: passed to make as

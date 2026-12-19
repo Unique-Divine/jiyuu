@@ -92,6 +92,10 @@ function Resolve-Binary {
     $built = Join-Path $repoRoot "build\c\codebase-memory-mcp.exe"
     if (Test-Path $built) { return $built }
     Write-Host "Building $Target via Makefile.cbm ..." -ForegroundColor Cyan
+    if ($Target -eq "cbm-with-ui") {
+        & bun scripts/graph-ui.ts embed build/c | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "graph UI embed failed (exit $LASTEXITCODE)" }
+    }
     & $Make "-j" "-f" "Makefile.cbm" $Target "SANITIZE=" "TMP=$tmp" "TEMP=$tmp" "TMPDIR=$tmp" | Out-Host
     $buildExit = $LASTEXITCODE
     if ($buildExit -ne 0) { throw "build failed (exit $buildExit)" }

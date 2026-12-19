@@ -60,7 +60,7 @@ fn build_and_link() -> Result<(), String> {
             "graph-ui/tools/license-build-inventory.ts",
             "graph-ui/stubs",
             "graph-ui/vendor",
-            "scripts/embed-frontend.sh",
+            "scripts/graph-ui.ts",
             "scripts/ui_browser_licenses.py",
             "graph-ui/vite.config.ts",
             "graph-ui/tsconfig.json",
@@ -186,6 +186,22 @@ fn run_make(
         .map_err(|e| format!("could not open {}: {e}", lock_path.display()))?;
     lock.lock()
         .map_err(|e| format!("could not lock {}: {e}", lock_path.display()))?;
+    if with_ui {
+        // Make links the embedded assets but no longer builds them.
+        let status = Command::new("bun")
+            .current_dir(mori_dir)
+            .args(["scripts/graph-ui.ts", "embed", build_dir_arg])
+            .env("CC", &cc)
+            // Cargo owns stdout; show the UI build with make's output.
+            .stdout(std::io::stderr())
+            .status()
+            .map_err(|e| format!("could not run bun in mori/: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "`bun scripts/graph-ui.ts embed {build_dir_arg}` failed ({status}); see the output above"
+            ));
+        }
+    }
     let output = cmd
         .output()
         .map_err(|e| format!("could not run make in mori/: {e}"))?;
