@@ -1327,6 +1327,26 @@ tag.
 
 ## Test
 
+For the linked Rust tests, run `just grammars` in `mori/` first. From
+`mori/jiyuu-mori/`, choose either command for the non-GraphQL tests.
+
+```bash
+just check-linked-rest             # Cargo, no extra test runner required
+just check-linked-rest nextest     # Same selection and eight workers as CI
+```
+
+For the second command, install [cargo-nextest](https://nextest.rs/docs/installation/)
+0.9.154 or run `cargo install cargo-nextest --locked --version 0.9.154`.
+Both commands run Clippy. They build a temporary C reference unless
+`MORI_C_REFERENCE_BIN` names an existing executable by absolute path.
+Run `just check-linked-graphql` separately for the GraphQL integration tests.
+
+CI publishes `nextest.log` and `junit.xml` in the linked job artifact for
+each architecture. Local nextest runs write the XML report under
+`target/nextest/mori-ci/` at the workspace root.
+[ADR 01](docs/adr/01-parallel-rust-tests.md) explains the worker count and
+how to repeat the comparison.
+
 ```bash
 just mori-test       # grammar and extraction suites, language-count and
                      # vendored-checksum checks

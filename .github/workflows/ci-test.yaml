@@ -1069,9 +1069,42 @@ jobs:
         if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *reference-cache
+      - name: Install cargo-nextest
+        if: matrix.shard == 'rest'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          version=0.9.154
+          arch=$(uname -m)
+          case "$arch" in
+            aarch64) sha=991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80 ;;
+            x86_64) sha=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31 ;;
+            *) echo "Unsupported architecture $arch" >&2; exit 1 ;;
+          esac
+          release="cargo-nextest-$version"
+          curl -fsSL --retry 3 -o nextest.tar.gz \
+            "https://github.com/nextest-rs/nextest/releases/download/$release/$release-$arch-unknown-linux-gnu.tar.gz"
+          echo "$sha  nextest.tar.gz" | sha256sum -c
+          mkdir nextest
+          tar xzf nextest.tar.gz -C nextest cargo-nextest
+          echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
       - name: Check linked
         if: matrix.shard == 'rest'
-        run: just --justfile mori/jiyuu-mori/justfile check-linked-rest
+        shell: bash
+        run: |
+          mkdir -p target/nextest/mori-ci
+          just --justfile mori/jiyuu-mori/justfile check-linked-rest nextest 2>&1 |
+            tee target/nextest/mori-ci/nextest.log
+          test -s target/nextest/mori-ci/junit.xml
+      - name: Upload linked test results
+        if: always() && matrix.shard == 'rest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mori-linked-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: |
+            target/nextest/mori-ci/nextest.log
+            target/nextest/mori-ci/junit.xml
+          if-no-files-found: warn
       - name: Check linked GraphQL
         if: matrix.shard == 'graphql'
         run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
