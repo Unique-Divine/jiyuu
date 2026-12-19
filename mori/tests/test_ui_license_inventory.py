@@ -59,15 +59,7 @@ class BrowserLicenseInventory(unittest.TestCase):
             "generated_assets": {"index.html": digest(self.ui / "dist/index.html")},
         }
         self.write_proof()
-        self.tree = {"dependencies": {
-            "@huggingface/transformers": {"version": "4.2.0", "dependencies": {}}}}
-        self.bin = Path(self.tmp.name) / "bin"
-        self.bin.mkdir()
-        shim = self.bin / "npm.py"
-        shim.write_text("from pathlib import Path\nprint(Path('npm-tree.json').read_text())\n")
-        (self.bin / "npm").write_text("#!/usr/bin/env python3\n" + shim.read_text())
-        (self.bin / "npm").chmod(0o755)
-        (self.bin / "npm.cmd").write_text('@python "%~dp0npm.py"\r\n')
+        self.depend(self.ui / "package.json", "@huggingface/transformers", "4.2.0")
 
     def package(self, name, version, license_id, **platform):
         folder = self.ui / "node_modules" / name
@@ -76,10 +68,19 @@ class BrowserLicenseInventory(unittest.TestCase):
             "name": name, "version": version, "license": license_id, **platform}))
         (folder / "LICENSE").write_text(license_id)
 
+    def depend(self, manifest, name, version):
+        # The scripts read the tree from the manifests, as ui_prod_tree.py does.
+        meta = json.loads(manifest.read_text()) if manifest.exists() else {}
+        meta.setdefault("dependencies", {})[name] = version
+        manifest.write_text(json.dumps(meta))
+
     def add_transformers_dependency(self, name, version, license_id, **platform):
         self.package(name, version, license_id, **platform)
-        deps = self.tree["dependencies"]["@huggingface/transformers"]["dependencies"]
-        deps[name] = {"version": version}
+        manifest = "node_modules/@huggingface/transformers/package.json"
+        self.depend(self.ui / manifest, name, version)
+        # The manifest is a recorded build input, so its proof follows it.
+        self.proof["inputs"][manifest] = digest(self.ui / manifest)
+        self.write_proof()
 
     def write_proof(self):
         path = self.ui / ".vite/license-build.json"
@@ -87,12 +88,10 @@ class BrowserLicenseInventory(unittest.TestCase):
         path.write_text(json.dumps(self.proof))
 
     def run_script(self, script):
-        (self.ui / "npm-tree.json").write_text(json.dumps(self.tree))
         args = [os.sys.executable, str(ROOT / "scripts" / script), str(self.ui)]
         if script == "license-gate-check-npm.py":
             args.append(str(ROOT / "scripts/license-policy.json"))
-        return subprocess.run(args, capture_output=True, text=True,
-                              env={**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]})
+        return subprocess.run(args, capture_output=True, text=True)
 
     def assert_blocked(self):
         result = self.run_script("license-gate-check-npm.py")
@@ -257,7 +256,7 @@ class BrowserLicenseInventory(unittest.TestCase):
 
     def test_unrelated_disallowed_dependency_still_blocks(self):
         self.package("unrelated", "1.0.0", "GPL-3.0-only")
-        self.tree["dependencies"]["unrelated"] = {"version": "1.0.0"}
+        self.depend(self.ui / "package.json", "unrelated", "1.0.0")
         self.assert_blocked()
 
 
