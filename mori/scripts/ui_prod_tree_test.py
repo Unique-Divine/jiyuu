@@ -15,8 +15,10 @@ def test_tree_follows_node_resolution_and_skips_dev_and_missing(tmp_path: Path) 
     (tmp_path / "package.json").write_text(json.dumps({
         "dependencies": {"a": "1", "@scope/b": "1"},
         "optionalDependencies": {"absent": "1"},
+        "peerDependencies": {"peer": "1"},
         "devDependencies": {"tool": "1"},
     }))
+    package(tmp_path, "node_modules/peer", "1.0.0")
     package(tmp_path, "node_modules/a", "1.0.0",
             dependencies={"c": "2"}, peerDependencies={"@scope/b": "1", "nopeer": "1"})
     package(tmp_path, "node_modules/a/node_modules/c", "2.0.0")
@@ -33,7 +35,28 @@ def test_tree_follows_node_resolution_and_skips_dev_and_missing(tmp_path: Path) 
         }},
         "@scope/b": {"version": "1.0.0", "dependencies": {
             "c": {"version": "1.0.0", "dependencies": {}}}},
+        "peer": {"version": "1.0.0", "dependencies": {}},
     }}
+
+
+def reachable(tree: dict, skip: str) -> set[str]:
+    """Names under `tree`, without the subtree of `skip` (as the notices skip native packages)."""
+    names: set[str] = set()
+    for name, info in (tree.get("dependencies") or {}).items():
+        if name != skip:
+            names |= {name} | reachable(info, skip)
+    return names
+
+
+def test_cycle_cut_under_one_path_does_not_hide_packages_on_another(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"native": "1", "b": "1"}}))
+    package(tmp_path, "node_modules/native", "1.0.0", os=["linux"], dependencies={"a": "1"})
+    package(tmp_path, "node_modules/a", "1.0.0", dependencies={"b": "1", "c": "1"})
+    package(tmp_path, "node_modules/b", "1.0.0", dependencies={"a": "1"})
+    package(tmp_path, "node_modules/c", "1.0.0")
+
+    # b is first expanded inside a's cycle under native; the root's b must still reach c.
+    assert reachable(prod_tree(str(tmp_path)), "native") == {"a", "b", "c"}
 
 
 def test_dependency_cycle_ends(tmp_path: Path) -> None:

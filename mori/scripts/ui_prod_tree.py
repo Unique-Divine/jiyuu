@@ -38,7 +38,9 @@ def _resolve(ui_dir, from_dir, name):
 
 
 def _children(ui_dir, pkg_dir, meta, done, active):
+    """The installed dependencies of one package, and the cycle cuts below it."""
     out = {}
+    cuts = set()
     for field in FIELDS:
         for name in meta.get(field) or {}:
             if name in out:
@@ -46,28 +48,33 @@ def _children(ui_dir, pkg_dir, meta, done, active):
             child_dir = _resolve(ui_dir, pkg_dir, name)
             if child_dir is None:
                 continue
-            node = _node(ui_dir, child_dir, done, active)
+            node, cut = _node(ui_dir, child_dir, done, active)
             if node is not None:
                 out[name] = node
-    return out
+                cuts |= cut
+    return out, cuts
 
 
 def _node(ui_dir, pkg_dir, done, active):
     real = os.path.realpath(pkg_dir)
     if real in done:
-        return done[real]
+        return done[real], set()
     meta = _manifest(pkg_dir)
     if meta is None or not meta.get("version"):
-        return None
+        return None, set()
     if real in active:
         # A dependency cycle: the package is already being expanded above.
-        return {"version": meta["version"]}
+        return {"version": meta["version"]}, {real}
     active.add(real)
-    node = {"version": meta["version"],
-            "dependencies": _children(ui_dir, pkg_dir, meta, done, active)}
+    children, cuts = _children(ui_dir, pkg_dir, meta, done, active)
     active.discard(real)
-    done[real] = node
-    return node
+    node = {"version": meta["version"], "dependencies": children}
+    cuts.discard(real)
+    # A node cut short by an ancestor's cycle lacks packages that another
+    # path reaches in full, so only complete expansions are reused.
+    if not cuts:
+        done[real] = node
+    return node, cuts
 
 
 def prod_tree(ui_dir):
@@ -75,5 +82,5 @@ def prod_tree(ui_dir):
     if meta is None:
         return {}
     # devDependencies are build tooling and are left out, as --omit=dev did.
-    root = {field: meta.get(field) for field in FIELDS[:2]}
-    return {"dependencies": _children(ui_dir, ui_dir, root, {}, set())}
+    root = {field: meta.get(field) for field in FIELDS}
+    return {"dependencies": _children(ui_dir, ui_dir, root, {}, set())[0]}
