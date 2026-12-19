@@ -555,7 +555,7 @@ static void host_http_log_retry(const char *reason, uint32_t delay_ms) {
 }
 
 static void host_http_log_no_assets(void) {
-    cbm_log_warn("ui.no_assets", "hint", "rebuild with: make -f Makefile.cbm cbm-with-ui");
+    cbm_log_warn("ui.no_assets", "hint", "rebuild with: just build-ui");
 }
 
 static const mori_http_host_ops_t g_host_http_default_ops = {

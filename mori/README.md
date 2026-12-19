@@ -676,12 +676,11 @@ up after the command exits; stop it with `mori daemon stop`. An MCP session
 started with `--ui=true --port=9749` serves the same UI.
 
 To try UI changes from a Jiyuu checkout, build a binary with the UI
-embedded (needs Node.js 22 or later):
+embedded (needs Bun and Node.js 22 or later):
 
 ```sh
 cd mori
-just grammars
-scripts/build.sh --with-ui
+just build-ui
 build/c/codebase-memory-mcp daemon start --open --port=9749
 ```
 

@@ -144,7 +144,7 @@ BUILD = {"Makefile.cbm", "scripts/test.sh", "scripts/run-tests-parallel.sh",
          "scripts/path-safety.sh", "scripts/test-runtime.sh", "scripts/msan.sh",
          "scripts/lint.sh", ".clang-format", ".clang-tidy",
          "scripts/vendored-checksums.txt", "scripts/run-test-wave.py",
-         "scripts/embed-frontend.sh"}
+         "scripts/graph-ui.ts"}
 SMOKE = {"scripts/smoke-test.sh", "scripts/smoke-local.sh",
          "scripts/smoke-fixture-server.py", "scripts/smoke-invariants.sh",
          "test-infrastructure/vm/vm-smoke.sh",

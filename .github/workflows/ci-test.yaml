@@ -277,6 +277,12 @@ jobs:
         working-directory: mori
         run: bun test scripts
         if: needs.changes.outputs.mori_scripts == 'true'
+      - uses: astral-sh/setup-uv@v6
+        if: needs.changes.outputs.mori_scripts == 'true'
+      - name: Test the graph UI license tree
+        working-directory: mori
+        run: uvx pytest -q scripts/ui_prod_tree_test.py
+        if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test tg-sai
         working-directory: ts-pkg/tg-sai
         run: |
@@ -796,9 +802,9 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/mori-standalone-cache.XXXXXX")
           export CCACHE_DIR="$scratch/cache"
           build_dir=build/c-standalone-cache
-          args=(-f Makefile.cbm -j "$(nproc)" "BUILD_DIR=$build_dir" 'CC=ccache gcc' 'CXX=ccache g++' cbm)
+          args=(cbm "BUILD_DIR=$build_dir" 'CC=ccache gcc' 'CXX=ccache g++')
           echo "Cold standalone build"
-          time make "${args[@]}"
+          time just c "${args[@]}"
 
           # Keep vendored objects and rerun first-party compiles with a warm cache.
           mv "$build_dir/standalone" "$scratch/cold-objects"
@@ -808,7 +814,7 @@ jobs:
           printf '\nenum { MORI_STANDALONE_CACHE_PROBE = 1 };\n' >> src/main.c
           ccache --zero-stats
           echo "Warm standalone build with one changed source"
-          time make "${args[@]}"
+          time just c "${args[@]}"
 
           read -r hits misses < <(ccache --print-stats | awk '
             $1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hits += $2 }
@@ -860,14 +866,14 @@ jobs:
           if-no-files-found: ignore
       - name: Run Rust, JVM, and C# documentation-link suites
         working-directory: mori
-        run: scripts/test.sh --suites "doc_mentions_rs doc_mentions_jvm doc_mentions"
+        run: just test-native "doc_mentions_rs doc_mentions_jvm doc_mentions"
       # The Rust port's C-vs-Rust parity and regression cases for resolver
       # lookups live in the per-language LSP suites. c_lsp and ts_lsp run with
       # the candidate suites above.
       - name: Run LSP resolver suites
         working-directory: mori
         run: >-
-          scripts/test.sh --suites
+          just test-native
           "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
@@ -876,7 +882,7 @@ jobs:
         working-directory: mori
         run: |
           set -euo pipefail
-          scripts/build.sh BUILD_DIR=build/candidate-standalone
+          just build BUILD_DIR=build/candidate-standalone
           scripts/smoke-built-binary.sh "$PWD/build/candidate-standalone/codebase-memory-mcp"
       - name: Report standalone smoke result
         if: always() && github.event_name != 'pull_request'

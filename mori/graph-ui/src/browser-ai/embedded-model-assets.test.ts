@@ -5,16 +5,17 @@ import { describe, expect, it } from "vitest"
 
 /** Run the actual MIME classifier, without executing asset-generation side effects. */
 function embeddedMime(path: string): string {
-  const script = readFileSync(
-    new URL("../../../scripts/embed-frontend.sh", import.meta.url),
-    "utf8",
+  const script = fileURLToPath(
+    new URL("../../../scripts/graph-ui.ts", import.meta.url),
   )
-  const classifier = script.match(/content_type_for\(\) \{[\s\S]*?\n\}/)?.[0]
-  if (!classifier)
-    throw new Error("The embedded asset MIME classifier was not found.")
+  // The script uses Bun APIs, so Bun runs it; importing it embeds nothing.
   return execFileSync(
-    "bash",
-    ["-c", `${classifier}\ncontent_type_for "$1"`, "mime-test", path],
+    "bun",
+    [
+      "-e",
+      `import { contentType } from ${JSON.stringify(script)}; console.log(contentType(process.argv[1]))`,
+      path,
+    ],
     { encoding: "utf8" },
   ).trim()
 }

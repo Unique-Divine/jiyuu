@@ -182,7 +182,7 @@ if [[ -n "$RETRACE_FROM" ]]; then
     done < "$RETRACE_FROM"
 fi
 
-# Step 1: Clean C build artifacts only (not node_modules — bun install handles that).
+# Step 1: Clean C build artifacts only (not node_modules — scripts/graph-ui.ts installs them).
 # --reuse-vendored keeps the third-party objects of the --vendored-only run.
 if [[ "$PHASE" == reuse ]]; then
     if [[ ! -d "$BUILD_DIR" ]]; then
@@ -201,6 +201,9 @@ if [[ "$PHASE" == vendored ]]; then
     echo "=== Third-party objects built in ${BUILD_DIR} (no binary) ==="
     exit 0
 elif $WITH_UI; then
+    # The embed step compiles with the same VAR=VAL overrides make receives
+    # (ARCHFLAGS, LD, MORI_REUSE_UI), so its objects match the linked product.
+    env "${EXTRA_MAKE_ARGS[@]+"${EXTRA_MAKE_ARGS[@]}"}" bun scripts/graph-ui.ts embed "$BUILD_DIR"
     "$MAKE" -j"$NPROC" -f Makefile.cbm cbm-with-ui \
         CFLAGS_EXTRA="$CFLAGS_EXTRA" "${EXTRA_MAKE_ARGS[@]+"${EXTRA_MAKE_ARGS[@]}"}"
 else

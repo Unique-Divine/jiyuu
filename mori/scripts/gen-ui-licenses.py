@@ -3,7 +3,7 @@
 
 Usage: gen-ui-licenses.py <graph-ui-dir>
 
-Walks the PRODUCTION dependency tree (npm ls --omit=dev) — the packages
+Walks the PRODUCTION dependency tree (ui_prod_tree.py) — the packages
 whose code is compiled into the UI bundle — and prints, for each unique
 package, its declared license and the verbatim license file text found in
 node_modules. Build-time tooling (vite, tailwind, lightningcss, ...) is
@@ -14,8 +14,9 @@ with-ui packaging path). Output is deterministic (sorted by name@version).
 """
 import json
 import os
-import subprocess
 import sys
+
+from ui_prod_tree import prod_tree
 
 
 def collect(ui_dir, dep_tree, out, excluded):
@@ -67,13 +68,7 @@ def declared_license(pkg_dir):
 
 def main():
     ui_dir = sys.argv[1]
-    # shell=True so the npm shim resolves on every platform (npm.cmd on
-    # Windows is not found by bare-name exec). Constant command, no injection.
-    ls = subprocess.run(
-        "npm ls --omit=dev --all --json",
-        shell=True, cwd=ui_dir, capture_output=True, text=True, check=False,
-    )
-    tree = json.loads(ls.stdout or "{}")
+    tree = prod_tree(ui_dir)
     pkgs = set()
     excluded = set()
     collect(ui_dir, tree.get("dependencies"), pkgs, excluded)

@@ -1,7 +1,7 @@
 /*
  * embedded_assets.h — Interface for embedded frontend assets.
  *
- * When built with `cbm-with-ui`, the embed script generates embedded_assets.c
+ * When built with `cbm-with-ui`, scripts/graph-ui.ts generates embedded_assets.c
  * with actual file data. Otherwise, embedded_stub.c provides an empty array.
  */
 #ifndef CBM_UI_EMBEDDED_ASSETS_H

@@ -10,7 +10,7 @@
 #
 # Usage: scripts/memlab.sh <binary> [requests] [label]
 #
-# <binary> must be the waste-sanitizer flavour (make -f Makefile.cbm cbm
+# <binary> must be the waste-sanitizer flavour (just c cbm
 # MEMWASTE=1 BUILD_DIR=build/memwaste): the attribution comes from its event
 # layer, which observes every allocation on Linux, macOS and Windows alike.
 #
