@@ -9,7 +9,7 @@ These are screenshots and browser recordings of the real application using publi
 
 - Repository: [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)
 - Source commit: `4cf44147e639ae070ee44d9230244bfb9d9676e0`
-- Build: `make -f Makefile.cbm cbm-with-ui`, with the standard frontend and experimental agent activity disabled
+- Build: `just build-ui`, with the standard frontend and experimental agent activity disabled
 - Capture: built-in browser screenshots on macOS, English locale, native viewport **1600 × 1000**, **12 frames per second**
 - Encoding: JPEG screenshot frames converted to GIF with one 256-color palette per recording, no dithering, infinite looping; no upscaling, sharpening or pointer overlays
 

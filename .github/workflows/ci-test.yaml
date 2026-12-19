@@ -866,14 +866,14 @@ jobs:
           if-no-files-found: ignore
       - name: Run Rust, JVM, and C# documentation-link suites
         working-directory: mori
-        run: scripts/test.sh --suites "doc_mentions_rs doc_mentions_jvm doc_mentions"
+        run: just test-native "doc_mentions_rs doc_mentions_jvm doc_mentions"
       # The Rust port's C-vs-Rust parity and regression cases for resolver
       # lookups live in the per-language LSP suites. c_lsp and ts_lsp run with
       # the candidate suites above.
       - name: Run LSP resolver suites
         working-directory: mori
         run: >-
-          scripts/test.sh --suites
+          just test-native
           "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
@@ -882,7 +882,7 @@ jobs:
         working-directory: mori
         run: |
           set -euo pipefail
-          scripts/build.sh BUILD_DIR=build/candidate-standalone
+          just build BUILD_DIR=build/candidate-standalone
           scripts/smoke-built-binary.sh "$PWD/build/candidate-standalone/codebase-memory-mcp"
       - name: Report standalone smoke result
         if: always() && github.event_name != 'pull_request'

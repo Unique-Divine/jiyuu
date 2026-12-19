@@ -11,16 +11,19 @@ default_suites := (
 )
 
 # Install the pinned grammars (--from <archive> for a local file, --force).
+[positional-arguments]
 grammars *ARGS:
-    bun scripts/grammars-fetch.ts {{ARGS}}
+    bun scripts/grammars-fetch.ts "$@"
 
 # Build build/c/codebase-memory-mcp after installing the grammars.
+[positional-arguments]
 build *ARGS: grammars
-    scripts/build.sh {{ARGS}}
+    scripts/build.sh "$@"
 
 # Build the C binary with the graph UI embedded.
+[positional-arguments]
 build-ui *ARGS: grammars
-    scripts/build.sh --with-ui {{ARGS}}
+    scripts/build.sh --with-ui "$@"
 
 # Install the graph UI dependencies and bundle graph-ui/dist.
 frontend:
@@ -52,17 +55,20 @@ clean:
     scripts/clean.sh
 
 # Run every linter, or the CI set with --ci (no clang-tidy).
+[positional-arguments]
 lint *ARGS:
-    scripts/lint.sh {{ARGS}}
+    scripts/lint.sh "$@"
 
 # clang-tidy on the files changed in the index, as the pre-commit hook runs it.
 lint-tidy-diff: (c "lint-tidy-diff")
 
 # Gate on raw allocator calls outside the memory core.
-lint-memory-core: (c "lint-memory-core")
+lint-memory-core:
+    python3 scripts/lint-memory-core.py
 
 # Gate on global state in vendored grammar scanners.
-lint-vendored-scanners: (c "lint-vendored-scanners")
+lint-vendored-scanners:
+    python3 scripts/lint-vendored-scanners.py
 
 # clang-analyzer memory checks; --ci runs the gating variant.
 lint-mem MODE="":

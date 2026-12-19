@@ -3498,8 +3498,7 @@ int main(int argc, char **argv) {
         }
         if (explicitly_enabled && !(CBM_EMBEDDED_FILE_COUNT > 0)) {
             (void)fprintf(stderr, "mori: --ui requested, but this binary was built "
-                                  "without UI support; rebuild with `make -f Makefile.cbm "
-                                  "cbm-with-ui`.\n");
+                                  "without UI support; rebuild with `just build-ui`.\n");
         }
     }
     /* The Windows branch of this call is the #914 fix: identical placement and
