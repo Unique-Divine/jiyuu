@@ -277,6 +277,12 @@ jobs:
         working-directory: mori
         run: bun test scripts
         if: needs.changes.outputs.mori_scripts == 'true'
+      - uses: astral-sh/setup-uv@v6
+        if: needs.changes.outputs.mori_scripts == 'true'
+      - name: Test the graph UI license tree
+        working-directory: mori
+        run: uvx pytest -q scripts/ui_prod_tree_test.py
+        if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test tg-sai
         working-directory: ts-pkg/tg-sai
         run: |
