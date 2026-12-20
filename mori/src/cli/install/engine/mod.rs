@@ -2,25 +2,34 @@
 //! carries, and the write steps every agent client shares.
 //!
 //! Each agent block ports its C counterpart statement for statement. The C
-//! kept run state in globals; here it lives in `Engine`.
+//! kept run state in globals; here it lives in `Engine`. The agent blocks
+//! write hook scripts through C file helpers, so they build only with the
+//! native engine.
 
 use std::io::Write;
 
 use super::plan::Plan;
 use crate::client_config::{self, AgentEdit, McpEditFn};
 
+#[cfg(feature = "native-engine-abi")]
 mod additional_agents;
+#[cfg(feature = "native-engine-abi")]
 mod claude;
+#[cfg(feature = "native-engine-abi")]
 mod cli_agents;
+#[cfg(feature = "native-engine-abi")]
 mod codex_skill;
 mod deps;
+#[cfg(feature = "native-engine-abi")]
 mod editor_agents;
+#[cfg(feature = "native-engine-abi")]
 mod registry;
 mod selection;
 mod shared;
 mod tiered;
 
 pub(super) use deps::*;
+#[cfg(feature = "native-engine-abi")]
 pub(super) use tiered::ProfileSet;
 
 /// Print one line to the run's stdout, like the C `printf`.
@@ -227,7 +236,7 @@ impl<'a> Engine<'a> {
                 && (!prepare_config_parent(instr_path)
                     || client_config::upsert_instructions(
                         instr_path,
-                        client_config::agent_instructions(),
+                        client_config::AGENT_INSTRUCTIONS,
                     ) != AgentEdit::Ok)
             {
                 self.record_error(
@@ -258,7 +267,7 @@ impl<'a> Engine<'a> {
             && (!prepare_config_parent(instructions_path)
                 || client_config::upsert_instructions(
                     instructions_path,
-                    client_config::agent_instructions(),
+                    client_config::AGENT_INSTRUCTIONS,
                 ) != AgentEdit::Ok)
         {
             installed = false;
