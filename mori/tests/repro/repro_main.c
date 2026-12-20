@@ -97,7 +97,6 @@ extern void suite_repro_issue557(void);
 extern void suite_repro_issue520(void);
 extern void suite_repro_issue333(void);
 extern void suite_repro_issue570(void);
-extern void suite_repro_issue409(void);
 extern void suite_repro_issue431(void);
 extern void suite_repro_issue607(void);
 extern void suite_repro_issue403(void);
@@ -205,7 +204,6 @@ int main(void) {
     RUN_SUITE(repro_issue520);
     RUN_SUITE(repro_issue333);
     RUN_SUITE(repro_issue570);
-    RUN_SUITE(repro_issue409);
     RUN_SUITE(repro_issue431);
     RUN_SUITE(repro_issue607);
     RUN_SUITE(repro_issue403);

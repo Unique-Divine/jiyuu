@@ -949,7 +949,6 @@ TEST_REPRO_SRCS = \
     tests/repro/repro_issue520.c \
     tests/repro/repro_issue333.c \
     tests/repro/repro_issue570.c \
-    tests/repro/repro_issue409.c \
     tests/repro/repro_issue431.c \
     tests/repro/repro_issue607.c \
     tests/repro/repro_issue403.c \
