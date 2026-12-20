@@ -1,5 +1,5 @@
 /*
- * config_editors.h — The config editor entry points the fuzz harness calls.
+ * config_editors.h: the config editor entry points the fuzz harness calls.
  *
  * The editors are Rust (src/cli/config_json_like, config_toml_edit and
  * config_yaml_edit). src/cli/config_fuzz_abi.rs exports these six functions
