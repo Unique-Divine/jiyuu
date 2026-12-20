@@ -82,6 +82,10 @@ fn borrowed(value: *const c_char) -> Option<String> {
 pub(super) fn app_config() -> Option<String> {
     #[cfg(windows)]
     {
+        #[cfg(test)]
+        if TEST_ENV.with_borrow(Option::is_some) {
+            return env(c"APPDATA");
+        }
         // SAFETY: the platform getter takes no arguments and returns TLS storage.
         borrowed(unsafe { cbm_app_config_dir() })
     }
@@ -93,6 +97,10 @@ pub(super) fn app_config() -> Option<String> {
 
 #[cfg(windows)]
 fn app_local() -> Option<String> {
+    #[cfg(test)]
+    if TEST_ENV.with_borrow(Option::is_some) {
+        return env(c"LOCALAPPDATA");
+    }
     // SAFETY: the platform getter takes no arguments and returns TLS storage.
     borrowed(unsafe { cbm_app_local_dir() })
 }
@@ -316,3 +324,48 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "path_search_test.rs"]
 mod fixture_tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn cli_find_cli_windows_fallback_shims_issue221() {
+        let fixture = std::env::temp_dir()
+            .join(format!("mori-cli-windows-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let home = fixture.to_str().unwrap().replace('\\', "/");
+        with_test_env(
+            &[
+                (c"APPDATA", &home),
+                (c"LOCALAPPDATA", &home),
+                (c"USERPROFILE", &home),
+                (c"PATH", "/nonexistent-repro221-path"),
+            ],
+            || {
+                for subdir in [
+                    ".local/bin",
+                    ".cargo/bin",
+                    "npm",
+                    "mise/shims",
+                    "scoop/shims",
+                ] {
+                    let dir = fixture.join(subdir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let shim = dir.join("cbm-repro221-fb.cmd");
+                    std::fs::write(
+                        &shim,
+                        "@echo off\r\nrem fake fallback shim\r\n",
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        find_cli("cbm-repro221-fb", &home).unwrap(),
+                        format!("{home}/{subdir}/cbm-repro221-fb.cmd")
+                    );
+                    std::fs::remove_file(shim).unwrap();
+                }
+            },
+        );
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+}
