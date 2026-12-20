@@ -16,6 +16,10 @@ impl Prompt {
         }
     }
 
+    pub(super) fn interactive(&self) -> bool {
+        self.answer.is_none()
+    }
+
     pub(super) fn ask(
         &self,
         question: &str,

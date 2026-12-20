@@ -9,6 +9,82 @@ fn is_index(name: &[u8]) -> bool {
         && !matches!(name, b"_config.db" | b"_cross_repo.db")
 }
 
+pub(super) fn count(cache: Option<&Path>) -> usize {
+    let Some(cache) = cache else { return 0 };
+    let Ok(entries) = fs::read_dir(cache) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_index(entry.file_name().as_encoded_bytes()))
+        .count()
+}
+
+pub(super) fn prepare_install(
+    cache: Option<&Path>,
+    reset: bool,
+    dry_run: bool,
+    out: &mut impl Write,
+    ask: impl FnOnce(&str, &mut dyn Write) -> bool,
+) -> (bool, bool) {
+    let count = count(cache);
+    if count == 0 {
+        return (true, false);
+    }
+    if !reset {
+        let _ = writeln!(
+            out,
+            "Found {count} existing index(es). Keeping them. After install, re-index to pick up this version's improvements:"
+        );
+        list(cache, out);
+        let _ = writeln!(out);
+        return (true, false);
+    }
+    let _ = writeln!(out, "Found {count} existing index(es):");
+    list(cache, out);
+    let _ = writeln!(out);
+    if !ask("Delete these indexes and continue with install?", out) {
+        let _ = writeln!(out, "Install cancelled.");
+        return (false, false);
+    }
+    (true, !dry_run)
+}
+
+pub(super) fn decide_uninstall(
+    cache: Option<&Path>,
+    requested: bool,
+    dry_run: bool,
+    interactive: bool,
+    out: &mut impl Write,
+    ask: impl FnOnce(&str, &mut dyn Write) -> bool,
+) -> bool {
+    let count = count(cache);
+    if count == 0 {
+        return false;
+    }
+    let _ = writeln!(out, "\nFound {count} index(es):");
+    list(cache, out);
+    if !requested
+        && !(interactive && ask("Delete these indexes? (default: no)", out))
+    {
+        let _ = write!(out, "Indexes kept in ");
+        let path = cache.map_or(b"the cache directory".as_slice(), |path| {
+            path.as_os_str().as_encoded_bytes()
+        });
+        let _ = out.write_all(path);
+        let _ = writeln!(
+            out,
+            ". To remove them, uninstall with --delete-indexes or delete the project .db files there."
+        );
+        return false;
+    }
+    if dry_run {
+        let _ = writeln!(out, "(dry-run — indexes would be deleted)");
+        return false;
+    }
+    true
+}
+
 pub(super) fn list(cache: Option<&Path>, out: &mut impl Write) -> usize {
     let Some(cache) = cache else { return 0 };
     let Ok(entries) = fs::read_dir(cache) else {
@@ -128,5 +204,65 @@ mod tests {
                 assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
             },
         );
+    }
+
+    #[test]
+    fn index_deletion_requires_explicit_consent_and_live_run() {
+        with_cache(&["proj.db"], |cache| {
+            let mut out = Vec::new();
+            assert_eq!(
+                prepare_install(
+                    Some(cache),
+                    false,
+                    false,
+                    &mut out,
+                    |_, _| panic!("unexpected prompt")
+                ),
+                (true, false)
+            );
+            assert_eq!(
+                prepare_install(Some(cache), true, false, &mut out, |_, _| {
+                    false
+                }),
+                (false, false)
+            );
+            assert_eq!(
+                prepare_install(Some(cache), true, true, &mut out, |_, _| true),
+                (true, false)
+            );
+            assert!(!decide_uninstall(
+                Some(cache),
+                false,
+                false,
+                false,
+                &mut out,
+                |_, _| panic!("unexpected prompt")
+            ));
+            assert!(decide_uninstall(
+                Some(cache),
+                true,
+                false,
+                false,
+                &mut out,
+                |_, _| panic!("unexpected prompt")
+            ));
+            assert!(!decide_uninstall(
+                Some(cache),
+                true,
+                true,
+                true,
+                &mut out,
+                |_, _| panic!("unexpected prompt")
+            ));
+            assert!(decide_uninstall(
+                Some(cache),
+                false,
+                false,
+                true,
+                &mut out,
+                |_, _| true
+            ));
+            assert_eq!(count(Some(cache)), 1);
+        });
     }
 }
