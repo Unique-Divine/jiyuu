@@ -186,11 +186,12 @@ impl Engine<'_> {
             self.install_codex_activation_pointer(&ip, dry_run);
         let hooks_json = format!("{config_dir}/hooks.json");
         let use_hooks_json = file_exists(&hooks_json);
-        let commands = client_config::build_augment_command(binary_path)
+        let commands = hooks::build_augment_command(binary_path)
             .and_then(|unix| {
-                client_config::build_augment_command_windows(binary_path)
+                hooks::build_augment_command_windows(binary_path)
                     .map(|windows| (unix, windows))
-            });
+            })
+            .ok();
         let preflight_action = if !self.hooks || use_hooks_json {
             CodexHookAction::Remove
         } else {
@@ -573,10 +574,9 @@ impl Engine<'_> {
         let ap = format!("{config_dir}/agents/codebase-memory.toml");
         let pointer_removed = uninstall_codex_activation_pointer(&ip, dry_run);
         let installed_binary = installed_binary_path(home);
-        let hook_command =
-            client_config::build_augment_command(&installed_binary);
+        let hook_command = hooks::build_augment_command(&installed_binary).ok();
         let hook_command_windows = hook_command.as_ref().and_then(|_| {
-            client_config::build_augment_command_windows(&installed_binary)
+            hooks::build_augment_command_windows(&installed_binary).ok()
         });
         let preflight_failure = match (&hook_command, &hook_command_windows) {
             (Some(command), Some(command_windows)) => {

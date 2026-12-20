@@ -1,117 +1,15 @@
-//! Hook command lines shared by the hook installers, and the Copilot hook
-//! manifest. `None` is `CLI_ERR`: a path that cannot be quoted, or a command
+//! The Copilot hook manifest and the optional-hook rule. The other hook
+//! command lines are in `crate::hooks`. `None` is `CLI_ERR`: a path that cannot be quoted, or a command
 //! that would not fit the C 8 KiB buffers.
 
 use crate::config_text_edit::{self as text_edit, Ownership};
+use crate::hooks::{powershell_quote_word, shell_quote_word};
 
 use super::json_text::json_string;
 use super::{AgentEdit, CLI_BUF_8K};
 
-// One shell word with no expansion or command substitution. A POSIX
-// single-quoted string writes an apostrophe as `'\''`; PowerShell doubles
-// it. Control characters are refused.
-fn quote_word(value: &str, apostrophe: &str) -> Option<String> {
-    let mut out = String::from("'");
-    for character in value.chars() {
-        match character {
-            '\u{0}'..='\u{1f}' | '\u{7f}' => return None,
-            '\'' => out.push_str(apostrophe),
-            other => out.push(other),
-        }
-    }
-    out.push('\'');
-    (out.len() < CLI_BUF_8K).then_some(out)
-}
-
-fn shell_quote_word(value: &str) -> Option<String> {
-    quote_word(value, "'\\''")
-}
-
-fn powershell_quote_word(value: &str) -> Option<String> {
-    quote_word(value, "''")
-}
-
 fn fits(command: String) -> Option<String> {
     (command.len() < CLI_BUF_8K).then_some(command)
-}
-
-/// `cbm_build_augment_command`: `'<binary>' hook-augment`.
-pub fn build_augment_command(binary_path: &str) -> Option<String> {
-    fits(format!("{} hook-augment", shell_quote_word(binary_path)?))
-}
-
-/// `cbm_build_augment_command_windows`: `& '<binary>' hook-augment`.
-pub fn build_augment_command_windows(binary_path: &str) -> Option<String> {
-    fits(format!(
-        "& {} hook-augment",
-        powershell_quote_word(binary_path)?
-    ))
-}
-
-const DIALECTS: [&str; 9] = [
-    "hermes", "qoder", "kimi", "devin", "cline", "gemini", "qwen", "factory",
-    "augment",
-];
-
-/// `cbm_build_augment_dialect_command`: the augment command with
-/// `--dialect <dialect>`. `None` for an unknown dialect.
-pub fn build_augment_dialect_command(
-    binary_path: &str,
-    dialect: &str,
-) -> Option<String> {
-    if !DIALECTS.contains(&dialect) {
-        return None;
-    }
-    fits(format!(
-        "{} --dialect {dialect}",
-        build_augment_command(binary_path)?
-    ))
-}
-
-/// A hook command and the shell a client must run it in. `shell` is empty
-/// off Windows.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DialectHookCommand {
-    pub command: String,
-    pub shell: &'static str,
-}
-
-/// `cbm_build_dialect_hook_command`: on Windows the PowerShell form with
-/// `shell` set to `powershell`. That branch does not check the dialect name.
-pub fn build_dialect_hook_command(
-    binary_path: &str,
-    dialect: &str,
-    windows: bool,
-) -> Option<DialectHookCommand> {
-    if !windows {
-        return Some(DialectHookCommand {
-            command: build_augment_dialect_command(binary_path, dialect)?,
-            shell: "",
-        });
-    }
-    Some(DialectHookCommand {
-        command: fits(format!(
-            "{} --dialect {dialect}",
-            build_augment_command_windows(binary_path)?
-        ))?,
-        shell: "powershell",
-    })
-}
-
-/// `cbm_build_qwen_hook_command`.
-pub fn build_qwen_hook_command(
-    binary_path: &str,
-    windows: bool,
-) -> Option<DialectHookCommand> {
-    build_dialect_hook_command(binary_path, "qwen", windows)
-}
-
-/// `cbm_build_qoder_hook_command`.
-pub fn build_qoder_hook_command(
-    binary_path: &str,
-    windows: bool,
-) -> Option<DialectHookCommand> {
-    build_dialect_hook_command(binary_path, "qoder", windows)
 }
 
 /// `cbm_optional_hook_supported`: whether the installer writes a hook for
@@ -149,12 +47,12 @@ pub fn build_copilot_hook_command(
     fits(if powershell {
         format!(
             "& {} hook-augment --event {event} --dialect copilot",
-            powershell_quote_word(binary_path)?
+            powershell_quote_word(binary_path, CLI_BUF_8K).ok()?
         )
     } else {
         format!(
             "{} hook-augment --event {event} --dialect copilot",
-            shell_quote_word(binary_path)?
+            shell_quote_word(binary_path, CLI_BUF_8K).ok()?
         )
     })
 }
