@@ -125,7 +125,7 @@ fn register_clients(
                 "error: {label}: could not register mori-graph in {config}"
             )?;
             err.write_all(concat!(
-                "If mori-graph is already configured, edit its command in that file and ",
+                "If mori-graph is already configured, edit its command in that file and\n",
                 "keep its arguments and environment. Use the installed Mori shim\n",
                 "(default: ~/.local/share/mise/shims/mori, with ~ expanded) or\n",
                 "the absolute path from `mise which mori`. Restart the client.\n"
