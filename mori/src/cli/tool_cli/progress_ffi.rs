@@ -11,13 +11,20 @@ unsafe extern "C" {
     fn cbm_log_get_level() -> c_int;
     fn cbm_log_set_level(level: c_int);
     fn cbm_log_set_sink(sink: Option<unsafe extern "C" fn(*const c_char)>);
-    #[cfg(target_os = "macos")]
+    #[cfg(all(
+        target_os = "macos",
+        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+    ))]
     static mut __stdinp: *mut FILE;
     #[cfg(target_os = "macos")]
     static mut __stdoutp: *mut FILE;
     #[cfg(target_os = "macos")]
     static mut __stderrp: *mut FILE;
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+    ))]
     static mut stdin: *mut FILE;
     #[cfg(all(unix, not(target_os = "macos")))]
     static mut stdout: *mut FILE;
@@ -57,10 +64,12 @@ pub(super) fn stdout_stream() -> Stream {
         Stream(out)
     }
 }
+#[cfg(any(feature = "c-backend", not(feature = "native-engine-test-seams")))]
 pub(super) fn stderr_stream() -> Stream {
     stream(std::ptr::null_mut())
 }
 
+#[cfg(any(feature = "c-backend", not(feature = "native-engine-test-seams")))]
 pub(super) fn stdin_pointer() -> *mut FILE {
     // SAFETY: the CRT supplies the process standard input stream.
     unsafe {
@@ -74,6 +83,7 @@ pub(super) fn stdin_pointer() -> *mut FILE {
     }
 }
 
+#[cfg(any(feature = "c-backend", not(feature = "native-engine-test-seams")))]
 impl Stream {
     pub(super) fn pointer(&self) -> *mut FILE {
         self.0
