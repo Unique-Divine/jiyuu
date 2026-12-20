@@ -70,7 +70,11 @@ fn field(line: &[u8], key: &str, capacity: usize) -> Option<Vec<u8>> {
 }
 
 fn number(bytes: &[u8]) -> i64 {
-    let bytes = bytes.trim_ascii_start();
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace() && *b != 0x0b)
+        .unwrap_or(bytes.len());
+    let bytes = &bytes[start..];
     let (negative, digits) = match bytes.first() {
         Some(b'-') => (true, &bytes[1..]),
         Some(b'+') => (false, &bytes[1..]),

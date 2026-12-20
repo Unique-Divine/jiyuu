@@ -53,6 +53,7 @@ pub unsafe extern "C" fn cbm_cli_build_args_json(
     let argv = if argc == 0 {
         &[]
     } else {
+        // SAFETY: the caller supplies argc live argv slots.
         unsafe { std::slice::from_raw_parts(argv, argc as usize) }
     };
     let args = argv
@@ -115,19 +116,6 @@ pub unsafe extern "C" fn cbm_cli_args_from_stdin_allowed(
 ) -> bool {
     // SAFETY: a non-null tool name is a C string.
     unsafe { schema(tool) }.is_some_and(|s| query_cli::stdin_allowed(s, kind))
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_cli_stdin_allowed_for_schema_for_test(
-    schema: *const c_char,
-    kind: c_int,
-) -> bool {
-    if schema.is_null() {
-        return false;
-    }
-    // SAFETY: the test caller supplies a NUL-terminated schema.
-    let schema = unsafe { CStr::from_ptr(schema) }.to_string_lossy();
-    query_cli::stdin_allowed(&schema, kind)
 }
 
 #[unsafe(no_mangle)]

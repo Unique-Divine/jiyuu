@@ -63,3 +63,24 @@ fn safe_tool_name() {
     assert_eq!(tool_name(b"bad name"), "tool");
     assert_eq!(tool_name(b""), "tool");
 }
+
+#[test]
+fn index_supervisor_drains_terminal_backlog_into_request_progress_callback() {
+    let mut sink = Progress::new(false);
+    let mut out = Vec::new();
+    sink.render(b"async worker clean probe", &mut out);
+    sink.render(b"level=info msg=pipeline.discover files=7", &mut out);
+    sink.render(
+        br#"{"level":"info","event":"pass.start","pass":"structure"}"#,
+        &mut out,
+    );
+    for i in 0..1024 {
+        sink.render(format!("terminal-backlog-{i:04}").as_bytes(), &mut out);
+    }
+    sink.render(b"terminal-backlog-sentinel", &mut out);
+    sink.finish(&mut out);
+    assert_eq!(
+        out,
+        b"  Discovering files (7 found)\n[1/9] Building file structure\n"
+    );
+}

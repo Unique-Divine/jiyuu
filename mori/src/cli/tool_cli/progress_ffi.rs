@@ -1,6 +1,6 @@
 //! C ABI for the progress sink and process output controls.
 
-use super::cli_output::{OutputFlags, compact};
+use super::cli_output::{CONFLICT, OutputFlags, compact, diagnostic_level};
 use super::progress::{self, Progress};
 use libc::FILE;
 use std::ffi::{CStr, c_char, c_int};
@@ -232,10 +232,8 @@ pub unsafe extern "C" fn cbm_cli_output_flags_parse(
         crate::ffi_output::written(argc, 1);
         crate::ffi_output::written(flags, 1);
         crate::ffi_output::written(argv, count as usize);
-        if (*flags).quiet_requested
-            && ((*flags).progress_requested || (*flags).verbose_requested)
-        {
-            let message = b"--quiet cannot be combined with --progress or outer --verbose; use --quiet for errors-only stderr, --progress for lifecycle feedback, or --verbose for informational diagnostics";
+        if (*flags).conflict() {
+            let message = CONFLICT;
             if !error.is_null() && error_size > 0 {
                 let count = message.len().min(error_size - 1);
                 std::ptr::copy_nonoverlapping(
@@ -256,12 +254,10 @@ pub unsafe extern "C" fn cbm_cli_output_flags_parse(
 pub extern "C" fn cbm_cli_diagnostics_configure(quiet: bool, verbose: bool) {
     // SAFETY: the logger permits reading and setting its process-wide level.
     unsafe {
-        if quiet {
-            if cbm_log_get_level() < 3 {
-                cbm_log_set_level(3);
-            }
-        } else if verbose && cbm_log_get_level() > 1 {
-            cbm_log_set_level(1);
+        let level = cbm_log_get_level();
+        let desired = diagnostic_level(level, quiet, verbose);
+        if desired != level {
+            cbm_log_set_level(desired);
         }
     }
 }

@@ -445,6 +445,13 @@ mod tool_tests {
         assert!(tool_help("search_graph", schema).ends_with("  --format <tree|json> [default: tree]\n  --detail <ids|default> [required] [default: default]\n"));
     }
     #[test]
+    fn cli_print_index_tool_help_choices() {
+        let schema = r#"{"properties":{"mode":{"type":"string","enum":["full","moderate","fast","cross-repo-intelligence"],"default":"full"}}}"#;
+        assert!(tool_help("index_repository", schema).contains(
+            "--mode <full|moderate|fast|cross-repo-intelligence> [default: full]"
+        ));
+    }
+    #[test]
     fn cli_build_args_json_unknown_flag_rejected() {
         let schema = r#"{"properties":{"depth":{"type":"integer"}}}"#;
         assert_eq!(
@@ -458,3 +465,7 @@ mod tool_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "query_cli_test.rs"]
+mod parity_tests;

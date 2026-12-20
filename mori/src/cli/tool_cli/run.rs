@@ -214,6 +214,7 @@ unsafe fn scope_worker(
     // SAFETY: server and args are live, and the string argument is owned by C.
     let path =
         OwnedC(unsafe { cbm_mcp_get_string_arg(args, c"repo_path".as_ptr()) });
+    // SAFETY: a non-null path is a NUL-terminated C allocation.
     if path.0.is_null() || unsafe { *path.0 } == 0 {
         return Some(b"request names no repo_path");
     }
@@ -379,13 +380,14 @@ pub unsafe extern "C" fn cbm_rust_run_cli(
         return 1;
     };
     let args_ptr = ffi_output::c_str(&args);
-    // SAFETY: stderr fd is a valid descriptor; clock has no arguments.
+    // SAFETY: isatty accepts any descriptor.
     let progress = !worker
         && progress_ffi::cbm_cli_progress_enabled(
             flags.progress_requested,
             flags.quiet_requested,
             unsafe { libc::isatty(2) } != 0,
         );
+    // SAFETY: the clock function has no pointer arguments.
     let started = unsafe { cbm_now_ms() };
     if progress {
         progress_ffi::cbm_progress_sink_init(err.pointer());
