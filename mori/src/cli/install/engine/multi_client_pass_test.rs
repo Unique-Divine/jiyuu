@@ -1499,3 +1499,189 @@ fn windows_migrates_and_removes_every_owned_hook_script_shape() {
         }
     });
 }
+
+// C: cli_install_preserves_hook_entries_when_scripts_unowned_issue1387
+#[cfg(unix)]
+#[test]
+fn install_keeps_hook_entries_whose_scripts_are_not_ours() {
+    // A manual install: BIN is outside the managed target, so the bytes
+    // match no current or released script.
+    const UNOWNED_GATE: &str = concat!(
+        "#!/usr/bin/env bash\n",
+        "# codebase-memory-mcp search augmenter (Claude Code PreToolUse).\n",
+        "BIN=\"/opt/tools/cbm/codebase-memory-mcp\"\n",
+        "[ -x \"$BIN\" ] || exit 0\n",
+        "\"$BIN\" hook-augment 2>/dev/null\n",
+        "exit 0\n",
+    );
+    // A session reminder with a line the user added.
+    const UNOWNED_SESSION: &str = concat!(
+        "#!/usr/bin/env bash\n",
+        "# SessionStart hook: remind agent to use codebase-memory-mcp tools.\n",
+        "echo my-extra-team-reminder\n",
+    );
+    const SETTINGS: &str = concat!(
+        "{\n",
+        "  \"hooks\": {\n",
+        "    \"PreToolUse\": [\n",
+        "      {\"matcher\": \"Grep|Glob\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"~/.claude/hooks/cbm-code-discovery-gate\", ",
+        "\"timeout\": 5}]},\n",
+        "      {\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"/usr/local/bin/my-own-guard\"}]}\n",
+        "    ],\n",
+        "    \"SessionStart\": [\n",
+        "      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"~/.claude/hooks/cbm-session-reminder\"}]},\n",
+        "      {\"matcher\": \"resume\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"~/.claude/hooks/cbm-session-reminder\"}]},\n",
+        "      {\"matcher\": \"clear\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"~/.claude/hooks/cbm-session-reminder\"}]},\n",
+        "      {\"matcher\": \"compact\", \"hooks\": [{\"type\": \"command\", ",
+        "\"command\": \"~/.claude/hooks/cbm-session-reminder\"}]}\n",
+        "    ]\n",
+        "  }\n",
+        "}\n",
+    );
+    isolated(&[], |home| {
+        let gate = format!("{home}/.claude/hooks/cbm-code-discovery-gate");
+        let session = format!("{home}/.claude/hooks/cbm-session-reminder");
+        let settings = format!("{home}/.claude/settings.json");
+        write(&gate, UNOWNED_GATE);
+        write(&session, UNOWNED_SESSION);
+        write(&settings, SETTINGS);
+
+        let pass = install(home, "/opt/other/codebase-memory-mcp", false, false);
+
+        // The refused rewrites are reported, not silent.
+        assert!(!pass.ok, "{}{}", pass.out, pass.err);
+        assert_has(
+            &settings,
+            &[
+                "~/.claude/hooks/cbm-code-discovery-gate",
+                "Grep|Glob",
+                "/usr/local/bin/my-own-guard",
+                "\"startup\"",
+                "\"resume\"",
+                "\"clear\"",
+                "\"compact\"",
+                "~/.claude/hooks/cbm-session-reminder",
+            ],
+        );
+        assert_eq!(read(&gate), UNOWNED_GATE);
+        assert_eq!(read(&session), UNOWNED_SESSION);
+    });
+}
+
+// C: cli_installer_follows_symlinked_agent_roots_only_for_trusted_owners
+// Only root can plant a link owned by another account, so both refusal legs
+// run only as root. The follow leg runs everywhere.
+#[cfg(unix)]
+#[test]
+fn installer_follows_a_symlinked_agent_root_only_for_trusted_owners() {
+    use std::os::unix::fs::{chown, lchown, symlink};
+
+    isolated(&[], |home| {
+        let targets =
+            ["own", "foreign", "user"].map(|name| format!("{home}-{name}"));
+        for target in &targets {
+            let _ = std::fs::remove_dir_all(target);
+            std::fs::create_dir(target).unwrap();
+        }
+        let [own, foreign, user] = &targets;
+        let qoder_link = format!("{home}/.qoder");
+        symlink(own, &qoder_link).unwrap();
+        program(home, "qodercli");
+        let landed = |target: &str| {
+            [
+                format!("{target}/settings.json"),
+                format!("{target}/skills/codebase-memory/SKILL.md"),
+            ]
+            .map(|path| Path::new(&path).is_file())
+        };
+
+        let own_pass = install(home, OPT_BINARY, false, false);
+        let followed = landed(own) == [true, true];
+
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        let root = unsafe { libc::geteuid() } == 0;
+        // The same root, now a link some other account planted.
+        let mut foreign_refused = true;
+        if root {
+            std::fs::remove_file(&qoder_link).unwrap();
+            symlink(foreign, &qoder_link).unwrap();
+            lchown(&qoder_link, Some(65534), Some(65534)).unwrap();
+            let pass = install(home, OPT_BINARY, false, false);
+            foreign_refused = !pass.ok && landed(foreign) == [false, false];
+        }
+        // A root-run install into another account's home: home, link and
+        // target belong to that account, and root trusts only root's links.
+        let mut user_refused = true;
+        if root {
+            const LINKED_HOME_UID: u32 = 65533;
+            let owner = (Some(LINKED_HOME_UID), Some(LINKED_HOME_UID));
+            std::fs::remove_file(&qoder_link).unwrap();
+            symlink(user, &qoder_link).unwrap();
+            lchown(&qoder_link, owner.0, owner.1).unwrap();
+            chown(user, owner.0, owner.1).unwrap();
+            chown(home, owner.0, owner.1).unwrap();
+            let pass = install(home, OPT_BINARY, false, false);
+            user_refused = !pass.ok && landed(user) == [false, false];
+        }
+
+        for target in &targets {
+            let _ = std::fs::remove_dir_all(target);
+        }
+        assert!(own_pass.ok, "{}{}", own_pass.out, own_pass.err);
+        assert!(followed, "{}{}", own_pass.out, own_pass.err);
+        assert!(foreign_refused);
+        assert!(user_refused);
+    });
+}
+
+// C: cli_claude_hook_commands_use_exec_form_with_custom_config_dir
+#[cfg(unix)]
+#[test]
+fn claude_hooks_keep_a_custom_config_dir_out_of_the_commands() {
+    const CONFIG_DIR: &str = "{home}/custom claude;$(touch cbm-hook-path-pwned)";
+    isolated(&[("CLAUDE_CONFIG_DIR", CONFIG_DIR)], |home| {
+        let config_dir = CONFIG_DIR.replace("{home}", home);
+        write(&format!("{config_dir}/.claude.json"), "{}\n");
+
+        install(home, OPT_BINARY, false, false);
+
+        let settings = read(&format!("{config_dir}/settings.json"));
+        let root = parsed(&settings);
+        let count = |event: &str, matcher: &str| {
+            exec_hooks(&root, event, matcher, OPT_BINARY, "hook-augment")
+        };
+        let owned = count("PreToolUse", "Grep|Glob|Bash")
+            + count("PostToolUse", "Read|mcp__.*codebase-memory-mcp__.*")
+            + count("SubagentStart", "*")
+            + ["startup", "resume", "clear", "compact"]
+                .map(|matcher| count("SessionStart", matcher))
+                .iter()
+                .sum::<usize>();
+        assert_eq!(owned, 7, "{settings}");
+        for absent in [
+            config_dir.as_str(),
+            "cbm-code-discovery-gate",
+            "cbm-session-reminder",
+            "cbm-subagent-reminder",
+        ] {
+            assert!(!settings.contains(absent), "{absent}\n{settings}");
+        }
+    });
+}
+
+// C: cli_claude_user_scope_avoids_nested_mcp_json
+#[test]
+fn claude_plan_targets_the_user_config_not_a_nested_mcp_json() {
+    isolated(&[], |home| {
+        mkdirs(home, &[".claude"]);
+        write(&format!("{home}/.claude.json"), "{}\n");
+        let plan = plan_json(home, BINARY).unwrap_or_default();
+        assert!(plan.contains("/.claude.json"), "{plan}");
+        assert!(!plan.contains("/.claude/.mcp.json"), "{plan}");
+    });
+}
