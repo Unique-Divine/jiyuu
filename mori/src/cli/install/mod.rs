@@ -11,5 +11,7 @@ mod exit_status;
 mod indexes;
 mod plan;
 mod prompt;
+#[cfg(all(test, not(feature = "native-engine-abi")))]
+mod test_shims;
 mod transaction;
 mod windows_path;

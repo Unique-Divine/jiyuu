@@ -41,11 +41,11 @@ pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
     value.to_str().ok().map(str::to_owned)
 }
 
-// shortcut: pure-Rust tests link no C, so they read the process environment
-// and skip the settings resolver.
+// Pure-Rust tests link no C and read every variable as unset, so they never
+// see the settings of the machine they run on.
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
-    std::env::var(name).ok().filter(|value| value.len() < size)
+pub(in crate::install) fn env(_name: &str, _size: usize) -> Option<String> {
+    None
 }
 
 /// `cbm_get_home_dir`: `HOME`, else `USERPROFILE`.
@@ -68,9 +68,7 @@ pub(in crate::install) fn home_dir() -> Option<String> {
 
 #[cfg(not(feature = "native-engine-abi"))]
 pub(in crate::install) fn home_dir() -> Option<String> {
-    ["HOME", "USERPROFILE"]
-        .into_iter()
-        .find_map(|name| env(name, 256).filter(|value| !value.is_empty()))
+    None
 }
 
 /// `cbm_file_exists`: the path resolves, through symlinks, to anything.

@@ -14,6 +14,11 @@ mod test_hooks;
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg_attr(not(feature = "native-engine-abi"), allow(unused_imports))]
+pub(crate) use ffi::{
+    migrate_owned_document_mode, owned_document_status,
+    remove_owned_document_any,
+};
 use file::{Snapshot, Target};
 
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;

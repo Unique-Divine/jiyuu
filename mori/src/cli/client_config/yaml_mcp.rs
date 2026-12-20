@@ -14,7 +14,10 @@ pub fn build_yaml_stdio_mcp_block(
     binary_path: &str,
     goose_schema: bool,
 ) -> Option<String> {
-    let encoded = yaml_edit::encode_double_quoted_scalar(binary_path).ok()?;
+    let encoded = String::from_utf8(
+        yaml_edit::encode_double_quoted_scalar(binary_path.as_bytes()).ok()?,
+    )
+    .ok()?;
     let block = if goose_schema {
         format!(
             "    name: codebase-memory-mcp\n    type: stdio\n    cmd: {encoded}\n    \

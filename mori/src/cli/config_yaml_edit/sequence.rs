@@ -293,7 +293,7 @@ fn transform(
     Ok(Change::Replace(out))
 }
 
-fn edit_item(
+pub(super) fn edit_item(
     file: &CStr,
     path: &[&[u8]],
     key: &[u8],

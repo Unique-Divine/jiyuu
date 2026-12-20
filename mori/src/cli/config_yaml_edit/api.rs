@@ -4,10 +4,7 @@
 use std::ffi::CStr;
 
 use super::mapping::edit_entry;
-use super::{
-    BLOCK_MAX, ITEM_MAX, KEY_MAX, OUTPUT_MAX, Result, locked, quote, require,
-    validate_item,
-};
+use super::{BLOCK_MAX, KEY_MAX, OUTPUT_MAX, Result, locked, require};
 
 /// What an edit of an exactly-owned entry did (`CBM_YAML_IDENTITY_EDIT_*`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,13 +63,4 @@ pub(crate) fn remove_owned_mapping_entry(
     block: &str,
 ) -> Result<OwnedEdit> {
     owned_entry(path, section, key, block, true)
-}
-
-/// `value` as a double-quoted YAML scalar.
-pub(crate) fn encode_double_quoted_scalar(value: &str) -> Result<String> {
-    let value = limited(value, ITEM_MAX)?;
-    validate_item(value)?;
-    let mut encoded = Vec::new();
-    quote(&mut encoded, value)?;
-    String::from_utf8(encoded).map_err(|_| ())
 }

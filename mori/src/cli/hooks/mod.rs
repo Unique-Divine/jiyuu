@@ -7,15 +7,16 @@
 
 // Removed when the entry switches to Rust.
 #![allow(dead_code, unused_imports)]
-// Dropped as the bodies land.
-#![allow(unused_variables, unreachable_code, clippy::diverging_sub_expression)]
 
 mod claude;
 mod clients;
 mod command;
 mod json;
+mod node;
 mod quote;
 mod scripts;
+#[cfg(test)]
+mod test_support;
 
 pub use claude::*;
 pub use clients::*;
