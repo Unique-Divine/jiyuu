@@ -61,6 +61,50 @@ fn upsert_into_a_missing_file_writes_the_canonical_entry() {
     );
 }
 
+/// The edit rewrites the whole event array, so a foreign entry's numbers
+/// must come back as the file spelled them.
+#[test]
+fn foreign_numbers_keep_their_text_through_upsert_and_remove() {
+    const FOREIGN: &str = r#"{
+                "matcher": "Read",
+                "big": 9007199254740993.0,
+                "small": 0.000001,
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "other",
+                        "timeout": 1.50
+                    }
+                ]
+            }"#;
+    let foreign_numbers = |path: &str| {
+        let text = read(path);
+        ["9007199254740993.0", "0.000001", "1.50"]
+            .map(|number| count(&text, number))
+    };
+    let scratch = Scratch::new("json-foreign-numbers");
+    let path = scratch.path("settings.json");
+    std::fs::write(
+        &path,
+        format!(r#"{{"hooks": {{"PreToolUse": [{FOREIGN}]}}}}"#),
+    )
+    .unwrap();
+
+    assert_eq!(upsert_hooks_json(&upsert(&path, "mori hook")), Ok(()));
+    assert_eq!(
+        count_hook_command(&read(&path), "PreToolUse", "mori hook"),
+        1
+    );
+    assert_eq!(foreign_numbers(&path), [1, 1, 1]);
+
+    assert_eq!(remove_hooks_json(&remove(&path, "mori hook")), Ok(()));
+    assert_eq!(
+        count_hook_command(&read(&path), "PreToolUse", "mori hook"),
+        0
+    );
+    assert_eq!(foreign_numbers(&path), [1, 1, 1]);
+}
+
 #[test]
 fn optional_fields_are_left_out() {
     let scratch = Scratch::new("json-minimal");

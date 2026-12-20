@@ -7,9 +7,12 @@
 use std::fmt;
 use std::io;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde::de::{
+    Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor,
+};
+use serde::ser::{Error as _, Serialize, SerializeMap, Serializer};
 use serde_json::ser::{CharEscape, Formatter, PrettyFormatter};
+use serde_json::value::RawValue;
 
 use super::{HookError, HookResult};
 
@@ -19,7 +22,9 @@ pub(crate) enum Node {
     Bool(bool),
     Signed(i64),
     Unsigned(u64),
-    Real(f64),
+    /// The number as the document spelled it. Printing a parsed `f64` would
+    /// change the digits of a foreign entry's number, and for some its value.
+    Real(String),
     String(String),
     Array(Vec<Node>),
     Object(Vec<(String, Node)>),
@@ -183,8 +188,9 @@ impl<'de> Visitor<'de> for NodeVisitor {
         Ok(Node::Unsigned(value))
     }
 
-    fn visit_f64<E>(self, value: f64) -> Result<Node, E> {
-        Ok(Node::Real(value))
+    // `Node::deserialize` fills in the source text.
+    fn visit_f64<E>(self, _: f64) -> Result<Node, E> {
+        Ok(Node::Real(String::new()))
     }
 
     fn visit_str<E>(self, value: &str) -> Result<Node, E> {
@@ -216,7 +222,17 @@ impl<'de> Deserialize<'de> for Node {
     fn deserialize<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(NodeVisitor)
+        // Take the value's source first: a visitor only sees a real after
+        // it became an `f64`. Each nesting level reads its text once more,
+        // which is fine for settings files.
+        let raw = <&RawValue>::deserialize(deserializer)?;
+        let node = serde_json::Deserializer::from_str(raw.get())
+            .deserialize_any(NodeVisitor)
+            .map_err(D::Error::custom)?;
+        Ok(match node {
+            Node::Real(_) => Node::Real(raw.get().to_owned()),
+            node => node,
+        })
     }
 }
 
@@ -230,7 +246,9 @@ impl Serialize for Node {
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Signed(value) => serializer.serialize_i64(*value),
             Self::Unsigned(value) => serializer.serialize_u64(*value),
-            Self::Real(value) => serializer.serialize_f64(*value),
+            Self::Real(text) => serde_json::from_str::<&RawValue>(text)
+                .map_err(S::Error::custom)?
+                .serialize(serializer),
             Self::String(value) => serializer.serialize_str(value),
             Self::Array(items) => serializer.collect_seq(items),
             Self::Object(members) => {
@@ -327,6 +345,15 @@ mod tests {
             "[\n    {\n        \"z\": 1,\n        \"a\": -2,\n        \
              \"z\": 1.5,\n        \"e\": [],\n        \"o\": {}\n    }\n]"
         );
+    }
+
+    #[test]
+    fn reals_print_as_the_document_spelled_them() {
+        let source = "[\n    9007199254740993.0,\n    0.000001,\n    \
+                      1.50,\n    -0.0,\n    1E+2,\n    18446744073709551616\n]";
+        let node = Node::parse(source.as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(node.pretty().unwrap()).unwrap(), source);
+        assert!(Node::parse(b"[1e999]").is_err());
     }
 
     #[test]
