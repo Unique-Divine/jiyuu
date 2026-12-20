@@ -1283,6 +1283,9 @@ mod client_config;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/clients/mod.rs"]
 pub mod clients;
+#[cfg(feature = "native-engine-test-seams")]
+#[path = "cli/config_fuzz_abi.rs"]
+mod config_fuzz_abi;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
