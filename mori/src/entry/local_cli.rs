@@ -16,7 +16,7 @@ unsafe extern "C" {
         argv: *const *mut c_char,
     ) -> bool;
     fn cbm_entry_daemon_endpoint_new() -> Handle;
-    fn cbm_daemon_ipc_endpoint_free(endpoint: Handle);
+    fn cbm_entry_daemon_endpoint_free(endpoint: Handle);
     fn cbm_project_lock_manager_new(endpoint: Handle) -> Handle;
     fn cbm_version_cohort_manager_new(endpoint: Handle) -> Handle;
     fn cbm_rust_resolve_executable(
@@ -285,7 +285,7 @@ unsafe extern "C" fn cbm_rust_run_local_cli(
             &mut cohort_lease,
             &mut cohort_manager,
         );
-        cbm_daemon_ipc_endpoint_free(endpoint);
+        cbm_entry_daemon_endpoint_free(endpoint);
         project_ok && transition_ok && cohort_ok
     };
     if !cleanup_ok {
@@ -556,7 +556,7 @@ unsafe extern "C" fn cbm_rust_run_worker(
         let transition_ok = cbm_rust_local_transition_close(&mut transition);
         let cohort_ok =
             cbm_rust_version_cohort_close(&mut lease, &mut cohort_manager);
-        cbm_daemon_ipc_endpoint_free(endpoint);
+        cbm_entry_daemon_endpoint_free(endpoint);
         project_ok && transition_ok && cohort_ok
     };
     if cleanup_ok { exit } else { 1 }

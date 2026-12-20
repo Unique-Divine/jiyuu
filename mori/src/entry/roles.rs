@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_validation_detail() -> *const c_char;
     fn cbm_http_server_set_binary_path(path: *const c_char);
     fn cbm_entry_daemon_endpoint_new() -> Handle;
-    fn cbm_daemon_ipc_endpoint_free(endpoint: Handle);
+    fn cbm_entry_daemon_endpoint_free(endpoint: Handle);
     fn cbm_rust_report_client_failure(
         role: ProcessRole,
         detail: *const c_char,
@@ -229,7 +229,7 @@ impl Frontend {
     fn cleanup(&mut self) -> bool {
         // SAFETY: these native handles are owned by this frontend.
         unsafe {
-            cbm_daemon_ipc_endpoint_free(self.endpoint);
+            cbm_entry_daemon_endpoint_free(self.endpoint);
             self.endpoint = ptr::null_mut();
             cbm_rust_version_cohort_close(
                 &mut self.cohort_lease,
@@ -311,7 +311,7 @@ impl Frontend {
                 &mut self.cohort_lease,
                 &mut self.cohort_manager,
             );
-            cbm_daemon_ipc_endpoint_free(self.endpoint);
+            cbm_entry_daemon_endpoint_free(self.endpoint);
         }
         false
     }
@@ -326,7 +326,7 @@ impl Frontend {
                 250,
                 &mut connection,
             );
-            cbm_daemon_ipc_endpoint_free(self.endpoint);
+            cbm_entry_daemon_endpoint_free(self.endpoint);
             self.endpoint = ptr::null_mut();
             (client, connection)
         };
@@ -691,7 +691,7 @@ unsafe extern "C" fn cbm_rust_run_role(
                 out,
                 err,
             );
-            cbm_daemon_ipc_endpoint_free(endpoint);
+            cbm_entry_daemon_endpoint_free(endpoint);
             result
         };
     }
@@ -709,7 +709,7 @@ unsafe extern "C" fn cbm_rust_run_role(
             crate::ffi_output::rows(std::slice::from_ref(&config));
             cbm_rust_setup_signal_handlers();
             let result = cbm_daemon_host_run(&config);
-            cbm_daemon_ipc_endpoint_free(endpoint);
+            cbm_entry_daemon_endpoint_free(endpoint);
             c_int::from(result != 0)
         };
     }

@@ -766,6 +766,11 @@ cbm_daemon_ipc_endpoint_t *cbm_entry_daemon_endpoint_new(void) {
     return cbm_daemon_bootstrap_endpoint_new(runtime_parent);
 }
 
+void cbm_entry_daemon_endpoint_free(cbm_daemon_ipc_endpoint_t *endpoint);
+void cbm_entry_daemon_endpoint_free(cbm_daemon_ipc_endpoint_t *endpoint) {
+    cbm_daemon_ipc_endpoint_free(endpoint);
+}
+
 extern char *cbm_rust_local_cli_daemon_execute(const char *tool_name, const char *args_json,
                                                bool quiet_requested);
 static char *main_local_cli_daemon_execute(const char *tool_name, const char *args_json,

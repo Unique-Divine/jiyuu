@@ -734,7 +734,7 @@ unsafe extern "C" fn cbm_entry_client_bootstrap_with_upgrade(
 
 unsafe extern "C" {
     fn cbm_entry_daemon_endpoint_new() -> Handle;
-    fn cbm_daemon_ipc_endpoint_free(endpoint: Handle);
+    fn cbm_entry_daemon_endpoint_free(endpoint: Handle);
     fn cbm_http_server_resolve_binary_path(
         argv0: *const c_char,
         out: *mut c_char,
@@ -786,7 +786,7 @@ unsafe extern "C" fn cbm_rust_local_cli_daemon_execute(
             b"error: daemon-backed CLI coordination could not be prepared\n",
         );
         // SAFETY: the endpoint creator transfers ownership or NULL.
-        unsafe { cbm_daemon_ipc_endpoint_free(endpoint) };
+        unsafe { cbm_entry_daemon_endpoint_free(endpoint) };
         return ptr::null_mut();
     }
     // SAFETY: configuration borrows the live native identity and executable path.
@@ -806,7 +806,7 @@ unsafe extern "C" fn cbm_rust_local_cli_daemon_execute(
             &mut bootstrap,
             !quiet,
         );
-        cbm_daemon_ipc_endpoint_free(endpoint);
+        cbm_entry_daemon_endpoint_free(endpoint);
         (bootstrap, status)
     };
     if status != 2 || bootstrap.client.is_null() {
