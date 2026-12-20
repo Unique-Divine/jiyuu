@@ -119,7 +119,7 @@ copy_smoke_binary() {
 # A fixture home that belongs to a Claude Code user. An empty ~/.claude is not
 # evidence of one (#1180: other tools create that directory, and install then
 # configured a client the user never had); the user config Claude Code itself
-# writes is. Same seed as test_mark_claude_code_installed in tests/test_cli.c.
+# writes is. The Rust install tests seed their fixtures the same way.
 mark_claude_code_installed() {
   local home="$1"
   mkdir -p "$home/.claude"
