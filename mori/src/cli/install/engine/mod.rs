@@ -24,6 +24,8 @@ mod deps;
 mod editor_agents;
 #[cfg(feature = "native-engine-abi")]
 mod registry;
+#[cfg(feature = "native-engine-abi")]
+mod run;
 mod selection;
 mod shared;
 mod tiered;

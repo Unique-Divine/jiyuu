@@ -71,6 +71,42 @@ pub(in crate::install) fn home_dir() -> Option<String> {
     None
 }
 
+/// `cbm_resolve_cache_dir`: `CBM_CACHE_DIR`, else the default under home.
+#[cfg(feature = "native-engine-abi")]
+pub(in crate::install) fn cache_dir() -> Option<String> {
+    unsafe extern "C" {
+        fn cbm_resolve_cache_dir() -> *const std::ffi::c_char;
+    }
+    // SAFETY: the getter takes no arguments and returns NULL or a
+    // NUL-terminated string in thread-local storage.
+    let cache = unsafe {
+        let cache = cbm_resolve_cache_dir();
+        if cache.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(cache)
+    };
+    cache.to_str().ok().map(str::to_owned)
+}
+
+#[cfg(not(feature = "native-engine-abi"))]
+pub(in crate::install) fn cache_dir() -> Option<String> {
+    None
+}
+
+/// `cbm_normalize_path_sep`: `\` becomes `/` and a drive letter is upper
+/// case.
+pub(in crate::install) fn normalize_path_sep(path: String) -> String {
+    let mut path = path.replace('\\', "/").into_bytes();
+    if let [drive, b':', rest @ ..] = path.as_mut_slice()
+        && drive.is_ascii_lowercase()
+        && rest.first().is_none_or(|byte| *byte == b'/')
+    {
+        drive.make_ascii_uppercase();
+    }
+    String::from_utf8(path).unwrap_or_default()
+}
+
 /// `cbm_file_exists`: the path resolves, through symlinks, to anything.
 pub(in crate::install) fn file_exists(path: &str) -> bool {
     std::fs::metadata(path).is_ok()

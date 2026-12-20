@@ -104,7 +104,14 @@ impl Plan {
                 }
             }
         }
-        serde_json::to_string_pretty(&receipt)
+        // yyjson, which wrote the receipt in C, indents by four spaces.
+        let mut json = Vec::new();
+        let format = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        serde::Serialize::serialize(
+            &receipt,
+            &mut serde_json::Serializer::with_formatter(&mut json, format),
+        )?;
+        Ok(String::from_utf8(json).unwrap_or_default())
     }
 }
 

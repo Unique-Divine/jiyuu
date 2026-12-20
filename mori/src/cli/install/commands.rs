@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 
-use super::args;
+use super::{args, engine, mori_mcp, self_path};
+use crate::clients;
 
 const INSTALL_USAGE: &str = concat!(
     "usage: mori install [--dry-run]\n\n",
@@ -148,6 +149,50 @@ pub(super) fn update(err: &mut impl Write) -> io::Result<i32> {
         "Releases: https://github.com/Unique-Divine/jiyuu/releases?q=mori%2Fv\n"
     ).as_bytes())?;
     Ok(1)
+}
+
+/// The clients and files of the machine `mori install` runs on.
+pub(super) struct System;
+
+impl Registration for System {
+    fn home(&self) -> Option<String> {
+        engine::home_dir()
+    }
+
+    fn self_path(&self, home: &str) -> Option<String> {
+        let (path, exact) = self_path::detect(home);
+        exact.then_some(path)
+    }
+
+    fn follow_begin(&mut self, home: &str) {
+        engine::config_follow_begin(home);
+    }
+
+    fn follow_clear(&mut self) {
+        clients::config_edit_path_follow_clear();
+    }
+
+    fn claude_config(&self, home: &str) -> Option<String> {
+        clients::claude_code_detected(home)
+            .then(|| format!("{}/.claude.json", clients::claude_user_root(home)))
+    }
+
+    fn codex_config(&self, home: &str) -> Option<String> {
+        let dir = clients::codex_config_dir(home);
+        (!dir.is_empty()
+            && (engine::dir_exists(&dir)
+                || clients::agent_cli_exists("codex", home)))
+        .then(|| format!("{dir}/config.toml"))
+    }
+
+    fn register(&mut self, client: Client, config: &str, binary: &str) -> bool {
+        let upsert = match client {
+            Client::Claude => mori_mcp::install_claude,
+            Client::Codex => mori_mcp::install_codex,
+        };
+        engine::prepare_config_parent(config)
+            && upsert(binary, config) == clients::AgentEdit::Ok
+    }
 }
 
 #[cfg(test)]

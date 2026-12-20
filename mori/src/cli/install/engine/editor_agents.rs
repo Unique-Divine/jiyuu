@@ -36,20 +36,6 @@ fn app_config_dir() -> Option<String> {
     home_dir().map(|home| format!("{home}/{suffix}"))
 }
 
-/// `cbm_normalize_path_sep`: forward slashes and an upper-case drive letter.
-#[cfg(windows)]
-fn normalize_path_sep(path: String) -> String {
-    let mut path = path.replace('\\', "/").into_bytes();
-    if path.len() >= 2
-        && path[0].is_ascii_lowercase()
-        && path[1] == b':'
-        && path.get(2).is_none_or(|byte| *byte == b'/')
-    {
-        path[0] = path[0].to_ascii_uppercase();
-    }
-    String::from_utf8(path).unwrap_or_default()
-}
-
 /// The `Code/User` directory of VS Code.
 fn vscode_user_dir(home: &str) -> String {
     if cfg!(target_os = "macos") {
