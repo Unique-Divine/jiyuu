@@ -5,14 +5,14 @@ use std::ffi::{CStr, c_char, c_int};
 /// ABI mirror of `cbm_cli_output_flags_t` in `progress_sink.h`.
 #[derive(Default)]
 #[repr(C)]
-struct OutputFlags {
-    quiet_requested: bool,
-    progress_requested: bool,
-    verbose_requested: bool,
+pub(super) struct OutputFlags {
+    pub(super) quiet_requested: bool,
+    pub(super) progress_requested: bool,
+    pub(super) verbose_requested: bool,
 }
 
 /// Each non-null slot must reference a live NUL-terminated argument.
-unsafe fn compact(argv: &mut [*mut c_char]) -> (c_int, OutputFlags) {
+pub(super) unsafe fn compact(argv: &mut [*mut c_char]) -> (c_int, OutputFlags) {
     let mut flags = OutputFlags::default();
     let mut before_tool = true;
     let mut output_index = 0;
@@ -37,38 +37,6 @@ unsafe fn compact(argv: &mut [*mut c_char]) -> (c_int, OutputFlags) {
         }
     }
     (output_index as c_int, flags)
-}
-
-#[cfg(all(feature = "c-backend", not(test)))]
-type Compactor =
-    unsafe extern "C" fn(*mut c_int, *mut *mut c_char, *mut OutputFlags);
-
-#[cfg(all(feature = "c-backend", not(test)))]
-unsafe extern "C" {
-    fn cbm_cli_set_output_compactor(compact: Compactor);
-}
-
-#[cfg(all(feature = "c-backend", not(test)))]
-unsafe extern "C" fn compact_args(
-    argc: *mut c_int,
-    argv: *mut *mut c_char,
-    flags: *mut OutputFlags,
-) {
-    // SAFETY: The C caller validates all three pointers. Its argc covers the
-    // mutable slots in argv, and flags points to its result struct.
-    let args =
-        unsafe { std::slice::from_raw_parts_mut(argv, (*argc).max(0) as usize) };
-    let (count, parsed) = unsafe { compact(args) };
-    unsafe {
-        *argc = count;
-        *flags = parsed;
-    }
-}
-
-#[cfg(all(feature = "c-backend", not(test)))]
-pub(crate) unsafe fn register() {
-    // SAFETY: Registered before C main starts. The callback is static.
-    unsafe { cbm_cli_set_output_compactor(compact_args) };
 }
 
 #[cfg(test)]

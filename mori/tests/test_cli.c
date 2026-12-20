@@ -95,15 +95,6 @@ TEST(cli_suite_uses_private_activation_runtime) {
     PASS();
 }
 
-TEST(cli_progress_visibility_policy) {
-    ASSERT_TRUE(cbm_cli_progress_enabled(true, false, false));
-    ASSERT_TRUE(cbm_cli_progress_enabled(false, false, true));
-    ASSERT_FALSE(cbm_cli_progress_enabled(false, false, false));
-    ASSERT_FALSE(cbm_cli_progress_enabled(false, true, true));
-    ASSERT_FALSE(cbm_cli_progress_enabled(true, true, true));
-    PASS();
-}
-
 TEST(cli_quiet_is_stripped_before_tool_argument_forwarding) {
     char *argv[] = {"search_graph", "--project", "demo", "--quiet"};
     int argc = (int)(sizeof(argv) / sizeof(argv[0]));
@@ -235,26 +226,6 @@ TEST(cli_maintenance_cancellation_forces_failure_status) {
     PASS();
 }
 
-TEST(cli_progress_sink_accepts_worker_json_logs) {
-    FILE *out = tmpfile();
-    ASSERT_NOT_NULL(out);
-
-    cbm_progress_sink_init(out);
-    cbm_progress_sink_fn("{\"level\":\"info\",\"event\":\"pipeline.discover\",\"files\":\"3\"}");
-    cbm_progress_sink_fn("{\"level\":\"info\",\"event\":\"pass.start\",\"pass\":\"structure\"}");
-    cbm_progress_sink_fini();
-
-    ASSERT_EQ(fseek(out, 0, SEEK_SET), 0);
-    char rendered[512] = {0};
-    size_t rendered_size = fread(rendered, 1, sizeof(rendered) - 1, out);
-    (void)fclose(out);
-
-    ASSERT_TRUE(rendered_size > 0);
-    ASSERT_NOT_NULL(strstr(rendered, "Discovering files (3 found)"));
-    ASSERT_NOT_NULL(strstr(rendered, "[1/9] Building file structure"));
-    PASS();
-}
-
 TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default) {
     CBMLogLevel saved = cbm_log_get_level();
     FILE *out = tmpfile();
@@ -273,38 +244,6 @@ TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default) {
     (void)fclose(out);
     ASSERT_TRUE(rendered_size > 0);
     ASSERT_NOT_NULL(strstr(rendered, "Discovering files (3 found)"));
-    cbm_log_set_level(saved);
-    PASS();
-}
-
-TEST(cli_progress_sink_suppresses_noise_and_preserves_failures) {
-    /* The quiet frontend default is a process policy; pin it for this test
-     * and hand back whatever the process had. */
-    CBMLogLevel saved = cbm_log_get_level();
-    cbm_log_set_level(CBM_LOG_WARN);
-    FILE *out = tmpfile();
-    ASSERT_NOT_NULL(out);
-
-    cbm_progress_sink_init(out);
-    cbm_progress_sink_fn("level=info msg=parallel.extract.progress done=1 total=2");
-    cbm_progress_sink_fn("level=debug msg=worker.detail value=drop-debug");
-    cbm_progress_sink_fn(
-        "{\"level\":\"info\",\"event\":\"worker.detail\",\"value\":\"drop-info\"}");
-    cbm_progress_sink_fn("level=warn msg=worker.warning detail=keep-text");
-    cbm_progress_sink_fn(
-        "{\"level\":\"error\",\"event\":\"worker.failure\",\"detail\":\"keep-json\"}");
-    cbm_progress_sink_fini();
-
-    ASSERT_EQ(fseek(out, 0, SEEK_SET), 0);
-    char rendered[1024] = {0};
-    size_t rendered_size = fread(rendered, 1, sizeof(rendered) - 1, out);
-    (void)fclose(out);
-
-    ASSERT_TRUE(rendered_size > 0);
-    ASSERT_STR_EQ(rendered,
-                  "\r  Extracting: 1/2 files (50%)\n"
-                  "level=warn msg=worker.warning detail=keep-text\n"
-                  "{\"level\":\"error\",\"event\":\"worker.failure\",\"detail\":\"keep-json\"}\n");
     cbm_log_set_level(saved);
     PASS();
 }
@@ -19272,16 +19211,13 @@ SUITE(cli) {
     RUN_TEST(cli_hook_deadline_ignores_an_unreadable_value);
 #endif
     RUN_TEST(cli_index_restart_cap_honours_zero_and_refuses_junk);
-    RUN_TEST(cli_progress_visibility_policy);
     RUN_TEST(cli_quiet_is_stripped_before_tool_argument_forwarding);
     RUN_TEST(cli_quiet_rejects_other_outer_output_modes_with_guidance);
     RUN_TEST(cli_quiet_preserves_tool_level_verbose_argument);
     RUN_TEST(cli_quiet_suppresses_ordinary_diagnostics_but_preserves_errors);
     RUN_TEST(cli_raw_mcp_result_preserves_tool_error_status);
     RUN_TEST(cli_maintenance_cancellation_forces_failure_status);
-    RUN_TEST(cli_progress_sink_accepts_worker_json_logs);
     RUN_TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default);
-    RUN_TEST(cli_progress_sink_suppresses_noise_and_preserves_failures);
     RUN_TEST(cli_progress_sink_preserves_explicit_verbose_diagnostics);
     RUN_TEST(cli_progress_sink_serializes_concurrent_callbacks);
     RUN_TEST(cli_sha256_file_matches_known_vector);

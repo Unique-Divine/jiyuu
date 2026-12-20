@@ -1319,7 +1319,7 @@ mod settings;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/tool_cli/mod.rs"]
 mod tool_cli;
 

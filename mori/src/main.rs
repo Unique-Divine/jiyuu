@@ -51,10 +51,6 @@ mod named_watch;
 mod query_cli;
 
 #[cfg(any(feature = "c-backend", test))]
-#[path = "cli/cli_output.rs"]
-mod cli_output;
-
-#[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/initialize.rs"]
 mod initialize;
 
