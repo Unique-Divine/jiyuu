@@ -500,3 +500,7 @@ mod tests {
         assert!(result.contains("child.stdin.end(JSON.stringify(args ?? {}))"));
     }
 }
+
+#[cfg(test)]
+#[path = "adapters_test.rs"]
+mod fixture_tests;

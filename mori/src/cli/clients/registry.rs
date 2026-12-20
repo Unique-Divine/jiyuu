@@ -316,13 +316,26 @@ fn join(base: &str, suffix: &str) -> String {
 impl ResolveOptions<'_> {
     fn exists(&self, path: &str) -> bool {
         self.path_exists.map_or_else(
-            || std::path::Path::new(path).exists(),
+            || {
+                #[cfg(windows)]
+                {
+                    std::path::Path::new(path).symlink_metadata().is_ok()
+                }
+                #[cfg(unix)]
+                {
+                    std::path::Path::new(path).exists()
+                }
+            },
             |probe| probe(path),
         )
     }
 
     fn home(&self, suffix: &str) -> String {
-        join(self.home_dir, suffix)
+        if self.home_dir.is_empty() {
+            String::new()
+        } else {
+            join(self.home_dir, suffix)
+        }
     }
 
     fn glab(&self, suffix: &str) -> String {
@@ -368,7 +381,19 @@ impl ResolveOptions<'_> {
     }
 }
 
+/// Resolve within the installer's 1024-byte path buffer.
 pub fn agent_client_resolve_path(
+    id: AgentClientId,
+    options: &ResolveOptions<'_>,
+) -> Result<Option<String>, ResolveError> {
+    let path = resolve_path(id, options)?;
+    if path.as_ref().is_some_and(|path| path.len() >= 1024) {
+        return Err(ResolveError);
+    }
+    Ok(path)
+}
+
+fn resolve_path(
     id: AgentClientId,
     options: &ResolveOptions<'_>,
 ) -> Result<Option<String>, ResolveError> {
@@ -464,7 +489,9 @@ fn resolved_exists(id: AgentClientId, options: &ResolveOptions<'_>) -> bool {
     agent_client_resolve_path(id, options)
         .ok()
         .flatten()
-        .is_some_and(|path| path.len() < 1024 && options.exists(&path))
+        .is_some_and(|path| {
+            !path.is_empty() && path.len() < 1024 && options.exists(&path)
+        })
 }
 
 pub fn agent_client_detect(
@@ -485,9 +512,9 @@ pub fn agent_client_detect(
     if id == VisualStudio {
         return options.is_windows && command_exists();
     }
-    marker_path(id, options)
-        .is_some_and(|path| path.len() < 1024 && options.exists(&path))
-        || detected
+    marker_path(id, options).is_some_and(|path| {
+        !path.is_empty() && path.len() < 1024 && options.exists(&path)
+    }) || detected
         || command_exists()
 }
 
@@ -659,9 +686,56 @@ mod tests {
     #[test]
     fn agent_clients_registry_is_stable_and_callback_driven() {
         assert_eq!(agent_client_count(), 20);
+        let names = [
+            "qoder",
+            "kimi",
+            "gitlab-duo",
+            "rovo-dev",
+            "amp",
+            "devin",
+            "tabnine",
+            "continue",
+            "visual-studio",
+            "trae",
+            "roo-code",
+            "amazon-q",
+            "codebuddy",
+            "ibm-bob-ide",
+            "ibm-bob-shell",
+            "pochi",
+            "pi",
+            "sourcegraph-cody",
+            "omp",
+            "agentty",
+        ];
+        let capabilities = [
+            CAP_MCP | CAP_SKILL | CAP_AGENT | CAP_HOOK,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
+            CAP_MCP | CAP_HOOK,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP | CAP_INSTRUCTIONS,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP,
+            CAP_MCP | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_SKILL,
+        ];
         for index in 0..agent_client_count() {
             let profile = agent_client_at(index).unwrap();
             assert_eq!(profile.id as usize, index);
+            assert_eq!(profile.stable_id, names[index]);
+            assert_eq!(profile.capabilities, capabilities[index]);
+            assert!(!profile.display_name.is_empty());
             assert_eq!(
                 agent_client_by_stable_id(profile.stable_id).unwrap().id,
                 profile.id
@@ -718,3 +792,7 @@ mod tests {
         assert!(agent_client_detect(AgentClientId::RooCode, &options));
     }
 }
+
+#[cfg(test)]
+#[path = "registry_test.rs"]
+mod fixture_tests;

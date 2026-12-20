@@ -152,6 +152,9 @@ const char *cbm_detect_shell_rc(const char *home_dir);
  * Do NOT free. Returns "" if not found. */
 const char *cbm_find_cli(const char *name, const char *home_dir);
 
+/* Agent scans with a synthetic home omit machine-global fallback directories. */
+bool cbm_agent_cli_exists(const char *name, const char *home_dir);
+
 /* ── File utilities ───────────────────────────────────────────── */
 
 /* Copy a file from src to dst. Returns 0 on success, -1 on error. */
