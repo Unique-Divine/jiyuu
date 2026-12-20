@@ -46,100 +46,266 @@ pub(super) fn guard<T: Operations>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "activation_test.rs"]
+mod tests;
 
-    #[derive(Default)]
-    struct Fake {
-        reserve_status: i32,
-        lease: bool,
-        held: bool,
-        released: usize,
-        last_diagnostic: Option<Diagnostic>,
-    }
-
-    impl Operations for Fake {
-        type Lease = ();
-
-        fn reserve(&mut self) -> (i32, Option<Self::Lease>) {
-            self.held = self.lease;
-            (self.reserve_status, self.lease.then_some(()))
-        }
-
-        fn release(&mut self, _: Self::Lease) {
-            assert!(self.held);
-            self.held = false;
-            self.released += 1;
-        }
-
-        fn diagnostic(&mut self, failure: Diagnostic) {
-            assert!(!self.held);
-            self.last_diagnostic = Some(failure);
-        }
-    }
-
-    #[test]
-    fn cli_activation_refuses_unsafe_cohort_reservation() {
-        let mut fake = Fake {
-            reserve_status: -1,
-            ..Fake::default()
-        };
-        assert_eq!(guard(&mut fake, |_| panic!("mutation after refusal")), 1);
-        assert_eq!(fake.released, 0);
-        assert_eq!(fake.last_diagnostic, Some(Diagnostic::Refused));
-    }
-
-    #[test]
-    fn cli_activation_distinguishes_busy_from_reservation_failure_issue1537() {
-        let mut fake = Fake::default();
-        assert_eq!(guard(&mut fake, |_| panic!("mutation after busy")), 1);
-        assert_eq!(fake.last_diagnostic, Some(Diagnostic::Busy));
-        fake.reserve_status = -1;
-        fake.lease = true;
-        assert_eq!(guard(&mut fake, |_| panic!("mutation after refusal")), 1);
-        assert_eq!(fake.last_diagnostic, Some(Diagnostic::Refused));
-        assert_eq!(fake.released, 1);
-    }
-
-    #[test]
-    fn cli_activation_releases_maintenance_lease_after_success() {
-        let mut fake = Fake {
-            reserve_status: 1,
-            lease: true,
-            ..Fake::default()
-        };
-        assert_eq!(
-            guard(&mut fake, |ops| {
-                assert!(ops.held);
-                0
-            }),
-            0
-        );
-        assert_eq!(fake.released, 1);
-        assert!(!fake.held);
-        assert_eq!(fake.last_diagnostic, None);
-    }
-
-    #[test]
-    fn cli_activation_releases_maintenance_lease_when_mutation_fails() {
-        let mut fake = Fake {
-            reserve_status: 1,
-            lease: true,
-            ..Fake::default()
-        };
-        for (result, diagnostic) in
-            [(7, Diagnostic::MutationFailed), (2, Diagnostic::Partial)]
+impl Diagnostic {
+    pub(super) fn message(
+        self,
+        refusal_note: &str,
+        validation_detail: &str,
+    ) -> String {
+        if matches!(self, Self::Busy | Self::Refused) && !refusal_note.is_empty()
         {
-            assert_eq!(
-                guard(&mut fake, |ops| {
-                    assert!(ops.held);
-                    result
-                }),
-                result
+            return format!(
+                concat!(
+                    "error: activation was refused by a filesystem safety check before any ",
+                    "change was made: {}\n",
+                    "error: this is not a session problem. If the flagged directory is one you ",
+                    "trust, remove the flagged permission grant (icacls <dir> /remove:g <sid>; ",
+                    "an INHERITED grant needs icacls <dir> /inheritance:r /grant:r ",
+                    "\"%USERNAME%\":(OI)(CI)F instead, because /remove:g cannot delete one) ",
+                    "or use an owner-private directory for --dir/CBM_CACHE_DIR, then retry."
+                ),
+                refusal_note
             );
-            assert!(!fake.held);
-            assert_eq!(fake.last_diagnostic, Some(diagnostic));
         }
-        assert_eq!(fake.released, 2);
+        if self == Self::Refused && !validation_detail.is_empty() {
+            return format!(
+                concat!(
+                    "error: activation could not reserve exclusive access; no activation ",
+                    "was committed.\n",
+                    "error: this is NOT a running-session problem — nothing needs to be ",
+                    "closed. The check that refused was: {}"
+                ),
+                validation_detail
+            );
+        }
+        match self {
+            Self::Busy => concat!(
+                "error: active CBM sessions and operations could not be stopped safely; ",
+                "no activation was committed.\n",
+                "error: something is still using CBM. If an editor or agent is running an ",
+                "MCP server, close it and retry; 'mori daemon status' lists ",
+                "the holders when a cbm binary is still installed."
+            ),
+            Self::Refused => concat!(
+                "error: activation could not reserve exclusive access; no activation was ",
+                "committed.\n",
+                "error: this is NOT a running-session problem — the reservation itself ",
+                "failed (coordination lock, leftover state, or permissions). Nothing needs ",
+                "to be closed. Check the errors above, and report this with the output of ",
+                "'ls -la \"${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}\"' if it ",
+                "persists."
+            ),
+            Self::Partial => concat!(
+                "error: activation stopped after one or more agent configuration or ",
+                "cleanup operations failed; the published/current executable was kept, ",
+                "and configuration changes that completed may remain. Please restart ",
+                "your coding-agent sessions after resolving the errors above."
+            ),
+            Self::MutationFailed => concat!(
+                "error: activation failed while CBM sessions were stopped; filesystem ",
+                "changes that completed before the failure may remain. Review the errors ",
+                "above and restart your coding-agent sessions before retrying."
+            ),
+        }.into()
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    Active,
+    NothingToReplace,
+    Unconfirmed(&'static str),
+    Foreign,
+    Error,
+}
+
+pub(super) fn scope(
+    required: bool,
+    status: i32,
+    active_cache: &str,
+    target: &str,
+) -> Scope {
+    if !required {
+        return Scope::NothingToReplace;
+    }
+    match status {
+        0 => Scope::Active,
+        2 => Scope::Unconfirmed(
+            "the session group was busy, so its cache identity could not be read",
+        ),
+        1 if active_cache.is_empty() => {
+            Scope::Unconfirmed("its cache identity could not be read")
+        }
+        1 if active_cache == target => Scope::Active,
+        1 => Scope::Foreign,
+        _ => Scope::Error,
+    }
+}
+
+pub(super) fn deadline_after(now: u64, timeout: u32) -> u64 {
+    now.saturating_add(u64::from(timeout)).min(u64::MAX - 1)
+}
+
+pub(super) fn remaining_timeout(now: u64, deadline: u64) -> u32 {
+    deadline
+        .saturating_sub(now)
+        .clamp(1, u64::from(u32::MAX - 1)) as u32
+}
+
+#[derive(Default)]
+pub(super) struct DaemonResult {
+    pub accepted: bool,
+    pub active_clients: u64,
+    pub active_connections: u64,
+}
+
+impl DaemonResult {
+    pub fn merge(&mut self, result: &Self) {
+        if result.accepted {
+            self.accepted = true;
+            self.active_clients =
+                self.active_clients.saturating_add(result.active_clients);
+            self.active_connections = self
+                .active_connections
+                .saturating_add(result.active_connections);
+        }
+    }
+}
+
+// The backend owns the native endpoint and claims. The guard owns the order
+// in which those claims are acquired, audited and released.
+pub(super) trait Coordination {
+    type Lease;
+
+    fn resolve_scope(&mut self) -> Scope;
+    fn report_scope(&mut self, scope: &Scope);
+    fn log(&mut self, phase: &str, detail: &str) -> bool;
+    fn scope_detail(&self) -> String;
+    fn stop_message(&mut self);
+    fn eager_shutdown(&mut self);
+    fn reserve_cohort(&mut self) -> (i32, Option<Self::Lease>);
+    fn release_cohort(&mut self, lease: Self::Lease);
+    fn acquire_startup(&mut self) -> bool;
+    fn release_startup(&mut self);
+    fn probe_generation(&mut self) -> i32;
+    fn shutdown_requested(&self) -> bool;
+    fn diagnostic(&mut self, diagnostic: Diagnostic);
+    fn close(&mut self) -> bool;
+}
+
+pub(super) struct ProductionGuard<B> {
+    pub backend: B,
+    authorized: bool,
+}
+
+impl<B: Coordination> Operations for ProductionGuard<B> {
+    type Lease = Option<B::Lease>;
+
+    fn reserve(&mut self) -> (i32, Option<Self::Lease>) {
+        let scope = self.backend.resolve_scope();
+        self.backend.report_scope(&scope);
+        match scope {
+            Scope::Error => return (-1, None),
+            Scope::Active => {}
+            _ => {
+                let detail = self.backend.scope_detail();
+                if !self.backend.log("quiesce_skipped", &detail) {
+                    return (-1, None);
+                }
+                self.authorized = true;
+                return (1, Some(None));
+            }
+        }
+        self.backend.stop_message();
+        self.backend.eager_shutdown();
+        let (status, lease) = self.backend.reserve_cohort();
+        let lease = match (status, lease) {
+            (0, Some(lease)) => lease,
+            (_, lease) => {
+                if let Some(lease) = lease {
+                    self.backend.release_cohort(lease);
+                }
+                return (if status == 2 { 0 } else { -1 }, None);
+            }
+        };
+        if !self.backend.acquire_startup() {
+            self.backend.release_cohort(lease);
+            return (-1, None);
+        }
+        let generation = self.backend.probe_generation();
+        if generation != 0 {
+            self.backend.release_startup();
+            self.backend.release_cohort(lease);
+            return (if generation == 1 { 0 } else { -1 }, None);
+        }
+        let detail = if self.backend.shutdown_requested() {
+            "cohort drained"
+        } else {
+            "no active cohort"
+        };
+        if !self.backend.log("daemon_stopped", detail) {
+            self.backend.release_startup();
+            self.backend.release_cohort(lease);
+            return (-1, None);
+        }
+        self.authorized = true;
+        (1, Some(Some(lease)))
+    }
+
+    fn release(&mut self, lease: Self::Lease) {
+        if let Some(lease) = lease {
+            self.backend.release_startup();
+            self.backend.release_cohort(lease);
+        }
+    }
+
+    fn diagnostic(&mut self, diagnostic: Diagnostic) {
+        self.backend.diagnostic(diagnostic);
+    }
+}
+
+pub(super) fn guard_scoped<B: Coordination>(
+    backend: B,
+    mutate: impl FnOnce() -> i32,
+) -> i32 {
+    let mut production = ProductionGuard {
+        backend,
+        authorized: false,
+    };
+    if !production.backend.log("requested", "") {
+        production.backend.close();
+        eprintln!(
+            "error: activation request could not be recorded safely; no activation was committed."
+        );
+        return 1;
+    }
+    let status = guard(&mut production, |_| mutate());
+    if status == 0 {
+        if !production.backend.log("completed", "activation mutation completed; configuration APIs do not provide an aggregate rollback status") {
+            eprintln!("warning: activation completed, but its final log record could not be written.");
+        }
+    } else {
+        let detail = if !production.authorized {
+            "cohort drain or coordination failed"
+        } else if status == 2 {
+            "published/current binary retained; agent configuration refresh or cleanup incomplete"
+        } else {
+            "activation mutation failed; filesystem writes may have completed"
+        };
+        production.backend.log("failed", detail);
+    }
+    if !production.backend.close() {
+        eprintln!(
+            "error: activation coordination cleanup failed; restart your coding-agent sessions before retrying."
+        );
+        return 1;
+    }
+    status
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "activation_native.rs"]
+pub(super) mod native;
