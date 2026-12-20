@@ -17,4 +17,5 @@ pub use registry::*;
 pub use version::*;
 
 mod config_path;
+pub(crate) use config_path::ffi as config_path_ffi;
 pub use config_path::*;

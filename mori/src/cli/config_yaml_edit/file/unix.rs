@@ -70,37 +70,11 @@ impl Snapshot {
     }
 }
 
-// Shared config_edit_path.h ABI. The helper also owns the per-thread opt-in
-// scope used by the other native configuration editors.
-#[repr(C)]
-struct EditTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
-
-unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        out: *mut EditTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut EditTarget);
-    fn cbm_config_edit_target_create_temp(
-        target: *const EditTarget,
-        name: *const c_char,
-        mode: libc::c_uint,
-    ) -> c_int;
-    fn cbm_config_edit_target_commit(
-        target: *const EditTarget,
-        name: *const c_char,
-    ) -> c_int;
-    fn cbm_config_edit_target_unlink(
-        target: *const EditTarget,
-        name: *const c_char,
-    ) -> c_int;
-}
+use crate::clients::config_path_ffi::{
+    ConfigTarget as EditTarget, cbm_config_edit_target_close,
+    cbm_config_edit_target_commit, cbm_config_edit_target_create_temp,
+    cbm_config_edit_target_open, cbm_config_edit_target_unlink,
+};
 
 pub(super) struct Target(EditTarget);
 

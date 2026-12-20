@@ -1,6 +1,6 @@
 use crate::ffi_output;
 
-use std::ffi::{CStr, CString, c_char, c_int, c_uint};
+use std::ffi::{CStr, CString, c_int};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
@@ -66,37 +66,11 @@ impl Identity {
     }
 }
 
-// Keep root registration and symlink validation shared with the other editors.
-// This layout mirrors cbm_config_edit_target_t in cli/config_edit_path.h.
-#[repr(C)]
-struct ConfigTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
-
-unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        out: *mut ConfigTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut ConfigTarget);
-    fn cbm_config_edit_target_create_temp(
-        target: *const ConfigTarget,
-        name: *const c_char,
-        mode: c_uint,
-    ) -> c_int;
-    fn cbm_config_edit_target_commit(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-    fn cbm_config_edit_target_unlink(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-}
+use crate::clients::config_path_ffi::{
+    ConfigTarget, cbm_config_edit_target_close, cbm_config_edit_target_commit,
+    cbm_config_edit_target_create_temp, cbm_config_edit_target_open,
+    cbm_config_edit_target_unlink,
+};
 
 pub(super) struct Target {
     raw: ConfigTarget,

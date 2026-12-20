@@ -1,6 +1,6 @@
 use super::{INPUT_MAX, Result, require, validate_bytes};
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString},
     fs::File,
     io::{self, Read, Write},
     sync::atomic::{AtomicU32, Ordering},
@@ -132,7 +132,10 @@ fn suffix_path(path: &CStr, suffix: &[u8]) -> Result<CString> {
 mod hooks {
     use super::*;
     #[cfg(feature = "native-engine-test-seams")]
-    use std::{ffi::c_void, sync::Mutex};
+    use std::{
+        ffi::{c_char, c_void},
+        sync::Mutex,
+    };
 
     #[cfg(feature = "native-engine-test-seams")]
     type Callback = unsafe extern "C" fn(*const c_char, *mut c_void);
