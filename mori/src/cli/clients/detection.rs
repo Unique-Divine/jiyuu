@@ -59,6 +59,12 @@ fn dir_exists(path: &str) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return meta.file_attributes() & 0x10 != 0;
+    }
+    #[cfg(unix)]
     if meta.is_dir() {
         return true;
     }
@@ -72,11 +78,19 @@ fn dir_exists(path: &str) -> bool {
                 target.is_dir() && target.uid() == self_uid
             });
     }
+    #[cfg(unix)]
     false
 }
 
 fn exists(path: &str) -> bool {
-    Path::new(path).exists()
+    #[cfg(windows)]
+    {
+        Path::new(path).symlink_metadata().is_ok()
+    }
+    #[cfg(unix)]
+    {
+        Path::new(path).exists()
+    }
 }
 
 fn simple_home(name: &CStr, home: &str, suffix: &str) -> String {
@@ -416,3 +430,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
         grok: dir_exists(&grok_config_dir(home_dir)) || cli("grok"),
     }
 }
+
+#[cfg(test)]
+#[path = "detection_test.rs"]
+mod tests;

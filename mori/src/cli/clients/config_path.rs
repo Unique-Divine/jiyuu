@@ -340,6 +340,8 @@ fn temp_name(name: &OsStr) -> io::Result<std::ffi::CString> {
 
 impl EditTarget {
     pub fn create_temp(&self, name: &OsStr, mode: u32) -> io::Result<File> {
+        #[cfg(windows)]
+        let _ = (name, mode);
         #[cfg(unix)]
         if let Self::Followed { parent, .. } = self {
             use std::os::unix::io::AsRawFd;
@@ -349,6 +351,8 @@ impl EditTarget {
     }
 
     pub fn commit(&self, name: &OsStr) -> io::Result<()> {
+        #[cfg(windows)]
+        let _ = name;
         #[cfg(unix)]
         if let Self::Followed { parent, base, .. } = self {
             use std::os::unix::io::AsRawFd;
@@ -362,6 +366,8 @@ impl EditTarget {
     }
 
     pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
+        #[cfg(windows)]
+        let _ = name;
         #[cfg(unix)]
         if let Self::Followed { parent, .. } = self {
             use std::os::unix::io::AsRawFd;
