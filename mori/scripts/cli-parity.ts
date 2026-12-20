@@ -495,6 +495,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     ...allowRootCases(),
     ...cliUsageCases(),
     ...daemonCases(),
+    ...installCases(),
   ]
 }
 
@@ -707,6 +708,110 @@ function daemonCases(): Invocation[] {
     { ...daemon("stop", ["stop"], ok("daemon: stopping (pid ")), reap: true },
     daemon("status (stopped)", ["status"], notRunning),
   ])
+}
+
+// The installer looks for agent programs on PATH, so these cases run with an
+// empty PATH directory and find only what their seed puts under HOME.
+const NO_AGENTS_ON_PATH: Partial<Invocation> = {
+  env: { PATH: "<SIDE>/bin" },
+}
+
+// `install` registers the running binary with Claude Code and Codex when it
+// finds them. One scope has neither client, one has both, and one holds a
+// `mori-graph` entry that another program wrote.
+function installCases(): Invocation[] {
+  const install = (name: string, args: string[], expect: Expectation) => ({
+    name: `install ${name}`,
+    args: ["install", ...args],
+    expect,
+  })
+  const byHand =
+    "No Claude Code or Codex setup found. Register the server by hand:"
+  const dryRun = "(dry-run \u2014 no files were modified)"
+  const claude = "<SIDE>/home/.claude.json"
+  const codex = "<SIDE>/home/.codex/config.toml"
+  const registered = [
+    `  Claude Code: registered mori-graph in ${claude}`,
+    `  Codex: registered mori-graph in ${codex}`,
+  ]
+  const otherServer = { mcpServers: { other: { command: "other-server" } } }
+  const foreign = {
+    mcpServers: {
+      "mori-graph": { command: "/opt/elsewhere/mori", args: ["x"] },
+    },
+  }
+  return [
+    ...scoped("install-no-clients", NO_AGENTS_ON_PATH, [
+      {
+        ...install("without clients", [], ok(byHand)),
+        seed: [{ path: "bin" }],
+      },
+      install("--dry-run without clients", ["--dry-run"], ok(byHand, dryRun)),
+      install("--help", ["--help"], ok("usage: mori install [--dry-run]")),
+      install(
+        "unknown option",
+        ["--dry-run", "--bogus"],
+        fails("error: unknown install option: --bogus", "usage: mori install"),
+      ),
+      install(
+        "with ignored answer flags",
+        ["-y", "--yes", "-n", "--no"],
+        ok(byHand),
+      ),
+    ]),
+    ...scoped("install-clients", NO_AGENTS_ON_PATH, [
+      {
+        ...install(
+          "--dry-run",
+          ["--dry-run"],
+          ok(`  Claude Code: would register mori-graph in ${claude}`, dryRun),
+        ),
+        seed: [
+          { path: "bin" },
+          {
+            path: "home/.claude.json",
+            content: JSON.stringify(otherServer, null, 2) + "\n",
+            mode: 0o600,
+          },
+          {
+            path: "home/.codex/config.toml",
+            content:
+              'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n',
+            mode: 0o600,
+          },
+        ],
+      },
+      install("into Claude Code and Codex", [], ok(...registered)),
+      install("a second time", [], ok(...registered)),
+    ]),
+    ...scoped("install-new-files", NO_AGENTS_ON_PATH, [
+      {
+        ...install("creating both config files", [], ok(...registered)),
+        seed: [
+          { path: "bin" },
+          { path: "home/.claude/settings.json", content: "{}\n" },
+          { path: "home/.codex" },
+        ],
+      },
+    ]),
+    ...scoped("install-foreign", NO_AGENTS_ON_PATH, [
+      {
+        ...install("over an entry another program wrote", [], {
+          exit: 1,
+          stderr: [
+            `error: Claude Code: could not register mori-graph in ${claude}`,
+          ],
+        }),
+        seed: [
+          { path: "bin" },
+          {
+            path: "home/.claude.json",
+            content: JSON.stringify(foreign) + "\n",
+          },
+        ],
+      },
+    ]),
+  ]
 }
 
 export function projectName(repo: string): string {
