@@ -49,7 +49,7 @@ pub unsafe extern "C" fn cbm_cli_build_args_json(
         return ptr::null_mut();
     }
     // SAFETY: the caller supplies a NUL-terminated tool name and argc slots.
-    let tool_name = unsafe { CStr::from_ptr(tool) }.to_string_lossy();
+    let tool_name = unsafe { CStr::from_ptr(tool) }.to_bytes();
     let argv = if argc == 0 {
         &[]
     } else {
@@ -63,7 +63,7 @@ pub unsafe extern "C" fn cbm_cli_build_args_json(
                 return None;
             }
             // SAFETY: every non-null argument slot references a C string.
-            Some(unsafe { CStr::from_ptr(arg) }.to_string_lossy())
+            Some(unsafe { CStr::from_ptr(arg) }.to_bytes())
         })
         .collect::<Option<Vec<_>>>();
     let Some(args) = args else {
@@ -71,17 +71,13 @@ pub unsafe extern "C" fn cbm_cli_build_args_json(
     };
     // SAFETY: the caller's tool name is still live.
     let schema = unsafe { schema(tool) };
-    match query_cli::build_args(
-        &tool_name,
-        schema,
-        args.iter().map(|s| s.as_ref()),
-    ) {
+    match query_cli::build_args_bytes(tool_name, schema, args.into_iter()) {
         Ok(bytes) => duplicate(bytes),
         Err(message) => {
             if !error.is_null() && !message.is_empty() {
                 // SAFETY: the caller supplies a writable error pointer.
                 unsafe {
-                    ffi_output::write(error, duplicate(message.into_bytes()));
+                    ffi_output::write(error, duplicate(message));
                 }
             }
             ptr::null_mut()

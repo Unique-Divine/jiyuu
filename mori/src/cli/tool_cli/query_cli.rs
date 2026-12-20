@@ -65,15 +65,15 @@ impl Schema<'_> {
     }
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
+fn edit_distance(a: &[u8], b: &[u8]) -> usize {
     if a.len() >= 128 || b.len() >= 128 {
         return 128;
     }
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut row = prev.clone();
-    for (i, x) in a.bytes().enumerate() {
+    for (i, x) in a.iter().copied().enumerate() {
         row[0] = i + 1;
-        for (j, y) in b.bytes().enumerate() {
+        for (j, y) in b.iter().copied().enumerate() {
             row[j + 1] = (prev[j + 1] + 1)
                 .min(row[j] + 1)
                 .min(prev[j] + usize::from(x != y));
@@ -111,67 +111,103 @@ fn floating(value: &str) -> Option<f64> {
     }
 }
 
-pub(super) fn build_args<'a>(
-    tool: &str,
+// C error buffers truncate bytes even when the argument is not valid UTF-8.
+fn message(parts: &[&[u8]], max: usize) -> Vec<u8> {
+    parts
+        .iter()
+        .flat_map(|part| part.iter().copied())
+        .take(max)
+        .collect()
+}
+
+fn json_string(value: &[u8]) -> Result<Value, Vec<u8>> {
+    std::str::from_utf8(value)
+        .map(Value::from)
+        .map_err(|_| Vec::new())
+}
+
+pub(super) fn build_args_bytes<'a>(
+    tool: &[u8],
     schema: Option<&str>,
-    flags: impl Iterator<Item = &'a str>,
-) -> Result<Vec<u8>, String> {
+    flags: impl Iterator<Item = &'a [u8]>,
+) -> Result<Vec<u8>, Vec<u8>> {
     let schema = schema.and_then(|s| serde_json::from_str::<Schema>(s).ok());
     let props = schema.as_ref().and_then(Schema::properties);
     let mut flags = flags.peekable();
     let mut fields: Vec<(String, Value)> = Vec::new();
     while let Some(flag) = flags.next() {
-        if flag == "--" {
+        if flag == b"--" {
             break;
         }
-        let Some(flag) = flag.strip_prefix("--") else {
-            return Err(truncate(
-                &format!("unexpected argument '{flag}' (expected --flag value)"),
+        let Some(flag) = flag.strip_prefix(b"--") else {
+            return Err(message(
+                &[b"unexpected argument '", flag, b"' (expected --flag value)"],
                 511,
-            )
-            .to_owned());
+            ));
         };
-        let (key, value) = if let Some((key, value)) = flag.split_once('=') {
-            (key, Some(value))
-        } else if flags.peek().is_some_and(|next| !next.starts_with("--")) {
+        let (key, value) = if let Some(eq) = flag.iter().position(|b| *b == b'=')
+        {
+            (&flag[..eq], Some(&flag[eq + 1..]))
+        } else if flags.peek().is_some_and(|next| !next.starts_with(b"--")) {
             (flag, flags.next())
         } else {
             (flag, None)
         };
-        let key = truncate(key, 255).replace('-', "_");
+        let key: Vec<u8> = key
+            .iter()
+            .take(255)
+            .map(|b| if *b == b'-' { b'_' } else { *b })
+            .collect();
         let kind = props
             .as_ref()
-            .and_then(|p| p.0.iter().find(|(name, _)| *name == key))
+            .and_then(|p| p.0.iter().find(|(name, _)| name.as_bytes() == key))
             .and_then(|(_, p)| p.get("type"))
             .and_then(Value::as_str);
         if let (Some(props), None) = (&props, kind) {
             let close = props
                 .0
                 .iter()
-                .map(|(name, _)| (name, edit_distance(&key, name)))
+                .map(|(name, _)| (name, edit_distance(&key, name.as_bytes())))
                 .min_by_key(|(_, d)| *d)
                 .filter(|(_, d)| *d <= (key.len() / 2).max(2));
-            let suggestion = close.map_or_else(String::new, |(s, _)| {
-                truncate(
-                    &format!(" (did you mean --{}?)", s.replace('_', "-")),
+            let suggestion = close.map_or_else(Vec::new, |(s, _)| {
+                message(
+                    &[
+                        b" (did you mean --",
+                        s.replace('_', "-").as_bytes(),
+                        b"?)",
+                    ],
                     255,
                 )
-                .to_owned()
             });
-            let kebab = key.replace('_', "-");
-            return Err(truncate(&format!("unknown flag --{kebab} for this tool{suggestion} — run 'cli {tool} --help' for the supported flags"),511).to_owned());
+            let kebab: Vec<_> = key
+                .iter()
+                .map(|b| if *b == b'_' { b'-' } else { *b })
+                .collect();
+            return Err(message(
+                &[
+                    b"unknown flag --",
+                    &kebab,
+                    b" for this tool",
+                    &suggestion,
+                    " — run 'cli ".as_bytes(),
+                    tool,
+                    b" --help' for the supported flags",
+                ],
+                511,
+            ));
         }
+        let key = String::from_utf8(key).map_err(|_| Vec::new())?;
         let text = value.unwrap_or_default();
         if kind == Some("array") {
             let Some(value) = value else {
-                return Err(truncate(
-                    &format!("flag --{key} requires a value"),
+                return Err(message(
+                    &[b"flag --", key.as_bytes(), b" requires a value"],
                     511,
-                )
-                .to_owned());
+                ));
             };
-            let elements = if value.starts_with('[') {
-                match serde_json::from_str::<Value>(value) {
+            let elements = if value.starts_with(b"[") {
+                match serde_json::from_slice::<Value>(value) {
                     Ok(Value::Array(mut elements)) => {
                         for item in &mut elements {
                             if let Value::String(s) = item {
@@ -180,10 +216,10 @@ pub(super) fn build_args<'a>(
                         }
                         elements
                     }
-                    _ => vec![Value::from(value)],
+                    _ => vec![json_string(value)?],
                 }
             } else {
-                vec![Value::from(value)]
+                vec![json_string(value)?]
             };
             if let Some((_, Value::Array(existing))) =
                 fields.iter_mut().find(|(name, _)| *name == key)
@@ -195,20 +231,26 @@ pub(super) fn build_args<'a>(
             continue;
         }
         let typed_value = match kind {
-            Some("boolean") => {
-                Value::from(matches!(value, None | Some("true" | "1" | "yes")))
-            }
+            Some("boolean") => Value::from(matches!(
+                value,
+                None | Some(b"true" | b"1" | b"yes")
+            )),
             Some("integer") => {
-                decimal(text).map_or_else(|| Value::from(text), Value::from)
+                match std::str::from_utf8(text).ok().and_then(decimal) {
+                    Some(number) => Value::from(number),
+                    None => json_string(text)?,
+                }
             }
-            Some("number") => match floating(text) {
-                Some(number) => Value::Number(
-                    serde_json::Number::from_f64(number)
-                        .ok_or_else(String::new)?,
-                ),
-                None => Value::from(text),
-            },
-            _ => Value::from(text),
+            Some("number") => {
+                match std::str::from_utf8(text).ok().and_then(floating) {
+                    Some(number) => Value::Number(
+                        serde_json::Number::from_f64(number)
+                            .ok_or_else(Vec::new)?,
+                    ),
+                    None => json_string(text)?,
+                }
+            }
+            _ => json_string(text)?,
         };
         fields.push((key, typed_value));
     }
@@ -217,12 +259,22 @@ pub(super) fn build_args<'a>(
         if args.len() > 1 {
             args.push(b',');
         }
-        serde_json::to_writer(&mut args, &key).map_err(|_| String::new())?;
+        serde_json::to_writer(&mut args, &key).map_err(|_| Vec::new())?;
         args.push(b':');
-        serde_json::to_writer(&mut args, &value).map_err(|_| String::new())?;
+        serde_json::to_writer(&mut args, &value).map_err(|_| Vec::new())?;
     }
     args.push(b'}');
     Ok(args)
+}
+
+#[cfg(test)]
+pub(super) fn build_args<'a>(
+    tool: &str,
+    schema: Option<&str>,
+    flags: impl Iterator<Item = &'a str>,
+) -> Result<Vec<u8>, String> {
+    build_args_bytes(tool.as_bytes(), schema, flags.map(str::as_bytes))
+        .map_err(|error| String::from_utf8_lossy(&error).into_owned())
 }
 
 pub(super) fn stdin_allowed(schema: &str, kind: i32) -> bool {

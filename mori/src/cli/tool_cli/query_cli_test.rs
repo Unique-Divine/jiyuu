@@ -167,3 +167,34 @@ fn cli_build_args_json_bad_positional_errors_issue680() {
         "unexpected argument 'foo' (expected --flag value)"
     );
 }
+
+#[test]
+fn malformed_utf8_preserves_c_error_and_boolean_coercion() {
+    assert_eq!(
+        build_args_bytes(
+            b"index_repository",
+            Some(INDEX),
+            [b"--repo-path".as_slice(), b"/\xff"].into_iter()
+        ),
+        Err(Vec::new())
+    );
+    assert_eq!(
+        build_args_bytes(
+            b"search_graph",
+            Some(SEARCH),
+            [b"--exclude-entry-points".as_slice(), b"\xff"].into_iter()
+        )
+        .unwrap(),
+        br#"{"exclude_entry_points":false}"#
+    );
+    let error = build_args_bytes(
+        b"search_graph",
+        Some(SEARCH),
+        [b"invalid\xff".as_slice()].into_iter(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        b"unexpected argument 'invalid\xff' (expected --flag value)"
+    );
+}
