@@ -134,7 +134,8 @@ extern uint32_t cbm_rust_startup_timeout_ms(void);
 
 /* ── Globals for signal handling ────────────────────────────────── */
 
-static atomic_int g_shutdown = 0;
+extern atomic_int cbm_rust_shutdown;
+#define g_shutdown cbm_rust_shutdown
 static cbm_daemon_runtime_client_t *g_daemon_client = NULL;
 
 extern uint64_t cbm_rust_main_deadline_after(uint32_t timeout_ms);
@@ -393,21 +394,15 @@ static void main_local_cli_mutation_release_all(main_local_cli_mutation_t *mutat
 /* Signal handlers only publish intent and close stdin. The daemon host observes
  * the atomic; an MCP thin client unblocks its reader and closes its authenticated
  * daemon connection from normal thread context. */
-static void request_shutdown(void) {
-    if (atomic_exchange(&g_shutdown, 1)) {
-        return; /* already shutting down */
-    }
-#ifdef _WIN32
-    (void)_close(_fileno(stdin));
-#else
-    (void)close(STDIN_FILENO);
-#endif
-}
+extern void cbm_rust_request_shutdown(void);
+#define request_shutdown cbm_rust_request_shutdown
 
-static void signal_handler(int sig) {
-    (void)sig;
-    request_shutdown();
+#ifdef _WIN32
+FILE *cbm_entry_stdin(void);
+FILE *cbm_entry_stdin(void) {
+    return stdin;
 }
+#endif
 
 /* ── Parent-process watchdog ────────────────────────────────────── */
 /* parent-death watchdog — distilled from #407 (fixes #406, thanks @nvt-pankajsharma).
@@ -1174,67 +1169,16 @@ extern uint8_t cbm_rust_parse_ui_flags(int argc, char **argv, bool *ui_enabled, 
 #define parse_ui_flags cbm_rust_parse_ui_flags
 
 /* Install platform-specific signal handlers. */
-static void setup_signal_handlers(void) {
+extern void cbm_rust_setup_signal_handlers(void);
+#define setup_signal_handlers cbm_rust_setup_signal_handlers
+
 #ifdef _WIN32
-    signal(SIGTERM, signal_handler);
-    signal(SIGINT, signal_handler);
-#else
-    struct sigaction sa = {0};
-    sa.sa_handler = signal_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT, &sa, NULL);
+extern char **cbm_rust_win_utf8_argv(int *out_argc);
+#define cbm_win_utf8_argv cbm_rust_win_utf8_argv
 #endif
-}
 
-#ifdef _WIN32
-/* On Windows the CRT hands main() an argv encoded in the active ANSI code page, so a
- * non-ASCII CLI argument (e.g. a repo path like café_日本語_repo) is mangled before the
- * program ever sees it — the documented `cli index_repository "<json>"` then fails with
- * "repo_path is required" (#423/#20). Rebuild argv from the wide command line
- * (GetCommandLineW → CommandLineToArgvW) and convert each element to UTF-8 so the rest
- * of the program receives the same UTF-8 bytes it gets on POSIX. Returns a
- * NULL-terminated argv and sets *out_argc, or NULL on any failure (caller then keeps
- * the original narrow argv). The returned block lives for the whole process (argv must
- * stay valid until exit), so it is intentionally never freed. */
-static char **cbm_win_utf8_argv(int *out_argc) {
-    int wargc = 0;
-    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    if (!wargv) {
-        return NULL;
-    }
-    if (wargc <= 0) {
-        LocalFree(wargv);
-        return NULL;
-    }
-    char **u8argv = (char **)calloc((size_t)wargc + 1, sizeof(char *));
-    if (!u8argv) {
-        LocalFree(wargv);
-        return NULL;
-    }
-    for (int i = 0; i < wargc; i++) {
-        u8argv[i] = cbm_wide_to_utf8(wargv[i]);
-        if (!u8argv[i]) {
-            for (int j = 0; j < i; j++) {
-                free(u8argv[j]);
-            }
-            free(u8argv);
-            LocalFree(wargv);
-            return NULL;
-        }
-    }
-    LocalFree(wargv);
-    *out_argc = wargc;
-    return u8argv; /* NULL-terminated (calloc'd wargc+1) */
-}
-#endif /* _WIN32 */
-
-static bool main_resolve_executable(const char *argv0, char out[MAIN_PATH_CAP]) {
-    char resolved[MAIN_PATH_CAP];
-    return cbm_http_server_resolve_binary_path(argv0, resolved, sizeof(resolved)) &&
-           cbm_canonical_path(resolved, out, MAIN_PATH_CAP);
-}
+extern bool cbm_rust_resolve_executable(const char *argv0, char out[MAIN_PATH_CAP]);
+#define main_resolve_executable cbm_rust_resolve_executable
 
 typedef enum {
     MAIN_BUILD_IDENTITY_OK = 0,
@@ -1246,84 +1190,17 @@ typedef enum {
     MAIN_BUILD_IDENTITY_CACHE_ENVIRONMENT,
 } main_build_identity_status_t;
 
-static const char *main_build_identity_status_name(main_build_identity_status_t status) {
-    switch (status) {
-    case MAIN_BUILD_IDENTITY_OK:
-        return "ok";
-    case MAIN_BUILD_IDENTITY_INVALID_OUTPUT:
-        return "identity-output";
-    case MAIN_BUILD_IDENTITY_PROCESS_FINGERPRINT:
-        return "process-fingerprint";
-    case MAIN_BUILD_IDENTITY_CACHE_RESOLVE:
-        return "cache-resolve";
-    case MAIN_BUILD_IDENTITY_CACHE_CANONICALIZE:
-        return "cache-canonicalize";
-    case MAIN_BUILD_IDENTITY_CACHE_PRIVATE:
-        return "cache-private";
-    case MAIN_BUILD_IDENTITY_CACHE_ENVIRONMENT:
-        return "cache-environment";
-    }
-    return "identity-unknown";
-}
+extern const char *cbm_rust_build_identity_status_name(main_build_identity_status_t status);
+#define main_build_identity_status_name cbm_rust_build_identity_status_name
+
+extern main_build_identity_status_t cbm_rust_build_identity(
+    cbm_daemon_build_identity_t *identity, const char *version, uint32_t protocol_abi,
+    char *cache_fingerprint, int (*set_env)(const char *, const char *, int));
 
 static main_build_identity_status_t main_build_identity(cbm_daemon_build_identity_t *identity) {
-    if (!identity) {
-        return MAIN_BUILD_IDENTITY_INVALID_OUTPUT;
-    }
-    if (!cbm_index_supervisor_capture_build_fingerprint()) {
-        return MAIN_BUILD_IDENTITY_PROCESS_FINGERPRINT;
-    }
-    const char *fingerprint = cbm_index_supervisor_build_fingerprint();
-    if (!fingerprint) {
-        return MAIN_BUILD_IDENTITY_PROCESS_FINGERPRINT;
-    }
-    const char *cache = cbm_resolve_cache_dir();
-    char canonical_cache[MAIN_PATH_CAP];
     static char cache_fingerprint[CBM_SHA256_HEX_LEN + 1];
-    if (!cache || !cache[0]) {
-        return MAIN_BUILD_IDENTITY_CACHE_RESOLVE;
-    }
-    /* Preserve one intentional alias spelling at the process boundary: an
-     * existing directory (including a symlink supplied by the user) is
-     * resolved first. Only a genuinely absent root goes through mkdir_p's
-     * component-by-component no-follow creation path. The process then uses
-     * only the resulting canonical path, so retargeting the original alias
-     * cannot move storage after cohort admission. */
-    bool cache_ready = cbm_canonical_path(cache, canonical_cache, sizeof(canonical_cache));
-    if (!cache_ready && cbm_mkdir_p_ex(cache, 0700, CBM_MKDIR_FOLLOW_OWNED)) {
-        cache_ready = cbm_canonical_path(cache, canonical_cache, sizeof(canonical_cache));
-    }
-    if (!cache_ready || !cbm_is_dir(canonical_cache)) {
-        return MAIN_BUILD_IDENTITY_CACHE_CANONICALIZE;
-    }
-    cbm_normalize_path_sep(canonical_cache);
-    /* Admission is account-scoped, so its storage authority must be too.
-     * Harden the canonical object before hashing it. Replacement of this
-     * owner-only path by the same already-compromised OS account is outside
-     * the v1 threat boundary; cross-account and unsafe filesystem states fail
-     * here before any daemon/cohort state is opened. */
-    if (!cbm_daemon_ipc_private_directory_secure(canonical_cache)) {
-        return MAIN_BUILD_IDENTITY_CACHE_PRIVATE;
-    }
-    /* #1717: advice only -- a network-filesystem cache root is accepted. */
-    (void)cbm_daemon_ipc_warn_if_network_cache_root(canonical_cache);
-    /* Every cache consumer in this process must use the exact path whose
-     * fingerprint joins the account-wide cohort. Keeping an original symlink
-     * spelling in the environment would let a later retarget move storage
-     * while the process still advertises the old canonical root. */
-    if (cbm_setenv("CBM_CACHE_DIR", canonical_cache, 1) != 0) {
-        return MAIN_BUILD_IDENTITY_CACHE_ENVIRONMENT;
-    }
-    cbm_sha256_hex(canonical_cache, strlen(canonical_cache), cache_fingerprint);
-    *identity = (cbm_daemon_build_identity_t){
-        .semantic_version = CBM_VERSION,
-        .build_fingerprint = fingerprint,
-        .cache_fingerprint = cache_fingerprint,
-        .protocol_abi = CBM_DAEMON_RUNTIME_WIRE_ABI,
-        .store_abi = 1,
-        .feature_abi = 1,
-    };
-    return MAIN_BUILD_IDENTITY_OK;
+    return cbm_rust_build_identity(identity, CBM_VERSION, CBM_DAEMON_RUNTIME_WIRE_ABI,
+                                   cache_fingerprint, cbm_setenv);
 }
 
 static cbm_daemon_ipc_endpoint_t *main_daemon_endpoint_new(void) {
