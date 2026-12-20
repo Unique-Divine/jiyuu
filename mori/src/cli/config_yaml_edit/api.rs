@@ -2,9 +2,7 @@
 //! under the config's lock. A status of 0 is done and 1 is a foreign entry
 //! left in place.
 
-use std::ffi::CStr;
-
-use std::ffi::c_int;
+use std::ffi::{CStr, c_int};
 
 use super::mapping::edit_entry;
 use super::{
