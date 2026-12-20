@@ -5,6 +5,7 @@ use super::shared::installed_binary_path;
 use super::{
     DIR_MODE, Engine, ProfileSet, file_exists, say, text_remove_managed_block,
 };
+use super::{yaml_remove_string_list_item, yaml_upsert_string_list_item};
 use crate::client_config::{
     self, AgentEdit, CodexHookAction, LegacyVerifyAgent,
     legacy_verify_agent_content,
@@ -14,18 +15,6 @@ use crate::clients::{
     client_adapter_opencode, codex_config_dir, opencode_config_path,
 };
 use crate::hooks;
-
-/// `cbm_yaml_upsert_string_list_item`, with the C integer result.
-fn yaml_upsert_string_list_item(path: &str, key: &str, item: &str) -> i32 {
-    let _ = (path, key, item);
-    todo!("needs pub(crate): config_yaml_edit::string_list::edit_item")
-}
-
-/// `cbm_yaml_remove_string_list_item`, with the C integer result.
-fn yaml_remove_string_list_item(path: &str, key: &str, item: &str) -> i32 {
-    let _ = (path, key, item);
-    todo!("needs pub(crate): config_yaml_edit::string_list::edit_item")
-}
 
 fn profiles<'a>(
     label: &'a str,
@@ -493,7 +482,7 @@ impl Engine<'_> {
                 // Aider cannot call MCP tools, so it gets the CLI form.
                 if client_config::upsert_instructions(
                     &ip,
-                    client_config::aider_instructions(),
+                    client_config::AIDER_INSTRUCTIONS,
                 ) != AgentEdit::Ok
                 {
                     self.record_error(

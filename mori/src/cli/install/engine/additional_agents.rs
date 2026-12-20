@@ -4,6 +4,7 @@
 use super::{
     DIR_MODE, Engine, ProfileSet, file_exists, prepare_config_parent, say,
 };
+use super::{json_like_add_unique_string, json_like_remove_string};
 use crate::client_config::{
     self, AgentEdit, DEFAULT_MCP_SERVER_NAME, LegacyVerifyAgent,
     legacy_verify_agent_content,
@@ -38,22 +39,6 @@ fn profiles<'a>(
 /// `cbm_filename_has_suffix`.
 fn filename_has_suffix(name: &str, suffix: &str) -> bool {
     name.ends_with(suffix)
-}
-
-fn json_like_add_unique_string(path: &str, key: &str, value: &str) -> i32 {
-    let _ = (path, key, value);
-    todo!(
-        "needs pub(crate): mori/src/cli/config_json_like/abi.rs \
-         cbm_json_like_add_unique_string"
-    )
-}
-
-fn json_like_remove_string(path: &str, key: &str, value: &str) -> i32 {
-    let _ = (path, key, value);
-    todo!(
-        "needs pub(crate): mori/src/cli/config_json_like/abi.rs \
-         cbm_json_like_remove_string"
-    )
 }
 
 impl Engine<'_> {
@@ -271,7 +256,7 @@ impl Engine<'_> {
                 if !dry_run {
                     if client_config::upsert_instructions(
                         &ip,
-                        client_config::crush_context(),
+                        client_config::CRUSH_CONTEXT,
                     ) != AgentEdit::Ok
                     {
                         self.record_error(

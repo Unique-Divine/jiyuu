@@ -29,7 +29,7 @@ struct SkillPaths {
 
 /// The C `skill_content`: the one installable skill.
 fn skill_content() -> &'static str {
-    client_config::skills()[0].content
+    client_config::SKILLS[0].content
 }
 
 /// `cbm_codex_skill_paths_init`.
@@ -89,7 +89,7 @@ fn skill_state(skills_dir: &str, skill_file: &str) -> SkillState {
     match text_owned_document_status(
         skill_file,
         skill_content(),
-        client_config::released_skill_contents(),
+        &client_config::RELEASED_SKILL_CONTENTS,
     ) {
         0 => SkillState::Managed,
         1 => SkillState::Unowned,
@@ -119,7 +119,7 @@ impl Engine<'_> {
         let result = text_migrate_owned_document(
             &paths.canonical_file,
             skill_content(),
-            client_config::released_skill_contents(),
+            &client_config::RELEASED_SKILL_CONTENTS,
         );
         if result == 0 {
             return true;
@@ -168,7 +168,7 @@ impl Engine<'_> {
         let removed = text_remove_owned_document_any(
             skill_file,
             skill_content(),
-            client_config::released_skill_contents(),
+            &client_config::RELEASED_SKILL_CONTENTS,
         );
         if removed == 0
             && skill_state(skills_dir, skill_file) == SkillState::Absent

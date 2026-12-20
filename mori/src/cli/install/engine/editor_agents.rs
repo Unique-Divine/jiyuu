@@ -6,6 +6,7 @@ use super::{
     DIR_MODE, Engine, ProfileSet, env, file_exists, home_dir,
     prepare_config_parent, say,
 };
+use super::{json_like_add_unique_string, json_like_remove_string};
 use crate::client_config::{
     self, AgentEdit, LegacyVerifyAgent, legacy_verify_agent_content,
 };
@@ -13,22 +14,6 @@ use crate::clients::{
     DetectedAgents, GraphDialect, kiro_home_dir, openclaw_config_path,
     openclaw_workspace_path, zed_config_dir, zed_instructions_path,
 };
-
-/// `cbm_json_like_add_unique_string`: true for `CLI_OK`.
-fn json_like_add_unique_string(file: &str, key: &str, value: &str) -> bool {
-    let _ = (file, key, value);
-    todo!(
-        "needs pub(crate): config_json_like/abi.rs cbm_json_like_add_unique_string"
-    )
-}
-
-/// `cbm_json_like_remove_string`: true for `CLI_OK`.
-fn json_like_remove_string(file: &str, key: &str, value: &str) -> bool {
-    let _ = (file, key, value);
-    todo!(
-        "needs pub(crate): config_json_like/abi.rs cbm_json_like_remove_string"
-    )
-}
 
 /// `cbm_app_config_dir`: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME`,
 /// falling back to the directory under the process home.
@@ -138,7 +123,7 @@ impl Engine<'_> {
             if !prepare_config_parent(rules_path)
                 || client_config::upsert_windsurf_rules(
                     rules_path,
-                    client_config::agent_instructions(),
+                    client_config::AGENT_INSTRUCTIONS,
                 ) != AgentEdit::Ok
             {
                 self.record_error(
@@ -247,7 +232,7 @@ impl Engine<'_> {
                 dry_run,
             );
             if !dry_run && !self.planning() {
-                if !json_like_add_unique_string(&cp, "instructions", &ip) {
+                if json_like_add_unique_string(&cp, "instructions", &ip) != 0 {
                     self.record_error(
                         false,
                         "KiloCode",
@@ -463,7 +448,7 @@ impl Engine<'_> {
         if !dry_run {
             if client_config::upsert_instructions(
                 &agents_path,
-                client_config::agent_instructions(),
+                client_config::AGENT_INSTRUCTIONS,
             ) != AgentEdit::Ok
             {
                 self.record_error(
@@ -475,7 +460,7 @@ impl Engine<'_> {
             }
             if client_config::upsert_instructions(
                 &tools_path,
-                client_config::agent_instructions(),
+                client_config::AGENT_INSTRUCTIONS,
             ) != AgentEdit::Ok
             {
                 self.record_error(
@@ -537,7 +522,7 @@ impl Engine<'_> {
                 {
                     self.record_error(true, "KiloCode", "mcp_uninstall", &cp);
                 }
-                if !json_like_remove_string(&cp, "instructions", &ip) {
+                if json_like_remove_string(&cp, "instructions", &ip) != 0 {
                     self.record_error(
                         true,
                         "KiloCode",

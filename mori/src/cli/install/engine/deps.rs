@@ -252,3 +252,97 @@ pub(in crate::install) fn text_remove_managed_block(
             .and_then(|markers| text::remove_block(Path::new(path), markers)),
     )
 }
+
+fn c_text(values: [&str; 3]) -> Option<[std::ffi::CString; 3]> {
+    let [a, b, c] = values.map(std::ffi::CString::new);
+    Some([a.ok()?, b.ok()?, c.ok()?])
+}
+
+/// `cbm_json_like_add_unique_string`: 0 when the array holds `value` after.
+pub(in crate::install) fn json_like_add_unique_string(
+    file: &str,
+    key: &str,
+    value: &str,
+) -> i32 {
+    let Ok(file) = std::ffi::CString::new(file) else {
+        return -1;
+    };
+    match crate::config_json_like::add_unique_string_at_path(
+        &file,
+        &[],
+        key,
+        value,
+    ) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+/// `cbm_json_like_remove_string`.
+pub(in crate::install) fn json_like_remove_string(
+    file: &str,
+    key: &str,
+    value: &str,
+) -> i32 {
+    let Ok(file) = std::ffi::CString::new(file) else {
+        return -1;
+    };
+    match crate::config_json_like::remove_string_at_path(&file, &[], key, value)
+    {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+// The YAML list editor has no Rust entry point; these are its exported
+// functions, defined in `config_yaml_edit/string_list.rs`.
+unsafe extern "C" {
+    fn cbm_yaml_upsert_string_list_item(
+        path: *const std::ffi::c_char,
+        key: *const std::ffi::c_char,
+        item: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+    fn cbm_yaml_remove_string_list_item(
+        path: *const std::ffi::c_char,
+        key: *const std::ffi::c_char,
+        item: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+}
+
+/// `cbm_yaml_upsert_string_list_item`.
+pub(in crate::install) fn yaml_upsert_string_list_item(
+    path: &str,
+    key: &str,
+    item: &str,
+) -> i32 {
+    let Some([path, key, item]) = c_text([path, key, item]) else {
+        return -1;
+    };
+    // SAFETY: the three arguments are NUL-terminated and live for the call.
+    unsafe {
+        cbm_yaml_upsert_string_list_item(
+            path.as_ptr(),
+            key.as_ptr(),
+            item.as_ptr(),
+        )
+    }
+}
+
+/// `cbm_yaml_remove_string_list_item`.
+pub(in crate::install) fn yaml_remove_string_list_item(
+    path: &str,
+    key: &str,
+    item: &str,
+) -> i32 {
+    let Some([path, key, item]) = c_text([path, key, item]) else {
+        return -1;
+    };
+    // SAFETY: the three arguments are NUL-terminated and live for the call.
+    unsafe {
+        cbm_yaml_remove_string_list_item(
+            path.as_ptr(),
+            key.as_ptr(),
+            item.as_ptr(),
+        )
+    }
+}
