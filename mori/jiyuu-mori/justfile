@@ -72,7 +72,7 @@ check-linked-graphql:
 # Compare the debug mori CLI with the pinned C reference.
 parity:
   cargo build --locked --features c-backend
-  just with-c-reference bash -c 'bun ../scripts/cli-parity.ts --mori ../../target/debug/mori --c "$MORI_C_REFERENCE_BIN"'
+  just with-c-reference bash -c 'bun ../scripts/cli-parity.ts --mori "${CARGO_TARGET_DIR:-../../target}/debug/mori" --c "$MORI_C_REFERENCE_BIN"'
 
 # Build the release mori binary with the C program linked.
 build:

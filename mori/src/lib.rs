@@ -1319,9 +1319,6 @@ mod settings;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
-#[cfg(feature = "native-engine-abi")]
-#[path = "cli/tool_cli/mod.rs"]
-mod tool_cli;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
@@ -1451,3 +1448,7 @@ mod python_imports;
 ))]
 #[path = "cli/hook_augment/mod.rs"]
 mod hook_augment;
+
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/tool_cli/mod.rs"]
+mod tool_cli;
