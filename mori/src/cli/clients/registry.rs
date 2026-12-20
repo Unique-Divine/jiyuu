@@ -686,9 +686,56 @@ mod tests {
     #[test]
     fn agent_clients_registry_is_stable_and_callback_driven() {
         assert_eq!(agent_client_count(), 20);
+        let names = [
+            "qoder",
+            "kimi",
+            "gitlab-duo",
+            "rovo-dev",
+            "amp",
+            "devin",
+            "tabnine",
+            "continue",
+            "visual-studio",
+            "trae",
+            "roo-code",
+            "amazon-q",
+            "codebuddy",
+            "ibm-bob-ide",
+            "ibm-bob-shell",
+            "pochi",
+            "pi",
+            "sourcegraph-cody",
+            "omp",
+            "agentty",
+        ];
+        let capabilities = [
+            CAP_MCP | CAP_SKILL | CAP_AGENT | CAP_HOOK,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
+            CAP_MCP | CAP_HOOK,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP | CAP_INSTRUCTIONS,
+            CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
+            CAP_INSTRUCTIONS | CAP_SKILL,
+            CAP_MCP,
+            CAP_MCP | CAP_SKILL | CAP_AGENT,
+            CAP_MCP | CAP_SKILL,
+        ];
         for index in 0..agent_client_count() {
             let profile = agent_client_at(index).unwrap();
             assert_eq!(profile.id as usize, index);
+            assert_eq!(profile.stable_id, names[index]);
+            assert_eq!(profile.capabilities, capabilities[index]);
+            assert!(!profile.display_name.is_empty());
             assert_eq!(
                 agent_client_by_stable_id(profile.stable_id).unwrap().id,
                 profile.id

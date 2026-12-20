@@ -242,3 +242,137 @@ fn cli_opencode_config_dir_detects_without_retargeting_global_json() {
         },
     );
 }
+
+#[test]
+fn cli_hermes_home_windows_localappdata_issue1180() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let native = format!("{home}/AppData/Local/hermes");
+    let legacy = format!("{home}/.hermes");
+    with_test_env(&[], || {
+        assert_eq!(hermes_home_dir_for(home, true), native);
+        assert_eq!(hermes_home_dir_for(home, false), legacy);
+        fixture.directory(".hermes");
+        assert_eq!(hermes_home_dir_for(home, true), legacy);
+        fixture.directory("AppData/Local/hermes");
+        assert_eq!(hermes_home_dir_for(home, true), native);
+        assert_eq!(hermes_home_dir_for(home, false), legacy);
+    });
+}
+
+#[test]
+fn cli_cline_data_dir_only_redirects_data_state() {
+    let fixture = Fixture::new();
+    fixture.directory(".cline");
+    fixture.directory("custom-cline-data");
+    let home = fixture.home();
+    let data = format!("{home}/custom-cline-data");
+    with_test_env(&[(c"CLINE_DATA_DIR", &data)], || {
+        assert_eq!(cline_root_dir(home), format!("{home}/.cline"));
+        assert_eq!(cline_data_dir(home), data);
+        assert!(detect_agents(home).cline);
+    });
+}
+
+#[test]
+fn cli_kiro_and_hermes_homes_are_honored() {
+    let fixture = Fixture::new();
+    fixture.directory("custom-kiro");
+    fixture.directory("custom-hermes");
+    let home = fixture.home();
+    let kiro = format!("{home}/custom-kiro");
+    let hermes = format!("{home}/custom-hermes");
+    with_test_env(&[(c"KIRO_HOME", &kiro), (c"HERMES_HOME", &hermes)], || {
+        assert_eq!(kiro_home_dir(home), kiro);
+        assert_eq!(hermes_home_dir(home), hermes);
+        let agents = detect_agents(home);
+        assert!(agents.kiro && agents.hermes);
+    });
+}
+
+#[test]
+fn cli_relative_kiro_and_hermes_homes_never_target_root() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    with_test_env(
+        &[
+            (c"KIRO_HOME", "relative-kiro"),
+            (c"HERMES_HOME", "relative-hermes"),
+        ],
+        || {
+            assert_eq!(kiro_home_dir(home), format!("{home}/.kiro"));
+            let suffix = if cfg!(windows) {
+                "AppData/Local/hermes"
+            } else {
+                ".hermes"
+            };
+            assert_eq!(hermes_home_dir(home), format!("{home}/{suffix}"));
+        },
+    );
+}
+
+#[test]
+fn cli_openclaw_profile_uses_profile_state_and_default_workspace() {
+    let fixture = Fixture::new();
+    fixture.file(".openclaw-work/openclaw.json");
+    let home = fixture.home();
+    with_test_env(&[(c"OPENCLAW_PROFILE", "work")], || {
+        let config = openclaw_config_path(home).unwrap();
+        assert_eq!(config, format!("{home}/.openclaw-work/openclaw.json"));
+        assert!(detect_agents(home).openclaw);
+        assert_eq!(
+            openclaw_workspace_path(home, &config).unwrap(),
+            format!("{home}/.openclaw/workspace-work")
+        );
+    });
+}
+
+#[test]
+fn cli_openclaw_resolves_active_json5_workspace() {
+    let fixture = Fixture::new();
+    fixture.file(".openclaw/openclaw.json");
+    let home = fixture.home();
+    let config = fixture.0.join(".openclaw/openclaw.json");
+    fs::write(
+        &config,
+        "{agents: {defaults: {workspace: '~/active-workspace',},},}\n",
+    )
+    .unwrap();
+    with_test_env(&[], || {
+        assert_eq!(
+            openclaw_workspace_path(home, config.to_str().unwrap()).unwrap(),
+            format!("{home}/active-workspace")
+        );
+    });
+    fs::write(&config, "{\"$include\":\"other.json\"}\n").unwrap();
+    with_test_env(&[], || {
+        assert_eq!(
+            openclaw_workspace_path(home, config.to_str().unwrap()),
+            None
+        );
+    });
+}
+
+#[test]
+fn cli_codex_respects_codex_home() {
+    let fixture = Fixture::new();
+    fixture.directory("custom-codex");
+    let home = fixture.home();
+    let codex = format!("{home}/custom-codex");
+    with_test_env(&[(c"CODEX_HOME", &codex)], || {
+        assert_eq!(codex_config_dir(home), codex);
+        assert!(detect_agents(home).codex);
+    });
+}
+
+#[test]
+fn cli_grok_respects_grok_home() {
+    let fixture = Fixture::new();
+    fixture.directory("custom-grok");
+    let home = fixture.home();
+    let grok = format!("{home}/custom-grok");
+    with_test_env(&[(c"GROK_HOME", &grok)], || {
+        assert_eq!(grok_config_dir(home), grok);
+        assert!(detect_agents(home).grok);
+    });
+}

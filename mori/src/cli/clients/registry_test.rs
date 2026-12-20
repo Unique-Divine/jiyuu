@@ -136,28 +136,66 @@ fn agent_clients_rovo_compatibility_prefers_existing_documented_filename() {
 #[test]
 fn agent_clients_resolve_rovo_override_and_conditional_paths() {
     let fixture = Fixture::new();
+    let home = fixture.dir.to_str().unwrap().replace('\\', "/");
     fs::create_dir(fixture.dir.join(".rovodev")).unwrap();
-    let config = fixture.dir.join(".rovodev/config.yml");
-    fs::write(
-        &config,
-        "mcp:\n  mcpConfigPath: \"~/.rovodev/custom.json\"\n",
-    )
-    .unwrap();
-    let o = ResolveOptions {
-        home_dir: fixture.dir.to_str().unwrap(),
+    let config = format!("{home}/.rovodev/config.yml");
+    let safe = format!("{home}/.rovodev/custom/rovo mcp.json");
+    fs::write(&config, format!("mcp:\n  mcpConfigPath: \"{safe}\"\n")).unwrap();
+    let paths = RefCell::new(vec![config.as_str()]);
+    let probe = |value: &str| paths.borrow().contains(&value);
+    let mut o = ResolveOptions {
+        home_dir: &home,
+        is_windows: cfg!(windows),
+        path_exists: Some(&probe),
         ..Default::default()
     };
-    assert_eq!(
-        resolve(RovoDev, &o),
-        fixture.dir.join(".rovodev/custom.json").to_str().unwrap()
-    );
+    assert_eq!(resolve(RovoDev, &o), safe);
+    assert_eq!(agent_client_resolve_path(Continue, &o), Ok(None));
+    o.continue_config_path = Some(&config);
+    assert_eq!(resolve(Continue, &o), config);
+    assert_eq!(agent_client_resolve_path(Trae, &o), Ok(None));
+    o.trae_config_path = Some("/missing/trae.json");
+    assert_eq!(agent_client_resolve_path(Trae, &o), Ok(None));
+    paths.borrow_mut().push("/missing/trae.json");
+    assert_eq!(resolve(Trae, &o), "/missing/trae.json");
+}
+
+#[test]
+fn agent_clients_rovo_override_rejects_relative_and_traversal_paths() {
+    let fixture = Fixture::new();
+    let home = fixture.dir.to_str().unwrap().replace('\\', "/");
+    fs::create_dir(fixture.dir.join(".rovodev")).unwrap();
+    let config = format!("{home}/.rovodev/config.yml");
+    let o = ResolveOptions {
+        home_dir: &home,
+        is_windows: cfg!(windows),
+        ..Default::default()
+    };
+    for value in ["mcp.json", "../outside.json", "~/.rovodev/../outside.json"] {
+        fs::write(&config, format!("mcp:\n  mcpConfigPath: \"{value}\"\n"))
+            .unwrap();
+        assert_eq!(agent_client_resolve_path(RovoDev, &o), Err(ResolveError));
+    }
+}
+
+#[test]
+fn agent_clients_rovo_override_rejects_absolute_paths_outside_user_root() {
+    let fixture = Fixture::new();
+    let home = fixture.dir.to_str().unwrap().replace('\\', "/");
+    fs::create_dir(fixture.dir.join(".rovodev")).unwrap();
+    let config = format!("{home}/.rovodev/config.yml");
+    let o = ResolveOptions {
+        home_dir: &home,
+        is_windows: cfg!(windows),
+        ..Default::default()
+    };
     for value in [
-        "relative.json",
-        "~/.rovodev/../escape.json",
-        "/var/other/mcp.json",
-        "~other/mcp.json",
+        format!("{home}/outside.json"),
+        format!("{home}/.rovodev-shadow/mcp.json"),
+        format!("{home}/.rovodev/nested/../../outside.json"),
     ] {
-        fs::write(&config, format!("mcp:\n  mcpConfigPath: {value}\n")).unwrap();
+        fs::write(&config, format!("mcp:\n  mcpConfigPath: \"{value}\"\n"))
+            .unwrap();
         assert_eq!(agent_client_resolve_path(RovoDev, &o), Err(ResolveError));
     }
 }
@@ -501,4 +539,104 @@ fn agent_clients_continue_refuses_foreign_same_name_and_nonsequence_section() {
         );
         assert_eq!(fs::read_to_string(path).unwrap(), document);
     }
+}
+
+#[test]
+fn agent_clients_omp_profile_does_not_register_global_instructions_capability() {
+    let profile = agent_client_by_id(Omp);
+    assert_eq!(profile.capabilities & CAP_INSTRUCTIONS, 0);
+    assert_eq!(
+        profile.capabilities & (CAP_MCP | CAP_SKILL | CAP_AGENT),
+        CAP_MCP | CAP_SKILL | CAP_AGENT
+    );
+}
+
+#[test]
+fn agent_clients_refuse_foreign_and_preserve_modified_entries() {
+    let fixture = Fixture::new();
+    let foreign = "{\"mcpServers\":{\"codebase-memory-mcp\":{\"command\":\"foreign\",\"args\":[]}}}\n";
+    let path = fixture.file(foreign);
+    assert_eq!(
+        agent_client_install_mcp(Qoder, &path, "/usr/bin/cbm"),
+        AgentEdit::Foreign
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), foreign);
+    let escaped = "{mcpServers:{\"codebase\\u002dmemory-mcp\":{command:'foreign',args:[]}}}\n";
+    fs::write(&path, escaped).unwrap();
+    assert_eq!(
+        agent_client_install_mcp(Qoder, &path, "/usr/bin/cbm"),
+        AgentEdit::Foreign
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), escaped);
+    fs::write(&path, "{}\n").unwrap();
+    assert_eq!(
+        agent_client_install_mcp(Qoder, &path, "/usr/bin/cbm"),
+        AgentEdit::Ok
+    );
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("/usr/bin/cbm", "Xusr/bin/cbm");
+    fs::write(&path, &edited).unwrap();
+    assert_eq!(
+        agent_client_remove_mcp(Qoder, &path, "/usr/bin/cbm"),
+        AgentEdit::Foreign
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+}
+
+#[test]
+fn agent_clients_malformed_json_fails_byte_identically() {
+    let fixture = Fixture::new();
+    let malformed = "{\"mcpServers\": [}\n";
+    let path = fixture.file(malformed);
+    assert_eq!(
+        agent_client_install_mcp(Tabnine, &path, "/usr/bin/cbm"),
+        AgentEdit::Error
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), malformed);
+}
+
+#[test]
+fn agent_clients_continue_uses_owned_yaml_sequence_item() {
+    let fixture = Fixture::new();
+    let initial =
+        "name: Local\nmcpServers:\n  - name: other\n    command: other\n";
+    let path = fixture.file(initial);
+    let binary = "/opt/cbm path/#quoted";
+    assert_eq!(
+        agent_client_install_mcp(Continue, &path, binary),
+        AgentEdit::Ok
+    );
+    let first = fs::read_to_string(&path).unwrap();
+    assert!(first.contains("  - name: codebase-memory-mcp\n"));
+    assert!(first.contains("    command: \"/opt/cbm path/#quoted\"\n"));
+    assert!(first.contains("  - name: other\n"));
+    assert_eq!(first.matches("name: codebase-memory-mcp").count(), 1);
+    assert_eq!(
+        agent_client_install_mcp(Continue, &path, binary),
+        AgentEdit::Ok
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    assert_eq!(
+        agent_client_remove_mcp(Continue, &path, binary),
+        AgentEdit::Ok
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), initial);
+}
+
+#[test]
+fn cli_detect_agents_finds_agentty() {
+    let profile = agent_client_by_stable_id("agentty").unwrap();
+    assert_eq!(profile.id, Agentty);
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.dir.join(".agentty")).unwrap();
+    let o = ResolveOptions {
+        home_dir: fixture.dir.to_str().unwrap(),
+        ..Default::default()
+    };
+    assert!(agent_client_detect(Agentty, &o));
+    assert_eq!(
+        resolve(Agentty, &o),
+        format!("{}/.agentty/mcp.json", o.home_dir)
+    );
 }
