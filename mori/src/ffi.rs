@@ -58,12 +58,12 @@ type ProjectMetadataReader = unsafe extern "C" fn(
 const STORE_ERR: c_int = -1;
 
 unsafe extern "C" {
-    /// Prepares the native runtime, then calls back into Rust to select the
-    /// process role and subcommand. Its first statement binds the allocators.
-    fn cbm_c_main(argc: c_int, argv: *mut *mut c_char) -> c_int;
+    /// Prepares the native runtime and selects the process role in Rust.
+    /// Its first statement binds the allocators.
+    fn cbm_rust_entry_main(argc: c_int, argv: *mut *mut c_char) -> c_int;
 
     fn cbm_alloc_init();
-    fn cbm_linked_startup_prepare_info(
+    fn cbm_rust_prepare_info(
         argc: c_int,
         argv: *mut *mut c_char,
     ) -> *const c_char;
@@ -256,7 +256,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         // SAFETY: The C runtime's argv is still live. Native setup returns a
         // static NUL-terminated version and prepares the shared help renderer.
         unsafe {
-            let version = cbm_linked_startup_prepare_info(argc, argv);
+            let version = cbm_rust_prepare_info(argc, argv);
             match info {
                 InformationalCommand::Version => {
                     libc::printf(c"mori %s\n".as_ptr(), version);
@@ -302,6 +302,6 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     if command == Some(b"ui") {
         return crate::ui::run(&args.collect::<Vec<_>>());
     }
-    // SAFETY: the original C runtime arguments meet cbm_c_main's contract.
-    unsafe { cbm_c_main(argc, argv) }
+    // SAFETY: the original C runtime arguments meet cbm_rust_entry_main's contract.
+    unsafe { cbm_rust_entry_main(argc, argv) }
 }

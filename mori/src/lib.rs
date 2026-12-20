@@ -1295,7 +1295,7 @@ mod config_toml_edit;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "entry/mod.rs"]
 mod entry;
 #[cfg(feature = "native-engine-abi")]

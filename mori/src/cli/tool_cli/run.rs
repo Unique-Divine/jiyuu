@@ -4,21 +4,13 @@ use super::cli_output::OutputFlags;
 use super::progress_ffi::{self, Stream, stderr_stream, stdout_stream};
 use super::query_ffi;
 use super::run_core::{USAGE, result_text, strip, strip_value};
+use crate::entry::daemon_ctl::local_cli_daemon_execute;
+use crate::entry::mutation::{self, Mutation};
 use crate::ffi_output;
 use libc::FILE;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
-
-// Matches main_local_cli_mutation_t until the entry port owns coordination.
-#[repr(C)]
-struct Mutation {
-    manager: *mut c_void,
-    leases: *mut c_void,
-    feedback: *mut FILE,
-    index_worker: bool,
-    waiting_reported: bool,
-}
 
 // Other native modules use their own opaque MCP server type.
 #[allow(clashing_extern_declarations)]
@@ -55,15 +47,6 @@ unsafe extern "C" {
         allowed: *const c_char,
     ) -> bool;
     fn cbm_mcp_server_set_background_tasks(server: *mut c_void, enabled: bool);
-    fn cbm_tool_cli_daemon_execute(
-        tool: *const c_char,
-        args: *const c_char,
-        quiet: bool,
-    ) -> *mut c_char;
-    fn cbm_tool_cli_mutation_guard(server: *mut c_void, mutation: *mut Mutation);
-    fn cbm_tool_cli_mutation_release(mutation: *mut Mutation);
-    fn cbm_tool_cli_maintenance_bind(context: *mut c_void, server: *mut c_void);
-    fn cbm_tool_cli_maintenance_cancelled(context: *mut c_void) -> bool;
     fn cbm_mcp_handle_tool(
         server: *mut c_void,
         tool: *const c_char,
@@ -261,8 +244,7 @@ fn print_result(
     c_int::from(is_error)
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_rust_run_cli(
+pub(crate) unsafe fn run_cli(
     mut argc: c_int,
     argv: *mut *mut c_char,
     project_locks: *mut c_void,
@@ -397,17 +379,15 @@ pub unsafe extern "C" fn cbm_rust_run_cli(
         }
     }
     let mut server = ptr::null_mut();
-    let mut mutation = Mutation {
-        manager: project_locks,
-        leases: ptr::null_mut(),
-        feedback: if progress {
+    let mut mutation = Mutation::new(
+        project_locks,
+        if progress {
             err.pointer()
         } else {
             ptr::null_mut()
         },
-        index_worker: worker,
-        waiting_reported: false,
-    };
+        worker,
+    );
     let mut scope_refused = None;
     let mut binding_failed = false;
     let mut cancelled = false;
@@ -415,7 +395,7 @@ pub unsafe extern "C" fn cbm_rust_run_cli(
     // tool arguments and the mutation for the duration of server execution.
     let result = OwnedC(unsafe {
         if !worker {
-            cbm_tool_cli_daemon_execute(
+            local_cli_daemon_execute(
                 tool.as_ptr(),
                 args_ptr,
                 flags.quiet_requested,
@@ -429,15 +409,15 @@ pub unsafe extern "C" fn cbm_rust_run_cli(
                 cbm_mcp_server_set_background_tasks(server, false);
                 if !project_locks.is_null() {
                     ffi_output::written(&mutation, 1);
-                    cbm_tool_cli_mutation_guard(server, &mut mutation);
+                    mutation::guard(server, &mut mutation);
                 }
                 binding_failed = maintenance.is_null();
                 if !binding_failed {
-                    cbm_tool_cli_maintenance_bind(maintenance, server);
+                    mutation::maintenance_bind(maintenance, server);
                     let result =
                         cbm_mcp_handle_tool(server, tool.as_ptr(), args_ptr);
-                    cbm_tool_cli_maintenance_bind(maintenance, ptr::null_mut());
-                    cancelled = cbm_tool_cli_maintenance_cancelled(maintenance);
+                    mutation::maintenance_bind(maintenance, ptr::null_mut());
+                    cancelled = mutation::maintenance_cancelled(maintenance);
                     result
                 } else {
                     ptr::null_mut()
@@ -497,7 +477,7 @@ pub unsafe extern "C" fn cbm_rust_run_cli(
     unsafe {
         cbm_mcp_server_free(server);
         ffi_output::written(&mutation, 1);
-        cbm_tool_cli_mutation_release(&mut mutation);
+        mutation::release_all(&mut mutation);
         if progress {
             progress_ffi::cbm_progress_sink_fini();
             progress_ffi::cbm_cli_progress_finish(

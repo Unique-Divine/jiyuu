@@ -7,17 +7,7 @@ mod progress_ffi;
 mod query_cli;
 #[cfg(feature = "native-engine-abi")]
 mod query_ffi;
-// The standalone C test runner links the test-seam archive without main.c.
-#[cfg(all(
-    feature = "native-engine-abi",
-    any(feature = "c-backend", not(feature = "native-engine-test-seams"))
-))]
+#[cfg(feature = "native-engine-abi")]
 pub(crate) mod run;
-#[cfg(any(
-    test,
-    all(
-        feature = "native-engine-abi",
-        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
-    )
-))]
+#[cfg(any(test, feature = "native-engine-abi"))]
 mod run_core;
