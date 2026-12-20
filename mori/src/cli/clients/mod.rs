@@ -3,8 +3,11 @@
 
 mod adapters;
 mod detection;
+mod path_search;
 mod profiles;
 mod registry;
+mod registry_edit;
+mod registry_json;
 mod version;
 
 pub use adapters::*;
@@ -14,4 +17,5 @@ pub use registry::*;
 pub use version::*;
 
 mod config_path;
+pub(crate) use config_path::ffi as config_path_ffi;
 pub use config_path::*;

@@ -506,7 +506,7 @@ pub fn agent_client_install_mcp(
     config_path: &str,
     binary_path: &str,
 ) -> AgentEdit {
-    todo!()
+    super::registry_edit::edit(id, config_path, binary_path, false)
 }
 
 pub fn agent_client_remove_mcp(
@@ -514,7 +514,7 @@ pub fn agent_client_remove_mcp(
     config_path: &str,
     binary_path: &str,
 ) -> AgentEdit {
-    todo!()
+    super::registry_edit::edit(id, config_path, binary_path, true)
 }
 
 fn normalize_absolute(
@@ -563,7 +563,7 @@ fn normalize_absolute(
     Ok(prefix + &parts.join("/"))
 }
 
-fn trim_scalar(value: &str) -> &str {
+pub(super) fn trim_scalar(value: &str) -> &str {
     let value = value.trim_matches(|c: char| c.is_ascii_whitespace());
     if value.len() >= 2
         && ((value.starts_with('"') && value.ends_with('"'))
