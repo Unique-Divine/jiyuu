@@ -390,9 +390,6 @@ impl EditTarget {
     }
 }
 
-#[path = "config_path_ffi.rs"]
-pub(crate) mod ffi;
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
