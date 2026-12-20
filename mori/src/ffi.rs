@@ -63,7 +63,7 @@ unsafe extern "C" {
     fn cbm_rust_entry_main(argc: c_int, argv: *mut *mut c_char) -> c_int;
 
     fn cbm_alloc_init();
-    fn cbm_linked_startup_prepare_info(
+    fn cbm_rust_prepare_info(
         argc: c_int,
         argv: *mut *mut c_char,
     ) -> *const c_char;
@@ -256,7 +256,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         // SAFETY: The C runtime's argv is still live. Native setup returns a
         // static NUL-terminated version and prepares the shared help renderer.
         unsafe {
-            let version = cbm_linked_startup_prepare_info(argc, argv);
+            let version = cbm_rust_prepare_info(argc, argv);
             match info {
                 InformationalCommand::Version => {
                     libc::printf(c"mori %s\n".as_ptr(), version);

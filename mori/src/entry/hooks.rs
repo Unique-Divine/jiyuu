@@ -4,9 +4,6 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
 
-use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::Value;
-
 use super::ffi::Stream;
 
 unsafe extern "C" {
@@ -46,43 +43,8 @@ unsafe extern "C" {
     fn cbm_hook_augment_arm_deadline();
 }
 
-struct Cwd;
-impl<'de> Visitor<'de> for Cwd {
-    type Value = Option<String>;
-
-    fn expecting(
-        &self,
-        formatter: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
-        formatter.write_str("a hook JSON object")
-    }
-
-    fn visit_map<M: MapAccess<'de>>(
-        self,
-        mut map: M,
-    ) -> Result<Self::Value, M::Error> {
-        let mut found = false;
-        let mut cwd = None;
-        while let Some(key) = map.next_key::<String>()? {
-            if !found && key == "cwd" {
-                found = true;
-                if let Value::String(value) = map.next_value()? {
-                    cwd = Some(value);
-                }
-            } else {
-                map.next_value::<serde::de::IgnoredAny>()?;
-            }
-        }
-        Ok(cwd)
-    }
-}
-
 fn hook_cwd(input: &[u8]) -> Option<CString> {
-    let mut deserializer = serde_json::Deserializer::from_slice(input);
-    let cwd = deserializer.deserialize_map(Cwd).ok()??;
-    deserializer.end().ok()?;
-    let cwd =
-        CString::new(cwd.as_bytes().split(|&byte| byte == 0).next()?).ok()?;
+    let cwd = super::frontend::hook_cwd_text(input)?;
     // SAFETY: the native path predicate borrows the live C string.
     unsafe { cbm_hook_path_is_abs(cwd.as_ptr()) }.then_some(cwd)
 }

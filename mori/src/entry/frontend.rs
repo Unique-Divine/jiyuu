@@ -1,5 +1,9 @@
 //! Command-line options and errors shared by thin process frontends.
 
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::Value;
+use std::ffi::CString;
+
 const FAILURE_CAP: usize = (512 + 640 + 1) * 2;
 
 pub(super) fn escape_failure(detail: &[u8]) -> Vec<u8> {
@@ -42,9 +46,65 @@ pub(super) fn hook_options(
     Some((event, dialect))
 }
 
+struct Cwd;
+impl<'de> Visitor<'de> for Cwd {
+    type Value = Option<String>;
+
+    fn expecting(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("a hook JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(
+        self,
+        mut map: M,
+    ) -> Result<Self::Value, M::Error> {
+        let mut found = false;
+        let mut cwd = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if !found && key == "cwd" {
+                found = true;
+                if let Value::String(value) = map.next_value()? {
+                    cwd = Some(value);
+                }
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(cwd)
+    }
+}
+
+pub(super) fn hook_cwd_text(input: &[u8]) -> Option<CString> {
+    let mut deserializer = serde_json::Deserializer::from_slice(input);
+    let cwd = deserializer.deserialize_map(Cwd).ok()??;
+    deserializer.end().ok()?;
+    CString::new(cwd.as_bytes().split(|&byte| byte == 0).next()?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cwd_preserves_first_member_and_c_string_boundary() {
+        assert_eq!(
+            hook_cwd_text(br#"{"cwd":"/one","cwd":"/two"}"#)
+                .unwrap()
+                .as_c_str(),
+            c"/one"
+        );
+        assert_eq!(
+            hook_cwd_text(br#"{"cwd":"/one\u0000two"}"#)
+                .unwrap()
+                .as_c_str(),
+            c"/one"
+        );
+        assert!(hook_cwd_text(br#"{"cwd":false,"cwd":"/two"}"#).is_none());
+        assert!(hook_cwd_text(br#"{"cwd":"/one"}invalid"#).is_none());
+    }
 
     #[test]
     fn escape_keeps_native_control_and_truncation_rules() {

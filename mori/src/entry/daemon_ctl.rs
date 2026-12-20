@@ -123,12 +123,14 @@ unsafe extern "C" {
         dialect: *const c_char,
         timeout: u32,
     ) -> bool;
-    fn cbm_entry_daemon_ctl_apply_ui_config(
+    fn cbm_entry_daemon_ui_config_refused() -> bool;
+    fn cbm_daemon_application_client_set_ui_config(
         client: Handle,
         mask: u8,
+        enabled: bool,
         port: c_int,
         timeout: u32,
-    ) -> bool;
+    ) -> c_int;
 
 }
 
@@ -442,12 +444,14 @@ impl Control {
                     ptr::null(),
                     ptr::null(),
                     START_MS,
-                ) && cbm_entry_daemon_ctl_apply_ui_config(
-                    result.client,
-                    3,
-                    ui_port,
-                    START_MS,
-                )
+                ) && !cbm_entry_daemon_ui_config_refused()
+                    && cbm_daemon_application_client_set_ui_config(
+                        result.client,
+                        3,
+                        true,
+                        ui_port,
+                        START_MS,
+                    ) == 1
             };
             if !ui_configured {
                 if port > 0 || browser {

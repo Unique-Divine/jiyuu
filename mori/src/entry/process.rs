@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn cbm_resolve_cache_dir() -> *const c_char;
     fn cbm_runtime_settings_init(cache: *const c_char) -> bool;
     fn cbm_entry_version() -> *const c_char;
+    fn cbm_rust_enable_requested_profile(argc: c_int, argv: *const *mut c_char);
     fn cbm_rust_init_diagnostics(
         version: *const c_char,
         quiet: bool,
@@ -112,4 +113,20 @@ unsafe extern "C" fn cbm_rust_entry_main(
     }
     // SAFETY: the native continuation receives the live argv and the captured parent.
     unsafe { cbm_entry_run_role(argc, argv, role, parent) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_prepare_info(
+    argc: c_int,
+    argv: *mut *mut c_char,
+) -> *const c_char {
+    // SAFETY: bind allocators first, then initialize diagnostics with the
+    // native static build version and original argv.
+    unsafe {
+        cbm_alloc_init();
+        let version = cbm_entry_version();
+        cbm_rust_init_diagnostics(version, true, false);
+        cbm_rust_enable_requested_profile(argc, argv);
+        version
+    }
 }

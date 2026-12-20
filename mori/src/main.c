@@ -711,19 +711,7 @@ static void print_help(void) {
 
 /* ── Main ───────────────────────────────────────────────────────── */
 
-extern void cbm_rust_init_diagnostics(const char *version, bool quiet, bool worker);
-extern void cbm_rust_enable_requested_profile(int argc, char **argv);
-
 #ifdef CBM_AS_LIBRARY
-/* Called only for the informational role, before any database or parser use. */
-const char *cbm_linked_startup_prepare_info(int argc, char **argv);
-const char *cbm_linked_startup_prepare_info(int argc, char **argv) {
-    cbm_alloc_init();
-    cbm_rust_init_diagnostics(CBM_VERSION, true, false);
-    cbm_rust_enable_requested_profile(argc, argv);
-    return CBM_VERSION;
-}
-
 void cbm_linked_startup_print_help(void);
 void cbm_linked_startup_print_help(void) {
     print_help();
@@ -841,17 +829,16 @@ bool cbm_entry_browser_test_marker(const char *url) {
  * for real needs a machine loaded enough to miss a bounded handshake, which is
  * not a state a test can ask for; it is COMPILED OUT of ordinary builds (see
  * TEST_SEAMS in Makefile.cbm). */
-bool cbm_entry_daemon_ctl_apply_ui_config(cbm_daemon_runtime_client_t *client,
-                                            uint8_t update_mask, int port, uint32_t timeout_ms) {
+bool cbm_entry_daemon_ui_config_refused(void);
+bool cbm_entry_daemon_ui_config_refused(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     char forced[8];
     if (cbm_safe_getenv("CBM_TEST_DAEMON_UI_CONFIG_REFUSED", forced, sizeof(forced), NULL) &&
         forced[0] == '1') {
-        return false;
+        return true;
     }
 #endif
-    return cbm_daemon_application_client_set_ui_config(
-               client, update_mask, true, port, timeout_ms) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
+    return false;
 }
 
 extern int cbm_rust_entry_main(int argc, char **argv);
