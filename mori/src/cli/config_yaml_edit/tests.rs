@@ -1,6 +1,5 @@
-//! Converted from the C suite tests/test_config_yaml_edit.c. Each test names
-//! its C case. Statuses mirror the C entry points: 0 done, 1 foreign, -1
-//! refused.
+//! The editor against real files in a scratch directory. Each test names
+//! the C case it was converted from. Statuses: 0 done, 1 foreign, -1 refused.
 
 use super::file::{Phase, hook};
 use super::*;
@@ -92,18 +91,8 @@ fn owned(result: Result<OwnedEdit>) -> c_int {
     }
 }
 
-// The edit behind cbm_yaml_upsert_mapping_entry.
 fn upsert_entry(path: &str, section: &str, key: &str, block: &str) -> c_int {
-    status(locked(&c(path), false, |path| {
-        mapping::edit_entry(
-            path,
-            section.as_bytes(),
-            key.as_bytes(),
-            Some(block.as_bytes()),
-            false,
-            false,
-        )
-    }))
+    status(upsert_mapping_entry(&c(path), section, key, block))
 }
 
 fn remove_entry(path: &str, section: &str, key: &str) -> c_int {
@@ -122,11 +111,8 @@ fn remove_owned(path: &str, section: &str, key: &str, block: &str) -> c_int {
     owned(remove_owned_mapping_entry(&c(path), section, key, block))
 }
 
-// The edits behind cbm_yaml_upsert_string_list_item and its remove twin.
 fn list_item(path: &str, key: &str, item: &str, remove: bool) -> c_int {
-    status(locked(&c(path), remove, |path| {
-        string_list::edit_item(path, key.as_bytes(), item.as_bytes(), remove)
-    }))
+    status(string_list_item(&c(path), key, item, remove))
 }
 
 fn upsert_item(path: &str, key: &str, item: &str) -> c_int {

@@ -9,14 +9,11 @@ mod string_list;
 #[cfg(test)]
 mod tests;
 
-use crate::ffi_output;
-
 pub(crate) use api::*;
 
-use std::{
-    ffi::{CStr, c_char, c_int},
-    ptr, slice,
-};
+use std::ffi::{CStr, c_int};
+
+use crate::ffi_output;
 
 type Result<T> = std::result::Result<T, ()>;
 type Edit = Result<Change>;
@@ -572,23 +569,13 @@ fn quote(out: &mut Vec<u8>, value: &[u8]) -> Result<()> {
     append(out, b"\"")
 }
 
-// Each pointer is borrowed only for the synchronous native call.
-unsafe fn argument<'a>(ptr: *const c_char, limit: usize) -> Result<&'a [u8]> {
-    require(!ptr.is_null())?;
-    for len in 0..=limit {
-        if unsafe { *ptr.add(len) } == 0 {
-            return Ok(unsafe { slice::from_raw_parts(ptr.cast(), len) });
-        }
-    }
-    Err(())
-}
-
 // Run one edit under the config's lock. Removal from an absent file is done.
 fn locked(
     path: &CStr,
     remove: bool,
     operation: impl FnOnce(&CStr) -> Result<c_int>,
 ) -> Result<c_int> {
+    require(path.to_bytes().len() <= OUTPUT_MAX)?;
     if remove && file::absent(path) {
         return Ok(0);
     }
@@ -597,16 +584,6 @@ fn locked(
     let result = operation(path);
     lock.release()?;
     result
-}
-
-fn edit(
-    path: *const c_char,
-    remove: bool,
-    operation: impl FnOnce(&CStr) -> Result<c_int>,
-) -> c_int {
-    unsafe { argument(path, OUTPUT_MAX) }
-        .and_then(|_| locked(unsafe { CStr::from_ptr(path) }, remove, operation))
-        .unwrap_or(-1)
 }
 
 fn apply(path: &CStr, transform: impl FnOnce(&[u8]) -> Edit) -> Result<c_int> {
@@ -623,89 +600,11 @@ fn apply(path: &CStr, transform: impl FnOnce(&[u8]) -> Edit) -> Result<c_int> {
     }
 }
 
-/// `cbm_yaml_encode_double_quoted_scalar` for Rust callers.
+/// `value` as a double-quoted YAML scalar.
 pub(crate) fn encode_double_quoted_scalar(value: &[u8]) -> Result<Vec<u8>> {
     require(value.len() <= ITEM_MAX && !value.contains(&0))?;
     validate_item(value)?;
     let mut encoded = Vec::new();
     quote(&mut encoded, value)?;
     Ok(encoded)
-}
-
-/// `cbm_yaml_upsert_mapping_sequence_item` and its `remove` twin for Rust
-/// callers. Returns the C status: 0 edited or already so, 1 foreign.
-#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
-pub(crate) fn mapping_sequence_item(
-    path: &CStr,
-    sequence: &[&[u8]],
-    key: &[u8],
-    scalar: &[u8],
-    canonical: &[u8],
-    remove: bool,
-) -> Result<c_int> {
-    let within =
-        |bytes: &[u8], limit| bytes.len() <= limit && !bytes.contains(&0);
-    require(
-        (1..=PATH_DEPTH_MAX).contains(&sequence.len())
-            && sequence.iter().all(|part| within(part, KEY_MAX))
-            && within(key, KEY_MAX)
-            && within(scalar, ITEM_MAX)
-            && within(canonical, BLOCK_MAX),
-    )?;
-    match edit(path.as_ptr(), remove, |path| {
-        sequence::edit_item(path, sequence, key, scalar, canonical, remove)
-    }) {
-        -1 => Err(()),
-        status => Ok(status),
-    }
-}
-
-/// `cbm_yaml_remove_mapping_entry` for Rust callers.
-#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
-pub(crate) fn remove_mapping_entry(
-    path: &CStr,
-    section: &[u8],
-    key: &[u8],
-) -> Result<c_int> {
-    let within = |bytes: &[u8]| bytes.len() <= KEY_MAX && !bytes.contains(&0);
-    require(within(section) && within(key))?;
-    match edit(path.as_ptr(), true, |path| {
-        mapping::edit_entry(path, section, key, None, false, true)
-    }) {
-        -1 => Err(()),
-        status => Ok(status),
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_encode_double_quoted_scalar(
-    value: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { ffi_output::write(out, ptr::null_mut()) };
-    let result: Result<c_int> = (|| {
-        let value = unsafe { argument(value, ITEM_MAX) }?;
-        validate_item(value)?;
-        let mut encoded = Vec::new();
-        quote(&mut encoded, value)?;
-        // The C header promises storage released by the caller's free().
-        let allocation =
-            unsafe { libc::malloc(encoded.len() + 1) }.cast::<c_char>();
-        require(!allocation.is_null())?;
-        unsafe {
-            ptr::copy_nonoverlapping(
-                encoded.as_ptr().cast(),
-                allocation,
-                encoded.len(),
-            );
-            *allocation.add(encoded.len()) = 0;
-            ffi_output::written(allocation, encoded.len() + 1);
-            ffi_output::write(out, allocation);
-        }
-        Ok(0)
-    })();
-    result.unwrap_or(-1)
 }
