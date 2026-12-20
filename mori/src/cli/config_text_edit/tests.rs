@@ -296,34 +296,35 @@ fn replaced_staging_file_is_rejected_even_for_identical_bytes() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::ffi::{CString, c_char, c_int};
+    use crate::clients::{
+        config_edit_path_follow_add_root, config_edit_path_follow_clear,
+        set_invoking_uid_for_test,
+    };
+    use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-
-    unsafe extern "C" {
-        fn cbm_config_edit_path_follow_add_root(root: *const c_char) -> c_int;
-        fn cbm_config_edit_path_follow_clear();
-    }
 
     struct FollowRoot;
 
     impl FollowRoot {
         fn add(path: &Path) -> Self {
-            let root = CString::new(path.as_os_str().as_bytes()).unwrap();
-            // SAFETY: root is a valid, NUL-terminated path.
-            assert_eq!(
-                unsafe { cbm_config_edit_path_follow_add_root(root.as_ptr()) },
-                0
-            );
+            config_edit_path_follow_add_root(path).unwrap();
             Self
         }
     }
 
     impl Drop for FollowRoot {
         fn drop(&mut self) {
-            // SAFETY: clears this thread's root registration.
-            unsafe { cbm_config_edit_path_follow_clear() };
+            config_edit_path_follow_clear();
         }
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().mode() & 0o777
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[test]
@@ -423,5 +424,609 @@ mod unix {
             write_document(&fixture.file, b"new", Write::Overwrite).is_err()
         );
         fixture.no_staged_files();
+    }
+
+    // C: config_text_rejects_non_regular_paths (FIFO half)
+    #[test]
+    fn fifo_is_refused_for_a_managed_block() {
+        let fixture = Fixture::new();
+        let path = CString::new(fixture.file.as_os_str().as_bytes()).unwrap();
+        // SAFETY: path is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert!(upsert_block(&fixture.file, b"owned").is_err());
+        fixture.no_staged_files();
+    }
+
+    // C: config_text_rejects_invalid_path_bytes
+    #[test]
+    fn invalid_path_bytes_are_refused_before_any_write() {
+        let fixture = Fixture::new();
+        for name in [
+            b"config-\xff.md".as_slice(),
+            b"config-\n.md",
+            b"config-\xc2\x85.md",
+            b"config-\xef\xbb\xbf.md",
+        ] {
+            let path = fixture.dir.join(std::ffi::OsStr::from_bytes(name));
+            assert!(upsert_block(&path, b"owned").is_err());
+            assert!(block_status(&path, block()).is_err());
+            assert!(fs::symlink_metadata(&path).is_err());
+        }
+    }
+
+    // C: config_text_rejects_links_privileged_mode_and_preserves_metadata
+    #[test]
+    fn links_and_privileged_modes_are_refused_and_metadata_is_preserved() {
+        let fixture = Fixture::new();
+        let path = &fixture.file;
+        let target = fixture.dir.join("target.md");
+        let alias = fixture.dir.join("alias.md");
+        fs::write(&target, "target\n").unwrap();
+        symlink(&target, path).unwrap();
+        // A link owned by someone else (the seam moves the observer).
+        {
+            let _root = FollowRoot::add(&fixture.dir);
+            // SAFETY: geteuid has no preconditions.
+            set_invoking_uid_for_test(Some(unsafe { libc::geteuid() } + 1));
+            let write = write_document(path, b"owned\n", Write::Overwrite);
+            let migrated = migrate(path, b"owned\n", &[], Some(0o755));
+            set_invoking_uid_for_test(None);
+            assert!(write.is_err());
+            assert!(migrated.is_err());
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"target\n");
+        fs::remove_file(path).unwrap();
+
+        fs::write(path, "shared\n").unwrap();
+        fs::hard_link(path, &alias).unwrap();
+        assert!(upsert_block(path, b"owned").is_err());
+        assert!(migrate(path, b"owned\n", &[], Some(0o755)).is_err());
+        fs::remove_file(&alias).unwrap();
+
+        chmod(path, 0o4755);
+        if fs::metadata(path).unwrap().mode() & 0o4000 != 0 {
+            assert!(write_document(path, b"owned\n", Write::Overwrite).is_err());
+        }
+        chmod(path, 0o640);
+        let before = fs::metadata(path).unwrap();
+        write_document(path, b"owned\n", Write::Overwrite).unwrap();
+        let after = fs::metadata(path).unwrap();
+        assert_eq!(after.mode() & 0o777, before.mode() & 0o777);
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        fixture.no_staged_files();
+    }
+
+    // C: config_text_follows_user_owned_symlink_in_place
+    #[test]
+    fn user_owned_symlink_is_edited_in_place_like_a_plain_file() {
+        let fixture = Fixture::new();
+        let path = &fixture.file;
+        let target = fixture.dir.join("target.md");
+        let control = fixture.dir.join("control.md");
+        fs::write(&target, "# user notes\n").unwrap();
+        fs::write(&control, "# user notes\n").unwrap();
+        symlink("target.md", path).unwrap();
+        let _root = FollowRoot::add(&fixture.dir);
+        let is_link =
+            || fs::symlink_metadata(path).unwrap().file_type().is_symlink();
+
+        upsert_block(path, b"owned").unwrap();
+        upsert_block(&control, b"owned").unwrap();
+        assert!(is_link());
+        let through = fs::read_to_string(&target).unwrap();
+        assert_eq!(through, fs::read_to_string(&control).unwrap());
+        assert!(through.contains("owned"));
+
+        remove_block(path, block()).unwrap();
+        remove_block(&control, block()).unwrap();
+        assert!(is_link());
+        let through = fs::read_to_string(&target).unwrap();
+        assert_eq!(through, fs::read_to_string(&control).unwrap());
+        assert!(!through.contains("owned"));
+        fixture.no_staged_files();
+    }
+
+    // C: config_text_owned_document_mode_publishes_exact_bytes_atomically
+    #[test]
+    fn owned_document_mode_publishes_exact_bytes_atomically() {
+        let fixture = Fixture::new();
+        let path = &fixture.file;
+        let current = b"#!/bin/sh\necho current\n";
+        let released: &[&[u8]] = &[b"#!/bin/sh\necho released\n"];
+        let foreign = b"#!/bin/sh\necho foreign\n";
+        let install = || migrate(path, current, released, Some(0o755)).unwrap();
+        let inode = || fs::metadata(path).unwrap().ino();
+
+        assert_eq!(install(), Ownership::Owned);
+        assert_eq!(mode(path), 0o755);
+        // SAFETY: geteuid has no preconditions.
+        assert_eq!(fs::metadata(path).unwrap().uid(), unsafe {
+            libc::geteuid()
+        });
+        assert_eq!(fs::read(path).unwrap(), current);
+        let stable = inode();
+        assert_eq!(install(), Ownership::Owned);
+        assert_eq!(inode(), stable);
+
+        chmod(path, 0o600);
+        let before = inode();
+        assert_eq!(install(), Ownership::Owned);
+        assert_eq!(mode(path), 0o755);
+        assert_ne!(inode(), before);
+        assert_eq!(fs::read(path).unwrap(), current);
+
+        fs::write(path, released[0]).unwrap();
+        chmod(path, 0o640);
+        assert_eq!(install(), Ownership::Owned);
+        assert_eq!(mode(path), 0o755);
+        assert_eq!(fs::read(path).unwrap(), current);
+
+        fs::write(path, foreign).unwrap();
+        chmod(path, 0o640);
+        assert_eq!(install(), Ownership::Foreign);
+        assert_eq!(mode(path), 0o640);
+        assert_eq!(fs::read(path).unwrap(), foreign);
+        fixture.no_staged_files();
+    }
+
+    // C: config_text_owned_document_mode_rejects_prepublish_replacement
+    #[test]
+    fn owned_document_mode_rejects_prepublish_replacement() {
+        let fixture = Fixture::new();
+        let path = &fixture.file;
+        let backup = fixture.dir.join("original.sh");
+        let current = b"#!/bin/sh\necho current\n";
+        let winner = b"#!/bin/sh\necho winner\n";
+        fs::write(path, current).unwrap();
+        chmod(path, 0o600);
+
+        let ran = replace_at(Phase::Prepublish, Some(backup.clone()), winner);
+        assert!(migrate(path, current, &[], Some(0o755)).is_err());
+
+        assert!(ran.get());
+        assert_eq!(fs::read(path).unwrap(), winner);
+        assert_eq!(mode(path) & 0o111, 0);
+        fixture.no_staged_files();
+        fs::remove_file(backup).unwrap();
+    }
+
+    // C: config_text_owned_document_mode_rejects_closed_temp_replacement
+    #[test]
+    fn owned_document_mode_rejects_closed_temp_replacement() {
+        let fixture = Fixture::new();
+        let path = &fixture.file;
+        let backup = fixture.dir.join("original-temp");
+        let current = b"#!/bin/sh\necho current\n";
+
+        let ran = Rc::new(Cell::new(false));
+        let (seen, saved) = (ran.clone(), backup.clone());
+        hook(Phase::TempClosed, move |staged| {
+            fs::rename(staged, saved).unwrap();
+            fs::write(staged, current).unwrap();
+            chmod(staged, 0o644);
+            seen.set(true);
+        });
+        assert!(migrate(path, current, &[], Some(0o755)).is_err());
+
+        assert!(ran.get());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&backup).unwrap(), current);
+        assert_eq!(mode(&backup), 0o755);
+    }
+}
+
+// The cases of the retired C suite tests/test_config_text_edit.c. Each C
+// entry point was one call into the functions used here: status 0 is `Ok`
+// (or `Ownership::Owned`), 1 is `Ownership::Foreign`, and -1 is `Err`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+fn upsert_block(path: &Path, owned: &[u8]) -> io::Result<()> {
+    upsert(path, block(), owned, MAX_BYTES)
+}
+
+fn write_owned(path: &Path, owned: &[u8]) -> io::Result<()> {
+    write_document(path, owned, Write::Overwrite)
+}
+
+/// At `phase`, replace the published path with `content`, first moving the
+/// old file to `backup` when one is named. The flag reports that it ran.
+fn replace_at(
+    phase: Phase,
+    backup: Option<PathBuf>,
+    content: &'static [u8],
+) -> Rc<Cell<bool>> {
+    let ran = Rc::new(Cell::new(false));
+    let seen = ran.clone();
+    hook(phase, move |path| {
+        if let Some(backup) = backup {
+            fs::rename(path, backup).unwrap();
+        }
+        fs::write(path, content).unwrap();
+        seen.set(true);
+    });
+    ran
+}
+
+// C: config_text_managed_insert_preserves_bom_comments_and_is_idempotent
+#[test]
+fn managed_insert_preserves_bom_comments_and_is_idempotent() {
+    let fixture = Fixture::new();
+    let original = "\u{feff}# User heading\n<!-- arbitrary comment -->\n";
+    let expected =
+        format!("{original}{BEGIN}\nUse search_graph first.\n{END}\n");
+    fs::write(&fixture.file, original).unwrap();
+    for _ in 0..2 {
+        upsert_block(&fixture.file, b"Use search_graph first.\n").unwrap();
+        assert_eq!(fs::read(&fixture.file).unwrap(), expected.as_bytes());
+    }
+    fixture.no_staged_files();
+}
+
+// C: config_text_managed_replace_preserves_crlf_surroundings
+#[test]
+fn managed_replace_preserves_crlf_surroundings() {
+    let fixture = Fixture::new();
+    let original = format!("before\r\n{BEGIN}\r\nold\r\n{END}\r\nafter\r\n");
+    let expected =
+        format!("before\r\n{BEGIN}\r\nnew one\r\nnew two\r\n{END}\r\nafter\r\n");
+    fs::write(&fixture.file, original).unwrap();
+    upsert_block(&fixture.file, b"new one\nnew two").unwrap();
+    assert_eq!(fs::read(&fixture.file).unwrap(), expected.as_bytes());
+}
+
+// C: config_text_managed_no_final_newline_round_trip
+#[test]
+fn managed_block_round_trips_a_document_without_a_final_newline() {
+    let fixture = Fixture::new();
+    fs::write(&fixture.file, "user text").unwrap();
+    upsert_block(&fixture.file, b"owned").unwrap();
+    assert_eq!(
+        fs::read(&fixture.file).unwrap(),
+        format!("user text\n{BEGIN}\nowned\n{END}").as_bytes()
+    );
+    remove_block(&fixture.file, block()).unwrap();
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"user text");
+}
+
+// C: config_text_managed_remove_preserves_user_bytes
+#[test]
+fn managed_remove_preserves_user_bytes() {
+    let fixture = Fixture::new();
+    let original = format!("alpha\n{BEGIN}\nowned\n{END}\nomega\n");
+    fs::write(&fixture.file, original).unwrap();
+    for _ in 0..2 {
+        remove_block(&fixture.file, block()).unwrap();
+        assert_eq!(fs::read(&fixture.file).unwrap(), b"alpha\nomega\n");
+    }
+}
+
+// C: config_text_managed_malformed_markers_fail_closed
+#[test]
+fn managed_malformed_markers_fail_closed() {
+    let fixture = Fixture::new();
+    for original in [
+        format!("{BEGIN}\nowned\n"),
+        format!("{END}\n"),
+        format!("{BEGIN}\n{BEGIN}\n{END}\n{END}\n"),
+        format!("{BEGIN}\n{END}\n{BEGIN}\n{END}\n"),
+        format!("prefix {BEGIN} suffix\n"),
+        format!("{BEGIN}\ninside {END} text\n{END}\n"),
+    ] {
+        fs::write(&fixture.file, &original).unwrap();
+        assert!(upsert_block(&fixture.file, b"new").is_err());
+        assert_eq!(fs::read(&fixture.file).unwrap(), original.as_bytes());
+        assert!(remove_block(&fixture.file, block()).is_err());
+        assert_eq!(fs::read(&fixture.file).unwrap(), original.as_bytes());
+    }
+}
+
+// C: config_text_managed_rejects_unsafe_markers_and_owned_content
+#[test]
+fn managed_rejects_unsafe_markers_and_owned_content() {
+    let fixture = Fixture::new();
+    fs::write(&fixture.file, "keep\n").unwrap();
+    for owned in [format!("nested {BEGIN}"), format!("nested {END}")] {
+        assert!(upsert_block(&fixture.file, owned.as_bytes()).is_err());
+    }
+    assert!(Markers::new(b"same", b"same").is_err());
+    assert!(Markers::new(b"bad\nmarker", END.as_bytes()).is_err());
+    assert!(upsert_block(&fixture.file, b"bad\x01text").is_err());
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"keep\n");
+}
+
+// C: config_text_managed_block_status_reports_foreign_module. The C case
+// also passed a NULL path, which only the removed C entry point checked.
+#[test]
+fn managed_block_status_reports_foreign_module() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let status = || block_status(path, block());
+
+    // No file yet, an empty file, and a whitespace-only file are writable.
+    assert_eq!(status().unwrap(), Ownership::Owned);
+    fs::write(path, "").unwrap();
+    assert_eq!(status().unwrap(), Ownership::Owned);
+    fs::write(path, "  \n\t\n").unwrap();
+    assert_eq!(status().unwrap(), Ownership::Owned);
+
+    // Our own block refreshes in place.
+    upsert_block(path, b"owned").unwrap();
+    assert_eq!(status().unwrap(), Ownership::Owned);
+
+    // A module without markers is the user's.
+    fs::write(
+        path,
+        "import { spawn } from 'node:child_process';\n\
+         export default { id: 'codebase-memory-augment', setup() {} };\n",
+    )
+    .unwrap();
+    assert_eq!(status().unwrap(), Ownership::Foreign);
+
+    // Unbalanced markers and malformed marker arguments are unsafe states.
+    fs::write(path, format!("{BEGIN}\nowned\n")).unwrap();
+    assert!(status().is_err());
+    assert!(Markers::new(b"same", b"same").is_err());
+}
+
+// C: config_text_owned_document_write_remove_exact_only
+#[test]
+fn owned_document_write_remove_exact_only() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let owned = b"# Managed\n\nUse the graph.\n";
+    let user = b"# User changed this\n";
+    let remove = || remove_document(path, owned, &[]).unwrap();
+
+    write_owned(path, owned).unwrap();
+    assert!(write_document(path, owned, Write::Create).is_err());
+    write_document(path, owned, Write::Ensure).unwrap();
+    assert_eq!(fs::read(path).unwrap(), owned);
+    write_owned(path, owned).unwrap();
+    fs::write(path, user).unwrap();
+    assert!(write_document(path, owned, Write::Ensure).is_err());
+    assert_eq!(remove(), Ownership::Foreign);
+    assert_eq!(fs::read(path).unwrap(), user);
+    write_owned(path, owned).unwrap();
+    assert_eq!(remove(), Ownership::Owned);
+    assert!(!path.exists());
+    write_document(path, owned, Write::Ensure).unwrap();
+    assert_eq!(fs::read(path).unwrap(), owned);
+    assert_eq!(remove(), Ownership::Owned);
+    write_document(path, owned, Write::Create).unwrap();
+    assert_eq!(fs::read(path).unwrap(), owned);
+    assert_eq!(remove(), Ownership::Owned);
+    assert_eq!(remove(), Ownership::Owned);
+}
+
+// C: config_text_owned_document_migrates_exact_releases_only
+#[test]
+fn owned_document_migrates_exact_releases_only() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let current = b"name: codebase-memory\ntier: verify\n";
+    let released: &[&[u8]] = &[
+        b"name: codebase-memory\n",
+        b"name: codebase-memory\nlegacy: 2\n",
+    ];
+    let modified = b"name: codebase-memory\nuser-note: keep\n";
+
+    assert_eq!(
+        migrate(path, current, released, None).unwrap(),
+        Ownership::Owned
+    );
+    assert_eq!(fs::read(path).unwrap(), current);
+
+    fs::write(path, released[1]).unwrap();
+    assert_eq!(
+        migrate(path, current, released, None).unwrap(),
+        Ownership::Owned
+    );
+    assert_eq!(fs::read(path).unwrap(), current);
+
+    fs::write(path, modified).unwrap();
+    assert_eq!(
+        migrate(path, current, released, None).unwrap(),
+        Ownership::Foreign
+    );
+    assert_eq!(fs::read(path).unwrap(), modified);
+    for mode in [0o4755, 0o200] {
+        assert!(migrate(path, current, released, Some(mode)).is_err());
+        assert_eq!(fs::read(path).unwrap(), modified);
+    }
+
+    assert_eq!(
+        remove_document(path, current, released).unwrap(),
+        Ownership::Foreign
+    );
+    assert_eq!(fs::read(path).unwrap(), modified);
+    fs::write(path, released[0]).unwrap();
+    assert_eq!(
+        remove_document(path, current, released).unwrap(),
+        Ownership::Owned
+    );
+    assert!(!path.exists());
+}
+
+// C: config_text_rejects_invalid_utf8_and_controls
+#[test]
+fn invalid_utf8_and_controls_are_rejected() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let invalid_utf8 = b"keep\xc0\xaf\n";
+    let c1_control = b"keep\xc2\x85\n";
+    let nul_byte = b"keep\0x\n";
+
+    fs::write(path, invalid_utf8).unwrap();
+    assert!(upsert_block(path, b"owned").is_err());
+    assert_eq!(fs::read(path).unwrap(), invalid_utf8);
+    fs::write(path, c1_control).unwrap();
+    assert!(write_owned(path, b"replacement\n").is_err());
+    assert_eq!(fs::read(path).unwrap(), c1_control);
+    fs::write(path, nul_byte).unwrap();
+    assert!(remove_block(path, block()).is_err());
+    assert_eq!(fs::read(path).unwrap(), nul_byte);
+    assert!(write_owned(path, b"bad\x7ftext").is_err());
+}
+
+// C: config_text_rejects_oversized_existing_file
+#[test]
+fn oversized_existing_file_is_rejected() {
+    let fixture = Fixture::new();
+    fs::write(&fixture.file, vec![b'a'; MAX_BYTES + 1]).unwrap();
+    assert!(upsert_block(&fixture.file, b"owned").is_err());
+    assert_eq!(
+        fs::metadata(&fixture.file).unwrap().len(),
+        MAX_BYTES as u64 + 1
+    );
+}
+
+// C: config_text_rejects_non_regular_paths (directory half; the FIFO half is
+// unix::fifo_is_refused_for_a_managed_block)
+#[test]
+fn directory_is_refused_for_an_owned_document() {
+    let fixture = Fixture::new();
+    fs::create_dir(&fixture.file).unwrap();
+    assert!(write_owned(&fixture.file, b"owned\n").is_err());
+    fs::remove_dir(&fixture.file).unwrap();
+    fixture.no_staged_files();
+}
+
+// C: config_text_rejects_stale_content_and_identity
+#[test]
+fn stale_content_and_identity_are_rejected() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let backup = fixture.dir.join("original.md");
+
+    fs::write(path, "keep\n").unwrap();
+    let ran = replace_at(Phase::Precommit, None, b"concurrent\n");
+    assert!(upsert_block(path, b"owned").is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(path).unwrap(), b"concurrent\n");
+    fixture.no_staged_files();
+
+    fs::write(path, "keep\n").unwrap();
+    let ran = replace_at(Phase::Precommit, Some(backup.clone()), b"keep\n");
+    assert!(write_owned(path, b"owned\n").is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(path).unwrap(), b"keep\n");
+    fs::remove_file(backup).unwrap();
+    fixture.no_staged_files();
+}
+
+// C: config_text_missing_target_race_does_not_replace_winner
+#[test]
+fn missing_target_race_does_not_replace_winner() {
+    let fixture = Fixture::new();
+    let ran = replace_at(Phase::Precommit, None, b"winner\n");
+    assert!(write_owned(&fixture.file, b"owned\n").is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"winner\n");
+    fixture.no_staged_files();
+}
+
+// C: config_text_exact_remove_rechecks_stale_snapshot
+#[test]
+fn exact_remove_rechecks_stale_snapshot() {
+    let fixture = Fixture::new();
+    fs::write(&fixture.file, "owned\n").unwrap();
+    let ran = replace_at(Phase::Precommit, None, b"winner\n");
+    assert!(remove_document(&fixture.file, b"owned\n", &[]).is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"winner\n");
+}
+
+// C: config_text_existing_target_swap_after_check_preserves_winner
+#[test]
+fn existing_target_swap_after_check_preserves_winner() {
+    let fixture = Fixture::new();
+    let backup = fixture.dir.join("original.md");
+    fs::write(&fixture.file, "keep\n").unwrap();
+    let ran = replace_at(Phase::Prepublish, Some(backup.clone()), b"winner\n");
+    assert!(write_owned(&fixture.file, b"owned\n").is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"winner\n");
+    fixture.no_staged_files();
+    fs::remove_file(backup).unwrap();
+}
+
+// C: config_text_exact_remove_swap_after_check_preserves_winner
+#[test]
+fn exact_remove_swap_after_check_preserves_winner() {
+    let fixture = Fixture::new();
+    let backup = fixture.dir.join("original.md");
+    fs::write(&fixture.file, "owned\n").unwrap();
+    let ran = replace_at(Phase::Prepublish, Some(backup.clone()), b"winner\n");
+    assert!(remove_document(&fixture.file, b"owned\n", &[]).is_err());
+    assert!(ran.get());
+    assert_eq!(fs::read(&fixture.file).unwrap(), b"winner\n");
+    fs::remove_file(backup).unwrap();
+}
+
+// C: config_text_write_owned_document_if_unchanged_rejects_stale_snapshot
+#[test]
+fn write_if_unchanged_rejects_stale_snapshot() {
+    let fixture = Fixture::new();
+    let path = &fixture.file;
+    let original = b"name: Continue\n";
+    let updated =
+        b"name: Continue\nmcpServers:\n  - name: codebase-memory-mcp\n";
+    let winner = b"name: Continue\nuser-setting: preserved\n";
+    fs::write(path, original).unwrap();
+    write_document(path, updated, Write::IfUnchanged(Some(original))).unwrap();
+    assert_eq!(fs::read(path).unwrap(), updated);
+
+    fs::write(path, winner).unwrap();
+    assert!(
+        write_document(path, updated, Write::IfUnchanged(Some(original)))
+            .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), winner);
+
+    assert!(write_document(path, updated, Write::IfUnchanged(None)).is_err());
+    assert_eq!(fs::read(path).unwrap(), winner);
+    fixture.no_staged_files();
+}
+
+// C: config_text_windows_path_byte_limit. Not run on Linux.
+#[cfg(windows)]
+#[test]
+fn windows_path_byte_limit() {
+    for length in [4095usize, 4096] {
+        let fixture = Fixture::new();
+        let accepted = length == 4095;
+        // An extended-length path of exactly `length` UTF-8 bytes: 195-byte
+        // directories, then a file name of two-byte characters.
+        let mut path =
+            format!(r"\\?\{}", fixture.dir.to_str().unwrap().replace('/', r"\"));
+        while length - path.len() > 220 {
+            path.push('\\');
+            path.push_str(&"d".repeat(195));
+            fs::create_dir(&path).unwrap();
+        }
+        path.push('\\');
+        while length - path.len() >= 2 {
+            path.push('é');
+        }
+        if path.len() < length {
+            path.push('x');
+        }
+        assert_eq!(path.len(), length);
+        let path = Path::new(&path);
+
+        let original = format!("keep\n{BEGIN}\nold\n{END}\n");
+        let updated = format!("keep\n{BEGIN}\nnew\n{END}\n");
+        fs::write(path, &original).unwrap();
+        assert_eq!(block_status(path, block()).is_ok(), accepted);
+        assert_eq!(upsert_block(path, b"new\n").is_ok(), accepted);
+        let after = if accepted { &updated } else { &original };
+        assert_eq!(fs::read(path).unwrap(), after.as_bytes());
+
+        fs::write(path, "owned\n").unwrap();
+        let removed = remove_document(path, b"owned\n", &[]);
+        assert_eq!(removed.is_ok(), accepted);
+        assert_eq!(path.exists(), !accepted);
     }
 }
