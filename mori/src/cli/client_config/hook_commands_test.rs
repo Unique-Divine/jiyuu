@@ -191,3 +191,18 @@ fn copilot_hook_command_refuses_an_unknown_event() {
         )
     );
 }
+
+// no C unit test. The expected files are the output of the C function,
+// compiled with yyjson, for the same path.
+#[test]
+fn copilot_manifest_matches_the_c_output() {
+    let binary = "/opt/it's here/codebase-memory-mcp";
+    assert_eq!(
+        build_copilot_hook_manifest(binary, true).as_deref(),
+        Some(include_str!("testdata/copilot_hooks.json"))
+    );
+    assert_eq!(
+        build_copilot_hook_manifest(binary, false).as_deref(),
+        Some(include_str!("testdata/copilot_hooks_lifecycle_only.json"))
+    );
+}
