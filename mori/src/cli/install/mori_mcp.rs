@@ -45,3 +45,7 @@ pub(super) fn install_codex(binary_path: &str, config_path: &str) -> AgentEdit {
         Err(_) => AgentEdit::Error,
     }
 }
+
+#[cfg(test)]
+#[path = "mori_mcp_test.rs"]
+mod tests;
