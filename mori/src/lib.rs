@@ -1277,22 +1277,22 @@ mod ruby_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/client_config/mod.rs"]
 mod client_config;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/clients/mod.rs"]
 pub mod clients;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_text_edit/mod.rs"]
 mod config_text_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_toml_edit/mod.rs"]
 mod config_toml_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
 #[cfg(feature = "native-engine-abi")]
@@ -1304,7 +1304,7 @@ mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
 #[cfg(any(feature = "native-engine-abi", test))]

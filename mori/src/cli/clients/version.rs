@@ -18,6 +18,8 @@ pub fn cli_get_version() -> String {
         .into_owned()
 }
 
+// c_char is u8 on aarch64 Linux and i8 on x86-64.
+#[allow(clippy::unnecessary_cast)]
 fn parts(version: &CStr) -> [c_int; 3] {
     let mut out = [0; 3];
     let mut cursor = version.as_ptr();
