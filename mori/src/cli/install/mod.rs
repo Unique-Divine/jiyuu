@@ -3,5 +3,7 @@
 // Removed when the entry switches to Rust.
 #![allow(dead_code)]
 
+mod args;
 mod indexes;
+mod plan;
 mod prompt;
