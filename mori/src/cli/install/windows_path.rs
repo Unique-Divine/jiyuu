@@ -56,7 +56,9 @@ pub(super) enum Removal {
     Failed,
 }
 
-#[cfg(windows)]
+// A test build compiles only the stand-in below, so no test can open the
+// PATH of the account that runs it.
+#[cfg(all(windows, not(test)))]
 mod registry {
     use std::ffi::{c_int, c_void};
     use std::ptr::null_mut;
@@ -331,8 +333,15 @@ mod registry {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub(super) use registry::remove_user_path;
+
+/// The test stand-in: it reports the directory as not on the PATH, which is
+/// what the C did to the registry under its activation test seam.
+#[cfg(all(windows, test))]
+pub(super) fn remove_user_path(_bin_dir: &[u8], _dry_run: bool) -> Removal {
+    Removal::Absent
+}
 
 #[cfg(test)]
 mod tests {
