@@ -66,5 +66,7 @@ windows-sys = { version = "0.61", optional = true, features = [
 [dev-dependencies]
 libc = "0.2"
 sha2 = "0.10"
+# The settings store tests run without the C program.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
