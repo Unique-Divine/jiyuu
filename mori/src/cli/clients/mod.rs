@@ -3,6 +3,7 @@
 
 mod adapters;
 mod detection;
+mod path_search;
 mod profiles;
 mod registry;
 mod registry_edit;

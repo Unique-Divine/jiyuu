@@ -32,13 +32,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
     todo!()
 }
 
-pub fn find_cli(name: &str, home_dir: &str) -> Option<String> {
-    todo!()
-}
-
-pub fn agent_cli_exists(name: &str, home_dir: &str) -> bool {
-    todo!()
-}
+pub use super::path_search::{agent_cli_exists, find_cli};
 
 pub fn claude_config_dir(home_dir: &str) -> String {
     todo!()
