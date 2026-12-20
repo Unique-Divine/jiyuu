@@ -494,6 +494,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     },
     ...allowRootCases(),
     ...cliUsageCases(),
+    ...daemonCases(),
   ]
 }
 
@@ -655,6 +656,56 @@ function cliUsageCases(): Invocation[] {
         "project not found or not indexed",
       ),
     ),
+  ])
+}
+
+// One daemon per side, in the scope's own runtime directory. `daemon stop`
+// only asks the daemon to stop, so the case waits for the process to exit
+// before the next status. `daemon --help` prints the top-level help.
+function daemonCases(): Invocation[] {
+  const daemon = (name: string, args: string[], expect: Expectation) => ({
+    name: `daemon ${name}`,
+    args: ["daemon", ...args],
+    expect,
+  })
+  const usage = "usage: mori daemon <start|stop|status>"
+  const notRunning: Expectation = { exit: 1, stdout: ["daemon: not running"] }
+  return scoped("daemon", {}, [
+    daemon(
+      "--help",
+      ["--help"],
+      ok("Usage:", "mori daemon <start|stop|status>"),
+    ),
+    daemon("without a subcommand", [], fails(usage)),
+    daemon(
+      "unknown option",
+      ["status", "--bogus"],
+      fails("error: unknown daemon option: --bogus", usage),
+    ),
+    daemon(
+      "start with a bad port",
+      ["start", "--port=0"],
+      fails("error: --port requires a value between 1 and 65535"),
+    ),
+    daemon("status (not running)", ["status"], notRunning),
+    daemon(
+      "stop (not running)",
+      ["stop"],
+      ok("daemon: not running (nothing to stop)"),
+    ),
+    daemon("start", ["start"], ok("daemon: started (permanent, pid ")),
+    daemon(
+      "status (active)",
+      ["status"],
+      ok("daemon: active (permanent)", "  pid: ", "  build: "),
+    ),
+    daemon(
+      "start (already active)",
+      ["start"],
+      ok("daemon: already active (permanent, pid "),
+    ),
+    { ...daemon("stop", ["stop"], ok("daemon: stopping (pid ")), reap: true },
+    daemon("status (stopped)", ["status"], notRunning),
   ])
 }
 

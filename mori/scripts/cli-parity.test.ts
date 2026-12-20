@@ -204,7 +204,7 @@ describe("invocations", () => {
     for (const inv of all) {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
-    expect(perScope).toEqual({ "allow-root": 16, "cli-usage": 11 })
+    expect(perScope).toEqual({ "allow-root": 16, "cli-usage": 11, daemon: 11 })
     expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
     expect(JSON.parse(hookPayload(repo)).cwd).toBe(repo)
