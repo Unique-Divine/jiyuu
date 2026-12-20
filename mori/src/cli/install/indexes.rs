@@ -206,6 +206,43 @@ mod tests {
         );
     }
 
+    // C: repro_issue607_reset_indexes_deletes. `install --reset-indexes`
+    // with the prompt answered yes is the one path that deletes an index.
+    #[test]
+    fn reset_with_an_affirmative_answer_deletes_the_index_issue607() {
+        use crate::install::prompt::Prompt;
+
+        with_cache(&["proj.db", "proj.db-wal"], |cache| {
+            let mut prompt = Prompt::default();
+            prompt.parse(&[b"--yes"]);
+            let mut out = Vec::new();
+            let decision = prepare_install(
+                Some(cache),
+                true,
+                false,
+                &mut out,
+                |question, mut out| {
+                    let mut err = Vec::new();
+                    prompt.ask(
+                        question,
+                        false,
+                        &mut &b""[..],
+                        &mut out,
+                        &mut err,
+                    )
+                },
+            );
+            assert_eq!(decision, (true, true));
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains(
+                "Delete these indexes and continue with install? (y/n): y (auto)"
+            ));
+            assert_eq!(count(Some(cache)), 1);
+            assert_eq!(remove(Some(cache)), 1);
+            assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+        });
+    }
+
     #[test]
     fn index_deletion_requires_explicit_consent_and_live_run() {
         with_cache(&["proj.db"], |cache| {
