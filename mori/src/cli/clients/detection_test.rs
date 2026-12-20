@@ -376,3 +376,33 @@ fn cli_grok_respects_grok_home() {
         assert!(detect_agents(home).grok);
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn cli_detect_agents_finds_zed_in_roaming_appdata() {
+    let fixture = Fixture::new();
+    fixture.directory("AppData/Roaming/Zed");
+    assert!(fixture.scan().zed);
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_detect_agents_handles_non_ascii_windows_profile() {
+    let fixture = Fixture::new();
+    let home = fixture.0.join("cbm-用户-profile");
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+    with_test_env(&[], || {
+        assert!(detect_agents(home.to_str().unwrap()).cursor)
+    });
+}
+
+#[test]
+fn cli_detect_client_non_install_control_issue1167_1180() {
+    let fixture = Fixture::new();
+    fixture.directory(".local/share/opencode-other");
+    fixture.directory(".claude-other");
+    fixture.file("claude.json");
+    fixture.directory("AppData/Local/hermes-other");
+    let clients = fixture.scan();
+    assert!(!clients.claude_code && !clients.opencode && !clients.hermes);
+}
