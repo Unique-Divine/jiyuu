@@ -1,27 +1,11 @@
 //! Ownership checks use the same snapshot passed to the conditional editors.
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::CString;
 
 use crate::config_json_like;
+use crate::config_text_edit::{self as text, Write};
 
 use super::registry::{AgentClientId, AgentEdit, trim_scalar};
 use super::registry_json;
-
-unsafe extern "C" {
-    fn cbm_text_write_owned_document_if_unchanged(
-        path: *const c_char,
-        updated: *const c_char,
-        old: *const c_char,
-        len: usize,
-    ) -> c_int;
-}
-
-fn status(value: c_int) -> AgentEdit {
-    if value == 0 {
-        AgentEdit::Ok
-    } else {
-        AgentEdit::Error
-    }
-}
 
 fn read(path: &CString) -> Result<Option<Vec<u8>>, AgentEdit> {
     config_json_like::read_document(path).map_err(|_| AgentEdit::Error)
@@ -188,17 +172,18 @@ fn continue_edit(
     let Some(updated) = continue_update(document, binary, remove)? else {
         return Ok(AgentEdit::Ok);
     };
-    let updated = CString::new(updated).map_err(|_| AgentEdit::Error)?;
-    // SAFETY: the original byte snapshot and terminated strings are readable.
-    let rc = unsafe {
-        cbm_text_write_owned_document_if_unchanged(
-            path.as_ptr(),
-            updated.as_ptr(),
-            old.as_ptr().cast(),
-            old.len(),
+    let result = text::config_path(path.as_bytes()).and_then(|path| {
+        text::write_document(
+            path,
+            updated.as_bytes(),
+            Write::IfUnchanged(Some(&old)),
         )
-    };
-    Ok(status(rc))
+    });
+    Ok(if result.is_ok() {
+        AgentEdit::Ok
+    } else {
+        AgentEdit::Error
+    })
 }
 
 pub(super) fn edit(

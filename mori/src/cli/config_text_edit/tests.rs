@@ -186,9 +186,6 @@ fn conditional_create_and_exact_migration_use_byte_snapshots() {
         write_document(path, current, Write::IfUnchanged(Some(released[0])))
             .is_err()
     );
-    assert!(write_document(path, current, Write::Create).is_err());
-    write_document(path, released[1], Write::Ensure).unwrap();
-    assert!(write_document(path, current, Write::Ensure).is_err());
     assert_eq!(
         document_status(path, current, released).unwrap(),
         Ownership::Owned
@@ -220,8 +217,6 @@ fn conditional_create_and_exact_migration_use_byte_snapshots() {
         remove_document(path, current, released).unwrap(),
         Ownership::Owned
     );
-    write_document(path, current, Write::Create).unwrap();
-    assert_eq!(fs::read(path).unwrap(), current);
 }
 
 #[test]
@@ -770,6 +765,8 @@ fn managed_block_status_reports_foreign_module() {
     assert!(Markers::new(b"same", b"same").is_err());
 }
 
+// The create-only and ensure write modes of the C case had no Rust caller
+// and went with the C ABI.
 // C: config_text_owned_document_write_remove_exact_only
 #[test]
 fn owned_document_write_remove_exact_only() {
@@ -780,22 +777,11 @@ fn owned_document_write_remove_exact_only() {
     let remove = || remove_document(path, owned, &[]).unwrap();
 
     write_owned(path, owned).unwrap();
-    assert!(write_document(path, owned, Write::Create).is_err());
-    write_document(path, owned, Write::Ensure).unwrap();
     assert_eq!(fs::read(path).unwrap(), owned);
-    write_owned(path, owned).unwrap();
     fs::write(path, user).unwrap();
-    assert!(write_document(path, owned, Write::Ensure).is_err());
     assert_eq!(remove(), Ownership::Foreign);
     assert_eq!(fs::read(path).unwrap(), user);
     write_owned(path, owned).unwrap();
-    assert_eq!(remove(), Ownership::Owned);
-    assert!(!path.exists());
-    write_document(path, owned, Write::Ensure).unwrap();
-    assert_eq!(fs::read(path).unwrap(), owned);
-    assert_eq!(remove(), Ownership::Owned);
-    write_document(path, owned, Write::Create).unwrap();
-    assert_eq!(fs::read(path).unwrap(), owned);
     assert_eq!(remove(), Ownership::Owned);
     assert_eq!(remove(), Ownership::Owned);
 }

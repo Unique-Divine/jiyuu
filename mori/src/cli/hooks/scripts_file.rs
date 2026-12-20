@@ -1,8 +1,9 @@
 //! Writing and removing the owned hook scripts.
 
 use std::ffi::{CString, c_char, c_int, c_uint};
+use std::path::Path;
 
-use crate::config_text_edit;
+use crate::config_text_edit as text_edit;
 
 use super::super::command::claude_config_dir;
 use super::super::{
@@ -45,6 +46,10 @@ fn ensure_parent_dir(path: &str) -> HookResult {
     }
 }
 
+fn file(path: &str) -> std::io::Result<&Path> {
+    text_edit::config_path(path.as_bytes())
+}
+
 fn bytes<'a>(texts: &'a [&'a str]) -> Vec<&'a [u8]> {
     texts.iter().map(|text| text.as_bytes()).collect()
 }
@@ -57,13 +62,16 @@ pub fn write_owned_hook_script(
     script: &str,
     legacy: &[&str],
 ) -> bool {
-    config_text_edit::migrate_owned_document_mode(
-        path,
-        script.as_bytes(),
-        &bytes(legacy),
-        SCRIPT_MODE,
-    )
-    .unwrap_or(false)
+    file(path)
+        .and_then(|file| {
+            text_edit::migrate(
+                file,
+                script.as_bytes(),
+                &bytes(legacy),
+                Some(SCRIPT_MODE),
+            )
+        })
+        .is_ok_and(|ownership| ownership == text_edit::Ownership::Owned)
 }
 
 /// Delete `path` when its bytes are `current` or one of `released`.
@@ -72,13 +80,11 @@ pub fn remove_owned_hook_script(
     current: &str,
     released: &[&str],
 ) -> HookResult<Ownership> {
-    match config_text_edit::remove_owned_document_any(
-        path,
-        current.as_bytes(),
-        &bytes(released),
-    ) {
-        Ok(true) => Ok(Ownership::Owned),
-        Ok(false) => Ok(Ownership::Foreign),
+    match file(path).and_then(|file| {
+        text_edit::remove_document(file, current.as_bytes(), &bytes(released))
+    }) {
+        Ok(text_edit::Ownership::Owned) => Ok(Ownership::Owned),
+        Ok(text_edit::Ownership::Foreign) => Ok(Ownership::Foreign),
         Err(_) => Err(HookError),
     }
 }
@@ -159,12 +165,16 @@ pub fn hook_script_write_would_succeed(
             released_hook_scripts(script, binary_path)
         });
         let released: Vec<&str> = released.iter().map(String::as_str).collect();
-        config_text_edit::owned_document_status(
-            &script_path,
-            text.as_bytes(),
-            &bytes(&released),
-        )
-        .map_err(|_| HookError)
+        file(&script_path)
+            .and_then(|file| {
+                text_edit::document_status(
+                    file,
+                    text.as_bytes(),
+                    &bytes(&released),
+                )
+            })
+            .map(|ownership| ownership == text_edit::Ownership::Owned)
+            .map_err(|_| HookError)
     };
     check().unwrap_or(false)
 }
