@@ -1139,153 +1139,22 @@ static int run_cli(int argc, char **argv, cbm_project_lock_manager_t *project_lo
 
 /* ── Help ───────────────────────────────────────────────────────── */
 
+extern void cbm_rust_print_help(const char *version, const char *tools, FILE *out);
+
 static void print_help(void) {
-    printf("mori %s\n\n", CBM_VERSION);
-    printf("Usage:\n");
-    printf("  mori              Run the mori-graph MCP server on stdio\n");
-    printf("  mori cli [--quiet] [--progress] [--verbose] [--json] <tool> "
-           "[args]\n");
-    printf("                                      Run one tool locally, then exit\n");
-    printf("  mori install [--dry-run]\n");
-    printf("                                      Register this binary as the mori-graph\n");
-    printf("                                      MCP server for Claude Code and Codex\n");
-    printf("  mori uninstall [-y|-n] [--dry-run] [--delete-indexes]\n");
-    printf("                                      Remove configs written by older installs\n");
-    printf("  mori update       Print the upgrade steps (mise and mori/v* releases)\n");
-    printf("  mori config <list|get|set|reset>\n");
-    printf("  mori daemon <start|stop|status>\n");
-    printf("                                      start keeps a daemon warm: CLI calls skip\n");
-    printf("                                      the per-command start-up, and hooks add\n");
-    printf("                                      graph context only while a daemon runs\n");
-    printf("  mori --version    Print version\n");
-    printf("  mori --help       Print this help\n");
-    printf("\nCLI output options:\n");
-    printf("  --quiet       Show errors only; disable automatic terminal progress\n");
-    printf("  --progress    Show lifecycle progress even with redirected stderr\n");
-    printf("  --verbose     Include informational diagnostics\n");
-    printf("  --json        Print the raw MCP result envelope\n");
-    printf("  --quiet cannot be combined with --progress or outer --verbose.\n");
-    printf("\nUI options:\n");
-    printf("  --ui=true    Enable HTTP graph visualization (persisted)\n");
-    printf("  --ui=false   Disable HTTP graph visualization (persisted)\n");
-    printf("  --port=N     Set UI port (default 9749, persisted)\n");
-    printf("  --tool-profile=analysis|scout  Expose a restricted inspection surface\n");
-    /* Rendered from the MCP tool registry: a hand-maintained copy here
-     * omitted check_index_coverage (#1361) and could silently drift again. */
-    char *tools_help = cbm_mcp_tools_help_list();
-    if (tools_help) {
-        printf("\n%s", tools_help);
-        free(tools_help);
-    }
+    char *tools = cbm_mcp_tools_help_list();
+    cbm_rust_print_help(CBM_VERSION, tools, stdout);
+    free(tools);
 }
 
 /* ── Main ───────────────────────────────────────────────────────── */
 
 /* Try to handle a subcommand (cli/install/uninstall/update/config/--version/--help).
  * Returns -1 if no subcommand matched, otherwise the exit code. */
-/* `allow-root [--approve-sensitive | --approve-broad] <path>` — record an
- * indexing root.
- *
- * Enrollment lives here, in a command a person types, and deliberately nowhere
- * else: the whole point of the grant store is that neither an indexed repository
- * nor a tool caller can widen its own boundary. A confirmation delivered through
- * the MCP surface would be answered by the same agent that may have been
- * influenced, so it would not be a human decision at all. --approve-broad is the
- * same kind of record for one exact root refused as too broad ("/work", "/app"),
- * so it is listed, revocable and seen identically by stdio and daemon sessions. */
+extern int cbm_rust_allow_root(int argc, char **argv, FILE *out, FILE *err);
+
 static int main_run_allow_root(int argc, char **argv) {
-    const char *path = NULL;
-    bool approve_sensitive = false;
-    bool approve_broad = false;
-    bool list_only = false;
-    bool approve_manifest = false;
-    for (int i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "--approve-sensitive") == 0) {
-            approve_sensitive = true;
-        } else if (strcmp(argv[i], "--approve-broad") == 0) {
-            approve_broad = true;
-        } else if (strcmp(argv[i], "--list") == 0) {
-            list_only = true;
-        } else if (strcmp(argv[i], "--approve-manifest") == 0) {
-            approve_manifest = true;
-        } else if (argv[i][0] == '-') {
-            (void)fprintf(stderr, "error: unknown option: %s\n", argv[i]);
-            return EXIT_FAILURE;
-        } else if (!path) {
-            path = argv[i];
-        } else {
-            (void)fprintf(stderr, "error: only one path may be given\n");
-            return EXIT_FAILURE;
-        }
-    }
-
-    const char *cache_dir = cbm_workspace_cache_dir();
-    if (!cache_dir || !cache_dir[0]) {
-        (void)fprintf(stderr, "error: cache directory could not be resolved\n");
-        return EXIT_FAILURE;
-    }
-
-    if (list_only || !path) {
-        char listing[CBM_SZ_8K];
-        if (cbm_workspace_grant_list(cache_dir, listing, sizeof(listing))) {
-            printf("allowed roots:\n%s", listing);
-        } else {
-            printf("no allowed roots recorded — indexing is unconfined apart from the "
-                   "always-refused roots (see docs/CONFIGURATION.md)\n");
-        }
-        if (!path && !list_only) {
-            (void)fprintf(stderr, "usage: mori allow-root [--approve-sensitive | "
-                                  "--approve-broad] <path>\n"
-                                  "       mori allow-root --approve-manifest <project>\n"
-                                  "       mori allow-root --list\n");
-            return EXIT_FAILURE;
-        }
-        return 0;
-    }
-
-    if (approve_manifest) {
-        /* Approve the manifest a project ships, keyed to its current content. The
-         * file only ever requests; this is the human action that grants. */
-        char canonical_project[CBM_PATH_MAX];
-        if (!cbm_canonical_path(path, canonical_project, sizeof(canonical_project))) {
-            (void)fprintf(stderr, "error: cannot resolve path: %s\n", path);
-            return EXIT_FAILURE;
-        }
-        char merr[CBM_SZ_1K];
-        if (!cbm_workspace_manifest_approve(cache_dir, cbm_workspace_home_dir(), canonical_project,
-                                            merr, sizeof(merr))) {
-            (void)fprintf(stderr, "refused: %s\n", merr[0] ? merr : "manifest not approvable");
-            return EXIT_FAILURE;
-        }
-        printf("manifest approved for %s\n", canonical_project);
-        printf("note: editing %s lapses this approval and it must be granted again.\n",
-               CBM_WS_MANIFEST_NAME);
-        return 0;
-    }
-
-    /* Canonicalize before recording: the policy is defined over resolved paths,
-     * and a grant stored as a symlink would not match the resolved repo path the
-     * indexer later presents. */
-    char canonical[CBM_PATH_MAX];
-    if (!cbm_canonical_path(path, canonical, sizeof(canonical))) {
-        (void)fprintf(stderr, "error: cannot resolve path: %s\n", path);
-        return EXIT_FAILURE;
-    }
-    if (!cbm_is_dir(canonical)) {
-        (void)fprintf(stderr, "error: not a directory: %s\n", canonical);
-        return EXIT_FAILURE;
-    }
-
-    char err[CBM_SZ_1K];
-    if (!cbm_workspace_grant_add(cache_dir, cbm_workspace_home_dir(), canonical, approve_sensitive,
-                                 approve_broad, err, sizeof(err))) {
-        (void)fprintf(stderr, "refused: %s\n", err[0] ? err : "not an allowable root");
-        return EXIT_FAILURE;
-    }
-    printf("allowed root recorded: %s\n", canonical);
-    printf("note: with at least one root recorded, indexing is now confined to the "
-           "recorded roots.\n");
-    return 0;
+    return cbm_rust_allow_root(argc, argv, stdout, stderr);
 }
 
 /* Keep the values in sync with Subcommand in src/cli/startup.rs. */
