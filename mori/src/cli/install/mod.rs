@@ -9,3 +9,4 @@ mod exit_status;
 mod indexes;
 mod plan;
 mod prompt;
+mod windows_path;
