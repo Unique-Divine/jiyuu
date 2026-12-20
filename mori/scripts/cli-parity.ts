@@ -129,6 +129,13 @@ const PID = /\b(pid:? )\d+/g
 // differs between any two builds.
 const BUILD_FINGERPRINT = /(\bbuild: \S+ \()[0-9a-f]{12}(?=\.\.\.\))/g
 
+// `uninstall` appends its steps to logs/activation-events.ndjson in the
+// cache directory, with its process id, the Unix time and a hash of the
+// executable.
+const EVENT_PID = /("requester_pid":)\d+/g
+const EVENT_TIME = /("timestamp_unix_s":)\d+/g
+const EVENT_BUILD = /("source_build":")[0-9a-f]{64}(?=")/g
+
 export const SIDE_TOKEN = "<SIDE>"
 
 function escapeRegExp(text: string): string {
@@ -161,6 +168,9 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   out = out.replace(ELAPSED_FIELD, "$1<MS>")
   out = out.replace(PID, "$1<PID>")
   out = out.replace(BUILD_FINGERPRINT, "$1<FINGERPRINT>")
+  out = out.replace(EVENT_PID, "$1<PID>")
+  out = out.replace(EVENT_TIME, "$1<TIME>")
+  out = out.replace(EVENT_BUILD, "$1<FINGERPRINT>")
   return out
 }
 
@@ -496,6 +506,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     ...cliUsageCases(),
     ...daemonCases(),
     ...installCases(),
+    ...uninstallCases(),
   ]
 }
 
@@ -808,6 +819,432 @@ function installCases(): Invocation[] {
             path: "home/.claude.json",
             content: JSON.stringify(foreign) + "\n",
           },
+        ],
+      },
+    ]),
+  ]
+}
+
+const LEGACY_KEY = "codebase-memory-mcp"
+const LEGACY_BIN = `<SIDE>/home/.local/bin/${LEGACY_KEY}`
+
+// A scratch HOME as older codebase-memory-mcp installs left it, for every
+// client `uninstall` knows: the marker each client is detected by, its MCP
+// entry in the shape the installer wrote, managed instruction blocks, and
+// the old binary. Every config also holds an entry or text of the user's
+// own, which uninstall must keep. Skill files, agent profiles and hook
+// scripts are matched against the installer's full text, so the seed holds
+// edited copies, which uninstall keeps as well.
+export function legacyInstallSeed(): SeedEntry[] {
+  const seed: SeedEntry[] = []
+  const file = (path: string, content: string, mode?: number) =>
+    seed.push({ path: `home/${path}`, content, mode })
+  const json = (path: string, value: unknown) =>
+    file(path, JSON.stringify(value, null, 2) + "\n")
+  // An MCP config: our entry and another server's below `section`.
+  const mcp = (path: string, section: string[], entry: unknown) => {
+    const servers = { other: { command: "other-server" }, [LEGACY_KEY]: entry }
+    json(
+      path,
+      section.reduceRight<unknown>((inner, key) => ({ [key]: inner }), servers),
+    )
+  }
+  const instructions = (path: string) =>
+    file(
+      path,
+      "# My Notes\n\nKeep this line.\n\n" +
+        `<!-- ${LEGACY_KEY}:start -->\nUse the code graph first.\n` +
+        `<!-- ${LEGACY_KEY}:end -->\n\nAnd this one.\n`,
+    )
+  const skill = (dir: string) =>
+    file(`${dir}/codebase-memory/SKILL.md`, "# Edited by the user\n")
+  const tomlBlock = (extra = "") =>
+    `# >>> ${LEGACY_KEY} MCP >>>\n[mcp_servers.${LEGACY_KEY}]\n` +
+    `command = "${LEGACY_BIN}"\nargs = []\n${extra}` +
+    `# <<< ${LEGACY_KEY} MCP <<<\n`
+
+  const standard = { command: LEGACY_BIN, args: [] }
+  const typed = (type: string) => ({ ...standard, type })
+  const localArray = { command: [LEGACY_BIN], type: "local" }
+
+  file(`.local/bin/${LEGACY_KEY}`, "#!/bin/sh\nexit 0\n", 0o755)
+  file(".local/bin/install.sh", "#!/bin/sh\nexit 0\n", 0o755)
+  // Aider has no config directory; it is detected by its program.
+  file(".local/bin/aider", "#!/bin/sh\nexit 0\n", 0o755)
+
+  // Claude Code
+  mcp(".claude.json", ["mcpServers"], standard)
+  mcp(".claude/.mcp.json", ["mcpServers"], standard)
+  const hook = (command: string) => ({ type: "command", command })
+  json(".claude/settings.json", {
+    model: "opus",
+    hooks: {
+      PreToolUse: [
+        { matcher: "Bash", hooks: [hook("~/bin/my-own-hook")] },
+        {
+          matcher: "Grep|Glob|Bash",
+          hooks: [hook("~/.claude/hooks/cbm-code-discovery-gate")],
+        },
+      ],
+    },
+  })
+  skill(".claude/skills")
+  file(".claude/agents/codebase-memory.md", "# Edited by the user\n")
+
+  // Codex
+  file(
+    ".codex/config.toml",
+    'model = "gpt-5"\n\n' +
+      tomlBlock('env_vars = ["CBM_CACHE_DIR", "CBM_RUNTIME_DIR"]\n') +
+      '\n[mcp_servers.other]\ncommand = "other-server"\n',
+  )
+  instructions(".codex/AGENTS.md")
+  skill(".codex/skills")
+
+  // Gemini CLI and Antigravity share GEMINI.md.
+  mcp(".gemini/settings.json", ["mcpServers"], standard)
+  instructions(".gemini/GEMINI.md")
+  mcp(".gemini/config/mcp_config.json", ["mcpServers"], standard)
+  json(".gemini/antigravity-cli/settings.json", { hooks: {} })
+
+  // OpenCode
+  mcp(".config/opencode/opencode.json", ["mcp"], localArray)
+  instructions(".config/opencode/AGENTS.md")
+  skill(".config/opencode/skills")
+
+  // Aider
+  file(".aider.conf.yml", "read:\n  - <SIDE>/home/CONVENTIONS.md\n")
+  instructions("CONVENTIONS.md")
+
+  // Zed, OpenHands and Warp share ~/.agents/skills.
+  mcp(".config/zed/settings.json", ["context_servers"], standard)
+  instructions(".config/zed/AGENTS.md")
+  skill(".agents/skills")
+
+  // KiloCode, with the config of its VS Code extension era.
+  const kiloRules = "<SIDE>/home/.config/kilo/rules/codebase-memory-mcp.md"
+  json(".config/kilo/kilo.jsonc", {
+    instructions: ["~/notes.md", kiloRules],
+    mcp: { other: { command: ["other-server"] }, [LEGACY_KEY]: localArray },
+  })
+  instructions(".config/kilo/rules/codebase-memory-mcp.md")
+  mcp(
+    ".config/Code/User/globalStorage/kilocode.kilo-code/settings/" +
+      "mcp_settings.json",
+    ["mcpServers"],
+    standard,
+  )
+  instructions(".kilocode/rules/codebase-memory-mcp.md")
+
+  // VS Code and Copilot
+  mcp(".config/Code/User/mcp.json", ["servers"], typed("stdio"))
+  mcp(".copilot/mcp-config.json", ["mcpServers"], typed("local"))
+  instructions(".copilot/copilot-instructions.md")
+  skill(".copilot/skills")
+
+  // An entry under our name that starts another program is not ours.
+  mcp(".cursor/mcp.json", ["mcpServers"], {
+    command: "/opt/other/codebase-memory-mcp",
+    args: [],
+  })
+  skill(".cursor/skills")
+
+  mcp(".codeium/windsurf/mcp_config.json", ["mcpServers"], standard)
+  instructions(".codeium/windsurf/memories/global_rules.md")
+
+  // OpenClaw
+  mcp(".openclaw/openclaw.json", ["mcp", "servers"], standard)
+  instructions(".openclaw/workspace/AGENTS.md")
+  instructions(".openclaw/workspace/TOOLS.md")
+
+  mcp(".kiro/settings/mcp.json", ["mcpServers"], standard)
+  instructions(".kiro/steering/codebase-memory.md")
+  skill(".kiro/skills")
+
+  // Junie holds one entry per tool profile.
+  json(".junie/mcp/mcp.json", {
+    mcpServers: {
+      other: { command: "other-server" },
+      [LEGACY_KEY]: standard,
+      "codebase-memory-analysis": {
+        command: LEGACY_BIN,
+        args: ["--tool-profile=analysis"],
+      },
+      "codebase-memory-scout": {
+        command: LEGACY_BIN,
+        args: ["--tool-profile=scout"],
+      },
+    },
+  })
+  skill(".junie/skills")
+
+  file(
+    ".hermes/config.yaml",
+    "model: default\nmcp_servers:\n  other:\n    command: other-server\n" +
+      `  ${LEGACY_KEY}:\n    command: "${LEGACY_BIN}"\n`,
+  )
+  skill(".hermes/skills")
+
+  mcp(".openhands/mcp.json", ["mcpServers"], standard)
+
+  mcp(".augment/settings.json", ["mcpServers"], standard)
+  instructions(".augment/rules/codebase-memory.md")
+
+  // Cline, as a CLI and as an editor extension.
+  mcp(".cline/mcp.json", ["mcpServers"], standard)
+  instructions(".cline/rules/codebase-memory-mcp.md")
+  skill(".cline/skills")
+
+  seed.push({ path: "home/.warp" })
+
+  mcp(".qwen/settings.json", ["mcpServers"], standard)
+  instructions(".qwen/QWEN.md")
+  skill(".qwen/skills")
+
+  mcp(".factory/mcp.json", ["mcpServers"], typed("stdio"))
+  instructions(".factory/AGENTS.md")
+  skill(".factory/skills")
+
+  mcp(".config/crush/crush.json", ["mcp"], typed("stdio"))
+  instructions(".config/crush/codebase-memory.md")
+  instructions(".config/crush/CRUSH.md")
+
+  file(
+    ".config/goose/config.yaml",
+    "extensions:\n  other:\n    name: other\n    type: stdio\n" +
+      `  ${LEGACY_KEY}:\n    name: ${LEGACY_KEY}\n    type: stdio\n` +
+      `    cmd: "${LEGACY_BIN}"\n    args: []\n    enabled: true\n`,
+  )
+  instructions(".config/goose/.goosehints")
+
+  file(
+    ".vibe/config.toml",
+    'active_model = "devstral"\n\n[[mcp_servers]]\nname = "other"\n' +
+      'transport = "stdio"\ncommand = "other-server"\nargs = []\n\n' +
+      `[[mcp_servers]]\nname = "${LEGACY_KEY}"\ntransport = "stdio"\n` +
+      `command = "${LEGACY_BIN}"\nargs = []\n`,
+  )
+  instructions(".vibe/AGENTS.md")
+  skill(".vibe/skills")
+
+  file(".grok/config.toml", 'model = "grok"\n\n' + tomlBlock())
+  instructions(".grok/rules/codebase-memory.md")
+  skill(".grok/skills")
+
+  // The clients of the agent registry.
+  mcp(".qoder/settings.json", ["mcpServers"], standard)
+  skill(".qoder/skills")
+  mcp(".kimi-code/mcp.json", ["mcpServers"], standard)
+  instructions(".kimi-code/AGENTS.md")
+  skill(".kimi-code/skills")
+  mcp(".gitlab/duo/mcp.json", ["mcpServers"], typed("stdio"))
+  mcp(".rovodev/mcp.json", ["mcpServers"], {
+    ...standard,
+    transport: "stdio",
+  })
+  instructions(".rovodev/AGENTS.md")
+  skill(".rovodev/skills")
+  // Amp keeps the entry at the top level of a file beside its skill.
+  mcp(".config/agents/skills/codebase-memory/mcp.json", [], standard)
+  instructions(".config/amp/AGENTS.md")
+  skill(".config/agents/skills")
+  mcp(".config/devin/config.json", ["mcpServers"], standard)
+  instructions(".config/devin/AGENTS.md")
+  skill(".config/devin/skills")
+  // An entry the user added a key to is reported and kept.
+  mcp(".tabnine/mcp_servers.json", ["mcpServers"], {
+    ...standard,
+    env: { CBM_CACHE_DIR: "/data/cbm" },
+  })
+  file(
+    ".continue/config.yaml",
+    "name: local\nmcpServers:\n  - name: other\n    command: other-server\n" +
+      `  - name: ${LEGACY_KEY}\n    command: "${LEGACY_BIN}"\n    args: []\n`,
+  )
+  mcp(".aws/amazonq/default.json", ["mcpServers"], standard)
+  mcp(".codebuddy/.mcp.json", ["mcpServers"], standard)
+  instructions(".codebuddy/CODEBUDDY.md")
+  skill(".codebuddy/skills")
+  mcp(".bob/mcp.json", ["mcpServers"], standard)
+  mcp(".bob/mcp_settings.json", ["mcpServers"], standard)
+  instructions(".bob/rules/codebase-memory.md")
+  skill(".bob/skills")
+  mcp(".pochi/config.jsonc", ["mcp"], standard)
+  instructions(".pochi/README.pochi.md")
+  skill(".pochi/skills")
+  instructions(".pi/agent/AGENTS.md")
+  skill(".pi/agent/skills")
+  mcp(".omp/agent/mcp.json", ["mcpServers"], typed("stdio"))
+  skill(".omp/agent/skills")
+  mcp(".agentty/mcp.json", ["mcpServers"], standard)
+  skill(".agentty/skills")
+  return seed
+}
+
+// `uninstall` over the seeded HOME, one scope per flag set because each run
+// changes the files. The cache holds one project index and its ADR sidecar,
+// which only --delete-indexes removes, and the cache tree is compared too.
+function uninstallCases(): Invocation[] {
+  const uninstall = (name: string, args: string[], expect: Expectation) => ({
+    name: `uninstall ${name}`,
+    args: ["uninstall", ...args],
+    expect,
+  })
+  const seed: SeedEntry[] = [
+    { path: "bin" },
+    ...legacyInstallSeed(),
+    { path: "cache/work-project.db", content: "index\n" },
+    { path: "cache/work-project.db.adr.db", content: "decisions\n" },
+  ]
+  const shared = { ...NO_AGENTS_ON_PATH, trees: ["home", "cache"] }
+  const done = "Uninstall complete."
+  const dryRun = "(dry-run \u2014 no files were modified)"
+  const found = "Found 1 index(es):"
+  const kept = "Indexes kept in <SIDE>/cache."
+  const removedBinary = `Removed ${LEGACY_BIN}`
+  const preserved =
+    "  mcp: preserved modified or foreign entry in " +
+    "<SIDE>/home/.tabnine/mcp_servers.json"
+  // One line per client, so a client the seed stops reaching fails the case.
+  const clients = [
+    "\n  removed PreToolUse + SessionStart + SubagentStart hooks\n",
+    "Codex CLI: removed MCP config entry",
+    "Gemini CLI: removed MCP config + hooks + instructions",
+    "OpenCode: removed MCP config entry",
+    "Antigravity: removed MCP config entry",
+    "Aider: removed instructions + loader reference",
+    "Zed: removed MCP config entry",
+    "KiloCode: removed MCP config + instruction reference",
+    "VS Code: removed MCP config entry",
+    "Cursor: removed MCP config entry",
+    "Windsurf: removed MCP config entry",
+    "OpenClaw: removed MCP config entry",
+    "Kiro: removed MCP config entry",
+    "Junie: removed MCP config entry",
+    "Hermes: removed MCP config entry",
+    "OpenHands: removed MCP config entry",
+    "Augment/Auggie: removed MCP config entry",
+    "Cline: removed MCP config entry",
+    "Cline IDE: removed MCP config entry",
+    "\n  Warp skill: ",
+    "Qwen Code: removed MCP config entry",
+    "Copilot CLI: removed MCP config entry",
+    "Factory Droid: removed MCP config entry",
+    "Crush: removed MCP config entry",
+    "Goose: removed MCP config entry",
+    "Mistral Vibe: removed MCP config entry",
+    "Grok Build: removed MCP config entry",
+    ...[
+      "Qoder CLI",
+      "Kimi Code CLI",
+      "GitLab Duo CLI",
+      "Rovo Dev CLI",
+      "Amp",
+      "Devin CLI / Local",
+      "Tabnine",
+      "Continue / cn",
+      "Amazon Q Developer IDE",
+      "CodeBuddy Code CLI",
+      "IBM Bob IDE",
+      "IBM Bob Shell",
+      "Pochi",
+      "Pi",
+      "Oh My Pi (omp)",
+      "agentty",
+    ].map((name) => `\n${name}:\n`),
+  ]
+  const over = (scope: string, cases: Invocation[]) =>
+    scoped(
+      scope,
+      shared,
+      cases.map((inv, i) => (i === 0 ? { ...inv, seed } : inv)),
+    )
+  return [
+    ...scoped("uninstall-empty", shared, [
+      {
+        ...uninstall(
+          "--help",
+          ["--help"],
+          ok("Usage: mori uninstall [options]"),
+        ),
+        seed: [{ path: "bin" }],
+      },
+      uninstall(
+        "unknown option",
+        ["-y", "--bogus"],
+        fails("error: unknown uninstall option: --bogus"),
+      ),
+      uninstall(
+        "--dir without a path",
+        ["--dir"],
+        fails("error: --dir requires a non-empty path"),
+      ),
+      uninstall("-y with nothing installed", ["-y"], ok(done)),
+    ]),
+    ...over("uninstall-dry-run", [
+      uninstall(
+        "--dry-run",
+        ["--dry-run"],
+        ok(...clients, found, kept, done, dryRun),
+      ),
+      uninstall(
+        "--dry-run --delete-indexes",
+        ["--dry-run", "--delete-indexes"],
+        ok(found, "(dry-run \u2014 indexes would be deleted)", done, dryRun),
+      ),
+    ]),
+    ...over("uninstall-yes", [
+      uninstall(
+        "-y",
+        ["-y"],
+        ok(...clients, preserved, found, kept, removedBinary, done),
+      ),
+      uninstall("-y a second time", ["-y"], ok(found, kept, done)),
+    ]),
+    ...over("uninstall-no", [
+      uninstall("-n", ["-n"], ok(...clients, found, kept, removedBinary, done)),
+    ]),
+    ...over("uninstall-delete-indexes", [
+      uninstall(
+        "-y --delete-indexes",
+        ["-y", "--delete-indexes"],
+        ok(...clients, found, "Removed 1 index(es).", removedBinary, done),
+      ),
+    ]),
+    ...over("uninstall-no-delete-indexes", [
+      uninstall(
+        "-n --delete-indexes",
+        ["-n", "--delete-indexes"],
+        ok(found, "Removed 1 index(es).", removedBinary, done),
+      ),
+    ]),
+    ...scoped("uninstall-custom-dir", shared, [
+      {
+        ...uninstall(
+          "--dir",
+          ["-y", "--dir=<SIDE>/home/tools"],
+          ok(`Removed <SIDE>/home/tools/${LEGACY_KEY}`, done),
+        ),
+        seed: [
+          { path: "bin" },
+          { path: `home/tools/${LEGACY_KEY}`, content: "old\n", mode: 0o755 },
+          {
+            path: `home/.local/bin/${LEGACY_KEY}`,
+            content: "kept\n",
+            mode: 0o755,
+          },
+        ],
+      },
+    ]),
+    ...scoped("uninstall-errors", shared, [
+      {
+        ...uninstall("-y over a config that does not parse", ["-y"], {
+          exit: 1,
+          stdout: ["Uninstall finished with errors"],
+        }),
+        seed: [
+          { path: "bin" },
+          { path: "home/.cursor/mcp.json", content: '{ "mcpServers": [\n' },
         ],
       },
     ]),

@@ -9,6 +9,7 @@ import {
   diffLines,
   hookPayload,
   invocations,
+  legacyInstallSeed,
   normalize,
   parseArgs,
   passed,
@@ -131,6 +132,20 @@ describe("normalize", () => {
     )
     expect(daemonPids(text)).toEqual([4242, 4242])
   })
+
+  test("replaces the varying fields of an activation event", () => {
+    const build =
+      "59c8c4fecc06f525ddc2f4aeede859ab3f227dd387e7fdcfcdd6bcee47ed13b2"
+    const event =
+      '{"phase":"requested","requester_pid":1448853,' +
+      `"timestamp_unix_s":1797760399,"source_build":"${build}",` +
+      '"daemon_active_clients":0}'
+    expect(normalize(event, CTX)).toBe(
+      '{"phase":"requested","requester_pid":<PID>,' +
+        '"timestamp_unix_s":<TIME>,"source_build":"<FINGERPRINT>",' +
+        '"daemon_active_clients":0}',
+    )
+  })
 })
 
 describe("diff and compare", () => {
@@ -212,6 +227,14 @@ describe("invocations", () => {
       "install-clients": 3,
       "install-new-files": 1,
       "install-foreign": 1,
+      "uninstall-empty": 4,
+      "uninstall-dry-run": 2,
+      "uninstall-yes": 2,
+      "uninstall-no": 1,
+      "uninstall-delete-indexes": 1,
+      "uninstall-no-delete-indexes": 1,
+      "uninstall-custom-dir": 1,
+      "uninstall-errors": 1,
     })
     expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
@@ -223,6 +246,21 @@ describe("invocations", () => {
         (inv) => !inv.scope && inv.expect.exit === 1,
       ),
     ).toHaveLength(5)
+  })
+
+  test("the legacy install seed is one well-formed file per path", () => {
+    const seed = legacyInstallSeed()
+    const paths = seed.map((entry) => entry.path)
+    expect(new Set(paths).size).toBe(paths.length)
+    expect(paths.every((path) => path.startsWith("home/"))).toBe(true)
+    const configs = seed.filter((entry) => /\.jsonc?$/.test(entry.path))
+    expect(configs.length).toBeGreaterThan(30)
+    for (const entry of configs) JSON.parse(entry.content!)
+    // The uninstaller owns an entry only when it starts the old binary.
+    const owned = seed.filter((entry) =>
+      entry.content?.includes("<SIDE>/home/.local/bin/codebase-memory-mcp"),
+    )
+    expect(owned.length).toBeGreaterThanOrEqual(40)
   })
 
   test("side environment holds only PATH and scratch dirs", () => {
