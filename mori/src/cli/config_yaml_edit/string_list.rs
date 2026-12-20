@@ -217,7 +217,7 @@ fn transform(data: &[u8], key: &[u8], item: &[u8], remove: bool) -> Edit {
     Ok(Change::Replace(out))
 }
 
-fn edit_item(
+pub(super) fn edit_item(
     path: &CStr,
     key: &[u8],
     item: &[u8],
