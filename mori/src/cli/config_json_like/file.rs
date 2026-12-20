@@ -22,41 +22,16 @@ pub(super) fn invalid_path() -> io::Error {
     )
 }
 
-// Layout from cli/config_edit_path.h. The C resolver keeps the opt-in roots
-// shared across every editor and owns the followed target's descriptors.
-#[repr(C)]
-pub(super) struct ConfigTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
+use crate::clients::config_path_ffi::{
+    ConfigTarget, cbm_config_edit_target_close, cbm_config_edit_target_open,
+};
+#[cfg(unix)]
+use crate::clients::config_path_ffi::{
+    cbm_config_edit_target_commit, cbm_config_edit_target_create_temp,
+    cbm_config_edit_target_unlink,
+};
 
 unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        target: *mut ConfigTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut ConfigTarget);
-
-    #[cfg(unix)]
-    fn cbm_config_edit_target_create_temp(
-        target: *const ConfigTarget,
-        name: *const c_char,
-        mode: c_uint,
-    ) -> c_int;
-    #[cfg(unix)]
-    fn cbm_config_edit_target_commit(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-    #[cfg(unix)]
-    fn cbm_config_edit_target_unlink(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-
     fn cbm_mkdir_p_ex(path: *const c_char, mode: c_int, policy: c_uint) -> bool;
 }
 

@@ -40,7 +40,7 @@ unsafe fn input_slice<'a, T>(value: *const T, len: usize) -> Result<&'a [T]> {
     Ok(unsafe { slice::from_raw_parts(value, len) })
 }
 
-fn valid_key(bytes: &[u8]) -> Result<&[u8]> {
+pub(super) fn valid_key(bytes: &[u8]) -> Result<&[u8]> {
     if bytes.len() > MAX_KEY_BYTES
         || std::str::from_utf8(bytes)
             .map_err(|_| Invalid)?
@@ -52,7 +52,7 @@ fn valid_key(bytes: &[u8]) -> Result<&[u8]> {
     Ok(bytes)
 }
 
-fn valid_string(bytes: &[u8]) -> Result<&[u8]> {
+pub(super) fn valid_string(bytes: &[u8]) -> Result<&[u8]> {
     if bytes.len() > MAX_BYTES {
         return Err(Invalid);
     }
@@ -60,10 +60,10 @@ fn valid_string(bytes: &[u8]) -> Result<&[u8]> {
     Ok(bytes)
 }
 
-struct Location<'a> {
-    file: &'a CStr,
-    path: Vec<&'a [u8]>,
-    key: &'a [u8],
+pub(super) struct Location<'a> {
+    pub(super) file: &'a CStr,
+    pub(super) path: Vec<&'a [u8]>,
+    pub(super) key: &'a [u8],
 }
 
 impl<'a> Location<'a> {
@@ -90,7 +90,11 @@ impl<'a> Location<'a> {
         Snapshot::read(self.file).map_err(|_| Invalid)
     }
 
-    fn edit(&self, operation: Edit<'_>, expected: Expected) -> Result<c_int> {
+    pub(super) fn edit(
+        &self,
+        operation: Edit<'_>,
+        expected: Expected,
+    ) -> Result<c_int> {
         let source = self.load()?;
         let bytes = source.content();
         if !expected.matches(bytes) {
@@ -111,7 +115,7 @@ impl<'a> Location<'a> {
 
 // Keep the pointer until after the length check. The C implementation only
 // reads expected_content when the snapshot has exactly expected_length bytes.
-enum Expected {
+pub(super) enum Expected {
     Any,
     Exact(*const c_char, usize),
 }
@@ -399,56 +403,65 @@ pub struct ObjectField {
     flags: c_uint,
 }
 
-const STRING: c_uint = 0;
-const EMPTY_ARRAY: c_uint = 1;
-const SINGLE_STRING_ARRAY: c_uint = 2;
-const LITERAL: c_uint = 3;
-const REQUIRED: c_uint = 1;
-const CAPTURE: c_uint = 2;
+pub(super) const STRING: c_uint = 0;
+pub(super) const EMPTY_ARRAY: c_uint = 1;
+pub(super) const SINGLE_STRING_ARRAY: c_uint = 2;
+pub(super) const LITERAL: c_uint = 3;
+pub(super) const REQUIRED: c_uint = 1;
+pub(super) const CAPTURE: c_uint = 2;
 
-const MATCH: c_int = 0;
-const MISSING: c_int = 1;
-const MISMATCH: c_int = 2;
-const MATCH_WITH_EXTRAS: c_int = 3;
+pub(super) const MATCH: c_int = 0;
+pub(super) const MISSING: c_int = 1;
+pub(super) const MISMATCH: c_int = 2;
+pub(super) const MATCH_WITH_EXTRAS: c_int = 3;
 
-struct Field<'a> {
-    key: &'a [u8],
-    shape: c_uint,
-    expected: Option<&'a [u8]>,
-    flags: c_uint,
+pub(super) struct Field<'a> {
+    pub(super) key: &'a [u8],
+    pub(super) shape: c_uint,
+    pub(super) expected: Option<&'a [u8]>,
+    pub(super) flags: c_uint,
 }
 
-fn nonempty(bytes: &[u8]) -> Result<&[u8]> {
+pub(super) fn nonempty(bytes: &[u8]) -> Result<&[u8]> {
     (!bytes.is_empty()).then_some(bytes).ok_or(Invalid)
 }
 
 unsafe fn fields<'a>(raw: &[ObjectField]) -> Result<Vec<Field<'a>>> {
     let mut fields: Vec<Field<'_>> = Vec::new();
-    let mut captures = 0;
     for field in raw {
         // SAFETY: non-null field strings follow the ABI contract.
-        let key = nonempty(unsafe { text(field.key)? }.to_bytes())?;
+        let key = unsafe { text(field.key)? }.to_bytes();
         let expected = if field.expected.is_null() {
             None
         } else {
             Some(unsafe { text(field.expected)? }.to_bytes())
         };
-        let capture = field.flags & CAPTURE != 0;
-        if field.shape > LITERAL
-            || field.flags & !(REQUIRED | CAPTURE) != 0
-            || (capture && matches!(field.shape, EMPTY_ARRAY | LITERAL))
-            || (field.shape == LITERAL && expected.is_none())
-            || fields.iter().any(|prior| prior.key == key)
-        {
-            return Err(Invalid);
-        }
-        captures += usize::from(capture);
         fields.push(Field {
             key,
             shape: field.shape,
             expected,
             flags: field.flags,
         });
+    }
+    checked_fields(fields)
+}
+
+/// Field keys are non-empty and distinct, shapes and flags are known, and
+/// exactly one field captures its string.
+pub(super) fn checked_fields(fields: Vec<Field<'_>>) -> Result<Vec<Field<'_>>> {
+    let mut captures = 0;
+    for (index, field) in fields.iter().enumerate() {
+        nonempty(field.key)?;
+        let capture = field.flags & CAPTURE != 0;
+        if field.shape > LITERAL
+            || field.flags & !(REQUIRED | CAPTURE) != 0
+            || (capture && matches!(field.shape, EMPTY_ARRAY | LITERAL))
+            || (field.shape == LITERAL && field.expected.is_none())
+            || fields[..index].iter().any(|prior| prior.key == field.key)
+        {
+            return Err(Invalid);
+        }
+        captures += usize::from(capture);
     }
     (captures == 1).then_some(fields).ok_or(Invalid)
 }
@@ -476,7 +489,7 @@ fn field_value(raw: &[u8], shape: c_uint) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn match_object(
+pub(super) fn match_object(
     document: &[u8],
     path: &[&[u8]],
     entry: &[u8],
