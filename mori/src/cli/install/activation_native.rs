@@ -133,7 +133,6 @@ unsafe extern "C" {
         cap: usize,
     ) -> *mut FILE;
     fn cbm_daemon_ipc_validation_detail() -> *const c_char;
-    fn cbm_activation_transaction_refusal_note() -> *const c_char;
     fn cbm_log(level: c_int, message: *const c_char, ...);
     #[cfg(windows)]
     fn _commit(fd: c_int) -> c_int;
@@ -717,8 +716,7 @@ impl Coordination for Backend<'_> {
 }
 
 fn visible_diagnostic(diagnostic: Diagnostic) {
-    // SAFETY: the getter returns NULL or a NUL-terminated diagnostic string.
-    let note = owned_text(unsafe { cbm_activation_transaction_refusal_note() });
+    let note = crate::activation_transaction::refusal_note();
     // SAFETY: the getter returns NULL or a NUL-terminated diagnostic string.
     let detail = owned_text(unsafe { cbm_daemon_ipc_validation_detail() });
     eprintln!("{}", diagnostic.message(&note, &detail));

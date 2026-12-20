@@ -1,88 +1,64 @@
-//! The removal transaction backed by the activation transaction exports.
+//! The removal transaction the uninstall command runs.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::io::Write;
 use std::ptr::{null, null_mut};
 
 use super::Transaction;
+use crate::activation_transaction::{self, Status};
 
 unsafe extern "C" {
-    fn cbm_activation_transaction_stage_removal(
-        target: *const c_char,
-        out: *mut *mut c_void,
-    ) -> c_int;
-    fn cbm_activation_transaction_commit(
-        transaction: *mut c_void,
-        validator: *const c_void,
-        context: *mut c_void,
-    ) -> c_int;
-    fn cbm_activation_transaction_finalize(transaction: *mut c_void) -> c_int;
-    fn cbm_activation_transaction_close(transaction: *mut *mut c_void) -> c_int;
-    fn cbm_activation_transaction_deferred_path(
-        transaction: *const c_void,
-    ) -> *const c_char;
-    fn cbm_activation_transaction_status_message(status: c_int)
-    -> *const c_char;
     fn cbm_log(level: c_int, message: *const c_char, ...);
 }
 
-pub(in crate::install) struct Removal(*mut c_void);
+/// Holds the transaction until a close succeeds.
+pub(in crate::install) struct Removal(
+    Option<activation_transaction::Transaction>,
+);
 
 impl Removal {
     /// Stage removal of `target`. A refusal returns its status message.
     pub(in crate::install) fn stage(target: &CStr) -> Result<Self, String> {
-        let mut removal = Self(null_mut());
-        // SAFETY: `target` is NUL terminated and the out pointer is valid.
-        let status = unsafe {
-            cbm_activation_transaction_stage_removal(
-                target.as_ptr(),
-                &mut removal.0,
-            )
-        };
-        if status == super::OK && !removal.0.is_null() {
-            return Ok(removal);
+        activation_transaction::Transaction::stage_removal(target)
+            .map(|transaction| Self(Some(transaction)))
+            .map_err(|status| status.describe().to_owned())
+    }
+
+    fn run(
+        &mut self,
+        step: impl FnOnce(
+            &mut activation_transaction::Transaction,
+        ) -> Result<Status, Status>,
+    ) -> i32 {
+        match self.0.as_mut().map_or(Err(Status::InvalidArgument), step) {
+            Ok(status) | Err(status) => status as i32,
         }
-        // SAFETY: the export returns a static NUL-terminated message.
-        let message = unsafe {
-            CStr::from_ptr(cbm_activation_transaction_status_message(status))
-        };
-        // A refused stage can still hand back recovery state; release it.
-        removal.close();
-        Err(message.to_string_lossy().into_owned())
     }
 }
 
 impl Transaction for Removal {
     fn commit(&mut self) -> i32 {
-        // SAFETY: the handle came from stage and stays open until close.
-        unsafe { cbm_activation_transaction_commit(self.0, null(), null_mut()) }
+        self.run(|transaction| transaction.commit().map(|()| Status::Ok))
     }
 
     fn finalize(&mut self) -> i32 {
-        // SAFETY: the handle came from stage and stays open until close.
-        unsafe { cbm_activation_transaction_finalize(self.0) }
+        self.run(activation_transaction::Transaction::finalize)
     }
 
     fn deferred_path(&self) -> Option<String> {
-        // SAFETY: the export returns NULL or a string owned by the handle.
-        let path = unsafe { cbm_activation_transaction_deferred_path(self.0) };
-        if path.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null result is NUL terminated and outlives this call.
-        Some(
-            unsafe { CStr::from_ptr(path) }
-                .to_string_lossy()
-                .into_owned(),
-        )
+        let path = self.0.as_ref()?.deferred_path()?;
+        Some(path.to_string_lossy().into_owned())
     }
 
     fn close(&mut self) -> i32 {
-        if self.0.is_null() {
+        let Some(transaction) = self.0.as_mut() else {
             return super::OK;
+        };
+        if let Err(status) = transaction.close() {
+            return status as i32;
         }
-        // SAFETY: close frees the handle and clears it only on success.
-        unsafe { cbm_activation_transaction_close(&mut self.0) }
+        self.0 = None;
+        super::OK
     }
 }
 

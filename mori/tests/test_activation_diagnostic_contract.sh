@@ -77,7 +77,7 @@ helper = re.search(r"fn visible_diagnostic\((?:.|\n)*?\n\}\n", native)
 require(helper is not None, "visible_diagnostic() not found in activation_native.rs")
 body = helper.group(0) if helper else ""
 require(
-    "cbm_activation_transaction_refusal_note()" in body,
+    "activation_transaction::refusal_note()" in body,
     "visible_diagnostic() must pass the transaction refusal note (#1416)",
 )
 require(
