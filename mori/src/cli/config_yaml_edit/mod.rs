@@ -616,6 +616,58 @@ fn apply(path: &CStr, transform: impl FnOnce(&[u8]) -> Edit) -> Result<c_int> {
     }
 }
 
+/// `cbm_yaml_encode_double_quoted_scalar` for Rust callers.
+pub(crate) fn encode_double_quoted_scalar(value: &[u8]) -> Result<Vec<u8>> {
+    require(value.len() <= ITEM_MAX && !value.contains(&0))?;
+    validate_item(value)?;
+    let mut encoded = Vec::new();
+    quote(&mut encoded, value)?;
+    Ok(encoded)
+}
+
+/// `cbm_yaml_upsert_mapping_sequence_item` and its `remove` twin for Rust
+/// callers. Returns the C status: 0 edited or already so, 1 foreign.
+pub(crate) fn mapping_sequence_item(
+    path: &CStr,
+    sequence: &[&[u8]],
+    key: &[u8],
+    scalar: &[u8],
+    canonical: &[u8],
+    remove: bool,
+) -> Result<c_int> {
+    let within =
+        |bytes: &[u8], limit| bytes.len() <= limit && !bytes.contains(&0);
+    require(
+        (1..=PATH_DEPTH_MAX).contains(&sequence.len())
+            && sequence.iter().all(|part| within(part, KEY_MAX))
+            && within(key, KEY_MAX)
+            && within(scalar, ITEM_MAX)
+            && within(canonical, BLOCK_MAX),
+    )?;
+    match edit(path.as_ptr(), remove, |path| {
+        sequence::edit_item(path, sequence, key, scalar, canonical, remove)
+    }) {
+        -1 => Err(()),
+        status => Ok(status),
+    }
+}
+
+/// `cbm_yaml_remove_mapping_entry` for Rust callers.
+pub(crate) fn remove_mapping_entry(
+    path: &CStr,
+    section: &[u8],
+    key: &[u8],
+) -> Result<c_int> {
+    let within = |bytes: &[u8]| bytes.len() <= KEY_MAX && !bytes.contains(&0);
+    require(within(section) && within(key))?;
+    match edit(path.as_ptr(), true, |path| {
+        mapping::edit_entry(path, section, key, None, false, true)
+    }) {
+        -1 => Err(()),
+        status => Ok(status),
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_yaml_encode_double_quoted_scalar(
     value: *const c_char,

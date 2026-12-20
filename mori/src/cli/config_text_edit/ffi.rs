@@ -61,6 +61,42 @@ fn edit(operation: impl FnOnce() -> io::Result<()>) -> c_int {
     status(|| operation().map(|()| Ownership::Owned))
 }
 
+fn rust_path(file: &str) -> io::Result<&Path> {
+    Ok(Path::new(single_line(file.as_bytes(), MAX_PATH_BYTES)?))
+}
+
+/// `cbm_text_migrate_owned_document_mode` for Rust callers. `Ok(false)` is
+/// the C status 1: the file is not ours and was left alone.
+pub(crate) fn migrate_owned_document_mode(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+    mode: u32,
+) -> io::Result<bool> {
+    super::migrate(rust_path(file)?, current, released, Some(mode))
+        .map(|ownership| ownership == Ownership::Owned)
+}
+
+/// `cbm_text_owned_document_status` for Rust callers.
+pub(crate) fn owned_document_status(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+) -> io::Result<bool> {
+    super::document_status(rust_path(file)?, current, released)
+        .map(|ownership| ownership == Ownership::Owned)
+}
+
+/// `cbm_text_remove_owned_document_any` for Rust callers.
+pub(crate) fn remove_owned_document_any(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+) -> io::Result<bool> {
+    super::remove_document(rust_path(file)?, current, released)
+        .map(|ownership| ownership == Ownership::Owned)
+}
+
 // The C ABI requires all non-null pointers to be valid for their declared
 // lengths, or NUL-terminated where the header omits a length.
 #[unsafe(no_mangle)]

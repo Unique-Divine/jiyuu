@@ -14,6 +14,10 @@ mod test_hooks;
 #[path = "tests.rs"]
 mod tests;
 
+pub(crate) use ffi::{
+    migrate_owned_document_mode, owned_document_status,
+    remove_owned_document_any,
+};
 use file::{Snapshot, Target};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;

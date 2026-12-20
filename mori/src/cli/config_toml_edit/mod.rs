@@ -10,12 +10,14 @@ mod syntax;
 
 use std::ops::{Deref, Range};
 
+pub(crate) use ffi::{escape_basic_string, managed_block};
+
 use syntax::{lines, payload_start};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
-struct Error;
+pub(crate) struct Error;
 
 type Result<T> = std::result::Result<T, Error>;
 
