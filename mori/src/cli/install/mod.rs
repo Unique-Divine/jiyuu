@@ -18,4 +18,7 @@ mod self_path;
 mod transaction;
 #[cfg(feature = "native-engine-abi")]
 mod uninstall;
+// Beside uninstall.rs; it runs only `--help`, which returns before any guard.
+#[cfg(all(test, feature = "native-engine-abi"))]
+mod uninstall_help_test;
 mod windows_path;
