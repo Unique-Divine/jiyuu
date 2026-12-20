@@ -15,8 +15,6 @@ mod mori_mcp;
 mod plan;
 mod prompt;
 mod self_path;
-#[cfg(all(test, not(feature = "native-engine-abi")))]
-mod test_shims;
 mod transaction;
 #[cfg(feature = "native-engine-abi")]
 mod uninstall;
