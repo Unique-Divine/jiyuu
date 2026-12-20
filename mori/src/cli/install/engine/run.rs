@@ -211,3 +211,7 @@ impl Engine<'_> {
         plan.json(&agents).ok()
     }
 }
+
+#[cfg(test)]
+#[path = "run_test.rs"]
+mod tests;

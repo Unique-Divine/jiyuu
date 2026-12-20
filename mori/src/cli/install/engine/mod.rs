@@ -26,6 +26,8 @@ mod editor_agents;
 mod registry;
 #[cfg(feature = "native-engine-abi")]
 mod run;
+#[cfg(all(test, feature = "native-engine-abi"))]
+mod sandbox;
 mod selection;
 mod shared;
 mod tiered;
@@ -459,6 +461,21 @@ pub(super) fn config_follow_begin(home: &str) {
     }
 }
 
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "additional_agents_pass_test.rs"]
+mod additional_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "cli_agents_pass_test.rs"]
+mod cli_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "codex_skill_pass_test.rs"]
+mod codex_skill_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "editor_agents_pass_test.rs"]
+mod editor_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "multi_client_pass_test.rs"]
+mod multi_client_pass_test;
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod tests;
