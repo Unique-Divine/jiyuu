@@ -21,7 +21,6 @@ unsafe extern "C" {
         worker: bool,
     );
     fn cbm_cli_diagnostics_configure(quiet: bool, verbose: bool);
-    fn cbm_config_cli_output(error: bool, data: *const u8, len: usize) -> usize;
     fn cbm_entry_run_role(
         argc: c_int,
         argv: *mut *mut c_char,
@@ -38,8 +37,7 @@ unsafe extern "C" {
 
 fn error(message: &[u8]) {
     crate::ffi_output::bytes(message);
-    // SAFETY: C writes this initialized byte slice to its stderr stream.
-    unsafe { cbm_config_cli_output(true, message.as_ptr(), message.len()) };
+    crate::config_cli::c_stdio_write(true, message);
 }
 
 #[unsafe(no_mangle)]
