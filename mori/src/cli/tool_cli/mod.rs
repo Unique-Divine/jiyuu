@@ -4,3 +4,6 @@ mod cli_output;
 mod progress;
 #[cfg(feature = "native-engine-abi")]
 mod progress_ffi;
+mod query_cli;
+#[cfg(feature = "native-engine-abi")]
+mod query_ffi;

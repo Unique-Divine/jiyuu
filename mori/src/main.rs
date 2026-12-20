@@ -47,10 +47,6 @@ mod repair_recovery;
 mod named_watch;
 
 #[cfg(any(feature = "c-backend", test))]
-#[path = "cli/query_cli.rs"]
-mod query_cli;
-
-#[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/initialize.rs"]
 mod initialize;
 

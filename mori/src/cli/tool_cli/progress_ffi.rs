@@ -12,7 +12,11 @@ unsafe extern "C" {
     fn cbm_log_set_level(level: c_int);
     fn cbm_log_set_sink(sink: Option<unsafe extern "C" fn(*const c_char)>);
     #[cfg(target_os = "macos")]
+    static mut __stdoutp: *mut FILE;
+    #[cfg(target_os = "macos")]
     static mut __stderrp: *mut FILE;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    static mut stdout: *mut FILE;
     #[cfg(all(unix, not(target_os = "macos")))]
     static mut stderr: *mut FILE;
     #[cfg(windows)]
@@ -35,13 +39,27 @@ fn stream(out: *mut FILE) -> Stream {
     }
 }
 
-struct Stream(*mut FILE);
+pub(super) struct Stream(*mut FILE);
+
+pub(super) fn stdout_stream() -> Stream {
+    // SAFETY: the CRT supplies the process standard output stream.
+    unsafe {
+        #[cfg(target_os = "macos")]
+        let out = __stdoutp;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let out = stdout;
+        #[cfg(windows)]
+        let out = __acrt_iob_func(1);
+        Stream(out)
+    }
+}
 // SAFETY: C guarantees the stream remains live until fini and the sink lock
 // serializes every access to the stored stream.
 unsafe impl Send for Stream {}
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         // SAFETY: the ABI caller supplies a live C stream; buf covers its length.
+        crate::ffi_output::bytes(buf);
         let n =
             unsafe { libc::fwrite(buf.as_ptr().cast(), 1, buf.len(), self.0) };
         Ok(n)
@@ -178,11 +196,15 @@ pub unsafe extern "C" fn cbm_cli_output_flags_parse(
         *flags = OutputFlags::default();
         if !error.is_null() && error_size > 0 {
             *error = 0;
+            crate::ffi_output::written(error, 1);
         }
         let args = std::slice::from_raw_parts_mut(argv, (*argc).max(0) as usize);
         let (count, parsed) = compact(args);
         *argc = count;
         *flags = parsed;
+        crate::ffi_output::written(argc, 1);
+        crate::ffi_output::written(flags, 1);
+        crate::ffi_output::written(argv, count as usize);
         if (*flags).quiet_requested
             && ((*flags).progress_requested || (*flags).verbose_requested)
         {
@@ -195,6 +217,7 @@ pub unsafe extern "C" fn cbm_cli_output_flags_parse(
                     count,
                 );
                 *error.add(count) = 0;
+                crate::ffi_output::written(error, count + 1);
             }
             return false;
         }
