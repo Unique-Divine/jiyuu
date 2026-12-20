@@ -501,6 +501,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// The cases read the tool registry, which is C.
+#[cfg(all(test, feature = "native-engine-abi"))]
 #[path = "adapters_test.rs"]
 mod fixture_tests;

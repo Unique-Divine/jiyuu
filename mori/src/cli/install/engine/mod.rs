@@ -1,0 +1,481 @@
+//! The multi-agent install engine: the state one install or uninstall run
+//! carries, and the write steps every agent client shares.
+//!
+//! Each agent block ports its C counterpart statement for statement. The C
+//! kept run state in globals; here it lives in `Engine`. The agent blocks
+//! write hook scripts through C file helpers, so they build only with the
+//! native engine.
+
+use std::io::Write;
+
+use super::plan::Plan;
+use crate::client_config::{self, AgentEdit, McpEditFn};
+
+#[cfg(feature = "native-engine-abi")]
+mod additional_agents;
+#[cfg(feature = "native-engine-abi")]
+mod claude;
+#[cfg(feature = "native-engine-abi")]
+mod cli_agents;
+#[cfg(feature = "native-engine-abi")]
+mod codex_skill;
+mod deps;
+#[cfg(feature = "native-engine-abi")]
+mod editor_agents;
+#[cfg(feature = "native-engine-abi")]
+mod registry;
+#[cfg(feature = "native-engine-abi")]
+mod run;
+#[cfg(all(test, feature = "native-engine-abi"))]
+mod sandbox;
+mod selection;
+mod shared;
+mod tiered;
+
+pub(super) use deps::*;
+#[cfg(feature = "native-engine-abi")]
+pub(super) use selection::{CLIENT_TOKENS, CLIENTS};
+#[cfg(feature = "native-engine-abi")]
+pub(super) use tiered::ProfileSet;
+
+/// Print one line to the run's stdout, like the C `printf`.
+macro_rules! say {
+    ($engine:expr, $($arg:tt)*) => {{
+        let _ = writeln!($engine.out, $($arg)*);
+    }};
+}
+pub(super) use say;
+
+/// The size of the C path buffers. A longer path failed or was cut there.
+pub(super) const BUF_1K: usize = 1024;
+pub(super) const BUF_8K: usize = 8192;
+/// `CLI_OCTAL_PERM`: the mode of directories the installer creates.
+pub(super) const DIR_MODE: u32 = 0o755;
+
+/// `snprintf` into a C buffer of `size` bytes: `None` when it would not fit.
+pub(super) fn fit(text: String, size: usize) -> Option<String> {
+    (text.len() < size).then_some(text)
+}
+
+/// One agent configuration uninstall could not clean.
+pub(super) struct Failure {
+    agent: String,
+    operation: String,
+    path: String,
+    reason: String,
+    detail: String,
+}
+
+pub(super) struct Engine<'a> {
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+    /// `g_install_plan`: when set, write sites record their target and
+    /// change nothing.
+    pub plan: Option<Plan>,
+    pub install_errors: u32,
+    pub uninstall_errors: u32,
+    /// `g_install_hooks`.
+    pub hooks: bool,
+    /// `g_client_selection`: the validated `--clients` list.
+    pub selection: Option<String>,
+    failures: Vec<Failure>,
+}
+
+fn cut(value: &str, size: usize) -> String {
+    let mut end = value.len().min(size - 1);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
+impl<'a> Engine<'a> {
+    pub(super) fn new(out: &'a mut dyn Write, err: &'a mut dyn Write) -> Self {
+        Self {
+            out,
+            err,
+            plan: None,
+            install_errors: 0,
+            uninstall_errors: 0,
+            hooks: true,
+            selection: None,
+            failures: Vec::new(),
+        }
+    }
+
+    pub(super) fn planning(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    /// `print_hooks_skipped`.
+    pub(super) fn print_hooks_skipped(&mut self) {
+        say!(self, "  hooks: skipped (install --hooks to enable)");
+    }
+
+    /// `plan_record`.
+    pub(super) fn plan_record(&mut self, agent: &str, kind: &str, path: &str) {
+        if let Some(plan) = &mut self.plan {
+            plan.record(self.hooks, agent, kind, path);
+        }
+    }
+
+    /// `agent_uninstall_failures_reset`.
+    pub(super) fn failures_reset(&mut self) {
+        self.failures.clear();
+    }
+
+    /// `agent_uninstall_failures_report`: the closing list of what uninstall
+    /// could not clean, printed after the executable and indexes are gone.
+    pub(super) fn failures_report(&mut self, dry_run: bool) {
+        if self.failures.is_empty() {
+            return;
+        }
+        let _ = writeln!(
+            self.err,
+            "\nerror: uninstall {} with {} agent configuration(s) left uncleaned:",
+            if dry_run {
+                "dry-run finished"
+            } else {
+                "finished"
+            },
+            self.failures.len()
+        );
+        for entry in &self.failures {
+            let _ = write!(
+                self.err,
+                "  {} ({}): {}",
+                entry.agent, entry.operation, entry.path
+            );
+            if !entry.reason.is_empty() {
+                let _ = write!(self.err, " reason={}", entry.reason);
+            }
+            let _ = writeln!(self.err, "{}", entry.detail);
+        }
+        let _ = writeln!(
+            self.err,
+            "Remove the codebase-memory-mcp entries from these files by hand."
+        );
+    }
+
+    /// `record_agent_config_error_with_reason`.
+    pub(super) fn record_error_with_reason(
+        &mut self,
+        uninstalling: bool,
+        agent: &str,
+        operation: &str,
+        path: &str,
+        reason: Option<&str>,
+    ) {
+        if uninstalling {
+            self.uninstall_errors += 1;
+        } else {
+            self.install_errors += 1;
+        }
+        let detail = describe_target(path);
+        let _ = write!(
+            self.err,
+            "error: agent_config agent={agent} op={operation} path={path}"
+        );
+        let reason = reason.unwrap_or("");
+        if !reason.is_empty() {
+            let _ = write!(self.err, " reason={reason}");
+        }
+        let _ = writeln!(self.err, "{detail}");
+        if uninstalling {
+            self.failures.push(Failure {
+                agent: cut(agent, 64),
+                operation: cut(operation, 48),
+                path: cut(path, BUF_1K),
+                reason: cut(reason, 160),
+                detail,
+            });
+        }
+    }
+
+    /// `record_agent_config_error`.
+    pub(super) fn record_error(
+        &mut self,
+        uninstalling: bool,
+        agent: &str,
+        operation: &str,
+        path: &str,
+    ) {
+        self.record_error_with_reason(
+            uninstalling,
+            agent,
+            operation,
+            path,
+            None,
+        );
+    }
+
+    /// `install_generic_agent_config`: the MCP entry and, when given, the
+    /// instructions file of one agent. Returns whether the MCP entry went in.
+    pub(super) fn install_generic_agent_config(
+        &mut self,
+        label: &str,
+        binary_path: &str,
+        config_path: &str,
+        instr_path: Option<&str>,
+        dry_run: bool,
+        install_mcp: McpEditFn,
+    ) -> bool {
+        if self.planning() {
+            self.plan_record(label, "mcp_config", config_path);
+            if let Some(instr_path) = instr_path {
+                self.plan_record(label, "instructions", instr_path);
+            }
+            return true;
+        }
+        say!(self, "{label}:");
+        let mut mcp_installed = true;
+        if !dry_run
+            && (!prepare_config_parent(config_path)
+                || install_mcp(binary_path, config_path) != AgentEdit::Ok)
+        {
+            mcp_installed = false;
+            self.record_error(false, label, "mcp_install", config_path);
+        }
+        say!(self, "  mcp: {config_path}");
+        if let Some(instr_path) = instr_path {
+            if !dry_run
+                && (!prepare_config_parent(instr_path)
+                    || client_config::upsert_instructions(
+                        instr_path,
+                        client_config::AGENT_INSTRUCTIONS,
+                    ) != AgentEdit::Ok)
+            {
+                self.record_error(
+                    false,
+                    label,
+                    "instructions_install",
+                    instr_path,
+                );
+            }
+            say!(self, "  instructions: {instr_path}");
+        }
+        mcp_installed
+    }
+
+    /// `install_managed_agent_instructions`.
+    pub(super) fn install_managed_agent_instructions(
+        &mut self,
+        label: &str,
+        instructions_path: &str,
+        dry_run: bool,
+    ) {
+        if self.planning() {
+            self.plan_record(label, "instructions", instructions_path);
+            return;
+        }
+        let mut installed = true;
+        if !dry_run
+            && (!prepare_config_parent(instructions_path)
+                || client_config::upsert_instructions(
+                    instructions_path,
+                    client_config::AGENT_INSTRUCTIONS,
+                ) != AgentEdit::Ok)
+        {
+            installed = false;
+            self.record_error(
+                false,
+                label,
+                "instructions_install",
+                instructions_path,
+            );
+        }
+        if installed {
+            say!(self, "  instructions: {instructions_path}");
+        }
+    }
+
+    /// `install_agent_skill`.
+    pub(super) fn install_agent_skill(
+        &mut self,
+        label: &str,
+        skills_dir: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let Some(skill_path) =
+            fit(format!("{skills_dir}/codebase-memory/SKILL.md"), BUF_1K)
+        else {
+            return;
+        };
+        if self.planning() {
+            self.plan_record(label, "skill", &skill_path);
+            return;
+        }
+        let installed =
+            client_config::install_skills(skills_dir, force, dry_run);
+        say!(self, "  skill: {skill_path} ({installed} installed)");
+    }
+
+    /// `install_generated_client_extension`: write a generated extension
+    /// module as a marked block, so a module the user keeps there survives.
+    pub(super) fn install_generated_client_extension(
+        &mut self,
+        label: &str,
+        path: &str,
+        binary_path: &str,
+        generate: fn(&str) -> Option<String>,
+        dry_run: bool,
+    ) {
+        // A module with content but none of our markers is the user's. Probe
+        // before generating so the preview names the refusal. A probe failure
+        // falls through to the write, which reports it.
+        if text_managed_block_status(
+            path,
+            crate::clients::ADAPTER_MARKER_START,
+            crate::clients::ADAPTER_MARKER_END,
+        ) == 1
+        {
+            if self.planning() {
+                return;
+            }
+            if dry_run {
+                say!(
+                    self,
+                    "  extension: {path} would be skipped — the file there is not ours (no \
+                     codebase-memory-mcp markers), so it is left untouched; delete it or add the \
+                     markers to let the installer manage it"
+                );
+            } else {
+                say!(
+                    self,
+                    "  extension: {path} left untouched — the file there is not ours (no \
+                     codebase-memory-mcp markers)"
+                );
+            }
+            return;
+        }
+        if self.planning() {
+            self.plan_record(label, "extension", path);
+            return;
+        }
+        let Some(content) = generate(binary_path) else {
+            self.record_error(false, label, "extension_generate", path);
+            return;
+        };
+        let mut installed = true;
+        if !dry_run
+            && (!prepare_config_parent(path)
+                || text_upsert_managed_block(
+                    path,
+                    crate::clients::ADAPTER_MARKER_START,
+                    crate::clients::ADAPTER_MARKER_END,
+                    &content,
+                ) != 0)
+        {
+            installed = false;
+            self.record_error(false, label, "extension_install", path);
+        }
+        if installed {
+            say!(self, "  extension: {path}");
+        }
+    }
+
+    /// `uninstall_generated_client_extension`: remove only our marked block.
+    pub(super) fn uninstall_generated_client_extension(
+        &mut self,
+        label: &str,
+        path: &str,
+        dry_run: bool,
+    ) {
+        if !dry_run
+            && file_exists(path)
+            && text_remove_managed_block(
+                path,
+                crate::clients::ADAPTER_MARKER_START,
+                crate::clients::ADAPTER_MARKER_END,
+            ) != 0
+        {
+            self.record_error(true, label, "extension_uninstall", path);
+            return;
+        }
+        say!(self, "  extension: removed managed block");
+    }
+}
+
+/// `describe_agent_config_target`: what the target is, from observed facts
+/// only, so a refusal can be triaged. Never reports an OS error code.
+fn describe_target(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let Ok(info) = std::fs::symlink_metadata(path) else {
+        return " (target: does not exist or cannot be inspected)".into();
+    };
+    let kind = if info.file_type().is_symlink() {
+        "symlink"
+    } else if info.is_dir() {
+        "directory"
+    } else if info.is_file() {
+        "regular file"
+    } else {
+        "special file"
+    };
+    let text = if info.file_type().is_symlink()
+        && let Some(refusal) =
+            crate::clients::config_edit_path_refusal(std::path::Path::new(path))
+    {
+        format!(
+            " (target: symlink, {} bytes; not followed: {})",
+            info.len(),
+            cut(&refusal, 160)
+        )
+    } else {
+        format!(" (target: {kind}, {} bytes)", info.len())
+    };
+    cut(&text, 160)
+}
+
+/// `prepare_config_parent`: create the parent directory of a config file,
+/// following symlinks the user owns on the way.
+pub(super) fn prepare_config_parent(path: &str) -> bool {
+    if path.is_empty() || path.len() >= BUF_1K {
+        return false;
+    }
+    match path.rfind(['/', '\\']) {
+        None => false,
+        Some(0) => true,
+        Some(slash) => client_config::mkdirp(&path[..slash], DIR_MODE),
+    }
+}
+
+/// `cli_config_follow_begin`: let the config writers follow user-owned
+/// symlinked config files under the user's configuration roots.
+pub(super) fn config_follow_begin(home: &str) {
+    crate::clients::config_edit_path_follow_clear();
+    if !home.is_empty() {
+        let _ = crate::clients::config_edit_path_follow_add_root(
+            std::path::Path::new(home),
+        );
+    }
+    if let Some(xdg_config) = env("XDG_CONFIG_HOME", usize::MAX)
+        && !xdg_config.is_empty()
+    {
+        let _ = crate::clients::config_edit_path_follow_add_root(
+            std::path::Path::new(&xdg_config),
+        );
+    }
+}
+
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "additional_agents_pass_test.rs"]
+mod additional_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "cli_agents_pass_test.rs"]
+mod cli_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "codex_skill_pass_test.rs"]
+mod codex_skill_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "editor_agents_pass_test.rs"]
+mod editor_agents_pass_test;
+#[cfg(all(test, feature = "native-engine-abi"))]
+#[path = "multi_client_pass_test.rs"]
+mod multi_client_pass_test;
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod tests;

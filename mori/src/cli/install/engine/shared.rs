@@ -1,0 +1,243 @@
+//! Uninstall steps and path helpers more than one agent block uses.
+
+use super::{Engine, deps::home_dir, say, text_remove_owned_document};
+use crate::client_config::{self, AgentEdit, McpEditFn};
+use crate::hooks::{self, ClaudeContext};
+
+/// `cbm_agent_installed_binary_path`: where older installs put the binary.
+pub(in crate::install) fn installed_binary_path(home: &str) -> String {
+    let leaf = if cfg!(windows) {
+        "codebase-memory-mcp.exe"
+    } else {
+        "codebase-memory-mcp"
+    };
+    format!("{home}/.local/bin/{leaf}")
+}
+
+/// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR` and
+/// the binary a coordinated activation is replacing.
+pub(in crate::install) struct ClaudeEnv {
+    config_dir: Option<String>,
+    previous_binary: Option<String>,
+}
+
+impl ClaudeEnv {
+    pub(in crate::install) fn read() -> Self {
+        Self {
+            config_dir: super::env("CLAUDE_CONFIG_DIR", super::BUF_1K),
+            previous_binary: client_config::previous_managed_mcp_command(),
+        }
+    }
+
+    pub(in crate::install) fn context(&self) -> ClaudeContext<'_> {
+        ClaudeContext {
+            config_dir: self.config_dir.as_deref(),
+            previous_binary: self.previous_binary.as_deref(),
+        }
+    }
+}
+
+/// `cbm_remove_managed_instructions`: remove our block, then the file when
+/// that left it empty.
+fn remove_managed_instructions(instructions_path: &str) -> bool {
+    if client_config::remove_instructions(instructions_path) != AgentEdit::Ok {
+        return false;
+    }
+    let emptied = std::fs::symlink_metadata(instructions_path)
+        .is_ok_and(|state| state.is_file() && state.len() == 0);
+    !emptied || std::fs::remove_file(instructions_path).is_ok()
+}
+
+impl Engine<'_> {
+    /// `uninstall_agent_mcp_instr`: the MCP entry and, when given, the
+    /// instructions of one agent. `remove_mcp` takes the installed binary
+    /// path and the config path.
+    pub(in crate::install) fn uninstall_agent_mcp_instr(
+        &mut self,
+        name: &str,
+        config_path: &str,
+        instr_path: Option<&str>,
+        dry_run: bool,
+        remove_mcp: McpEditFn,
+    ) {
+        if !dry_run {
+            // The C reads the process home here, not the home it was given.
+            let binary_path =
+                installed_binary_path(&home_dir().unwrap_or_default());
+            match remove_mcp(&binary_path, config_path) {
+                AgentEdit::Error => {
+                    self.record_error(true, name, "mcp_uninstall", config_path)
+                }
+                AgentEdit::Ok => {}
+                _ => {
+                    say!(self, "{name}: preserved modified or foreign MCP entry")
+                }
+            }
+        }
+        say!(self, "{name}: removed MCP config entry");
+        if let Some(instr_path) = instr_path {
+            if !dry_run
+                && client_config::remove_instructions(instr_path)
+                    != AgentEdit::Ok
+            {
+                self.record_error(
+                    true,
+                    name,
+                    "instructions_uninstall",
+                    instr_path,
+                );
+            }
+            say!(self, "  removed instructions");
+        }
+    }
+
+    /// `uninstall_agent_skill`.
+    pub(in crate::install) fn uninstall_agent_skill(
+        &mut self,
+        label: &str,
+        skills_dir: &str,
+        dry_run: bool,
+    ) {
+        let removed = client_config::remove_skills(skills_dir, dry_run);
+        say!(self, "  {label} skill: {removed} removed");
+    }
+
+    /// `uninstall_managed_agent_instructions`.
+    pub(in crate::install) fn uninstall_managed_agent_instructions(
+        &mut self,
+        label: &str,
+        instructions_path: &str,
+        dry_run: bool,
+    ) {
+        if !dry_run && !remove_managed_instructions(instructions_path) {
+            self.record_error(
+                true,
+                label,
+                "instructions_uninstall",
+                instructions_path,
+            );
+        }
+        say!(self, "  instructions: removed managed context");
+    }
+
+    /// `remove_cline_context_hooks`: delete the Cline adapter scripts that
+    /// still match what the installer wrote. Returns false on any failure.
+    pub(in crate::install) fn remove_cline_context_hooks(
+        &mut self,
+        cline_root: &str,
+        binary_path: &str,
+        dry_run: bool,
+        uninstalling: bool,
+    ) -> bool {
+        let mut ok = true;
+        for event in hooks::CLINE_CONTEXT_EVENTS {
+            let (Ok(hook_path), Ok(script)) = (
+                hooks::cline_hook_path(cline_root, event),
+                hooks::build_cline_context_script(binary_path, event),
+            ) else {
+                ok = false;
+                self.record_error(uninstalling, "Cline", "hook_resolve", event);
+                continue;
+            };
+            if dry_run {
+                say!(self, "  hook: would remove owned {event} adapter");
+                continue;
+            }
+            let result = text_remove_owned_document(&hook_path, &script);
+            if result < 0 {
+                ok = false;
+                self.record_error(
+                    uninstalling,
+                    "Cline",
+                    if uninstalling {
+                        "hook_uninstall"
+                    } else {
+                        "legacy_hook_cleanup"
+                    },
+                    &hook_path,
+                );
+            } else if result == 1 {
+                say!(self, "  hook: preserved modified {event} adapter");
+            }
+        }
+        ok
+    }
+
+    /// `reconcile_cline_context_hooks`.
+    pub(in crate::install) fn reconcile_cline_context_hooks(
+        &mut self,
+        cline_root: &str,
+        binary_path: &str,
+        dry_run: bool,
+    ) {
+        if self.planning() {
+            return;
+        }
+        if !dry_run {
+            self.remove_cline_context_hooks(
+                cline_root,
+                binary_path,
+                false,
+                false,
+            );
+        }
+        say!(
+            self,
+            "  hooks: withheld (file hooks auto-enable and do not reliably inject context)"
+        );
+    }
+
+    /// `remove_augment_owned_hook_scripts`: each script is rebuilt from the
+    /// binary path and deleted only on a byte-for-byte match.
+    pub(in crate::install) fn remove_augment_owned_hook_scripts(
+        &mut self,
+        binary_path: &str,
+        session_path: &str,
+        coverage_path: &str,
+        uninstall: bool,
+    ) {
+        type Build = fn(&str) -> hooks::HookResult<String>;
+        let scripts: [(&str, Build, &str, &str); 2] = [
+            (
+                session_path,
+                hooks::build_augment_session_script,
+                "session_script_build",
+                if uninstall {
+                    "session_script_uninstall"
+                } else {
+                    "session_script_disable"
+                },
+            ),
+            (
+                coverage_path,
+                hooks::build_augment_coverage_script,
+                "coverage_script_build",
+                if uninstall {
+                    "coverage_script_uninstall"
+                } else {
+                    "coverage_script_disable"
+                },
+            ),
+        ];
+        for (path, build, build_op, remove_op) in scripts {
+            match build(binary_path) {
+                Err(_) => self.record_error(
+                    uninstall,
+                    "Augment/Auggie",
+                    build_op,
+                    path,
+                ),
+                Ok(script) => {
+                    if text_remove_owned_document(path, &script) < 0 {
+                        self.record_error(
+                            uninstall,
+                            "Augment/Auggie",
+                            remove_op,
+                            path,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

@@ -3,8 +3,6 @@ use std::path::Path;
 use super::super::test_support::{Scratch, read};
 use super::*;
 
-const WINDOWS_BINARY: &str = "C:\\Program Files\\codebase-memory-mcp.exe";
-
 // cli_copilot_manifest_adds_posttooluse_search_hook
 #[test]
 fn copilot_manifest_adds_posttooluse_search_hook() {
@@ -64,25 +62,6 @@ fn copilot_install_upgrades_previous_manifest() {
     assert_eq!(read(&manifest), foreign);
 }
 
-// cli_qoder_migrates_user_prompt_hook_to_lifecycle_and_read
-#[cfg(unix)]
-#[test]
-fn qoder_migrates_user_prompt_hook_to_lifecycle_and_read() {
-    assert!(
-        build_qoder_hook_command("/opt/codebase-memory-mcp", false).is_some()
-    );
-}
-
-// cli_qwen_windows_hook_command_uses_powershell_schema
-#[test]
-fn qwen_windows_hook_command_uses_powershell_schema() {
-    let hook = build_qwen_hook_command(WINDOWS_BINARY, true).unwrap();
-    assert_eq!(hook.shell, "powershell");
-    assert!(hook.command.contains("& '"));
-    assert!(hook.command.contains("hook-augment"));
-    assert!(hook.command.contains("--dialect qwen"));
-}
-
 // cli_windows_optional_hooks_require_a_documented_shell
 #[test]
 fn windows_optional_hooks_require_a_documented_shell() {
@@ -96,11 +75,6 @@ fn windows_optional_hooks_require_a_documented_shell() {
         assert!(optional_hook_supported(Some(supported), true));
         assert!(optional_hook_supported(Some(supported), false));
     }
-
-    let hook = build_qoder_hook_command(WINDOWS_BINARY, true).unwrap();
-    assert_eq!(hook.shell, "powershell");
-    assert!(hook.command.contains("& '"));
-    assert!(hook.command.contains("hook-augment --dialect qoder"));
 }
 
 // no C unit test
@@ -112,44 +86,8 @@ fn optional_hook_needs_an_agent_name() {
 
 // no C unit test
 #[test]
-fn augment_commands_quote_the_binary() {
-    let binary = "/opt/mori bin/codebase-memory-mcp";
-    assert_eq!(
-        build_augment_command(binary).as_deref(),
-        Some("'/opt/mori bin/codebase-memory-mcp' hook-augment")
-    );
-    assert_eq!(
-        build_augment_command_windows(WINDOWS_BINARY).as_deref(),
-        Some("& 'C:\\Program Files\\codebase-memory-mcp.exe' hook-augment")
-    );
-    assert_eq!(
-        build_augment_dialect_command(binary, "kimi").as_deref(),
-        Some("'/opt/mori bin/codebase-memory-mcp' hook-augment --dialect kimi")
-    );
-    assert_eq!(build_augment_dialect_command(binary, "copilot"), None);
-    assert_eq!(
-        build_qoder_hook_command(binary, false),
-        Some(DialectHookCommand {
-            command: "'/opt/mori bin/codebase-memory-mcp' hook-augment \
-                      --dialect qoder"
-                .to_owned(),
-            shell: "",
-        })
-    );
-}
-
-// no C unit test
-#[test]
-fn augment_commands_escape_an_apostrophe() {
+fn copilot_command_escapes_an_apostrophe() {
     let binary = "/home/o'brien/codebase-memory-mcp";
-    assert_eq!(
-        build_augment_command(binary).as_deref(),
-        Some("'/home/o'\\''brien/codebase-memory-mcp' hook-augment")
-    );
-    assert_eq!(
-        build_augment_command_windows(binary).as_deref(),
-        Some("& '/home/o''brien/codebase-memory-mcp' hook-augment")
-    );
     assert_eq!(
         build_copilot_hook_command(binary, "SessionStart", true).as_deref(),
         Some(
@@ -163,16 +101,11 @@ fn augment_commands_escape_an_apostrophe() {
 #[test]
 fn hook_commands_refuse_a_control_character() {
     let binary = "/opt/bad\npath/codebase-memory-mcp";
-    assert_eq!(build_augment_command(binary), None);
-    assert_eq!(build_augment_command_windows(binary), None);
-    assert_eq!(build_augment_dialect_command(binary, "qwen"), None);
-    assert_eq!(build_qwen_hook_command(binary, true), None);
     assert_eq!(
         build_copilot_hook_command(binary, "SessionStart", false),
         None
     );
     assert_eq!(build_copilot_hook_manifest(binary, true), None);
-    assert_eq!(build_augment_command("/opt/\u{7f}"), None);
 }
 
 // no C unit test

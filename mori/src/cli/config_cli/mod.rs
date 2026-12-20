@@ -286,6 +286,9 @@ fn run<B: Config>(
 }
 
 #[cfg(feature = "native-engine-abi")]
+pub(crate) use native::{c_stdio_flush, c_stdio_write};
+
+#[cfg(feature = "native-engine-abi")]
 mod native {
     use std::ffi::{c_char, c_int};
     use std::slice;
@@ -359,6 +362,17 @@ mod native {
             unsafe { libc::fflush(self.file()) };
             Ok(())
         }
+    }
+
+    /// Writes to the C runtime's stdout or stderr, so the bytes keep their
+    /// order with what C prints.
+    pub(crate) fn c_stdio_write(error_stream: bool, bytes: &[u8]) {
+        let _ = NativeStream { error_stream }.write(bytes);
+    }
+
+    /// Flushes the C runtime's stdout or stderr.
+    pub(crate) fn c_stdio_flush(error_stream: bool) {
+        let _ = NativeStream { error_stream }.flush();
     }
 
     struct CProgram;

@@ -8,7 +8,6 @@ use super::abi::{
     valid_key, valid_string,
 };
 use super::edit::Edit;
-use super::file::Snapshot;
 use super::parser::validate_entry;
 use super::{Invalid, MAX_BYTES, MAX_DEPTH, Result};
 
@@ -37,12 +36,6 @@ pub(crate) enum ObjectMatch {
     Missing,
     Mismatch,
     MatchWithExtras,
-}
-
-/// The file's bytes, or `None` when it does not exist.
-pub(crate) fn read_document(file: &CStr) -> Result<Option<Vec<u8>>> {
-    let snapshot = Snapshot::read(file).map_err(|_| Invalid)?;
-    Ok(snapshot.content().map(<[u8]>::to_vec))
 }
 
 /// Compare the entry at `path` and `entry` with the owned `fields`. The

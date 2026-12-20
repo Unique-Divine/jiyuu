@@ -583,13 +583,11 @@ unsafe extern "C" {
         result: *mut ActivationResult,
     ) -> bool;
     fn cbm_rust_startup_timeout_ms() -> u32;
-    fn cbm_config_cli_output(error: bool, data: *const u8, len: usize) -> usize;
 }
 
 fn diagnostic(bytes: &[u8]) {
     crate::ffi_output::bytes(bytes);
-    // SAFETY: the native stderr writer borrows this initialized byte slice.
-    unsafe { cbm_config_cli_output(true, bytes.as_ptr(), bytes.len()) };
+    crate::config_cli::c_stdio_write(true, bytes);
 }
 
 #[unsafe(no_mangle)]

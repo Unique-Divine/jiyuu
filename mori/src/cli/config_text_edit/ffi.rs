@@ -4,7 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::io;
 use std::path::Path;
 
-use super::{MAX_BYTES, Markers, Ownership, Write, config_path, invalid};
+use super::{
+    MAX_BYTES, MAX_PATH_BYTES, Markers, Ownership, Write, config_path, invalid,
+    single_line,
+};
 
 // SAFETY: the caller supplies a readable NUL-terminated string.
 unsafe fn bytes<'a>(value: *const c_char) -> io::Result<&'a [u8]> {
@@ -57,6 +60,46 @@ fn status(operation: impl FnOnce() -> io::Result<Ownership>) -> c_int {
 
 fn edit(operation: impl FnOnce() -> io::Result<()>) -> c_int {
     status(|| operation().map(|()| Ownership::Owned))
+}
+
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+fn rust_path(file: &str) -> io::Result<&Path> {
+    Ok(Path::new(single_line(file.as_bytes(), MAX_PATH_BYTES)?))
+}
+
+/// `cbm_text_migrate_owned_document_mode` for Rust callers. `Ok(false)` is
+/// the C status 1: the file is not ours and was left alone.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn migrate_owned_document_mode(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+    mode: u32,
+) -> io::Result<bool> {
+    super::migrate(rust_path(file)?, current, released, Some(mode))
+        .map(|ownership| ownership == Ownership::Owned)
+}
+
+/// `cbm_text_owned_document_status` for Rust callers.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn owned_document_status(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+) -> io::Result<bool> {
+    super::document_status(rust_path(file)?, current, released)
+        .map(|ownership| ownership == Ownership::Owned)
+}
+
+/// `cbm_text_remove_owned_document_any` for Rust callers.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn remove_owned_document_any(
+    file: &str,
+    current: &[u8],
+    released: &[&[u8]],
+) -> io::Result<bool> {
+    super::remove_document(rust_path(file)?, current, released)
+        .map(|ownership| ownership == Ownership::Owned)
 }
 
 // The C ABI requires all non-null pointers to be valid for their declared

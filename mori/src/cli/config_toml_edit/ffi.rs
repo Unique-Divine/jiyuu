@@ -170,6 +170,51 @@ unsafe fn managed_edit(
     apply(&file, out.map_or(Edit::Unchanged, Edit::Write))
 }
 
+/// `cbm_toml_escape_basic_string` for Rust callers. `out_size` is the C
+/// buffer size, terminator included.
+pub(crate) fn escape_basic_string(
+    input: &str,
+    out_size: usize,
+) -> Result<String> {
+    if out_size == 0 {
+        return Err(Error);
+    }
+    let mut out = Vec::new();
+    let used =
+        escape_basic_with(input.as_bytes(), out_size, |offset, bytes| {
+            out.truncate(offset);
+            out.extend_from_slice(bytes);
+        })?;
+    out.truncate(used);
+    String::from_utf8(out).map_err(|_| Error)
+}
+
+/// `cbm_toml_upsert_managed_block` (install, with the block) and
+/// `cbm_toml_remove_managed_block_owned` (not install, with the owned
+/// prefix) for Rust callers. Returns the C status.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn managed_block(
+    path: &str,
+    begin: &str,
+    end: &str,
+    body: &str,
+    install: bool,
+) -> Result<c_int> {
+    let c = |text: &str| std::ffi::CString::new(text).map_err(|_| Error);
+    let (path, begin, end, body) = (c(path)?, c(begin)?, c(end)?, c(body)?);
+    // SAFETY: the four pointers are NUL-terminated strings that outlive the
+    // call.
+    unsafe {
+        managed_edit(
+            Arg(path.as_ptr()),
+            Arg(begin.as_ptr()),
+            Arg(end.as_ptr()),
+            Some(Arg(body.as_ptr())),
+            install,
+        )
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cbm_toml_upsert_managed_block(
     path: *const c_char,

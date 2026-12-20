@@ -137,6 +137,44 @@ impl Expected {
     }
 }
 
+/// `cbm_json_like_read_document` for Rust callers. `None` is a missing file.
+pub(crate) fn read_document(file: &CStr) -> Result<Option<Vec<u8>>> {
+    let snapshot = Snapshot::read(file).map_err(|_| Invalid)?;
+    Ok(snapshot.content().map(<[u8]>::to_vec))
+}
+
+/// `cbm_json_like_upsert_entry_if_unchanged` (with `raw`) and
+/// `cbm_json_like_remove_entry_if_unchanged` (without) for Rust callers.
+/// `expected` is the document the caller read, or `None` for a missing file.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn edit_entry_if_unchanged(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+    raw: Option<&[u8]>,
+    expected: Option<&[u8]>,
+) -> Result<()> {
+    if file.is_empty() || path.len() >= MAX_DEPTH {
+        return Err(Invalid);
+    }
+    let location = Location {
+        file,
+        path: path
+            .iter()
+            .map(|component| valid_key(component.as_bytes()))
+            .collect::<Result<_>>()?,
+        key: valid_key(key.as_bytes())?,
+    };
+    let operation = match raw {
+        Some(raw) => Edit::Upsert(validate_entry(raw)?),
+        None => Edit::Remove,
+    };
+    let expected = expected.map_or(Expected::Exact(ptr::null(), 0), |bytes| {
+        Expected::Exact(bytes.as_ptr().cast(), bytes.len())
+    });
+    location.edit(operation, expected).map(drop)
+}
+
 fn owned(bytes: &[u8]) -> Result<*mut c_char> {
     // SAFETY: allocate one extra byte for the terminator. The returned
     // allocation is independent of the borrowed source.

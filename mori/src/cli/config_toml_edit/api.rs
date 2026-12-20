@@ -9,7 +9,7 @@ use super::ffi::{apply, read};
 use super::managed::{self, Markers};
 use super::named::{self, Operation};
 use super::syntax::{bare, parse_key, text_is_safe};
-use super::{Edit, Error, MAX_BYTES, Result, escape_basic_with, legacy};
+use super::{Edit, Error, MAX_BYTES, Result, legacy};
 
 const SHORT_INPUT: usize = 4096;
 const MAX_PATH: usize = 32768;
@@ -65,22 +65,6 @@ fn owned(code: i32) -> OwnedEdit {
     } else {
         OwnedEdit::Foreign
     }
-}
-
-/// Escape `input` for a TOML basic string. Fails when the escaped text and
-/// its terminator do not fit in `capacity` bytes, as the C buffer would.
-pub(crate) fn escape_basic_string(
-    input: &str,
-    capacity: usize,
-) -> Result<String> {
-    let mut out = Vec::new();
-    escape_basic_with(input.as_bytes(), capacity, |offset, bytes| {
-        if bytes != b"\0" {
-            out.truncate(offset);
-            out.extend_from_slice(bytes);
-        }
-    })?;
-    String::from_utf8(out).map_err(|_| Error)
 }
 
 fn managed_edit(

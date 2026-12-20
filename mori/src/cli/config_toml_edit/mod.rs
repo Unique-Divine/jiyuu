@@ -13,6 +13,8 @@ use std::ops::{Deref, Range};
 
 pub(crate) use api::*;
 pub use codex::Failure as CodexHookFailure;
+#[cfg_attr(not(feature = "native-engine-abi"), allow(unused_imports))]
+pub(crate) use ffi::{escape_basic_string, managed_block};
 
 use syntax::{lines, payload_start};
 

@@ -14,6 +14,11 @@ mod test_hooks;
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg_attr(not(feature = "native-engine-abi"), allow(unused_imports))]
+pub(crate) use ffi::{
+    migrate_owned_document_mode, owned_document_status,
+    remove_owned_document_any,
+};
 use file::{Snapshot, Target};
 
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -213,7 +218,10 @@ pub(crate) fn upsert(
     target.write(&old, updated.as_bytes(), None)
 }
 
-fn block_status(path: &Path, markers: Markers<'_>) -> io::Result<Ownership> {
+pub(crate) fn block_status(
+    path: &Path,
+    markers: Markers<'_>,
+) -> io::Result<Ownership> {
     let old = Target::open(path)?.read()?;
     let document = old.text()?;
     if markers.region(document)?.is_some()
@@ -291,7 +299,7 @@ fn document_owner(
     Ok(Ownership::Foreign)
 }
 
-fn document_status(
+pub(crate) fn document_status(
     path: &Path,
     current: &[u8],
     released: &[&[u8]],

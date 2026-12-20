@@ -96,8 +96,6 @@ unsafe extern "C" {
         try_begin: unsafe extern "C" fn(Handle, *const c_char) -> bool,
     );
     fn cbm_daemon_maintenance_monitor_stop(monitor: *mut Handle) -> bool;
-    fn cbm_config_cli_output(error: bool, data: *const u8, len: usize) -> usize;
-    fn cbm_config_cli_flush(error: bool) -> c_int;
 }
 
 unsafe fn mutation_begin(
@@ -360,8 +358,8 @@ unsafe extern "C" fn cbm_entry_local_maintenance_finish(
                 c"process_exit".as_ptr(),
                 ptr::null::<c_char>(),
             );
-            cbm_config_cli_flush(false);
-            cbm_config_cli_flush(true);
+            crate::config_cli::c_stdio_flush(false);
+            crate::config_cli::c_stdio_flush(true);
             libc::_exit(1);
         }
         if initialized {
@@ -399,10 +397,10 @@ unsafe extern "C" fn cbm_entry_coordination_cleanup_fail_stop(
             b"); terminating so the OS releases retained claims\n",
         ] {
             crate::ffi_output::bytes(bytes);
-            cbm_config_cli_output(true, bytes.as_ptr(), bytes.len());
+            crate::config_cli::c_stdio_write(true, bytes);
         }
-        cbm_config_cli_flush(false);
-        cbm_config_cli_flush(true);
+        crate::config_cli::c_stdio_flush(false);
+        crate::config_cli::c_stdio_flush(true);
         libc::_exit(1);
     }
 }

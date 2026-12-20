@@ -506,7 +506,7 @@ const SETTINGS: [Setting; 49] = [
         50.0,
         10000.0,
         None,
-        "src/cli/hook_augment.c",
+        "src/cli/hook_augment/platform.rs",
     ),
     env(
         "CBM_UI_MAX_RENDER_NODES",
@@ -668,7 +668,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_HOOK_TIMEOUT_LOG",
         "Hook timeout log path",
         "Launch-time diagnostic output path. Arbitrary write destinations are not editable here.",
-        "src/cli/hook_augment.c",
+        "src/cli/hook_augment/platform.rs",
     ),
     reference(
         "CBM_INDEX_LOG",
