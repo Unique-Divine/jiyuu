@@ -271,3 +271,7 @@ pub extern "C" fn cbm_cli_diagnostics_configure(quiet: bool, verbose: bool) {
         }
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "progress_ffi_test.rs"]
+mod tests;

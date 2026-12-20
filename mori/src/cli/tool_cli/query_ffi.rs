@@ -126,3 +126,7 @@ pub unsafe extern "C" fn cbm_cli_print_tool_help(tool: *const c_char) -> c_int {
         .write_all(query_cli::tool_help(&tool, schema).as_bytes());
     0
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "query_ffi_test.rs"]
+mod tests;
