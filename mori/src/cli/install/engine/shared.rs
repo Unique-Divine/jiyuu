@@ -196,7 +196,8 @@ impl Engine<'_> {
         coverage_path: &str,
         uninstall: bool,
     ) {
-        let scripts: [(&str, fn(&str) -> hooks::HookResult<String>, _, _); 2] = [
+        type Build = fn(&str) -> hooks::HookResult<String>;
+        let scripts: [(&str, Build, &str, &str); 2] = [
             (
                 session_path,
                 hooks::build_augment_session_script,

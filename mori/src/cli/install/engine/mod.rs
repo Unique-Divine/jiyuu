@@ -20,8 +20,7 @@ mod shared;
 mod tiered;
 
 pub(super) use deps::*;
-pub(super) use shared::{ClaudeEnv, installed_binary_path};
-pub(super) use tiered::{ProfileSet, TieredAction};
+pub(super) use tiered::ProfileSet;
 
 /// Print one line to the run's stdout, like the C `printf`.
 macro_rules! say {
