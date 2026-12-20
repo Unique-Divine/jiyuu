@@ -28,6 +28,18 @@ pub(super) fn with_test_env<T>(
     entries: &[(&CStr, &str)],
     run: impl FnOnce() -> T,
 ) -> T {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(key, value)| (*key, value.as_bytes()))
+        .collect();
+    with_test_env_bytes(&entries, run)
+}
+
+#[cfg(test)]
+pub(super) fn with_test_env_bytes<T>(
+    entries: &[(&CStr, &[u8])],
+    run: impl FnOnce() -> T,
+) -> T {
     struct Reset(Option<std::collections::HashMap<Vec<u8>, Vec<u8>>>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -36,13 +48,13 @@ pub(super) fn with_test_env<T>(
     }
     let values = entries
         .iter()
-        .map(|(key, value)| (key.to_bytes().to_vec(), value.as_bytes().to_vec()))
+        .map(|(key, value)| (key.to_bytes().to_vec(), value.to_vec()))
         .collect();
     let _reset = Reset(TEST_ENV.replace(Some(values)));
     run()
 }
 
-fn env_bytes(name: &CStr) -> Option<Vec<u8>> {
+pub(super) fn env_bytes(name: &CStr) -> Option<Vec<u8>> {
     #[cfg(test)]
     if let Some(value) = TEST_ENV.with_borrow(|env| {
         env.as_ref()
@@ -62,7 +74,8 @@ fn env_bytes(name: &CStr) -> Option<Vec<u8>> {
     Some(result)
 }
 
-pub(super) fn env(name: &CStr) -> Option<String> {
+#[cfg(windows)]
+fn env(name: &CStr) -> Option<String> {
     String::from_utf8(env_bytes(name)?).ok()
 }
 

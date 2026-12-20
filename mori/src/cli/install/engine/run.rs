@@ -7,7 +7,7 @@ use super::shared::ClaudeEnv;
 use super::{Engine, config_follow_begin, say};
 use crate::clients::{
     DetectedAgents, agent_client_at, agent_client_count, agent_client_detect,
-    config_edit_path_follow_clear, detect_agents,
+    config_edit_path_follow_clear, detect_agents, take_unaddressable,
 };
 use crate::hooks;
 use crate::install::plan::Plan;
@@ -102,6 +102,25 @@ impl Engine<'_> {
         say!(self, "\n");
     }
 
+    /// Reports and drops each agent whose configured path is not UTF-8, so
+    /// no block edits the fallback location in its place.
+    fn skip_unaddressable(
+        &mut self,
+        uninstalling: bool,
+        home: &str,
+        agents: &mut DetectedAgents,
+    ) {
+        for name in take_unaddressable(home, agents) {
+            self.record_error_with_reason(
+                uninstalling,
+                name,
+                "resolve_path",
+                "",
+                Some("path_not_utf8"),
+            );
+        }
+    }
+
     /// `cbm_install_agent_configs`. Returns false when a client could not be
     /// configured or `--clients` named an unknown one.
     pub(in crate::install) fn install_agent_configs(
@@ -118,6 +137,7 @@ impl Engine<'_> {
         {
             return false;
         }
+        self.skip_unaddressable(false, home, &mut agents);
         config_follow_begin(home);
         if !self.planning() {
             self.print_detected_agents(&agents, home);
@@ -173,6 +193,9 @@ impl Engine<'_> {
         bin_path: &str,
         dry_run: bool,
     ) {
+        let mut agents = *agents;
+        self.skip_unaddressable(true, home, &mut agents);
+        let agents = &agents;
         config_follow_begin(home);
         if agents.claude_code {
             self.uninstall_claude_code(home, bin_path, dry_run);

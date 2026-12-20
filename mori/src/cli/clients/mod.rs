@@ -3,7 +3,6 @@
 
 mod adapters;
 mod detection;
-mod hook_paths;
 mod path_search;
 mod profiles;
 mod registry;
@@ -15,7 +14,6 @@ mod version;
 
 pub use adapters::*;
 pub use detection::*;
-pub use hook_paths::*;
 pub use profiles::*;
 pub use registry::*;
 pub use version::*;

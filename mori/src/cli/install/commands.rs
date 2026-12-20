@@ -181,8 +181,10 @@ impl Registration for System {
     }
 
     fn claude_config(&self, home: &str) -> Option<String> {
-        clients::claude_code_detected(home)
-            .then(|| format!("{}/.claude.json", clients::claude_user_root(home)))
+        // An empty root is a config directory this build cannot address.
+        let root = clients::claude_user_root(home);
+        (!root.is_empty() && clients::claude_code_detected(home))
+            .then(|| format!("{root}/.claude.json"))
     }
 
     fn codex_config(&self, home: &str) -> Option<String> {

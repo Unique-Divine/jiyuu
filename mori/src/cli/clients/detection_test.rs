@@ -378,6 +378,49 @@ fn cli_grok_respects_grok_home() {
     });
 }
 
+/// The C used a variable's bytes as they were, so a Unix directory whose name
+/// is not UTF-8 resolves and is detected; the `String` API cannot name it.
+#[cfg(unix)]
+#[test]
+fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
+    use crate::clients::path_search::with_test_env_bytes;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let codex = [home.as_bytes(), b"/cod\xe9x"].concat();
+    let claude = [home.as_bytes(), b"/cl\xffaude"].concat();
+    for dir in [&codex, &claude] {
+        fs::create_dir(std::ffi::OsStr::from_bytes(dir)).unwrap();
+    }
+    fs::write(
+        std::ffi::OsStr::from_bytes(&[&claude[..], b"/settings.json"].concat()),
+        "{}",
+    )
+    .unwrap();
+    with_test_env_bytes(
+        &[
+            (c"CODEX_HOME", &codex),
+            (c"CLAUDE_CONFIG_DIR", &claude),
+            (c"PATH", b"/nonexistent"),
+        ],
+        || {
+            assert_eq!(raw::codex_config_dir(home.as_bytes()), codex);
+            assert_eq!(raw::claude_config_dir(home.as_bytes()), claude);
+            assert_eq!(raw::claude_user_root(home.as_bytes()), claude);
+            let mut agents = detect_agents(home);
+            assert!(agents.codex && agents.claude_code);
+
+            assert_eq!(codex_config_dir(home), "");
+            assert_eq!(
+                take_unaddressable(home, &mut agents),
+                ["Claude Code", "Codex CLI"]
+            );
+            assert!(!agents.codex && !agents.claude_code);
+        },
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn cli_detect_agents_finds_zed_in_roaming_appdata() {
