@@ -1,8 +1,10 @@
 //! Adapter to the daemon coordination APIs retained in C.
 
+#[cfg(not(test))]
+use super::guard_scoped;
 use super::{
     Coordination, DaemonResult, Diagnostic, LogRecord, Scope, deadline_after,
-    guard_scoped, remaining_timeout, scope,
+    remaining_timeout, scope,
 };
 use libc::{FILE, c_char, c_int, c_void};
 use sha2::{Digest, Sha256};
@@ -722,6 +724,7 @@ fn visible_diagnostic(diagnostic: Diagnostic) {
     eprintln!("{}", diagnostic.message(&note, &detail));
 }
 
+#[cfg(not(test))]
 pub(in crate::install) fn activate(
     action: c_int,
     version: &CStr,

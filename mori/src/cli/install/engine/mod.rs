@@ -27,7 +27,7 @@ mod registry;
 #[cfg(feature = "native-engine-abi")]
 mod run;
 #[cfg(all(test, feature = "native-engine-abi"))]
-mod sandbox;
+pub(in crate::install) mod sandbox;
 mod selection;
 mod shared;
 mod tiered;

@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 
-use super::activation::native::activate;
+use super::activation::activate;
 use super::args::{self, Uninstall};
 use super::engine::{Engine, cache_dir, home_dir, normalize_path_sep, say};
 use super::indexes;
@@ -332,3 +332,7 @@ pub(super) fn uninstall(
     }
     0
 }
+
+#[cfg(test)]
+#[path = "uninstall_test.rs"]
+mod tests;
