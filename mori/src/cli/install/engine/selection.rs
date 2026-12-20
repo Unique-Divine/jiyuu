@@ -40,6 +40,36 @@ pub(in crate::install) const CLIENTS: [(&str, Field, &str); 26] = [
     ("grok", |a| &mut a.grok, "Grok Build"),
 ];
 
+/// The `CLIENTS` tokens as C strings, for the C test accessors.
+pub(in crate::install) const CLIENT_TOKENS: [&std::ffi::CStr; 26] = [
+    c"claude",
+    c"codex",
+    c"gemini",
+    c"zed",
+    c"opencode",
+    c"antigravity",
+    c"aider",
+    c"kilocode",
+    c"vscode",
+    c"cursor",
+    c"windsurf",
+    c"augment",
+    c"openclaw",
+    c"kiro",
+    c"junie",
+    c"hermes",
+    c"openhands",
+    c"cline",
+    c"warp",
+    c"qwen",
+    c"copilot-cli",
+    c"factory-droid",
+    c"crush",
+    c"goose",
+    c"mistral-vibe",
+    c"grok",
+];
+
 /// The tokens of a spec as the C read them: cut to its 1 KiB buffer, split
 /// on commas, spaces trimmed, empty pieces between commas skipped.
 fn tokens(spec: &str) -> impl Iterator<Item = &str> {

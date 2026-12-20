@@ -8,6 +8,8 @@ mod args;
 mod commands;
 mod engine;
 mod exit_status;
+#[cfg(feature = "native-engine-abi")]
+mod ffi;
 mod indexes;
 mod mori_mcp;
 mod plan;

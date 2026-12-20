@@ -160,6 +160,14 @@ impl Registration for System {
     }
 
     fn self_path(&self, home: &str) -> Option<String> {
+        #[cfg(feature = "native-engine-abi")]
+        if let Some(path) = super::ffi::SELF_PATH_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Some(path);
+        }
         let (path, exact) = self_path::detect(home);
         exact.then_some(path)
     }

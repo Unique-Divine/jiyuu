@@ -32,6 +32,8 @@ mod tiered;
 
 pub(super) use deps::*;
 #[cfg(feature = "native-engine-abi")]
+pub(super) use selection::{CLIENT_TOKENS, CLIENTS};
+#[cfg(feature = "native-engine-abi")]
 pub(super) use tiered::ProfileSet;
 
 /// Print one line to the run's stdout, like the C `printf`.

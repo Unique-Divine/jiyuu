@@ -59,3 +59,10 @@ fn empty_pieces_between_commas_are_skipped() {
     assert!(ok && selected.codex && !selected.claude_code && err.is_empty());
     assert!(apply(" , ").0);
 }
+
+#[test]
+fn c_string_tokens_match_the_table() {
+    for ((token, ..), c_token) in CLIENTS.iter().zip(CLIENT_TOKENS) {
+        assert_eq!(c_token.to_str(), Ok(*token));
+    }
+}
