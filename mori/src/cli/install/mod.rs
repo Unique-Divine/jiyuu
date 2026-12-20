@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod args;
+mod exit_status;
 mod indexes;
 mod plan;
 mod prompt;

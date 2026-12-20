@@ -1307,7 +1307,7 @@ mod fts_writer;
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/install/mod.rs"]
 mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
