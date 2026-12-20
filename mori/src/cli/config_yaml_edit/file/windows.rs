@@ -259,6 +259,8 @@ impl Lock {
         let verified = (|| {
             let identity = directory_identity(&file)?;
             hooks::LOCK_POSTCREATE.run(&path);
+            #[cfg(test)]
+            hooks::run_test(hooks::Phase::LockPostcreate, &path);
             require(directory_identity(&file)? == identity)?;
             Ok(identity)
         })();

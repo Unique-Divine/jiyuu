@@ -13,6 +13,8 @@ mod platform;
 #[path = "file/windows.rs"]
 mod platform;
 
+#[cfg(test)]
+pub(super) use hooks::{Phase, hook};
 pub(super) use platform::{Lock, absent};
 use platform::{Snapshot, Target, close};
 
@@ -108,8 +110,12 @@ pub(super) fn publish(
     let temp = read(&staged.path)?;
     require(temp.snapshot.is_some() && temp.data == data)?;
     hooks::PRECOMMIT.run(target.path());
+    #[cfg(test)]
+    hooks::run_test(hooks::Phase::Precommit, target.path());
     verify(target.path(), &original.data, &original.snapshot)?;
     hooks::PREPUBLISH.run(target.path());
+    #[cfg(test)]
+    hooks::run_test(hooks::Phase::Prepublish, target.path());
     verify(target.path(), &original.data, &original.snapshot)?;
     verify(&staged.path, data, &temp.snapshot)?;
     target.replace(&staged.path, original.snapshot.is_some())?;
@@ -174,6 +180,51 @@ mod hooks {
         fn set(&self, callback: Option<Callback>, context: *mut c_void) {
             *self.0.lock().unwrap_or_else(|err| err.into_inner()) =
                 callback.map(|callback| (callback, context as usize));
+        }
+    }
+
+    // Rust tests register a closure for one phase of the current thread's
+    // next edit.
+    #[cfg(test)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(in crate::config_yaml_edit) enum Phase {
+        Precommit,
+        Prepublish,
+        LockPostcreate,
+    }
+
+    #[cfg(test)]
+    type RustHook = (Phase, Box<dyn FnOnce(&std::path::Path)>);
+
+    #[cfg(test)]
+    thread_local! {
+        static RUST_HOOK: std::cell::RefCell<Option<RustHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(in crate::config_yaml_edit) fn hook(
+        phase: Phase,
+        action: impl FnOnce(&std::path::Path) + 'static,
+    ) {
+        RUST_HOOK.with(|slot| {
+            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
+        });
+    }
+
+    #[cfg(test)]
+    pub(in crate::config_yaml_edit) fn run_test(phase: Phase, path: &CStr) {
+        // Take the hook first. Its action may start another edit.
+        let action = RUST_HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(at, _)| *at == phase) {
+                slot.take().map(|(_, action)| action)
+            } else {
+                None
+            }
+        });
+        if let Some(action) = action {
+            action(std::path::Path::new(path.to_str().unwrap()));
         }
     }
 

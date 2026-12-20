@@ -304,6 +304,8 @@ impl Lock {
         };
         let identity = lock_identity(file.metadata().map_err(|_| ())?)?;
         hooks::LOCK_POSTCREATE.run(&path);
+        #[cfg(test)]
+        hooks::run_test(hooks::Phase::LockPostcreate, &path);
         flock(&file, libc::LOCK_EX | libc::LOCK_NB)?;
         let lock = Self {
             path,

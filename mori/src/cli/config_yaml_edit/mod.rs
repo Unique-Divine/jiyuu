@@ -6,6 +6,8 @@ mod file;
 mod mapping;
 mod sequence;
 mod string_list;
+#[cfg(test)]
+mod tests;
 
 use crate::ffi_output;
 
