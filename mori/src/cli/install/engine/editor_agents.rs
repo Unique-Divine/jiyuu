@@ -25,7 +25,7 @@ fn app_config_dir() -> Option<String> {
     };
     if let Some(value) = env(name, 256).filter(|value| !value.is_empty()) {
         #[cfg(windows)]
-        let value = normalize_path_sep(value);
+        let value = super::normalize_path_sep(value);
         return Some(value);
     }
     let suffix = if cfg!(windows) {

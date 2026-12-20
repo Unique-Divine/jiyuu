@@ -115,8 +115,8 @@ fn uninstall_activate(
 
     #[cfg(windows)]
     if let Some(bin_dir) = parent_dir(bin_path).filter(|dir| dir.len() < 1024) {
-        use super::windows_path::{Removal as PathRemoval, registry};
-        match registry::remove_user_path(bin_dir.as_bytes(), dry_run) {
+        use super::windows_path::{Removal as PathRemoval, remove_user_path};
+        match remove_user_path(bin_dir.as_bytes(), dry_run) {
             PathRemoval::Removed => {
                 if dry_run {
                     say!(

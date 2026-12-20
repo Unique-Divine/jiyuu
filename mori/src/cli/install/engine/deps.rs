@@ -330,55 +330,37 @@ pub(in crate::install) fn json_like_remove_string(
     }
 }
 
-// The YAML list editor has no Rust entry point; these are its exported
-// functions, defined in `config_yaml_edit/string_list.rs`.
-unsafe extern "C" {
-    fn cbm_yaml_upsert_string_list_item(
-        path: *const std::ffi::c_char,
-        key: *const std::ffi::c_char,
-        item: *const std::ffi::c_char,
-    ) -> std::ffi::c_int;
-    fn cbm_yaml_remove_string_list_item(
-        path: *const std::ffi::c_char,
-        key: *const std::ffi::c_char,
-        item: *const std::ffi::c_char,
-    ) -> std::ffi::c_int;
+fn yaml_string_list_item(
+    path: &str,
+    key: &str,
+    item: &str,
+    remove: bool,
+) -> i32 {
+    let Ok(path) = std::ffi::CString::new(path) else {
+        return -1;
+    };
+    // The C callers passed C strings, which cannot hold a NUL.
+    if key.contains('\0') || item.contains('\0') {
+        return -1;
+    }
+    crate::config_yaml_edit::string_list_item(&path, key, item, remove)
+        .unwrap_or(-1)
 }
 
-/// `cbm_yaml_upsert_string_list_item`.
+/// Add `item` to the top-level string list `key`: 0 done, -1 refused.
 pub(in crate::install) fn yaml_upsert_string_list_item(
     path: &str,
     key: &str,
     item: &str,
 ) -> i32 {
-    let Some([path, key, item]) = c_text([path, key, item]) else {
-        return -1;
-    };
-    // SAFETY: the three arguments are NUL-terminated and live for the call.
-    unsafe {
-        cbm_yaml_upsert_string_list_item(
-            path.as_ptr(),
-            key.as_ptr(),
-            item.as_ptr(),
-        )
-    }
+    yaml_string_list_item(path, key, item, false)
 }
 
-/// `cbm_yaml_remove_string_list_item`.
+/// Remove `item` from the top-level string list `key`.
 pub(in crate::install) fn yaml_remove_string_list_item(
     path: &str,
     key: &str,
     item: &str,
 ) -> i32 {
-    let Some([path, key, item]) = c_text([path, key, item]) else {
-        return -1;
-    };
-    // SAFETY: the three arguments are NUL-terminated and live for the call.
-    unsafe {
-        cbm_yaml_remove_string_list_item(
-            path.as_ptr(),
-            key.as_ptr(),
-            item.as_ptr(),
-        )
-    }
+    yaml_string_list_item(path, key, item, true)
 }

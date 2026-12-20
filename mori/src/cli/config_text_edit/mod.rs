@@ -3,22 +3,15 @@
 use std::io;
 use std::path::Path;
 
-#[path = "ffi.rs"]
-mod ffi;
 #[path = "file.rs"]
 pub(crate) mod file;
-#[cfg(any(test, feature = "native-engine-test-seams"))]
+#[cfg(test)]
 #[path = "test_hooks.rs"]
 mod test_hooks;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 
-#[cfg_attr(not(feature = "native-engine-abi"), allow(unused_imports))]
-pub(crate) use ffi::{
-    migrate_owned_document_mode, owned_document_status,
-    remove_owned_document_any,
-};
 use file::{Snapshot, Target};
 
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -248,8 +241,6 @@ pub(crate) fn remove_block(path: &Path, markers: Markers<'_>) -> io::Result<()> 
 pub(crate) enum Write<'a> {
     Overwrite,
     IfUnchanged(Option<&'a [u8]>),
-    Create,
-    Ensure,
 }
 
 pub(crate) fn write_document(
@@ -272,8 +263,6 @@ pub(crate) fn write_document(
             }
             old.content() == expected
         }
-        Write::Create => old.content().is_none(),
-        Write::Ensure => old.content().is_none_or(|bytes| bytes == current),
     };
     if !allowed {
         return Err(invalid("document does not match the write precondition"));

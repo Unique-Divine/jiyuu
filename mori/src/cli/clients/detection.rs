@@ -31,7 +31,7 @@ pub struct DetectedAgents {
 pub use super::path_search::{agent_cli_exists, find_cli};
 
 use super::path_search::env;
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString};
 use std::path::Path;
 
 const PATH_CAP: usize = 1024;
@@ -240,50 +240,23 @@ pub fn openclaw_config_path(home_dir: &str) -> Option<String> {
     bounded(format!("{}/openclaw.json", openclaw_state_dir(home_dir)?))
 }
 
-unsafe extern "C" {
-    fn cbm_json_like_get_string_at_path(
-        file: *const c_char,
-        path: *const *const c_char,
-        count: usize,
-        key: *const c_char,
-        value: *mut *mut c_char,
-    ) -> c_int;
-}
-
 fn config_string(
     config: &str,
-    path: &[&CStr],
-    key: &CStr,
+    path: &[&str],
+    key: &str,
 ) -> Result<Option<String>, ()> {
     let file = CString::new(config).map_err(|_| ())?;
-    let mut segments: Vec<_> = path.iter().map(|part| part.as_ptr()).collect();
-    // The root still needs a readable, non-null path array.
-    segments.push(std::ptr::null());
-    let mut value = std::ptr::null_mut();
-    // SAFETY: strings and path segments are readable and value is writable.
-    let rc = unsafe {
-        cbm_json_like_get_string_at_path(
-            file.as_ptr(),
-            segments.as_ptr(),
-            path.len(),
-            key.as_ptr(),
-            &mut value,
-        )
-    };
-    if rc == 1 {
+    let Some(mut value) =
+        crate::config_json_like::get_string_at_path(&file, path, key)
+            .map_err(|_| ())?
+    else {
         return Ok(None);
+    };
+    // The C caller read the value as a C string, which ends at a NUL.
+    if let Some(end) = value.iter().position(|&byte| byte == 0) {
+        value.truncate(end);
     }
-    if rc != 0 || value.is_null() {
-        return Err(());
-    }
-    // SAFETY: successful lookup returns a malloc-owned C string.
-    let content = unsafe { CStr::from_ptr(value) }
-        .to_str()
-        .map(str::to_owned)
-        .map_err(|_| ());
-    // SAFETY: caller owns the returned memory.
-    unsafe { libc::free(value.cast()) };
-    content.map(Some)
+    String::from_utf8(value).map(Some).map_err(|_| ())
 }
 
 pub fn openclaw_workspace_path(
@@ -292,12 +265,11 @@ pub fn openclaw_workspace_path(
 ) -> Option<String> {
     let internal = openclaw_internal_home(home_dir)?;
     if let Some(value) =
-        config_string(config_path, &[c"agents", c"defaults"], c"workspace")
-            .ok()?
+        config_string(config_path, &["agents", "defaults"], "workspace").ok()?
     {
         return expand_user_path(&internal, &value);
     }
-    if config_string(config_path, &[], c"$include").ok()?.is_some() {
+    if config_string(config_path, &[], "$include").ok()?.is_some() {
         return None;
     }
     if let Some(value) = custom(c"OPENCLAW_WORKSPACE_DIR") {

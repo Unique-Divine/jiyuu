@@ -211,10 +211,6 @@ jobs:
               exit 1
             fi
           done
-          if ! grep -Eq '^cbm_text_(upsert_managed_block(_limited)?|write_owned_document(_if_unchanged)?|migrate_owned_document(_mode)?|owned_document_status)$' <<< "$defined_symbols"; then
-            echo "::error::release executable is missing the Rust managed-text editor"
-            exit 1
-          fi
           if grep -Fxq cbm_store_fts_write_reference <<< "$defined_symbols"; then
             echo "::error::release executable includes the retired C FTS writer"
             exit 1

@@ -1,41 +1,27 @@
 //! Named array elements and their contiguous descendant tables.
 
 use super::syntax::{
-    Key, Line, Strings, assignment, header, lines, newline, overlaps,
-    payload_start, single, validate_strings,
+    Key, Strings, assignment, header, lines, newline, overlaps, payload_start,
+    single, validate_strings,
 };
 use super::{Edit, Error, Output, Result};
 
 pub(super) enum Operation<'a> {
-    Merge(&'a [u8]),
-    Remove,
     InstallExact(&'a [u8]),
     RemoveExact(&'a [u8]),
 }
 
-impl<'a> Operation<'a> {
-    fn body(&self) -> Option<&'a [u8]> {
-        match *self {
-            Self::Merge(body)
-            | Self::InstallExact(body)
-            | Self::RemoveExact(body) => Some(body),
-            Self::Remove => None,
-        }
-    }
-}
-
-pub(super) struct Entries(Vec<(Key, Line)>);
-
+/// The body holds single-key, single-line assignments without duplicates,
+/// and one of them sets `identity_key` to `identity`.
 pub(super) fn validate_body(
     operation: &Operation<'_>,
     identity_key: &[u8],
     identity: &[u8],
-) -> Result<Entries> {
-    let Some(body) = operation.body() else {
-        return Ok(Entries(Vec::new()));
-    };
+) -> Result<()> {
+    let (Operation::InstallExact(body) | Operation::RemoveExact(body)) =
+        *operation;
     validate_strings(body)?;
-    let mut entries: Vec<(Key, Line)> = Vec::new();
+    let mut keys: Vec<Key> = Vec::new();
     let mut has_identity = false;
     for line in lines(body, 0..body.len()) {
         if header(body, line)?.is_some() {
@@ -45,10 +31,7 @@ pub(super) fn validate_body(
             continue;
         }
         let entry = assignment(body, line)?.ok_or(Error)?;
-        if entry.multiline
-            || entry.key.len() != 1
-            || entries.iter().any(|(key, _)| *key == entry.key)
-        {
+        if entry.multiline || entry.key.len() != 1 || keys.contains(&entry.key) {
             return Err(Error);
         }
         if single(&entry.key, identity_key) {
@@ -57,19 +40,14 @@ pub(super) fn validate_body(
             }
             has_identity = true;
         }
-        entries.push((entry.key, line));
+        keys.push(entry.key);
     }
-    if has_identity {
-        Ok(Entries(entries))
-    } else {
-        Err(Error)
-    }
+    if has_identity { Ok(()) } else { Err(Error) }
 }
 
 #[derive(Default)]
 struct Target {
     start: usize,
-    header_end: usize,
     direct_significant_end: usize,
     last_significant_end: usize,
     descendants: bool,
@@ -112,7 +90,6 @@ fn scan(
                 finish(&mut current, &mut matched)?;
                 current = Some(Target {
                     start: line.edit_start(data),
-                    header_end: line.end,
                     direct_significant_end: line.end,
                     last_significant_end: line.end,
                     ..Target::default()
@@ -180,61 +157,6 @@ fn render(
     Ok(())
 }
 
-fn append_entry(
-    out: &mut Output,
-    line: Line,
-    body: &[u8],
-    newline: &[u8],
-) -> Result<()> {
-    out.append(line.content(body))?;
-    out.append(newline)
-}
-
-fn merge(
-    data: &[u8],
-    target: Target,
-    body: &[u8],
-    entries: Entries,
-    newline: &[u8],
-) -> Result<Output> {
-    let mut out = Output::default();
-    out.append(&data[..target.header_end])?;
-    let mut emitted = vec![false; entries.0.len()];
-    let mut strings = Strings::default();
-    for line in lines(data, target.header_end..target.direct_significant_end) {
-        let desired = if strings.in_multiline() {
-            None
-        } else {
-            assignment(data, line)?.and_then(|entry| {
-                entries
-                    .0
-                    .iter()
-                    .position(|(key, _)| *key == entry.key)
-                    .map(|i| (i, entry.multiline))
-            })
-        };
-        if let Some((i, multiline)) = desired {
-            if emitted[i] || multiline {
-                return Err(Error);
-            }
-            append_entry(&mut out, entries.0[i].1, body, newline)?;
-            emitted[i] = true;
-        } else {
-            out.append(line.raw(data))?;
-        }
-        strings.scan(data, line)?;
-    }
-    strings.finish()?;
-    for ((_, line), emitted) in entries.0.into_iter().zip(emitted) {
-        if !emitted {
-            out.finish_line(newline, 0)?;
-            append_entry(&mut out, line, body, newline)?;
-        }
-    }
-    out.append(&data[target.direct_significant_end..])?;
-    Ok(out)
-}
-
 fn insert(
     data: &[u8],
     table: &[u8],
@@ -259,45 +181,30 @@ pub(super) fn edit(
     identity_key: &[u8],
     identity: &[u8],
     operation: Operation<'_>,
-    entries: Entries,
 ) -> Result<Edit> {
     let target = scan(data, table, identity_key, identity)?;
     let newline = newline(data);
-    match (target, operation) {
-        (None, Operation::Remove | Operation::RemoveExact(_)) => {
+    let (Operation::InstallExact(body) | Operation::RemoveExact(body)) =
+        operation;
+    let remove = matches!(operation, Operation::RemoveExact(_));
+    let Some(target) = target else {
+        return if remove {
             Ok(Edit::Unchanged)
-        }
-        (None, Operation::Merge(body) | Operation::InstallExact(body)) => {
+        } else {
             insert(data, table, body, newline).map(Edit::Write)
-        }
-        (Some(target), Operation::Remove) => {
-            Output::copy_without(data, target.start..target.last_significant_end)
-                .map(Edit::Write)
-        }
-        (Some(target), Operation::Merge(body)) => {
-            merge(data, target, body, entries, newline).map(Edit::Write)
-        }
-        (
-            Some(target),
-            operation @ (Operation::InstallExact(body)
-            | Operation::RemoveExact(body)),
-        ) => {
-            if target.direct_significant_end != target.last_significant_end {
-                return Ok(Edit::Foreign);
-            }
-            let mut expected = Output::default();
-            render(&mut expected, table, body, newline)?;
-            if data[target.start..target.direct_significant_end] != *expected {
-                Ok(Edit::Foreign)
-            } else if matches!(operation, Operation::RemoveExact(_)) {
-                Output::copy_without(
-                    data,
-                    target.start..target.last_significant_end,
-                )
-                .map(Edit::Write)
-            } else {
-                Ok(Edit::Unchanged)
-            }
-        }
+        };
+    };
+    if target.direct_significant_end != target.last_significant_end {
+        return Ok(Edit::Foreign);
+    }
+    let mut expected = Output::default();
+    render(&mut expected, table, body, newline)?;
+    if data[target.start..target.direct_significant_end] != *expected {
+        Ok(Edit::Foreign)
+    } else if remove {
+        Output::copy_without(data, target.start..target.last_significant_end)
+            .map(Edit::Write)
+    } else {
+        Ok(Edit::Unchanged)
     }
 }

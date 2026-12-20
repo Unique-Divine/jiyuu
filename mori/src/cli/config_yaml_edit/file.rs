@@ -13,6 +13,8 @@ mod platform;
 #[path = "file/windows.rs"]
 mod platform;
 
+#[cfg(test)]
+pub(super) use hooks::{Phase, hook};
 pub(super) use platform::{Lock, absent};
 use platform::{Snapshot, Target, close};
 
@@ -107,9 +109,11 @@ pub(super) fn publish(
 
     let temp = read(&staged.path)?;
     require(temp.snapshot.is_some() && temp.data == data)?;
-    hooks::PRECOMMIT.run(target.path());
+    #[cfg(test)]
+    hooks::run(hooks::Phase::Precommit, target.path());
     verify(target.path(), &original.data, &original.snapshot)?;
-    hooks::PREPUBLISH.run(target.path());
+    #[cfg(test)]
+    hooks::run(hooks::Phase::Prepublish, target.path());
     verify(target.path(), &original.data, &original.snapshot)?;
     verify(&staged.path, data, &temp.snapshot)?;
     target.replace(&staged.path, original.snapshot.is_some())?;
@@ -127,84 +131,47 @@ fn suffix_path(path: &CStr, suffix: &[u8]) -> Result<CString> {
     CString::new(bytes).map_err(|_| ())
 }
 
-// The C fixture runner enables this feature on the same Rust archive it links.
-// Release binaries have no mutable hooks or setter symbols.
+/// One-shot race hook for the tests.
+#[cfg(test)]
 mod hooks {
-    use super::*;
-    #[cfg(feature = "native-engine-test-seams")]
-    use std::{
-        ffi::{c_char, c_void},
-        sync::Mutex,
-    };
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+    use std::path::Path;
 
-    #[cfg(feature = "native-engine-test-seams")]
-    type Callback = unsafe extern "C" fn(*const c_char, *mut c_void);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(in crate::config_yaml_edit) enum Phase {
+        Precommit,
+        Prepublish,
+        LockPostcreate,
+    }
 
-    #[cfg(feature = "native-engine-test-seams")]
-    pub(super) struct Hook(Mutex<Option<(Callback, usize)>>);
+    type Hook = (Phase, Box<dyn FnOnce(&Path)>);
 
-    #[cfg(not(feature = "native-engine-test-seams"))]
-    pub(super) struct Hook;
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
 
-    impl Hook {
-        const fn new() -> Self {
-            #[cfg(feature = "native-engine-test-seams")]
-            return Self(Mutex::new(None));
-            #[cfg(not(feature = "native-engine-test-seams"))]
-            Self
-        }
+    pub(in crate::config_yaml_edit) fn hook(
+        phase: Phase,
+        action: impl FnOnce(&Path) + 'static,
+    ) {
+        HOOK.with(|slot| {
+            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
+        });
+    }
 
-        pub(super) fn run(&self, _path: &CStr) {
-            #[cfg(feature = "native-engine-test-seams")]
-            {
-                let hook = *self.0.lock().unwrap_or_else(|err| err.into_inner());
-                if let Some((callback, context)) = hook {
-                    // Call outside the mutex. A callback may start another edit.
-                    unsafe {
-                        callback(
-                            crate::ffi_output::c_str(_path),
-                            context as *mut c_void,
-                        )
-                    };
-                }
+    pub(in crate::config_yaml_edit) fn run(phase: Phase, path: &CStr) {
+        // Take the hook first. Its action may start another edit.
+        let action = HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(at, _)| *at == phase) {
+                slot.take().map(|(_, action)| action)
+            } else {
+                None
             }
+        });
+        if let Some(action) = action {
+            action(Path::new(path.to_str().unwrap()));
         }
-
-        #[cfg(feature = "native-engine-test-seams")]
-        fn set(&self, callback: Option<Callback>, context: *mut c_void) {
-            *self.0.lock().unwrap_or_else(|err| err.into_inner()) =
-                callback.map(|callback| (callback, context as usize));
-        }
-    }
-
-    pub(super) static PRECOMMIT: Hook = Hook::new();
-    pub(super) static PREPUBLISH: Hook = Hook::new();
-    pub(super) static LOCK_POSTCREATE: Hook = Hook::new();
-
-    #[cfg(feature = "native-engine-test-seams")]
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_yaml_set_precommit_hook_for_testing(
-        hook: Option<Callback>,
-        context: *mut c_void,
-    ) {
-        PRECOMMIT.set(hook, context);
-    }
-
-    #[cfg(feature = "native-engine-test-seams")]
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_yaml_set_prepublish_hook_for_testing(
-        hook: Option<Callback>,
-        context: *mut c_void,
-    ) {
-        PREPUBLISH.set(hook, context);
-    }
-
-    #[cfg(feature = "native-engine-test-seams")]
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_yaml_set_lock_postcreate_hook_for_testing(
-        hook: Option<Callback>,
-        context: *mut c_void,
-    ) {
-        LOCK_POSTCREATE.set(hook, context);
     }
 }

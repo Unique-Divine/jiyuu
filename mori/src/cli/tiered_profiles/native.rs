@@ -1,5 +1,5 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::io::Write;
+use std::io::{self, Write};
 
 use super::{PATH_CAPACITY, sibling_path};
 use crate::clients::{
@@ -8,6 +8,7 @@ use crate::clients::{
     render_graph_profile_legacy, render_graph_profile_opencode_v0108,
     render_graph_prompt, render_graph_prompt_legacy,
 };
+use crate::config_text_edit::{self as text, Ownership};
 use crate::{ffi_output, stdio::c_transport::FileStream};
 
 // Tier, access, and dialect values from cli/agent_profiles.h.
@@ -53,20 +54,13 @@ struct Services {
     free_rendered: unsafe extern "C" fn(*mut c_void),
 }
 
-unsafe extern "C" {
-    fn cbm_text_migrate_owned_document(
-        path: *const c_char,
-        current: *const c_char,
-        released: *const *const c_char,
-        count: usize,
-    ) -> c_int;
-    fn cbm_text_remove_owned_document_any(
-        path: *const c_char,
-        current: *const c_char,
-        released: *const *const c_char,
-        count: usize,
-    ) -> c_int;
-
+// 0 ours, 1 a foreign file left alone, -1 an error.
+fn text_status(result: io::Result<Ownership>) -> c_int {
+    match result {
+        Ok(Ownership::Owned) => 0,
+        Ok(Ownership::Foreign) => 1,
+        Err(_) => -1,
+    }
 }
 
 struct Rendered(CString);
@@ -76,8 +70,8 @@ impl Rendered {
         CString::new(content?).ok().map(Self)
     }
 
-    fn as_ptr(&self) -> *const c_char {
-        self.0.as_ptr()
+    fn bytes(&self) -> &[u8] {
+        self.0.to_bytes()
     }
 }
 
@@ -288,29 +282,33 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                     let released =
                         document.released(profiles, services, tier, access);
                     let mut contents: Vec<_> =
-                        released.iter().map(Rendered::as_ptr).collect();
+                        released.iter().map(Rendered::bytes).collect();
                     if tier == VERIFY
                         && !profiles.legacy_verify_content.is_null()
                     {
-                        contents.push(profiles.legacy_verify_content);
+                        // SAFETY: the installer passes NULL or a C string.
+                        contents.push(
+                            CStr::from_ptr(profiles.legacy_verify_content)
+                                .to_bytes(),
+                        );
                     }
+                    let file = text::config_path(path);
                     let result = if uninstalling {
-                        cbm_text_remove_owned_document_any(
-                            path_ptr,
-                            current.as_ptr(),
-                            contents.as_ptr(),
-                            contents.len(),
-                        )
+                        text_status(file.and_then(|file| {
+                            text::remove_document(
+                                file,
+                                current.bytes(),
+                                &contents,
+                            )
+                        }))
                     } else if (services.prepare_parent)(path_ptr) {
-                        cbm_text_migrate_owned_document(
-                            path_ptr,
-                            current.as_ptr(),
-                            contents.as_ptr(),
-                            contents.len(),
-                        )
+                        text_status(file.and_then(|file| {
+                            text::migrate(file, current.bytes(), &contents, None)
+                        }))
                     } else {
                         -1
                     };
+                    drop(contents);
                     drop(released);
                     drop(current);
 

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::ffi_output;
 
-use super::{Entry, cstring, ffi, refused};
+use super::{Entry, cstring, refusal, refused};
 
 const DIRECTORY_FLAGS: c_int =
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
@@ -33,7 +33,7 @@ pub(super) struct Directory {
 }
 
 impl Directory {
-    pub(super) fn open(path: CString, _source: bool) -> io::Result<Self> {
+    pub(super) fn open(path: CString) -> io::Result<Self> {
         let walk = walk_path(&path)?;
         let root = if walk.to_bytes().starts_with(b"/") {
             c"/"
@@ -106,7 +106,7 @@ impl Directory {
             return Err(refused());
         }
         if !acl_empty(&file) {
-            ffi::note(
+            refusal::note(
                 "install_dir_carries_extra_acl_entries",
                 "posix acl",
                 Some(&path),
@@ -131,7 +131,7 @@ impl Directory {
             || metadata.mode() & 0o022 != 0
             || !acl_empty(&self.file)
             || self.identity != Identity(metadata.dev(), metadata.ino())
-            || Self::open(self.path.clone(), false)?.identity != self.identity
+            || Self::open(self.path.clone())?.identity != self.identity
         {
             return Err(refused());
         }
@@ -259,70 +259,6 @@ impl Directory {
         })
     }
 
-    pub(super) fn rename_absent(
-        &self,
-        from: &Entry,
-        to: &Entry,
-    ) -> io::Result<bool> {
-        #[cfg(target_os = "linux")]
-        let result = retry(|| {
-            // SAFETY: renameat2 takes the same descriptor-relative names as renameat.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_renameat2,
-                    self.fd(),
-                    ffi_output::c_str(&from.name),
-                    self.fd(),
-                    ffi_output::c_str(&to.name),
-                    libc::RENAME_NOREPLACE,
-                ) as c_int
-            }
-        });
-        #[cfg(target_os = "macos")]
-        let result = retry(|| {
-            // SAFETY: both descriptors are live and the names are NUL-terminated.
-            unsafe {
-                libc::renameatx_np(
-                    self.fd(),
-                    ffi_output::c_str(&from.name),
-                    self.fd(),
-                    ffi_output::c_str(&to.name),
-                    libc::RENAME_EXCL,
-                )
-            }
-        });
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let result = {
-            let _ = (from, to);
-            Err(io::Error::from_raw_os_error(libc::ENOSYS))
-        };
-        match result {
-            Ok(()) => Ok(true),
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
-                ) || error.raw_os_error() == Some(libc::EOPNOTSUPP) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub(super) fn link(&self, from: &Entry, to: &Entry) -> io::Result<()> {
-        // SAFETY: the directory fd and both NUL-terminated names are live.
-        retry(|| unsafe {
-            libc::linkat(
-                self.fd(),
-                ffi_output::c_str(&from.name),
-                self.fd(),
-                ffi_output::c_str(&to.name),
-                0,
-            )
-        })
-    }
-
     pub(super) fn unlink_strict(&self, entry: &Entry) -> io::Result<()> {
         // SAFETY: the directory fd and entry name remain live.
         retry(|| unsafe {
@@ -356,14 +292,6 @@ impl Directory {
             _ => Err(refused()),
         }
     }
-}
-
-pub(super) fn source_open(path: &CStr) -> io::Result<File> {
-    let (directory, entry) = Entry::split(path).map_err(|_| refused())?;
-    let directory = Directory::open(directory, true)?;
-    let (file, _) =
-        directory.open_verified(&entry, &directory.stat(&entry)?, 1)?;
-    Ok(file)
 }
 
 fn check(code: c_int) -> io::Result<()> {
@@ -421,23 +349,6 @@ pub(super) fn close(file: File) -> io::Result<()> {
     check(unsafe { libc::close(file.into_raw_fd()) })
 }
 
-pub(super) fn set_errno(error: c_int) {
-    // SAFETY: the accessor returns this thread's writable errno.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        {
-            *libc::__errno_location() = error;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            *libc::__error() = error;
-        }
-    }
-}
-
-#[cfg(any(test, feature = "native-engine-test-seams"))]
-pub(super) fn rename_failures(_count: u32) {}
-
 fn current_uid() -> libc::uid_t {
     // SAFETY: geteuid takes no arguments.
     unsafe { libc::geteuid() }
@@ -477,7 +388,7 @@ fn note_mode(predicate: &str, path: &CStr, metadata: &Metadata) {
         metadata.mode() & 0o7777,
         metadata.uid()
     );
-    ffi::note(predicate, &detail, Some(path));
+    refusal::note(predicate, &detail, Some(path));
 }
 
 fn symlink_metadata(path: &CStr) -> io::Result<Metadata> {
@@ -524,7 +435,7 @@ pub(super) fn map_alias(
 
 fn walk_path(path: &CStr) -> io::Result<CString> {
     #[cfg(target_os = "linux")]
-    let (home, owner) = ffi::home_root();
+    let (home, owner) = refusal::home_root();
     let aliases = [(c"/tmp", 0, false), (c"/var", 0, false)];
     #[cfg(target_os = "linux")]
     let aliases = aliases.into_iter().chain([(home.as_c_str(), owner, true)]);

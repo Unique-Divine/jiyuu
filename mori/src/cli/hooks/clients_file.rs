@@ -30,17 +30,18 @@ pub fn remove_kimi_context_hook(config_path: &str) -> HookResult {
 }
 
 fn managed_block(config_path: &str, body: &str, install: bool) -> HookResult {
-    let status = config_toml_edit::managed_block(
-        config_path,
-        KIMI_HOOK_BEGIN,
-        KIMI_HOOK_END,
-        body,
-        install,
-    );
-    match status {
-        Ok(0) => Ok(()),
-        _ => Err(HookError),
+    let (begin, end) = (KIMI_HOOK_BEGIN, KIMI_HOOK_END);
+    if install {
+        config_toml_edit::upsert_managed_block(config_path, begin, end, body)
+    } else {
+        config_toml_edit::remove_managed_block_owned(
+            config_path,
+            begin,
+            end,
+            body,
+        )
     }
+    .map_err(|_| HookError)
 }
 
 /// The C `read_file_str`: `None` for an unreadable file or one over 10 MB.

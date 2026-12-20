@@ -328,6 +328,19 @@ pub fn config_edit_path_refusal(path: &Path) -> Option<String> {
     classify(path).err().flatten()
 }
 
+/// Test seam: classify links as if `uid` ran the command.
+#[cfg(all(test, unix))]
+pub(crate) fn set_invoking_uid_for_test(uid: Option<u32>) {
+    unix::set_uid(uid);
+}
+
+/// Test seam: report the opened target as a different file than the one
+/// the path resolved to.
+#[cfg(all(test, unix))]
+pub(crate) fn set_identity_skew_for_test(set: bool) {
+    unix::set_identity_skew(set);
+}
+
 #[cfg(unix)]
 fn temp_name(name: &OsStr) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
@@ -376,9 +389,6 @@ impl EditTarget {
         Err(invalid())
     }
 }
-
-#[path = "config_path_ffi.rs"]
-pub(crate) mod ffi;
 
 #[cfg(all(test, unix))]
 mod tests {

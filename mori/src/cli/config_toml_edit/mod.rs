@@ -3,7 +3,6 @@
 mod api;
 mod codex;
 mod config_file;
-mod ffi;
 mod legacy;
 mod managed;
 mod named;
@@ -13,8 +12,6 @@ use std::ops::{Deref, Range};
 
 pub(crate) use api::*;
 pub use codex::Failure as CodexHookFailure;
-#[cfg_attr(not(feature = "native-engine-abi"), allow(unused_imports))]
-pub(crate) use ffi::{escape_basic_string, managed_block};
 
 use syntax::{lines, payload_start};
 
@@ -134,3 +131,6 @@ fn escape_basic_with(
     copy(used, b"\0");
     Ok(used)
 }
+
+#[cfg(test)]
+mod tests;
