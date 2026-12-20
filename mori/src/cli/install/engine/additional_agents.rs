@@ -1,1 +1,716 @@
-//! Filled in by its port.
+//! Hermes, OpenHands, Augment, Cline, Warp, Qwen Code, Copilot, Factory
+//! Droid, Crush, Goose, Mistral Vibe and Grok Build: the install block.
+
+use super::{
+    DIR_MODE, Engine, ProfileSet, file_exists, prepare_config_parent, say,
+};
+use crate::client_config::{
+    self, AgentEdit, DEFAULT_MCP_SERVER_NAME, LegacyVerifyAgent,
+    legacy_verify_agent_content,
+};
+use crate::clients::{
+    DetectedAgents, GraphDialect, cline_data_dir, cline_root_dir,
+    copilot_config_dir, crush_config_path, goose_config_dir, grok_config_dir,
+    hermes_home_dir, qwen_home_dir, vibe_config_dir,
+};
+use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
+
+#[path = "additional_agents_uninstall.rs"]
+mod uninstall;
+
+fn profiles<'a>(
+    label: &'a str,
+    verify_path: &'a str,
+    binary_path: Option<&'a str>,
+    legacy: Option<LegacyVerifyAgent>,
+    dialect: GraphDialect,
+) -> ProfileSet<'a> {
+    ProfileSet {
+        label,
+        verify_path,
+        binary_path,
+        legacy_verify_content: legacy.map(legacy_verify_agent_content),
+        dialect,
+        force_handoff: false,
+    }
+}
+
+/// `cbm_filename_has_suffix`.
+fn filename_has_suffix(name: &str, suffix: &str) -> bool {
+    name.ends_with(suffix)
+}
+
+fn json_like_add_unique_string(path: &str, key: &str, value: &str) -> i32 {
+    let _ = (path, key, value);
+    todo!(
+        "needs pub(crate): mori/src/cli/config_json_like/abi.rs \
+         cbm_json_like_add_unique_string"
+    )
+}
+
+fn json_like_remove_string(path: &str, key: &str, value: &str) -> i32 {
+    let _ = (path, key, value);
+    todo!(
+        "needs pub(crate): mori/src/cli/config_json_like/abi.rs \
+         cbm_json_like_remove_string"
+    )
+}
+
+impl Engine<'_> {
+    /// `install_copilot_durable_context`.
+    pub(in crate::install) fn install_copilot_durable_context(
+        &mut self,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let config_dir = copilot_config_dir(home);
+        let hooks_dir = format!("{config_dir}/hooks");
+        let hook_path = format!("{config_dir}/hooks/codebase-memory-mcp.json");
+        let skills_dir = format!("{config_dir}/skills");
+        let agent_path = format!("{config_dir}/agents/codebase-memory.agent.md");
+        self.install_agent_skill("Copilot", &skills_dir, force, dry_run);
+        self.install_tiered_agent_profiles(
+            profiles(
+                "Copilot",
+                &agent_path,
+                Some(binary_path),
+                Some(LegacyVerifyAgent::Copilot),
+                GraphDialect::Copilot,
+            ),
+            dry_run,
+        );
+        if self.planning() {
+            self.plan_record("Copilot", "hook", &hook_path);
+            return;
+        }
+        if !self.hooks {
+            if !dry_run
+                && file_exists(&hook_path)
+                && client_config::remove_copilot_hooks(&hook_path, binary_path)
+                    != AgentEdit::Ok
+            {
+                self.record_error(false, "Copilot", "hook_disable", &hook_path);
+            }
+            self.print_hooks_skipped();
+            return;
+        }
+        let mut hook_ok = true;
+        if !dry_run
+            && (!client_config::mkdirp(&hooks_dir, DIR_MODE)
+                || client_config::upsert_copilot_hooks(binary_path, &hook_path)
+                    != AgentEdit::Ok)
+        {
+            hook_ok = false;
+            self.record_error(
+                false,
+                "Copilot",
+                "lifecycle_hook_install",
+                &hook_path,
+            );
+        }
+        if hook_ok {
+            say!(
+                self,
+                "  hooks: SessionStart + SubagentStart + PostToolUse searches (dynamic graph \
+                 context)"
+            );
+        }
+    }
+
+    /// `openhands_update_profile_refs`: add or remove our server name in the
+    /// `mcp_server_refs` of every existing OpenHands agent profile.
+    pub(in crate::install) fn openhands_update_profile_refs(
+        &mut self,
+        profiles_dir: &str,
+        installing: bool,
+        dry_run: bool,
+    ) {
+        let Ok(entries) = std::fs::read_dir(profiles_dir) else {
+            return;
+        };
+        // OS directory order, as the C reads it.
+        for entry in entries.map_while(Result::ok) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !filename_has_suffix(name, ".json") {
+                continue;
+            }
+            let profile_path = format!("{profiles_dir}/{name}");
+            if !std::fs::metadata(&profile_path)
+                .is_ok_and(|state| state.is_file())
+                || dry_run
+            {
+                continue;
+            }
+            let result = if installing {
+                json_like_add_unique_string(
+                    &profile_path,
+                    "mcp_server_refs",
+                    DEFAULT_MCP_SERVER_NAME,
+                )
+            } else {
+                json_like_remove_string(
+                    &profile_path,
+                    "mcp_server_refs",
+                    DEFAULT_MCP_SERVER_NAME,
+                )
+            };
+            if result != 0 {
+                self.record_error(
+                    !installing,
+                    "OpenHands",
+                    if installing {
+                        "profile_refs_install"
+                    } else {
+                        "profile_refs_uninstall"
+                    },
+                    &profile_path,
+                );
+            }
+        }
+    }
+
+    /// `install_additional_agent_configs`.
+    pub(in crate::install) fn install_additional_agent_configs(
+        &mut self,
+        agents: &DetectedAgents,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        if agents.hermes {
+            self.install_hermes(home, binary_path, force, dry_run);
+        }
+        if agents.openhands {
+            self.install_openhands(home, binary_path, force, dry_run);
+        }
+        if agents.augment {
+            self.install_augment(home, binary_path, dry_run);
+        }
+        if agents.cline {
+            let cline_root = cline_root_dir(home);
+            let cline_data = cline_data_dir(home);
+            let cli_cp = format!("{cline_root}/mcp.json");
+            let ide_cp =
+                format!("{cline_data}/settings/cline_mcp_settings.json");
+            let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
+            let skills_dir = format!("{cline_root}/skills");
+            self.install_generic_agent_config(
+                "Cline",
+                binary_path,
+                &cli_cp,
+                Some(&ip),
+                dry_run,
+                client_config::upsert_cline_mcp,
+            );
+            self.install_generic_agent_config(
+                "Cline IDE",
+                binary_path,
+                &ide_cp,
+                None,
+                dry_run,
+                client_config::upsert_cline_mcp,
+            );
+            self.install_agent_skill("Cline", &skills_dir, force, dry_run);
+            self.reconcile_cline_context_hooks(
+                &cline_root,
+                binary_path,
+                dry_run,
+            );
+        }
+        if agents.warp {
+            let skills_dir = format!("{home}/.agents/skills");
+            self.install_agent_skill("Warp", &skills_dir, force, dry_run);
+        }
+        if agents.qwen {
+            self.install_qwen(home, binary_path, force, dry_run);
+        }
+        if agents.copilot_cli {
+            let config_dir = copilot_config_dir(home);
+            let cp = format!("{config_dir}/mcp-config.json");
+            let ip = format!("{config_dir}/copilot-instructions.md");
+            self.install_generic_agent_config(
+                "Copilot CLI",
+                binary_path,
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::upsert_copilot_mcp,
+            );
+        }
+        if agents.vscode || agents.copilot_cli {
+            self.install_copilot_durable_context(
+                home,
+                binary_path,
+                force,
+                dry_run,
+            );
+        }
+        if agents.factory_droid {
+            self.install_factory_droid(home, binary_path, force, dry_run);
+        }
+        if agents.crush {
+            let cp = crush_config_path(home);
+            let ip = format!("{home}/.config/crush/codebase-memory.md");
+            self.install_generic_agent_config(
+                "Crush",
+                binary_path,
+                &cp,
+                None,
+                dry_run,
+                client_config::upsert_crush_mcp,
+            );
+            if self.planning() {
+                self.plan_record("Crush", "instructions", &ip);
+            } else {
+                if !dry_run {
+                    if client_config::upsert_instructions(
+                        &ip,
+                        client_config::crush_context(),
+                    ) != AgentEdit::Ok
+                    {
+                        self.record_error(
+                            false,
+                            "Crush",
+                            "task_context_install",
+                            &ip,
+                        );
+                    }
+                    if client_config::upsert_crush_context_path(&cp, &ip)
+                        != AgentEdit::Ok
+                    {
+                        self.record_error(
+                            false,
+                            "Crush",
+                            "context_reference_install",
+                            &cp,
+                        );
+                    }
+                }
+                say!(self, "  task context: {ip}");
+            }
+        }
+        if agents.goose {
+            let config_dir = goose_config_dir(home);
+            let cp = format!("{config_dir}/config.yaml");
+            let ip = format!("{home}/.config/goose/.goosehints");
+            self.install_generic_agent_config(
+                "Goose",
+                binary_path,
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::upsert_goose_mcp,
+            );
+        }
+        if agents.mistral_vibe {
+            let config_dir = vibe_config_dir(home);
+            let cp = format!("{config_dir}/config.toml");
+            let ip = format!("{config_dir}/AGENTS.md");
+            let skills_dir = format!("{config_dir}/skills");
+            let ap = format!("{config_dir}/agents/codebase-memory.toml");
+            let prompt_path = format!("{config_dir}/prompts/codebase-memory.md");
+            self.install_generic_agent_config(
+                "Mistral Vibe",
+                binary_path,
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::upsert_vibe_mcp,
+            );
+            self.install_agent_skill(
+                "Mistral Vibe",
+                &skills_dir,
+                force,
+                dry_run,
+            );
+            self.install_tiered_agent_profiles(
+                profiles(
+                    "Mistral Vibe",
+                    &ap,
+                    Some(binary_path),
+                    Some(LegacyVerifyAgent::Vibe),
+                    GraphDialect::Vibe,
+                ),
+                dry_run,
+            );
+            self.install_tiered_profile_prompts(
+                "Mistral Vibe",
+                &prompt_path,
+                GraphDialect::Vibe,
+                Some(legacy_verify_agent_content(LegacyVerifyAgent::VibePrompt)),
+                dry_run,
+            );
+        }
+        if agents.grok {
+            let config_dir = grok_config_dir(home);
+            let cp = format!("{config_dir}/config.toml");
+            let ip = format!("{config_dir}/rules/codebase-memory.md");
+            let skills_dir = format!("{config_dir}/skills");
+            let ap = format!("{config_dir}/agents/codebase-memory.md");
+            self.install_generic_agent_config(
+                "Grok Build",
+                binary_path,
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::upsert_grok_mcp,
+            );
+            self.install_agent_skill("Grok Build", &skills_dir, force, dry_run);
+            self.install_tiered_agent_profiles(
+                profiles(
+                    "Grok Build",
+                    &ap,
+                    Some(binary_path),
+                    None,
+                    GraphDialect::Grok,
+                ),
+                dry_run,
+            );
+            // Grok discards the stdout of its passive hook events, so a
+            // context hook would run for nothing.
+            if !self.planning() {
+                say!(
+                    self,
+                    "  hooks: withheld (Grok passive hook events discard stdout; no context \
+                     contract)"
+                );
+            }
+        }
+    }
+
+    fn install_hermes(
+        &mut self,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let hermes_home = hermes_home_dir(home);
+        let cp = format!("{hermes_home}/config.yaml");
+        let skills_dir = format!("{hermes_home}/skills");
+        self.install_generic_agent_config(
+            "Hermes",
+            binary_path,
+            &cp,
+            None,
+            dry_run,
+            client_config::upsert_hermes_mcp,
+        );
+        self.install_agent_skill("Hermes", &skills_dir, force, dry_run);
+        if self.planning() {
+            self.plan_record("Hermes", "hook", &cp);
+            return;
+        }
+        let mut hook_result = Ok(hooks::Ownership::Owned);
+        if !dry_run {
+            hook_result = if !self.hooks {
+                hooks::remove_hermes_context_hook(&cp, binary_path)
+            } else if prepare_config_parent(&cp) {
+                hooks::upsert_hermes_context_hook(&cp, binary_path)
+            } else {
+                Err(hooks::HookError)
+            };
+        }
+        match hook_result {
+            Ok(hooks::Ownership::Foreign) => {
+                self.record_error(false, "Hermes", "pre_llm_hook_foreign", &cp)
+            }
+            Err(_) => {
+                let op = if self.hooks {
+                    "pre_llm_hook_install"
+                } else {
+                    "hook_disable"
+                };
+                self.record_error(false, "Hermes", op, &cp);
+            }
+            Ok(hooks::Ownership::Owned) if !self.hooks => {
+                self.print_hooks_skipped()
+            }
+            Ok(hooks::Ownership::Owned) => {
+                say!(self, "  hook: {cp} (pre_llm_call)")
+            }
+        }
+    }
+
+    fn install_openhands(
+        &mut self,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let cp = format!("{home}/.openhands/mcp.json");
+        let skills_dir = format!("{home}/.agents/skills");
+        let settings_path = format!("{home}/.openhands/settings.json");
+        let profiles_dir = format!("{home}/.openhands/agent-profiles");
+        self.install_generic_agent_config(
+            "OpenHands",
+            binary_path,
+            &cp,
+            None,
+            dry_run,
+            client_config::install_editor_mcp,
+        );
+        self.install_agent_skill("OpenHands", &skills_dir, force, dry_run);
+        // OpenHands loads a server only from settings.json `mcp_config`, and
+        // only for agent profiles that reference it.
+        if self.planning() {
+            self.plan_record("OpenHands", "mcp_config", &settings_path);
+            return;
+        }
+        if !dry_run
+            && (!prepare_config_parent(&settings_path)
+                || client_config::upsert_openhands_settings_mcp(
+                    binary_path,
+                    &settings_path,
+                ) != AgentEdit::Ok)
+        {
+            self.record_error(
+                false,
+                "OpenHands",
+                "settings_mcp_install",
+                &settings_path,
+            );
+        }
+        say!(self, "  settings mcp_config: {settings_path}");
+        self.openhands_update_profile_refs(&profiles_dir, true, dry_run);
+    }
+
+    fn install_augment(&mut self, home: &str, binary_path: &str, dry_run: bool) {
+        const LABEL: &str = "Augment/Auggie";
+        let cp = format!("{home}/.augment/settings.json");
+        let ip = format!("{home}/.augment/rules/codebase-memory.md");
+        let ap = format!("{home}/.augment/agents/codebase-memory.md");
+        let session_hp =
+            format!("{home}/.augment/hooks/{AUGMENT_SESSION_SCRIPT}");
+        let coverage_hp =
+            format!("{home}/.augment/hooks/{AUGMENT_COVERAGE_SCRIPT}");
+        self.install_generic_agent_config(
+            LABEL,
+            binary_path,
+            &cp,
+            Some(&ip),
+            dry_run,
+            client_config::install_editor_mcp,
+        );
+        self.install_tiered_agent_profiles(
+            profiles(
+                LABEL,
+                &ap,
+                Some(binary_path),
+                Some(LegacyVerifyAgent::Augment),
+                GraphDialect::Augment,
+            ),
+            dry_run,
+        );
+        if self.planning() {
+            self.plan_record(LABEL, "hook", &cp);
+            self.plan_record(LABEL, "hook", &session_hp);
+            self.plan_record(LABEL, "hook", &coverage_hp);
+            return;
+        }
+        let mut hook_ok = true;
+        if !dry_run {
+            if !self.hooks {
+                let session_result =
+                    hooks::remove_augment_session_hook(&cp, &session_hp);
+                let coverage_result =
+                    hooks::remove_augment_coverage_hook(&cp, &coverage_hp);
+                hook_ok = session_result.is_ok() && coverage_result.is_ok();
+                self.remove_augment_owned_hook_scripts(
+                    binary_path,
+                    &session_hp,
+                    &coverage_hp,
+                    false,
+                );
+            } else if !hooks::install_augment_session_script(
+                binary_path,
+                &session_hp,
+            ) {
+                hook_ok = false;
+                self.record_error(
+                    false,
+                    LABEL,
+                    "session_script_install",
+                    &session_hp,
+                );
+            } else if hooks::upsert_augment_session_hook(&cp, &session_hp)
+                .is_err()
+            {
+                hook_ok = false;
+                self.record_error(false, LABEL, "session_hook_install", &cp);
+            }
+            if self.hooks {
+                if !hooks::install_augment_coverage_script(
+                    binary_path,
+                    &coverage_hp,
+                ) {
+                    hook_ok = false;
+                    self.record_error(
+                        false,
+                        LABEL,
+                        "coverage_script_install",
+                        &coverage_hp,
+                    );
+                } else if hooks::upsert_augment_coverage_hook(&cp, &coverage_hp)
+                    .is_err()
+                {
+                    hook_ok = false;
+                    self.record_error(
+                        false,
+                        LABEL,
+                        "coverage_hook_install",
+                        &cp,
+                    );
+                }
+            }
+        }
+        if !hook_ok && !self.hooks {
+            self.record_error(false, LABEL, "hook_disable", &cp);
+        } else if !self.hooks {
+            self.print_hooks_skipped();
+        } else if hook_ok {
+            say!(self, "  hooks: SessionStart + PostToolUse view coverage");
+        }
+    }
+
+    fn install_qwen(
+        &mut self,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let qwen_home = qwen_home_dir(home);
+        let cp = format!("{qwen_home}/settings.json");
+        let ip = format!("{qwen_home}/QWEN.md");
+        let skills_dir = format!("{qwen_home}/skills");
+        let ap = format!("{qwen_home}/agents/codebase-memory.md");
+        self.install_generic_agent_config(
+            "Qwen Code",
+            binary_path,
+            &cp,
+            Some(&ip),
+            dry_run,
+            client_config::install_editor_mcp,
+        );
+        self.install_agent_skill("Qwen Code", &skills_dir, force, dry_run);
+        self.install_tiered_agent_profiles(
+            profiles(
+                "Qwen Code",
+                &ap,
+                Some(binary_path),
+                Some(LegacyVerifyAgent::Qwen),
+                GraphDialect::Qwen,
+            ),
+            dry_run,
+        );
+        if self.planning() {
+            self.plan_record("Qwen Code", "hook", &cp);
+        } else if !dry_run {
+            let windows = cfg!(windows);
+            let hook_result = if self.hooks {
+                hooks::upsert_qwen_lifecycle_hooks(&cp, binary_path, windows)
+            } else {
+                hooks::remove_qwen_lifecycle_hooks(&cp, binary_path, windows)
+            };
+            if hook_result.is_err() {
+                let op = if self.hooks {
+                    "lifecycle_hook_install"
+                } else {
+                    "hook_disable"
+                };
+                self.record_error(false, "Qwen Code", op, &cp);
+            } else if !self.hooks {
+                self.print_hooks_skipped();
+            } else {
+                say!(
+                    self,
+                    "  hooks: SessionStart + SubagentStart + PostToolUse ReadFile"
+                );
+            }
+        } else if !self.hooks {
+            self.print_hooks_skipped();
+        }
+    }
+
+    fn install_factory_droid(
+        &mut self,
+        home: &str,
+        binary_path: &str,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let cp = format!("{home}/.factory/mcp.json");
+        let ip = format!("{home}/.factory/AGENTS.md");
+        let hp = format!("{home}/.factory/hooks.json");
+        let ap = format!("{home}/.factory/droids/codebase-memory.md");
+        let skills_dir = format!("{home}/.factory/skills");
+        self.install_generic_agent_config(
+            "Factory Droid",
+            binary_path,
+            &cp,
+            Some(&ip),
+            dry_run,
+            client_config::upsert_factory_mcp,
+        );
+        self.install_agent_skill("Factory Droid", &skills_dir, force, dry_run);
+        self.install_tiered_agent_profiles(
+            profiles(
+                "Factory Droid",
+                &ap,
+                Some(binary_path),
+                Some(LegacyVerifyAgent::Factory),
+                GraphDialect::Factory,
+            ),
+            dry_run,
+        );
+        let hook_supported = client_config::optional_hook_supported(
+            Some("factory"),
+            client_config::current_platform_is_windows(),
+        );
+        if self.planning() {
+            if hook_supported {
+                self.plan_record("Factory Droid", "hook", &hp);
+            }
+        } else if !self.hooks {
+            if !dry_run
+                && file_exists(&hp)
+                && hooks::remove_factory_hooks(&hp, binary_path).is_err()
+            {
+                self.record_error(false, "Factory Droid", "hook_disable", &hp);
+            }
+            self.print_hooks_skipped();
+        } else if !hook_supported {
+            say!(
+                self,
+                "  hooks: withheld on Windows (vendor documents Bash only)"
+            );
+        } else {
+            let mut hook_ok = true;
+            if !dry_run && hooks::upsert_factory_hooks(&hp, binary_path).is_err()
+            {
+                hook_ok = false;
+                self.record_error(
+                    false,
+                    "Factory Droid",
+                    "context_hook_install",
+                    &hp,
+                );
+            }
+            if hook_ok {
+                say!(self, "  hooks: SessionStart + PostToolUse Read coverage");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "additional_agents_test.rs"]
+mod tests;

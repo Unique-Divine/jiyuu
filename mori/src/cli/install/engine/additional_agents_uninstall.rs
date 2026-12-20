@@ -1,0 +1,407 @@
+//! The uninstall block of the same agents.
+
+use super::super::shared::installed_binary_path;
+use super::super::{Engine, file_exists, say};
+use super::profiles;
+use crate::client_config::{
+    self, AgentEdit, LegacyVerifyAgent, legacy_verify_agent_content,
+};
+use crate::clients::{
+    DetectedAgents, GraphDialect, cline_data_dir, cline_root_dir,
+    copilot_config_dir, crush_config_path, goose_config_dir, grok_config_dir,
+    hermes_home_dir, qwen_home_dir, vibe_config_dir,
+};
+use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
+
+impl Engine<'_> {
+    /// `uninstall_copilot_durable_context`.
+    pub(in crate::install) fn uninstall_copilot_durable_context(
+        &mut self,
+        home: &str,
+        dry_run: bool,
+    ) {
+        let config_dir = copilot_config_dir(home);
+        let hook_path = format!("{config_dir}/hooks/codebase-memory-mcp.json");
+        let skills_dir = format!("{config_dir}/skills");
+        let agent_path = format!("{config_dir}/agents/codebase-memory.agent.md");
+        let binary_path = installed_binary_path(home);
+        if !dry_run
+            && client_config::remove_copilot_hooks(&hook_path, &binary_path)
+                != AgentEdit::Ok
+        {
+            self.record_error(
+                true,
+                "Copilot",
+                "lifecycle_hook_uninstall",
+                &hook_path,
+            );
+        }
+        self.uninstall_agent_skill("Copilot", &skills_dir, dry_run);
+        self.uninstall_tiered_agent_profiles(
+            profiles(
+                "Copilot",
+                &agent_path,
+                Some(&binary_path),
+                Some(LegacyVerifyAgent::Copilot),
+                GraphDialect::Copilot,
+            ),
+            dry_run,
+        );
+        say!(self, "  removed SessionStart + SubagentStart hooks");
+    }
+
+    /// `uninstall_additional_agents`.
+    pub(in crate::install) fn uninstall_additional_agents(
+        &mut self,
+        agents: &DetectedAgents,
+        home: &str,
+        dry_run: bool,
+    ) {
+        let installed_binary = installed_binary_path(home);
+        if agents.hermes {
+            let hermes_home = hermes_home_dir(home);
+            let cp = format!("{hermes_home}/config.yaml");
+            let skills_dir = format!("{hermes_home}/skills");
+            let binary_path = installed_binary_path(home);
+            let hook_result = if dry_run {
+                Ok(hooks::Ownership::Owned)
+            } else {
+                hooks::remove_hermes_context_hook(&cp, &binary_path)
+            };
+            match hook_result {
+                Ok(hooks::Ownership::Foreign) => {
+                    say!(self, "  hook: preserved modified pre_llm_call entry")
+                }
+                Err(_) => self.record_error(
+                    true,
+                    "Hermes",
+                    "pre_llm_hook_uninstall",
+                    &cp,
+                ),
+                Ok(hooks::Ownership::Owned) => {
+                    say!(self, "  hook: removed canonical pre_llm_call entry")
+                }
+            }
+            self.uninstall_agent_mcp_instr(
+                "Hermes",
+                &cp,
+                None,
+                dry_run,
+                client_config::remove_hermes_mcp_owned,
+            );
+            self.uninstall_agent_skill("Hermes", &skills_dir, dry_run);
+        }
+        if agents.openhands {
+            let cp = format!("{home}/.openhands/mcp.json");
+            let skills_dir = format!("{home}/.agents/skills");
+            let settings_path = format!("{home}/.openhands/settings.json");
+            let profiles_dir = format!("{home}/.openhands/agent-profiles");
+            self.uninstall_agent_mcp_instr(
+                "OpenHands",
+                &cp,
+                None,
+                dry_run,
+                client_config::remove_editor_mcp_owned,
+            );
+            let removed = client_config::remove_skills(&skills_dir, dry_run);
+            say!(self, "  removed {removed} skill(s)");
+            if !dry_run
+                && client_config::remove_openhands_settings_mcp(&settings_path)
+                    != AgentEdit::Ok
+            {
+                self.record_error(
+                    true,
+                    "OpenHands",
+                    "settings_mcp_uninstall",
+                    &settings_path,
+                );
+            }
+            self.openhands_update_profile_refs(&profiles_dir, false, dry_run);
+        }
+        if agents.augment {
+            const LABEL: &str = "Augment/Auggie";
+            let cp = format!("{home}/.augment/settings.json");
+            let ip = format!("{home}/.augment/rules/codebase-memory.md");
+            let ap = format!("{home}/.augment/agents/codebase-memory.md");
+            let session_hp =
+                format!("{home}/.augment/hooks/{AUGMENT_SESSION_SCRIPT}");
+            let coverage_hp =
+                format!("{home}/.augment/hooks/{AUGMENT_COVERAGE_SCRIPT}");
+            // The scripts are matched against a rebuild from the exact path
+            // the install embedded.
+            let binary_path = installed_binary_path(home);
+            self.uninstall_agent_mcp_instr(
+                LABEL,
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_editor_mcp_owned,
+            );
+            self.uninstall_tiered_agent_profiles(
+                profiles(
+                    LABEL,
+                    &ap,
+                    Some(&binary_path),
+                    Some(LegacyVerifyAgent::Augment),
+                    GraphDialect::Augment,
+                ),
+                dry_run,
+            );
+            if !dry_run {
+                if hooks::remove_augment_session_hook(&cp, &session_hp).is_err()
+                {
+                    self.record_error(
+                        true,
+                        LABEL,
+                        "session_hook_uninstall",
+                        &cp,
+                    );
+                }
+                if hooks::remove_augment_coverage_hook(&cp, &coverage_hp)
+                    .is_err()
+                {
+                    self.record_error(
+                        true,
+                        LABEL,
+                        "coverage_hook_uninstall",
+                        &cp,
+                    );
+                }
+                self.remove_augment_owned_hook_scripts(
+                    &binary_path,
+                    &session_hp,
+                    &coverage_hp,
+                    true,
+                );
+            }
+            say!(
+                self,
+                "  removed SessionStart + PostToolUse hooks + dedicated subagent"
+            );
+        }
+        if agents.cline {
+            let cline_root = cline_root_dir(home);
+            let cline_data = cline_data_dir(home);
+            let cli_cp = format!("{cline_root}/mcp.json");
+            let ide_cp =
+                format!("{cline_data}/settings/cline_mcp_settings.json");
+            let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
+            let skills_dir = format!("{cline_root}/skills");
+            self.uninstall_agent_mcp_instr(
+                "Cline",
+                &cli_cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_cline_mcp_owned,
+            );
+            self.uninstall_agent_mcp_instr(
+                "Cline IDE",
+                &ide_cp,
+                None,
+                dry_run,
+                client_config::remove_cline_mcp_owned,
+            );
+            self.uninstall_agent_skill("Cline", &skills_dir, dry_run);
+            self.remove_cline_context_hooks(
+                &cline_root,
+                &installed_binary,
+                dry_run,
+                true,
+            );
+        }
+        if agents.warp {
+            let skills_dir = format!("{home}/.agents/skills");
+            self.uninstall_agent_skill("Warp", &skills_dir, dry_run);
+        }
+        if agents.qwen {
+            let qwen_home = qwen_home_dir(home);
+            let cp = format!("{qwen_home}/settings.json");
+            let ip = format!("{qwen_home}/QWEN.md");
+            let skills_dir = format!("{qwen_home}/skills");
+            let ap = format!("{qwen_home}/agents/codebase-memory.md");
+            self.uninstall_agent_mcp_instr(
+                "Qwen Code",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_editor_mcp_owned,
+            );
+            if !dry_run
+                && hooks::remove_qwen_lifecycle_hooks(
+                    &cp,
+                    &installed_binary,
+                    cfg!(windows),
+                )
+                .is_err()
+            {
+                self.record_error(
+                    true,
+                    "Qwen Code",
+                    "lifecycle_hook_uninstall",
+                    &cp,
+                );
+            }
+            self.uninstall_agent_skill("Qwen Code", &skills_dir, dry_run);
+            self.uninstall_tiered_agent_profiles(
+                profiles(
+                    "Qwen Code",
+                    &ap,
+                    None,
+                    Some(LegacyVerifyAgent::Qwen),
+                    GraphDialect::Qwen,
+                ),
+                dry_run,
+            );
+        }
+        if agents.copilot_cli {
+            let config_dir = copilot_config_dir(home);
+            let cp = format!("{config_dir}/mcp-config.json");
+            let ip = format!("{config_dir}/copilot-instructions.md");
+            self.uninstall_agent_mcp_instr(
+                "Copilot CLI",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_copilot_mcp_owned,
+            );
+        }
+        if agents.vscode || agents.copilot_cli {
+            self.uninstall_copilot_durable_context(home, dry_run);
+        }
+        if agents.factory_droid {
+            let cp = format!("{home}/.factory/mcp.json");
+            let ip = format!("{home}/.factory/AGENTS.md");
+            let hp = format!("{home}/.factory/hooks.json");
+            let ap = format!("{home}/.factory/droids/codebase-memory.md");
+            let skills_dir = format!("{home}/.factory/skills");
+            self.uninstall_agent_mcp_instr(
+                "Factory Droid",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_factory_mcp_owned,
+            );
+            if !dry_run
+                && hooks::remove_factory_hooks(&hp, &installed_binary).is_err()
+            {
+                self.record_error(
+                    true,
+                    "Factory Droid",
+                    "context_hook_uninstall",
+                    &hp,
+                );
+            }
+            self.uninstall_agent_skill("Factory Droid", &skills_dir, dry_run);
+            self.uninstall_tiered_agent_profiles(
+                profiles(
+                    "Factory Droid",
+                    &ap,
+                    None,
+                    Some(LegacyVerifyAgent::Factory),
+                    GraphDialect::Factory,
+                ),
+                dry_run,
+            );
+            say!(self, "  removed SessionStart + PostToolUse hooks");
+        }
+        if agents.crush {
+            let cp = crush_config_path(home);
+            let ip = format!("{home}/.config/crush/codebase-memory.md");
+            if !dry_run
+                && client_config::remove_crush_context_path(&cp, &ip)
+                    != AgentEdit::Ok
+            {
+                self.record_error(
+                    true,
+                    "Crush",
+                    "context_reference_uninstall",
+                    &cp,
+                );
+            }
+            self.uninstall_agent_mcp_instr(
+                "Crush",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_crush_mcp_owned,
+            );
+            let legacy_ip = format!("{home}/.config/crush/CRUSH.md");
+            if !dry_run
+                && file_exists(&legacy_ip)
+                && client_config::remove_instructions(&legacy_ip)
+                    != AgentEdit::Ok
+            {
+                self.record_error(
+                    true,
+                    "Crush",
+                    "legacy_context_uninstall",
+                    &legacy_ip,
+                );
+            }
+        }
+        if agents.goose {
+            let config_dir = goose_config_dir(home);
+            let cp = format!("{config_dir}/config.yaml");
+            let ip = format!("{home}/.config/goose/.goosehints");
+            self.uninstall_agent_mcp_instr(
+                "Goose",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_goose_mcp_owned,
+            );
+        }
+        if agents.mistral_vibe {
+            let config_dir = vibe_config_dir(home);
+            let cp = format!("{config_dir}/config.toml");
+            let ip = format!("{config_dir}/AGENTS.md");
+            let skills_dir = format!("{config_dir}/skills");
+            let ap = format!("{config_dir}/agents/codebase-memory.toml");
+            let prompt_path = format!("{config_dir}/prompts/codebase-memory.md");
+            self.uninstall_agent_mcp_instr(
+                "Mistral Vibe",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_vibe_mcp_owned,
+            );
+            self.uninstall_agent_skill("Mistral Vibe", &skills_dir, dry_run);
+            self.uninstall_tiered_agent_profiles(
+                profiles(
+                    "Mistral Vibe",
+                    &ap,
+                    None,
+                    Some(LegacyVerifyAgent::Vibe),
+                    GraphDialect::Vibe,
+                ),
+                dry_run,
+            );
+            self.uninstall_tiered_profile_prompts(
+                "Mistral Vibe",
+                &prompt_path,
+                GraphDialect::Vibe,
+                Some(legacy_verify_agent_content(LegacyVerifyAgent::VibePrompt)),
+                dry_run,
+            );
+        }
+        if agents.grok {
+            let config_dir = grok_config_dir(home);
+            let cp = format!("{config_dir}/config.toml");
+            let ip = format!("{config_dir}/rules/codebase-memory.md");
+            let skills_dir = format!("{config_dir}/skills");
+            let ap = format!("{config_dir}/agents/codebase-memory.md");
+            self.uninstall_agent_mcp_instr(
+                "Grok Build",
+                &cp,
+                Some(&ip),
+                dry_run,
+                client_config::remove_grok_mcp_owned,
+            );
+            self.uninstall_agent_skill("Grok Build", &skills_dir, dry_run);
+            self.uninstall_tiered_agent_profiles(
+                profiles("Grok Build", &ap, None, None, GraphDialect::Grok),
+                dry_run,
+            );
+        }
+    }
+}
