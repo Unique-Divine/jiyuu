@@ -652,7 +652,7 @@ TEST(test_git_facts_never_runs_external_diff_or_textconv) {
     if (prepared) {
         cbm_normalize_path_sep(binary);
         cbm_normalize_path_sep(marker);
-        prepared = cbm_copy_file(gf_runner_binary, binary) == 0;
+        prepared = th_copy_file(gf_runner_binary, binary) == 0;
     }
     if (prepared)
         th_make_executable(binary);
@@ -1720,7 +1720,7 @@ TEST(test_git_ancestor_changes_history_and_external_driver_guards_apply) {
         "ancestor-diff-probe"
 #endif
     ) && gf_path(marker,fx.home,"ancestor-driver-invoked") && gf_runner_binary;
-    if(prepared){cbm_normalize_path_sep(binary);cbm_normalize_path_sep(marker);prepared=cbm_copy_file(gf_runner_binary,binary)==0;}
+    if(prepared){cbm_normalize_path_sep(binary);cbm_normalize_path_sep(marker);prepared=th_copy_file(gf_runner_binary,binary)==0;}
     if(prepared)th_make_executable(binary);
     const char attributes[]="p.txt diff=fixturetrap\n";
     prepared=prepared && gf_path(attributes_path,fx.repo,".gitattributes") && gf_write(attributes_path,attributes,sizeof(attributes)-1) && gf_driver_command(command,sizeof(command),binary,marker);

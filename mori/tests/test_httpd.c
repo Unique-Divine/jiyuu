@@ -490,7 +490,7 @@ TEST(httpd_deleted_self_spawn_path_follows_platform_ruling) {
     char replacement_path[512];
     snprintf(launch_path, sizeof(launch_path), "%s/test-runner", tmpdir);
     snprintf(replacement_path, sizeof(replacement_path), "%s/test-runner.new", tmpdir);
-    ASSERT_EQ(cbm_copy_file(current, launch_path), 0);
+    ASSERT_EQ(th_copy_file(current, launch_path), 0);
     ASSERT_EQ(chmod(launch_path, 0755), 0);
 
     int ready_pipe[2];
@@ -522,7 +522,7 @@ TEST(httpd_deleted_self_spawn_path_follows_platform_ruling) {
     /* Atomic rename-over: the installer's real move. /proc/self/exe now reads
      * "(deleted)" in the child, which is the state the magic-link contract
      * covers. */
-    ASSERT_EQ(cbm_copy_file(current, replacement_path), 0);
+    ASSERT_EQ(th_copy_file(current, replacement_path), 0);
     ASSERT_EQ(chmod(replacement_path, 0755), 0);
     ASSERT_EQ(rename(replacement_path, launch_path), 0);
 #else
