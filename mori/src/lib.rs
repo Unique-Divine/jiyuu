@@ -1313,7 +1313,7 @@ mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/settings/mod.rs"]
 mod settings;
 #[cfg(feature = "native-engine-abi")]
