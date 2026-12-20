@@ -7,7 +7,7 @@ mod activation;
 mod args;
 mod commands;
 mod engine;
-mod exit_status;
+pub(crate) mod exit_status;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod indexes;

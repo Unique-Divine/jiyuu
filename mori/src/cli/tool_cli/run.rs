@@ -7,6 +7,7 @@ use super::run_core::{USAGE, result_text, strip, strip_value};
 use crate::entry::daemon_ctl::local_cli_daemon_execute;
 use crate::entry::mutation::{self, Mutation};
 use crate::ffi_output;
+use crate::install::exit_status;
 use libc::FILE;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
@@ -56,12 +57,6 @@ unsafe extern "C" {
     fn cbm_index_worker_active() -> bool;
     fn cbm_memev_process_exit();
     fn cbm_fopen(path: *const c_char, mode: *const c_char) -> *mut FILE;
-    fn cbm_cli_mcp_result_is_error(result: *const c_char) -> bool;
-    fn cbm_cli_index_exit_status(result: *const c_char, exit: c_int) -> c_int;
-    fn cbm_cli_exit_status_after_maintenance(
-        exit: c_int,
-        cancelled: bool,
-    ) -> c_int;
 }
 
 struct OwnedC(*mut c_char);
@@ -230,10 +225,9 @@ fn print_result(
 ) -> c_int {
     if raw {
         line(out, result.to_bytes());
-        // SAFETY: result is a live C string.
-        return c_int::from(unsafe {
-            cbm_cli_mcp_result_is_error(result.as_ptr())
-        });
+        return c_int::from(exit_status::mcp_result_is_error(Some(
+            result.to_bytes(),
+        )));
     }
     let (is_error, text) = result_text(result.to_bytes());
     if let Some(text) = text {
@@ -456,9 +450,12 @@ pub(crate) unsafe fn run_cli(
             exit =
                 print_result(CStr::from_ptr(result.0), raw, &mut out, &mut err);
             if tool.to_bytes() == b"index_repository" {
-                exit = cbm_cli_index_exit_status(result.0, exit);
+                exit = exit_status::index_exit_status(
+                    Some(CStr::from_ptr(result.0).to_bytes()),
+                    exit,
+                );
             }
-            exit = cbm_cli_exit_status_after_maintenance(exit, cancelled);
+            exit = exit_status::after_maintenance(exit, cancelled);
             if cbm_index_worker_active() {
                 cbm_log(
                     1,
