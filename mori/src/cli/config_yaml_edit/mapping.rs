@@ -260,7 +260,7 @@ fn transform(
     Ok(Change::Replace(out))
 }
 
-fn edit_entry(
+pub(super) fn edit_entry(
     path: &CStr,
     section_key: &[u8],
     key: &[u8],

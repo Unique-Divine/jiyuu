@@ -11,9 +11,10 @@ use super::syntax::{
 };
 use super::{Error, Output, Result, escape_basic};
 
-#[derive(Clone, Copy)]
+/// Why a Codex hook reconcile failed (`cbm_toml_codex_hook_failure_t`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
-pub(super) enum Failure {
+pub enum Failure {
     InvalidArgument = 1,
     CommandRender,
     ConfigRead,
