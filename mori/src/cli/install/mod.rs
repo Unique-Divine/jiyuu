@@ -6,6 +6,7 @@
 mod activation;
 mod args;
 mod commands;
+mod engine;
 mod exit_status;
 mod indexes;
 mod plan;
