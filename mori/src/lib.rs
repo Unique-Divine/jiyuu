@@ -1278,6 +1278,12 @@ mod ruby_imports;
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
 #[cfg(feature = "native-engine-abi")]
+#[path = "cli/client_config/mod.rs"]
+mod client_config;
+#[cfg(feature = "native-engine-abi")]
+#[path = "cli/clients/mod.rs"]
+mod clients;
+#[cfg(feature = "native-engine-abi")]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
 #[cfg(feature = "native-engine-abi")]
@@ -1290,17 +1296,32 @@ mod config_toml_edit;
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
 #[cfg(feature = "native-engine-abi")]
+#[path = "entry/mod.rs"]
+mod entry;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
+#[cfg(feature = "native-engine-abi")]
+#[path = "cli/hooks/mod.rs"]
+mod hooks;
+#[cfg(feature = "native-engine-abi")]
+#[path = "cli/install/mod.rs"]
+mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
 #[cfg(feature = "native-engine-abi")]
+#[path = "cli/settings/mod.rs"]
+mod settings;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
+#[cfg(feature = "native-engine-abi")]
+#[path = "cli/tool_cli/mod.rs"]
+mod tool_cli;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
