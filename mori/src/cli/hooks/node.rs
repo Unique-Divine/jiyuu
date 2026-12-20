@@ -14,7 +14,7 @@ use serde_json::ser::{CharEscape, Formatter, PrettyFormatter};
 use super::{HookError, HookResult};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Node {
+pub(crate) enum Node {
     Null,
     Bool(bool),
     Signed(i64),
@@ -83,6 +83,11 @@ impl Node {
     /// trailing commas.
     pub(super) fn parse(document: &[u8]) -> HookResult<Self> {
         serde_json::from_slice(&strip_jsonc(document)?).map_err(|_| HookError)
+    }
+
+    /// Parse strict JSON, as yyjson does with no read flags.
+    pub(crate) fn parse_strict(document: &[u8]) -> Option<Self> {
+        serde_json::from_slice(document).ok()
     }
 
     /// Pretty-print with four spaces, as `YYJSON_WRITE_PRETTY` does.

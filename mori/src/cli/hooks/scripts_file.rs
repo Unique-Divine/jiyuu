@@ -199,6 +199,6 @@ pub fn install_augment_coverage_script(
     )
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(all(test, unix, feature = "c-backend"))]
 #[path = "scripts_file_test.rs"]
 mod tests;
