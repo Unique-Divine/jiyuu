@@ -4,9 +4,72 @@
 
 use super::Engine;
 use crate::clients::detect_agents;
+use std::path::Path;
 use std::process::Command;
 
 const CHILD_HOME: &str = "MORI_ENGINE_SANDBOX_HOME";
+
+/// The scratch home of this child, once its environment is proven to be the
+/// one `isolated` builds: `HOME` is the marker's directory, that directory
+/// is the scratch home the parent process made for this test, every variable
+/// the parent sets has the parent's value, and nothing else came through.
+fn child_home(
+    vars: &[(String, String)],
+    test: &str,
+    envs: &[(&str, &str)],
+    temp: &Path,
+    parent: Option<u32>,
+) -> Result<String, String> {
+    let get = |name: &str| {
+        vars.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let home = get(CHILD_HOME).unwrap_or_default();
+    if get("HOME") != Some(home) {
+        return Err("HOME is not the sandbox home".into());
+    }
+    let path = Path::new(home);
+    let made_by_parent = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("mori-engine-"))
+        .and_then(|name| {
+            name.strip_suffix(&format!("-{}", test.replace("::", "-")))
+        })
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| parent.is_none_or(|parent| parent == pid));
+    if path.parent() != Some(temp)
+        || !made_by_parent
+        || !path.join("bin").is_dir()
+    {
+        return Err(format!("HOME={home} is not this test's scratch home"));
+    }
+    let mut expected = vec![
+        ("HOME", home.to_owned()),
+        ("PATH", format!("{home}/bin")),
+        ("TMPDIR", temp.to_string_lossy().into_owned()),
+        (CHILD_HOME, home.to_owned()),
+    ];
+    for (key, value) in envs {
+        expected.retain(|(name, _)| name != key);
+        expected.push((key, value.replace("{home}", home)));
+    }
+    for (key, value) in &expected {
+        if get(key) != Some(value) {
+            return Err(format!("{key} is not what the parent set"));
+        }
+    }
+    // Other systems may add variables of their own to a cleared environment.
+    if cfg!(target_os = "linux")
+        && let Some((key, _)) = vars
+            .iter()
+            .find(|(key, _)| !expected.iter().any(|(name, _)| name == key))
+    {
+        return Err(format!("{key} was inherited"));
+    }
+    Ok(home.to_owned())
+}
 
 /// Runs `body` with a fresh scratch home. `envs` are set for the body, with
 /// `{home}` in a value replaced by the scratch home. `PATH` is an empty
@@ -15,11 +78,26 @@ pub(in crate::install) fn isolated(
     envs: &[(&str, &str)],
     body: impl FnOnce(&str),
 ) {
-    if let Ok(home) = std::env::var(CHILD_HOME) {
-        return body(&home);
-    }
     let thread = std::thread::current();
     let name = thread.name().expect("the test thread has the test's name");
+    if std::env::var_os(CHILD_HOME).is_some() {
+        let vars: Vec<_> = std::env::vars_os()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        #[cfg(unix)]
+        let parent = Some(std::os::unix::process::parent_id());
+        #[cfg(not(unix))]
+        let parent = None;
+        match child_home(&vars, name, envs, &std::env::temp_dir(), parent) {
+            Ok(home) => return body(&home),
+            Err(why) => panic!("{name} refused to run unsandboxed: {why}"),
+        }
+    }
     let home = std::env::temp_dir().join(format!(
         "mori-engine-{}-{}",
         std::process::id(),
@@ -117,7 +195,7 @@ pub(super) fn plan_json(home: &str, binary: &str) -> Option<String> {
 
 /// Writes `text` at `path`, creating the parent directories.
 pub(in crate::install) fn write(path: &str, text: &str) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
+    if let Some(parent) = Path::new(path).parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
     std::fs::write(path, text).unwrap();
@@ -127,3 +205,7 @@ pub(in crate::install) fn write(path: &str, text: &str) {
 pub(in crate::install) fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "sandbox_test.rs"]
+mod tests;
