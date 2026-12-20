@@ -675,7 +675,7 @@ void cbm_hook_augment_arm_deadline(void);
 int cbm_hook_augment_deadline_ms_for_testing(void);
 #endif
 char *cbm_hook_augment_read_stdin(void);
-/* Pure no-op gate for the hook-client fast path (see hook_augment.c). It also
+/* Pure no-op gate for the hook-client fast path (see hook_augment/mod.rs). It also
  * covers a forced search event, such as Copilot's PostToolUse; forced_event and
  * dialect_name are borrowed and may be NULL. */
 bool cbm_hook_augment_input_is_noop_for(const char *input, const char *forced_event,

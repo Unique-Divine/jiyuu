@@ -6,6 +6,7 @@ use super::json::{Doc, Value, quote};
 use super::matching::{
     Dialect, ToolCall, ToolEvent, event_name, is_graph_tool, tool_event,
 };
+use super::platform;
 use super::{CBytes, HookServer, c_bytes};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -16,12 +17,6 @@ const PATH_CAP: usize = 4096;
 const MAX_WALKUP: usize = 8;
 
 unsafe extern "C" {
-    fn mori_hook_getcwd(buffer: *mut c_char, cap: usize) -> bool;
-    fn mori_hook_fs_resolve(
-        input: *const c_char,
-        buffer: *mut c_char,
-        cap: usize,
-    ) -> bool;
     fn cbm_project_name_from_path(path: *const c_char) -> *mut c_char;
     fn cbm_mcp_server_new(store: *const c_char) -> *mut HookServer;
     fn cbm_mcp_server_free(server: *mut HookServer);
@@ -110,7 +105,7 @@ fn canonical(path: &[u8]) -> Option<Vec<u8>> {
     let input = CString::new(path).ok()?;
     let mut resolved = [0; PATH_CAP];
     let path = if unsafe {
-        mori_hook_fs_resolve(input.as_ptr(), resolved.as_mut_ptr(), PATH_CAP)
+        platform::fs_resolve(input.as_ptr(), resolved.as_mut_ptr(), PATH_CAP)
     } {
         unsafe { CStr::from_ptr(resolved.as_ptr()) }.to_bytes()
     } else {
@@ -155,7 +150,7 @@ fn cwd(root: Value<'_>, server: *mut HookServer) -> Option<Vec<u8>> {
         }
     }
     let mut buffer = [0; PATH_CAP];
-    if unsafe { mori_hook_getcwd(buffer.as_mut_ptr(), PATH_CAP) } {
+    if unsafe { platform::getcwd(buffer.as_mut_ptr(), PATH_CAP) } {
         let path = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes();
         return absolute(path).then(|| path.to_vec());
     }

@@ -13,6 +13,7 @@ mod clients;
 mod command;
 mod json;
 mod node;
+pub(crate) use node::Node;
 mod quote;
 mod scripts;
 #[cfg(test)]
