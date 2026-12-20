@@ -154,3 +154,45 @@ fn silence_preserves_base_status() {
         }
     }
 }
+
+#[test]
+fn cli_index_exit_gate_off_keeps_base_status() {
+    let quality = json!({"status":"ok","files_indexed":10,
+        "parse_partial_count":5,"parse_unusable_count":1});
+    let target = json!({"status":"error","reason":"target_unavailable"});
+    let on = Some("1");
+    assert_eq!(grade_payload(quality.clone(), OK, on, None, None), QUALITY);
+    assert_eq!(
+        grade_payload(target.clone(), FAILURE, on, None, None),
+        TARGET
+    );
+    assert_eq!(grade_payload(target, FAILURE, None, None, None), FAILURE);
+    for gate in [None, Some("0"), Some("")] {
+        assert_eq!(grade_payload(quality.clone(), OK, gate, None, None), OK);
+    }
+}
+
+#[test]
+fn cli_index_exit_thresholds_and_missing_denominator() {
+    let on = Some("1");
+    let three_unusable = json!({"status":"ok","files_indexed":50,
+        "parse_partial_count":0,"parse_unusable_count":3});
+    assert_eq!(
+        grade_payload(three_unusable.clone(), OK, on, None, None),
+        QUALITY
+    );
+    assert_eq!(grade_payload(three_unusable, OK, on, Some("5"), None), OK);
+    let noisy = json!({"status":"ok","files_indexed":100,
+        "parse_partial_count":99,"parse_unusable_count":7});
+    assert_eq!(grade_payload(noisy, OK, on, Some("-1"), Some("-1")), OK);
+    assert_eq!(
+        grade_payload(
+            json!({"status":"ok","parse_unusable_count":1}),
+            OK,
+            on,
+            None,
+            None
+        ),
+        QUALITY
+    );
+}

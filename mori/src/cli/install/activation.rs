@@ -155,6 +155,28 @@ pub(super) fn remaining_timeout(now: u64, deadline: u64) -> u32 {
         .clamp(1, u64::from(u32::MAX - 1)) as u32
 }
 
+/// One line of the activation audit log. Field order is the record's key
+/// order, and counts are written as signed integers like the C build.
+#[derive(serde::Serialize)]
+pub(super) struct LogRecord<'a> {
+    pub event: &'static str,
+    pub phase: &'a str,
+    pub action: &'a str,
+    pub requester_pid: i64,
+    pub timestamp_unix_s: i64,
+    pub source_version: &'a str,
+    pub source_build: &'a str,
+    pub daemon_active_clients: i64,
+    pub daemon_active_connections: i64,
+    pub restart_required: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub target_version: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub target_build: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub detail: &'a str,
+}
+
 #[derive(Default)]
 pub(super) struct DaemonResult {
     pub accepted: bool,

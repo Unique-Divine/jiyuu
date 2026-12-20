@@ -291,3 +291,32 @@ fn foreign_cache_holds_no_claims() {
     );
     assert_eq!(ops.backend.events, ["quiesce_skipped", "mutation"]);
 }
+
+#[test]
+fn log_record_keeps_the_reference_key_order() {
+    let record = LogRecord {
+        event: "cbm.activation",
+        phase: "requested",
+        action: "uninstall",
+        requester_pid: 7,
+        timestamp_unix_s: 9,
+        source_version: "1.2.3",
+        source_build: "abc",
+        daemon_active_clients: u64::MAX as i64,
+        daemon_active_connections: 2,
+        restart_required: true,
+        target_version: "",
+        target_build: "",
+        detail: "why",
+    };
+    assert_eq!(
+        serde_json::to_string(&record).unwrap(),
+        concat!(
+            r#"{"event":"cbm.activation","phase":"requested","#,
+            r#""action":"uninstall","requester_pid":7,"timestamp_unix_s":9,"#,
+            r#""source_version":"1.2.3","source_build":"abc","#,
+            r#""daemon_active_clients":-1,"daemon_active_connections":2,"#,
+            r#""restart_required":true,"detail":"why"}"#
+        )
+    );
+}

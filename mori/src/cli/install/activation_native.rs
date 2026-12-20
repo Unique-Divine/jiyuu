@@ -1,11 +1,10 @@
 //! Adapter to the daemon coordination APIs retained in C.
 
 use super::{
-    Coordination, DaemonResult, Diagnostic, Scope, deadline_after, guard_scoped,
-    remaining_timeout, scope,
+    Coordination, DaemonResult, Diagnostic, LogRecord, Scope, deadline_after,
+    guard_scoped, remaining_timeout, scope,
 };
 use libc::{FILE, c_char, c_int, c_void};
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::io::Write;
@@ -510,24 +509,24 @@ impl Coordination for Backend<'_> {
         if self.log.is_null() {
             return false;
         }
-        let mut event = json!({
-            "event": "cbm.activation", "phase": phase, "action": self.action_text(),
-            "requester_pid": std::process::id(),
-            "timestamp_unix_s": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |v| v.as_secs()),
-            "source_version": self.version.to_string_lossy(), "source_build": self.build.to_string_lossy(),
-            "daemon_active_clients": self.result.active_clients, "daemon_active_connections": self.result.active_connections,
-            "restart_required": true,
-        });
-        for (key, value) in [
-            ("target_version", self.target_version),
-            ("target_build", self.target_build),
-            ("detail", detail),
-        ] {
-            if !value.is_empty() {
-                event[key] = json!(value);
-            }
-        }
-        let Ok(mut line) = serde_json::to_vec(&event) else {
+        let record = LogRecord {
+            event: "cbm.activation",
+            phase,
+            action: self.action_text(),
+            requester_pid: i64::from(std::process::id()),
+            timestamp_unix_s: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |v| v.as_secs() as i64),
+            source_version: &self.version.to_string_lossy(),
+            source_build: &self.build.to_string_lossy(),
+            daemon_active_clients: self.result.active_clients as i64,
+            daemon_active_connections: self.result.active_connections as i64,
+            restart_required: true,
+            target_version: self.target_version,
+            target_build: self.target_build,
+            detail,
+        };
+        let Ok(mut line) = serde_json::to_vec(&record) else {
             return false;
         };
         line.push(b'\n');
@@ -713,8 +712,9 @@ impl Coordination for Backend<'_> {
 }
 
 fn visible_diagnostic(diagnostic: Diagnostic) {
-    // SAFETY: both getters return either NULL or a NUL-terminated diagnostic string.
+    // SAFETY: the getter returns NULL or a NUL-terminated diagnostic string.
     let note = owned_text(unsafe { cbm_activation_transaction_refusal_note() });
+    // SAFETY: the getter returns NULL or a NUL-terminated diagnostic string.
     let detail = owned_text(unsafe { cbm_daemon_ipc_validation_detail() });
     eprintln!("{}", diagnostic.message(&note, &detail));
 }
