@@ -195,6 +195,8 @@ describe("invocations", () => {
       "cli trace_path Twice outbound",
       "cli trace_path with repeated and literal edge types",
       "cli get_architecture",
+      "cli search_graph with arguments from stdin",
+      "cli search_graph with arguments from --args-file",
       "hook-augment",
       "mcp stdio initialization and graph reads",
     ])
@@ -202,7 +204,7 @@ describe("invocations", () => {
     for (const inv of all) {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
-    expect(perScope).toEqual({ "allow-root": 16 })
+    expect(perScope).toEqual({ "allow-root": 16, "cli-usage": 11 })
     expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
     expect(JSON.parse(hookPayload(repo)).cwd).toBe(repo)
@@ -257,7 +259,7 @@ describe("runParity with stand-in binaries", () => {
     await withDir(async (dir) => {
       const results = await runParity(await setup(dir))
       expect(results.filter((r) => !passed(r))).toEqual([])
-      expect(results.length).toBe(24)
+      expect(results.length).toBe(26)
     })
   })
 
@@ -265,7 +267,7 @@ describe("runParity with stand-in binaries", () => {
     await withDir(async (dir) => {
       const opts = await setup(dir, {}, { extra: 'echo "only in mori" >&2' })
       const failed = (await runParity(opts)).filter((r) => !r.same)
-      expect(failed.length).toBe(11)
+      expect(failed.length).toBe(13)
       expect(failed[0]!.diff).toContain("+mori: only in mori")
     })
   })

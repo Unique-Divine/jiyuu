@@ -324,6 +324,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     args: ["cli", tool, "--project", project, ...rest],
     expect: { exit: 0, stdout },
   })
+  const helperSearch = { project, name_pattern: "^helper$", format: "json" }
   return [
     {
       name: "--version",
@@ -461,6 +462,18 @@ export function invocations(repo: string, project: string): Invocation[] {
       [],
       [`project: ${project}`, "Function", "Python"],
     ),
+    {
+      name: "cli search_graph with arguments from stdin",
+      args: ["cli", "search_graph"],
+      stdin: JSON.stringify(helperSearch),
+      expect: { exit: 0, stdout: ['["helper","Function"'] },
+    },
+    {
+      name: "cli search_graph with arguments from --args-file",
+      args: ["cli", "search_graph", "--args-file", "<SIDE>/home/args.json"],
+      seed: [{ path: "home/args.json", content: JSON.stringify(helperSearch) }],
+      expect: { exit: 0, stdout: ['["helper","Function"'] },
+    },
     // The hook stops at a wall-clock deadline (2 s by default) and prints
     // only a timeout notice; a slow cold start on one side then reads as a
     // difference. The maximum deadline keeps the output deterministic. With
@@ -480,6 +493,7 @@ export function invocations(repo: string, project: string): Invocation[] {
       expect: { exit: 0 },
     },
     ...allowRootCases(),
+    ...cliUsageCases(),
   ]
 }
 
@@ -582,6 +596,64 @@ function allowRootCases(): Invocation[] {
       "--list",
       ["--list"],
       ok("allowed roots:", "(approved) ", "(approved broad) /usr"),
+    ),
+  ])
+}
+
+// Argument handling of `cli` that needs no index. The unknown-tool cases
+// reach the daemon, which reports the tool as unknown.
+function cliUsageCases(): Invocation[] {
+  const cli = (name: string, args: string[], expect: Expectation) => ({
+    name: `cli ${name}`,
+    args: ["cli", ...args],
+    expect,
+  })
+  return scoped("cli-usage", {}, [
+    cli("--help", ["--help"], ok("Usage: mori cli")),
+    cli("without a tool", [], fails("Usage: mori cli")),
+    cli(
+      "--quiet with --progress",
+      ["--quiet", "--progress", "list_projects"],
+      fails("--quiet cannot be combined with --progress"),
+    ),
+    cli("unknown tool", ["no_such_tool"], fails("unknown tool: no_such_tool")),
+    cli(
+      "unknown tool --help",
+      ["no_such_tool", "--help"],
+      fails("error: unknown tool 'no_such_tool'"),
+    ),
+    cli(
+      "search_graph --help",
+      ["search_graph", "--help"],
+      ok("mori cli search_graph --args-file", "--name-pattern <string>"),
+    ),
+    cli(
+      "misspelled flag",
+      ["search_graph", "--name-patern", "x"],
+      fails("unknown flag --name-patern", "(did you mean --name-pattern?)"),
+    ),
+    cli(
+      "unknown flag",
+      ["search_graph", "--bogus-flag", "x"],
+      fails("unknown flag --bogus-flag for this tool \u2014 run"),
+    ),
+    cli(
+      "--args-file without a path",
+      ["search_graph", "--args-file"],
+      fails("error: --args-file requires a path argument"),
+    ),
+    cli(
+      "--args-file with a missing file",
+      ["search_graph", "--args-file", "<SIDE>/home/missing.json"],
+      fails("error: cannot read args file "),
+    ),
+    cli(
+      "raw JSON arguments",
+      ["search_graph", '{"project":"none"}'],
+      fails(
+        "warning: passing raw JSON to 'cli search_graph' is deprecated",
+        "project not found or not indexed",
+      ),
     ),
   ])
 }
