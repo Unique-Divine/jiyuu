@@ -1,9 +1,11 @@
 //! The editor against real files in a scratch directory.
 
+#[cfg(unix)]
 use std::cell::Cell;
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
