@@ -138,9 +138,7 @@ Current keys:
 | `index_max_source_mb` | `off` | Optional maximum accepted source size in MiB in one discovery run. |
 | `index_max_rss_mb` | `off` | Optional maximum charged memory in MiB for the complete contained index-worker process tree (`64..1048576`). On macOS this is phys_footprint, not resident size. |
 | `index_max_duration_seconds` | `off` | Optional maximum wall-clock duration in seconds for the whole index request, including crash/hang recovery (`1..86400`). Like `index_max_rss_mb`, it stops a worker only before it starts to publish the new index; see [INDEX_RESOURCE_LIMITS.md](INDEX_RESOURCE_LIMITS.md). |
-| `install_hooks` | `true` | Install managed client hooks. `install --no-hooks` persists `false`; `install --hooks` restores `true`. |
-
-Bare installs and updates respect the stored hook preference. MCP registration, skills, instructions, and profiles remain installed when hooks are disabled.
+| `install_hooks` | `true` | Stored preference for managed client hooks. Command `mori install` writes no hooks and accepts neither `--hooks` nor `--no-hooks`. |
 
 For a watched project, `index_status` names the polling method in `watch.strategy`:
 `git` (HEAD and dirty-state polling), `tree` (a non-git root polled by the
@@ -264,7 +262,6 @@ These environment variables affect runtime behavior:
 | `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index_repository` to paths within this directory. When set, a `repo_path` that resolves (after symlink / `..` resolution) outside this root is refused, and the same check now applies to the graph UI's `POST /api/index` route rather than only to the MCP tool. Unset imposes no *containment* restriction — but see the always-on limits below, which apply whether or not this is set. Useful when the server may be driven by an untrusted caller, e.g. agentic or multi-tenant deployments. |
 | `CBM_CACHE_DIR` | `~/.cache/codebase-memory-mcp` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. |
 | `CBM_DIAGNOSTICS` | `false` | Enable periodic `snapshot.json` and retained `trajectory.ndjson` below a fresh owner-private directory in the system temp directory. The daemon records the randomized paths in the `diagnostics.start` discovery record (a single JSON line) in `${CBM_CACHE_DIR}/logs/cbm-daemon.log`; that one record is emitted even when `CBM_LOG_LEVEL` suppresses ordinary logging, so the paths always remain discoverable. |
-| `CBM_DOWNLOAD_URL` | GitHub releases | Override the update download URL. |
 | `CBM_LOG_LEVEL` | role-aware | Set the log level to `debug`, `info`, `warn`, `error`, or `none` (or `0`-`4`). Thin MCP/CLI/hook frontends default to `warn`; the detached daemon and supervised index workers default to `info`. Physical workers retain INFO liveness records because their private logs drive the supervisor's no-progress timeout. Frontend messages use that session's stderr; detached daemon events use `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. |
 | `CBM_RUNTIME_DIR` | `%LOCALAPPDATA%` (Windows), `/private/tmp` (macOS), `/tmp` (other) | Parent directory for the daemon/CLI rendezvous directory, which Mori creates inside it as `cbm-daemon-<uid>` (`cbm-daemon-<key>` on Windows). Set it when the default ancestry cannot pass the private-directory check — see below. `CBM_CACHE_DIR` does **not** move the rendezvous. |
 | `CBM_WORKERS` | auto-detected | Override the indexing worker count. |
@@ -379,8 +376,9 @@ into a shared tree. Three rules keep Mori working there:
 
 ## 5. Agent and Editor Integration Files
 
-The `install` command that came with the import writes MCP entries and instruction blocks into agent and editor config files, under the old server name. Mori doesn't use it: register the server by hand as `mori-graph` (see the [README](../README.md#register-the-mcp-server)). To see which files `install` would touch on your machine without writing anything:
+Command `mori install` registers the running binary as MCP server `mori-graph` for Claude Code (`~/.claude.json`) and Codex (`~/.codex/config.toml`) when they are present. It writes no agent skills, hooks, or agent profiles; to register another client, see the [README](../README.md#register-the-mcp-server). Command `mori uninstall` removes what older `codebase-memory-mcp` installs wrote for any client, and the binary in `~/.local/bin`. It keeps the `mori-graph` entries that `mori install` writes. Command `mori update` downloads nothing and prints the mise upgrade steps. To see which files `install` or `uninstall` would touch on your machine without writing anything:
 
 ```bash
 mori install --dry-run
+mori uninstall --dry-run
 ```

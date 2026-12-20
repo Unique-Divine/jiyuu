@@ -40,9 +40,15 @@ file says was made because the path was missing.
 - Upstream `README.md` is replaced by Mori's `README.md`, which folds in its
   usage content and images. See
   [Upstream Project Documents](#upstream-project-documents).
-- `tests/test_cli.c` covers registration for Claude Code and Codex, and
-  retains tests for legacy client cleanup. The old installer's supported-
-  agent assertions against upstream documents and CLI help are removed.
+- The CLI, client registration, hooks, settings, and process entry are Rust
+  modules under `src/cli/` and `src/entry/`. Their tests sit beside the code
+  as `*_test.rs` files and replace upstream `tests/test_cli.c`. The tests
+  cover registration for Claude Code and Codex and cleanup of legacy
+  clients. The old installer's supported-agent assertions against upstream
+  documents and CLI help are removed.
+- Upstream's self-installer is removed: archive extraction, the checksum
+  manifest, binary replacement, and the shell `PATH` edit. Command
+  `mori update` prints the mise upgrade steps and exits with status 1.
 - `tests/test_language_count_contract.sh` checks one surface, Mori's
   `README.md`, instead of two (upstream `README.md` and the Chocolatey nuspec
   under `pkg/`).

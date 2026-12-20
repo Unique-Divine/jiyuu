@@ -653,6 +653,9 @@ mori config list            # settings; see Configuration
 mori daemon start           # keep a daemon warm; also serves the graph UI
 mori daemon status
 mori daemon stop
+mori install --dry-run      # list the Claude Code and Codex registrations
+mori uninstall --dry-run    # list what older installs wrote
+mori update                 # print the mise upgrade steps
 mori --version
 ```
 
@@ -1219,14 +1222,17 @@ event of `${CBM_CACHE_DIR}/logs/cbm-daemon.log`.
 
 Rust and C share the subsystem directories under `src/` and
 `internal/cbm/`. The `jiyuu-mori` crate points to `src/lib.rs` and
-`src/main.rs`.
+`src/main.rs`. Rust starts the process and picks its role in `src/entry/`.
+In the C build, function `main` in `src/main.c` calls Rust function
+`cbm_rust_entry_main`.
 
 ```text
 src/
-  main.c, main.rs     Process entry points
+  main.rs, main.c     Entry points of the Rust and C builds
+  entry/              Process start-up and role dispatch
   daemon/             Per-account session coordination, IPC, shared jobs and watchers
   mcp/                MCP server: tools, JSON-RPC 2.0, auto-index
-  cli/                CLI commands and agent installer code from the import
+  cli/                `mori cli`, settings, client registration, hooks, install
   store/              SQLite graph storage: nodes, edges, traversal, search, Louvain
   pipeline/           Multi-pass indexing: structure, definitions, calls, links, config, tests
   cypher/             Cypher lexer, parser, planner, executor
@@ -1356,8 +1362,8 @@ Inside `mori/`, `just test "<suites>"` runs other suites and
 `just scripts-test` runs the grammar script tests.
 
 `scripts/test.sh` with no arguments runs the full leg: the static contract
-checks (Step 0), a clean sanitizer build, every suite (194, over an hour),
-and the production-binary checks. `scripts/test.sh --contracts-only` runs
+checks (Step 0), a clean sanitizer build, every C suite (over an hour), and
+the production-binary checks. `scripts/test.sh --contracts-only` runs
 Step 0 alone in a few minutes. Both need the grammars installed first
 (`just grammars`).
 
