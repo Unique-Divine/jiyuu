@@ -5,6 +5,8 @@ mod adapters;
 mod detection;
 mod profiles;
 mod registry;
+mod registry_edit;
+mod registry_json;
 mod version;
 
 pub use adapters::*;
