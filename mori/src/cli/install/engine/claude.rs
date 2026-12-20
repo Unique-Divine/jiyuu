@@ -112,8 +112,12 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let config_dir = claude_config_dir(home);
-        let user_root = claude_user_root(home);
+        let dirs = claude_config_dir(home).zip(claude_user_root(home));
+        let Some((config_dir, user_root)) =
+            self.addressable(false, "Claude Code", dirs)
+        else {
+            return;
+        };
         let skills_dir = format!("{config_dir}/skills");
         let agent_path = format!("{config_dir}/agents/codebase-memory.md");
 
@@ -344,8 +348,12 @@ impl Engine<'_> {
         installed_binary: &str,
         dry_run: bool,
     ) {
-        let config_dir = claude_config_dir(home);
-        let user_root = claude_user_root(home);
+        let dirs = claude_config_dir(home).zip(claude_user_root(home));
+        let Some((config_dir, user_root)) =
+            self.addressable(true, "Claude Code", dirs)
+        else {
+            return;
+        };
         let removed = client_config::remove_skills(
             &format!("{config_dir}/skills"),
             dry_run,

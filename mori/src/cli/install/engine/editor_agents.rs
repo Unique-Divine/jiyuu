@@ -177,8 +177,10 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        if agents.zed {
-            let config_dir = zed_config_dir(home);
+        if agents.zed
+            && let Some(config_dir) =
+                self.addressable(false, "Zed", zed_config_dir(home))
+        {
             let ip = zed_instructions_path(home);
             let cp = format!("{config_dir}/settings.json");
             let skills_dir = format!("{home}/.agents/skills");
@@ -308,8 +310,10 @@ impl Engine<'_> {
         if agents.openclaw {
             self.install_openclaw_config(home, binary_path, dry_run);
         }
-        if agents.kiro {
-            let kiro_home = kiro_home_dir(home);
+        if agents.kiro
+            && let Some(kiro_home) =
+                self.addressable(false, "Kiro", kiro_home_dir(home))
+        {
             let cp = format!("{kiro_home}/settings/mcp.json");
             let ip = format!("{kiro_home}/steering/codebase-memory.md");
             let skills_dir = format!("{kiro_home}/skills");
@@ -484,8 +488,10 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let installed_binary = installed_binary_path(home);
-        if agents.zed {
-            let config_dir = zed_config_dir(home);
+        if agents.zed
+            && let Some(config_dir) =
+                self.addressable(true, "Zed", zed_config_dir(home))
+        {
             let ip = zed_instructions_path(home);
             let cp = format!("{config_dir}/settings.json");
             let skills_dir = format!("{home}/.agents/skills");
@@ -672,8 +678,10 @@ impl Engine<'_> {
                 );
             }
         }
-        if agents.kiro {
-            let kiro_home = kiro_home_dir(home);
+        if agents.kiro
+            && let Some(kiro_home) =
+                self.addressable(true, "Kiro", kiro_home_dir(home))
+        {
             let cp = format!("{kiro_home}/settings/mcp.json");
             let ip = format!("{kiro_home}/steering/codebase-memory.md");
             let skills_dir = format!("{kiro_home}/skills");

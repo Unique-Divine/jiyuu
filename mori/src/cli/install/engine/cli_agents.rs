@@ -177,7 +177,11 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let config_dir = codex_config_dir(home);
+        let Some(config_dir) =
+            self.addressable(false, "Codex CLI", codex_config_dir(home))
+        else {
+            return;
+        };
         let cp = format!("{config_dir}/config.toml");
         let ip = format!("{config_dir}/AGENTS.md");
         let ap = format!("{config_dir}/agents/codebase-memory.toml");
@@ -367,8 +371,10 @@ impl Engine<'_> {
         if agents.gemini {
             self.install_gemini_config(home, binary_path, dry_run);
         }
-        if agents.opencode {
-            let cp = opencode_config_path(home);
+        if agents.opencode
+            && let Some(cp) =
+                self.addressable(false, "OpenCode", opencode_config_path(home))
+        {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =
@@ -568,7 +574,11 @@ impl Engine<'_> {
 
     /// The Codex block of `uninstall_cli_agents`.
     fn uninstall_codex_config(&mut self, home: &str, dry_run: bool) {
-        let config_dir = codex_config_dir(home);
+        let Some(config_dir) =
+            self.addressable(true, "Codex CLI", codex_config_dir(home))
+        else {
+            return;
+        };
         let cp = format!("{config_dir}/config.toml");
         let ip = format!("{config_dir}/AGENTS.md");
         let ap = format!("{config_dir}/agents/codebase-memory.toml");
@@ -686,8 +696,10 @@ impl Engine<'_> {
         if agents.gemini {
             self.uninstall_gemini_config(home, dry_run);
         }
-        if agents.opencode {
-            let cp = opencode_config_path(home);
+        if agents.opencode
+            && let Some(cp) =
+                self.addressable(true, "OpenCode", opencode_config_path(home))
+        {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =

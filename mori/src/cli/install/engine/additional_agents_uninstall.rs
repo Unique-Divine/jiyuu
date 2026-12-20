@@ -20,7 +20,11 @@ impl Engine<'_> {
         home: &str,
         dry_run: bool,
     ) {
-        let config_dir = copilot_config_dir(home);
+        let Some(config_dir) =
+            self.addressable(true, "Copilot", copilot_config_dir(home))
+        else {
+            return;
+        };
         let hook_path = format!("{config_dir}/hooks/codebase-memory-mcp.json");
         let skills_dir = format!("{config_dir}/skills");
         let agent_path = format!("{config_dir}/agents/codebase-memory.agent.md");
@@ -58,8 +62,10 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let installed_binary = installed_binary_path(home);
-        if agents.hermes {
-            let hermes_home = hermes_home_dir(home);
+        if agents.hermes
+            && let Some(hermes_home) =
+                self.addressable(true, "Hermes", hermes_home_dir(home))
+        {
             let cp = format!("{hermes_home}/config.yaml");
             let skills_dir = format!("{hermes_home}/skills");
             let binary_path = installed_binary_path(home);
@@ -179,9 +185,11 @@ impl Engine<'_> {
                 "  removed SessionStart + PostToolUse hooks + dedicated subagent"
             );
         }
-        if agents.cline {
+        if agents.cline
+            && let Some(cline_data) =
+                self.addressable(true, "Cline", cline_data_dir(home))
+        {
             let cline_root = cline_root_dir(home);
-            let cline_data = cline_data_dir(home);
             let cli_cp = format!("{cline_root}/mcp.json");
             let ide_cp =
                 format!("{cline_data}/settings/cline_mcp_settings.json");
@@ -213,8 +221,10 @@ impl Engine<'_> {
             let skills_dir = format!("{home}/.agents/skills");
             self.uninstall_agent_skill("Warp", &skills_dir, dry_run);
         }
-        if agents.qwen {
-            let qwen_home = qwen_home_dir(home);
+        if agents.qwen
+            && let Some(qwen_home) =
+                self.addressable(true, "Qwen", qwen_home_dir(home))
+        {
             let cp = format!("{qwen_home}/settings.json");
             let ip = format!("{qwen_home}/QWEN.md");
             let skills_dir = format!("{qwen_home}/skills");
@@ -253,8 +263,10 @@ impl Engine<'_> {
                 dry_run,
             );
         }
-        if agents.copilot_cli {
-            let config_dir = copilot_config_dir(home);
+        if agents.copilot_cli
+            && let Some(config_dir) =
+                self.addressable(true, "Copilot CLI", copilot_config_dir(home))
+        {
             let cp = format!("{config_dir}/mcp-config.json");
             let ip = format!("{config_dir}/copilot-instructions.md");
             self.uninstall_agent_mcp_instr(
@@ -304,8 +316,10 @@ impl Engine<'_> {
             );
             say!(self, "  removed SessionStart + PostToolUse hooks");
         }
-        if agents.crush {
-            let cp = crush_config_path(home);
+        if agents.crush
+            && let Some(cp) =
+                self.addressable(true, "Crush", crush_config_path(home))
+        {
             let ip = format!("{home}/.config/crush/codebase-memory.md");
             if !dry_run
                 && client_config::remove_crush_context_path(&cp, &ip)
@@ -351,8 +365,10 @@ impl Engine<'_> {
                 client_config::remove_goose_mcp_owned,
             );
         }
-        if agents.mistral_vibe {
-            let config_dir = vibe_config_dir(home);
+        if agents.mistral_vibe
+            && let Some(config_dir) =
+                self.addressable(true, "Mistral Vibe", vibe_config_dir(home))
+        {
             let cp = format!("{config_dir}/config.toml");
             let ip = format!("{config_dir}/AGENTS.md");
             let skills_dir = format!("{config_dir}/skills");
@@ -384,8 +400,10 @@ impl Engine<'_> {
                 dry_run,
             );
         }
-        if agents.grok {
-            let config_dir = grok_config_dir(home);
+        if agents.grok
+            && let Some(config_dir) =
+                self.addressable(true, "Grok Build", grok_config_dir(home))
+        {
             let cp = format!("{config_dir}/config.toml");
             let ip = format!("{config_dir}/rules/codebase-memory.md");
             let skills_dir = format!("{config_dir}/skills");

@@ -326,23 +326,21 @@ mod raw {
 }
 
 // shortcut: the install engine and the config editors build and print paths
-// as `String`, so a path that is not UTF-8 reaches them as "no path" (empty
-// or `None`) and `take_unaddressable` keeps them off that agent. Carry bytes
-// through the engine to honor such a path.
-fn text(path: Vec<u8>) -> String {
-    String::from_utf8(path).unwrap_or_default()
-}
-
-fn text_opt(path: Option<Vec<u8>>) -> Option<String> {
-    String::from_utf8(path?).ok()
+// as `String`, so a path that is not UTF-8 reaches them as `None` and each
+// caller has to skip the block that needs it. Carry bytes through the engine
+// to honor such a path.
+fn text(path: Vec<u8>) -> Option<String> {
+    String::from_utf8(path).ok()
 }
 
 fn bounded(value: String) -> Option<String> {
-    text_opt(raw::bounded(value.into_bytes()))
+    raw::bounded(value.into_bytes()).and_then(text)
 }
 
-fn truncated(value: String) -> String {
-    text(raw::truncated(value.into_bytes()))
+fn truncated(mut value: String) -> String {
+    // `raw::truncated` cuts between characters, so this is the same cut.
+    value.truncate(raw::truncated(value.clone().into_bytes()).len());
+    value
 }
 
 pub fn dir_exists(path: &str) -> bool {
@@ -353,19 +351,19 @@ fn exists(path: &str) -> bool {
     raw::exists(path.as_bytes())
 }
 
-pub fn claude_config_dir(home_dir: &str) -> String {
+pub fn claude_config_dir(home_dir: &str) -> Option<String> {
     text(raw::claude_config_dir(home_dir.as_bytes()))
 }
 
-pub fn claude_user_root(home_dir: &str) -> String {
+pub fn claude_user_root(home_dir: &str) -> Option<String> {
     text(raw::claude_user_root(home_dir.as_bytes()))
 }
 
-pub fn codex_config_dir(home_dir: &str) -> String {
+pub fn codex_config_dir(home_dir: &str) -> Option<String> {
     text(raw::codex_config_dir(home_dir.as_bytes()))
 }
 
-pub fn zed_config_dir(home_dir: &str) -> String {
+pub fn zed_config_dir(home_dir: &str) -> Option<String> {
     text(raw::zed_config_dir(home_dir.as_bytes()))
 }
 
@@ -379,22 +377,22 @@ pub fn zed_instructions_path(home_dir: &str) -> String {
 }
 
 pub fn expand_user_path(home_dir: &str, value: &str) -> Option<String> {
-    text_opt(raw::expand_user_path(home_dir.as_bytes(), value.as_bytes()))
+    raw::expand_user_path(home_dir.as_bytes(), value.as_bytes()).and_then(text)
 }
 
-pub fn kiro_home_dir(home_dir: &str) -> String {
+pub fn kiro_home_dir(home_dir: &str) -> Option<String> {
     text(raw::kiro_home_dir(home_dir.as_bytes()))
 }
 
-pub fn hermes_home_dir_for(home_dir: &str, windows: bool) -> String {
+pub fn hermes_home_dir_for(home_dir: &str, windows: bool) -> Option<String> {
     text(raw::hermes_home_dir_for(home_dir.as_bytes(), windows))
 }
 
-pub fn hermes_home_dir(home_dir: &str) -> String {
+pub fn hermes_home_dir(home_dir: &str) -> Option<String> {
     hermes_home_dir_for(home_dir, cfg!(windows))
 }
 
-pub fn qwen_home_dir(home_dir: &str) -> String {
+pub fn qwen_home_dir(home_dir: &str) -> Option<String> {
     text(raw::qwen_home_dir(home_dir.as_bytes()))
 }
 
@@ -402,41 +400,39 @@ pub fn cline_root_dir(home_dir: &str) -> String {
     bounded(format!("{home_dir}/.cline")).unwrap_or_default()
 }
 
-pub fn cline_data_dir(home_dir: &str) -> String {
+pub fn cline_data_dir(home_dir: &str) -> Option<String> {
     text(raw::cline_data_dir(home_dir.as_bytes()))
 }
 
 pub fn openclaw_internal_home(home_dir: &str) -> Option<String> {
-    text_opt(raw::openclaw_internal_home(home_dir.as_bytes()))
+    raw::openclaw_internal_home(home_dir.as_bytes()).and_then(text)
 }
 
 pub fn openclaw_state_dir(home_dir: &str) -> Option<String> {
-    text_opt(raw::openclaw_state_dir(home_dir.as_bytes()))
+    raw::openclaw_state_dir(home_dir.as_bytes()).and_then(text)
 }
 
 pub fn openclaw_config_path(home_dir: &str) -> Option<String> {
-    text_opt(raw::openclaw_config_path(home_dir.as_bytes()))
+    raw::openclaw_config_path(home_dir.as_bytes()).and_then(text)
 }
 
 pub fn openclaw_workspace_path(
     home_dir: &str,
     config_path: &str,
 ) -> Option<String> {
-    text_opt(raw::openclaw_workspace_path(
-        home_dir.as_bytes(),
-        config_path.as_bytes(),
-    ))
+    raw::openclaw_workspace_path(home_dir.as_bytes(), config_path.as_bytes())
+        .and_then(text)
 }
 
-pub fn opencode_config_path(home_dir: &str) -> String {
+pub fn opencode_config_path(home_dir: &str) -> Option<String> {
     text(raw::opencode_config_path(home_dir.as_bytes()))
 }
 
-pub fn copilot_config_dir(home_dir: &str) -> String {
+pub fn copilot_config_dir(home_dir: &str) -> Option<String> {
     text(raw::copilot_config_dir(home_dir.as_bytes()))
 }
 
-pub fn crush_config_path(home_dir: &str) -> String {
+pub fn crush_config_path(home_dir: &str) -> Option<String> {
     text(raw::crush_config_path(home_dir.as_bytes()))
 }
 
@@ -449,11 +445,11 @@ pub fn goose_config_dir(home_dir: &str) -> String {
     truncated(format!("{home_dir}/{suffix}"))
 }
 
-pub fn vibe_config_dir(home_dir: &str) -> String {
+pub fn vibe_config_dir(home_dir: &str) -> Option<String> {
     text(raw::vibe_config_dir(home_dir.as_bytes()))
 }
 
-pub fn grok_config_dir(home_dir: &str) -> String {
+pub fn grok_config_dir(home_dir: &str) -> Option<String> {
     text(raw::grok_config_dir(home_dir.as_bytes()))
 }
 
@@ -555,6 +551,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
 
 /// Clears each detected agent whose configured path is not UTF-8 and
 /// returns their names: `text` explains why the engine cannot serve them.
+/// Each entry lists only paths the agent's engine block uses.
 pub fn take_unaddressable(
     home_dir: &str,
     agents: &mut DetectedAgents,
@@ -590,7 +587,6 @@ pub fn take_unaddressable(
         &mut agents.openclaw,
         "OpenClaw",
         &[
-            raw::openclaw_state_dir(home).unwrap_or_default(),
             raw::openclaw_workspace_path(home, &config).unwrap_or_default(),
             config,
         ],

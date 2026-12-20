@@ -181,18 +181,16 @@ impl Registration for System {
     }
 
     fn claude_config(&self, home: &str) -> Option<String> {
-        // An empty root is a config directory this build cannot address.
-        let root = clients::claude_user_root(home);
-        (!root.is_empty() && clients::claude_code_detected(home))
+        // No root is a config directory this build cannot address.
+        let root = clients::claude_user_root(home)?;
+        clients::claude_code_detected(home)
             .then(|| format!("{root}/.claude.json"))
     }
 
     fn codex_config(&self, home: &str) -> Option<String> {
-        let dir = clients::codex_config_dir(home);
-        (!dir.is_empty()
-            && (engine::dir_exists(&dir)
-                || clients::agent_cli_exists("codex", home)))
-        .then(|| format!("{dir}/config.toml"))
+        let dir = clients::codex_config_dir(home)?;
+        (engine::dir_exists(&dir) || clients::agent_cli_exists("codex", home))
+            .then(|| format!("{dir}/config.toml"))
     }
 
     fn register(&mut self, client: Client, config: &str, binary: &str) -> bool {

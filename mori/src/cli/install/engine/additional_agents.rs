@@ -50,7 +50,11 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let config_dir = copilot_config_dir(home);
+        let Some(config_dir) =
+            self.addressable(false, "Copilot", copilot_config_dir(home))
+        else {
+            return;
+        };
         let hooks_dir = format!("{config_dir}/hooks");
         let hook_path = format!("{config_dir}/hooks/codebase-memory-mcp.json");
         let skills_dir = format!("{config_dir}/skills");
@@ -177,9 +181,11 @@ impl Engine<'_> {
         if agents.augment {
             self.install_augment(home, binary_path, dry_run);
         }
-        if agents.cline {
+        if agents.cline
+            && let Some(cline_data) =
+                self.addressable(false, "Cline", cline_data_dir(home))
+        {
             let cline_root = cline_root_dir(home);
-            let cline_data = cline_data_dir(home);
             let cli_cp = format!("{cline_root}/mcp.json");
             let ide_cp =
                 format!("{cline_data}/settings/cline_mcp_settings.json");
@@ -215,8 +221,10 @@ impl Engine<'_> {
         if agents.qwen {
             self.install_qwen(home, binary_path, force, dry_run);
         }
-        if agents.copilot_cli {
-            let config_dir = copilot_config_dir(home);
+        if agents.copilot_cli
+            && let Some(config_dir) =
+                self.addressable(false, "Copilot CLI", copilot_config_dir(home))
+        {
             let cp = format!("{config_dir}/mcp-config.json");
             let ip = format!("{config_dir}/copilot-instructions.md");
             self.install_generic_agent_config(
@@ -239,8 +247,10 @@ impl Engine<'_> {
         if agents.factory_droid {
             self.install_factory_droid(home, binary_path, force, dry_run);
         }
-        if agents.crush {
-            let cp = crush_config_path(home);
+        if agents.crush
+            && let Some(cp) =
+                self.addressable(false, "Crush", crush_config_path(home))
+        {
             let ip = format!("{home}/.config/crush/codebase-memory.md");
             self.install_generic_agent_config(
                 "Crush",
@@ -293,8 +303,10 @@ impl Engine<'_> {
                 client_config::upsert_goose_mcp,
             );
         }
-        if agents.mistral_vibe {
-            let config_dir = vibe_config_dir(home);
+        if agents.mistral_vibe
+            && let Some(config_dir) =
+                self.addressable(false, "Mistral Vibe", vibe_config_dir(home))
+        {
             let cp = format!("{config_dir}/config.toml");
             let ip = format!("{config_dir}/AGENTS.md");
             let skills_dir = format!("{config_dir}/skills");
@@ -332,8 +344,10 @@ impl Engine<'_> {
                 dry_run,
             );
         }
-        if agents.grok {
-            let config_dir = grok_config_dir(home);
+        if agents.grok
+            && let Some(config_dir) =
+                self.addressable(false, "Grok Build", grok_config_dir(home))
+        {
             let cp = format!("{config_dir}/config.toml");
             let ip = format!("{config_dir}/rules/codebase-memory.md");
             let skills_dir = format!("{config_dir}/skills");
@@ -376,7 +390,11 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let hermes_home = hermes_home_dir(home);
+        let Some(hermes_home) =
+            self.addressable(false, "Hermes", hermes_home_dir(home))
+        else {
+            return;
+        };
         let cp = format!("{hermes_home}/config.yaml");
         let skills_dir = format!("{hermes_home}/skills");
         self.install_generic_agent_config(
@@ -572,7 +590,11 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let qwen_home = qwen_home_dir(home);
+        let Some(qwen_home) =
+            self.addressable(false, "Qwen", qwen_home_dir(home))
+        else {
+            return;
+        };
         let cp = format!("{qwen_home}/settings.json");
         let ip = format!("{qwen_home}/QWEN.md");
         let skills_dir = format!("{qwen_home}/skills");

@@ -111,14 +111,28 @@ impl Engine<'_> {
         agents: &mut DetectedAgents,
     ) {
         for name in take_unaddressable(home, agents) {
+            self.addressable::<String>(uninstalling, name, None);
+        }
+    }
+
+    /// Passes on a resolved agent path. `None` is a path that is not UTF-8:
+    /// it is reported here and the caller skips the block that needs it.
+    pub(super) fn addressable<T>(
+        &mut self,
+        uninstalling: bool,
+        agent: &str,
+        path: Option<T>,
+    ) -> Option<T> {
+        if path.is_none() {
             self.record_error_with_reason(
                 uninstalling,
-                name,
+                agent,
                 "resolve_path",
                 "",
                 Some("path_not_utf8"),
             );
         }
+        path
     }
 
     /// `cbm_install_agent_configs`. Returns false when a client could not be

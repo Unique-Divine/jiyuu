@@ -90,17 +90,17 @@ fn cli_detect_hermes_desktop_home_issue1180() {
     let fixture = Fixture::new();
     with_test_env(&[], || {
         assert_eq!(
-            hermes_home_dir_for(fixture.home(), true),
+            hermes_home_dir_for(fixture.home(), true).unwrap(),
             format!("{}/AppData/Local/hermes", fixture.home())
         );
         fixture.directory(".hermes");
         assert_eq!(
-            hermes_home_dir_for(fixture.home(), true),
+            hermes_home_dir_for(fixture.home(), true).unwrap(),
             format!("{}/.hermes", fixture.home())
         );
         fixture.directory("AppData/Local/hermes");
         assert_eq!(
-            hermes_home_dir_for(fixture.home(), true),
+            hermes_home_dir_for(fixture.home(), true).unwrap(),
             format!("{}/AppData/Local/hermes", fixture.home())
         );
         assert!(detect_agents(fixture.home()).hermes);
@@ -237,7 +237,7 @@ fn cli_opencode_config_dir_detects_without_retargeting_global_json() {
         || {
             assert!(detect_agents(fixture.home()).opencode);
             assert_eq!(
-                opencode_config_path(fixture.home()),
+                opencode_config_path(fixture.home()).unwrap(),
                 format!("{}/.config/opencode/opencode.json", fixture.home())
             );
         },
@@ -251,13 +251,13 @@ fn cli_hermes_home_windows_localappdata_issue1180() {
     let native = format!("{home}/AppData/Local/hermes");
     let legacy = format!("{home}/.hermes");
     with_test_env(&[], || {
-        assert_eq!(hermes_home_dir_for(home, true), native);
-        assert_eq!(hermes_home_dir_for(home, false), legacy);
+        assert_eq!(hermes_home_dir_for(home, true).unwrap(), native);
+        assert_eq!(hermes_home_dir_for(home, false).unwrap(), legacy);
         fixture.directory(".hermes");
-        assert_eq!(hermes_home_dir_for(home, true), legacy);
+        assert_eq!(hermes_home_dir_for(home, true).unwrap(), legacy);
         fixture.directory("AppData/Local/hermes");
-        assert_eq!(hermes_home_dir_for(home, true), native);
-        assert_eq!(hermes_home_dir_for(home, false), legacy);
+        assert_eq!(hermes_home_dir_for(home, true).unwrap(), native);
+        assert_eq!(hermes_home_dir_for(home, false).unwrap(), legacy);
     });
 }
 
@@ -270,7 +270,7 @@ fn cli_cline_data_dir_only_redirects_data_state() {
     let data = format!("{home}/custom-cline-data");
     with_test_env(&[(c"CLINE_DATA_DIR", &data)], || {
         assert_eq!(cline_root_dir(home), format!("{home}/.cline"));
-        assert_eq!(cline_data_dir(home), data);
+        assert_eq!(cline_data_dir(home).unwrap(), data);
         assert!(detect_agents(home).cline);
     });
 }
@@ -284,8 +284,8 @@ fn cli_kiro_and_hermes_homes_are_honored() {
     let kiro = format!("{home}/custom-kiro");
     let hermes = format!("{home}/custom-hermes");
     with_test_env(&[(c"KIRO_HOME", &kiro), (c"HERMES_HOME", &hermes)], || {
-        assert_eq!(kiro_home_dir(home), kiro);
-        assert_eq!(hermes_home_dir(home), hermes);
+        assert_eq!(kiro_home_dir(home).unwrap(), kiro);
+        assert_eq!(hermes_home_dir(home).unwrap(), hermes);
         let agents = detect_agents(home);
         assert!(agents.kiro && agents.hermes);
     });
@@ -301,13 +301,16 @@ fn cli_relative_kiro_and_hermes_homes_never_target_root() {
             (c"HERMES_HOME", "relative-hermes"),
         ],
         || {
-            assert_eq!(kiro_home_dir(home), format!("{home}/.kiro"));
+            assert_eq!(kiro_home_dir(home).unwrap(), format!("{home}/.kiro"));
             let suffix = if cfg!(windows) {
                 "AppData/Local/hermes"
             } else {
                 ".hermes"
             };
-            assert_eq!(hermes_home_dir(home), format!("{home}/{suffix}"));
+            assert_eq!(
+                hermes_home_dir(home).unwrap(),
+                format!("{home}/{suffix}")
+            );
         },
     );
 }
@@ -361,7 +364,7 @@ fn cli_codex_respects_codex_home() {
     let home = fixture.home();
     let codex = format!("{home}/custom-codex");
     with_test_env(&[(c"CODEX_HOME", &codex)], || {
-        assert_eq!(codex_config_dir(home), codex);
+        assert_eq!(codex_config_dir(home).unwrap(), codex);
         assert!(detect_agents(home).codex);
     });
 }
@@ -373,7 +376,7 @@ fn cli_grok_respects_grok_home() {
     let home = fixture.home();
     let grok = format!("{home}/custom-grok");
     with_test_env(&[(c"GROK_HOME", &grok)], || {
-        assert_eq!(grok_config_dir(home), grok);
+        assert_eq!(grok_config_dir(home).unwrap(), grok);
         assert!(detect_agents(home).grok);
     });
 }
@@ -411,12 +414,53 @@ fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
             let mut agents = detect_agents(home);
             assert!(agents.codex && agents.claude_code);
 
-            assert_eq!(codex_config_dir(home), "");
+            assert_eq!(codex_config_dir(home), None);
             assert_eq!(
                 take_unaddressable(home, &mut agents),
                 ["Claude Code", "Codex CLI"]
             );
             assert!(!agents.codex && !agents.claude_code);
+        },
+    );
+}
+
+/// The engine edits OpenClaw's config path and workspace only, so a state
+/// directory or home it cannot name does not take a valid pair away.
+#[cfg(unix)]
+#[test]
+fn cli_openclaw_stays_addressable_when_only_unused_paths_are_not_utf8() {
+    use crate::clients::path_search::with_test_env_bytes;
+
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    fixture.directory("oc/ws");
+    let config = format!("{home}/oc/openclaw.json");
+    fs::write(&config, "{}").unwrap();
+    let workspace = format!("{home}/oc/ws");
+    let bad = [home.as_bytes(), b"/st\xe9"].concat();
+    let valid = [
+        (c"OPENCLAW_CONFIG_PATH", config.as_bytes()),
+        (c"OPENCLAW_WORKSPACE_DIR", workspace.as_bytes()),
+        (c"PATH", &b"/nonexistent"[..]),
+    ];
+    for name in [c"OPENCLAW_STATE_DIR", c"OPENCLAW_HOME"] {
+        let mut envs = valid.to_vec();
+        envs.push((name, &bad));
+        with_test_env_bytes(&envs, || {
+            let mut agents = detect_agents(home);
+            assert!(agents.openclaw);
+            assert!(take_unaddressable(home, &mut agents).is_empty());
+            assert!(agents.openclaw, "{name:?}");
+        });
+    }
+    with_test_env_bytes(
+        &[(c"OPENCLAW_CONFIG_PATH", &bad), (c"PATH", b"/nonexistent")],
+        || {
+            let mut agents = DetectedAgents {
+                openclaw: true,
+                ..Default::default()
+            };
+            assert_eq!(take_unaddressable(home, &mut agents), ["OpenClaw"]);
         },
     );
 }

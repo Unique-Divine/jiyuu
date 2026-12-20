@@ -71,9 +71,29 @@ fn child_home(
     Ok(home.to_owned())
 }
 
+/// The value with each U+FFFD set as the byte 0xE9, which is not UTF-8. The
+/// child reads its variables lossily, so it sees the U+FFFD again.
+#[cfg(unix)]
+fn not_utf8(value: String) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = Vec::new();
+    for part in value.split('\u{fffd}') {
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0xe9);
+    }
+    bytes.pop();
+    std::ffi::OsString::from_vec(bytes)
+}
+
+#[cfg(not(unix))]
+fn not_utf8(value: String) -> String {
+    value
+}
+
 /// Runs `body` with a fresh scratch home. `envs` are set for the body, with
-/// `{home}` in a value replaced by the scratch home. `PATH` is an empty
-/// directory `{home}/bin` unless `envs` sets it.
+/// `{home}` in a value replaced by the scratch home, and on Unix a U+FFFD
+/// set as a byte that is not UTF-8. `PATH` is an empty directory
+/// `{home}/bin` unless `envs` sets it.
 pub(in crate::install) fn isolated(
     envs: &[(&str, &str)],
     body: impl FnOnce(&str),
@@ -115,7 +135,7 @@ pub(in crate::install) fn isolated(
         .env("TMPDIR", std::env::temp_dir())
         .env(CHILD_HOME, home);
     for (key, value) in envs {
-        child.env(key, value.replace("{home}", home));
+        child.env(key, not_utf8(value.replace("{home}", home)));
     }
     let output = child.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
