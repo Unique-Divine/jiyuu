@@ -16,6 +16,7 @@ mod codex_skill;
 mod deps;
 mod editor_agents;
 mod registry;
+mod selection;
 mod shared;
 mod tiered;
 
