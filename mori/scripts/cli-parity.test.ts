@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   checkExpectation,
   compare,
+  daemonPids,
   diffLines,
   hookPayload,
   invocations,
@@ -12,8 +13,10 @@ import {
   parseArgs,
   passed,
   projectName,
+  reapDaemons,
   runParity,
   sideEnv,
+  type Invocation,
 } from "./cli-parity"
 
 const CTX = {
@@ -117,6 +120,17 @@ describe("normalize", () => {
         '"timeout_ms":300}',
     )
   })
+
+  test("replaces process ids and the daemon build fingerprint", () => {
+    const text =
+      "daemon: started (permanent, pid 4242)\n  pid: 4242\n" +
+      "  build: 0.13.0 (59c8c4fecc06...)\n  rapid 7\n"
+    expect(normalize(text, CTX)).toBe(
+      "daemon: started (permanent, pid <PID>)\n  pid: <PID>\n" +
+        "  build: 0.13.0 (<FINGERPRINT>...)\n  rapid 7\n",
+    )
+    expect(daemonPids(text)).toEqual([4242, 4242])
+  })
 })
 
 describe("diff and compare", () => {
@@ -156,7 +170,8 @@ describe("diff and compare", () => {
 describe("invocations", () => {
   test("cover the fixed command list", () => {
     const repo = "/tmp/mori-bin-x/repo"
-    const names = invocations(repo, projectName(repo)).map((i) => i.name)
+    const all = invocations(repo, projectName(repo))
+    const names = all.filter((i) => !i.scope).map((i) => i.name)
     expect(names).toEqual([
       "--version",
       "--help",
@@ -183,12 +198,20 @@ describe("invocations", () => {
       "hook-augment",
       "mcp stdio initialization and graph reads",
     ])
+    const perScope: Record<string, number> = {}
+    for (const inv of all) {
+      if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
+    }
+    expect(perScope).toEqual({ "allow-root": 16 })
+    expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
     expect(JSON.parse(hookPayload(repo)).cwd).toBe(repo)
     const hook = invocations(repo, "p").find((i) => i.name === "hook-augment")
     expect(hook?.env).toEqual({ CBM_HOOK_DEADLINE_MS: "10000" })
     expect(
-      invocations(repo, "p").filter((inv) => inv.expect.exit === 1),
+      invocations(repo, "p").filter(
+        (inv) => !inv.scope && inv.expect.exit === 1,
+      ),
     ).toHaveLength(5)
   })
 
@@ -224,7 +247,10 @@ describe("runParity with stand-in binaries", () => {
     await writeFile(moriBin, fakeBinary("mori", mori))
     await chmod(cBin, 0o755)
     await chmod(moriBin, 0o755)
-    return { fixture, c: cBin, mori: moriBin }
+    // The stand-in answers the cases that share the default scope.
+    const cases: typeof invocations = (repo, project) =>
+      invocations(repo, project).filter((inv) => !inv.scope)
+    return { fixture, c: cBin, mori: moriBin, cases }
   }
 
   test("binaries that differ only in name and paths pass", async () => {
@@ -317,4 +343,98 @@ describe("runParity with stand-in binaries", () => {
       })
     },
   )
+
+  // The stand-in's `extra` prints its arguments and the files below HOME.
+  const show = 'echo "seen: $*"; cat "$HOME"/* 2>/dev/null'
+  const one = (inv: Partial<Invocation>): Invocation => ({
+    name: "case",
+    args: ["cli"],
+    expect: { exit: 0 },
+    ...inv,
+  })
+
+  test("seeds and <SIDE> resolve to each side's own root", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, { extra: show })
+      const results = await runParity({
+        ...opts,
+        cases: () => [
+          one({
+            args: ["cli", "<SIDE>/home/a"],
+            seed: [
+              { path: "home/a", content: "root <SIDE>\n", mode: 0o600 },
+              { path: "home/d" },
+            ],
+            expect: {
+              exit: 0,
+              stdout: ["seen: cli <SIDE>/home/a", "root <SIDE>"],
+            },
+          }),
+        ],
+      })
+      expect(results.filter((r) => !passed(r))).toEqual([])
+    })
+  })
+
+  test("a scope starts from empty directories", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, { extra: show })
+      const seed = [{ path: "home/a", content: "leaked\n" }]
+      const results = await runParity({
+        ...opts,
+        cases: () => [
+          one({
+            name: "default",
+            seed,
+            expect: { exit: 0, stdout: ["leaked"] },
+          }),
+          one({
+            name: "own",
+            scope: "s",
+            expect: { exit: 0, stdout: ["leaked"] },
+          }),
+          one({ name: "same", scope: "s", seed }),
+          one({
+            name: "later",
+            scope: "s",
+            expect: { exit: 0, stdout: ["leaked"] },
+          }),
+        ],
+      })
+      expect(results.filter((r) => !passed(r)).map((r) => r.name)).toEqual([
+        "own",
+      ])
+    })
+  })
+
+  test("a tree named by the case is compared", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo c > "$CBM_CACHE_DIR/record"' },
+        { extra: 'echo mori > "$CBM_CACHE_DIR/record"' },
+      )
+      const run = (trees?: string[]) =>
+        runParity({ ...opts, cases: () => [one({ trees })] })
+      expect((await run())[0]!.same).toBe(true)
+      expect((await run(["home", "cache"]))[0]!.diff).toContain(
+        '+mori: file 644 record "mori\\n"',
+      )
+    })
+  })
+})
+
+describe("reapDaemons", () => {
+  test("kills only a process that still runs the named binary", async () => {
+    const proc = Bun.spawn(["sleep", "30"])
+    try {
+      expect(await reapDaemons([proc.pid], "/no/such/binary", 0)).toEqual([])
+      expect(proc.killed).toBe(false)
+      expect(await reapDaemons([proc.pid], "sleep", 200)).toEqual([proc.pid])
+      await proc.exited
+      expect(await reapDaemons([proc.pid], "sleep", 0)).toEqual([])
+    } finally {
+      proc.kill()
+    }
+  })
 })

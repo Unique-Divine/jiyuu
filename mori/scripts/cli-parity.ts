@@ -5,6 +5,10 @@
 //
 // Usage (from mori/):
 //   bun scripts/cli-parity.ts --mori PATH --c PATH [--fixture DIR] [--keep]
+//     [--only TEXT]
+//
+// `--only` runs the cases whose name contains TEXT. Cases that share a scope
+// depend on the ones before them.
 //
 // Each binary gets its own scratch HOME, CBM_CACHE_DIR and CBM_RUNTIME_DIR
 // under one short mori-bin-* directory (the runtime dir holds a Unix
@@ -12,11 +16,17 @@
 // of the fixture repository, so project names match. The environment passed
 // to the binaries is built from scratch: only PATH comes from the caller.
 //
+// A case with a `scope` runs in its own home, cache and runtime directories,
+// shared only with the cases of the same scope. `seed` writes files below the
+// side root before the command runs, and `<SIDE>` in arguments, stdin,
+// environment values, seed contents and expected output stands for that
+// root.
+//
 // Normalization replaces the binary path and scratch directories with
 // placeholders, the program name before a version with `<PROGRAM>` (the
-// version itself must match), and ISO-8601 timestamps and elapsed-time
-// fields with placeholders. Everything else, including exit codes and
-// stderr and the HOME file tree, must match.
+// version itself must match), and ISO-8601 timestamps, elapsed-time fields,
+// process ids and the daemon build fingerprint with placeholders. Everything
+// else, including exit codes and stderr and the HOME file tree, must match.
 //
 // Matching output alone would pass when both binaries fail the same way, so
 // each invocation also has fixed expectations on its exit code and output,
@@ -31,9 +41,10 @@ import {
   readlink,
   realpath,
   rm,
+  writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 export const PROGRAM_NAMES = ["mori", "codebase-memory-mcp"] as const
 
@@ -45,7 +56,24 @@ export interface Invocation {
   env?: Record<string, string>
   // MCP stdio session: `args` start the server; `mcp` holds the requests.
   mcp?: McpRequest[]
+  // Cases with the same scope share one fresh side root; cases without a
+  // scope share the default one, in order.
+  scope?: string
+  // Written below the side root before the command runs.
+  seed?: SeedEntry[]
+  // Side directories whose file trees are compared. Default: home.
+  trees?: string[]
+  // After this command, every daemon the scope reported must have exited.
+  reap?: boolean
   expect: Expectation
+}
+
+// A file, or a directory when `content` is absent. `path` is relative to
+// the side root, so it starts with home/, cache/ or rt/.
+export interface SeedEntry {
+  path: string
+  content?: string
+  mode?: number
 }
 
 export interface Expectation {
@@ -95,6 +123,13 @@ const ISO_TIME =
 // JSON fields that carry wall-clock durations. Configuration values such as
 // `timeout_ms` stay compared.
 const ELAPSED_FIELD = /("(?:elapsed|duration)[a-z_]*":)\d+(\.\d+)?/g
+// `daemon start`, `status` and `stop` print the daemon's process id.
+const PID = /\b(pid:? )\d+/g
+// `daemon status` prints 12 hex digits of a hash of the executable, which
+// differs between any two builds.
+const BUILD_FINGERPRINT = /(\bbuild: \S+ \()[0-9a-f]{12}(?=\.\.\.\))/g
+
+export const SIDE_TOKEN = "<SIDE>"
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -124,6 +159,8 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   )
   out = out.replace(ISO_TIME, "<TIME>")
   out = out.replace(ELAPSED_FIELD, "$1<MS>")
+  out = out.replace(PID, "$1<PID>")
+  out = out.replace(BUILD_FINGERPRINT, "$1<FINGERPRINT>")
   return out
 }
 
@@ -442,7 +479,111 @@ export function invocations(repo: string, project: string): Invocation[] {
       mcp: mcpReadRequests(project),
       expect: { exit: 0 },
     },
+    ...allowRootCases(),
   ]
+}
+
+// Gives every case of a group the same scope, so the group runs in its own
+// home, cache and runtime directories.
+function scoped(
+  scope: string,
+  shared: Partial<Invocation>,
+  cases: Invocation[],
+): Invocation[] {
+  return cases.map((inv) => ({ ...shared, ...inv, scope }))
+}
+
+const ok = (...stdout: string[]): Expectation => ({ exit: 0, stdout })
+const fails = (...stderr: string[]): Expectation => ({ exit: 1, stderr })
+
+// `allow-root` keeps its records in the cache directory, so these cases
+// compare that tree too. /usr is one level below the root, which the policy
+// refuses as too broad on every POSIX system. An approval stores a hash of
+// the manifest, so the manifest names a directory outside the side root.
+function allowRootCases(): Invocation[] {
+  const allow = (name: string, args: string[], expect: Expectation) => ({
+    name: `allow-root ${name}`,
+    args: ["allow-root", ...args],
+    expect,
+  })
+  const recorded = (path: string) => ok(`allowed root recorded: ${path}`)
+  return scoped("allow-root", { trees: ["home", "cache"] }, [
+    {
+      ...allow("without arguments", [], {
+        exit: 1,
+        stdout: ["no allowed roots recorded"],
+        stderr: ["usage: mori allow-root"],
+      }),
+      seed: [
+        { path: "home/proj" },
+        { path: "home/lib" },
+        { path: "home/.ssh" },
+        { path: "home/file", content: "not a directory\n" },
+      ],
+    },
+    allow("--list (empty)", ["--list"], ok("no allowed roots recorded")),
+    allow("unknown option", ["--bogus"], fails("unknown option: --bogus")),
+    allow(
+      "missing path",
+      ["<SIDE>/home/missing"],
+      fails("error: cannot resolve path: "),
+    ),
+    allow(
+      "path that is a file",
+      ["<SIDE>/home/file"],
+      fails("error: not a directory: "),
+    ),
+    allow(
+      "two paths",
+      ["<SIDE>/home/proj", "<SIDE>/home/lib"],
+      fails("error: only one path may be given"),
+    ),
+    allow(
+      "project directory",
+      ["<SIDE>/home/proj"],
+      recorded("<SIDE>/home/proj"),
+    ),
+    allow(
+      "credential directory",
+      ["<SIDE>/home/.ssh"],
+      fails("re-run with --approve-sensitive"),
+    ),
+    allow(
+      "--approve-sensitive",
+      ["--approve-sensitive", "<SIDE>/home/.ssh"],
+      recorded("<SIDE>/home/.ssh"),
+    ),
+    allow("broad directory", ["/usr"], fails("re-run with --approve-broad")),
+    allow("--approve-broad", ["--approve-broad", "/usr"], recorded("/usr")),
+    allow(
+      "volume root",
+      ["--approve-broad", "--approve-sensitive", "/"],
+      fails("refused: path is a volume root"),
+    ),
+    allow(
+      "--approve-manifest without a manifest",
+      ["--approve-manifest", "<SIDE>/home/proj"],
+      fails("refused: no .cbmpathwhitelist in "),
+    ),
+    {
+      ...allow(
+        "--approve-manifest",
+        ["--approve-manifest", "<SIDE>/home/proj"],
+        ok("manifest approved for <SIDE>/home/proj"),
+      ),
+      seed: [{ path: "home/proj/.cbmpathwhitelist", content: "/usr/lib\n" }],
+    },
+    allow(
+      "--approve-manifest with a missing path",
+      ["--approve-manifest", "<SIDE>/home/missing"],
+      fails("error: cannot resolve path: "),
+    ),
+    allow(
+      "--list",
+      ["--list"],
+      ok("allowed roots:", "(approved) ", "(approved broad) /usr"),
+    ),
+  ])
 }
 
 export function projectName(repo: string): string {
@@ -467,10 +608,11 @@ async function runOne(
   env: Record<string, string>,
 ): Promise<RunResult> {
   if (inv.mcp) return runMcp(side, inv, cwd, env)
-  const proc = Bun.spawn([side.bin, ...inv.args], {
+  const forSide = (text: string) => text.replaceAll(SIDE_TOKEN, side.root)
+  const proc = Bun.spawn([side.bin, ...inv.args.map(forSide)], {
     cwd,
     env,
-    stdin: inv.stdin === undefined ? "ignore" : new Blob([inv.stdin]),
+    stdin: inv.stdin === undefined ? "ignore" : new Blob([forSide(inv.stdin)]),
     stdout: "pipe",
     stderr: "pipe",
     timeout: TIMEOUT_MS,
@@ -655,13 +797,58 @@ async function homeTree(
   return entries
 }
 
-async function makeSide(label: string, bin: string, scratch: string) {
-  const root = join(scratch, label)
+async function makeSide(label: string, bin: string, root: string) {
   for (const sub of ["home", "cache", "rt"]) {
     await mkdir(join(root, sub), { recursive: true, mode: 0o700 })
   }
   return { label, bin: resolve(bin), root }
 }
+
+async function writeSeed(side: Side, seed: SeedEntry[]): Promise<void> {
+  for (const entry of seed) {
+    const path = join(side.root, entry.path)
+    if (entry.content === undefined) {
+      await mkdir(path, { recursive: true, mode: entry.mode ?? 0o755 })
+      continue
+    }
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, entry.content.replaceAll(SIDE_TOKEN, side.root), {
+      mode: entry.mode ?? 0o644,
+    })
+  }
+}
+
+// The process ids a daemon command printed.
+export function daemonPids(output: string): number[] {
+  return [...output.matchAll(PID)].map((m) => Number(m[0].replace(/\D+/, "")))
+}
+
+// True while `pid` runs the executable `bin`. The check on the executable
+// keeps a recycled process id from being mistaken for our daemon.
+function runsBinary(pid: number, bin: string): boolean {
+  const ps = Bun.spawnSync(["ps", "-p", String(pid), "-o", "args="])
+  return ps.exitCode === 0 && ps.stdout.toString().trimStart().startsWith(bin)
+}
+
+// Waits for the daemons to exit, then kills the ones that did not. Returns
+// the process ids it had to kill.
+export async function reapDaemons(
+  pids: Iterable<number>,
+  bin: string,
+  waitMs: number,
+): Promise<number[]> {
+  const killed: number[] = []
+  for (const pid of pids) {
+    const deadline = Date.now() + waitMs
+    while (runsBinary(pid, bin) && Date.now() < deadline) await Bun.sleep(100)
+    if (!runsBinary(pid, bin)) continue
+    process.kill(pid, "SIGKILL")
+    killed.push(pid)
+  }
+  return killed
+}
+
+const DAEMON_EXIT_MS = 15_000
 
 export interface ParityOptions {
   mori: string
@@ -669,38 +856,75 @@ export interface ParityOptions {
   fixture: string
   keep?: boolean
   log?: (line: string) => void
+  // The command list. Default: `invocations`.
+  cases?: typeof invocations
 }
 
 export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
   const log = opts.log ?? (() => {})
   // The binaries name projects after the resolved repo path.
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "mori-bin-")))
+  // Scope name to its two sides; "" is the default scope.
+  const scopes = new Map<string, Side[]>()
+  // Side root to the daemons its commands reported.
+  const daemons = new Map<string, Set<number>>()
+  const bins = [
+    ["c", opts.c],
+    ["rs", opts.mori],
+  ] as const
   try {
     const repo = join(scratch, "repo")
     await cp(opts.fixture, repo, { recursive: true })
-    const sides = [
-      await makeSide("c", opts.c, scratch),
-      await makeSide("rs", opts.mori, scratch),
-    ]
     const path = process.env.PATH ?? "/usr/bin:/bin"
     const results: Comparison[] = []
-    for (const inv of invocations(repo, projectName(repo))) {
+    for (const inv of (opts.cases ?? invocations)(repo, projectName(repo))) {
+      const scope = inv.scope ?? ""
+      if (!scopes.has(scope)) {
+        // A short numbered directory keeps the runtime socket path short.
+        const suffix = scope ? String(scopes.size) : ""
+        const sides: Side[] = []
+        for (const [label, bin] of bins) {
+          sides.push(await makeSide(label, bin, join(scratch, label + suffix)))
+        }
+        scopes.set(scope, sides)
+      }
       const outs: string[] = []
       const failures: string[] = []
-      for (const side of sides) {
-        const env = { ...sideEnv(side, path), ...inv.env }
+      for (const side of scopes.get(scope)!) {
+        await writeSeed(side, inv.seed ?? [])
+        const env = sideEnv(side, path)
+        for (const [key, value] of Object.entries(inv.env ?? {})) {
+          env[key] = value.replaceAll(SIDE_TOKEN, side.root)
+        }
         const raw = await runOne(side, inv, repo, env)
-        for (const reason of checkExpectation(raw, inv.expect)) {
+        const needles = (texts?: string[]) =>
+          texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
+        const expect = {
+          exit: inv.expect.exit,
+          stdout: needles(inv.expect.stdout),
+          stderr: needles(inv.expect.stderr),
+        }
+        for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
         }
+        if (inv.args[0] === "daemon") {
+          const known = daemons.get(side.root) ?? new Set()
+          for (const pid of daemonPids(raw.stdout)) known.add(pid)
+          daemons.set(side.root, known)
+        }
+        if (inv.reap) {
+          const pids = daemons.get(side.root) ?? []
+          for (const pid of await reapDaemons(pids, side.bin, DAEMON_EXIT_MS)) {
+            failures.push(`${side.label}: daemon ${pid} still ran; killed`)
+          }
+        }
         const ctx = { bin: side.bin, scratch, sideRoot: side.root }
-        outs.push(
-          [
-            normalize(formatResult(raw), ctx),
-            "--- home",
-            ...(await homeTree(join(side.root, "home"), ctx)),
-          ].join("\n"),
-        )
+        const trees: string[] = []
+        for (const tree of inv.trees ?? ["home"]) {
+          trees.push(`--- ${tree}`)
+          trees.push(...(await homeTree(join(side.root, tree), ctx)))
+        }
+        outs.push([normalize(formatResult(raw), ctx), ...trees].join("\n"))
       }
       const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
       results.push(cmp)
@@ -712,6 +936,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
     }
     return results
   } finally {
+    // A run that stopped early must not leave a daemon behind.
+    for (const sides of scopes.values()) {
+      for (const side of sides) {
+        await reapDaemons(daemons.get(side.root) ?? [], side.bin, 0)
+      }
+    }
     if (opts.keep) log(`kept ${scratch}`)
     else await rm(scratch, { recursive: true, force: true })
   }
@@ -732,10 +962,17 @@ export function parseArgs(argv: string[], root: string): ParityOptions {
     else if (arg === "--c") opts.c = value()
     else if (arg === "--fixture") opts.fixture = value()
     else if (arg === "--keep") opts.keep = true
-    else throw new Error(`unknown argument '${arg}'`)
+    else if (arg === "--only") {
+      const text = value()
+      opts.cases = (repo, project) =>
+        invocations(repo, project).filter((inv) => inv.name.includes(text))
+    } else throw new Error(`unknown argument '${arg}'`)
   }
   if (!opts.mori || !opts.c) {
-    throw new Error("usage: cli-parity.ts --mori PATH --c PATH [--fixture DIR]")
+    throw new Error(
+      "usage: cli-parity.ts --mori PATH --c PATH [--fixture DIR] [--keep] " +
+        "[--only TEXT]",
+    )
   }
   return opts as ParityOptions
 }
