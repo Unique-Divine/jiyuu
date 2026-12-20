@@ -1,20 +1,19 @@
-//! Entry points for Rust callers. They apply the checks of the C entry
-//! points in ffi.rs to borrowed Rust values.
+//! Entry points of the editor. Each checks its arguments, reads the file,
+//! and writes the edit back.
 
 use std::path::Path;
 
 use super::codex::{self, Failure};
 use super::config_file::ConfigFile;
-use super::ffi::{apply, read};
 use super::managed::{self, Markers};
 use super::named::{self, Operation};
 use super::syntax::{bare, parse_key, text_is_safe};
-use super::{Edit, Error, MAX_BYTES, Result, legacy};
+use super::{Edit, Error, MAX_BYTES, Result, escape_basic_with, legacy};
 
 const SHORT_INPUT: usize = 4096;
 const MAX_PATH: usize = 32768;
 
-/// What an edit of an exactly-owned entry did (`CBM_TOML_OWNED_EDIT_*`).
+/// What an edit of an exactly-owned entry did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OwnedEdit {
     Done,
@@ -59,12 +58,42 @@ fn markers<'a>(begin: &'a str, end: &'a str) -> Result<Markers<'a>> {
     Ok(Markers { begin, end })
 }
 
-fn owned(code: i32) -> OwnedEdit {
-    if code == 0 {
-        OwnedEdit::Done
-    } else {
-        OwnedEdit::Foreign
+fn read(path: &Path) -> Result<ConfigFile<'_>> {
+    let file = ConfigFile::read(path).map_err(|_| Error)?;
+    if !text_is_safe(file.bytes(), true) {
+        return Err(Error);
     }
+    Ok(file)
+}
+
+fn apply(file: &ConfigFile<'_>, edit: Edit) -> Result<OwnedEdit> {
+    match edit {
+        Edit::Unchanged => Ok(OwnedEdit::Done),
+        Edit::Foreign => Ok(OwnedEdit::Foreign),
+        Edit::Write(out) => {
+            file.write(&out).map_err(|_| Error)?;
+            Ok(OwnedEdit::Done)
+        }
+    }
+}
+
+/// `input` as the inside of a TOML basic string. `out_size` is the size of
+/// the buffer the C callers passed, terminator included.
+pub(crate) fn escape_basic_string(
+    input: &str,
+    out_size: usize,
+) -> Result<String> {
+    if out_size == 0 {
+        return Err(Error);
+    }
+    let mut out = Vec::new();
+    let used =
+        escape_basic_with(input.as_bytes(), out_size, |offset, bytes| {
+            out.truncate(offset);
+            out.extend_from_slice(bytes);
+        })?;
+    out.truncate(used);
+    String::from_utf8(out).map_err(|_| Error)
 }
 
 fn managed_edit(
@@ -99,8 +128,9 @@ pub(crate) fn upsert_managed_block(
     managed_edit(path, begin, end, Some(block), true)
 }
 
-/// Remove the marked block and everything between the markers.
-#[cfg(test)]
+/// Remove the marked block and everything between the markers. Product code
+/// removes only what it owns; this form serves the fuzz harness.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn remove_managed_block(
     path: &str,
     begin: &str,
@@ -139,7 +169,7 @@ pub(crate) fn remove_legacy_table(
             file.write(file.bytes()).map_err(|_| Error)?;
             Ok(OwnedEdit::Done)
         }
-        Some(edit) => apply(&file, edit).map(owned),
+        Some(edit) => apply(&file, edit),
     }
 }
 
@@ -154,20 +184,12 @@ fn named_edit(
     let table = identifier(table)?;
     let identity_key = identifier(identity_key)?;
     let identity = text(identity, SHORT_INPUT, false)?;
-    let entries = named::validate_body(&operation, identity_key, identity)?;
+    named::validate_body(&operation, identity_key, identity)?;
     let file = read(path)?;
     apply(
         &file,
-        named::edit(
-            file.bytes(),
-            table,
-            identity_key,
-            identity,
-            operation,
-            entries,
-        )?,
+        named::edit(file.bytes(), table, identity_key, identity, operation)?,
     )
-    .map(owned)
 }
 
 /// Install `[[table]]` with `key = "value"` and exactly `body`.
