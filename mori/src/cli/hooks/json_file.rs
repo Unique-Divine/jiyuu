@@ -22,12 +22,21 @@ pub(super) fn edit_event(
     raw: Option<&[u8]>,
     expected: Option<&[u8]>,
 ) -> HookResult {
-    config_json_like::edit_entry_if_unchanged(
-        &c_path(path)?,
-        &["hooks"],
-        hook_event,
-        raw,
-        expected,
-    )
+    let file = c_path(path)?;
+    match raw {
+        Some(raw) => config_json_like::upsert_entry_if_unchanged(
+            &file,
+            &["hooks"],
+            hook_event,
+            raw,
+            expected,
+        ),
+        None => config_json_like::remove_entry_if_unchanged(
+            &file,
+            &["hooks"],
+            hook_event,
+            expected,
+        ),
+    }
     .map_err(|_| HookError)
 }

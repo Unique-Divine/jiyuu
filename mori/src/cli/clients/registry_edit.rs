@@ -1,34 +1,12 @@
 //! Ownership checks use the same snapshot passed to the conditional editors.
 use std::ffi::{CString, c_char, c_int};
-use std::ptr;
-use std::slice;
+
+use crate::config_json_like;
 
 use super::registry::{AgentClientId, AgentEdit, trim_scalar};
 use super::registry_json;
 
 unsafe extern "C" {
-    fn cbm_json_like_read_document(
-        path: *const c_char,
-        data: *mut *mut c_char,
-        len: *mut usize,
-    ) -> c_int;
-    fn cbm_json_like_upsert_entry_if_unchanged(
-        path: *const c_char,
-        section: *const *const c_char,
-        count: usize,
-        key: *const c_char,
-        raw: *const c_char,
-        old: *const c_char,
-        len: usize,
-    ) -> c_int;
-    fn cbm_json_like_remove_entry_if_unchanged(
-        path: *const c_char,
-        section: *const *const c_char,
-        count: usize,
-        key: *const c_char,
-        old: *const c_char,
-        len: usize,
-    ) -> c_int;
     fn cbm_text_write_owned_document_if_unchanged(
         path: *const c_char,
         updated: *const c_char,
@@ -46,24 +24,7 @@ fn status(value: c_int) -> AgentEdit {
 }
 
 fn read(path: &CString) -> Result<Option<Vec<u8>>, AgentEdit> {
-    let mut data = ptr::null_mut();
-    let mut len = 0;
-    // SAFETY: path is terminated and both out parameters are writable.
-    let rc = unsafe {
-        cbm_json_like_read_document(path.as_ptr(), &mut data, &mut len)
-    };
-    match rc {
-        1 => Ok(None),
-        0 if !data.is_null() => {
-            // SAFETY: successful read returned len readable malloc-owned bytes.
-            let bytes =
-                unsafe { slice::from_raw_parts(data.cast(), len) }.to_vec();
-            // SAFETY: the read transfers allocation ownership to the caller.
-            unsafe { libc::free(data.cast()) };
-            Ok(Some(bytes))
-        }
-        _ => Err(AgentEdit::Error),
-    }
+    config_json_like::read_document(path).map_err(|_| AgentEdit::Error)
 }
 
 fn json_edit(
@@ -81,39 +42,29 @@ fn json_edit(
     if exists != remove {
         return Ok(AgentEdit::Ok);
     }
-    let section_c =
-        CString::new(section.unwrap_or("")).map_err(|_| AgentEdit::Error)?;
-    let sections = [section_c.as_ptr()];
-    let old_ptr = old
-        .as_ref()
-        .map_or(ptr::null(), |bytes| bytes.as_ptr().cast());
-    let len = old.as_ref().map_or(0, Vec::len);
-    let raw = CString::new(canonical).map_err(|_| AgentEdit::Error)?;
-    // SAFETY: all C strings, the section pointer array, and the exact old
-    // snapshot remain readable through the synchronous editor call.
-    let rc = unsafe {
-        if remove {
-            cbm_json_like_remove_entry_if_unchanged(
-                path.as_ptr(),
-                sections.as_ptr(),
-                usize::from(section.is_some()),
-                c"codebase-memory-mcp".as_ptr(),
-                old_ptr,
-                len,
-            )
-        } else {
-            cbm_json_like_upsert_entry_if_unchanged(
-                path.as_ptr(),
-                sections.as_ptr(),
-                usize::from(section.is_some()),
-                c"codebase-memory-mcp".as_ptr(),
-                raw.as_ptr(),
-                old_ptr,
-                len,
-            )
-        }
+    let sections = section.as_slice();
+    let key = "codebase-memory-mcp";
+    let result = if remove {
+        config_json_like::remove_entry_if_unchanged(
+            path,
+            sections,
+            key,
+            old.as_deref(),
+        )
+    } else {
+        config_json_like::upsert_entry_if_unchanged(
+            path,
+            sections,
+            key,
+            canonical.as_bytes(),
+            old.as_deref(),
+        )
     };
-    Ok(status(rc))
+    Ok(if result.is_ok() {
+        AgentEdit::Ok
+    } else {
+        AgentEdit::Error
+    })
 }
 
 fn indent(line: &str) -> usize {
