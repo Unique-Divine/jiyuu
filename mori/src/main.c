@@ -713,429 +713,50 @@ static bool client_start_parent_watchdog(DWORD initial_ppid) {
 /* Extract text content from MCP tool result envelope and print it.
  * MCP results: {"content":[{"type":"text","text":"..."}],"isError":...}
  * Returns 1 if the result was an error, 0 otherwise. */
-static int cli_print_mcp_result(const char *result) {
-    yyjson_doc *doc = yyjson_read(result, strlen(result), 0);
-    if (!doc) {
-        printf("%s\n", result);
-        return 0;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *err_val = yyjson_obj_get(root, "isError");
-    bool is_error = err_val && yyjson_get_bool(err_val);
-
-    const char *text = NULL;
-    yyjson_val *content = yyjson_obj_get(root, "content");
-    if (yyjson_is_arr(content) && yyjson_arr_size(content) > 0) {
-        yyjson_val *tv = yyjson_obj_get(yyjson_arr_get_first(content), "text");
-        text = tv ? yyjson_get_str(tv) : NULL;
-    }
-
-    if (text) {
-        (void)fprintf(is_error ? stderr : stdout, "%s\n", text);
-    } else {
-        printf("%s\n", result);
-    }
-
-    yyjson_doc_free(doc);
-    return is_error ? SKIP_ONE : 0;
-}
-
-/* Strip a flag from argv, returning true if found. */
-static bool cli_strip_flag(int *argc, char **argv, const char *flag) {
-    for (int i = 0; i < *argc; i++) {
-        if (strcmp(argv[i], flag) != 0) {
-            continue;
-        }
-        for (int j = i; j < *argc - SKIP_ONE; j++) {
-            argv[j] = argv[j + SKIP_ONE];
-        }
-        (*argc)--;
-        return true;
-    }
-    return false;
-}
-
-/* Strip a flag AND its following value from argv, returning the value (a pointer
- * into the original argv strings, valid for the process lifetime) or NULL if the
- * flag is absent. */
-static const char *cli_strip_flag_value(int *argc, char **argv, const char *flag) {
-    for (int i = 0; i < *argc; i++) {
-        if (strcmp(argv[i], flag) != 0) {
-            continue;
-        }
-        const char *value = (i + SKIP_ONE < *argc) ? argv[i + SKIP_ONE] : NULL;
-        int remove_count = value ? 2 : 1;
-        for (int j = i; j < *argc - remove_count; j++) {
-            argv[j] = argv[j + remove_count];
-        }
-        *argc -= remove_count;
-        return value;
-    }
-    return NULL;
-}
-
-/* Portable "is fd a terminal?" — _isatty on Windows, isatty on POSIX. */
+/* The process entry still uses this check outside tool dispatch. */
 #ifdef _WIN32
 #define cli_isatty(fd) _isatty(fd)
 #else
 #define cli_isatty(fd) isatty(fd)
 #endif
 
-enum { CLI_SLURP_CHUNK = 4096 };
-
-/* Read an open stream fully into a heap, NUL-terminated string. Caller frees.
- * Returns NULL on allocation failure. Reads binary-clean (UTF-8 JSON, no shell
- * quoting needed). */
-static char *cli_slurp_stream(FILE *f) {
-    size_t cap = CLI_SLURP_CHUNK;
-    size_t len = 0;
-    char *buf = malloc(cap);
-    if (!buf) {
-        return NULL;
-    }
-    char tmp[CLI_SLURP_CHUNK];
-    size_t n;
-    while ((n = fread(tmp, 1, sizeof(tmp), f)) > 0) {
-        if (len + n + 1 > cap) {
-            while (len + n + 1 > cap) {
-                cap *= 2;
-            }
-            char *nb = realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                return NULL;
-            }
-            buf = nb;
-        }
-        memcpy(buf + len, tmp, n);
-        len += n;
-    }
-    buf[len] = '\0';
-    return buf;
-}
-
-/* Slurp a file path into a heap, NUL-terminated string. Caller frees. */
-static char *cli_slurp_file(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return NULL;
-    }
-    char *s = cli_slurp_stream(f);
-    (void)fclose(f);
-    return s;
-}
-
-/* True if the first non-whitespace byte of s is '{' (raw-JSON detection). */
-static bool cli_first_nonspace_is_brace(const char *s) {
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') {
-        s++;
-    }
-    return *s == '{';
-}
-
 static char *main_local_cli_daemon_execute(const char *tool_name, const char *args_json,
                                            bool quiet_requested);
 
-/* A supervised worker runs in the DAEMON's environment, not the requesting
- * client's. The daemon admitted this request under the client's session policy
- * and re-executed us with the canonical repo_path in the args (both daemon
- * spawn paths rewrite it), so the request itself is the worker's workspace
- * scope: repository == session root == allowed root. Without this, a fresh
- * server fell back to the process-wide CBM_ALLOWED_ROOT inherited from whoever
- * started the daemon and refused every admitted session outside it. Returns
- * NULL once scoped, otherwise the reason to fail closed: a worker never indexes
- * under an ambient policy.
- *
- * A repository that cannot be canonicalized (it does not exist) can only have
- * been admitted by a session with no declared boundary, because containment
- * needs a real path. The worker mirrors that with an explicit unrestricted
- * policy - still never the environment fallback - so the pipeline reports the
- * missing repository as the tool error it always was, instead of the
- * supervisor misreading a refused worker as a crash. */
-static const char *main_index_worker_scope_request(cbm_mcp_server_t *srv, const char *args_json) {
-    char *repo_path = cbm_mcp_get_string_arg(args_json, "repo_path");
-    if (!repo_path || !repo_path[0]) {
-        free(repo_path);
-        return "request names no repo_path";
-    }
-    char canonical[MAIN_PATH_CAP];
-    bool exists = cbm_canonical_path(repo_path, canonical, sizeof(canonical)) != 0;
-    const char *scope = exists ? canonical : repo_path;
-    bool scoped = cbm_mcp_server_set_session_context(srv, scope, exists ? scope : NULL);
-    free(repo_path);
-    return scoped ? NULL : "session context could not be installed";
+/* Bridges to process coordination while the entry port is in progress. */
+char *cbm_tool_cli_daemon_execute(const char *tool_name, const char *args_json,
+                                  bool quiet_requested);
+char *cbm_tool_cli_daemon_execute(const char *tool_name, const char *args_json,
+                                  bool quiet_requested) {
+    return main_local_cli_daemon_execute(tool_name, args_json, quiet_requested);
 }
 
-static int run_cli(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
-                   main_local_maintenance_context_t *maintenance_context) {
-    cbm_cli_output_flags_t output_flags;
-    char output_error[CBM_SZ_512] = {0};
-    if (!cbm_cli_output_flags_parse(&argc, argv, &output_flags, output_error,
-                                    sizeof(output_error))) {
-        (void)fprintf(stderr, "error: %s\n",
-                      output_error[0] ? output_error : "invalid output mode");
-        (void)fprintf(stderr, CLI_USAGE);
-        return SKIP_ONE;
-    }
-    cbm_cli_diagnostics_configure(output_flags.quiet_requested, output_flags.verbose_requested);
-    if (argc == 1 && argv && (strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0)) {
-        (void)fputs(CLI_USAGE, stdout);
-        return 0;
-    }
-    if (argc < MAIN_MIN_ARGC) {
-        (void)fprintf(stderr, CLI_USAGE);
-        return SKIP_ONE;
-    }
-
-    bool raw_json = cli_strip_flag(&argc, argv, "--json");
-
-    /* Supervisor worker role: when this process was spawned as a supervised index
-     * worker, run indexing in-process (never re-supervise) and write the result to
-     * the given file for the parent to read back. Stripped here so the tool
-     * dispatch below sees only the tool name + its args. */
-    bool index_worker = cli_strip_flag(&argc, argv, "--index-worker");
-    (void)cli_strip_flag_value(&argc, argv, CBM_INDEX_WORKER_BUILD_ARG);
-    const char *response_out = cli_strip_flag_value(&argc, argv, "--response-out");
-    (void)cli_strip_flag_value(&argc, argv, CBM_INDEX_WORKER_MEMORY_BUDGET_ARG);
-    bool worker_single_thread = cli_strip_flag(&argc, argv, CBM_INDEX_WORKER_SINGLE_THREAD_ARG);
-    const char *worker_marker = cli_strip_flag_value(&argc, argv, CBM_INDEX_WORKER_MARKER_ARG);
-    const char *worker_quarantine =
-        cli_strip_flag_value(&argc, argv, CBM_INDEX_WORKER_QUARANTINE_ARG);
-    const char *worker_publish_fence =
-        cli_strip_flag_value(&argc, argv, CBM_INDEX_WORKER_PUBLISH_FENCE_ARG);
-    if (index_worker) {
-        /* The graph lives on this process's heaps: SQLite gets heaps of its
-         * own here, and only here (cbm_sqlite_dedicated_heap). */
-        cbm_sqlite_dedicated_heap(true);
-        cbm_memev_process_role("worker");
-        /* A full index saturates every core; run it below normal priority so
-         * interactive CLI/MCP queries are not starved. Before any indexing
-         * thread exists, so they all inherit it. Failure is harmless. */
-        if (!cbm_lower_cpu_priority()) {
-            cbm_log_info("index.worker.priority", "lowered", "false");
-        }
-    }
-    cbm_index_set_worker_role_options(index_worker, response_out, worker_single_thread,
-                                      worker_marker, worker_quarantine,
-                                      cbm_index_worker_memory_budget_bytes());
-    cbm_index_set_worker_publish_fence(index_worker ? worker_publish_fence : NULL);
-
-    if (argc < MAIN_MIN_ARGC) {
-        (void)fprintf(stderr, CLI_USAGE);
-        return SKIP_ONE;
-    }
-
-    const char *tool_name = argv[0];
-    int rem_argc = argc - SKIP_ONE; /* args following the tool name */
-    char **rem_argv = argv + SKIP_ONE;
-
-    /* --help / -h : print per-tool help (from the tool's input_schema) and exit
-     * before any server work. */
-    for (int i = 0; i < rem_argc; i++) {
-        if (strcmp(rem_argv[i], "--help") == 0 || strcmp(rem_argv[i], "-h") == 0) {
-            if (cbm_cli_print_tool_help(tool_name) != 0) {
-                (void)fprintf(stderr, "error: unknown tool '%s'\n", tool_name);
-                return SKIP_ONE;
-            }
-            return 0;
-        }
-    }
-
-    /* Resolve the JSON arguments. Precedence: --args-file, then raw JSON
-     * (back-compat), then --flags, then piped stdin, then empty {}. */
-    char *heap_args = NULL; /* freed before return when set */
-    const char *args_json = "{}";
-
-    int args_file_idx = -1;
-    for (int i = 0; i < rem_argc; i++) {
-        if (strcmp(rem_argv[i], "--args-file") == 0) {
-            args_file_idx = i;
-            break;
-        }
-    }
-
-    if (args_file_idx >= 0) {
-        if (args_file_idx + SKIP_ONE >= rem_argc) {
-            (void)fprintf(stderr, "error: --args-file requires a path argument\n");
-            return SKIP_ONE;
-        }
-        const char *path = rem_argv[args_file_idx + SKIP_ONE];
-        heap_args = cli_slurp_file(path);
-        if (!heap_args) {
-            (void)fprintf(stderr, "error: cannot read args file '%s'\n", path);
-            return SKIP_ONE;
-        }
-        args_json = heap_args;
-    } else if (rem_argc >= SKIP_ONE && cli_first_nonspace_is_brace(rem_argv[0])) {
-        /* raw-JSON back-compat: cli <tool> '{"k":"v"}' (deprecated path). Warn on
-         * STDERR only — stdout must stay clean JSON for piping. */
-        if (!output_flags.quiet_requested) {
-            (void)fprintf(stderr,
-                          "warning: passing raw JSON to 'cli %s' is deprecated and "
-                          "will be removed in a future release; use flags (run 'cli "
-                          "%s --help'), --args-file <path>, or piped stdin.\n",
-                          tool_name, tool_name);
-        }
-        args_json = rem_argv[0];
-    } else if (rem_argc >= SKIP_ONE && strncmp(rem_argv[0], "--", 2) == 0) {
-        /* flag form: cli <tool> --flag value --bare-bool ... */
-        char *err = NULL;
-        heap_args = cbm_cli_build_args_json(tool_name, rem_argc, rem_argv, &err);
-        if (!heap_args) {
-            (void)fprintf(stderr, "error: %s\n", err ? err : "invalid arguments");
-            free(err);
-            return SKIP_ONE;
-        }
-        args_json = heap_args;
-    } else if (cbm_cli_args_from_stdin_allowed(tool_name, cbm_cli_stdin_kind(0))) {
-        /* piped stdin (UTF-8 clean, no shell quoting): cli <tool> < args.json.
-         * Gated (#1359): a call complete without arguments must not read a pipe
-         * nobody is going to write to or close — see the WHY on the predicate. */
-        heap_args = cli_slurp_stream(stdin);
-        if (heap_args && heap_args[0]) {
-            args_json = heap_args;
-        } else {
-            free(heap_args);
-            heap_args = NULL;
-            args_json = "{}";
-        }
-    }
-
-    bool progress =
-        !index_worker && cbm_cli_progress_enabled(output_flags.progress_requested,
-                                                  output_flags.quiet_requested, cli_isatty(2) != 0);
-    uint64_t progress_started_ms = cbm_now_ms();
-    if (progress) {
-        cbm_progress_sink_init(stderr);
-        cbm_cli_progress_start(stderr, tool_name);
-    }
-
-    /* Indexing always executes daemon-side now (the daemon's supervisor
-     * spawns and budgets the worker); no local supervision prep remains for
-     * one-shot commands. */
-    cbm_mcp_server_t *srv = NULL;
-    char *result = NULL;
-    main_local_cli_mutation_t mutation = {
-        .manager = project_locks,
-        .feedback = progress ? stderr : NULL,
-        .index_worker = index_worker,
-    };
-    bool maintenance_binding_failed = false;
-    bool maintenance_cancelled = false;
-    const char *worker_scope_refused = NULL;
-    if (!index_worker) {
-        result = main_local_cli_daemon_execute(tool_name, args_json, output_flags.quiet_requested);
-    } else {
-        srv = cbm_mcp_server_new(NULL);
-        if (srv) {
-            worker_scope_refused = main_index_worker_scope_request(srv, args_json);
-        }
-        if (srv && !worker_scope_refused) {
-            /* The in-process worker is a standalone instance: it may not
-             * launch MCP-session background tasks. It receives project_locks
-             * from its own process-level coordination setup and therefore
-             * owns the mutation lease while it performs the physical write. */
-            cbm_mcp_server_set_background_tasks(srv, false);
-            if (project_locks) {
-                cbm_mcp_server_set_project_mutation_guard(srv, main_local_cli_mutation_begin,
-                                                          main_local_cli_mutation_end, &mutation);
-                cbm_mcp_server_set_project_mutation_try_guard(srv,
-                                                              main_local_cli_mutation_try_begin);
-            }
-        }
-        maintenance_binding_failed = srv && !worker_scope_refused && !maintenance_context;
-        if (srv && !worker_scope_refused && maintenance_context) {
-            main_local_maintenance_server_bind(maintenance_context, srv);
-            result = cbm_mcp_handle_tool(srv, tool_name, args_json);
-            /* Unbind under the same mutex used by cancellation before any
-             * server teardown. The process-level monitor remains active
-             * across all parsing and cleanup, but can no longer race a freed
-             * server. */
-            main_local_maintenance_server_bind(maintenance_context, NULL);
-            maintenance_cancelled = main_local_maintenance_was_cancelled(maintenance_context);
-        }
-    }
-    if (!result) {
-        if (worker_scope_refused) {
-            (void)fprintf(stderr, "error: request workspace scope invalid: %s\n",
-                          worker_scope_refused);
-        } else if (maintenance_binding_failed) {
-            (void)fprintf(stderr,
-                          "error: local %s maintenance cancellation could not bind safely\n",
-                          index_worker ? "worker" : "CLI");
-        } else if (index_worker) {
-            (void)fprintf(stderr, "error: failed to run local worker server\n");
-        }
-        cbm_mcp_server_free(srv);
-        main_local_cli_mutation_release_all(&mutation);
-        if (progress) {
-            cbm_progress_sink_fini();
-            cbm_cli_progress_finish(stderr, tool_name, false, cbm_now_ms() - progress_started_ms);
-        }
-        free(heap_args);
-        return SKIP_ONE;
-    }
-    int exit_code = 0;
-
-    {
-        /* Supervised worker: hand the full result string to the parent via the
-         * response file before printing (parent reads it back on a clean exit). */
-        const char *ro = cbm_index_worker_response_out();
-        if (cbm_index_worker_active()) {
-            /* Waste dump + execution counts BEFORE the response: the parent may
-             * end the worker as soon as the response file is complete, and the
-             * fast exit below skips every at-exit writer anyway. */
-            cbm_memev_process_exit();
-        }
-        bool worker_response_written = false;
-        if (ro) {
-            FILE *rf = cbm_fopen(ro, "wb");
-            if (rf) {
-                int write_rc = fputs(result, rf);
-                int close_rc = fclose(rf);
-                worker_response_written = write_rc >= 0 && close_rc == 0;
-            }
-        }
-        if (raw_json) {
-            printf("%s\n", result);
-            /* Raw JSON changes presentation only. Preserve a failing process
-             * status for MCP tool errors so scripts and activation-driven
-             * cancellation cannot be reported as successful work. */
-            exit_code = cbm_cli_mcp_result_is_error(result) ? SKIP_ONE : 0;
-        } else {
-            exit_code = cli_print_mcp_result(result);
-        }
-        /* One place for both presentations: a gate reading the status must get
-         * the same verdict whether or not the caller asked for --json. */
-        if (tool_name && strcmp(tool_name, "index_repository") == 0) {
-            exit_code = cbm_cli_index_exit_status(result, exit_code);
-        }
-        exit_code = cbm_cli_exit_status_after_maintenance(exit_code, maintenance_cancelled);
-        if (cbm_index_worker_active()) {
-            /* The supervisor protocol classifies the PROCESS, not the tool
-             * result: a valid MCP error response is a healthy worker outcome.
-             * Propagating cli_print_mcp_result's isError exit code made the
-             * parent discard that response and falsely report exit_nonzero as
-             * "crashed on a file". Fail only when the response transport itself
-             * failed. Skip multi-GB teardown; the OS reclaims it at exit. */
-            cbm_log_info("index.worker.fast_exit", "action", "_Exit");
-            fflush(NULL);
-            _Exit(worker_response_written ? 0 : SKIP_ONE);
-        }
-        free(result);
-    }
-
-    cbm_mcp_server_free(srv);
-    main_local_cli_mutation_release_all(&mutation);
-    if (progress) {
-        cbm_progress_sink_fini();
-        cbm_cli_progress_finish(stderr, tool_name, exit_code == 0,
-                                cbm_now_ms() - progress_started_ms);
-    }
-    free(heap_args);
-    return exit_code;
+void cbm_tool_cli_mutation_guard(cbm_mcp_server_t *srv, main_local_cli_mutation_t *mutation);
+void cbm_tool_cli_mutation_guard(cbm_mcp_server_t *srv, main_local_cli_mutation_t *mutation) {
+    cbm_mcp_server_set_project_mutation_guard(srv, main_local_cli_mutation_begin,
+                                              main_local_cli_mutation_end, mutation);
+    cbm_mcp_server_set_project_mutation_try_guard(srv, main_local_cli_mutation_try_begin);
 }
+
+void cbm_tool_cli_mutation_release(main_local_cli_mutation_t *mutation);
+void cbm_tool_cli_mutation_release(main_local_cli_mutation_t *mutation) {
+    main_local_cli_mutation_release_all(mutation);
+}
+
+void cbm_tool_cli_maintenance_bind(main_local_maintenance_context_t *context,
+                                   cbm_mcp_server_t *server);
+void cbm_tool_cli_maintenance_bind(main_local_maintenance_context_t *context,
+                                   cbm_mcp_server_t *server) {
+    main_local_maintenance_server_bind(context, server);
+}
+
+bool cbm_tool_cli_maintenance_cancelled(main_local_maintenance_context_t *context);
+bool cbm_tool_cli_maintenance_cancelled(main_local_maintenance_context_t *context) {
+    return main_local_maintenance_was_cancelled(context);
+}
+
+int cbm_rust_run_cli(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
+                      main_local_maintenance_context_t *maintenance_context);
 
 /* ── Help ───────────────────────────────────────────────────────── */
 
@@ -1357,7 +978,7 @@ static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *
     case MAIN_SUBCOMMAND_CLI:
         cbm_mem_init_with_cap(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
                               cbm_index_worker_memory_budget_bytes());
-        return run_cli(argc, argv, project_locks, maintenance_context);
+        return cbm_rust_run_cli(argc, argv, project_locks, maintenance_context);
     case MAIN_SUBCOMMAND_HOOK_AUGMENT:
         cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
         return cbm_cmd_hook_augment(argc, argv);

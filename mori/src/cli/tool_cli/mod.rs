@@ -7,3 +7,6 @@ mod progress_ffi;
 mod query_cli;
 #[cfg(feature = "native-engine-abi")]
 mod query_ffi;
+#[cfg(feature = "native-engine-abi")]
+pub(crate) mod run;
+mod run_core;

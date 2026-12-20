@@ -12,9 +12,13 @@ unsafe extern "C" {
     fn cbm_log_set_level(level: c_int);
     fn cbm_log_set_sink(sink: Option<unsafe extern "C" fn(*const c_char)>);
     #[cfg(target_os = "macos")]
+    static mut __stdinp: *mut FILE;
+    #[cfg(target_os = "macos")]
     static mut __stdoutp: *mut FILE;
     #[cfg(target_os = "macos")]
     static mut __stderrp: *mut FILE;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    static mut stdin: *mut FILE;
     #[cfg(all(unix, not(target_os = "macos")))]
     static mut stdout: *mut FILE;
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -53,6 +57,29 @@ pub(super) fn stdout_stream() -> Stream {
         Stream(out)
     }
 }
+pub(super) fn stderr_stream() -> Stream {
+    stream(std::ptr::null_mut())
+}
+
+pub(super) fn stdin_pointer() -> *mut FILE {
+    // SAFETY: the CRT supplies the process standard input stream.
+    unsafe {
+        #[cfg(target_os = "macos")]
+        let input = __stdinp;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let input = stdin;
+        #[cfg(windows)]
+        let input = __acrt_iob_func(0);
+        input
+    }
+}
+
+impl Stream {
+    pub(super) fn pointer(&self) -> *mut FILE {
+        self.0
+    }
+}
+
 // SAFETY: C guarantees the stream remains live until fini and the sink lock
 // serializes every access to the stored stream.
 unsafe impl Send for Stream {}
