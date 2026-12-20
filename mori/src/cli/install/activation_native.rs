@@ -56,6 +56,9 @@ struct Status {
     muted_pid: u64,
 }
 
+// Other modules declare some of these with their own names for the same
+// C types (runtime.h, ipc.h).
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_now_ms() -> u64;
     fn cbm_safe_getenv(
@@ -75,8 +78,6 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_private_directory_secure(path: *const c_char) -> bool;
     fn cbm_normalize_path_sep(path: *mut c_char) -> *mut c_char;
     fn cbm_daemon_bootstrap_endpoint_new(parent: *const c_char) -> Handle;
-    // daemon/project_lock.rs names the same pointer with its own opaque type.
-    #[allow(clashing_extern_declarations)]
     fn cbm_daemon_ipc_endpoint_free(endpoint: Handle);
     fn cbm_daemon_ipc_endpoint_runtime_dir(endpoint: Handle) -> *const c_char;
     fn cbm_version_cohort_manager_new(endpoint: Handle) -> Handle;
