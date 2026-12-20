@@ -4,3 +4,4 @@ mod allow_root;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod help;
+mod options;

@@ -42,8 +42,6 @@
 enum {
     MAIN_MIN_ARGC = 1,
     MAIN_CLI_ARGC = 2,
-    MAIN_FLAG_OFF = 5, /* strlen("--ui=") */
-    MAIN_PORT_OFF = 7, /* strlen("--port=") */
     MAIN_MAX_PORT = 65536,
     MAIN_PATH_CAP = 4096,
     MAIN_CONNECT_TIMEOUT_MS = 1000,
@@ -58,9 +56,6 @@ enum {
      * the OS finishes reclaiming a dead holder's lock. This only bounds a peer
      * that never finishes, so a command cannot hang indefinitely. */
     MAIN_STARTUP_CONTENTION_CEILING_MS = 120000,
-    MAIN_MCP_STARTUP_TIMEOUT_MS = 30000,
-    MAIN_STARTUP_TIMEOUT_MIN_MS = 1000,
-    MAIN_STARTUP_TIMEOUT_MAX_MS = 600000,
     MAIN_REQUEST_TIMEOUT_MS = 24 * 60 * 60 * 1000,
     MAIN_HOOK_CONNECT_TIMEOUT_MS = 250,
     MAIN_HOOK_REQUEST_TIMEOUT_MS = 1500,
@@ -83,20 +78,8 @@ enum {
  * whatever else the machine is doing (parallel test waves, CI legs), and a
  * cold daemon on a starved host loses through no fault of its own.
  * CBM_STARTUP_TIMEOUT_MS, clamped to [1s, 10min]; malformed -> default. */
-static uint32_t main_startup_timeout_ms(void) {
-    const char *raw = cbm_runtime_getenv("CBM_STARTUP_TIMEOUT_MS");
-    if (!raw || !raw[0])
-        return MAIN_MCP_STARTUP_TIMEOUT_MS;
-    char *end = NULL;
-    long value = strtol(raw, &end, 10);
-    if (!end || *end != '\0' || value <= 0)
-        return MAIN_MCP_STARTUP_TIMEOUT_MS;
-    if (value < MAIN_STARTUP_TIMEOUT_MIN_MS)
-        return MAIN_STARTUP_TIMEOUT_MIN_MS;
-    if (value > MAIN_STARTUP_TIMEOUT_MAX_MS)
-        return MAIN_STARTUP_TIMEOUT_MAX_MS;
-    return (uint32_t)value;
-}
+extern uint32_t cbm_rust_startup_timeout_ms(void);
+#define main_startup_timeout_ms cbm_rust_startup_timeout_ms
 #define SLEN(s) (sizeof(s) - 1)
 #include "foundation/log.h"
 #include "foundation/diagnostics.h"
@@ -154,7 +137,8 @@ static uint32_t main_startup_timeout_ms(void) {
 static atomic_int g_shutdown = 0;
 static cbm_daemon_runtime_client_t *g_daemon_client = NULL;
 
-static uint64_t main_deadline_after(uint32_t timeout_ms);
+extern uint64_t cbm_rust_main_deadline_after(uint32_t timeout_ms);
+#define main_deadline_after cbm_rust_main_deadline_after
 
 static bool main_session_context(const char *preferred_root, char root_out[MAIN_PATH_CAP],
                                  char allowed_out[MAIN_PATH_CAP], const char **allowed_out_ptr);
@@ -867,7 +851,7 @@ static const char *main_index_worker_scope_request(cbm_mcp_server_t *srv, const 
     return scoped ? NULL : "session context could not be installed";
 }
 
-static int run_cli(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
+int cbm_run_cli(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
                    main_local_maintenance_context_t *maintenance_context) {
     cbm_cli_output_flags_t output_flags;
     char output_error[CBM_SZ_512] = {0};
@@ -1149,44 +1133,11 @@ static void print_help(void) {
 
 /* ── Main ───────────────────────────────────────────────────────── */
 
-/* Try to handle a subcommand (cli/install/uninstall/update/config/--version/--help).
- * Returns -1 if no subcommand matched, otherwise the exit code. */
-extern int cbm_rust_allow_root(int argc, char **argv, FILE *out, FILE *err);
-
-static int main_run_allow_root(int argc, char **argv) {
-    return cbm_rust_allow_root(argc, argv, stdout, stderr);
-}
-
-/* Keep the values in sync with Subcommand in src/cli/startup.rs. */
-typedef enum {
-    MAIN_SUBCOMMAND_NONE = 0,
-    MAIN_SUBCOMMAND_VERSION,
-    MAIN_SUBCOMMAND_HELP,
-    MAIN_SUBCOMMAND_ALLOW_ROOT,
-    MAIN_SUBCOMMAND_CLI,
-    MAIN_SUBCOMMAND_HOOK_AUGMENT,
-    MAIN_SUBCOMMAND_TEST_IMPACT,
-    MAIN_SUBCOMMAND_INSTALL,
-    MAIN_SUBCOMMAND_UNINSTALL,
-    MAIN_SUBCOMMAND_UPDATE,
-    MAIN_SUBCOMMAND_CONFIG,
-} main_subcommand_t;
-
-extern main_subcommand_t cbm_rust_main_subcommand(int argc, char *const argv[], int *next_arg);
+extern void cbm_rust_init_diagnostics(const char *version, bool quiet, bool worker);
+extern void cbm_rust_enable_requested_profile(int argc, char **argv);
 
 static void main_init_diagnostics(bool quiet_by_default, bool worker) {
-    cbm_cli_set_version(CBM_VERSION);
-    cbm_profile_init();
-    cbm_log_init_for_process(quiet_by_default, worker);
-}
-
-static void main_enable_requested_profile(int argc, char **argv) {
-    /* Apply --profile even when it follows the selected command. */
-    for (int i = SKIP_ONE; i < argc; i++) {
-        if (strcmp(argv[i], "--profile") == 0) {
-            cbm_profile_enable();
-        }
-    }
+    cbm_rust_init_diagnostics(CBM_VERSION, quiet_by_default, worker);
 }
 
 #ifdef CBM_AS_LIBRARY
@@ -1195,7 +1146,7 @@ const char *cbm_linked_startup_prepare_info(int argc, char **argv);
 const char *cbm_linked_startup_prepare_info(int argc, char **argv) {
     cbm_alloc_init();
     main_init_diagnostics(true, false);
-    main_enable_requested_profile(argc, argv);
+    cbm_rust_enable_requested_profile(argc, argv);
     return CBM_VERSION;
 }
 
@@ -1205,74 +1156,22 @@ void cbm_linked_startup_print_help(void) {
 }
 #endif
 
-extern int cbm_rust_test_impact_cli(int argc, char **argv, FILE *out, FILE *err);
+extern int cbm_rust_handle_subcommand(int argc, char **argv,
+                                      cbm_project_lock_manager_t *project_locks,
+                                      main_local_maintenance_context_t *maintenance_context,
+                                      const char *program, const char *version,
+                                      FILE *out, FILE *err, void (*help)(void));
 
 static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
                              main_local_maintenance_context_t *maintenance_context) {
-    main_enable_requested_profile(argc, argv);
-    int next_arg;
-    main_subcommand_t subcommand = cbm_rust_main_subcommand(argc, argv, &next_arg);
-    argc -= next_arg;
-    argv += next_arg;
-    switch (subcommand) {
-    case MAIN_SUBCOMMAND_VERSION:
-        printf("%s %s\n", CBM_PROGRAM_NAME, CBM_VERSION);
-        return 0;
-    case MAIN_SUBCOMMAND_HELP:
-        print_help();
-        return 0;
-    case MAIN_SUBCOMMAND_ALLOW_ROOT:
-        return main_run_allow_root(argc, argv);
-    case MAIN_SUBCOMMAND_CLI:
-        cbm_mem_init_with_cap(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
-                              cbm_index_worker_memory_budget_bytes());
-        return run_cli(argc, argv, project_locks, maintenance_context);
-    case MAIN_SUBCOMMAND_HOOK_AUGMENT:
-        cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
-        return cbm_cmd_hook_augment(argc, argv);
-    case MAIN_SUBCOMMAND_TEST_IMPACT:
-        cbm_mem_init(cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram));
-        return cbm_rust_test_impact_cli(argc, argv, stdout, stderr);
-    case MAIN_SUBCOMMAND_INSTALL:
-        return cbm_cmd_install(argc, argv);
-    case MAIN_SUBCOMMAND_UNINSTALL:
-        return cbm_cmd_uninstall(argc, argv);
-    case MAIN_SUBCOMMAND_UPDATE:
-        return cbm_cmd_update(argc, argv);
-    case MAIN_SUBCOMMAND_CONFIG:
-        return cbm_cmd_config(argc, argv);
-    case MAIN_SUBCOMMAND_NONE:
-        return CBM_NOT_FOUND;
-    }
-    return CBM_NOT_FOUND;
+    return cbm_rust_handle_subcommand(argc, argv, project_locks, maintenance_context,
+                                      CBM_PROGRAM_NAME, CBM_VERSION, stdout, stderr, print_help);
 }
 
 /* Parse --ui= and --port= into a per-field daemon mutation. */
-static uint8_t parse_ui_flags(int argc, char **argv, bool *ui_enabled, int *ui_port,
-                              bool *explicit_enable) {
-    uint8_t update_mask = 0;
-    for (int i = SKIP_ONE; i < argc; i++) {
-        if (strncmp(argv[i], "--ui=", SLEN("--ui=")) == 0) {
-            *ui_enabled = strcmp(argv[i] + MAIN_FLAG_OFF, "true") == 0;
-            if (explicit_enable && *ui_enabled) {
-                *explicit_enable = true;
-            }
-            update_mask |= CBM_DAEMON_APPLICATION_UI_CONFIG_ENABLED;
-        }
-        if (strncmp(argv[i], "--port=", SLEN("--port=")) == 0) {
-            const char *value = argv[i] + MAIN_PORT_OFF;
-            char *end = NULL;
-            errno = 0;
-            long port = strtol(value, &end, CBM_DECIMAL_BASE);
-            if (errno == 0 && end != value && end && *end == '\0' && port > 0 &&
-                port < MAIN_MAX_PORT) {
-                *ui_port = (int)port;
-                update_mask |= CBM_DAEMON_APPLICATION_UI_CONFIG_PORT;
-            }
-        }
-    }
-    return update_mask;
-}
+extern uint8_t cbm_rust_parse_ui_flags(int argc, char **argv, bool *ui_enabled, int *ui_port,
+                                     bool *explicit_enable);
+#define parse_ui_flags cbm_rust_parse_ui_flags
 
 /* Install platform-specific signal handlers. */
 static void setup_signal_handlers(void) {
@@ -1425,11 +1324,6 @@ static main_build_identity_status_t main_build_identity(cbm_daemon_build_identit
         .feature_abi = 1,
     };
     return MAIN_BUILD_IDENTITY_OK;
-}
-
-static uint64_t main_deadline_after(uint32_t timeout_ms) {
-    uint64_t now_ms = cbm_now_ms();
-    return now_ms > UINT64_MAX - timeout_ms ? UINT64_MAX : now_ms + timeout_ms;
 }
 
 static cbm_daemon_ipc_endpoint_t *main_daemon_endpoint_new(void) {
@@ -1627,37 +1521,8 @@ static bool main_set_client_context(cbm_daemon_runtime_client_t *client, const c
 
 /* Parse a strict MAJOR.MINOR.PATCH triple; false for anything else (dev
  * builds and prereleases never participate in auto-drain decisions). */
-static bool main_semver_triple(const char *text, long out[3]) {
-    if (!text || !text[0]) {
-        return false;
-    }
-    char *cursor = NULL;
-    out[0] = strtol(text, &cursor, 10);
-    if (!cursor || *cursor != '.') {
-        return false;
-    }
-    out[1] = strtol(cursor + 1, &cursor, 10);
-    if (!cursor || *cursor != '.') {
-        return false;
-    }
-    out[2] = strtol(cursor + 1, &cursor, 10);
-    return cursor && *cursor == '\0';
-}
-
-static bool main_semver_newer(const char *candidate, const char *active) {
-    long candidate_triple[3];
-    long active_triple[3];
-    if (!main_semver_triple(candidate, candidate_triple) ||
-        !main_semver_triple(active, active_triple)) {
-        return false;
-    }
-    for (int part = 0; part < 3; part++) {
-        if (candidate_triple[part] != active_triple[part]) {
-            return candidate_triple[part] > active_triple[part];
-        }
-    }
-    return false;
-}
+extern bool cbm_rust_semver_newer(const char *candidate, const char *active);
+#define main_semver_newer cbm_rust_semver_newer
 
 /* A conflict refusal plus its remedy (#2277), joined by one space. */
 #define MAIN_CLIENT_FAILURE_DETAIL_CAP \

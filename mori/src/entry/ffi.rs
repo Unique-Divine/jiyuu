@@ -213,3 +213,246 @@ fn path_message(mut stream: impl Write, prefix: &[u8], path: &[u8]) {
     let _ = stream.write_all(path);
     let _ = stream.write_all(b"\n");
 }
+
+unsafe extern "C" {
+    fn cbm_runtime_getenv(name: *const c_char) -> *const c_char;
+    fn cbm_now_ms() -> u64;
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cbm_rust_startup_timeout_ms() -> u32 {
+    // SAFETY: the name is a static C string; the native lookup returns a
+    // NUL-terminated value or NULL.
+    let raw = unsafe { cbm_runtime_getenv(c"CBM_STARTUP_TIMEOUT_MS".as_ptr()) };
+    let value = if raw.is_null() {
+        &[]
+    } else {
+        // SAFETY: the lookup guarantees the live C string.
+        unsafe { CStr::from_ptr(raw) }.to_bytes()
+    };
+    super::options::startup_timeout(value)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_parse_ui_flags(
+    argc: libc::c_int,
+    argv: *const *mut c_char,
+    enabled: *mut bool,
+    port: *mut libc::c_int,
+    explicit_enable: *mut bool,
+) -> u8 {
+    if enabled.is_null() || port.is_null() {
+        return 0;
+    }
+    // SAFETY: C passes the original command-line arguments.
+    let args = unsafe { crate::startup::argv_bytes(argc, argv) };
+    let flags = super::options::ui_flags(args.skip(1));
+    let mut mask = 0;
+    if let Some(value) = flags.enabled {
+        // SAFETY: C supplies a writable boolean output.
+        unsafe { crate::ffi_output::write(enabled, value) };
+        mask |= 1;
+    }
+    if let Some(value) = flags.port {
+        // SAFETY: C supplies a writable port output.
+        unsafe { crate::ffi_output::write(port, value) };
+        mask |= 2;
+    }
+    if flags.explicitly_enabled && !explicit_enable.is_null() {
+        // SAFETY: the non-null optional output is writable.
+        unsafe { crate::ffi_output::write(explicit_enable, true) };
+    }
+    mask
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_semver_newer(
+    candidate: *const c_char,
+    active: *const c_char,
+) -> bool {
+    if candidate.is_null() || active.is_null() {
+        return false;
+    }
+    // SAFETY: caller supplies two readable NUL-terminated strings.
+    let (candidate, active) =
+        unsafe { (CStr::from_ptr(candidate), CStr::from_ptr(active)) };
+    super::options::semver_newer(candidate.to_bytes(), active.to_bytes())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cbm_rust_main_deadline_after(timeout_ms: u32) -> u64 {
+    // SAFETY: native monotonic clock is available without setup.
+    unsafe { cbm_now_ms() }.saturating_add(u64::from(timeout_ms))
+}
+
+#[repr(C)]
+struct SystemInfo {
+    total_cores: libc::c_int,
+    perf_cores: libc::c_int,
+    total_ram: usize,
+}
+
+type Command =
+    unsafe extern "C" fn(libc::c_int, *mut *mut c_char) -> libc::c_int;
+
+unsafe extern "C" {
+    fn cbm_cli_set_version(version: *const c_char);
+    fn cbm_profile_init();
+    fn cbm_profile_enable();
+    fn cbm_log_init_for_process(quiet: bool, worker: bool);
+    fn cbm_system_info() -> SystemInfo;
+    fn cbm_mem_ram_fraction_for_total(total: usize) -> f64;
+    fn cbm_mem_init(fraction: f64);
+    fn cbm_mem_init_with_cap(fraction: f64, cap: usize);
+    fn cbm_index_worker_memory_budget_bytes() -> usize;
+    fn cbm_rust_main_subcommand(
+        argc: libc::c_int,
+        argv: *const *mut c_char,
+        offset: *mut libc::c_int,
+    ) -> crate::startup::Subcommand;
+    fn cbm_cmd_install(argc: libc::c_int, argv: *mut *mut c_char)
+    -> libc::c_int;
+    fn cbm_cmd_uninstall(
+        argc: libc::c_int,
+        argv: *mut *mut c_char,
+    ) -> libc::c_int;
+    fn cbm_cmd_update(argc: libc::c_int, argv: *mut *mut c_char) -> libc::c_int;
+    fn cbm_cmd_config(argc: libc::c_int, argv: *mut *mut c_char) -> libc::c_int;
+    fn cbm_cmd_hook_augment(
+        argc: libc::c_int,
+        argv: *mut *mut c_char,
+    ) -> libc::c_int;
+    fn cbm_rust_test_impact_cli(
+        argc: libc::c_int,
+        argv: *mut *mut c_char,
+        out: *mut libc::FILE,
+        err: *mut libc::FILE,
+    ) -> libc::c_int;
+    fn cbm_run_cli(
+        argc: libc::c_int,
+        argv: *mut *mut c_char,
+        project_locks: *mut libc::c_void,
+        maintenance: *mut libc::c_void,
+    ) -> libc::c_int;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_init_diagnostics(
+    version: *const c_char,
+    quiet: bool,
+    worker: bool,
+) {
+    // SAFETY: native entry supplies the static version string and calls before threads start.
+    unsafe {
+        cbm_cli_set_version(version);
+        cbm_profile_init();
+        cbm_log_init_for_process(quiet, worker);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_enable_requested_profile(
+    argc: libc::c_int,
+    argv: *const *mut c_char,
+) {
+    // SAFETY: native entry provides the original process arguments.
+    let args = unsafe { crate::startup::argv_bytes(argc, argv) };
+    for arg in args.skip(1) {
+        if arg == b"--profile" {
+            // SAFETY: runtime profiling may be enabled during startup.
+            unsafe { cbm_profile_enable() };
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_handle_subcommand(
+    argc: libc::c_int,
+    argv: *mut *mut c_char,
+    project_locks: *mut libc::c_void,
+    maintenance: *mut libc::c_void,
+    program: *const c_char,
+    version: *const c_char,
+    out: *mut libc::FILE,
+    err: *mut libc::FILE,
+    print_help: unsafe extern "C" fn(),
+) -> libc::c_int {
+    use crate::startup::Subcommand;
+
+    if argc <= 0
+        || argv.is_null()
+        || program.is_null()
+        || version.is_null()
+        || out.is_null()
+        || err.is_null()
+    {
+        return -1;
+    }
+    let mut offset = 0;
+    // SAFETY: native entry passes the original argv and a writable offset.
+    let command = unsafe {
+        cbm_rust_enable_requested_profile(argc, argv);
+        cbm_rust_main_subcommand(argc, argv, &mut offset)
+    };
+    if !(0..=argc).contains(&offset) {
+        return -1;
+    }
+    let argc = argc - offset;
+    // SAFETY: the selected offset is bounded by the original argv length.
+    let argv = unsafe { argv.add(offset as usize) };
+    let command: Command = match command {
+        Subcommand::Version => {
+            // SAFETY: C passes static program and version strings.
+            let (program, version) =
+                unsafe { (CStr::from_ptr(program), CStr::from_ptr(version)) };
+            let mut out = Stream(out);
+            let _ = out.write_all(program.to_bytes());
+            let _ = out.write_all(b" ");
+            let _ = out.write_all(version.to_bytes());
+            let _ = out.write_all(b"\n");
+            return 0;
+        }
+        Subcommand::Help => {
+            // SAFETY: native entry supplies its help renderer.
+            unsafe { print_help() };
+            return 0;
+        }
+        Subcommand::AllowRoot => {
+            // SAFETY: the adjusted argv and streams remain live.
+            return unsafe { cbm_rust_allow_root(argc, argv.cast(), out, err) };
+        }
+        Subcommand::Cli => {
+            // SAFETY: native entry supplies its live coordination objects;
+            // initialize the process memory cap before the command.
+            return unsafe {
+                cbm_mem_init_with_cap(
+                    cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
+                    cbm_index_worker_memory_budget_bytes(),
+                );
+                cbm_run_cli(argc, argv, project_locks, maintenance)
+            };
+        }
+        Subcommand::HookAugment | Subcommand::TestImpact => {
+            // SAFETY: these commands require memory initialization first.
+            unsafe {
+                cbm_mem_init(cbm_mem_ram_fraction_for_total(
+                    cbm_system_info().total_ram,
+                ))
+            };
+            if matches!(command, Subcommand::TestImpact) {
+                // SAFETY: the adjusted argv and streams remain live.
+                return unsafe {
+                    cbm_rust_test_impact_cli(argc, argv, out, err)
+                };
+            }
+            cbm_cmd_hook_augment
+        }
+        Subcommand::Install => cbm_cmd_install,
+        Subcommand::Uninstall => cbm_cmd_uninstall,
+        Subcommand::Update => cbm_cmd_update,
+        Subcommand::Config => cbm_cmd_config,
+        Subcommand::None => return -1,
+    };
+    // SAFETY: the C command receives its live argv suffix.
+    unsafe { command(argc, argv) }
+}
