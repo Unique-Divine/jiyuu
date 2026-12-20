@@ -52,8 +52,8 @@ pub(super) fn home_root() -> (std::ffi::CString, libc::uid_t) {
     (c"/home".to_owned(), 0)
 }
 
-/// Stand a fixture tree in for /home on this thread.
-#[cfg(all(test, target_os = "linux"))]
+/// Stand a fixture tree in for /home on this thread. Its tests need the C.
+#[cfg(all(test, target_os = "linux", feature = "c-backend"))]
 pub(super) fn set_home_root_for_test(
     home: Option<(std::ffi::CString, libc::uid_t)>,
 ) {
