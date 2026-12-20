@@ -1304,7 +1304,7 @@ mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
 #[cfg(feature = "native-engine-abi")]
