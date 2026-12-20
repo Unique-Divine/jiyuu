@@ -406,3 +406,22 @@ unsafe extern "C" fn cbm_hook_augment_parse_bash_pattern_for_testing(
     unsafe { copy_to_c(&pattern[..pattern.len().min(cap - 1)], out) };
     pattern.len() < cap
 }
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+#[path = "contract_test.rs"]
+mod contract_test;
+
+#[cfg(all(test, unix))]
+#[path = "deadline_test.rs"]
+mod deadline_test;
+
+#[cfg(test)]
+#[path = "lifecycle_test.rs"]
+mod lifecycle_test;
+
+#[cfg(test)]
+#[path = "process_test.rs"]
+mod process_test;
