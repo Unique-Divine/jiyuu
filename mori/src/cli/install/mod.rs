@@ -3,6 +3,7 @@
 // Removed when the entry switches to Rust.
 #![allow(dead_code)]
 
+mod activation;
 mod args;
 mod exit_status;
 mod indexes;
