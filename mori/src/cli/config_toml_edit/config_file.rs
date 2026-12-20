@@ -79,6 +79,52 @@ impl<'a> ConfigFile<'a> {
         let run = test_hooks::run;
         #[cfg(not(feature = "native-engine-test-seams"))]
         let run = |_, _: &Path| {};
+        #[cfg(test)]
+        let run = |phase, path: &Path| {
+            rust_hook::run(&phase, path);
+            run(phase, path);
+        };
         self.target.write_toml(&self.snapshot, data, run)
+    }
+}
+
+/// One-shot race hook for Rust tests, run at the same phases as the C hooks.
+#[cfg(test)]
+pub(super) mod rust_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    pub(in crate::config_toml_edit) use crate::config_text_edit::file::WritePhase;
+
+    type Hook = (WritePhase, Box<dyn FnOnce(&Path)>);
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::config_toml_edit) fn hook(
+        phase: WritePhase,
+        action: impl FnOnce(&Path) + 'static,
+    ) {
+        HOOK.with(|slot| {
+            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
+        });
+    }
+
+    pub(super) fn run(phase: &WritePhase, path: &Path) {
+        let action = HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let due = slot.as_ref().is_some_and(|(at, _)| {
+                std::mem::discriminant(at) == std::mem::discriminant(phase)
+            });
+            if due {
+                slot.take().map(|(_, action)| action)
+            } else {
+                None
+            }
+        });
+        if let Some(action) = action {
+            action(path);
+        }
     }
 }
