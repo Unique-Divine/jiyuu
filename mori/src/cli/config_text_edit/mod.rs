@@ -16,8 +16,9 @@ mod tests;
 
 use file::{Snapshot, Target};
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MARKER_BYTES: usize = 4096;
+const MAX_PATH_BYTES: usize = 32768;
 const BOM: &str = "\u{feff}";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +52,11 @@ fn text(bytes: &[u8], allow_bom: bool) -> io::Result<&str> {
         }
     }
     Ok(text)
+}
+
+/// A config file path as every entry point accepts it.
+pub(crate) fn config_path(value: &[u8]) -> io::Result<&Path> {
+    Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
 }
 
 fn single_line(bytes: &[u8], limit: usize) -> io::Result<&str> {
@@ -234,14 +240,14 @@ pub(crate) fn remove_block(path: &Path, markers: Markers<'_>) -> io::Result<()> 
     Ok(())
 }
 
-enum Write<'a> {
+pub(crate) enum Write<'a> {
     Overwrite,
     IfUnchanged(Option<&'a [u8]>),
     Create,
     Ensure,
 }
 
-fn write_document(
+pub(crate) fn write_document(
     path: &Path,
     current: &[u8],
     rule: Write<'_>,

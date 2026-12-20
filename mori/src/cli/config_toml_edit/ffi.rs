@@ -82,7 +82,7 @@ unsafe fn markers<'a>(begin: Arg, end: Arg) -> Result<Markers<'a>> {
     Ok(Markers { begin, end })
 }
 
-fn read(path: &Path) -> Result<ConfigFile<'_>> {
+pub(super) fn read(path: &Path) -> Result<ConfigFile<'_>> {
     let file = ConfigFile::read(path).map_err(|_| Error)?;
     if !text_is_safe(file.bytes(), true) {
         return Err(Error);
@@ -90,7 +90,7 @@ fn read(path: &Path) -> Result<ConfigFile<'_>> {
     Ok(file)
 }
 
-fn apply(file: &ConfigFile<'_>, edit: Edit) -> Result<c_int> {
+pub(super) fn apply(file: &ConfigFile<'_>, edit: Edit) -> Result<c_int> {
     match edit {
         Edit::Unchanged => Ok(0),
         Edit::Foreign => Ok(1),

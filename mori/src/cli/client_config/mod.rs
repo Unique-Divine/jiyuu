@@ -10,6 +10,7 @@
 mod hook_commands;
 mod instructions;
 mod json_mcp;
+mod json_text;
 mod skills;
 mod text;
 mod toml_mcp;
@@ -17,6 +18,8 @@ mod yaml_mcp;
 
 #[cfg(all(test, unix, not(feature = "native-engine-abi")))]
 mod test_shims;
+#[cfg(test)]
+mod test_support;
 
 pub use crate::clients::AgentEdit;
 pub use hook_commands::*;
@@ -30,3 +33,19 @@ pub use yaml_mcp::*;
 /// An MCP install or removal as the install engine calls it:
 /// `(binary_path, config_path)`.
 pub type McpEditFn = fn(&str, &str) -> AgentEdit;
+
+const CLI_BUF_1K: usize = 1024;
+const CLI_BUF_8K: usize = 8192;
+
+/// A path for the editors that take C strings. A path with an interior NUL
+/// cannot name a file.
+fn c_path(path: &str) -> Option<std::ffi::CString> {
+    std::ffi::CString::new(path).ok()
+}
+
+fn status<T, E>(result: Result<T, E>) -> AgentEdit {
+    match result {
+        Ok(_) => AgentEdit::Ok,
+        Err(_) => AgentEdit::Error,
+    }
+}

@@ -1,12 +1,15 @@
 //! Byte-oriented port of the managed YAML editor. Only the selected ranges
 //! are rendered. This deliberately accepts the same YAML subset as the C editor.
 
+mod api;
 mod file;
 mod mapping;
 mod sequence;
 mod string_list;
 
 use crate::ffi_output;
+
+pub(crate) use api::*;
 
 use std::{
     ffi::{CStr, c_char, c_int},
@@ -578,27 +581,29 @@ unsafe fn argument<'a>(ptr: *const c_char, limit: usize) -> Result<&'a [u8]> {
     Err(())
 }
 
+// Run one edit under the config's lock. Removal from an absent file is done.
+fn locked(
+    path: &CStr,
+    remove: bool,
+    operation: impl FnOnce(&CStr) -> Result<c_int>,
+) -> Result<c_int> {
+    if remove && file::absent(path) {
+        return Ok(0);
+    }
+    require(!path.to_bytes().is_empty())?;
+    let lock = file::Lock::acquire(path)?;
+    let result = operation(path);
+    lock.release()?;
+    result
+}
+
 fn edit(
     path: *const c_char,
     remove: bool,
     operation: impl FnOnce(&CStr) -> Result<c_int>,
 ) -> c_int {
-    fn run(
-        path: &CStr,
-        remove: bool,
-        operation: impl FnOnce(&CStr) -> Result<c_int>,
-    ) -> Result<c_int> {
-        if remove && file::absent(path) {
-            return Ok(0);
-        }
-        require(!path.to_bytes().is_empty())?;
-        let lock = file::Lock::acquire(path)?;
-        let result = operation(path);
-        lock.release()?;
-        result
-    }
     unsafe { argument(path, OUTPUT_MAX) }
-        .and_then(|_| run(unsafe { CStr::from_ptr(path) }, remove, operation))
+        .and_then(|_| locked(unsafe { CStr::from_ptr(path) }, remove, operation))
         .unwrap_or(-1)
 }
 
