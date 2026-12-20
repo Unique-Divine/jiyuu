@@ -1282,7 +1282,7 @@ mod activation_transaction;
 mod client_config;
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/clients/mod.rs"]
-mod clients;
+pub mod clients;
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
