@@ -1,6 +1,6 @@
 use crate::ffi_output;
 
-use std::ffi::{CStr, CString, c_char, c_int, c_uint};
+use std::ffi::{CString, OsStr, c_int};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
@@ -66,73 +66,25 @@ impl Identity {
     }
 }
 
-// Keep root registration and symlink validation shared with the other editors.
-// This layout mirrors cbm_config_edit_target_t in cli/config_edit_path.h.
-#[repr(C)]
-struct ConfigTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
-
-unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        out: *mut ConfigTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut ConfigTarget);
-    fn cbm_config_edit_target_create_temp(
-        target: *const ConfigTarget,
-        name: *const c_char,
-        mode: c_uint,
-    ) -> c_int;
-    fn cbm_config_edit_target_commit(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-    fn cbm_config_edit_target_unlink(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-}
+use crate::clients::{EditTarget, config_edit_target_open};
 
 pub(super) struct Target {
-    raw: ConfigTarget,
+    resolved: EditTarget,
     path: PathBuf,
 }
 
 impl Target {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        let path = CString::new(path.as_os_str().as_bytes())?;
-        let mut raw = ConfigTarget {
-            status: 0,
-            dirfd: -1,
-            fd: -1,
-            base: [0; 256],
-            path: [0; 4096],
-        };
-        // SAFETY: path is NUL-terminated and raw has the C struct layout.
-        let status = unsafe {
-            cbm_config_edit_target_open(ffi_output::c_str(&path), &mut raw)
-        };
-        if status < 0 {
-            return Err(invalid("configuration path was refused"));
-        }
-        // SAFETY: a successful open writes a NUL-terminated path.
-        let resolved = unsafe { CStr::from_ptr(raw.path.as_ptr()) };
-        use std::ffi::OsStr;
+        // A NUL cannot reach the file system calls below.
+        CString::new(path.as_os_str().as_bytes())?;
+        let resolved = config_edit_target_open(path)
+            .map_err(|_| invalid("configuration path was refused"))?;
+        let (EditTarget::Direct(real) | EditTarget::Followed { path: real, .. }) =
+            &resolved;
         Ok(Self {
-            path: OsStr::from_bytes(resolved.to_bytes()).into(),
-            raw,
+            path: real.clone(),
+            resolved,
         })
-    }
-
-    fn native(&self) -> *const ConfigTarget {
-        // The zero-initialized arrays and scalar fields have no padding.
-        unsafe { ffi_output::written(&self.raw, 1) };
-        &self.raw
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -140,7 +92,7 @@ impl Target {
     }
 
     pub(super) fn followed(&self) -> bool {
-        self.raw.status == 1
+        matches!(self.resolved, EditTarget::Followed { .. })
     }
 
     pub(super) fn same_location(&self, other: &Self) -> bool {
@@ -148,12 +100,9 @@ impl Target {
     }
 
     pub(super) fn reader(&self) -> io::Result<Option<File>> {
-        if self.followed() {
-            // SAFETY: the resolver owns a live descriptor. Duplication leaves it
-            // available to close with the rest of the C target.
-            let fd =
-                unsafe { libc::fcntl(self.raw.fd, libc::F_DUPFD_CLOEXEC, 0) };
-            return fd_to_file(fd).map(Some);
+        // A duplicate leaves the resolver's descriptor open for later reads.
+        if let EditTarget::Followed { file, .. } = &self.resolved {
+            return file.try_clone().map(Some);
         }
         match open_read(&self.path) {
             Ok(file) => Ok(Some(file)),
@@ -171,16 +120,7 @@ impl Target {
 
     pub(super) fn create_temp(&self, path: &Path) -> io::Result<File> {
         if self.followed() {
-            let name = basename(path)?;
-            // SAFETY: the resolver owns the pinned dirfd and name is NUL-terminated.
-            let fd = unsafe {
-                cbm_config_edit_target_create_temp(
-                    self.native(),
-                    ffi_output::c_str(&name),
-                    0o600,
-                )
-            };
-            fd_to_file(fd)
+            self.resolved.create_temp(basename(path)?, 0o600)
         } else {
             OpenOptions::new()
                 .write(true)
@@ -191,12 +131,12 @@ impl Target {
     }
 
     pub(super) fn reopen_temp(&self, path: &Path) -> io::Result<File> {
-        if self.followed() {
-            let name = basename(path)?;
-            // SAFETY: dirfd is live and name is NUL-terminated.
+        if let EditTarget::Followed { parent, .. } = &self.resolved {
+            let name = CString::new(basename(path)?.as_bytes())?;
+            // SAFETY: parent is a live directory and name is NUL-terminated.
             let fd = unsafe {
                 libc::openat(
-                    self.raw.dirfd,
+                    parent.as_raw_fd(),
                     ffi_output::c_str(&name),
                     READ_FLAGS | libc::O_CLOEXEC,
                 )
@@ -210,13 +150,7 @@ impl Target {
     pub(super) fn discard_temp(&self, path: &Path) {
         if self.followed() {
             if let Ok(name) = basename(path) {
-                // SAFETY: dirfd is live and name is NUL-terminated.
-                unsafe {
-                    cbm_config_edit_target_unlink(
-                        self.native(),
-                        ffi_output::c_str(&name),
-                    )
-                };
+                let _ = self.resolved.unlink(name);
             }
         } else {
             let _ = fs::remove_file(path);
@@ -229,19 +163,7 @@ impl Target {
         destination_exists: bool,
     ) -> io::Result<()> {
         if self.followed() {
-            let name = basename(staged)?;
-            // SAFETY: dirfd is live and name is NUL-terminated.
-            let rc = unsafe {
-                cbm_config_edit_target_commit(
-                    self.native(),
-                    ffi_output::c_str(&name),
-                )
-            };
-            return if rc == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            };
+            return self.resolved.commit(basename(staged)?);
         }
         if destination_exists {
             fs::rename(staged, &self.path)?;
@@ -254,16 +176,6 @@ impl Target {
     }
 }
 
-impl Drop for Target {
-    fn drop(&mut self) {
-        // SAFETY: raw was initialized by cbm_config_edit_target_open.
-        unsafe {
-            ffi_output::written(&self.raw, 1);
-            cbm_config_edit_target_close(&mut self.raw)
-        };
-    }
-}
-
 fn fd_to_file(fd: RawFd) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -272,11 +184,9 @@ fn fd_to_file(fd: RawFd) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn basename(path: &Path) -> io::Result<CString> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| invalid("staging path has no filename"))?;
-    Ok(CString::new(name.as_bytes())?)
+fn basename(path: &Path) -> io::Result<&OsStr> {
+    path.file_name()
+        .ok_or_else(|| invalid("staging path has no filename"))
 }
 
 const READ_FLAGS: c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK;

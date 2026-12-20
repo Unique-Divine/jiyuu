@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::clients::{EditTarget, config_edit_target_open};
 use crate::ffi_output;
 
 use super::{Invalid, MAX_BYTES, Result, parser::validate_document};
@@ -22,94 +23,76 @@ pub(super) fn invalid_path() -> io::Error {
     )
 }
 
-// Layout from cli/config_edit_path.h. The C resolver keeps the opt-in roots
-// shared across every editor and owns the followed target's descriptors.
-#[repr(C)]
-pub(super) struct ConfigTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
-
 unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        target: *mut ConfigTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut ConfigTarget);
-
-    #[cfg(unix)]
-    fn cbm_config_edit_target_create_temp(
-        target: *const ConfigTarget,
-        name: *const c_char,
-        mode: c_uint,
-    ) -> c_int;
-    #[cfg(unix)]
-    fn cbm_config_edit_target_commit(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-    #[cfg(unix)]
-    fn cbm_config_edit_target_unlink(
-        target: *const ConfigTarget,
-        name: *const c_char,
-    ) -> c_int;
-
     fn cbm_mkdir_p_ex(path: *const c_char, mode: c_int, policy: c_uint) -> bool;
 }
 
-struct Target(ConfigTarget);
+/// The file an edit may operate on, with its resolved path as a C string.
+struct Target {
+    resolved: EditTarget,
+    path: CString,
+}
 
 impl Target {
     fn open(path: &CStr) -> io::Result<Self> {
-        let mut raw = ConfigTarget {
-            status: 0,
-            dirfd: -1,
-            fd: -1,
-            base: [0; 256],
-            path: [0; 4096],
-        };
-        // SAFETY: path is terminated and raw has the C struct layout.
-        if unsafe {
-            cbm_config_edit_target_open(ffi_output::c_str(path), &mut raw)
-        } < 0
-        {
-            return Err(invalid_path());
-        }
-        Ok(Self(raw))
+        let resolved = config_edit_target_open(&platform::path(path)?)
+            .map_err(|_| invalid_path())?;
+        let (EditTarget::Direct(real) | EditTarget::Followed { path: real, .. }) =
+            &resolved;
+        let path = CString::new(real.as_os_str().as_encoded_bytes())
+            .map_err(|_| invalid_path())?;
+        Ok(Self { resolved, path })
     }
 
     fn path(&self) -> &CStr {
-        // SAFETY: the successful resolver terminated the path.
-        unsafe { CStr::from_ptr(self.0.path.as_ptr()) }
-    }
-
-    #[cfg(unix)]
-    fn native(&self) -> *const ConfigTarget {
-        // The zero-initialized arrays and scalar fields have no padding.
-        unsafe { ffi_output::written(&self.0, 1) };
-        &self.0
+        &self.path
     }
 
     fn followed(&self) -> bool {
-        self.0.status == 1
-    }
-
-    #[cfg(unix)]
-    fn take_fd(&mut self) -> c_int {
-        std::mem::replace(&mut self.0.fd, -1)
+        matches!(self.resolved, EditTarget::Followed { .. })
     }
 }
 
-impl Drop for Target {
-    fn drop(&mut self) {
-        // SAFETY: the successful resolver initialized this target.
-        unsafe {
-            ffi_output::written(&self.0, 1);
-            cbm_config_edit_target_close(&mut self.0)
-        };
+/// Race points a test can interrupt, in the order publish reaches them.
+#[cfg(test)]
+pub(super) mod hooks {
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(in super::super) enum Phase {
+        Precommit,
+        Prepublish,
+    }
+
+    type Hook = (Phase, Box<dyn FnOnce(&CStr)>);
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `action` once with the resolved path when publish reaches `phase`.
+    pub(in super::super) fn hook(
+        phase: Phase,
+        action: impl FnOnce(&CStr) + 'static,
+    ) {
+        HOOK.with(|slot| {
+            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
+        });
+    }
+
+    pub(super) fn run(phase: Phase, path: &CStr) {
+        let action = HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(at, _)| *at == phase) {
+                slot.take().map(|(_, action)| action)
+            } else {
+                None
+            }
+        });
+        if let Some(action) = action {
+            action(path);
+        }
     }
 }
 
@@ -186,13 +169,13 @@ fn publish(path: &CStr, old: &Snapshot, updated: &[u8]) -> io::Result<()> {
         return Err(invalid_path());
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
-    super::abi::run_precommit(resolved);
+    #[cfg(test)]
+    hooks::run(hooks::Phase::Precommit, resolved);
     if Snapshot::read(resolved)? != *old {
         return Err(invalid_path());
     }
-    #[cfg(feature = "native-engine-test-seams")]
-    super::abi::run_prepublish(resolved);
+    #[cfg(test)]
+    hooks::run(hooks::Phase::Prepublish, resolved);
     if Snapshot::read(resolved)? != *old || Snapshot::read(&temp.name)? != staged
     {
         return Err(invalid_path());

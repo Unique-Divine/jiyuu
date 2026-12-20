@@ -1,0 +1,214 @@
+//! Writing and removing the owned hook scripts.
+
+use std::ffi::{CString, c_char, c_int, c_uint};
+use std::path::Path;
+
+use crate::config_text_edit as text_edit;
+
+use super::super::command::claude_config_dir;
+use super::super::{
+    BUF_1K, ClaudeContext, HookError, HookResult, Ownership, fit,
+};
+use super::{
+    ClaudeScript, build_augment_coverage_script, build_augment_session_script,
+    build_current_hook_script, released_hook_scripts,
+};
+
+unsafe extern "C" {
+    fn cbm_mkdir_p_ex(path: *const c_char, mode: c_int, policy: c_uint) -> bool;
+}
+
+/// `CBM_MKDIR_FOLLOW_OWNED`: follow a symlink the invoking user owns.
+const MKDIR_FOLLOW_OWNED: c_uint = 1;
+/// The mode of an installed script and of the Claude hooks directory.
+const SCRIPT_MODE: u32 = 0o755;
+/// `DIR_PERMS`, the mode of a parent directory the installer creates.
+const DIR_MODE: c_int = 0o750;
+
+fn mkdir_p(path: &str, mode: c_int) -> bool {
+    let Ok(path) = CString::new(path) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call, and
+    // the C function only reads it.
+    unsafe { cbm_mkdir_p_ex(path.as_ptr(), mode, MKDIR_FOLLOW_OWNED) }
+}
+
+/// The C `ensure_parent_dir`. A path with no directory part needs nothing.
+fn ensure_parent_dir(path: &str) -> HookResult {
+    if path.is_empty() || path.len() >= BUF_1K {
+        return Err(HookError);
+    }
+    match path.rfind(['/', '\\']) {
+        None | Some(0) => Ok(()),
+        Some(end) if mkdir_p(&path[..end], DIR_MODE) => Ok(()),
+        Some(_) => Err(HookError),
+    }
+}
+
+fn file(path: &str) -> std::io::Result<&Path> {
+    text_edit::config_path(path.as_bytes())
+}
+
+fn bytes<'a>(texts: &'a [&'a str]) -> Vec<&'a [u8]> {
+    texts.iter().map(|text| text.as_bytes()).collect()
+}
+
+/// Write `script` at `path` with mode 0755 when the file is absent, equal
+/// to `script`, or equal to one of `legacy`. Anything else is left alone
+/// and reported as false.
+pub fn write_owned_hook_script(
+    path: &str,
+    script: &str,
+    legacy: &[&str],
+) -> bool {
+    file(path)
+        .and_then(|file| {
+            text_edit::migrate(
+                file,
+                script.as_bytes(),
+                &bytes(legacy),
+                Some(SCRIPT_MODE),
+            )
+        })
+        .is_ok_and(|ownership| ownership == text_edit::Ownership::Owned)
+}
+
+/// Delete `path` when its bytes are `current` or one of `released`.
+pub fn remove_owned_hook_script(
+    path: &str,
+    current: &str,
+    released: &[&str],
+) -> HookResult<Ownership> {
+    match file(path).and_then(|file| {
+        text_edit::remove_document(file, current.as_bytes(), &bytes(released))
+    }) {
+        Ok(text_edit::Ownership::Owned) => Ok(Ownership::Owned),
+        Ok(text_edit::Ownership::Foreign) => Ok(Ownership::Foreign),
+        Err(_) => Err(HookError),
+    }
+}
+
+/// Windows cleanup of the extensionless twin of a `.cmd` script. A modified
+/// or foreign file at the reserved path is kept and is not an error. POSIX
+/// keeps the extensionless name, so there the twin is the script itself and
+/// callers skip this.
+pub fn remove_owned_legacy_hook_script(
+    hooks_dir: &str,
+    legacy_name: &str,
+    current_script: &str,
+    released: &[&str],
+) -> HookResult {
+    let legacy_path = fit(format!("{hooks_dir}/{legacy_name}"), BUF_1K)?;
+    remove_owned_hook_script(&legacy_path, current_script, released).map(drop)
+}
+
+/// Install one Claude Code hook script under `<config dir>/hooks`.
+pub fn install_claude_hook_script(
+    context: &ClaudeContext<'_>,
+    script: ClaudeScript,
+    home: &str,
+    binary_path: &str,
+) -> bool {
+    let install = || -> HookResult<bool> {
+        let config_dir = claude_config_dir(context, home);
+        if config_dir.is_empty() {
+            return Ok(false);
+        }
+        let hooks_dir = fit(format!("{config_dir}/hooks"), BUF_1K)?;
+        if !mkdir_p(&hooks_dir, SCRIPT_MODE as c_int) {
+            return Ok(false);
+        }
+        let script_path = fit(format!("{hooks_dir}/{}", script.name()), BUF_1K)?;
+        let text = build_current_hook_script(script, binary_path)?;
+        let released = released_hook_scripts(script, binary_path);
+        let released: Vec<&str> = released.iter().map(String::as_str).collect();
+        if cfg!(windows) {
+            remove_owned_legacy_hook_script(
+                &hooks_dir,
+                script.legacy_name(),
+                &text,
+                &released,
+            )?;
+        }
+        Ok(write_owned_hook_script(&script_path, &text, &released))
+    };
+    install().unwrap_or(false)
+}
+
+/// Dry-run check: would `install_claude_hook_script` accept the file that
+/// is on disk now, or refuse it because the file is not ours. It only
+/// reads. An unreadable or unsafe state counts as a refusal, so the preview
+/// warns instead of promising.
+pub fn hook_script_write_would_succeed(
+    context: &ClaudeContext<'_>,
+    home: &str,
+    binary_path: &str,
+    script_name: &str,
+) -> bool {
+    let check = || -> HookResult<bool> {
+        let config_dir = claude_config_dir(context, home);
+        if config_dir.is_empty() {
+            return Ok(false);
+        }
+        let script_path =
+            fit(format!("{config_dir}/hooks/{script_name}"), BUF_1K)?;
+        // An unknown name is checked against the gate text, as in C.
+        let script = ClaudeScript::from_name(script_name);
+        let text = build_current_hook_script(
+            script.unwrap_or(ClaudeScript::Gate),
+            binary_path,
+        )?;
+        // The real write accepts the released shapes, so the preview must
+        // too, or it would warn about a script that upgrades fine.
+        let released = script.map_or_else(Vec::new, |script| {
+            released_hook_scripts(script, binary_path)
+        });
+        let released: Vec<&str> = released.iter().map(String::as_str).collect();
+        file(&script_path)
+            .and_then(|file| {
+                text_edit::document_status(
+                    file,
+                    text.as_bytes(),
+                    &bytes(&released),
+                )
+            })
+            .map(|ownership| ownership == text_edit::Ownership::Owned)
+            .map_err(|_| HookError)
+    };
+    check().unwrap_or(false)
+}
+
+fn install_adapter_script(
+    script_path: &str,
+    script: HookResult<String>,
+) -> bool {
+    ensure_parent_dir(script_path).is_ok()
+        && script.is_ok_and(|script| {
+            write_owned_hook_script(script_path, &script, &[])
+        })
+}
+
+pub fn install_augment_session_script(
+    binary_path: &str,
+    script_path: &str,
+) -> bool {
+    install_adapter_script(
+        script_path,
+        build_augment_session_script(binary_path),
+    )
+}
+
+pub fn install_augment_coverage_script(
+    binary_path: &str,
+    script_path: &str,
+) -> bool {
+    install_adapter_script(
+        script_path,
+        build_augment_coverage_script(binary_path),
+    )
+}
+
+#[cfg(all(test, unix, feature = "c-backend"))]
+#[path = "scripts_file_test.rs"]
+mod tests;

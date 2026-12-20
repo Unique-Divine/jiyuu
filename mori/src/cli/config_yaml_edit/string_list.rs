@@ -217,7 +217,7 @@ fn transform(data: &[u8], key: &[u8], item: &[u8], remove: bool) -> Edit {
     Ok(Change::Replace(out))
 }
 
-fn edit_item(
+pub(super) fn edit_item(
     path: &CStr,
     key: &[u8],
     item: &[u8],
@@ -226,36 +226,4 @@ fn edit_item(
     validate_key(key)?;
     validate_item(item)?;
     apply(path, |data| transform(data, key, item, remove))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_upsert_string_list_item(
-    path: *const c_char,
-    key: *const c_char,
-    item: *const c_char,
-) -> c_int {
-    edit(path, false, |path| unsafe {
-        edit_item(
-            path,
-            argument(key, KEY_MAX)?,
-            argument(item, ITEM_MAX)?,
-            false,
-        )
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_remove_string_list_item(
-    path: *const c_char,
-    key: *const c_char,
-    item: *const c_char,
-) -> c_int {
-    edit(path, true, |path| unsafe {
-        edit_item(
-            path,
-            argument(key, KEY_MAX)?,
-            argument(item, ITEM_MAX)?,
-            true,
-        )
-    })
 }

@@ -6,11 +6,11 @@ use std::ffi::CStr;
 #[path = "native.rs"]
 mod native;
 
-const PATH_CAPACITY: usize = 1024; // CLI_BUF_1K
+pub(crate) const PATH_CAPACITY: usize = 1024; // CLI_BUF_1K
 
 // Keep the vendor suffix and directory bytes. Both slash styles are accepted
 // even on POSIX, as in the installer.
-fn sibling_path<'a>(
+pub(crate) fn sibling_path<'a>(
     verify: &[u8],
     slug: &[u8],
     buffer: &'a mut [u8; PATH_CAPACITY],

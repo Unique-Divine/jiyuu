@@ -1,6 +1,6 @@
-#[cfg(any(test, feature = "native-engine-test-seams"))]
+#[cfg(all(test, feature = "c-backend"))]
 use std::cell::Cell;
-use std::ffi::{CStr, CString, c_int, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
@@ -40,10 +40,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_APPEND_DATA,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    FlushFileBuffers, GetFileInformationByHandle, GetFileType, GetFullPathNameW,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, FlushFileBuffers,
+    GetFileInformationByHandle, GetFileType, GetFullPathNameW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
     WRITE_OWNER,
@@ -52,12 +52,11 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken,
 };
 
-use super::{Asset, Entry, copy_file, ffi, refused};
+use super::{Entry, refusal, refused};
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const OPEN_PLAIN: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
 const ATTRIBUTES: u32 = FILE_READ_ATTRIBUTES | READ_CONTROL;
-const FILE_READ: u32 = GENERIC_READ | ATTRIBUTES;
 const SIMPLE_ALLOW: u8 = 0;
 const DENY_ACE_TYPES: [u8; 4] = [0x01, 0x06, 0x0a, 0x0c];
 const MUTATION_RIGHTS: u32 = GENERIC_ALL
@@ -74,7 +73,7 @@ const MUTATION_RIGHTS: u32 = GENERIC_ALL
     | WRITE_OWNER;
 const PREFIX: [u16; 4] = [92, 92, 63, 92];
 
-#[cfg(any(test, feature = "native-engine-test-seams"))]
+#[cfg(all(test, feature = "c-backend"))]
 thread_local! {
     static RENAME_FAILURES: Cell<u32> = const { Cell::new(0) };
 }
@@ -87,27 +86,11 @@ pub(super) struct Directory {
     identity: Identity,
 }
 
-#[derive(Clone, Copy)]
-enum Owner {
-    Current,
-    Trusted,
-}
-
 impl Directory {
-    pub(super) fn open(path: CString, source: bool) -> io::Result<Self> {
+    pub(super) fn open(path: CString) -> io::Result<Self> {
         let file = plain_directory(&path)?;
         let identity = identity(&file, false)?;
-        let owner = if source {
-            Owner::Trusted
-        } else {
-            Owner::Current
-        };
-        let tolerated = if source {
-            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
-        } else {
-            0
-        };
-        security(&file, owner, tolerated, Some(&path))?;
+        security(&file, Some(&path))?;
         Ok(Self { path, identity })
     }
 
@@ -116,7 +99,7 @@ impl Directory {
     }
 
     pub(super) fn revalidate(&self) -> io::Result<()> {
-        if Self::open(self.path.clone(), false)?.identity == self.identity {
+        if Self::open(self.path.clone())?.identity == self.identity {
             Ok(())
         } else {
             Err(refused())
@@ -130,7 +113,7 @@ impl Directory {
     ) -> io::Result<Option<Identity>> {
         debug_assert_eq!(links, 1);
         self.revalidate()?;
-        snapshot(&entry.path, Owner::Current)
+        snapshot(&entry.path)
     }
 
     pub(super) fn matches(
@@ -193,7 +176,7 @@ impl Directory {
         )
         .inspect_err(|error| {
             if error.kind() != io::ErrorKind::AlreadyExists {
-                ffi::note(
+                refusal::note(
                     "staged-file-create",
                     &os_detail(error),
                     Some(&entry.path),
@@ -205,7 +188,7 @@ impl Directory {
             SetHandleInformation(file.as_raw_handle(), HANDLE_FLAG_INHERIT, 0)
         })?;
         let identity = identity(&file, true)?;
-        security(&file, Owner::Current, 0, Some(&entry.path))?;
+        security(&file, Some(&entry.path))?;
         Ok((file, identity))
     }
 
@@ -229,13 +212,13 @@ impl Directory {
                 0
             };
         for attempt in 0..10 {
-            #[cfg(any(test, feature = "native-engine-test-seams"))]
+            #[cfg(all(test, feature = "c-backend"))]
             let failure = RENAME_FAILURES.with(|remaining| {
                 let count = remaining.get();
                 remaining.set(count.saturating_sub(1));
                 count > 0
             });
-            #[cfg(not(any(test, feature = "native-engine-test-seams")))]
+            #[cfg(not(all(test, feature = "c-backend")))]
             let failure = false;
             let moved = if failure {
                 Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32))
@@ -252,20 +235,6 @@ impl Directory {
             }
         }
         unreachable!("rename attempts return on the final iteration")
-    }
-
-    pub(super) fn rename_absent(
-        &self,
-        from: &Entry,
-        to: &Entry,
-    ) -> io::Result<bool> {
-        let from = file_path(&from.path)?;
-        let to = file_path(&to.path)?;
-        // SAFETY: both paths are NUL-terminated and live. No replacement flag is set.
-        check(unsafe {
-            MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH)
-        })?;
-        Ok(true)
     }
 
     pub(super) fn unlink_expected(
@@ -296,62 +265,9 @@ impl Directory {
             Err(error) => Err(error),
         }
     }
-
-    pub(super) fn copy_backup(
-        &self,
-        entry: &Entry,
-        original: Identity,
-        backup: &Asset,
-    ) -> io::Result<()> {
-        self.revalidate()?;
-        let mut input = open_existing(
-            &entry.path,
-            FILE_READ,
-            SHARE_ALL,
-            FILE_FLAG_SEQUENTIAL_SCAN,
-        )?;
-        let mut output = open_existing(
-            &backup.entry.path,
-            FILE_READ | GENERIC_WRITE,
-            FILE_SHARE_READ,
-            0,
-        )?;
-        if identity(&input, true)? != original
-            || identity(&output, true)? != backup.identity
-        {
-            return Err(refused());
-        }
-        security(&input, Owner::Current, 0, None)?;
-        security(&output, Owner::Current, 0, None)?;
-        output.set_len(0)?;
-        let copied = copy_file(&mut input, &mut output, true)
-            .and_then(|()| sync_file(&output));
-        let input_closed = close(input);
-        let output_closed = close(output);
-        copied
-            .and(input_closed)
-            .and(output_closed)
-            .and_then(|()| self.revalidate())
-    }
 }
 
-pub(super) fn source_open(path: &CStr) -> io::Result<File> {
-    let (directory_path, _) = Entry::split(path).map_err(|_| refused())?;
-    let directory = Directory::open(directory_path.clone(), true)?;
-    let expected = snapshot(path, Owner::Trusted)?.ok_or_else(refused)?;
-    let file =
-        open_existing(path, FILE_READ, SHARE_ALL, FILE_FLAG_SEQUENTIAL_SCAN)?;
-    if identity(&file, true)? != expected {
-        return Err(refused());
-    }
-    security(&file, Owner::Trusted, 0, None)?;
-    if Directory::open(directory_path, true)?.identity != directory.identity {
-        return Err(refused());
-    }
-    Ok(file)
-}
-
-fn snapshot(path: &CStr, owner: Owner) -> io::Result<Option<Identity>> {
+fn snapshot(path: &CStr) -> io::Result<Option<Identity>> {
     let file = match open_existing(path, ATTRIBUTES, SHARE_ALL, 0) {
         Ok(file) => file,
         Err(error)
@@ -365,7 +281,7 @@ fn snapshot(path: &CStr, owner: Owner) -> io::Result<Option<Identity>> {
         Err(error) => return Err(error),
     };
     let identity = identity(&file, true)?;
-    security(&file, owner, 0, None)?;
+    security(&file, None)?;
     Ok(Some(identity))
 }
 
@@ -390,7 +306,7 @@ fn os_detail(error: &io::Error) -> String {
     format!("os {}", error.raw_os_error().unwrap_or(0))
 }
 
-#[cfg(any(test, feature = "native-engine-test-seams"))]
+#[cfg(all(test, feature = "c-backend"))]
 pub(super) fn rename_failures(count: u32) {
     RENAME_FAILURES.with(|remaining| remaining.set(count));
 }
@@ -403,15 +319,6 @@ pub(super) fn sync_file(file: &File) -> io::Result<()> {
 pub(super) fn close(file: File) -> io::Result<()> {
     // SAFETY: the raw handle is live and its ownership passes to CloseHandle.
     check(unsafe { CloseHandle(file.into_raw_handle()) })
-}
-
-unsafe extern "C" {
-    fn _errno() -> *mut c_int;
-}
-
-pub(super) fn set_errno(error: c_int) {
-    // SAFETY: _errno returns the CRT's writable thread-local errno.
-    unsafe { *_errno() = error };
 }
 
 fn open_existing(
@@ -568,14 +475,18 @@ fn plain_directory(path: &CStr) -> io::Result<File> {
             OPEN_PLAIN | FILE_FLAG_BACKUP_SEMANTICS,
         )
         .inspect_err(|error| {
-            ffi::note("ancestor-component-open", &os_detail(error), Some(path))
+            refusal::note(
+                "ancestor-component-open",
+                &os_detail(error),
+                Some(path),
+            )
         })?;
         if !info(&file).is_ok_and(|info| {
             info.dwFileAttributes
                 & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 == FILE_ATTRIBUTE_DIRECTORY
         }) {
-            ffi::note(
+            refusal::note(
                 "ancestor-component-not-plain-directory",
                 "os 0",
                 Some(path),
@@ -755,12 +666,7 @@ unsafe fn sid_text(sid: PSID, fallback: &str) -> String {
         .into_owned()
 }
 
-fn security(
-    file: &File,
-    owner_rule: Owner,
-    tolerated: u32,
-    path: Option<&CStr>,
-) -> io::Result<()> {
+fn security(file: &File, path: Option<&CStr>) -> io::Result<()> {
     let user = Sid::from_token(TokenUser)?;
     let mut owner = null_mut();
     let mut descriptor = null_mut();
@@ -784,35 +690,25 @@ fn security(
         && !owner.is_null()
         && unsafe {
             IsValidSid(owner) != 0
-                && match owner_rule {
-                    Owner::Trusted => trust(owner, &user, false),
-                    Owner::Current => {
-                        EqualSid(owner, user.as_ptr()) != 0
-                            || Sid::from_token(TokenOwner).is_ok_and(|token| {
-                                EqualSid(owner, token.as_ptr()) != 0
-                            })
-                    }
-                }
+                && (EqualSid(owner, user.as_ptr()) != 0
+                    || Sid::from_token(TokenOwner)
+                        .is_ok_and(|token| EqualSid(owner, token.as_ptr()) != 0))
         };
     if !accepted {
-        let predicate = match owner_rule {
-            Owner::Trusted => "owner-not-trusted",
-            Owner::Current => "owner-not-current-user",
-        };
         let text = if !owner.is_null() && unsafe { IsValidSid(owner) } != 0 {
             // SAFETY: the descriptor holds a valid SID.
             unsafe { sid_text(owner, "unresolved-sid") }
         } else {
             "unresolved-sid".to_owned()
         };
-        ffi::note(
-            &format!("{predicate}; owner={text}"),
+        refusal::note(
+            &format!("owner-not-current-user; owner={text}"),
             &format!("os {result}"),
             path,
         );
         return Err(refused());
     }
-    check_acl(handle, &user, tolerated, path)
+    check_acl(handle, &user, 0, path)
 }
 
 fn check_acl(
@@ -858,7 +754,7 @@ fn check_acl(
             if unsafe { GetAce(acl, index, &mut pointer) } == 0
                 || pointer.is_null()
             {
-                ffi::note(
+                refusal::note(
                     "acl-unreadable-or-malformed",
                     &format!("os {result}"),
                     path,
@@ -867,7 +763,7 @@ fn check_acl(
             }
             // SAFETY: GetAce returned a live ACE within the validated ACL.
             if !unsafe { allowed_ace(pointer, user, tolerated, path) } {
-                ffi::note(
+                refusal::note(
                     "acl-unreadable-or-malformed",
                     &format!("os {result}"),
                     path,
@@ -877,7 +773,7 @@ fn check_acl(
         }
         return Ok(());
     }
-    ffi::note("acl-unreadable-or-malformed", &format!("os {result}"), path);
+    refusal::note("acl-unreadable-or-malformed", &format!("os {result}"), path);
     Err(refused())
 }
 
@@ -918,7 +814,7 @@ unsafe fn allowed_ace(
         } else {
             ""
         };
-        ffi::note(
+        refusal::note(
             &format!("acl-grants-cross-account-mutation to {text}{inherited}"),
             "os 0",
             path,

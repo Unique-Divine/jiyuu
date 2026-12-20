@@ -21,7 +21,8 @@ top of it.
 
 The program built from Mori's C code in this directory.
 
-_See_ C entry point `src/main.c::main` and build target `cbm` in
+_See_ C entry point `src/main.c::main`, which calls Rust function
+`cbm_rust_entry_main` in `src/entry/`, and build target `cbm` in
 [Makefile.cbm](Makefile.cbm).
 
 #### Rust Build

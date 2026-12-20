@@ -1,8 +1,14 @@
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::io::Write;
-use std::ptr::NonNull;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::io::{self, Write};
 
 use super::{PATH_CAPACITY, sibling_path};
+use crate::clients::{
+    GraphAccess, GraphDialect, GraphTier, graph_dialect_direct_capable,
+    graph_tier_slug, render_graph_profile, render_graph_profile_codex_rc1,
+    render_graph_profile_legacy, render_graph_profile_opencode_v0108,
+    render_graph_prompt, render_graph_prompt_legacy,
+};
+use crate::config_text_edit::{self as text, Ownership};
 use crate::{ffi_output, stdio::c_transport::FileStream};
 
 // Tier, access, and dialect values from cli/agent_profiles.h.
@@ -10,8 +16,6 @@ const TIERS: [c_int; 3] = [0, 1, 2];
 const VERIFY: c_int = 1;
 const DIRECT: c_int = 0;
 const HANDOFF: c_int = 1;
-const CODEX: c_int = 1;
-const OPENCODE: c_int = 5;
 
 // These types mirror the private installer ABI in cli/cli.c.
 #[repr(C)]
@@ -50,66 +54,24 @@ struct Services {
     free_rendered: unsafe extern "C" fn(*mut c_void),
 }
 
-unsafe extern "C" {
-    fn cbm_graph_tier_slug(tier: c_int) -> *const c_char;
-    fn cbm_graph_dialect_direct_capable(dialect: c_int) -> bool;
-    fn cbm_render_graph_profile(
-        dialect: c_int,
-        tier: c_int,
-        access: c_int,
-        binary_path: *const c_char,
-    ) -> *mut c_char;
-    fn cbm_render_graph_profile_legacy(
-        dialect: c_int,
-        tier: c_int,
-        access: c_int,
-        binary_path: *const c_char,
-    ) -> *mut c_char;
-    fn cbm_render_graph_profile_codex_rc1(tier: c_int) -> *mut c_char;
-    fn cbm_render_graph_profile_opencode_v0108(
-        tier: c_int,
-        access: c_int,
-    ) -> *mut c_char;
-    fn cbm_render_graph_prompt(tier: c_int, access: c_int) -> *mut c_char;
-    fn cbm_render_graph_prompt_legacy(tier: c_int, access: c_int)
-    -> *mut c_char;
-    fn cbm_text_migrate_owned_document(
-        path: *const c_char,
-        current: *const c_char,
-        released: *const *const c_char,
-        count: usize,
-    ) -> c_int;
-    fn cbm_text_remove_owned_document_any(
-        path: *const c_char,
-        current: *const c_char,
-        released: *const *const c_char,
-        count: usize,
-    ) -> c_int;
-
+// 0 ours, 1 a foreign file left alone, -1 an error.
+fn text_status(result: io::Result<Ownership>) -> c_int {
+    match result {
+        Ok(Ownership::Owned) => 0,
+        Ok(Ownership::Foreign) => 1,
+        Err(_) => -1,
+    }
 }
 
-struct Rendered {
-    content: NonNull<c_char>,
-    free: unsafe extern "C" fn(*mut c_void),
-}
+struct Rendered(CString);
 
 impl Rendered {
-    fn new(content: *mut c_char, services: &Services) -> Option<Self> {
-        Some(Self {
-            content: NonNull::new(content)?,
-            free: services.free_rendered,
-        })
+    fn new(content: Option<String>) -> Option<Self> {
+        CString::new(content?).ok().map(Self)
     }
 
-    fn as_ptr(&self) -> *const c_char {
-        self.content.as_ptr()
-    }
-}
-
-impl Drop for Rendered {
-    fn drop(&mut self) {
-        // SAFETY: The renderer allocated this string. Use its native allocator.
-        unsafe { (self.free)(self.content.as_ptr().cast()) };
+    fn bytes(&self) -> &[u8] {
+        self.0.to_bytes()
     }
 }
 
@@ -148,69 +110,81 @@ impl Document {
     unsafe fn render(
         self,
         profiles: &Profiles,
-        services: &Services,
+        _services: &Services,
         tier: c_int,
         access: c_int,
     ) -> Option<Rendered> {
-        let content = unsafe {
-            match self {
-                Self::Agent => cbm_render_graph_profile(
-                    profiles.dialect,
-                    tier,
-                    access,
-                    profiles.binary_path,
-                ),
-                Self::Prompt => cbm_render_graph_prompt(tier, access),
+        let tier = GraphTier::try_from(tier).ok()?;
+        let access = GraphAccess::try_from(access).ok()?;
+        let content = match self {
+            Self::Agent => {
+                let dialect = GraphDialect::try_from(profiles.dialect).ok()?;
+                // SAFETY: The installer supplies a readable C string or NULL.
+                let binary = unsafe { profile_binary(profiles) };
+                render_graph_profile(dialect, tier, access, binary)
             }
+            Self::Prompt => Some(render_graph_prompt(tier, access)),
         };
-        Rendered::new(content, services)
+        Rendered::new(content)
     }
 
     // SAFETY: The caller keeps the native input strings alive during render.
     unsafe fn released(
         self,
         profiles: &Profiles,
-        services: &Services,
+        _services: &Services,
         tier: c_int,
         access: c_int,
     ) -> Vec<Rendered> {
+        let (Ok(tier), Ok(access)) =
+            (GraphTier::try_from(tier), GraphAccess::try_from(access))
+        else {
+            return Vec::new();
+        };
         let mut versions = Vec::new();
-        let mut keep =
-            |content| versions.extend(Rendered::new(content, services));
-        let alternate = if access == DIRECT { HANDOFF } else { DIRECT };
-        // Keep the release renderings in the same order as the installer used.
-        unsafe {
-            match self {
-                Self::Prompt => {
-                    keep(cbm_render_graph_prompt_legacy(tier, access))
+        let mut keep = |content| versions.extend(Rendered::new(content));
+        let alternate = if access == GraphAccess::Direct {
+            GraphAccess::Handoff
+        } else {
+            GraphAccess::Direct
+        };
+        match self {
+            Self::Prompt => keep(Some(render_graph_prompt_legacy(tier, access))),
+            Self::Agent => {
+                let Ok(dialect) = GraphDialect::try_from(profiles.dialect)
+                else {
+                    return versions;
+                };
+                // SAFETY: The installer supplies a readable C string or NULL.
+                let binary = unsafe { profile_binary(profiles) };
+                keep(render_graph_profile(dialect, tier, alternate, binary));
+                keep(render_graph_profile_legacy(dialect, tier, access, binary));
+                keep(render_graph_profile_legacy(
+                    dialect, tier, alternate, binary,
+                ));
+                if dialect == GraphDialect::Codex
+                    && access == GraphAccess::Direct
+                {
+                    keep(render_graph_profile_codex_rc1(tier));
                 }
-                Self::Agent => {
-                    let dialect = profiles.dialect;
-                    let binary = profiles.binary_path;
-                    keep(cbm_render_graph_profile(
-                        dialect, tier, alternate, binary,
-                    ));
-                    keep(cbm_render_graph_profile_legacy(
-                        dialect, tier, access, binary,
-                    ));
-                    keep(cbm_render_graph_profile_legacy(
-                        dialect, tier, alternate, binary,
-                    ));
-                    if dialect == CODEX && access == DIRECT {
-                        keep(cbm_render_graph_profile_codex_rc1(tier));
-                    }
-                    if dialect == OPENCODE {
-                        keep(cbm_render_graph_profile_opencode_v0108(
-                            tier, access,
-                        ));
-                        keep(cbm_render_graph_profile_opencode_v0108(
-                            tier, alternate,
-                        ));
-                    }
+                if dialect == GraphDialect::Opencode {
+                    keep(render_graph_profile_opencode_v0108(tier, access));
+                    keep(render_graph_profile_opencode_v0108(tier, alternate));
                 }
             }
         }
         versions
+    }
+}
+
+unsafe fn profile_binary(profiles: &Profiles) -> Option<&str> {
+    if profiles.binary_path.is_null() {
+        None
+    } else {
+        // SAFETY: The installer owns a NUL-terminated binary path.
+        unsafe { CStr::from_ptr(profiles.binary_path) }
+            .to_str()
+            .ok()
     }
 }
 
@@ -254,7 +228,8 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
             );
         };
         let access = if !profiles.force_handoff
-            && cbm_graph_dialect_direct_capable(profiles.dialect)
+            && GraphDialect::try_from(profiles.dialect)
+                .is_ok_and(graph_dialect_direct_capable)
         {
             DIRECT
         } else {
@@ -262,15 +237,15 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
         };
 
         for tier in TIERS {
-            let slug = cbm_graph_tier_slug(tier);
-            if slug.is_null() {
+            let Ok(graph_tier) = GraphTier::try_from(tier) else {
                 error(path_op, profiles.verify_path);
                 continue;
-            }
+            };
             let mut path_buffer = [0; PATH_CAPACITY];
-            let slug = CStr::from_ptr(slug);
+            let slug = graph_tier_slug(graph_tier);
+
             let Some(path) =
-                sibling_path(verify, slug.to_bytes(), &mut path_buffer)
+                sibling_path(verify, slug.as_bytes(), &mut path_buffer)
             else {
                 error(path_op, profiles.verify_path);
                 continue;
@@ -307,29 +282,33 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
                     let released =
                         document.released(profiles, services, tier, access);
                     let mut contents: Vec<_> =
-                        released.iter().map(Rendered::as_ptr).collect();
+                        released.iter().map(Rendered::bytes).collect();
                     if tier == VERIFY
                         && !profiles.legacy_verify_content.is_null()
                     {
-                        contents.push(profiles.legacy_verify_content);
+                        // SAFETY: the installer passes NULL or a C string.
+                        contents.push(
+                            CStr::from_ptr(profiles.legacy_verify_content)
+                                .to_bytes(),
+                        );
                     }
+                    let file = text::config_path(path);
                     let result = if uninstalling {
-                        cbm_text_remove_owned_document_any(
-                            path_ptr,
-                            current.as_ptr(),
-                            contents.as_ptr(),
-                            contents.len(),
-                        )
+                        text_status(file.and_then(|file| {
+                            text::remove_document(
+                                file,
+                                current.bytes(),
+                                &contents,
+                            )
+                        }))
                     } else if (services.prepare_parent)(path_ptr) {
-                        cbm_text_migrate_owned_document(
-                            path_ptr,
-                            current.as_ptr(),
-                            contents.as_ptr(),
-                            contents.len(),
-                        )
+                        text_status(file.and_then(|file| {
+                            text::migrate(file, current.bytes(), &contents, None)
+                        }))
                     } else {
                         -1
                     };
+                    drop(contents);
                     drop(released);
                     drop(current);
 

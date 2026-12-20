@@ -293,7 +293,7 @@ fn transform(
     Ok(Change::Replace(out))
 }
 
-fn edit_item(
+pub(super) fn edit_item(
     file: &CStr,
     path: &[&[u8]],
     key: &[u8],
@@ -312,64 +312,5 @@ fn edit_item(
 
     apply(file, |data| {
         transform(data, path, &identity, canonical, remove)
-    })
-}
-
-unsafe fn sequence_args<'a>(
-    path: *const *const c_char,
-    len: usize,
-) -> Result<[&'a [u8]; PATH_DEPTH_MAX]> {
-    require(!path.is_null() && (1..=PATH_DEPTH_MAX).contains(&len))?;
-    let mut parts: [&[u8]; PATH_DEPTH_MAX] = [&[]; PATH_DEPTH_MAX];
-    for (part, &ptr) in parts
-        .iter_mut()
-        .zip(unsafe { slice::from_raw_parts(path, len) })
-    {
-        *part = unsafe { argument(ptr, KEY_MAX) }?;
-    }
-    Ok(parts)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_upsert_mapping_sequence_item(
-    path: *const c_char,
-    sequence: *const *const c_char,
-    len: usize,
-    key: *const c_char,
-    scalar: *const c_char,
-    canonical: *const c_char,
-) -> c_int {
-    edit(path, false, |path| unsafe {
-        let parts = sequence_args(sequence, len)?;
-        edit_item(
-            path,
-            &parts[..len],
-            argument(key, KEY_MAX)?,
-            argument(scalar, ITEM_MAX)?,
-            argument(canonical, BLOCK_MAX)?,
-            false,
-        )
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_remove_mapping_sequence_item(
-    path: *const c_char,
-    sequence: *const *const c_char,
-    len: usize,
-    key: *const c_char,
-    scalar: *const c_char,
-    canonical: *const c_char,
-) -> c_int {
-    edit(path, true, |path| unsafe {
-        let parts = sequence_args(sequence, len)?;
-        edit_item(
-            path,
-            &parts[..len],
-            argument(key, KEY_MAX)?,
-            argument(scalar, ITEM_MAX)?,
-            argument(canonical, BLOCK_MAX)?,
-            true,
-        )
     })
 }

@@ -3,11 +3,9 @@
 use std::io;
 use std::path::Path;
 
-#[path = "ffi.rs"]
-mod ffi;
 #[path = "file.rs"]
 pub(crate) mod file;
-#[cfg(any(test, feature = "native-engine-test-seams"))]
+#[cfg(test)]
 #[path = "test_hooks.rs"]
 mod test_hooks;
 #[cfg(test)]
@@ -16,12 +14,13 @@ mod tests;
 
 use file::{Snapshot, Target};
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MARKER_BYTES: usize = 4096;
+const MAX_PATH_BYTES: usize = 32768;
 const BOM: &str = "\u{feff}";
 
 #[derive(Debug, PartialEq, Eq)]
-enum Ownership {
+pub(crate) enum Ownership {
     Owned,
     Foreign,
 }
@@ -53,6 +52,11 @@ fn text(bytes: &[u8], allow_bom: bool) -> io::Result<&str> {
     Ok(text)
 }
 
+/// A config file path as every entry point accepts it.
+pub(crate) fn config_path(value: &[u8]) -> io::Result<&Path> {
+    Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
+}
+
 fn single_line(bytes: &[u8], limit: usize) -> io::Result<&str> {
     if bytes.is_empty() || bytes.len() > limit || bytes.contains(&b'\n') {
         return Err(invalid("invalid path or marker"));
@@ -60,7 +64,7 @@ fn single_line(bytes: &[u8], limit: usize) -> io::Result<&str> {
     text(bytes, false)
 }
 
-struct Markers<'a> {
+pub(crate) struct Markers<'a> {
     begin: &'a str,
     end: &'a str,
 }
@@ -72,7 +76,7 @@ struct MarkerLine {
 }
 
 impl<'a> Markers<'a> {
-    fn new(begin: &'a [u8], end: &'a [u8]) -> io::Result<Self> {
+    pub(crate) fn new(begin: &'a [u8], end: &'a [u8]) -> io::Result<Self> {
         let begin = single_line(begin, MAX_MARKER_BYTES)?;
         let end = single_line(end, MAX_MARKER_BYTES)?;
         if begin.contains(end) || end.contains(begin) {
@@ -191,7 +195,7 @@ impl<'a> Markers<'a> {
     }
 }
 
-fn upsert(
+pub(crate) fn upsert(
     path: &Path,
     markers: Markers<'_>,
     owned: &[u8],
@@ -207,7 +211,10 @@ fn upsert(
     target.write(&old, updated.as_bytes(), None)
 }
 
-fn block_status(path: &Path, markers: Markers<'_>) -> io::Result<Ownership> {
+pub(crate) fn block_status(
+    path: &Path,
+    markers: Markers<'_>,
+) -> io::Result<Ownership> {
     let old = Target::open(path)?.read()?;
     let document = old.text()?;
     if markers.region(document)?.is_some()
@@ -222,7 +229,7 @@ fn block_status(path: &Path, markers: Markers<'_>) -> io::Result<Ownership> {
     }
 }
 
-fn remove_block(path: &Path, markers: Markers<'_>) -> io::Result<()> {
+pub(crate) fn remove_block(path: &Path, markers: Markers<'_>) -> io::Result<()> {
     let target = Target::open(path)?;
     let old = target.read()?;
     if let Some(updated) = markers.remove(old.text()?)? {
@@ -231,14 +238,12 @@ fn remove_block(path: &Path, markers: Markers<'_>) -> io::Result<()> {
     Ok(())
 }
 
-enum Write<'a> {
+pub(crate) enum Write<'a> {
     Overwrite,
     IfUnchanged(Option<&'a [u8]>),
-    Create,
-    Ensure,
 }
 
-fn write_document(
+pub(crate) fn write_document(
     path: &Path,
     current: &[u8],
     rule: Write<'_>,
@@ -258,8 +263,6 @@ fn write_document(
             }
             old.content() == expected
         }
-        Write::Create => old.content().is_none(),
-        Write::Ensure => old.content().is_none_or(|bytes| bytes == current),
     };
     if !allowed {
         return Err(invalid("document does not match the write precondition"));
@@ -285,7 +288,7 @@ fn document_owner(
     Ok(Ownership::Foreign)
 }
 
-fn document_status(
+pub(crate) fn document_status(
     path: &Path,
     current: &[u8],
     released: &[&[u8]],
@@ -294,7 +297,7 @@ fn document_status(
     document_owner(&Target::open(path)?.read()?, current, released)
 }
 
-fn migrate(
+pub(crate) fn migrate(
     path: &Path,
     current: &[u8],
     released: &[&[u8]],
@@ -314,7 +317,7 @@ fn migrate(
     Ok(ownership)
 }
 
-fn remove_document(
+pub(crate) fn remove_document(
     path: &Path,
     current: &[u8],
     released: &[&[u8]],

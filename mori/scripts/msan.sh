@@ -105,7 +105,7 @@ fi
 
 echo "=== MSan lane: $(clang --version | head -1) ==="
 
-# KNOWN RED — whitelisted per cause (O10). Only (B) is still excluded.
+# KNOWN RED — whitelisted per cause (O10). Nothing is excluded now.
 #
 # (A) "STACK-OVERFLOW" — FIXED, no longer excluded. Five suites
 #     (grammar_regression grammar_labels pipeline lang_contract
@@ -122,16 +122,8 @@ echo "=== MSan lane: $(clang --version | head -1) ==="
 #     the worker-stack knob, MSAN_ORIGINS and CBM_WORKERS=1 never changed
 #     anything and why it proposed a byte-measuring recursion guard.
 #
-# (B) INSTALL/ACTIVATION failures — cli. NOT an overflow. On x86-64 the suite
-#     runs to completion: 253 passed, 5 failed, every failure in the install or
-#     activation path. The parent process's install returns 1, with
-#     "agent_config agent=OpenClaw op=mcp_install" reported just above it; the
-#     suite is green on every other venue. MSan reported ZERO
-#     use-of-uninitialized-value here, so excluding it costs no uninit coverage
-#     -- which is the only thing this lane exists to provide.
-#     NOT DIAGNOSED yet. Recorded as a follow-up rather than guessed at from a
-#     log; with (A) understood, the local arm64 container is a usable venue
-#     for it (scripts/msan.sh cli).
+# (B) INSTALL/ACTIVATION failures — cli. GONE with the suite: the CLI tests
+#     are Rust now and do not run in this lane.
 #
 # (C) RSS BUDGET — incremental. FIXED rather than excluded, so it is no longer
 #     in the list below: the budget assertion is now skipped under
@@ -141,16 +133,10 @@ echo "=== MSan lane: $(clang --version | head -1) ==="
 #     instead would blind the guard on the platforms where it does work. The
 #     suite stays IN this lane and keeps its uninitialized-read coverage.
 #
-# WHY (B) IS EXCLUDED RATHER THAN LEFT RED: the lane is gating. A permanently
-# red gate teaches everyone to ignore it and hides the findings the other
-# suites produce, which is the entire reason this lane exists. The exclusion is
-# narrow, named, and expires when the install failure is diagnosed. It is not a
-# claim that cli is covered, and the lane says so when it runs (below).
-#
 # LESSON FROM (A): an MSan abort that is not a use-of-uninitialized-value
 # report is a reporting failure until proven otherwise. Look for the read
 # first (fast unwinding prints it), not for a stack limit.
-MSAN_EXCLUDE="${MSAN_EXCLUDE-cli}"
+MSAN_EXCLUDE="${MSAN_EXCLUDE-}"
 
 if [ "$#" -gt 0 ]; then
     ./build/msan/test-runner "$@"

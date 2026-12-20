@@ -1277,18 +1277,38 @@ mod ruby_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/client_config/mod.rs"]
+mod client_config;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/clients/mod.rs"]
+pub mod clients;
+#[cfg(feature = "native-engine-test-seams")]
+#[path = "cli/config_fuzz_abi.rs"]
+mod config_fuzz_abi;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_text_edit/mod.rs"]
 mod config_text_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_toml_edit/mod.rs"]
 mod config_toml_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
+// The standalone C test runner links the test-seam archive without main.c,
+// which the entry modules call.
+#[cfg(any(
+    test,
+    all(
+        feature = "native-engine-abi",
+        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+    )
+))]
+#[path = "entry/mod.rs"]
+mod entry;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
@@ -1296,8 +1316,17 @@ mod file_outline;
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/hooks/mod.rs"]
+mod hooks;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/install/mod.rs"]
+mod install;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/settings/mod.rs"]
+mod settings;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
@@ -1430,3 +1459,7 @@ mod python_imports;
 ))]
 #[path = "cli/hook_augment/mod.rs"]
 mod hook_augment;
+
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/tool_cli/mod.rs"]
+mod tool_cli;

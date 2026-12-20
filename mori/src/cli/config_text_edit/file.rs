@@ -162,7 +162,7 @@ impl<'a> Target<'a> {
             }
         }
         platform::close(file)?;
-        #[cfg(any(test, feature = "native-engine-test-seams"))]
+        #[cfg(test)]
         if matches!(kind, WriteKind::Text(_)) {
             super::test_hooks::run_hook(
                 super::test_hooks::Phase::TempClosed,
@@ -178,7 +178,7 @@ impl<'a> Target<'a> {
         {
             return Err(invalid("staged replacement changed after close"));
         }
-        #[cfg(any(test, feature = "native-engine-test-seams"))]
+        #[cfg(test)]
         if matches!(kind, WriteKind::Text(_)) {
             super::test_hooks::run_hook(
                 super::test_hooks::Phase::Precommit,
@@ -187,7 +187,7 @@ impl<'a> Target<'a> {
         }
         hooks(WritePhase::Precommit, self.resolved.path());
         self.revalidate(old)?;
-        #[cfg(any(test, feature = "native-engine-test-seams"))]
+        #[cfg(test)]
         if matches!(kind, WriteKind::Text(_)) {
             super::test_hooks::run_hook(
                 super::test_hooks::Phase::Prepublish,
@@ -207,13 +207,13 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn delete(&self, old: &Snapshot) -> io::Result<()> {
-        #[cfg(any(test, feature = "native-engine-test-seams"))]
+        #[cfg(test)]
         super::test_hooks::run_hook(
             super::test_hooks::Phase::Precommit,
             self.requested,
         );
         self.revalidate(old)?;
-        #[cfg(any(test, feature = "native-engine-test-seams"))]
+        #[cfg(test)]
         super::test_hooks::run_hook(
             super::test_hooks::Phase::Prepublish,
             self.requested,

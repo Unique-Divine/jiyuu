@@ -1,95 +1,75 @@
-//! Borrowed views of the same yyjson documents the native engine uses.
+//! Borrowed views of a parsed hook document.
+//!
+//! The tree keeps member order and duplicate keys, so a lookup returns the
+//! first member with that name, and a string keeps its embedded NUL bytes.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::marker::PhantomData;
-use std::ptr::NonNull;
-use std::slice;
+use std::ffi::CStr;
 
-unsafe extern "C" {
-    fn mori_hook_json_read(bytes: *const u8, size: usize) -> *mut c_void;
-    fn mori_hook_json_free(doc: *mut c_void);
-    fn mori_hook_json_root(doc: *const c_void) -> *const c_void;
-    fn mori_hook_json_is_object(val: *const c_void) -> bool;
-    fn mori_hook_json_get(
-        val: *const c_void,
-        key: *const c_char,
-    ) -> *const c_void;
-    fn mori_hook_json_at(val: *const c_void, index: usize) -> *const c_void;
-    fn mori_hook_json_next(val: *const c_void) -> *const c_void;
-    fn mori_hook_json_array_len(val: *const c_void) -> usize;
-    fn mori_hook_json_is_array(val: *const c_void) -> bool;
-    fn mori_hook_json_string(val: *const c_void, len: *mut usize) -> *const u8;
-    fn mori_hook_json_bool(val: *const c_void) -> c_int;
-    fn mori_hook_json_int(val: *const c_void, out: *mut i64) -> bool;
-}
+use crate::hooks::Node;
 
-pub(super) struct Doc(NonNull<c_void>);
+pub(super) struct Doc(Node);
 
 impl Doc {
     pub(super) fn read(bytes: &[u8]) -> Option<Self> {
-        // yyjson copies the input when read without the in-situ flag.
-        NonNull::new(unsafe { mori_hook_json_read(bytes.as_ptr(), bytes.len()) })
-            .map(Self)
+        Node::parse_strict(bytes).map(Self)
     }
 
     pub(super) fn root(&self) -> Value<'_> {
-        Value(unsafe { mori_hook_json_root(self.0.as_ptr()) }, PhantomData)
+        Value(Some(&self.0))
     }
 }
 
-impl Drop for Doc {
-    fn drop(&mut self) {
-        unsafe { mori_hook_json_free(self.0.as_ptr()) };
-    }
-}
-
-/// A nullable native value. yyjson's accessors accept null and type mismatches.
+/// A value that may be absent. Every accessor accepts an absent value and a
+/// value of another type.
 #[derive(Clone, Copy)]
-pub(super) struct Value<'doc>(*const c_void, PhantomData<&'doc Doc>);
+pub(super) struct Value<'doc>(Option<&'doc Node>);
 
 impl<'doc> Value<'doc> {
     pub(super) fn missing(self) -> bool {
-        self.0.is_null()
+        self.0.is_none()
     }
 
     pub(super) fn is_object(self) -> bool {
-        unsafe { mori_hook_json_is_object(self.0) }
+        matches!(self.0, Some(Node::Object(_)))
     }
 
     pub(super) fn get(self, key: &CStr) -> Self {
-        Self(
-            unsafe { mori_hook_json_get(self.0, key.as_ptr()) },
-            PhantomData,
-        )
+        let Some(Node::Object(members)) = self.0 else {
+            return Self(None);
+        };
+        Self(members.iter().find_map(|(name, value)| {
+            (name.as_bytes() == key.to_bytes()).then_some(value)
+        }))
     }
 
     pub(super) fn at(self, index: usize) -> Self {
-        Self(unsafe { mori_hook_json_at(self.0, index) }, PhantomData)
+        Self(self.items().get(index))
     }
 
     pub(super) fn len(self) -> usize {
-        unsafe { mori_hook_json_array_len(self.0) }
+        self.items().len()
     }
 
     pub(super) fn is_array(self) -> bool {
-        unsafe { mori_hook_json_is_array(self.0) }
+        matches!(self.0, Some(Node::Array(_)))
     }
 
     pub(super) fn elements(self) -> impl Iterator<Item = Self> {
-        let mut current = self.at(0);
-        (0..self.len()).map(move |_| {
-            let value = current;
-            // yyjson stores array entries consecutively, including nested values.
-            current.0 = unsafe { mori_hook_json_next(current.0) };
-            value
-        })
+        self.items().iter().map(|item| Self(Some(item)))
+    }
+
+    fn items(self) -> &'doc [Node] {
+        match self.0 {
+            Some(Node::Array(items)) => items,
+            _ => &[],
+        }
     }
 
     pub(super) fn raw_string(self) -> Option<&'doc [u8]> {
-        let mut len = 0;
-        let ptr = unsafe { mori_hook_json_string(self.0, &mut len) };
-        // The value and its string storage belong to the borrowed Doc.
-        (!ptr.is_null()).then(|| unsafe { slice::from_raw_parts(ptr, len) })
+        match self.0 {
+            Some(Node::String(text)) => Some(text.as_bytes()),
+            _ => None,
+        }
     }
 
     pub(super) fn string(self) -> Option<&'doc [u8]> {
@@ -101,16 +81,19 @@ impl<'doc> Value<'doc> {
     }
 
     pub(super) fn boolean(self) -> Option<bool> {
-        match unsafe { mori_hook_json_bool(self.0) } {
-            0 => Some(false),
-            1 => Some(true),
+        match self.0 {
+            Some(&Node::Bool(value)) => Some(value),
             _ => None,
         }
     }
 
     pub(super) fn integer(self) -> Option<i64> {
-        let mut value = 0;
-        unsafe { mori_hook_json_int(self.0, &mut value) }.then_some(value)
+        match self.0 {
+            Some(&Node::Signed(value)) => Some(value),
+            // yyjson returns the same bits for an integer above i64::MAX.
+            Some(&Node::Unsigned(value)) => Some(value as i64),
+            _ => None,
+        }
     }
 }
 
@@ -141,4 +124,58 @@ pub(super) fn quote(bytes: &[u8]) -> Option<String> {
     }
     quoted.push('"');
     Some(quoted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookups_match_the_yyjson_accessors() {
+        let doc = Doc::read(
+            br#"{"a":1,"a":2,"s":"x\u0000y","n":18446744073709551615,
+                "list":[true,{"k":"v"},-3,1.5],"a\u0000b":7}"#,
+        )
+        .unwrap();
+        let root = doc.root();
+        assert!(root.is_object());
+        // The first of two members with one name wins.
+        assert_eq!(root.get(c"a").integer(), Some(1));
+        assert_eq!(root.get(c"s").raw_string(), Some(&b"x\0y"[..]));
+        assert_eq!(root.field(c"s"), Some(&b"x"[..]));
+        assert_eq!(root.get(c"n").integer(), Some(-1));
+        assert!(root.get(c"missing").missing());
+        assert!(root.get(c"a").get(c"b").missing());
+
+        let list = root.get(c"list");
+        assert!(list.is_array());
+        assert_eq!(list.len(), 4);
+        assert_eq!(list.elements().count(), 4);
+        assert_eq!(list.at(0).boolean(), Some(true));
+        assert_eq!(list.at(1).field(c"k"), Some(&b"v"[..]));
+        assert_eq!(list.at(2).integer(), Some(-3));
+        assert_eq!(list.at(3).integer(), None);
+        assert!(list.at(4).missing());
+        assert_eq!(root.len(), 0);
+        assert_eq!(root.at(0).boolean(), None);
+    }
+
+    #[test]
+    fn only_strict_json_is_read() {
+        for rejected in [
+            &b""[..],
+            b" ",
+            b"{\"a\":1,}",
+            b"{\"a\":1} x",
+            b"// c\n{}",
+            b"{\"a\":01}",
+            b"{\"a\":1e999}",
+            b"\"\\ud800\"",
+            b"\"\xff\"",
+            b"\xef\xbb\xbf{}",
+        ] {
+            assert!(Doc::read(rejected).is_none(), "{rejected:?}");
+        }
+        assert!(Doc::read(b" {\"a\":[]} \n").is_some());
+    }
 }

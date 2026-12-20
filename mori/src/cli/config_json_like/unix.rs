@@ -1,18 +1,14 @@
 use std::ffi::{CStr, OsStr};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::ffi_output;
+use crate::clients::EditTarget;
 
-use super::{
-    MAX_BYTES, Target, Temp, cbm_config_edit_target_commit,
-    cbm_config_edit_target_create_temp, cbm_config_edit_target_unlink,
-    invalid_path, parent,
-};
+use super::{MAX_BYTES, Target, Temp, invalid_path, parent};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Identity {
@@ -62,30 +58,18 @@ pub(super) fn path(name: &CStr) -> io::Result<PathBuf> {
     Ok(borrowed_path(name).to_owned())
 }
 
-fn basename(name: &CStr) -> &CStr {
-    let offset = name
-        .to_bytes()
-        .iter()
-        .rposition(|&byte| byte == b'/')
-        .map_or(0, |i| i + 1);
-    CStr::from_bytes_with_nul(&name.to_bytes_with_nul()[offset..])
-        .expect("suffix of C string")
-}
-
-fn file_from_fd(fd: RawFd) -> io::Result<File> {
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the caller transferred ownership of this descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
+fn basename(name: &CStr) -> &OsStr {
+    let bytes = name.to_bytes();
+    let offset = bytes.iter().rposition(|&byte| byte == b'/');
+    OsStr::from_bytes(&bytes[offset.map_or(0, |i| i + 1)..])
 }
 
 pub(super) fn reader(name: &CStr) -> io::Result<Option<File>> {
-    let mut target = Target::open(name)?;
-    if target.followed() {
-        return file_from_fd(target.take_fd()).map(Some);
+    let target = Target::open(name)?;
+    if let EditTarget::Followed { file, .. } = target.resolved {
+        return Ok(Some(file));
     }
-    let path = borrowed_path(target.path());
+    let path = borrowed_path(&target.path);
     match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -110,15 +94,7 @@ pub(super) fn create_temp(
     path: &Path,
 ) -> io::Result<File> {
     if target.followed() {
-        // SAFETY: the target owns the pinned dirfd and basename is terminated.
-        let fd = unsafe {
-            cbm_config_edit_target_create_temp(
-                target.native(),
-                ffi_output::c_str(basename(name)),
-                0o600,
-            )
-        };
-        file_from_fd(fd)
+        target.resolved.create_temp(basename(name), 0o600)
     } else {
         OpenOptions::new()
             .write(true)
@@ -131,13 +107,7 @@ pub(super) fn create_temp(
 
 pub(super) fn discard(target: &Target, name: &CStr, path: &Path) {
     if target.followed() {
-        // SAFETY: the target and the terminated staging basename are live.
-        unsafe {
-            cbm_config_edit_target_unlink(
-                target.native(),
-                ffi_output::c_str(basename(name)),
-            )
-        };
+        let _ = target.resolved.unlink(basename(name));
     } else {
         let _ = fs::remove_file(path);
     }
@@ -149,13 +119,7 @@ pub(super) fn publish(
     exists: bool,
 ) -> io::Result<()> {
     if target.followed() {
-        // SAFETY: the target and the terminated staging basename are live.
-        return status(unsafe {
-            cbm_config_edit_target_commit(
-                target.native(),
-                ffi_output::c_str(basename(&temp.name)),
-            )
-        });
+        return target.resolved.commit(basename(&temp.name));
     }
     let path = borrowed_path(target.path());
     if exists {

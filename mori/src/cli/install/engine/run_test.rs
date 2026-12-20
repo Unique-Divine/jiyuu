@@ -1,0 +1,180 @@
+use crate::install::engine::sandbox::{
+    install, isolated, plan_json, read, uninstall, write,
+};
+
+#[test]
+fn the_sandbox_hides_the_real_home_and_path() {
+    isolated(&[("CODEX_HOME", "{home}/codex")], |home| {
+        assert_eq!(std::env::var("HOME").unwrap(), home);
+        assert_eq!(
+            std::env::var("CODEX_HOME").unwrap(),
+            format!("{home}/codex")
+        );
+        assert_eq!(std::env::var("PATH").unwrap(), format!("{home}/bin"));
+        assert!(std::env::var_os("CLAUDE_CONFIG_DIR").is_none());
+    });
+}
+
+#[test]
+fn a_home_without_clients_installs_nothing() {
+    isolated(&[], |home| {
+        let pass = install(home, "/opt/mori", false, false);
+        assert!(pass.ok);
+        assert_eq!(pass.errors, 0);
+        assert!(
+            pass.out.starts_with("Detected agents: (none)\n"),
+            "{}",
+            pass.out
+        );
+        assert_eq!(std::fs::read_dir(home).unwrap().count(), 1);
+    });
+}
+
+#[test]
+fn claude_code_installs_then_uninstalls_in_a_scratch_home() {
+    isolated(&[], |home| {
+        write(&format!("{home}/.claude/keep.txt"), "mine\n");
+        write(&format!("{home}/.claude/settings.json"), "{}\n");
+        let pass = install(home, "/opt/mori", false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(
+            pass.out.contains("Detected agents: Claude-Code"),
+            "{}",
+            pass.out
+        );
+        assert!(read(&format!("{home}/.claude.json")).contains("/opt/mori"));
+        assert!(plan_json(home, "/opt/mori").unwrap().contains("claude"));
+
+        let pass = uninstall(home, "/opt/mori", false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(!read(&format!("{home}/.claude.json")).contains("/opt/mori"));
+        assert_eq!(read(&format!("{home}/.claude/keep.txt")), "mine\n");
+    });
+}
+
+/// Every regular file under `dir`, with its text, sorted by path.
+#[cfg(unix)]
+fn tree(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            files.extend(tree(&path));
+        } else {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            files.push((path, text));
+        }
+    }
+    files
+}
+
+#[cfg(unix)]
+const NOT_UTF8: &str = "reason=path_not_utf8";
+
+// The Copilot durable context also runs for VS Code. With no Copilot
+// directory it has to stop: a path built from "" would be `/hooks/...`,
+// `/skills` and `/agents/...` under the file system root.
+#[cfg(unix)]
+#[test]
+fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
+    isolated(&[("COPILOT_HOME", "{home}/cop\u{fffd}")], |home| {
+        let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+        let vscode = if cfg!(target_os = "macos") {
+            format!("{home}/Library/Application Support/Code/User")
+        } else {
+            format!("{home}/.config/Code/User")
+        };
+        std::fs::create_dir_all(&vscode).unwrap();
+        std::fs::create_dir_all(format!("{home}/.cursor")).unwrap();
+        let root_paths = ["/hooks", "/skills", "/agents"];
+        let in_root = || root_paths.map(|path| std::fs::metadata(path).is_ok());
+        let root_before = in_root();
+        let plan = plan_json(home, binary).unwrap();
+        for path in root_paths {
+            assert!(!plan.contains(&format!("\"{path}")), "{plan}");
+        }
+        let before = tree(std::path::Path::new(home));
+
+        let dry = install(home, binary, false, true);
+        assert!(dry.err.contains(NOT_UTF8), "{}", dry.err);
+        assert_eq!(tree(std::path::Path::new(home)), before);
+
+        let pass = install(home, binary, false, false);
+        assert!(!pass.ok);
+        assert_eq!(pass.errors, 1, "{}", pass.err);
+        assert_eq!(
+            pass.err,
+            "error: agent_config agent=Copilot op=resolve_path path= \
+             reason=path_not_utf8\n"
+        );
+        for path in root_paths {
+            assert!(!pass.out.contains(&format!(" {path}/")), "{}", pass.out);
+        }
+        assert_eq!(in_root(), root_before);
+        // The other detected agents are still served.
+        assert!(read(&format!("{vscode}/mcp.json")).contains(binary));
+        assert!(read(&format!("{home}/.cursor/mcp.json")).contains(binary));
+
+        let pass = uninstall(home, binary, false);
+        assert_eq!(pass.errors, 1, "{}", pass.err);
+        assert!(
+            pass.err.contains("agent=Copilot op=resolve_path")
+                && pass.err.contains(NOT_UTF8),
+            "{}",
+            pass.err
+        );
+        for path in root_paths {
+            assert!(!pass.out.contains(&format!(" {path}/")), "{}", pass.out);
+        }
+        assert_eq!(in_root(), root_before);
+        assert!(!read(&format!("{vscode}/mcp.json")).contains(binary));
+        assert!(!read(&format!("{home}/.cursor/mcp.json")).contains(binary));
+    });
+}
+
+// Codex CLI is skipped before any block runs: it is not listed as detected,
+// it is reported once, and the fallback `~/.codex` is left alone.
+#[cfg(unix)]
+#[test]
+fn an_unaddressable_codex_home_is_skipped_and_reported() {
+    use std::os::unix::ffi::OsStringExt;
+
+    isolated(&[("CODEX_HOME", "{home}/cod\u{fffd}x")], |home| {
+        let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+        let codex = [home.as_bytes(), b"/cod\xe9x"].concat();
+        let codex = std::ffi::OsString::from_vec(codex);
+        std::fs::create_dir(&codex).unwrap();
+        write(&format!("{home}/.codex/config.toml"), "# mine\n");
+        std::fs::create_dir_all(format!("{home}/.cursor")).unwrap();
+        assert!(crate::clients::detect_agents(home).codex);
+        let fallback = format!("{home}/.codex");
+        let before = tree(std::path::Path::new(&fallback));
+        let untouched = || {
+            tree(std::path::Path::new(&fallback)) == before
+                && std::fs::read_dir(&codex).unwrap().count() == 0
+        };
+        let error = "error: agent_config agent=Codex CLI op=resolve_path \
+                     path= reason=path_not_utf8\n";
+
+        let pass = install(home, binary, false, false);
+        assert!(!pass.ok);
+        assert_eq!(pass.err, error);
+        assert!(
+            pass.out.starts_with("Detected agents: Cursor\n"),
+            "{}",
+            pass.out
+        );
+        assert!(read(&format!("{home}/.cursor/mcp.json")).contains(binary));
+        assert!(untouched());
+
+        let pass = uninstall(home, binary, false);
+        assert_eq!(pass.errors, 1);
+        assert_eq!(pass.err, error);
+        assert!(!read(&format!("{home}/.cursor/mcp.json")).contains(binary));
+        assert!(untouched());
+    });
+}

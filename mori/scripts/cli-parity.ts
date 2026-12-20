@@ -5,24 +5,46 @@
 //
 // Usage (from mori/):
 //   bun scripts/cli-parity.ts --mori PATH --c PATH [--fixture DIR] [--keep]
+//     [--only TEXT]
+//
+// `--only` runs the cases whose name contains TEXT. Cases that share a scope
+// depend on the ones before them.
 //
 // Each binary gets its own scratch HOME, CBM_CACHE_DIR and CBM_RUNTIME_DIR
-// under one short /tmp/mori-bin-* directory (the runtime dir holds a Unix
+// under one short mori-bin-* directory (the runtime dir holds a Unix
 // socket, and macOS caps socket paths at 104 bytes). Both index the same copy
 // of the fixture repository, so project names match. The environment passed
 // to the binaries is built from scratch: only PATH comes from the caller.
 //
+// A case with a `scope` runs in its own home, cache and runtime directories,
+// shared only with the cases of the same scope. `seed` writes files below the
+// side root before the command runs, and `<SIDE>` in arguments, stdin,
+// environment values, seed contents and expected output stands for that
+// root.
+//
 // Normalization replaces the binary path and scratch directories with
 // placeholders, the program name before a version with `<PROGRAM>` (the
-// version itself must match), and ISO-8601 timestamps and elapsed-time
-// fields with placeholders. Everything else, including exit codes and
-// stderr, must match.
+// version itself must match), and ISO-8601 timestamps, elapsed-time fields,
+// process ids and the daemon build fingerprint with placeholders. Everything
+// else, including exit codes and stderr and the HOME file tree, must match.
 //
 // Matching output alone would pass when both binaries fail the same way, so
-// each invocation also has fixed expectations on its exit code and stdout,
+// each invocation also has fixed expectations on its exit code and output,
 // checked on both sides.
-import { cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 
 export const PROGRAM_NAMES = ["mori", "codebase-memory-mcp"] as const
 
@@ -34,13 +56,31 @@ export interface Invocation {
   env?: Record<string, string>
   // MCP stdio session: `args` start the server; `mcp` holds the requests.
   mcp?: McpRequest[]
+  // Cases with the same scope share one fresh side root; cases without a
+  // scope share the default one, in order.
+  scope?: string
+  // Written below the side root before the command runs.
+  seed?: SeedEntry[]
+  // Side directories whose file trees are compared. Default: home.
+  trees?: string[]
+  // After this command, every daemon the scope reported must have exited.
+  reap?: boolean
   expect: Expectation
+}
+
+// A file, or a directory when `content` is absent. `path` is relative to
+// the side root, so it starts with home/, cache/ or rt/.
+export interface SeedEntry {
+  path: string
+  content?: string
+  mode?: number
 }
 
 export interface Expectation {
   exit: number
   // Each string must appear in stdout.
   stdout?: string[]
+  stderr?: string[]
 }
 
 export interface McpRequest {
@@ -83,6 +123,20 @@ const ISO_TIME =
 // JSON fields that carry wall-clock durations. Configuration values such as
 // `timeout_ms` stay compared.
 const ELAPSED_FIELD = /("(?:elapsed|duration)[a-z_]*":)\d+(\.\d+)?/g
+// `daemon start`, `status` and `stop` print the daemon's process id.
+const PID = /\b(pid:? )\d+/g
+// `daemon status` prints 12 hex digits of a hash of the executable, which
+// differs between any two builds.
+const BUILD_FINGERPRINT = /(\bbuild: \S+ \()[0-9a-f]{12}(?=\.\.\.\))/g
+
+// `uninstall` appends its steps to logs/activation-events.ndjson in the
+// cache directory, with its process id, the Unix time and a hash of the
+// executable.
+const EVENT_PID = /("requester_pid":)\d+/g
+const EVENT_TIME = /("timestamp_unix_s":)\d+/g
+const EVENT_BUILD = /("source_build":")[0-9a-f]{64}(?=")/g
+
+export const SIDE_TOKEN = "<SIDE>"
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -112,6 +166,11 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   )
   out = out.replace(ISO_TIME, "<TIME>")
   out = out.replace(ELAPSED_FIELD, "$1<MS>")
+  out = out.replace(PID, "$1<PID>")
+  out = out.replace(BUILD_FINGERPRINT, "$1<FINGERPRINT>")
+  out = out.replace(EVENT_PID, "$1<PID>")
+  out = out.replace(EVENT_TIME, "$1<TIME>")
+  out = out.replace(EVENT_BUILD, "$1<FINGERPRINT>")
   return out
 }
 
@@ -174,6 +233,11 @@ export function checkExpectation(
   for (const needle of expect.stdout ?? []) {
     if (!result.stdout.includes(needle)) {
       reasons.push(`stdout lacks ${JSON.stringify(needle)}`)
+    }
+  }
+  for (const needle of expect.stderr ?? []) {
+    if (!result.stderr.includes(needle)) {
+      reasons.push(`stderr lacks ${JSON.stringify(needle)}`)
     }
   }
   return reasons
@@ -270,6 +334,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     args: ["cli", tool, "--project", project, ...rest],
     expect: { exit: 0, stdout },
   })
+  const helperSearch = { project, name_pattern: "^helper$", format: "json" }
   return [
     {
       name: "--version",
@@ -280,6 +345,64 @@ export function invocations(repo: string, project: string): Invocation[] {
       name: "--help",
       args: ["--help"],
       expect: { exit: 0, stdout: ["Usage:"] },
+    },
+    {
+      name: "update",
+      args: ["update"],
+      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+    },
+    {
+      name: "config list",
+      args: ["config", "list"],
+      expect: { exit: 0, stdout: ["Configuration:", "auto_index", "ui_port"] },
+    },
+    {
+      name: "config get default",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["false"] },
+    },
+    {
+      name: "config set",
+      args: ["config", "set", "auto_index", "true"],
+      expect: { exit: 0, stdout: ["auto_index = true"] },
+    },
+    {
+      name: "config get stored value",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["true"] },
+    },
+    {
+      name: "config reset",
+      args: ["config", "reset", "auto_index"],
+      expect: { exit: 0, stdout: ["auto_index reset to default"] },
+    },
+    {
+      name: "config get reset value",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["false"] },
+    },
+    {
+      name: "config get unknown key",
+      args: ["config", "get", "unknown_key"],
+      expect: { exit: 1, stderr: ["error: unknown config key: unknown_key"] },
+    },
+    {
+      name: "config set unknown key",
+      args: ["config", "set", "unknown_key", "true"],
+      expect: { exit: 1, stderr: ["error: unknown config key: unknown_key"] },
+    },
+    {
+      name: "config set bad boolean",
+      args: ["config", "set", "ui_enabled", "maybe"],
+      expect: { exit: 1, stderr: ["ui_enabled must be true or false"] },
+    },
+    {
+      name: "config set bad port",
+      args: ["config", "set", "ui_port", "65536"],
+      expect: {
+        exit: 1,
+        stderr: ["ui_port must be a port between 1 and 65535"],
+      },
     },
     {
       name: "cli list_projects (empty)",
@@ -349,6 +472,18 @@ export function invocations(repo: string, project: string): Invocation[] {
       [],
       [`project: ${project}`, "Function", "Python"],
     ),
+    {
+      name: "cli search_graph with arguments from stdin",
+      args: ["cli", "search_graph"],
+      stdin: JSON.stringify(helperSearch),
+      expect: { exit: 0, stdout: ['["helper","Function"'] },
+    },
+    {
+      name: "cli search_graph with arguments from --args-file",
+      args: ["cli", "search_graph", "--args-file", "<SIDE>/home/args.json"],
+      seed: [{ path: "home/args.json", content: JSON.stringify(helperSearch) }],
+      expect: { exit: 0, stdout: ['["helper","Function"'] },
+    },
     // The hook stops at a wall-clock deadline (2 s by default) and prints
     // only a timeout notice; a slow cold start on one side then reads as a
     // difference. The maximum deadline keeps the output deterministic. With
@@ -367,6 +502,752 @@ export function invocations(repo: string, project: string): Invocation[] {
       mcp: mcpReadRequests(project),
       expect: { exit: 0 },
     },
+    ...allowRootCases(),
+    ...cliUsageCases(),
+    ...daemonCases(),
+    ...installCases(),
+    ...uninstallCases(),
+  ]
+}
+
+// Gives every case of a group the same scope, so the group runs in its own
+// home, cache and runtime directories.
+function scoped(
+  scope: string,
+  shared: Partial<Invocation>,
+  cases: Invocation[],
+): Invocation[] {
+  return cases.map((inv) => ({ ...shared, ...inv, scope }))
+}
+
+const ok = (...stdout: string[]): Expectation => ({ exit: 0, stdout })
+const fails = (...stderr: string[]): Expectation => ({ exit: 1, stderr })
+
+// `allow-root` keeps its records in the cache directory, so these cases
+// compare that tree too. /usr is one level below the root, which the policy
+// refuses as too broad on every POSIX system. An approval stores a hash of
+// the manifest, so the manifest names a directory outside the side root.
+function allowRootCases(): Invocation[] {
+  const allow = (name: string, args: string[], expect: Expectation) => ({
+    name: `allow-root ${name}`,
+    args: ["allow-root", ...args],
+    expect,
+  })
+  const recorded = (path: string) => ok(`allowed root recorded: ${path}`)
+  return scoped("allow-root", { trees: ["home", "cache"] }, [
+    {
+      ...allow("without arguments", [], {
+        exit: 1,
+        stdout: ["no allowed roots recorded"],
+        stderr: ["usage: mori allow-root"],
+      }),
+      seed: [
+        { path: "home/proj" },
+        { path: "home/lib" },
+        { path: "home/.ssh" },
+        { path: "home/file", content: "not a directory\n" },
+      ],
+    },
+    allow("--list (empty)", ["--list"], ok("no allowed roots recorded")),
+    allow("unknown option", ["--bogus"], fails("unknown option: --bogus")),
+    allow(
+      "missing path",
+      ["<SIDE>/home/missing"],
+      fails("error: cannot resolve path: "),
+    ),
+    allow(
+      "path that is a file",
+      ["<SIDE>/home/file"],
+      fails("error: not a directory: "),
+    ),
+    allow(
+      "two paths",
+      ["<SIDE>/home/proj", "<SIDE>/home/lib"],
+      fails("error: only one path may be given"),
+    ),
+    allow(
+      "project directory",
+      ["<SIDE>/home/proj"],
+      recorded("<SIDE>/home/proj"),
+    ),
+    allow(
+      "credential directory",
+      ["<SIDE>/home/.ssh"],
+      fails("re-run with --approve-sensitive"),
+    ),
+    allow(
+      "--approve-sensitive",
+      ["--approve-sensitive", "<SIDE>/home/.ssh"],
+      recorded("<SIDE>/home/.ssh"),
+    ),
+    allow("broad directory", ["/usr"], fails("re-run with --approve-broad")),
+    allow("--approve-broad", ["--approve-broad", "/usr"], recorded("/usr")),
+    allow(
+      "volume root",
+      ["--approve-broad", "--approve-sensitive", "/"],
+      fails("refused: path is a volume root"),
+    ),
+    allow(
+      "--approve-manifest without a manifest",
+      ["--approve-manifest", "<SIDE>/home/proj"],
+      fails("refused: no .cbmpathwhitelist in "),
+    ),
+    {
+      ...allow(
+        "--approve-manifest",
+        ["--approve-manifest", "<SIDE>/home/proj"],
+        ok("manifest approved for <SIDE>/home/proj"),
+      ),
+      seed: [{ path: "home/proj/.cbmpathwhitelist", content: "/usr/lib\n" }],
+    },
+    allow(
+      "--approve-manifest with a missing path",
+      ["--approve-manifest", "<SIDE>/home/missing"],
+      fails("error: cannot resolve path: "),
+    ),
+    allow(
+      "--list",
+      ["--list"],
+      ok("allowed roots:", "(approved) ", "(approved broad) /usr"),
+    ),
+  ])
+}
+
+// Argument handling of `cli` that needs no index. The unknown-tool cases
+// reach the daemon, which reports the tool as unknown.
+function cliUsageCases(): Invocation[] {
+  const cli = (name: string, args: string[], expect: Expectation) => ({
+    name: `cli ${name}`,
+    args: ["cli", ...args],
+    expect,
+  })
+  return scoped("cli-usage", {}, [
+    cli("--help", ["--help"], ok("Usage: mori cli")),
+    cli("without a tool", [], fails("Usage: mori cli")),
+    cli(
+      "--quiet with --progress",
+      ["--quiet", "--progress", "list_projects"],
+      fails("--quiet cannot be combined with --progress"),
+    ),
+    cli("unknown tool", ["no_such_tool"], fails("unknown tool: no_such_tool")),
+    cli(
+      "unknown tool --help",
+      ["no_such_tool", "--help"],
+      fails("error: unknown tool 'no_such_tool'"),
+    ),
+    cli(
+      "search_graph --help",
+      ["search_graph", "--help"],
+      ok("mori cli search_graph --args-file", "--name-pattern <string>"),
+    ),
+    cli(
+      "misspelled flag",
+      ["search_graph", "--name-patern", "x"],
+      fails("unknown flag --name-patern", "(did you mean --name-pattern?)"),
+    ),
+    cli(
+      "unknown flag",
+      ["search_graph", "--bogus-flag", "x"],
+      fails("unknown flag --bogus-flag for this tool \u2014 run"),
+    ),
+    cli(
+      "--args-file without a path",
+      ["search_graph", "--args-file"],
+      fails("error: --args-file requires a path argument"),
+    ),
+    cli(
+      "--args-file with a missing file",
+      ["search_graph", "--args-file", "<SIDE>/home/missing.json"],
+      fails("error: cannot read args file "),
+    ),
+    cli(
+      "raw JSON arguments",
+      ["search_graph", '{"project":"none"}'],
+      fails(
+        "warning: passing raw JSON to 'cli search_graph' is deprecated",
+        "project not found or not indexed",
+      ),
+    ),
+  ])
+}
+
+// One daemon per side, in the scope's own runtime directory. `daemon stop`
+// only asks the daemon to stop, so the case waits for the process to exit
+// before the next status. `daemon --help` prints the top-level help.
+function daemonCases(): Invocation[] {
+  const daemon = (name: string, args: string[], expect: Expectation) => ({
+    name: `daemon ${name}`,
+    args: ["daemon", ...args],
+    expect,
+  })
+  const usage = "usage: mori daemon <start|stop|status>"
+  const notRunning: Expectation = { exit: 1, stdout: ["daemon: not running"] }
+  return scoped("daemon", {}, [
+    daemon(
+      "--help",
+      ["--help"],
+      ok("Usage:", "mori daemon <start|stop|status>"),
+    ),
+    daemon("without a subcommand", [], fails(usage)),
+    daemon(
+      "unknown option",
+      ["status", "--bogus"],
+      fails("error: unknown daemon option: --bogus", usage),
+    ),
+    daemon(
+      "start with a bad port",
+      ["start", "--port=0"],
+      fails("error: --port requires a value between 1 and 65535"),
+    ),
+    daemon("status (not running)", ["status"], notRunning),
+    daemon(
+      "stop (not running)",
+      ["stop"],
+      ok("daemon: not running (nothing to stop)"),
+    ),
+    daemon("start", ["start"], ok("daemon: started (permanent, pid ")),
+    daemon(
+      "status (active)",
+      ["status"],
+      ok("daemon: active (permanent)", "  pid: ", "  build: "),
+    ),
+    daemon(
+      "start (already active)",
+      ["start"],
+      ok("daemon: already active (permanent, pid "),
+    ),
+    { ...daemon("stop", ["stop"], ok("daemon: stopping (pid ")), reap: true },
+    daemon("status (stopped)", ["status"], notRunning),
+  ])
+}
+
+// The installer looks for agent programs on PATH, so these cases run with an
+// empty PATH directory and find only what their seed puts under HOME.
+const NO_AGENTS_ON_PATH: Partial<Invocation> = {
+  env: { PATH: "<SIDE>/bin" },
+}
+
+// `install` registers the running binary with Claude Code and Codex when it
+// finds them. One scope has neither client, one has both, and one holds a
+// `mori-graph` entry that another program wrote.
+function installCases(): Invocation[] {
+  const install = (name: string, args: string[], expect: Expectation) => ({
+    name: `install ${name}`,
+    args: ["install", ...args],
+    expect,
+  })
+  const byHand =
+    "No Claude Code or Codex setup found. Register the server by hand:"
+  const dryRun = "(dry-run \u2014 no files were modified)"
+  const claude = "<SIDE>/home/.claude.json"
+  const codex = "<SIDE>/home/.codex/config.toml"
+  const registered = [
+    `  Claude Code: registered mori-graph in ${claude}`,
+    `  Codex: registered mori-graph in ${codex}`,
+  ]
+  const otherServer = { mcpServers: { other: { command: "other-server" } } }
+  const foreign = {
+    mcpServers: {
+      "mori-graph": { command: "/opt/elsewhere/mori", args: ["x"] },
+    },
+  }
+  return [
+    ...scoped("install-no-clients", NO_AGENTS_ON_PATH, [
+      {
+        ...install("without clients", [], ok(byHand)),
+        seed: [{ path: "bin" }],
+      },
+      install("--dry-run without clients", ["--dry-run"], ok(byHand, dryRun)),
+      install("--help", ["--help"], ok("usage: mori install [--dry-run]")),
+      install(
+        "unknown option",
+        ["--dry-run", "--bogus"],
+        fails("error: unknown install option: --bogus", "usage: mori install"),
+      ),
+      install(
+        "with ignored answer flags",
+        ["-y", "--yes", "-n", "--no"],
+        ok(byHand),
+      ),
+    ]),
+    ...scoped("install-clients", NO_AGENTS_ON_PATH, [
+      {
+        ...install(
+          "--dry-run",
+          ["--dry-run"],
+          ok(`  Claude Code: would register mori-graph in ${claude}`, dryRun),
+        ),
+        seed: [
+          { path: "bin" },
+          {
+            path: "home/.claude.json",
+            content: JSON.stringify(otherServer, null, 2) + "\n",
+            mode: 0o600,
+          },
+          {
+            path: "home/.codex/config.toml",
+            content:
+              'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n',
+            mode: 0o600,
+          },
+        ],
+      },
+      install("into Claude Code and Codex", [], ok(...registered)),
+      install("a second time", [], ok(...registered)),
+    ]),
+    ...scoped("install-new-files", NO_AGENTS_ON_PATH, [
+      {
+        ...install("creating both config files", [], ok(...registered)),
+        seed: [
+          { path: "bin" },
+          { path: "home/.claude/settings.json", content: "{}\n" },
+          { path: "home/.codex" },
+        ],
+      },
+    ]),
+    ...scoped("install-foreign", NO_AGENTS_ON_PATH, [
+      {
+        ...install("over an entry another program wrote", [], {
+          exit: 1,
+          stderr: [
+            `error: Claude Code: could not register mori-graph in ${claude}`,
+          ],
+        }),
+        seed: [
+          { path: "bin" },
+          {
+            path: "home/.claude.json",
+            content: JSON.stringify(foreign) + "\n",
+          },
+        ],
+      },
+    ]),
+  ]
+}
+
+const LEGACY_KEY = "codebase-memory-mcp"
+const LEGACY_BIN = `<SIDE>/home/.local/bin/${LEGACY_KEY}`
+
+// A scratch HOME as older codebase-memory-mcp installs left it, for every
+// client `uninstall` knows: the marker each client is detected by, its MCP
+// entry in the shape the installer wrote, managed instruction blocks, and
+// the old binary. Every config also holds an entry or text of the user's
+// own, which uninstall must keep. Skill files, agent profiles and hook
+// scripts are matched against the installer's full text, so the seed holds
+// edited copies, which uninstall keeps as well.
+export function legacyInstallSeed(): SeedEntry[] {
+  const seed: SeedEntry[] = []
+  const file = (path: string, content: string, mode?: number) =>
+    seed.push({ path: `home/${path}`, content, mode })
+  const json = (path: string, value: unknown) =>
+    file(path, JSON.stringify(value, null, 2) + "\n")
+  // An MCP config: our entry and another server's below `section`.
+  const mcp = (path: string, section: string[], entry: unknown) => {
+    const servers = { other: { command: "other-server" }, [LEGACY_KEY]: entry }
+    json(
+      path,
+      section.reduceRight<unknown>((inner, key) => ({ [key]: inner }), servers),
+    )
+  }
+  const instructions = (path: string) =>
+    file(
+      path,
+      "# My Notes\n\nKeep this line.\n\n" +
+        `<!-- ${LEGACY_KEY}:start -->\nUse the code graph first.\n` +
+        `<!-- ${LEGACY_KEY}:end -->\n\nAnd this one.\n`,
+    )
+  const skill = (dir: string) =>
+    file(`${dir}/codebase-memory/SKILL.md`, "# Edited by the user\n")
+  const tomlBlock = (extra = "") =>
+    `# >>> ${LEGACY_KEY} MCP >>>\n[mcp_servers.${LEGACY_KEY}]\n` +
+    `command = "${LEGACY_BIN}"\nargs = []\n${extra}` +
+    `# <<< ${LEGACY_KEY} MCP <<<\n`
+
+  const standard = { command: LEGACY_BIN, args: [] }
+  const typed = (type: string) => ({ ...standard, type })
+  const localArray = { command: [LEGACY_BIN], type: "local" }
+
+  file(`.local/bin/${LEGACY_KEY}`, "#!/bin/sh\nexit 0\n", 0o755)
+  file(".local/bin/install.sh", "#!/bin/sh\nexit 0\n", 0o755)
+  // Aider has no config directory; it is detected by its program.
+  file(".local/bin/aider", "#!/bin/sh\nexit 0\n", 0o755)
+
+  // Claude Code
+  mcp(".claude.json", ["mcpServers"], standard)
+  mcp(".claude/.mcp.json", ["mcpServers"], standard)
+  const hook = (command: string) => ({ type: "command", command })
+  json(".claude/settings.json", {
+    model: "opus",
+    hooks: {
+      PreToolUse: [
+        { matcher: "Bash", hooks: [hook("~/bin/my-own-hook")] },
+        {
+          matcher: "Grep|Glob|Bash",
+          hooks: [hook("~/.claude/hooks/cbm-code-discovery-gate")],
+        },
+      ],
+    },
+  })
+  skill(".claude/skills")
+  file(".claude/agents/codebase-memory.md", "# Edited by the user\n")
+
+  // Codex
+  file(
+    ".codex/config.toml",
+    'model = "gpt-5"\n\n' +
+      tomlBlock('env_vars = ["CBM_CACHE_DIR", "CBM_RUNTIME_DIR"]\n') +
+      '\n[mcp_servers.other]\ncommand = "other-server"\n',
+  )
+  instructions(".codex/AGENTS.md")
+  skill(".codex/skills")
+
+  // Gemini CLI and Antigravity share GEMINI.md.
+  mcp(".gemini/settings.json", ["mcpServers"], standard)
+  instructions(".gemini/GEMINI.md")
+  mcp(".gemini/config/mcp_config.json", ["mcpServers"], standard)
+  json(".gemini/antigravity-cli/settings.json", { hooks: {} })
+
+  // OpenCode
+  mcp(".config/opencode/opencode.json", ["mcp"], localArray)
+  instructions(".config/opencode/AGENTS.md")
+  skill(".config/opencode/skills")
+
+  // Aider
+  file(".aider.conf.yml", "read:\n  - <SIDE>/home/CONVENTIONS.md\n")
+  instructions("CONVENTIONS.md")
+
+  // Zed, OpenHands and Warp share ~/.agents/skills.
+  mcp(".config/zed/settings.json", ["context_servers"], standard)
+  instructions(".config/zed/AGENTS.md")
+  skill(".agents/skills")
+
+  // KiloCode, with the config of its VS Code extension era.
+  const kiloRules = "<SIDE>/home/.config/kilo/rules/codebase-memory-mcp.md"
+  json(".config/kilo/kilo.jsonc", {
+    instructions: ["~/notes.md", kiloRules],
+    mcp: { other: { command: ["other-server"] }, [LEGACY_KEY]: localArray },
+  })
+  instructions(".config/kilo/rules/codebase-memory-mcp.md")
+  mcp(
+    ".config/Code/User/globalStorage/kilocode.kilo-code/settings/" +
+      "mcp_settings.json",
+    ["mcpServers"],
+    standard,
+  )
+  instructions(".kilocode/rules/codebase-memory-mcp.md")
+
+  // VS Code and Copilot
+  mcp(".config/Code/User/mcp.json", ["servers"], typed("stdio"))
+  mcp(".copilot/mcp-config.json", ["mcpServers"], typed("local"))
+  instructions(".copilot/copilot-instructions.md")
+  skill(".copilot/skills")
+
+  // An entry under our name that starts another program is not ours.
+  mcp(".cursor/mcp.json", ["mcpServers"], {
+    command: "/opt/other/codebase-memory-mcp",
+    args: [],
+  })
+  skill(".cursor/skills")
+
+  mcp(".codeium/windsurf/mcp_config.json", ["mcpServers"], standard)
+  instructions(".codeium/windsurf/memories/global_rules.md")
+
+  // OpenClaw
+  mcp(".openclaw/openclaw.json", ["mcp", "servers"], standard)
+  instructions(".openclaw/workspace/AGENTS.md")
+  instructions(".openclaw/workspace/TOOLS.md")
+
+  mcp(".kiro/settings/mcp.json", ["mcpServers"], standard)
+  instructions(".kiro/steering/codebase-memory.md")
+  skill(".kiro/skills")
+
+  // Junie holds one entry per tool profile.
+  json(".junie/mcp/mcp.json", {
+    mcpServers: {
+      other: { command: "other-server" },
+      [LEGACY_KEY]: standard,
+      "codebase-memory-analysis": {
+        command: LEGACY_BIN,
+        args: ["--tool-profile=analysis"],
+      },
+      "codebase-memory-scout": {
+        command: LEGACY_BIN,
+        args: ["--tool-profile=scout"],
+      },
+    },
+  })
+  skill(".junie/skills")
+
+  file(
+    ".hermes/config.yaml",
+    "model: default\nmcp_servers:\n  other:\n    command: other-server\n" +
+      `  ${LEGACY_KEY}:\n    command: "${LEGACY_BIN}"\n`,
+  )
+  skill(".hermes/skills")
+
+  mcp(".openhands/mcp.json", ["mcpServers"], standard)
+
+  mcp(".augment/settings.json", ["mcpServers"], standard)
+  instructions(".augment/rules/codebase-memory.md")
+
+  // Cline, as a CLI and as an editor extension.
+  mcp(".cline/mcp.json", ["mcpServers"], standard)
+  instructions(".cline/rules/codebase-memory-mcp.md")
+  skill(".cline/skills")
+
+  seed.push({ path: "home/.warp" })
+
+  mcp(".qwen/settings.json", ["mcpServers"], standard)
+  instructions(".qwen/QWEN.md")
+  skill(".qwen/skills")
+
+  mcp(".factory/mcp.json", ["mcpServers"], typed("stdio"))
+  instructions(".factory/AGENTS.md")
+  skill(".factory/skills")
+
+  mcp(".config/crush/crush.json", ["mcp"], typed("stdio"))
+  instructions(".config/crush/codebase-memory.md")
+  instructions(".config/crush/CRUSH.md")
+
+  file(
+    ".config/goose/config.yaml",
+    "extensions:\n  other:\n    name: other\n    type: stdio\n" +
+      `  ${LEGACY_KEY}:\n    name: ${LEGACY_KEY}\n    type: stdio\n` +
+      `    cmd: "${LEGACY_BIN}"\n    args: []\n    enabled: true\n`,
+  )
+  instructions(".config/goose/.goosehints")
+
+  file(
+    ".vibe/config.toml",
+    'active_model = "devstral"\n\n[[mcp_servers]]\nname = "other"\n' +
+      'transport = "stdio"\ncommand = "other-server"\nargs = []\n\n' +
+      `[[mcp_servers]]\nname = "${LEGACY_KEY}"\ntransport = "stdio"\n` +
+      `command = "${LEGACY_BIN}"\nargs = []\n`,
+  )
+  instructions(".vibe/AGENTS.md")
+  skill(".vibe/skills")
+
+  file(".grok/config.toml", 'model = "grok"\n\n' + tomlBlock())
+  instructions(".grok/rules/codebase-memory.md")
+  skill(".grok/skills")
+
+  // The clients of the agent registry.
+  mcp(".qoder/settings.json", ["mcpServers"], standard)
+  skill(".qoder/skills")
+  mcp(".kimi-code/mcp.json", ["mcpServers"], standard)
+  instructions(".kimi-code/AGENTS.md")
+  skill(".kimi-code/skills")
+  mcp(".gitlab/duo/mcp.json", ["mcpServers"], typed("stdio"))
+  mcp(".rovodev/mcp.json", ["mcpServers"], {
+    ...standard,
+    transport: "stdio",
+  })
+  instructions(".rovodev/AGENTS.md")
+  skill(".rovodev/skills")
+  // Amp keeps the entry at the top level of a file beside its skill.
+  mcp(".config/agents/skills/codebase-memory/mcp.json", [], standard)
+  instructions(".config/amp/AGENTS.md")
+  skill(".config/agents/skills")
+  mcp(".config/devin/config.json", ["mcpServers"], standard)
+  instructions(".config/devin/AGENTS.md")
+  skill(".config/devin/skills")
+  // An entry the user added a key to is reported and kept.
+  mcp(".tabnine/mcp_servers.json", ["mcpServers"], {
+    ...standard,
+    env: { CBM_CACHE_DIR: "/data/cbm" },
+  })
+  file(
+    ".continue/config.yaml",
+    "name: local\nmcpServers:\n  - name: other\n    command: other-server\n" +
+      `  - name: ${LEGACY_KEY}\n    command: "${LEGACY_BIN}"\n    args: []\n`,
+  )
+  mcp(".aws/amazonq/default.json", ["mcpServers"], standard)
+  mcp(".codebuddy/.mcp.json", ["mcpServers"], standard)
+  instructions(".codebuddy/CODEBUDDY.md")
+  skill(".codebuddy/skills")
+  mcp(".bob/mcp.json", ["mcpServers"], standard)
+  mcp(".bob/mcp_settings.json", ["mcpServers"], standard)
+  instructions(".bob/rules/codebase-memory.md")
+  skill(".bob/skills")
+  mcp(".pochi/config.jsonc", ["mcp"], standard)
+  instructions(".pochi/README.pochi.md")
+  skill(".pochi/skills")
+  instructions(".pi/agent/AGENTS.md")
+  skill(".pi/agent/skills")
+  mcp(".omp/agent/mcp.json", ["mcpServers"], typed("stdio"))
+  skill(".omp/agent/skills")
+  mcp(".agentty/mcp.json", ["mcpServers"], standard)
+  skill(".agentty/skills")
+  return seed
+}
+
+// `uninstall` over the seeded HOME, one scope per flag set because each run
+// changes the files. The cache holds one project index and its ADR sidecar,
+// which only --delete-indexes removes, and the cache tree is compared too.
+function uninstallCases(): Invocation[] {
+  const uninstall = (name: string, args: string[], expect: Expectation) => ({
+    name: `uninstall ${name}`,
+    args: ["uninstall", ...args],
+    expect,
+  })
+  const seed: SeedEntry[] = [
+    { path: "bin" },
+    ...legacyInstallSeed(),
+    { path: "cache/work-project.db", content: "index\n" },
+    { path: "cache/work-project.db.adr.db", content: "decisions\n" },
+  ]
+  const shared = { ...NO_AGENTS_ON_PATH, trees: ["home", "cache"] }
+  const done = "Uninstall complete."
+  const dryRun = "(dry-run \u2014 no files were modified)"
+  const found = "Found 1 index(es):"
+  const kept = "Indexes kept in <SIDE>/cache."
+  const removedBinary = `Removed ${LEGACY_BIN}`
+  const preserved =
+    "  mcp: preserved modified or foreign entry in " +
+    "<SIDE>/home/.tabnine/mcp_servers.json"
+  // One line per client, so a client the seed stops reaching fails the case.
+  const clients = [
+    "\n  removed PreToolUse + SessionStart + SubagentStart hooks\n",
+    "Codex CLI: removed MCP config entry",
+    "Gemini CLI: removed MCP config + hooks + instructions",
+    "OpenCode: removed MCP config entry",
+    "Antigravity: removed MCP config entry",
+    "Aider: removed instructions + loader reference",
+    "Zed: removed MCP config entry",
+    "KiloCode: removed MCP config + instruction reference",
+    "VS Code: removed MCP config entry",
+    "Cursor: removed MCP config entry",
+    "Windsurf: removed MCP config entry",
+    "OpenClaw: removed MCP config entry",
+    "Kiro: removed MCP config entry",
+    "Junie: removed MCP config entry",
+    "Hermes: removed MCP config entry",
+    "OpenHands: removed MCP config entry",
+    "Augment/Auggie: removed MCP config entry",
+    "Cline: removed MCP config entry",
+    "Cline IDE: removed MCP config entry",
+    "\n  Warp skill: ",
+    "Qwen Code: removed MCP config entry",
+    "Copilot CLI: removed MCP config entry",
+    "Factory Droid: removed MCP config entry",
+    "Crush: removed MCP config entry",
+    "Goose: removed MCP config entry",
+    "Mistral Vibe: removed MCP config entry",
+    "Grok Build: removed MCP config entry",
+    ...[
+      "Qoder CLI",
+      "Kimi Code CLI",
+      "GitLab Duo CLI",
+      "Rovo Dev CLI",
+      "Amp",
+      "Devin CLI / Local",
+      "Tabnine",
+      "Continue / cn",
+      "Amazon Q Developer IDE",
+      "CodeBuddy Code CLI",
+      "IBM Bob IDE",
+      "IBM Bob Shell",
+      "Pochi",
+      "Pi",
+      "Oh My Pi (omp)",
+      "agentty",
+    ].map((name) => `\n${name}:\n`),
+  ]
+  const over = (scope: string, cases: Invocation[]) =>
+    scoped(
+      scope,
+      shared,
+      cases.map((inv, i) => (i === 0 ? { ...inv, seed } : inv)),
+    )
+  return [
+    ...scoped("uninstall-empty", shared, [
+      {
+        ...uninstall(
+          "--help",
+          ["--help"],
+          ok("Usage: mori uninstall [options]"),
+        ),
+        seed: [{ path: "bin" }],
+      },
+      uninstall(
+        "unknown option",
+        ["-y", "--bogus"],
+        fails("error: unknown uninstall option: --bogus"),
+      ),
+      uninstall(
+        "--dir without a path",
+        ["--dir"],
+        fails("error: --dir requires a non-empty path"),
+      ),
+      uninstall("-y with nothing installed", ["-y"], ok(done)),
+    ]),
+    ...over("uninstall-dry-run", [
+      uninstall(
+        "--dry-run",
+        ["--dry-run"],
+        ok(...clients, found, kept, done, dryRun),
+      ),
+      uninstall(
+        "--dry-run --delete-indexes",
+        ["--dry-run", "--delete-indexes"],
+        ok(found, "(dry-run \u2014 indexes would be deleted)", done, dryRun),
+      ),
+    ]),
+    ...over("uninstall-yes", [
+      uninstall(
+        "-y",
+        ["-y"],
+        ok(...clients, preserved, found, kept, removedBinary, done),
+      ),
+      uninstall("-y a second time", ["-y"], ok(found, kept, done)),
+    ]),
+    ...over("uninstall-no", [
+      uninstall("-n", ["-n"], ok(...clients, found, kept, removedBinary, done)),
+    ]),
+    ...over("uninstall-delete-indexes", [
+      uninstall(
+        "-y --delete-indexes",
+        ["-y", "--delete-indexes"],
+        ok(...clients, found, "Removed 1 index(es).", removedBinary, done),
+      ),
+    ]),
+    ...over("uninstall-no-delete-indexes", [
+      uninstall(
+        "-n --delete-indexes",
+        ["-n", "--delete-indexes"],
+        ok(found, "Removed 1 index(es).", removedBinary, done),
+      ),
+    ]),
+    ...scoped("uninstall-custom-dir", shared, [
+      {
+        ...uninstall(
+          "--dir",
+          ["-y", "--dir=<SIDE>/home/tools"],
+          ok(`Removed <SIDE>/home/tools/${LEGACY_KEY}`, done),
+        ),
+        seed: [
+          { path: "bin" },
+          { path: `home/tools/${LEGACY_KEY}`, content: "old\n", mode: 0o755 },
+          {
+            path: `home/.local/bin/${LEGACY_KEY}`,
+            content: "kept\n",
+            mode: 0o755,
+          },
+        ],
+      },
+    ]),
+    ...scoped("uninstall-errors", shared, [
+      {
+        ...uninstall("-y over a config that does not parse", ["-y"], {
+          exit: 1,
+          stdout: ["Uninstall finished with errors"],
+        }),
+        seed: [
+          { path: "bin" },
+          { path: "home/.cursor/mcp.json", content: '{ "mcpServers": [\n' },
+        ],
+      },
+    ]),
   ]
 }
 
@@ -392,10 +1273,11 @@ async function runOne(
   env: Record<string, string>,
 ): Promise<RunResult> {
   if (inv.mcp) return runMcp(side, inv, cwd, env)
-  const proc = Bun.spawn([side.bin, ...inv.args], {
+  const forSide = (text: string) => text.replaceAll(SIDE_TOKEN, side.root)
+  const proc = Bun.spawn([side.bin, ...inv.args.map(forSide)], {
     cwd,
     env,
-    stdin: inv.stdin === undefined ? "ignore" : new Blob([inv.stdin]),
+    stdin: inv.stdin === undefined ? "ignore" : new Blob([forSide(inv.stdin)]),
     stdout: "pipe",
     stderr: "pipe",
     timeout: TIMEOUT_MS,
@@ -537,13 +1419,101 @@ async function runMcp(
   }
 }
 
-async function makeSide(label: string, bin: string, scratch: string) {
-  const root = join(scratch, label)
+// Compare file modes, symlink targets and contents without following symlinks.
+async function homeTree(
+  root: string,
+  ctx: NormalizeContext,
+  relative = "",
+): Promise<string[]> {
+  const entries: string[] = []
+  for (const name of (await readdir(join(root, relative))).sort()) {
+    const path = join(relative, name)
+    const file = join(root, path)
+    const stat = await lstat(file)
+    const mode = (stat.mode & 0o7777).toString(8)
+    const label = normalize(path, ctx)
+    if (stat.isDirectory()) {
+      entries.push(`directory ${mode} ${label}`)
+      entries.push(...(await homeTree(root, ctx, path)))
+    } else if (stat.isSymbolicLink()) {
+      entries.push(
+        `symlink ${mode} ${label} ${normalize(await readlink(file), ctx)}`,
+      )
+    } else if (stat.isFile()) {
+      const bytes = await readFile(file)
+      let contents: string
+      try {
+        contents = JSON.stringify(
+          normalize(
+            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+              bytes,
+            ),
+            ctx,
+          ),
+        )
+      } catch {
+        contents = `base64:${bytes.toString("base64")}`
+      }
+      entries.push(`file ${mode} ${label} ${contents}`)
+    } else {
+      entries.push(`special ${stat.mode.toString(8)} ${label}`)
+    }
+  }
+  return entries
+}
+
+async function makeSide(label: string, bin: string, root: string) {
   for (const sub of ["home", "cache", "rt"]) {
     await mkdir(join(root, sub), { recursive: true, mode: 0o700 })
   }
   return { label, bin: resolve(bin), root }
 }
+
+async function writeSeed(side: Side, seed: SeedEntry[]): Promise<void> {
+  for (const entry of seed) {
+    const path = join(side.root, entry.path)
+    if (entry.content === undefined) {
+      await mkdir(path, { recursive: true, mode: entry.mode ?? 0o755 })
+      continue
+    }
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, entry.content.replaceAll(SIDE_TOKEN, side.root), {
+      mode: entry.mode ?? 0o644,
+    })
+  }
+}
+
+// The process ids a daemon command printed.
+export function daemonPids(output: string): number[] {
+  return [...output.matchAll(PID)].map((m) => Number(m[0].replace(/\D+/, "")))
+}
+
+// True while `pid` runs the executable `bin`. The check on the executable
+// keeps a recycled process id from being mistaken for our daemon.
+function runsBinary(pid: number, bin: string): boolean {
+  const ps = Bun.spawnSync(["ps", "-p", String(pid), "-o", "args="])
+  return ps.exitCode === 0 && ps.stdout.toString().trimStart().startsWith(bin)
+}
+
+// Waits for the daemons to exit, then kills the ones that did not. Returns
+// the process ids it had to kill.
+export async function reapDaemons(
+  pids: Iterable<number>,
+  bin: string,
+  waitMs: number,
+): Promise<number[]> {
+  const killed: number[] = []
+  for (const pid of pids) {
+    const deadline = Date.now() + waitMs
+    while (runsBinary(pid, bin) && Date.now() < deadline) await Bun.sleep(100)
+    if (!runsBinary(pid, bin)) continue
+    process.kill(pid, "SIGKILL")
+    killed.push(pid)
+  }
+  return killed
+}
+
+const DAEMON_EXIT_MS = 15_000
 
 export interface ParityOptions {
   mori: string
@@ -551,38 +1521,75 @@ export interface ParityOptions {
   fixture: string
   keep?: boolean
   log?: (line: string) => void
+  // The command list. Default: `invocations`.
+  cases?: typeof invocations
 }
 
 export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
   const log = opts.log ?? (() => {})
-  // Canonical, because the binaries name projects after the resolved repo
-  // path: on macOS /tmp is a symlink to /private/tmp.
-  const scratch = await realpath(await mkdtemp("/tmp/mori-bin-"))
+  // The binaries name projects after the resolved repo path.
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "mori-bin-")))
+  // Scope name to its two sides; "" is the default scope.
+  const scopes = new Map<string, Side[]>()
+  // Side root to the daemons its commands reported.
+  const daemons = new Map<string, Set<number>>()
+  const bins = [
+    ["c", opts.c],
+    ["rs", opts.mori],
+  ] as const
   try {
     const repo = join(scratch, "repo")
     await cp(opts.fixture, repo, { recursive: true })
-    const sides = [
-      await makeSide("c", opts.c, scratch),
-      await makeSide("rs", opts.mori, scratch),
-    ]
     const path = process.env.PATH ?? "/usr/bin:/bin"
     const results: Comparison[] = []
-    for (const inv of invocations(repo, projectName(repo))) {
+    for (const inv of (opts.cases ?? invocations)(repo, projectName(repo))) {
+      const scope = inv.scope ?? ""
+      if (!scopes.has(scope)) {
+        // A short numbered directory keeps the runtime socket path short.
+        const suffix = scope ? String(scopes.size) : ""
+        const sides: Side[] = []
+        for (const [label, bin] of bins) {
+          sides.push(await makeSide(label, bin, join(scratch, label + suffix)))
+        }
+        scopes.set(scope, sides)
+      }
       const outs: string[] = []
       const failures: string[] = []
-      for (const side of sides) {
-        const env = { ...sideEnv(side, path), ...inv.env }
+      for (const side of scopes.get(scope)!) {
+        await writeSeed(side, inv.seed ?? [])
+        const env = sideEnv(side, path)
+        for (const [key, value] of Object.entries(inv.env ?? {})) {
+          env[key] = value.replaceAll(SIDE_TOKEN, side.root)
+        }
         const raw = await runOne(side, inv, repo, env)
-        for (const reason of checkExpectation(raw, inv.expect)) {
+        const needles = (texts?: string[]) =>
+          texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
+        const expect = {
+          exit: inv.expect.exit,
+          stdout: needles(inv.expect.stdout),
+          stderr: needles(inv.expect.stderr),
+        }
+        for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
         }
-        outs.push(
-          normalize(formatResult(raw), {
-            bin: side.bin,
-            scratch,
-            sideRoot: side.root,
-          }),
-        )
+        if (inv.args[0] === "daemon") {
+          const known = daemons.get(side.root) ?? new Set()
+          for (const pid of daemonPids(raw.stdout)) known.add(pid)
+          daemons.set(side.root, known)
+        }
+        if (inv.reap) {
+          const pids = daemons.get(side.root) ?? []
+          for (const pid of await reapDaemons(pids, side.bin, DAEMON_EXIT_MS)) {
+            failures.push(`${side.label}: daemon ${pid} still ran; killed`)
+          }
+        }
+        const ctx = { bin: side.bin, scratch, sideRoot: side.root }
+        const trees: string[] = []
+        for (const tree of inv.trees ?? ["home"]) {
+          trees.push(`--- ${tree}`)
+          trees.push(...(await homeTree(join(side.root, tree), ctx)))
+        }
+        outs.push([normalize(formatResult(raw), ctx), ...trees].join("\n"))
       }
       const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
       results.push(cmp)
@@ -594,6 +1601,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
     }
     return results
   } finally {
+    // A run that stopped early must not leave a daemon behind.
+    for (const sides of scopes.values()) {
+      for (const side of sides) {
+        await reapDaemons(daemons.get(side.root) ?? [], side.bin, 0)
+      }
+    }
     if (opts.keep) log(`kept ${scratch}`)
     else await rm(scratch, { recursive: true, force: true })
   }
@@ -614,10 +1627,17 @@ export function parseArgs(argv: string[], root: string): ParityOptions {
     else if (arg === "--c") opts.c = value()
     else if (arg === "--fixture") opts.fixture = value()
     else if (arg === "--keep") opts.keep = true
-    else throw new Error(`unknown argument '${arg}'`)
+    else if (arg === "--only") {
+      const text = value()
+      opts.cases = (repo, project) =>
+        invocations(repo, project).filter((inv) => inv.name.includes(text))
+    } else throw new Error(`unknown argument '${arg}'`)
   }
   if (!opts.mori || !opts.c) {
-    throw new Error("usage: cli-parity.ts --mori PATH --c PATH [--fixture DIR]")
+    throw new Error(
+      "usage: cli-parity.ts --mori PATH --c PATH [--fixture DIR] [--keep] " +
+        "[--only TEXT]",
+    )
   }
   return opts as ParityOptions
 }

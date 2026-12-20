@@ -1,12 +1,9 @@
-use crate::ffi_output;
-
 use super::*;
 use std::{
     ffi::{OsStr, c_int},
     fs::{self, Metadata, OpenOptions},
-    mem::MaybeUninit,
     os::{
-        fd::{AsRawFd, FromRawFd, IntoRawFd},
+        fd::{AsRawFd, IntoRawFd},
         unix::{
             ffi::OsStrExt,
             fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -70,82 +67,33 @@ impl Snapshot {
     }
 }
 
-// Shared config_edit_path.h ABI. The helper also owns the per-thread opt-in
-// scope used by the other native configuration editors.
-#[repr(C)]
-struct EditTarget {
-    status: c_int,
-    dirfd: c_int,
-    fd: c_int,
-    base: [c_char; 256],
-    path: [c_char; 4096],
-}
+use crate::clients::{EditTarget, config_edit_target_open};
 
-unsafe extern "C" {
-    fn cbm_config_edit_target_open(
-        path: *const c_char,
-        out: *mut EditTarget,
-    ) -> c_int;
-    fn cbm_config_edit_target_close(target: *mut EditTarget);
-    fn cbm_config_edit_target_create_temp(
-        target: *const EditTarget,
-        name: *const c_char,
-        mode: libc::c_uint,
-    ) -> c_int;
-    fn cbm_config_edit_target_commit(
-        target: *const EditTarget,
-        name: *const c_char,
-    ) -> c_int;
-    fn cbm_config_edit_target_unlink(
-        target: *const EditTarget,
-        name: *const c_char,
-    ) -> c_int;
+pub(super) struct Target {
+    resolved: EditTarget,
+    path: CString,
 }
-
-pub(super) struct Target(EditTarget);
 
 impl Target {
     pub(super) fn open(path: &CStr) -> Result<Self> {
-        let mut out = MaybeUninit::zeroed();
-        require(
-            unsafe {
-                cbm_config_edit_target_open(
-                    ffi_output::c_str(path),
-                    out.as_mut_ptr(),
-                )
-            } >= 0,
-        )?;
-        Ok(Self(unsafe { out.assume_init() }))
-    }
-
-    fn native(&self) -> *const EditTarget {
-        // The zero-initialized arrays and scalar fields have no padding.
-        unsafe { ffi_output::written(&self.0, 1) };
-        &self.0
+        let resolved = config_edit_target_open(os_path(path)).map_err(|_| ())?;
+        let (EditTarget::Direct(real) | EditTarget::Followed { path: real, .. }) =
+            &resolved;
+        let path = CString::new(real.as_os_str().as_bytes()).map_err(|_| ())?;
+        Ok(Self { resolved, path })
     }
 
     pub(super) fn path(&self) -> &CStr {
-        unsafe { CStr::from_ptr(self.0.path.as_ptr()) }
+        &self.path
     }
 
     fn followed(&self) -> bool {
-        self.0.status == 1
+        matches!(self.resolved, EditTarget::Followed { .. })
     }
 
     pub(super) fn create(&self, temp: &CStr) -> io::Result<File> {
         if self.followed() {
-            let name = base_name(temp);
-            let fd = unsafe {
-                cbm_config_edit_target_create_temp(
-                    self.native(),
-                    ffi_output::c_str(name),
-                    PRIVATE_MODE,
-                )
-            };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            return Ok(unsafe { File::from_raw_fd(fd) });
+            return self.resolved.create_temp(base_name(temp), PRIVATE_MODE);
         }
         OpenOptions::new()
             .write(true)
@@ -157,12 +105,7 @@ impl Target {
 
     pub(super) fn discard(&self, temp: &CStr) {
         if self.followed() {
-            unsafe {
-                cbm_config_edit_target_unlink(
-                    self.native(),
-                    ffi_output::c_str(base_name(temp)),
-                )
-            };
+            let _ = self.resolved.unlink(base_name(temp));
         } else {
             let _ = fs::remove_file(os_path(temp));
         }
@@ -170,14 +113,7 @@ impl Target {
 
     pub(super) fn replace(&self, temp: &CStr, exists: bool) -> Result<()> {
         if self.followed() {
-            return require(
-                unsafe {
-                    cbm_config_edit_target_commit(
-                        self.native(),
-                        ffi_output::c_str(base_name(temp)),
-                    )
-                } == 0,
-            );
+            return self.resolved.commit(base_name(temp)).map_err(|_| ());
         }
         let path = os_path(self.path());
         let temp = os_path(temp);
@@ -202,23 +138,10 @@ impl Target {
     }
 }
 
-impl Drop for Target {
-    fn drop(&mut self) {
-        unsafe {
-            ffi_output::written(&self.0, 1);
-            cbm_config_edit_target_close(&mut self.0)
-        };
-    }
-}
-
-fn base_name(path: &CStr) -> &CStr {
-    let start = path
-        .to_bytes()
-        .iter()
-        .rposition(|&b| b == b'/')
-        .map_or(0, |i| i + 1);
-    CStr::from_bytes_with_nul(&path.to_bytes_with_nul()[start..])
-        .expect("suffix of a C string")
+fn base_name(path: &CStr) -> &OsStr {
+    let bytes = path.to_bytes();
+    let start = bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    OsStr::from_bytes(&bytes[start..])
 }
 
 fn os_path(path: &CStr) -> &Path {
@@ -234,19 +157,17 @@ pub(crate) fn absent(path: &CStr) -> bool {
 }
 
 pub(super) fn open_read(path: &CStr) -> Result<Option<File>> {
-    let mut target = Target::open(path)?;
-    if target.followed() {
-        let fd = std::mem::replace(&mut target.0.fd, -1);
-        require(fd >= 0)?;
-        return Ok(Some(unsafe { File::from_raw_fd(fd) }));
+    let target = Target::open(path)?;
+    if let EditTarget::Followed { file, .. } = target.resolved {
+        return Ok(Some(file));
     }
     match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(os_path(target.path()))
+        .open(os_path(&target.path))
     {
         Ok(file) => Ok(Some(file)),
-        Err(err) if missing(&err) && absent(target.path()) => Ok(None),
+        Err(err) if missing(&err) && absent(&target.path) => Ok(None),
         Err(_) => Err(()),
     }
 }
@@ -329,7 +250,8 @@ impl Lock {
             Err(_) => return Err(()),
         };
         let identity = lock_identity(file.metadata().map_err(|_| ())?)?;
-        hooks::LOCK_POSTCREATE.run(&path);
+        #[cfg(test)]
+        hooks::run(hooks::Phase::LockPostcreate, &path);
         flock(&file, libc::LOCK_EX | libc::LOCK_NB)?;
         let lock = Self {
             path,
