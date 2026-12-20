@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use super::help;
 
-struct Stream(*mut libc::FILE);
+pub(super) struct Stream(pub(super) *mut libc::FILE);
 
 impl Write for Stream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -204,7 +204,7 @@ unsafe extern "C" fn cbm_rust_allow_root(
     0
 }
 
-fn c_bytes(buffer: &[u8]) -> &[u8] {
+pub(super) fn c_bytes(buffer: &[u8]) -> &[u8] {
     CStr::from_bytes_until_nul(buffer).map_or(&[], CStr::to_bytes)
 }
 

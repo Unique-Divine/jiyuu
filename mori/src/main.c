@@ -1080,7 +1080,7 @@ static void main_conflict_remedy_probe(const cbm_daemon_ipc_endpoint_t *endpoint
  * manual binary swap therefore self-heals exactly like the ephemeral
  * lifecycle used to, instead of deadlocking behind the pinned daemon. Same-
  * or newer-build daemons and dev builds are never auto-drained. */
-static cbm_daemon_bootstrap_status_t main_client_bootstrap_with_upgrade(
+cbm_daemon_bootstrap_status_t cbm_entry_client_bootstrap_with_upgrade(
     const cbm_daemon_bootstrap_config_t *config, cbm_daemon_bootstrap_result_t *result,
     bool report_lifecycle) {
     cbm_daemon_bootstrap_status_t status = cbm_daemon_bootstrap_execute(config, result);
@@ -1151,7 +1151,7 @@ static char *main_local_cli_daemon_execute(const char *tool_name, const char *ar
     };
     cbm_daemon_bootstrap_result_t bootstrap;
     cbm_daemon_bootstrap_status_t status =
-        main_client_bootstrap_with_upgrade(&config, &bootstrap, !quiet_requested);
+        cbm_entry_client_bootstrap_with_upgrade(&config, &bootstrap, !quiet_requested);
     cbm_daemon_ipc_endpoint_free(endpoint);
     if (status != CBM_DAEMON_BOOTSTRAP_CONNECTED || !bootstrap.client) {
         (void)fprintf(stderr, "error: %s\n",
@@ -1332,289 +1332,17 @@ enum {
     MAIN_DAEMON_CTL_UI_RESPONSE_CAP = 4096,
 };
 
-static void main_daemon_ctl_print_clients(const uint32_t *pids, uint8_t count, uint16_t committed) {
-    printf("  committed clients: %u\n", (unsigned)committed);
-    for (uint8_t index = 0; index < count; index++) {
-        printf("    - pid %lu\n", (unsigned long)pids[index]);
-    }
-    if (committed > count) {
-        printf("    - (%u more not listed)\n", (unsigned)(committed - count));
-    }
-}
-
-#ifdef _WIN32
-typedef SOCKET main_daemon_ctl_socket_t;
-#define MAIN_DAEMON_CTL_BAD_SOCKET INVALID_SOCKET
-#define main_daemon_ctl_socket_close closesocket
-#else
-typedef int main_daemon_ctl_socket_t;
-#define MAIN_DAEMON_CTL_BAD_SOCKET (-1)
-#define main_daemon_ctl_socket_close close
-#endif
-
-#ifdef _WIN32
-static bool main_daemon_ctl_socket_runtime_ready(void) {
-    /* main is single-threaded along this path. As in the HTTP listener, keep
-     * Winsock initialized for the short remaining lifetime of this process. */
-    static bool attempted = false;
-    static bool ready = false;
-    if (!attempted) {
-        attempted = true;
-        WSADATA winsock;
-        ready = WSAStartup(MAKEWORD(2, 2), &winsock) == 0;
-    }
-    return ready;
-}
-#endif
-
-static bool main_daemon_ctl_socket_set_nonblocking(main_daemon_ctl_socket_t socket_handle) {
-#ifdef _WIN32
-    u_long enabled = 1;
-    return ioctlsocket(socket_handle, FIONBIO, &enabled) == 0;
-#else
-    int flags = fcntl(socket_handle, F_GETFL, 0);
-    return flags >= 0 && fcntl(socket_handle, F_SETFL, flags | O_NONBLOCK) == 0;
-#endif
-}
-
-static bool main_daemon_ctl_socket_would_block(void) {
-#ifdef _WIN32
-    int error = WSAGetLastError();
-    return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEALREADY ||
-           error == WSAEINTR;
-#else
-    return errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-#endif
-}
-
-/* 1 = requested readiness, 0 = timeout/interruption, -1 = socket error. */
-static int main_daemon_ctl_socket_wait(main_daemon_ctl_socket_t socket_handle, bool writing,
-                                       int timeout_ms) {
-#ifdef _WIN32
-    fd_set ready;
-    fd_set errors;
-    FD_ZERO(&ready);
-    FD_ZERO(&errors);
-    FD_SET(socket_handle, &ready);
-    FD_SET(socket_handle, &errors);
-    struct timeval timeout = {
-        .tv_sec = timeout_ms / 1000,
-        .tv_usec = (timeout_ms % 1000) * 1000,
-    };
-    int result = select(0, writing ? NULL : &ready, writing ? &ready : NULL, &errors, &timeout);
-    if (result <= 0) {
-        return result < 0 ? -1 : 0;
-    }
-    return FD_ISSET(socket_handle, &errors) ? -1 : 1;
-#else
-    struct pollfd descriptor = {
-        .fd = socket_handle,
-        .events = writing ? POLLOUT : POLLIN,
-        .revents = 0,
-    };
-    int result = poll(&descriptor, 1, timeout_ms);
-    if (result < 0) {
-        return errno == EINTR ? 0 : -1;
-    }
-    if (result == 0) {
-        return 0;
-    }
-    return (descriptor.revents & descriptor.events) != 0 ? 1 : -1;
-#endif
-}
-
-static int main_daemon_ctl_socket_remaining_ms(uint64_t deadline_ms) {
-    uint64_t now_ms = cbm_now_ms();
-    if (now_ms >= deadline_ms) {
-        return 0;
-    }
-    uint64_t remaining = deadline_ms - now_ms;
-    return remaining > (uint64_t)INT_MAX ? INT_MAX : (int)remaining;
-}
-
-static bool main_daemon_ctl_socket_connected(main_daemon_ctl_socket_t socket_handle, int port,
-                                             uint64_t deadline_ms) {
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_port = htons((unsigned short)port);
-    address.sin_addr.s_addr = htonl(0x7F000001U);
-    if (connect(socket_handle, (const struct sockaddr *)&address, sizeof(address)) == 0) {
-        return true;
-    }
-    if (!main_daemon_ctl_socket_would_block()) {
-        return false;
-    }
-    int remaining = main_daemon_ctl_socket_remaining_ms(deadline_ms);
-    if (remaining <= 0 || main_daemon_ctl_socket_wait(socket_handle, true, remaining) != 1) {
-        return false;
-    }
-    int socket_error = 0;
-#ifdef _WIN32
-    int socket_error_size = (int)sizeof(socket_error);
-    return getsockopt(socket_handle, SOL_SOCKET, SO_ERROR, (char *)&socket_error,
-                      &socket_error_size) == 0 &&
-           socket_error == 0;
-#else
-    socklen_t socket_error_size = sizeof(socket_error);
-    return getsockopt(socket_handle, SOL_SOCKET, SO_ERROR, &socket_error, &socket_error_size) ==
-               0 &&
-           socket_error == 0;
-#endif
-}
-
-static int main_daemon_ctl_socket_send(main_daemon_ctl_socket_t socket_handle, const char *data,
-                                       size_t length) {
-#ifdef _WIN32
-    return send(socket_handle, data, (int)length, 0);
-#else
-#ifdef MSG_NOSIGNAL
-    return (int)send(socket_handle, data, length, MSG_NOSIGNAL);
-#else
-    return (int)send(socket_handle, data, length, 0);
-#endif
-#endif
-}
-
-static int main_daemon_ctl_socket_receive(main_daemon_ctl_socket_t socket_handle, char *data,
-                                          size_t capacity) {
-#ifdef _WIN32
-    return recv(socket_handle, data, (int)capacity, 0);
-#else
-    return (int)recv(socket_handle, data, capacity, 0);
-#endif
-}
-
 typedef struct {
     char challenge_hex[CBM_SHA256_HEX_LEN + 1U];
     char proof_hex[CBM_SHA256_HEX_LEN + 1U];
 } main_daemon_ctl_ui_readiness_t;
 
-static void main_daemon_ctl_hex_encode(const uint8_t bytes[CBM_SHA256_DIGEST_LEN],
-                                       char out[CBM_SHA256_HEX_LEN + 1U]) {
-    static const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
-        out[i * 2U] = hex[bytes[i] >> 4];
-        out[i * 2U + 1U] = hex[bytes[i] & 0x0fU];
-    }
-    out[CBM_SHA256_HEX_LEN] = '\0';
-}
-
-static bool main_daemon_ctl_ui_readiness_prepare(cbm_daemon_runtime_client_t *client,
-                                                 main_daemon_ctl_ui_readiness_t *readiness) {
-    uint8_t challenge[CBM_SHA256_DIGEST_LEN] = {0};
-    uint8_t proof[CBM_SHA256_DIGEST_LEN] = {0};
-    if (!client || !readiness) {
-        return false;
-    }
-    cbm_secure_zero(readiness, sizeof(*readiness));
-    bool prepared = cbm_secure_random(challenge, sizeof(challenge)) &&
-                    cbm_daemon_application_client_ui_readiness_proof(client, challenge, proof,
-                                                                     MAIN_CONNECT_TIMEOUT_MS) ==
-                        CBM_DAEMON_RUNTIME_APPLICATION_OK;
-    if (prepared) {
-        main_daemon_ctl_hex_encode(challenge, readiness->challenge_hex);
-        main_daemon_ctl_hex_encode(proof, readiness->proof_hex);
-    }
-    cbm_secure_zero(challenge, sizeof(challenge));
-    cbm_secure_zero(proof, sizeof(proof));
-    return prepared;
-}
-
-static bool main_daemon_ctl_constant_time_equal(const char *left, const char *right,
-                                                size_t length) {
-    unsigned char difference = 0;
-    for (size_t index = 0; index < length; index++) {
-        difference |= (unsigned char)left[index] ^ (unsigned char)right[index];
-    }
-    return difference == 0;
-}
-
-/* Bind HTTP readiness to the exact daemon generation already authenticated by
- * local IPC. The public challenge is safe to expose; a foreign listener cannot
- * compute the expected HMAC because the generation secret never leaves the
- * daemon's application and HTTP server instances. */
-static bool main_daemon_ctl_ui_endpoint_ready(int port,
-                                              const main_daemon_ctl_ui_readiness_t *readiness,
-                                              uint32_t timeout_ms) {
-    if (port <= 0 || port >= MAIN_MAX_PORT || !readiness || timeout_ms == 0) {
-        return false;
-    }
-#ifdef _WIN32
-    if (!main_daemon_ctl_socket_runtime_ready()) {
-        return false;
-    }
-#endif
-    main_daemon_ctl_socket_t socket_handle = socket(AF_INET, SOCK_STREAM, 0);
-    if (socket_handle == MAIN_DAEMON_CTL_BAD_SOCKET ||
-        !main_daemon_ctl_socket_set_nonblocking(socket_handle)) {
-        if (socket_handle != MAIN_DAEMON_CTL_BAD_SOCKET) {
-            (void)main_daemon_ctl_socket_close(socket_handle);
-        }
-        return false;
-    }
-#if !defined(_WIN32) && defined(SO_NOSIGPIPE)
-    int no_sigpipe = 1;
-    (void)setsockopt(socket_handle, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
-#endif
-
-    uint64_t deadline_ms = main_deadline_after(timeout_ms);
-    bool ready = main_daemon_ctl_socket_connected(socket_handle, port, deadline_ms);
-    char request[384];
-    int request_length = snprintf(request, sizeof(request),
-                                  "GET /__cbm/ui-readiness?challenge=%s HTTP/1.1\r\n"
-                                  "Host: 127.0.0.1:%d\r\nAccept: text/plain\r\n"
-                                  "Connection: close\r\n\r\n",
-                                  readiness->challenge_hex, port);
-    if (request_length <= 0 || request_length >= (int)sizeof(request)) {
-        ready = false;
-    }
-    size_t sent = 0;
-    while (ready && sent < (size_t)request_length) {
-        int remaining = main_daemon_ctl_socket_remaining_ms(deadline_ms);
-        if (remaining <= 0 || main_daemon_ctl_socket_wait(socket_handle, true, remaining) != 1) {
-            ready = false;
-            break;
-        }
-        int count = main_daemon_ctl_socket_send(socket_handle, request + sent,
-                                                (size_t)request_length - sent);
-        if (count > 0) {
-            sent += (size_t)count;
-        } else if (count == 0 || !main_daemon_ctl_socket_would_block()) {
-            ready = false;
-        }
-    }
-
-    char response[MAIN_DAEMON_CTL_UI_RESPONSE_CAP] = {0};
-    size_t received = 0;
-    while (ready && received + 1U < sizeof(response)) {
-        int remaining = main_daemon_ctl_socket_remaining_ms(deadline_ms);
-        if (remaining <= 0 || main_daemon_ctl_socket_wait(socket_handle, false, remaining) != 1) {
-            ready = false;
-            break;
-        }
-        int count = main_daemon_ctl_socket_receive(socket_handle, response + received,
-                                                   sizeof(response) - received - 1U);
-        if (count > 0) {
-            received += (size_t)count;
-            response[received] = '\0';
-        } else if (count == 0 || !main_daemon_ctl_socket_would_block()) {
-            break;
-        }
-    }
-    if (received + 1U >= sizeof(response)) {
-        response[sizeof(response) - 1U] = '\0';
-    }
-    char *body = strstr(response, "\r\n\r\n");
-    body = body ? body + 4 : NULL;
-    ready = ready && received > 0U && strncmp(response, "HTTP/1.1 200 ", 13) == 0 &&
-            strstr(response, "\r\nContent-Type: text/plain; charset=utf-8\r\n") != NULL &&
-            strstr(response, "\r\nCache-Control: no-store\r\n") != NULL && body &&
-            strlen(body) == CBM_SHA256_HEX_LEN &&
-            main_daemon_ctl_constant_time_equal(body, readiness->proof_hex, CBM_SHA256_HEX_LEN);
-    (void)main_daemon_ctl_socket_close(socket_handle);
-    return ready;
-}
+extern bool cbm_rust_ui_readiness_prepare(cbm_daemon_runtime_client_t *client,
+                                          main_daemon_ctl_ui_readiness_t *readiness);
+#define main_daemon_ctl_ui_readiness_prepare cbm_rust_ui_readiness_prepare
+extern bool cbm_rust_wait_for_ui(int port, const main_daemon_ctl_ui_readiness_t *readiness,
+                                  uint32_t timeout_ms);
+#define main_daemon_ctl_wait_for_ui cbm_rust_wait_for_ui
 
 static uint32_t main_daemon_ctl_ui_ready_timeout_ms(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1632,46 +1360,6 @@ static uint32_t main_daemon_ctl_ui_ready_timeout_ms(void) {
     }
 #endif
     return MAIN_DAEMON_CTL_UI_READY_TIMEOUT_MS;
-}
-
-static bool main_daemon_ctl_wait_for_ui(int port, const main_daemon_ctl_ui_readiness_t *readiness,
-                                        uint32_t timeout_ms) {
-    uint64_t deadline_ms = main_deadline_after(timeout_ms);
-    for (;;) {
-        uint64_t now_ms = cbm_now_ms();
-        if (now_ms >= deadline_ms) {
-            return false;
-        }
-        uint64_t remaining = deadline_ms - now_ms;
-        uint32_t attempt_ms = remaining > MAIN_DAEMON_CTL_UI_PROBE_TIMEOUT_MS
-                                  ? MAIN_DAEMON_CTL_UI_PROBE_TIMEOUT_MS
-                                  : (uint32_t)remaining;
-        if (main_daemon_ctl_ui_endpoint_ready(port, readiness, attempt_ms)) {
-            return true;
-        }
-        if (cbm_now_ms() >= deadline_ms) {
-            return false;
-        }
-        cbm_usleep(MAIN_DAEMON_CTL_UI_PROBE_INTERVAL_US);
-    }
-}
-
-static int main_daemon_ctl_finish_ui_open(cbm_daemon_runtime_client_t **client_io, int port,
-                                          bool open_browser);
-
-static void main_daemon_ctl_print_ui_configuration(void) {
-    if (!(CBM_EMBEDDED_FILE_COUNT > 0)) {
-        return;
-    }
-    cbm_ui_config_t ui_config;
-    cbm_ui_config_load(&ui_config);
-    if (ui_config.ui_enabled) {
-        printf("  ui: configured at http://127.0.0.1:%d (readiness not checked; "
-               "`daemon start --open` verifies it)\n",
-               ui_config.ui_port);
-    } else {
-        printf("  ui: disabled (enable with `config set ui_enabled true`)\n");
-    }
 }
 
 static void main_daemon_ctl_open_browser(int port) {
@@ -1716,7 +1404,7 @@ static void main_daemon_ctl_open_browser(int port) {
  * for real needs a machine loaded enough to miss a bounded handshake, which is
  * not a state a test can ask for; it is COMPILED OUT of ordinary builds (see
  * TEST_SEAMS in Makefile.cbm). */
-static bool main_daemon_ctl_apply_ui_config(cbm_daemon_runtime_client_t *client,
+bool cbm_entry_daemon_ctl_apply_ui_config(cbm_daemon_runtime_client_t *client,
                                             uint8_t update_mask, int port, uint32_t timeout_ms) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     char forced[8];
@@ -1729,7 +1417,7 @@ static bool main_daemon_ctl_apply_ui_config(cbm_daemon_runtime_client_t *client,
                client, update_mask, true, port, timeout_ms) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
 }
 
-static int main_daemon_ctl_finish_ui_open(cbm_daemon_runtime_client_t **client_io, int port,
+int cbm_entry_daemon_ctl_finish_ui_open(cbm_daemon_runtime_client_t **client_io, int port,
                                           bool open_browser) {
     if (!open_browser) {
         printf("  ui: warming asynchronously on configured port %d\n", port);
@@ -1772,258 +1460,13 @@ static int main_daemon_ctl_finish_ui_open(cbm_daemon_runtime_client_t **client_i
     return EXIT_SUCCESS;
 }
 
+extern int cbm_rust_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpoint_t *endpoint,
+                                   const cbm_daemon_build_identity_t *identity,
+                                   const char *executable_path, FILE *out, FILE *err);
 static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpoint_t *endpoint,
                                const cbm_daemon_build_identity_t *identity,
                                const char *executable_path) {
-    const char *subcommand = NULL;
-    bool open_browser = false;
-    int requested_port = 0;
-    bool arguments_valid = true;
-    for (int index = 1; index < argc; index++) {
-        if (strcmp(argv[index], "daemon") == 0) {
-            continue;
-        }
-        if (strcmp(argv[index], "start") == 0 || strcmp(argv[index], "stop") == 0 ||
-            strcmp(argv[index], "status") == 0) {
-            subcommand = argv[index];
-        } else if (strcmp(argv[index], "--open") == 0) {
-            open_browser = true;
-        } else if (strncmp(argv[index], "--port=", 7) == 0) {
-            requested_port = atoi(argv[index] + 7);
-            if (requested_port <= 0 || requested_port >= MAIN_MAX_PORT) {
-                (void)fprintf(stderr, "error: --port requires a value between 1 and 65535\n");
-                return EXIT_FAILURE;
-            }
-        } else {
-            (void)fprintf(stderr, "error: unknown daemon option: %s\n", argv[index]);
-            arguments_valid = false;
-            break;
-        }
-    }
-    if (!arguments_valid || !subcommand) {
-        (void)fprintf(stderr, "usage: mori daemon <start|stop|status> "
-                              "[--open] [--port=N]\n");
-        return EXIT_FAILURE;
-    }
-
-    cbm_daemon_runtime_status_t status;
-    bool active = cbm_daemon_runtime_request_status(endpoint, identity,
-                                                    MAIN_DAEMON_CTL_PROBE_TIMEOUT_MS, &status);
-
-    if (strcmp(subcommand, "status") == 0) {
-        if (!active) {
-            if (status.muted_endpoint_holder_pid != 0) {
-                /* Alive process, dead runtime (2026-08-29 zombie class).
-                 * "not running" here sent the operator hunting through
-                 * processes, pipes, and logs by hand; name the holder and the
-                 * recovery instead. */
-                printf("daemon: not responding (endpoint held by pid %llu)\n",
-                       (unsigned long long)status.muted_endpoint_holder_pid);
-                printf("hint: that process holds the daemon endpoint but answered nothing; "
-                       "its runtime is likely dead. Terminate pid %llu, then run "
-                       "`mori daemon start`.\n",
-                       (unsigned long long)status.muted_endpoint_holder_pid);
-                return EXIT_FAILURE;
-            }
-            printf("daemon: not running\n");
-            printf("hint: `mori daemon start` keeps a daemon warm so CLI "
-                   "commands and hooks skip the per-command startup cost.\n");
-            return EXIT_FAILURE;
-        }
-        printf("daemon: active (%s)\n", status.permanent ? "permanent" : "session-managed");
-        printf("  pid: %lu\n", (unsigned long)status.daemon_pid);
-        printf("  build: %s (%.12s...)\n", status.semantic_version, status.build_fingerprint);
-        if (status.stopping) {
-            printf("  state: stopping\n");
-        }
-        main_daemon_ctl_print_clients(status.client_pids, status.client_count,
-                                      status.committed_clients);
-        main_daemon_ctl_print_ui_configuration();
-        return EXIT_SUCCESS;
-    }
-
-    if (strcmp(subcommand, "stop") == 0) {
-        if (!active) {
-            printf("daemon: not running (nothing to stop)\n");
-            return EXIT_SUCCESS;
-        }
-        cbm_daemon_runtime_stop_result_t stop_result;
-        if (!cbm_daemon_runtime_request_stop(endpoint, identity, MAIN_DAEMON_CTL_STOP_TIMEOUT_MS,
-                                             &stop_result)) {
-            (void)fprintf(stderr,
-                          "error: the active daemon did not answer the stop request; "
-                          "if it is stuck, terminate pid %lu directly\n",
-                          (unsigned long)status.daemon_pid);
-            return EXIT_FAILURE;
-        }
-        if (stop_result.busy) {
-            printf("daemon: NOT stopped — %u committed client(s) still use it.\n",
-                   (unsigned)stop_result.committed_clients);
-            main_daemon_ctl_print_clients(stop_result.client_pids, stop_result.client_count,
-                                          stop_result.committed_clients);
-            printf("Close these sessions/commands first, then retry `daemon stop`.\n");
-            return EXIT_FAILURE;
-        }
-        if (!stop_result.accepted) {
-            printf("daemon: already stopping\n");
-            return EXIT_SUCCESS;
-        }
-        printf("daemon: stopping (pid %lu)\n", (unsigned long)status.daemon_pid);
-        return EXIT_SUCCESS;
-    }
-
-    /* start */
-    if (active) {
-        if (status.permanent) {
-            printf("daemon: already active (permanent, pid %lu)\n",
-                   (unsigned long)status.daemon_pid);
-        } else {
-            printf("daemon: already active (session-managed, pid %lu) — it stops with its "
-                   "last session; run `daemon stop` first if you want a permanent one\n",
-                   (unsigned long)status.daemon_pid);
-        }
-        if (!(CBM_EMBEDDED_FILE_COUNT > 0)) {
-            if (requested_port > 0 || open_browser) {
-                (void)fprintf(stderr, "warning: this binary was built without UI support; "
-                                      "--port/--open have no effect\n");
-            }
-            return EXIT_SUCCESS;
-        }
-        cbm_ui_config_t ui_config;
-        cbm_ui_config_load(&ui_config);
-        if (!ui_config.ui_enabled) {
-            main_daemon_ctl_print_ui_configuration();
-            if (open_browser) {
-                (void)fprintf(stderr,
-                              "error: UI is disabled for the active daemon; browser was not "
-                              "opened\n");
-            }
-            return open_browser ? EXIT_FAILURE : EXIT_SUCCESS;
-        }
-        if (requested_port > 0 && requested_port != ui_config.ui_port) {
-            (void)fprintf(stderr,
-                          "warning: the active daemon remains configured on port %d; stop it "
-                          "before starting on --port=%d\n",
-                          ui_config.ui_port, requested_port);
-        }
-        cbm_daemon_runtime_client_t *ui_client = NULL;
-        cbm_daemon_runtime_connect_result_t connect_result;
-        if (open_browser) {
-            ui_client = cbm_daemon_runtime_client_connect(endpoint, identity,
-                                                          MAIN_CONNECT_TIMEOUT_MS, &connect_result);
-            if (!ui_client) {
-                (void)fprintf(stderr,
-                              "error: the active daemon generation could not be authenticated; "
-                              "browser was not opened\n");
-                return EXIT_FAILURE;
-            }
-        }
-        int ui_result = main_daemon_ctl_finish_ui_open(&ui_client, ui_config.ui_port, open_browser);
-        if (ui_client) {
-            (void)cbm_daemon_runtime_client_close(ui_client, MAIN_CLOSE_TIMEOUT_MS);
-        }
-        return ui_result;
-    }
-
-    cbm_daemon_bootstrap_config_t start_config = {
-        .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
-        .endpoint = endpoint,
-        .identity = identity,
-        .executable_path = executable_path,
-        .connect_timeout_ms = MAIN_CONNECT_TIMEOUT_MS,
-        .startup_timeout_ms = MAIN_DAEMON_CTL_START_TIMEOUT_MS,
-        .spawn_permanent = true,
-    };
-    cbm_daemon_bootstrap_result_t start_result;
-    cbm_daemon_bootstrap_status_t start_status =
-        main_client_bootstrap_with_upgrade(&start_config, &start_result, true);
-    if (start_status != CBM_DAEMON_BOOTSTRAP_CONNECTED || !start_result.client) {
-        (void)fprintf(stderr, "error: %s\n",
-                      start_result.message[0] ? start_result.message
-                                              : "the permanent daemon could not be started");
-        if (start_status == CBM_DAEMON_BOOTSTRAP_CONFLICT) {
-            (void)fprintf(stderr, "hint: a daemon of a different build is active; "
-                                  "`mori daemon stop` retires it.\n");
-        }
-        return EXIT_FAILURE;
-    }
-
-    /* The committed control connection satisfied the daemon's no-client
-     * startup window; configure the UI before departing.
-     *
-     * Both requests wait for the daemon's reply within the startup budget. The
-     * connection is up, so the reply is an event that comes unless the daemon
-     * dies; the old 1 s bound (MAIN_CONNECT_TIMEOUT_MS, a probe budget) decided
-     * the command whenever saving the UI configuration (journaled commits to
-     * _config.db) ran long on a loaded runner. */
-    int ui_port = 0;
-    bool ui_configured = false;
-    cbm_ui_config_t ui_config;
-    cbm_ui_config_load(&ui_config);
-    /* A bare start inherits the saved choice, just like automatic startup.
-     * Only an explicit UI request may re-enable a deliberately disabled UI
-     * (cbm_ui_config_daemon_start_ui; the ui suite pins the rule). */
-    bool ui_requested =
-        cbm_ui_config_daemon_start_ui(&ui_config, requested_port, open_browser, &ui_port);
-    if (CBM_EMBEDDED_FILE_COUNT > 0 && ui_requested) {
-        uint8_t update_mask = 0x03U; /* enabled + port */
-        bool context_set =
-            main_set_client_context(start_result.client, ".", CBM_MCP_TOOL_PROFILE_ALL, NULL, NULL,
-                                    MAIN_DAEMON_CTL_START_TIMEOUT_MS);
-        ui_configured = context_set &&
-                        main_daemon_ctl_apply_ui_config(start_result.client, update_mask, ui_port,
-                                                        MAIN_DAEMON_CTL_START_TIMEOUT_MS);
-        if (!ui_configured) {
-            /* Reaching here means the daemon is up: the control connection above
-             * already satisfied its startup window. Only the UI handshake — two
-             * requests bounded by the startup budget — came back short.
-             *
-             * Whether that is fatal depends on what was asked for. `--port`/`--open`
-             * make the UI the point of the command, so failing to configure it is a
-             * failed command. A bare `daemon start` asks for a daemon, and it got
-             * one; reporting failure there sent operators hunting for a daemon that
-             * was in fact running and healthy. It also made a loaded machine look
-             * like a broken one, because a second of scheduling delay after an
-             * abrupt shutdown is enough to miss this handshake. */
-            if (requested_port > 0 || open_browser) {
-                (void)fprintf(stderr,
-                              "error: the daemon did not accept the UI configuration; browser was "
-                              "not opened\n");
-                (void)cbm_daemon_runtime_client_close(start_result.client, MAIN_CLOSE_TIMEOUT_MS);
-                return EXIT_FAILURE;
-            }
-            (void)fprintf(stderr,
-                          "warning: the daemon started but did not accept the UI configuration; "
-                          "the UI is unavailable until the next `daemon start`\n");
-        }
-    } else if (requested_port > 0 || open_browser) {
-        (void)fprintf(stderr, "warning: this binary was built without UI support; "
-                              "--port/--open have no effect\n");
-    }
-
-    cbm_daemon_runtime_status_t started;
-    bool started_ok = cbm_daemon_runtime_request_status(endpoint, identity,
-                                                        MAIN_DAEMON_CTL_PROBE_TIMEOUT_MS, &started);
-    if (started_ok) {
-        printf("daemon: started (permanent, pid %lu)\n", (unsigned long)started.daemon_pid);
-    } else {
-        printf("daemon: started (permanent)\n");
-    }
-    printf("It survives idle periods and session ends; `mori daemon stop` "
-           "retires it.\n");
-    if (CBM_EMBEDDED_FILE_COUNT > 0 && !ui_requested) {
-        main_daemon_ctl_print_ui_configuration();
-    }
-    /* Skipped when the handshake was refused: that path announces the port as
-     * warming, which would be a promise nothing is keeping. */
-    int ui_result =
-        (CBM_EMBEDDED_FILE_COUNT > 0 && ui_configured)
-            ? main_daemon_ctl_finish_ui_open(&start_result.client, ui_port, open_browser)
-            : EXIT_SUCCESS;
-    if (start_result.client) {
-        (void)cbm_daemon_runtime_client_close(start_result.client, MAIN_CLOSE_TIMEOUT_MS);
-    }
-    return ui_result;
+    return cbm_rust_run_daemon_ctl(argc, argv, endpoint, identity, executable_path, stdout, stderr);
 }
 
 extern int cbm_rust_entry_main(int argc, char **argv);
@@ -2568,7 +2011,7 @@ int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, ui
     };
     cbm_daemon_bootstrap_result_t bootstrap_result;
     cbm_daemon_bootstrap_status_t bootstrap_status =
-        main_client_bootstrap_with_upgrade(&bootstrap_config, &bootstrap_result, true);
+        cbm_entry_client_bootstrap_with_upgrade(&bootstrap_config, &bootstrap_result, true);
     if (bootstrap_status != CBM_DAEMON_BOOTSTRAP_CONNECTED || !bootstrap_result.client) {
         main_report_client_bootstrap_failure(role, &bootstrap_result);
         cbm_daemon_ipc_endpoint_free(endpoint);

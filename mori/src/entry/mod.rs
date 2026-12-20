@@ -4,6 +4,8 @@ mod allow_root;
 #[cfg(feature = "native-engine-abi")]
 mod coordination;
 #[cfg(feature = "native-engine-abi")]
+mod daemon_ctl;
+#[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod frontend;
 mod help;
@@ -12,6 +14,9 @@ mod identity;
 mod options;
 #[cfg(feature = "native-engine-abi")]
 mod process;
+mod readiness;
+#[cfg(feature = "native-engine-abi")]
+mod readiness_native;
 #[cfg(feature = "native-engine-abi")]
 mod signals;
 #[cfg(feature = "native-engine-abi")]
