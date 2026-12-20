@@ -305,7 +305,7 @@ bool cbm_cli_selects_registry_client_for_testing(const char *stable_id);
 /* #2722: override runtime binary self-path detection for testing. */
 void cbm_cli_set_self_path_override_for_test(const char *self_path);
 /* #1558: expose the config-key table so a test can prove a key is discoverable
- * (`config list`/`set` both walk it). */
+ * (`config list`/`set` both walk it). Implemented in Rust. */
 size_t cbm_cli_config_key_count_for_testing(void);
 const char *cbm_cli_config_key_at_for_testing(size_t index);
 #endif
@@ -492,7 +492,8 @@ int cbm_list_indexes(const char *home_dir);
  * Internal stores (_config.db, _cross_repo.db) are kept. Returns count removed. */
 int cbm_remove_indexes(const char *home_dir);
 
-/* ── Config store (persistent key-value, backed by _config.db) ── */
+/* ── Config store (persistent key-value, backed by _config.db) ──
+ * Implemented in Rust: src/cli/settings/ffi.rs. */
 
 typedef struct cbm_config cbm_config_t;
 
@@ -630,23 +631,6 @@ int cbm_cmd_update(int argc, char **argv);
 
 /* config: get/set/list/reset runtime config values. */
 int cbm_cmd_config(int argc, char **argv);
-
-typedef struct {
-    const char *key;
-    const char *default_value;
-    const char *help;
-} cbm_config_cli_key_t;
-
-const cbm_config_cli_key_t *cbm_config_cli_keys(size_t *count);
-cbm_config_t *cbm_config_cli_open(void);
-const char *cbm_config_cli_read(cbm_config_t *cfg, const cbm_config_cli_key_t *key,
-                                char *ui_value, size_t ui_value_size);
-/* NULL value resets the key. Returns -1 on failure (diagnostic already
- * emitted), 0 on success, or 1 on success when a daemon restart is needed. */
-int cbm_config_cli_write(cbm_config_t *cfg, const cbm_config_cli_key_t *key, const char *value);
-/* Use the caller's C streams, including Windows descriptor redirection. */
-size_t cbm_config_cli_output(bool error_stream, const unsigned char *bytes, size_t len);
-int cbm_config_cli_flush(bool error_stream);
 
 /* hook-augment: stdin-driven Claude Code PreToolUse augmenter.
  * Reads the hook JSON from stdin and emits hookSpecificOutput.additionalContext
