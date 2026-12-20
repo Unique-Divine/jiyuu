@@ -5,13 +5,13 @@ pub(super) const FAILURE: i32 = 1;
 pub(super) const QUALITY: i32 = 10;
 pub(super) const TARGET: i32 = 11;
 
-pub(super) fn mcp_result_is_error(result: Option<&[u8]>) -> bool {
+pub(crate) fn mcp_result_is_error(result: Option<&[u8]>) -> bool {
     result
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
         .is_some_and(|value| value["isError"].as_bool() == Some(true))
 }
 
-pub(super) fn after_maintenance(status: i32, cancelled: bool) -> i32 {
+pub(crate) fn after_maintenance(status: i32, cancelled: bool) -> i32 {
     if cancelled && status == OK {
         FAILURE
     } else {
@@ -85,7 +85,7 @@ mod tests;
 
 // Read the opt-in gate with the same settings resolver as the C build.
 #[cfg(feature = "native-engine-abi")]
-pub(super) fn index_exit_status(result: Option<&[u8]>, base: i32) -> i32 {
+pub(crate) fn index_exit_status(result: Option<&[u8]>, base: i32) -> i32 {
     use std::ffi::{CStr, c_char, c_long};
     unsafe extern "C" {
         fn cbm_env_long(name: *const c_char, out: *mut c_long) -> bool;

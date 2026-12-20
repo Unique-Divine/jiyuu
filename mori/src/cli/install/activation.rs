@@ -331,3 +331,13 @@ pub(super) fn guard_scoped<B: Coordination>(
 #[cfg(feature = "native-engine-abi")]
 #[path = "activation_native.rs"]
 pub(super) mod native;
+
+// The guard the commands run under. A test build compiles only the fake, so
+// no test can stop the daemon of the account that runs it.
+#[cfg(test)]
+#[path = "activation_fake.rs"]
+pub(super) mod fake;
+#[cfg(all(feature = "native-engine-abi", test))]
+pub(super) use fake::activate;
+#[cfg(all(feature = "native-engine-abi", not(test)))]
+pub(super) use native::activate;

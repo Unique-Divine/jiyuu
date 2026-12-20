@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use super::super::super::test_support::{Scratch, read};
+use super::super::super::upsert_claude_hooks;
 use super::super::{
     RELEASED_SESSION_SCRIPT, RELEASED_SUBAGENT_SCRIPT,
     build_released_gate_script,
@@ -166,6 +167,52 @@ fn the_dry_run_check_reads_only() {
     ));
     assert!(!std::path::Path::new(&home).exists());
     assert!(!hook_script_write_would_succeed(&UNSET, "", BINARY, "x"));
+}
+
+// C: repro_issue409_install_wires_hook_augment_not_blocking_gate
+#[test]
+#[ignore = "stale repro: a gate script that is not ours stays (#1387), and \
+            the search matcher is now Grep|Glob|Bash"]
+fn repro_issue409_install_wires_hook_augment_not_blocking_gate() {
+    let scratch = Scratch::new("scripts-repro-409");
+    let home = scratch.path("");
+    let home = home.trim_end_matches('/');
+    // The blocking gate a release before v0.7.0 left on disk.
+    let script_path = scratch.write(
+        ".claude/hooks/cbm-code-discovery-gate",
+        concat!(
+            "#!/bin/bash\n",
+            "# Gate hook: nudges Claude toward codebase-memory-mcp for code ",
+            "discovery.\n",
+            "# First Grep/Glob/Read per session -> block. Subsequent -> ",
+            "allow.\n",
+            "# PPID = Claude Code process PID, unique per session.\n",
+            "GATE=/tmp/cbm-code-discovery-gate-$PPID\n",
+            "if [ -f \"$GATE\" ]; then exit 0; fi\n",
+            "touch \"$GATE\"\n",
+            "echo 'BLOCKED: use codebase-memory-mcp' >&2\n",
+            "exit 2\n",
+        ),
+    );
+    let settings_path = scratch.write(
+        ".claude/settings.json",
+        "{\"hooks\":{\"PreToolUse\":[\
+         {\"matcher\":\"Grep|Glob|Read\",\
+         \"hooks\":[{\"type\":\"command\",\
+         \"command\":\"~/.claude/hooks/cbm-code-discovery-gate\"}]}]}}",
+    );
+
+    assert_eq!(upsert_claude_hooks(&UNSET, &settings_path, None), Ok(()));
+    install_claude_hook_script(&UNSET, ClaudeScript::Gate, home, BINARY);
+
+    let script = read(&script_path);
+    assert!(!script.contains("PPID"), "{script}");
+    assert!(!script.contains("exit 2"), "{script}");
+    assert!(script.contains("hook-augment"), "{script}");
+    let settings = read(&settings_path);
+    assert!(settings.contains("cbm-code-discovery-gate"), "{settings}");
+    assert!(settings.contains("\"Grep|Glob\""), "{settings}");
+    assert!(!settings.contains("Glob|Read"), "{settings}");
 }
 
 // C: cli_uninstall_removes_claude_hook_scripts,

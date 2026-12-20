@@ -80,7 +80,7 @@ unsafe fn argument<'a>(value: *const c_char) -> Option<&'a Path> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_rust_config_edit_path_follow_add_root(
+pub unsafe extern "C" fn cbm_config_edit_path_follow_add_root(
     root: *const c_char,
 ) -> c_int {
     #[cfg(unix)]
@@ -99,7 +99,7 @@ pub unsafe extern "C" fn cbm_rust_config_edit_path_follow_add_root(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cbm_rust_config_edit_path_follow_clear() {
+pub extern "C" fn cbm_config_edit_path_follow_clear() {
     config_edit_path_follow_clear();
 }
 
@@ -265,7 +265,7 @@ pub unsafe extern "C" fn cbm_config_edit_target_unlink(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_rust_config_edit_path_refusal(
+pub unsafe extern "C" fn cbm_config_edit_path_refusal(
     path: *const c_char,
     out: *mut c_char,
     size: usize,
@@ -288,7 +288,7 @@ pub unsafe extern "C" fn cbm_rust_config_edit_path_refusal(
 
 #[cfg(feature = "native-engine-test-seams")]
 #[unsafe(no_mangle)]
-pub extern "C" fn cbm_rust_config_edit_path_set_invoking_uid_for_test(
+pub extern "C" fn cbm_config_edit_path_set_invoking_uid_for_test(
     uid: c_uint,
     set: c_int,
 ) {
@@ -300,9 +300,7 @@ pub extern "C" fn cbm_rust_config_edit_path_set_invoking_uid_for_test(
 
 #[cfg(feature = "native-engine-test-seams")]
 #[unsafe(no_mangle)]
-pub extern "C" fn cbm_rust_config_edit_path_set_identity_skew_for_test(
-    set: c_int,
-) {
+pub extern "C" fn cbm_config_edit_path_set_identity_skew_for_test(set: c_int) {
     #[cfg(unix)]
     unix::set_identity_skew(set != 0);
     #[cfg(windows)]

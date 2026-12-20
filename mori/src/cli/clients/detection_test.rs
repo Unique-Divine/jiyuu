@@ -161,6 +161,7 @@ fn cli_detect_agents_finds_zed_via_xdg_config_home() {
     });
 }
 
+// C: cli_antigravity_does_not_imply_gemini
 #[test]
 fn cli_detect_agents_finds_antigravity() {
     let fixture = Fixture::new();

@@ -7,7 +7,7 @@ mod activation;
 mod args;
 mod commands;
 mod engine;
-mod exit_status;
+pub(crate) mod exit_status;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod indexes;
@@ -18,4 +18,7 @@ mod self_path;
 mod transaction;
 #[cfg(feature = "native-engine-abi")]
 mod uninstall;
+// Beside uninstall.rs; it runs only `--help`, which returns before any guard.
+#[cfg(all(test, feature = "native-engine-abi"))]
+mod uninstall_help_test;
 mod windows_path;

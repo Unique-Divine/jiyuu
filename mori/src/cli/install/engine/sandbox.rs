@@ -11,7 +11,10 @@ const CHILD_HOME: &str = "MORI_ENGINE_SANDBOX_HOME";
 /// Runs `body` with a fresh scratch home. `envs` are set for the body, with
 /// `{home}` in a value replaced by the scratch home. `PATH` is an empty
 /// directory `{home}/bin` unless `envs` sets it.
-pub(super) fn isolated(envs: &[(&str, &str)], body: impl FnOnce(&str)) {
+pub(in crate::install) fn isolated(
+    envs: &[(&str, &str)],
+    body: impl FnOnce(&str),
+) {
     if let Ok(home) = std::env::var(CHILD_HOME) {
         return body(&home);
     }
@@ -113,7 +116,7 @@ pub(super) fn plan_json(home: &str, binary: &str) -> Option<String> {
 }
 
 /// Writes `text` at `path`, creating the parent directories.
-pub(super) fn write(path: &str, text: &str) {
+pub(in crate::install) fn write(path: &str, text: &str) {
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
@@ -121,6 +124,6 @@ pub(super) fn write(path: &str, text: &str) {
 }
 
 /// The file's text, or the empty string when it cannot be read.
-pub(super) fn read(path: &str) -> String {
+pub(in crate::install) fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
