@@ -99,6 +99,16 @@ pub(crate) fn upsert_managed_block(
     managed_edit(path, begin, end, Some(block), true)
 }
 
+/// Remove the marked block and everything between the markers.
+#[cfg(test)]
+pub(crate) fn remove_managed_block(
+    path: &str,
+    begin: &str,
+    end: &str,
+) -> Result<()> {
+    managed_edit(path, begin, end, None, false)
+}
+
 /// Remove the marked block. Tables other than the one that starts with
 /// `owned` stay in the file.
 pub(crate) fn remove_managed_block_owned(

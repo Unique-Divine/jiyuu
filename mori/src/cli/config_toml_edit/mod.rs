@@ -134,3 +134,6 @@ fn escape_basic_with(
     copy(used, b"\0");
     Ok(used)
 }
+
+#[cfg(test)]
+mod tests;
