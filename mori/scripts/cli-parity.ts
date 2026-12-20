@@ -7,7 +7,7 @@
 //   bun scripts/cli-parity.ts --mori PATH --c PATH [--fixture DIR] [--keep]
 //
 // Each binary gets its own scratch HOME, CBM_CACHE_DIR and CBM_RUNTIME_DIR
-// under one short /tmp/mori-bin-* directory (the runtime dir holds a Unix
+// under one short mori-bin-* directory (the runtime dir holds a Unix
 // socket, and macOS caps socket paths at 104 bytes). Both index the same copy
 // of the fixture repository, so project names match. The environment passed
 // to the binaries is built from scratch: only PATH comes from the caller.
@@ -16,12 +16,23 @@
 // placeholders, the program name before a version with `<PROGRAM>` (the
 // version itself must match), and ISO-8601 timestamps and elapsed-time
 // fields with placeholders. Everything else, including exit codes and
-// stderr, must match.
+// stderr and the HOME file tree, must match.
 //
 // Matching output alone would pass when both binaries fail the same way, so
-// each invocation also has fixed expectations on its exit code and stdout,
+// each invocation also has fixed expectations on its exit code and output,
 // checked on both sides.
-import { cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 export const PROGRAM_NAMES = ["mori", "codebase-memory-mcp"] as const
@@ -41,6 +52,7 @@ export interface Expectation {
   exit: number
   // Each string must appear in stdout.
   stdout?: string[]
+  stderr?: string[]
 }
 
 export interface McpRequest {
@@ -176,6 +188,11 @@ export function checkExpectation(
       reasons.push(`stdout lacks ${JSON.stringify(needle)}`)
     }
   }
+  for (const needle of expect.stderr ?? []) {
+    if (!result.stderr.includes(needle)) {
+      reasons.push(`stderr lacks ${JSON.stringify(needle)}`)
+    }
+  }
   return reasons
 }
 
@@ -280,6 +297,64 @@ export function invocations(repo: string, project: string): Invocation[] {
       name: "--help",
       args: ["--help"],
       expect: { exit: 0, stdout: ["Usage:"] },
+    },
+    {
+      name: "update",
+      args: ["update"],
+      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+    },
+    {
+      name: "config list",
+      args: ["config", "list"],
+      expect: { exit: 0, stdout: ["Configuration:", "auto_index", "ui_port"] },
+    },
+    {
+      name: "config get default",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["false"] },
+    },
+    {
+      name: "config set",
+      args: ["config", "set", "auto_index", "true"],
+      expect: { exit: 0, stdout: ["auto_index = true"] },
+    },
+    {
+      name: "config get stored value",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["true"] },
+    },
+    {
+      name: "config reset",
+      args: ["config", "reset", "auto_index"],
+      expect: { exit: 0, stdout: ["auto_index reset to default"] },
+    },
+    {
+      name: "config get reset value",
+      args: ["config", "get", "auto_index"],
+      expect: { exit: 0, stdout: ["false"] },
+    },
+    {
+      name: "config get unknown key",
+      args: ["config", "get", "unknown_key"],
+      expect: { exit: 1, stderr: ["error: unknown config key: unknown_key"] },
+    },
+    {
+      name: "config set unknown key",
+      args: ["config", "set", "unknown_key", "true"],
+      expect: { exit: 1, stderr: ["error: unknown config key: unknown_key"] },
+    },
+    {
+      name: "config set bad boolean",
+      args: ["config", "set", "ui_enabled", "maybe"],
+      expect: { exit: 1, stderr: ["ui_enabled must be true or false"] },
+    },
+    {
+      name: "config set bad port",
+      args: ["config", "set", "ui_port", "65536"],
+      expect: {
+        exit: 1,
+        stderr: ["ui_port must be a port between 1 and 65535"],
+      },
     },
     {
       name: "cli list_projects (empty)",
@@ -537,6 +612,49 @@ async function runMcp(
   }
 }
 
+// Compare file modes, symlink targets and contents without following symlinks.
+async function homeTree(
+  root: string,
+  ctx: NormalizeContext,
+  relative = "",
+): Promise<string[]> {
+  const entries: string[] = []
+  for (const name of (await readdir(join(root, relative))).sort()) {
+    const path = join(relative, name)
+    const file = join(root, path)
+    const stat = await lstat(file)
+    const mode = (stat.mode & 0o7777).toString(8)
+    const label = normalize(path, ctx)
+    if (stat.isDirectory()) {
+      entries.push(`directory ${mode} ${label}`)
+      entries.push(...(await homeTree(root, ctx, path)))
+    } else if (stat.isSymbolicLink()) {
+      entries.push(
+        `symlink ${mode} ${label} ${normalize(await readlink(file), ctx)}`,
+      )
+    } else if (stat.isFile()) {
+      const bytes = await readFile(file)
+      let contents: string
+      try {
+        contents = JSON.stringify(
+          normalize(
+            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+              bytes,
+            ),
+            ctx,
+          ),
+        )
+      } catch {
+        contents = `base64:${bytes.toString("base64")}`
+      }
+      entries.push(`file ${mode} ${label} ${contents}`)
+    } else {
+      entries.push(`special ${stat.mode.toString(8)} ${label}`)
+    }
+  }
+  return entries
+}
+
 async function makeSide(label: string, bin: string, scratch: string) {
   const root = join(scratch, label)
   for (const sub of ["home", "cache", "rt"]) {
@@ -555,9 +673,8 @@ export interface ParityOptions {
 
 export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
   const log = opts.log ?? (() => {})
-  // Canonical, because the binaries name projects after the resolved repo
-  // path: on macOS /tmp is a symlink to /private/tmp.
-  const scratch = await realpath(await mkdtemp("/tmp/mori-bin-"))
+  // The binaries name projects after the resolved repo path.
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "mori-bin-")))
   try {
     const repo = join(scratch, "repo")
     await cp(opts.fixture, repo, { recursive: true })
@@ -576,12 +693,13 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         for (const reason of checkExpectation(raw, inv.expect)) {
           failures.push(`${side.label}: ${reason}`)
         }
+        const ctx = { bin: side.bin, scratch, sideRoot: side.root }
         outs.push(
-          normalize(formatResult(raw), {
-            bin: side.bin,
-            scratch,
-            sideRoot: side.root,
-          }),
+          [
+            normalize(formatResult(raw), ctx),
+            "--- home",
+            ...(await homeTree(join(side.root, "home"), ctx)),
+          ].join("\n"),
         )
       }
       const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)

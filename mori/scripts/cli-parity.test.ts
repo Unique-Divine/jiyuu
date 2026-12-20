@@ -64,6 +64,22 @@ if [ "$#" -eq 0 ]; then
   done
   exit ${code}
 fi
+if [ "$1" = update ]; then
+  echo 'does not download or replace binaries' >&2
+  exit 1
+fi
+if [ "$1" = config ]; then
+  case "$2:$3" in
+    list:) echo 'Configuration: auto_index ui_port' ;;
+    get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; exit 1 ;;
+    set:ui_enabled) echo 'ui_enabled must be true or false' >&2; exit 1 ;;
+    set:ui_port) echo 'ui_port must be a port between 1 and 65535' >&2; exit 1 ;;
+    get:auto_index) cat "$CBM_CACHE_DIR/auto_index" 2>/dev/null || echo false ;;
+    set:auto_index) echo true > "$CBM_CACHE_DIR/auto_index"; echo 'auto_index = true' ;;
+    reset:auto_index) rm -f "$CBM_CACHE_DIR/auto_index"; echo 'auto_index reset to default' ;;
+  esac
+  exit ${code}
+fi
 echo "args: $*"
 echo "at 2026-11-21T10:00:00Z cache=$CBM_CACHE_DIR"
 echo 'Usage: projects: 0 projects: 1 "status":"indexed"'
@@ -144,6 +160,17 @@ describe("invocations", () => {
     expect(names).toEqual([
       "--version",
       "--help",
+      "update",
+      "config list",
+      "config get default",
+      "config set",
+      "config get stored value",
+      "config reset",
+      "config get reset value",
+      "config get unknown key",
+      "config set unknown key",
+      "config set bad boolean",
+      "config set bad port",
       "cli list_projects (empty)",
       "cli index_repository",
       "cli list_projects",
@@ -160,7 +187,9 @@ describe("invocations", () => {
     expect(JSON.parse(hookPayload(repo)).cwd).toBe(repo)
     const hook = invocations(repo, "p").find((i) => i.name === "hook-augment")
     expect(hook?.env).toEqual({ CBM_HOOK_DEADLINE_MS: "10000" })
-    for (const inv of invocations(repo, "p")) expect(inv.expect.exit).toBe(0)
+    expect(
+      invocations(repo, "p").filter((inv) => inv.expect.exit === 1),
+    ).toHaveLength(5)
   })
 
   test("side environment holds only PATH and scratch dirs", () => {
@@ -202,7 +231,7 @@ describe("runParity with stand-in binaries", () => {
     await withDir(async (dir) => {
       const results = await runParity(await setup(dir))
       expect(results.filter((r) => !passed(r))).toEqual([])
-      expect(results.length).toBe(13)
+      expect(results.length).toBe(24)
     })
   })
 
@@ -212,6 +241,39 @@ describe("runParity with stand-in binaries", () => {
       const failed = (await runParity(opts)).filter((r) => !r.same)
       expect(failed.length).toBe(11)
       expect(failed[0]!.diff).toContain("+mori: only in mori")
+    })
+  })
+
+  test("HOME files containing side-specific paths match", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, { extra: 'echo "$HOME" > "$HOME/config"' })
+      const results = await runParity(opts)
+      expect(results.filter((r) => !passed(r))).toEqual([])
+    })
+  })
+
+  test("a HOME file mode difference is reported", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'touch "$HOME/config"; chmod 600 "$HOME/config"' },
+        { extra: 'touch "$HOME/config"; chmod 644 "$HOME/config"' },
+      )
+      const failed = (await runParity(opts)).filter((r) => !r.same)
+      expect(failed[0]!.diff).toContain('file 600 config ""')
+      expect(failed[0]!.diff).toContain('file 644 config ""')
+    })
+  })
+
+  test("a HOME file difference is reported", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        {},
+        { extra: 'echo changed > "$HOME/config"; chmod 644 "$HOME/config"' },
+      )
+      const failed = (await runParity(opts)).filter((r) => !r.same)
+      expect(failed[0]!.diff).toContain('file 644 config "changed\\n"')
     })
   })
 
@@ -227,7 +289,7 @@ describe("runParity with stand-in binaries", () => {
     await withDir(async (dir) => {
       const results = await runParity(await setup(dir, { exitCode: 1 }))
       expect(results.every((r) => r.same)).toBe(true)
-      expect(results.every((r) => !passed(r))).toBe(true)
+      expect(results.filter((r) => passed(r))).toHaveLength(5)
       const index = results.find((r) => r.name === "cli index_repository")!
       expect(index.failures).toEqual([
         "c: exit 1, expected 0",
