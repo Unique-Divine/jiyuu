@@ -5,6 +5,7 @@
 
 mod activation;
 mod args;
+mod commands;
 mod exit_status;
 mod indexes;
 mod plan;
