@@ -1295,7 +1295,15 @@ mod config_toml_edit;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
-#[cfg(feature = "native-engine-abi")]
+// The standalone C test runner links the test-seam archive without main.c,
+// which the entry modules call.
+#[cfg(any(
+    test,
+    all(
+        feature = "native-engine-abi",
+        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+    )
+))]
 #[path = "entry/mod.rs"]
 mod entry;
 #[cfg(feature = "native-engine-abi")]
