@@ -8,7 +8,7 @@ use std::fmt;
 use std::io;
 
 use serde::de::{
-    Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor,
+    self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
 };
 use serde::ser::{Error as _, Serialize, SerializeMap, Serializer};
 use serde_json::ser::{CharEscape, Formatter, PrettyFormatter};
@@ -87,12 +87,12 @@ impl Node {
     /// Parse a document the way the C did: strict JSON plus comments and
     /// trailing commas.
     pub(super) fn parse(document: &[u8]) -> HookResult<Self> {
-        serde_json::from_slice(&strip_jsonc(document)?).map_err(|_| HookError)
+        read(&strip_jsonc(document)?).ok_or(HookError)
     }
 
     /// Parse strict JSON, as yyjson does with no read flags.
     pub(crate) fn parse_strict(document: &[u8]) -> Option<Self> {
-        serde_json::from_slice(document).ok()
+        read(document)
     }
 
     /// Pretty-print with four spaces, as `YYJSON_WRITE_PRETTY` does.
@@ -163,9 +163,85 @@ fn strip_jsonc(document: &[u8]) -> HookResult<Vec<u8>> {
     Ok(out)
 }
 
-struct NodeVisitor;
+/// The number tokens of a document, in order. A visitor only sees a real
+/// after it became an `f64`, so the reader takes each number's text here.
+struct Numbers<'a> {
+    document: &'a [u8],
+    at: usize,
+}
 
-impl<'de> Visitor<'de> for NodeVisitor {
+impl<'a> Iterator for Numbers<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let document = self.document;
+        while let Some(&byte) = document.get(self.at) {
+            match byte {
+                b'"' => {
+                    self.at += 1;
+                    while document.get(self.at).is_some_and(|&b| b != b'"') {
+                        self.at +=
+                            if document[self.at] == b'\\' { 2 } else { 1 };
+                    }
+                    self.at += 1;
+                }
+                b'-' | b'0'..=b'9' => {
+                    let start = self.at;
+                    let len = document[start..]
+                        .iter()
+                        .position(|b| {
+                            !matches!(
+                                b,
+                                b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'
+                            )
+                        })
+                        .unwrap_or(document.len() - start);
+                    self.at = start + len;
+                    return Some(&document[start..self.at]);
+                }
+                _ => self.at += 1,
+            }
+        }
+        None
+    }
+}
+
+/// Read one document in a single pass. One `serde_json` reader covers the
+/// whole tree, so its limit of 128 nesting levels holds and deep input is
+/// an error, not a stack overflow.
+fn read(document: &[u8]) -> Option<Node> {
+    let mut numbers = Numbers { document, at: 0 };
+    let mut reader = serde_json::Deserializer::from_slice(document);
+    let node = NodeSeed(&mut numbers).deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    Some(node)
+}
+
+struct NodeSeed<'n, 'a>(&'n mut Numbers<'a>);
+
+impl<'de> DeserializeSeed<'de> for NodeSeed<'_, '_> {
+    type Value = Node;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Node, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl NodeSeed<'_, '_> {
+    /// Step past the number the reader just delivered, returning its text.
+    fn number<E: de::Error>(&mut self) -> Result<String, E> {
+        self.0
+            .next()
+            .and_then(|text| std::str::from_utf8(text).ok())
+            .map(str::to_owned)
+            .ok_or_else(|| E::custom("number text not found"))
+    }
+}
+
+impl<'de> Visitor<'de> for NodeSeed<'_, '_> {
     type Value = Node;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -180,17 +256,16 @@ impl<'de> Visitor<'de> for NodeVisitor {
         Ok(Node::Bool(value))
     }
 
-    fn visit_i64<E>(self, value: i64) -> Result<Node, E> {
-        Ok(Node::Signed(value))
+    fn visit_i64<E: de::Error>(mut self, value: i64) -> Result<Node, E> {
+        self.number().map(|_| Node::Signed(value))
     }
 
-    fn visit_u64<E>(self, value: u64) -> Result<Node, E> {
-        Ok(Node::Unsigned(value))
+    fn visit_u64<E: de::Error>(mut self, value: u64) -> Result<Node, E> {
+        self.number().map(|_| Node::Unsigned(value))
     }
 
-    // `Node::deserialize` fills in the source text.
-    fn visit_f64<E>(self, _: f64) -> Result<Node, E> {
-        Ok(Node::Real(String::new()))
+    fn visit_f64<E: de::Error>(mut self, _: f64) -> Result<Node, E> {
+        self.number().map(Node::Real)
     }
 
     fn visit_str<E>(self, value: &str) -> Result<Node, E> {
@@ -203,7 +278,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element()? {
+        while let Some(item) = seq.next_element_seed(NodeSeed(&mut *self.0))? {
             items.push(item);
         }
         Ok(Node::Array(items))
@@ -211,28 +286,11 @@ impl<'de> Visitor<'de> for NodeVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
         let mut members = Vec::new();
-        while let Some(member) = map.next_entry()? {
-            members.push(member);
+        while let Some(name) = map.next_key::<String>()? {
+            let value = map.next_value_seed(NodeSeed(&mut *self.0))?;
+            members.push((name, value));
         }
         Ok(Node::Object(members))
-    }
-}
-
-impl<'de> Deserialize<'de> for Node {
-    fn deserialize<D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Self, D::Error> {
-        // Take the value's source first: a visitor only sees a real after
-        // it became an `f64`. Each nesting level reads its text once more,
-        // which is fine for settings files.
-        let raw = <&RawValue>::deserialize(deserializer)?;
-        let node = serde_json::Deserializer::from_str(raw.get())
-            .deserialize_any(NodeVisitor)
-            .map_err(D::Error::custom)?;
-        Ok(match node {
-            Node::Real(_) => Node::Real(raw.get().to_owned()),
-            node => node,
-        })
     }
 }
 
@@ -354,6 +412,65 @@ mod tests {
         let node = Node::parse(source.as_bytes()).unwrap();
         assert_eq!(String::from_utf8(node.pretty().unwrap()).unwrap(), source);
         assert!(Node::parse(b"[1e999]").is_err());
+    }
+
+    #[test]
+    fn reals_keep_their_text_among_other_tokens() {
+        let source = b"{\"1.5\":\"-2.50 \\\" 3e1\",\"t\":[true,-7,2.50 ,\n1e2],\"n\":null}";
+        let node = Node::parse_strict(source).unwrap();
+        assert_eq!(
+            node.get("t"),
+            Some(&Node::Array(vec![
+                Node::Bool(true),
+                Node::Signed(-7),
+                Node::Real("2.50".to_owned()),
+                Node::Real("1e2".to_owned()),
+            ]))
+        );
+        assert_eq!(node.get("1.5").and_then(Node::as_str), Some("-2.50 \" 3e1"));
+        for bad in [&b"1.0 2.0"[..], b"[1.0,]", b"1.", b"-", b"1e", b"01"] {
+            assert!(Node::parse_strict(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    /// `serde_json` refuses the 128th open container.
+    const MAX: usize = 127;
+
+    fn nested(open: &str, close: &str, depth: usize) -> Vec<u8> {
+        [open.repeat(depth), "1.5".to_owned(), close.repeat(depth)]
+            .concat()
+            .into_bytes()
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_an_error() {
+        for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+            assert!(Node::parse(&nested(open, close, MAX)).is_ok(), "{open}");
+            assert!(Node::parse_strict(&nested(open, close, MAX)).is_some());
+            assert!(Node::parse(&nested(open, close, MAX + 1)).is_err());
+            assert!(Node::parse_strict(&nested(open, close, MAX + 1)).is_none());
+        }
+    }
+
+    // A small stack proves the limit stops the descent: without it this
+    // overflows long before 100,000 levels.
+    #[test]
+    fn very_deep_input_is_an_error_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+                    let closed = nested(open, close, 100_000);
+                    let open_only = open.repeat(100_000).into_bytes();
+                    for input in [closed, open_only] {
+                        assert!(Node::parse(&input).is_err());
+                        assert!(Node::parse_strict(&input).is_none());
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
