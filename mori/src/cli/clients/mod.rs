@@ -9,6 +9,8 @@ mod profiles;
 mod registry;
 mod registry_edit;
 mod registry_json;
+#[cfg(all(test, not(feature = "native-engine-abi")))]
+mod test_shims;
 mod version;
 
 pub use adapters::*;
