@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 // C's daemon host receives an atomic_int pointer. AtomicI32 and C int have
 // the same size and alignment on the supported native targets.
 #[unsafe(export_name = "cbm_rust_shutdown")]
-static SHUTDOWN: AtomicI32 = AtomicI32::new(0);
+pub(super) static SHUTDOWN: AtomicI32 = AtomicI32::new(0);
 
 #[cfg(windows)]
 unsafe extern "C" {

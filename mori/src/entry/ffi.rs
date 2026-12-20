@@ -456,3 +456,90 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
     // SAFETY: the C command receives its live argv suffix.
     unsafe { command(argc, argv) }
 }
+
+unsafe extern "C" {
+    fn cbm_daemon_process_role_requires_client(
+        role: crate::startup::ProcessRole,
+    ) -> bool;
+    fn cbm_hook_augment_invocation_supported(
+        event: *const c_char,
+        dialect: *const c_char,
+    ) -> bool;
+    fn cbm_cli_progress_enabled(requested: bool, quiet: bool, tty: bool)
+    -> bool;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_report_client_failure(
+    role: crate::startup::ProcessRole,
+    detail: *const c_char,
+    out: *mut libc::FILE,
+    err: *mut libc::FILE,
+) {
+    if detail.is_null() || out.is_null() || err.is_null() {
+        return;
+    }
+    // SAFETY: C passes an initialized failure string and open streams.
+    let detail = unsafe { CStr::from_ptr(detail) }.to_bytes();
+    // SAFETY: the role comes from the native process role classifier.
+    if unsafe { cbm_daemon_process_role_requires_client(role) } {
+        let mut out = Stream(out);
+        let _ = out.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"");
+        let _ = out.write_all(&super::frontend::escape_failure(detail));
+        let _ = out.write_all(b"\"}}\n");
+        let _ = out.flush();
+    }
+    path_message(Stream(err), b"mori: ", detail);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_hook_options(
+    argc: libc::c_int,
+    argv: *const *mut c_char,
+    event: *mut *const c_char,
+    dialect: *mut *const c_char,
+) -> bool {
+    if argv.is_null() || event.is_null() || dialect.is_null() || argc < 0 {
+        return false;
+    }
+    // SAFETY: native entry supplies writable optional output slots.
+    unsafe {
+        crate::ffi_output::write(event, std::ptr::null());
+        crate::ffi_output::write(dialect, std::ptr::null());
+    }
+    // SAFETY: argc bounds the original process arguments.
+    let slots = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
+    // SAFETY: the native process arguments are live and NUL-terminated.
+    let args: Vec<&[u8]> =
+        unsafe { crate::startup::argv_bytes(argc, argv) }.collect();
+    let Some((event_index, dialect_index)) =
+        super::frontend::hook_options(&args)
+    else {
+        return false;
+    };
+    let event_value = event_index
+        .and_then(|i| slots.get(i))
+        .map_or(std::ptr::null(), |p| p.cast_const());
+    let dialect_value = dialect_index
+        .and_then(|i| slots.get(i))
+        .map_or(std::ptr::null(), |p| p.cast_const());
+    // SAFETY: the caller owns the live original argv and output pointers.
+    unsafe {
+        crate::ffi_output::write(event, event_value);
+        crate::ffi_output::write(dialect, dialect_value);
+        cbm_hook_augment_invocation_supported(event_value, dialect_value)
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_local_cli_feedback_enabled(
+    argc: libc::c_int,
+    argv: *const *mut c_char,
+) -> bool {
+    // SAFETY: native entry supplies the original argv.
+    let args = unsafe { crate::startup::argv_bytes(argc, argv) }.skip(1);
+    let requested = args.clone().any(|arg| arg == b"--progress");
+    let quiet = args.clone().any(|arg| arg == b"--quiet");
+    // SAFETY: native progress selection accepts boolean flags and isatty accepts stderr's FD.
+    unsafe { cbm_cli_progress_enabled(requested, quiet, libc::isatty(2) != 0) }
+}

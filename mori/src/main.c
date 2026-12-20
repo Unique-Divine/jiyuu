@@ -141,8 +141,9 @@ static cbm_daemon_runtime_client_t *g_daemon_client = NULL;
 extern uint64_t cbm_rust_main_deadline_after(uint32_t timeout_ms);
 #define main_deadline_after cbm_rust_main_deadline_after
 
-static bool main_session_context(const char *preferred_root, char root_out[MAIN_PATH_CAP],
-                                 char allowed_out[MAIN_PATH_CAP], const char **allowed_out_ptr);
+extern bool cbm_rust_session_context(const char *preferred_root, char root_out[MAIN_PATH_CAP],
+                                     char allowed_out[MAIN_PATH_CAP], const char **allowed_out_ptr);
+#define main_session_context cbm_rust_session_context
 
 typedef struct main_local_cli_lease main_local_cli_lease_t;
 
@@ -225,7 +226,8 @@ static void main_local_maintenance_finish(cbm_daemon_maintenance_monitor_t **mon
     }
 }
 
-static _Noreturn void main_coordination_cleanup_fail_stop(const char *component) {
+_Noreturn void cbm_entry_coordination_cleanup_fail_stop(const char *component);
+_Noreturn void cbm_entry_coordination_cleanup_fail_stop(const char *component) {
     cbm_log_error("coordination.cleanup_timeout", "component", component, "action", "process_exit");
     (void)fprintf(stderr,
                   "mori: coordination cleanup timed out (%s); "
@@ -236,19 +238,8 @@ static _Noreturn void main_coordination_cleanup_fail_stop(const char *component)
     _Exit(EXIT_FAILURE);
 }
 
-static void main_project_lock_release_fully(cbm_project_lock_lease_t **lease) {
-    uint64_t deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-    while (lease && *lease) {
-        (void)cbm_project_lock_lease_release(lease);
-        if (!*lease) {
-            return;
-        }
-        if (cbm_now_ms() >= deadline) {
-            main_coordination_cleanup_fail_stop("project_lock_cleanup");
-        }
-        cbm_usleep(1000);
-    }
-}
+extern void cbm_rust_project_lock_release_fully(cbm_project_lock_lease_t **lease);
+#define main_project_lock_release_fully cbm_rust_project_lock_release_fully
 
 /* Test-only ownership proof consumed by the POSIX worker-lease contract tests.
  * The environment variable is otherwise inert, and only a supervised physical
@@ -391,12 +382,6 @@ static void main_local_cli_mutation_release_all(main_local_cli_mutation_t *mutat
     }
 }
 
-/* Signal handlers only publish intent and close stdin. The daemon host observes
- * the atomic; an MCP thin client unblocks its reader and closes its authenticated
- * daemon connection from normal thread context. */
-extern void cbm_rust_request_shutdown(void);
-#define request_shutdown cbm_rust_request_shutdown
-
 #ifdef _WIN32
 FILE *cbm_entry_stdin(void);
 FILE *cbm_entry_stdin(void) {
@@ -404,93 +389,12 @@ FILE *cbm_entry_stdin(void) {
 }
 #endif
 
-/* ── Parent-process watchdog ────────────────────────────────────── */
-/* parent-death watchdog — distilled from #407 (fixes #406, thanks @nvt-pankajsharma).
- *
- * When this stdio MCP server is launched by an agent that later dies without a
- * clean SIGTERM (e.g. the editor is force-killed), the orphaned server would
- * otherwise linger forever blocked on stdin. POSIX has no portable "notify on
- * parent death" primitive (PR_SET_PDEATHSIG is Linux-only), so we poll getppid:
- * once the parent dies the process is reparented (ppid changes, typically to 1)
- * and we shut down.
- *
- * Windows used to be excluded here on the assumption that job objects cover it
- * (#914 proved they do not): the KILL_ON_JOB_CLOSE job in subprocess.c only
- * wraps processes CBM itself spawns. An MCP stdio server is spawned BY the
- * client as its child, and Windows does not propagate parent termination to
- * children, so the orphan lingers holding SQLite WAL read locks. The Windows
- * branch below waits on a handle to the parent process instead — a signaled
- * handle is exact (no PID-reuse window), so no polling of the PID is needed. */
-
+/* Parent watchdogs run in Rust using the native thread compatibility layer. */
 #ifndef _WIN32
-typedef struct {
-    pid_t initial_ppid;
-    bool kill_worker_group;
-    bool exit_on_parent_death;
-} parent_watchdog_config_t;
-
-static void *parent_watchdog_thread(void *arg) {
-    parent_watchdog_config_t config = *(parent_watchdog_config_t *)arg;
-    const unsigned int poll_interval_us = 500000; /* 500ms */
-
-    while (!atomic_load(&g_shutdown)) {
-        cbm_usleep(poll_interval_us);
-        if (atomic_load(&g_shutdown)) {
-            break;
-        }
-        /* initial_ppid > 1 guards against an already-orphaned start (ppid==1),
-         * where a changing ppid carries no signal. */
-        if (config.initial_ppid > 1 && getppid() != config.initial_ppid) {
-            static const char msg[] = "level=warn msg=parent.exited reason=ppid_changed\n";
-            (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
-            if (config.kill_worker_group) {
-                /* Valid workers establish pgid == pid before any stateful work.
-                 * SIGKILL is deliberate: no non-escaped descendant may continue
-                 * after the owning daemon disappears. */
-                (void)kill(-getpid(), SIGKILL);
-            }
-            if (config.exit_on_parent_death) {
-                /* Kernel EOF on every inherited daemon socket is the most
-                 * reliable cancellation signal when an agent disappears. */
-                _exit(0);
-            }
-            request_shutdown();
-            break;
-        }
-    }
-    return NULL;
-}
-
-static bool worker_prepare_process_group(void) {
-    pid_t process_id = getpid();
-    return (setpgid(0, 0) == 0 || getpgrp() == process_id) && getpgrp() == process_id;
-}
-
-/* A worker that cannot contain its own process tree must not index: on failure
- * it would keep running as an orphan with no supervisor able to reap it. Shared
- * by the ordered containment steps in the worker path so all of them fail
- * identically — write() and _exit() rather than fprintf/exit, because this runs
- * after fork-sensitive setup and must not touch stdio locks or atexit handlers.
- */
-static void worker_containment_unavailable(const char *why) {
-    /* WHICH of the containment conditions failed, and the pids behind it. The
-     * bare sentence cost a full CI cycle and two emulated builds to attribute
-     * (PR #2233): every venue reported the same line, and the supervisor only
-     * ever sees `killed (signal 9)` because the refusal SIGKILLs its own group.
-     * snprintf into a local buffer touches no stdio lock and no atexit handler,
-     * so the fork-sensitivity contract above still holds. */
-    char message[256];
-    int n = snprintf(message, sizeof(message),
-                     "CBM index worker could not start: process-tree containment unavailable "
-                     "(%s; pid=%ld pgrp=%ld ppid=%ld)\n",
-                     why ? why : "unspecified", (long)getpid(), (long)getpgrp(), (long)getppid());
-    if (n > 0) {
-        (void)write(STDERR_FILENO, message,
-                    (size_t)n < sizeof(message) ? (size_t)n : sizeof(message) - 1);
-    }
-    (void)kill(-getpid(), SIGKILL);
-    _exit(EXIT_FAILURE);
-}
+extern bool cbm_rust_worker_prepare_process_group(void);
+extern void cbm_rust_worker_containment_unavailable(const char *why);
+#define worker_prepare_process_group cbm_rust_worker_prepare_process_group
+#define worker_containment_unavailable cbm_rust_worker_containment_unavailable
 
 /* Test-only crash-orphan probe used by tests/test_worker_watchdog.sh. It is
  * created before the watchdog thread so fork never occurs in a multithreaded
@@ -546,144 +450,17 @@ static bool worker_start_watchdog_test_descendant(void) {
 }
 #endif
 
-static bool worker_start_parent_watchdog(pid_t initial_ppid) {
-    static parent_watchdog_config_t worker_config;
-    worker_config.initial_ppid = initial_ppid;
-    worker_config.kill_worker_group = true;
-    worker_config.exit_on_parent_death = true;
-    cbm_thread_t worker_watchdog_tid;
-    if (cbm_thread_create(&worker_watchdog_tid, PARENT_WATCHDOG_STACK_SIZE, parent_watchdog_thread,
-                          &worker_config) != 0) {
-        return false;
-    }
-    return cbm_thread_detach(&worker_watchdog_tid) == 0;
-}
-
-static bool client_start_parent_watchdog(pid_t initial_ppid) {
-    if (initial_ppid <= 1) {
-        return true;
-    }
-    static parent_watchdog_config_t client_config;
-    client_config.initial_ppid = initial_ppid;
-    client_config.kill_worker_group = false;
-    client_config.exit_on_parent_death = true;
-    cbm_thread_t watchdog;
-    if (cbm_thread_create(&watchdog, PARENT_WATCHDOG_STACK_SIZE, parent_watchdog_thread,
-                          &client_config) != 0) {
-        return false;
-    }
-    if (cbm_thread_detach(&watchdog) != 0) {
-        atomic_store(&g_shutdown, 1);
-        (void)cbm_thread_join(&watchdog);
-        return false;
-    }
-    return true;
-}
-#else /* _WIN32 */
-/* Windows parent-death watchdog — the #914 half of the story.
- *
- * The KILL_ON_JOB_CLOSE job in subprocess.c only contains processes CBM
- * spawns itself; a stdio MCP server is the CLIENT's child, and Windows never
- * propagates a parent's termination to its children, so a force-killed client
- * leaves the server lingering on stdin while pinning SQLite WAL read locks.
- * There is no reparenting to poll for either — instead we open a handle to
- * the parent at startup and wait on it: the kernel signals a process handle
- * exactly once, when the process terminates, and the held handle pins the
- * process object, so PID reuse cannot fool the wait the way re-reading a ppid
- * could. The 500 ms timeout exists only to re-check g_shutdown, mirroring the
- * POSIX poll cadence.
- *
- * The worker path keeps its POSIX-only guard: workers are spawned by CBM's own
- * subprocess layer inside a kill-on-close job, so containment there is already
- * the job object's job. */
-typedef struct {
-    HANDLE parent_process;
-    bool exit_on_parent_death;
-} parent_watchdog_config_t;
-
-static void *parent_watchdog_thread(void *arg) {
-    parent_watchdog_config_t config = *(parent_watchdog_config_t *)arg;
-
-    while (!atomic_load(&g_shutdown)) {
-        DWORD wait_status = WaitForSingleObject(config.parent_process, 500);
-        if (wait_status == WAIT_OBJECT_0) {
-            static const char msg[] = "level=warn msg=parent.exited reason=handle_signaled\n";
-            (void)_write(_fileno(stderr), msg, sizeof(msg) - 1);
-            if (config.exit_on_parent_death) {
-                /* Same deliberate hard stop as the POSIX branch: a lingering
-                 * orphan must release its daemon connection, file locks and
-                 * WAL read lock through kernel handle reclamation, and no
-                 * atexit cleanup is trustworthy after the owning client is
-                 * gone. */
-                _exit(0);
-            }
-            request_shutdown();
-            break;
-        }
-        if (wait_status != WAIT_TIMEOUT) {
-            break; /* handle became unwaitable — stop watching, never spin */
-        }
-    }
-    return NULL;
-}
-
-/* Toolhelp is the documented way to learn one's own parent PID on Windows;
- * the PEB value is not exposed through any public API. Returns 0 when the
- * lookup itself fails; callers treat that as "no parent signal available". */
-static DWORD win_parent_pid_from_snapshot(void) {
-    DWORD parent_pid = 0;
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
-    PROCESSENTRY32W entry;
-    ZeroMemory(&entry, sizeof(entry));
-    entry.dwSize = sizeof(entry);
-    DWORD self_pid = GetCurrentProcessId();
-    if (Process32FirstW(snapshot, &entry)) {
-        do {
-            if (entry.th32ProcessID == self_pid) {
-                parent_pid = entry.th32ParentProcessID;
-                break;
-            }
-        } while (Process32NextW(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
-    return parent_pid;
-}
-
-static bool client_start_parent_watchdog(DWORD initial_ppid) {
-    /* Mirrors the POSIX initial_ppid <= 1 bail-out: when no trustworthy parent
-     * signal exists at startup — snapshot failed, reserved PID, or the parent
-     * already exited so the handle cannot be opened — keep running and rely on
-     * the stdin EOF path instead of watching nothing or dying on a false
-     * alarm. A watchdog thread creation failure, by contrast, is fatal: the
-     * same fail-closed choice as POSIX. */
-    if (initial_ppid == 0) {
-        return true;
-    }
-    HANDLE parent_process = OpenProcess(SYNCHRONIZE, FALSE, initial_ppid);
-    if (!parent_process) {
-        return true;
-    }
-    static parent_watchdog_config_t client_config;
-    client_config.parent_process = parent_process;
-    client_config.exit_on_parent_death = true;
-    cbm_thread_t watchdog;
-    if (cbm_thread_create(&watchdog, PARENT_WATCHDOG_STACK_SIZE, parent_watchdog_thread,
-                          &client_config) != 0) {
-        CloseHandle(parent_process);
-        return false;
-    }
-    if (cbm_thread_detach(&watchdog) != 0) {
-        atomic_store(&g_shutdown, 1);
-        (void)cbm_thread_join(&watchdog);
-        CloseHandle(parent_process);
-        return false;
-    }
-    return true;
+extern bool cbm_rust_worker_start_parent_watchdog(pid_t initial_ppid, size_t stack);
+extern bool cbm_rust_client_start_parent_watchdog(pid_t initial_ppid, size_t stack);
+#define worker_start_parent_watchdog(pid) cbm_rust_worker_start_parent_watchdog(pid, PARENT_WATCHDOG_STACK_SIZE)
+#else
+extern bool cbm_rust_client_start_parent_watchdog(DWORD initial_ppid, size_t stack);
+FILE *cbm_entry_stderr(void);
+FILE *cbm_entry_stderr(void) {
+    return stderr;
 }
 #endif
+#define client_start_parent_watchdog(pid) cbm_rust_client_start_parent_watchdog(pid, PARENT_WATCHDOG_STACK_SIZE)
 
 /* ── CLI mode ───────────────────────────────────────────────────── */
 
@@ -1131,16 +908,12 @@ static void print_help(void) {
 extern void cbm_rust_init_diagnostics(const char *version, bool quiet, bool worker);
 extern void cbm_rust_enable_requested_profile(int argc, char **argv);
 
-static void main_init_diagnostics(bool quiet_by_default, bool worker) {
-    cbm_rust_init_diagnostics(CBM_VERSION, quiet_by_default, worker);
-}
-
 #ifdef CBM_AS_LIBRARY
 /* Called only for the informational role, before any database or parser use. */
 const char *cbm_linked_startup_prepare_info(int argc, char **argv);
 const char *cbm_linked_startup_prepare_info(int argc, char **argv) {
     cbm_alloc_init();
-    main_init_diagnostics(true, false);
+    cbm_rust_init_diagnostics(CBM_VERSION, true, false);
     cbm_rust_enable_requested_profile(argc, argv);
     return CBM_VERSION;
 }
@@ -1172,10 +945,6 @@ extern uint8_t cbm_rust_parse_ui_flags(int argc, char **argv, bool *ui_enabled, 
 extern void cbm_rust_setup_signal_handlers(void);
 #define setup_signal_handlers cbm_rust_setup_signal_handlers
 
-#ifdef _WIN32
-extern char **cbm_rust_win_utf8_argv(int *out_argc);
-#define cbm_win_utf8_argv cbm_rust_win_utf8_argv
-#endif
 
 extern bool cbm_rust_resolve_executable(const char *argv0, char out[MAIN_PATH_CAP]);
 #define main_resolve_executable cbm_rust_resolve_executable
@@ -1218,183 +987,23 @@ static cbm_daemon_ipc_endpoint_t *main_daemon_endpoint_new(void) {
     return cbm_daemon_bootstrap_endpoint_new(runtime_parent);
 }
 
-static bool main_cli_flag_present(int argc, char **argv, const char *flag) {
-    if (!argv || !flag) {
-        return false;
-    }
-    for (int index = 1; index < argc; index++) {
-        if (argv[index] && strcmp(argv[index], flag) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
+extern bool cbm_rust_local_cli_feedback_enabled(int argc, char **argv);
+#define main_local_cli_feedback_enabled cbm_rust_local_cli_feedback_enabled
 
-static bool main_local_cli_feedback_enabled(int argc, char **argv) {
-    bool requested = false;
-    requested = main_cli_flag_present(argc, argv, "--progress");
-    bool quiet = main_cli_flag_present(argc, argv, "--quiet");
-    return cbm_cli_progress_enabled(requested, quiet, cli_isatty(2) != 0);
-}
-
-/* Acquire the exclusive startup transition, waiting out whatever currently holds it.
- *
- * try_acquire answers one of three things, and they must not be conflated:
- *    1  acquired
- *   -1  coordination is unsafe or unverifiable — fail now, waiting cannot help
- *    0  BUSY: the lock is held
- *
- * A busy lock always resolves, by one of two routes:
- *   - a live peer holds it, and releases when its command finishes;
- *   - the holder is already dead and the operating system has not finished
- *     reclaiming the lock yet.
- *
- * The second route is Windows-specific and is why this wait needs room. On POSIX
- * the kernel drops flock the instant the owner dies. Windows byte-range locks do
- * not work that way: Microsoft documents that after a process terminates holding
- * one, "the time it takes for the operating system to unlock these locks depends
- * upon available system resources", and that until then "access to these files
- * may be denied". A loaded CI runner is precisely where those resources are
- * scarce, and `tests/windows/test_daemon_stability.py` manufactures the situation
- * deliberately — it hard-kills daemons with `taskkill /F`, including a crash
- * recovery section, so the next client meets a lock whose owner no longer exists.
- *
- * Waiting was previously capped at MAIN_STARTUP_TIMEOUT_MS (10s), which let a
- * clock decide a user-visible outcome: a command was refused with "coordination
- * remained busy" while the only thing wrong was that the OS had not yet swept up
- * after a killed process. Since both routes above terminate, the correct response
- * to busy is to keep waiting; the ceiling below is a backstop against a peer that
- * never finishes, not a budget for healthy contention. Clean exits already
- * release through main_local_transition_close, so this path is only reached after
- * an abrupt termination or under genuine concurrency. */
-static int main_local_transition_acquire(const cbm_daemon_ipc_endpoint_t *endpoint, FILE *feedback,
-                                         cbm_daemon_ipc_local_transition_t **transition_out) {
-    uint64_t ceiling = main_deadline_after(MAIN_STARTUP_CONTENTION_CEILING_MS);
-    bool waiting_reported = false;
-    for (;;) {
-        int status = cbm_daemon_ipc_local_transition_try_acquire(endpoint, transition_out);
-        if (status != 0) {
-            return status; /* acquired, or a genuine coordination failure */
-        }
-        if (cbm_now_ms() >= ceiling) {
-            return 0; /* still busy after the backstop */
-        }
-        if (feedback && !waiting_reported) {
-            (void)fputs("Waiting for CBM startup coordination...\n", feedback);
-            (void)fflush(feedback);
-            waiting_reported = true;
-        }
-        cbm_usleep(10000);
-    }
-}
-
-static bool main_version_cohort_close(cbm_version_cohort_lease_t **lease,
-                                      cbm_version_cohort_manager_t **manager) {
-    bool ok = true;
-    uint64_t deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-    while (lease && *lease) {
-        cbm_private_file_lock_status_t status = cbm_version_cohort_lease_release(lease);
-        if (status != CBM_PRIVATE_FILE_LOCK_OK) {
-            ok = false;
-        }
-        if (*lease) {
-            if (cbm_now_ms() >= deadline) {
-                main_coordination_cleanup_fail_stop("cohort_lease_cleanup");
-            }
-            cbm_usleep(1000);
-        }
-    }
-    deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-    while (manager && *manager) {
-        cbm_private_file_lock_status_t status = cbm_version_cohort_manager_free(manager);
-        if (status != CBM_PRIVATE_FILE_LOCK_OK) {
-            ok = false;
-        }
-        if (*manager) {
-            if (cbm_now_ms() >= deadline) {
-                main_coordination_cleanup_fail_stop("cohort_manager_cleanup");
-            }
-            cbm_usleep(1000);
-        }
-    }
-    return ok;
-}
-
-static bool main_project_lock_manager_close(cbm_project_lock_manager_t **manager) {
-    bool ok = true;
-    uint64_t deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-    while (manager && *manager) {
-        cbm_private_file_lock_status_t status = cbm_project_lock_manager_free(manager);
-        if (status != CBM_PRIVATE_FILE_LOCK_OK) {
-            ok = false;
-        }
-        if (*manager) {
-            if (cbm_now_ms() >= deadline) {
-                main_coordination_cleanup_fail_stop("project_lock_manager_cleanup");
-            }
-            cbm_usleep(1000);
-        }
-    }
-    return ok;
-}
-
-static bool main_local_transition_close(cbm_daemon_ipc_local_transition_t **transition) {
-    uint64_t ceiling = main_deadline_after(MAIN_STARTUP_CONTENTION_CEILING_MS);
-    uint64_t error_deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-    while (transition && *transition) {
-        /* Windows teardown reacquires the startup-v2/legacy gates before
-         * releasing its participant claim. A live startup owner can hold them
-         * beyond the native cleanup deadline. Retain protection and use the
-         * acquisition backstop for contention; repeated native errors still
-         * get only the short cleanup deadline. Success consumes the handle. */
-        int status = cbm_daemon_ipc_local_transition_try_release(transition);
-        if (*transition) {
-            uint64_t now = cbm_now_ms();
-            if (now >= ceiling || (status < 0 && now >= error_deadline)) {
-                main_coordination_cleanup_fail_stop("local_transition_cleanup");
-            }
-            if (status == 0) {
-                error_deadline = main_deadline_after(MAIN_COORDINATION_CLEANUP_MS);
-            }
-            cbm_usleep(status == 0 ? 10000 : 1000);
-        }
-    }
-    return true;
-}
-
-static bool main_session_context(const char *preferred_root, char root_out[MAIN_PATH_CAP],
-                                 char allowed_out[MAIN_PATH_CAP], const char **allowed_out_ptr) {
-    const char *root = preferred_root && preferred_root[0] ? preferred_root : ".";
-    if (!cbm_canonical_path(root, root_out, MAIN_PATH_CAP)) {
-        return false;
-    }
-    char configured[MAIN_PATH_CAP];
-    const char *allowed = cbm_safe_getenv("CBM_ALLOWED_ROOT", configured, sizeof(configured), NULL);
-    if (allowed && allowed[0]) {
-        if (!cbm_canonical_path(allowed, allowed_out, MAIN_PATH_CAP)) {
-            return false;
-        }
-        *allowed_out_ptr = allowed_out;
-    } else {
-        allowed_out[0] = '\0';
-        *allowed_out_ptr = NULL;
-    }
-    return true;
-}
-
-static bool main_set_client_context(cbm_daemon_runtime_client_t *client, const char *preferred_root,
-                                    cbm_mcp_tool_profile_t tool_profile, const char *hook_event,
-                                    const char *hook_dialect, uint32_t timeout_ms) {
-    char root[MAIN_PATH_CAP];
-    char allowed[MAIN_PATH_CAP];
-    const char *allowed_ptr = NULL;
-    if (!main_session_context(preferred_root, root, allowed, &allowed_ptr)) {
-        return false;
-    }
-    return cbm_daemon_application_client_set_context(client, root, allowed_ptr, tool_profile,
-                                                     hook_event, hook_dialect, timeout_ms) ==
-           CBM_DAEMON_RUNTIME_APPLICATION_OK;
-}
+extern int cbm_rust_local_transition_acquire(const cbm_daemon_ipc_endpoint_t *endpoint, FILE *feedback,
+                                             cbm_daemon_ipc_local_transition_t **transition_out);
+#define main_local_transition_acquire cbm_rust_local_transition_acquire
+extern bool cbm_rust_version_cohort_close(cbm_version_cohort_lease_t **lease,
+                                         cbm_version_cohort_manager_t **manager);
+#define main_version_cohort_close cbm_rust_version_cohort_close
+extern bool cbm_rust_project_lock_manager_close(cbm_project_lock_manager_t **manager);
+#define main_project_lock_manager_close cbm_rust_project_lock_manager_close
+extern bool cbm_rust_local_transition_close(cbm_daemon_ipc_local_transition_t **transition);
+#define main_local_transition_close cbm_rust_local_transition_close
+extern bool cbm_rust_set_client_context(cbm_daemon_runtime_client_t *client, const char *preferred_root,
+                                       cbm_mcp_tool_profile_t tool_profile, const char *hook_event,
+                                       const char *hook_dialect, uint32_t timeout_ms);
+#define main_set_client_context cbm_rust_set_client_context
 
 /* Parse a strict MAJOR.MINOR.PATCH triple; false for anything else (dev
  * builds and prereleases never participate in auto-drain decisions). */
@@ -1426,29 +1035,10 @@ extern bool cbm_rust_semver_newer(const char *candidate, const char *active);
  * for what was a specific, nameable refusal. The guarantee is "a server that
  * cannot start always says why", so it belongs on every client-path exit, not
  * just the one that happened to be fixed first. */
+extern void cbm_rust_report_client_failure(cbm_daemon_process_role_t role, const char *detail,
+                                           FILE *out, FILE *err);
 static void main_report_client_failure(cbm_daemon_process_role_t role, const char *detail) {
-    if (cbm_daemon_process_role_requires_client(role)) {
-        char escaped[MAIN_CLIENT_FAILURE_DETAIL_CAP * 2];
-        size_t out = 0;
-        for (size_t i = 0; detail[i] && out + 2 < sizeof(escaped); i++) {
-            unsigned char c = (unsigned char)detail[i];
-            if (c == '"' || c == '\\') {
-                escaped[out++] = '\\';
-                escaped[out++] = (char)c;
-            } else if (c < 0x20) {
-                escaped[out++] = ' ';
-            } else {
-                escaped[out++] = (char)c;
-            }
-        }
-        escaped[out] = '\0';
-        (void)fprintf(stdout,
-                      "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,"
-                      "\"message\":\"%s\"}}\n",
-                      escaped);
-        (void)fflush(stdout);
-    }
-    (void)fprintf(stderr, "mori: %s\n", detail);
+    cbm_rust_report_client_failure(role, detail, stdout, stderr);
 }
 
 static void main_report_client_bootstrap_failure(cbm_daemon_process_role_t role,
@@ -1728,34 +1318,9 @@ static int main_run_hook_frontend(cbm_daemon_runtime_client_t *client, const cha
     return 0; /* hooks always fail open */
 }
 
-static bool main_hook_options(int argc, char **argv, const char **event_out,
-                              const char **dialect_out) {
-    if (!argv || !event_out || !dialect_out) {
-        return false;
-    }
-    *event_out = NULL;
-    *dialect_out = NULL;
-    int hook_index = -1;
-    for (int index = 1; index < argc; index++) {
-        if (argv[index] && strcmp(argv[index], "hook-augment") == 0) {
-            hook_index = index;
-            break;
-        }
-    }
-    if (hook_index < 0) {
-        return false;
-    }
-    for (int index = hook_index + 1; index < argc; index++) {
-        if (strcmp(argv[index], "--event") == 0 && index + 1 < argc) {
-            *event_out = argv[++index];
-        } else if (strcmp(argv[index], "--dialect") == 0 && index + 1 < argc) {
-            *dialect_out = argv[++index];
-        } else {
-            return false;
-        }
-    }
-    return cbm_hook_augment_invocation_supported(*event_out, *dialect_out);
-}
+extern bool cbm_rust_hook_options(int argc, char **argv, const char **event_out,
+                                  const char **dialect_out);
+#define main_hook_options cbm_rust_hook_options
 
 enum {
     MAIN_DAEMON_CTL_PROBE_TIMEOUT_MS = 3000,
@@ -2461,76 +2026,29 @@ static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpo
     return ui_result;
 }
 
+extern int cbm_rust_entry_main(int argc, char **argv);
+
+const char *cbm_entry_version(void);
+const char *cbm_entry_version(void) {
+    return CBM_VERSION;
+}
+
 #ifdef CBM_AS_LIBRARY
-/* Rust main enters here for native process setup and command execution. */
 int cbm_c_main(int argc, char **argv);
 int cbm_c_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
-    /* Must remain the first statement: see allocator binding contract above. */
-    cbm_alloc_init();
+    return cbm_rust_entry_main(argc, argv);
+}
+
+int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent);
+int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent) {
 #ifndef _WIN32
-    pid_t process_initial_ppid = getppid();
+    pid_t process_initial_ppid = (pid_t)parent;
 #else
-    /* Captured at the same instant as POSIX: the later OpenProcess in
-     * client_start_parent_watchdog must target the process that spawned us,
-     * not whatever may have recycled the PID meanwhile. */
-    DWORD process_initial_ppid = win_parent_pid_from_snapshot();
+    DWORD process_initial_ppid = parent;
 #endif
-#ifdef _WIN32
-    {
-        int win_argc = 0;
-        char **win_argv = cbm_win_utf8_argv(&win_argc);
-        if (win_argv) {
-            argc = win_argc;
-            argv = win_argv;
-        }
-    }
-#endif
-    cbm_daemon_process_role_t role = cbm_daemon_process_role(argc, argv);
-    if (role == CBM_DAEMON_PROCESS_WORKER) {
-        /* Before this process writes ANYTHING. A worker's stderr is a file the
-         * supervisor keeps for post-mortem, and setvbuf only binds before a
-         * stream's first operation — claim it here so even the "could not
-         * start" messages below reach disk. The header follows once the argv
-         * grammar has been validated. */
-        cbm_log_set_crash_durable(true);
-    }
-    if (role == CBM_DAEMON_PROCESS_INVALID) {
-        (void)fprintf(stderr, "mori: invalid internal process arguments\n");
-        return EXIT_FAILURE;
-    }
-#ifndef _WIN32
-    if (role == CBM_DAEMON_PROCESS_DAEMON) {
-        (void)umask(077);
-    }
-#endif
-
-    bool configure_stateless =
-        role == CBM_DAEMON_PROCESS_STATELESS && argc > 1 && strcmp(argv[1], "config") == 0;
-    if ((role != CBM_DAEMON_PROCESS_STATELESS && role != CBM_DAEMON_PROCESS_HOOK_CLIENT) ||
-        configure_stateless) {
-        const char *settings_cache = cbm_resolve_cache_dir();
-        if (settings_cache && !cbm_runtime_settings_init(settings_cache)) {
-            (void)fprintf(stderr, "mori: could not load saved runtime settings\n");
-            return EXIT_FAILURE;
-        }
-    }
-    /* The library default stays INFO (embedders and the test runner observe
-     * INFO records through the sink); the process policy is applied here, as
-     * early as argv can be classified: thin frontends go quiet, detached
-     * daemons retain INFO lifecycle records, and physical workers require
-     * INFO because those records are their supervisor's quiet-timeout
-     * heartbeat. */
-    bool quiet_log_default = role != CBM_DAEMON_PROCESS_DAEMON && role != CBM_DAEMON_PROCESS_WORKER;
-    main_init_diagnostics(quiet_log_default, role == CBM_DAEMON_PROCESS_WORKER);
-    if (role == CBM_DAEMON_PROCESS_LOCAL_CLI && main_cli_flag_present(argc, argv, "--quiet")) {
-        /* Apply quiet before local coordination begins, not only once tool
-         * dispatch is reached, so pre-dispatch WARN chatter is suppressed. */
-        cbm_cli_diagnostics_configure(true, false);
-    }
-
     cbm_mcp_tool_profile_t tool_profile = CBM_MCP_TOOL_PROFILE_ALL;
     if (role == CBM_DAEMON_PROCESS_MCP_CLIENT &&
         cbm_mcp_parse_tool_profile_args(argc, (const char *const *)argv, &tool_profile) != 0) {
