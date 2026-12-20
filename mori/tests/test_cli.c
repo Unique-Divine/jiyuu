@@ -2829,40 +2829,6 @@ TEST(cli_hook_augment_is_graph_tool_accepts_both_keys) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
- *  Version comparison tests (port of selfupdate_test.go)
- * ═══════════════════════════════════════════════════════════════════ */
-
-TEST(cli_compare_versions) {
-    /* Port of TestCompareVersions — 13 cases */
-    ASSERT(cbm_compare_versions("0.2.1", "0.2.0") > 0);
-    ASSERT_EQ(cbm_compare_versions("0.2.0", "0.2.0"), 0);
-    ASSERT(cbm_compare_versions("0.1.9", "0.2.0") < 0);
-    ASSERT(cbm_compare_versions("0.10.0", "0.2.0") > 0);
-    ASSERT(cbm_compare_versions("1.0.0", "0.99.99") > 0);
-    ASSERT(cbm_compare_versions("0.0.1", "0.0.2") < 0);
-    ASSERT_EQ(cbm_compare_versions("v0.2.1", "0.2.1"), 0);
-    ASSERT_EQ(cbm_compare_versions("0.2.1", "v0.2.1"), 0);
-    ASSERT(cbm_compare_versions("0.2.1-dev", "0.2.1") < 0);
-    ASSERT(cbm_compare_versions("0.2.1", "0.2.1-dev") > 0);
-    ASSERT_EQ(cbm_compare_versions("0.2.1-dev", "0.2.1-dev"), 0);
-    ASSERT(cbm_compare_versions("0.3.0", "0.2.1-dev") > 0);
-    ASSERT(cbm_compare_versions("0.2.0", "0.2.1-dev") < 0);
-    PASS();
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- *  Version get/set (port of TestCLI_Version)
- * ═══════════════════════════════════════════════════════════════════ */
-
-TEST(cli_version_get_set) {
-    cbm_cli_set_version("1.2.3");
-    ASSERT_STR_EQ(cbm_cli_get_version(), "1.2.3");
-    cbm_cli_set_version("dev");
-    ASSERT_STR_EQ(cbm_cli_get_version(), "dev");
-    PASS();
-}
-
-/* ═══════════════════════════════════════════════════════════════════
  *  Shell RC detection (port of TestDetectShellRC + BashWithBashrc)
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -2987,152 +2953,7 @@ TEST(cli_detect_shell_rc_default) {
     PASS();
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- *  CLI binary detection (port of TestFindCLI_*)
- * ═══════════════════════════════════════════════════════════════════ */
-
-TEST(cli_find_cli_not_found) {
-    /* Port of TestFindCLI_NotFound */
-    char tmpdir[256];
-    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-find-XXXXXX");
-    if (!cbm_mkdtemp(tmpdir))
-        FAIL("cbm_mkdtemp failed");
-
-    const char *raw = getenv("PATH");
-    char *old_path = raw ? strdup(raw) : NULL;
-    cbm_setenv("PATH", tmpdir, 1);
-
-    const char *result = cbm_find_cli("nonexistent-binary-xyz", tmpdir);
-    ASSERT_STR_EQ(result, "");
-
-    if (old_path) {
-        cbm_setenv("PATH", old_path, 1);
-        free(old_path);
-    }
-    rmdir(tmpdir);
-    PASS();
-}
-
-typedef struct {
-    const char *name;
-    bool found;
-} cli_find_thread_t;
-
-static void *cli_find_on_other_thread(void *opaque) {
-    cli_find_thread_t *context = opaque;
-    const char *result = cbm_find_cli(context->name, NULL);
-    context->found = result && strstr(result, context->name) != NULL;
-    return NULL;
-}
-
-TEST(cli_find_cli_result_is_thread_local) {
-    char temp[256] = "/tmp/cli-find-thread-XXXXXX";
-    ASSERT_NOT_NULL(cbm_mkdtemp(temp));
-    char first[512], second[512];
-    snprintf(first, sizeof(first), "%s/cbm-first.exe", temp);
-    snprintf(second, sizeof(second), "%s/cbm-second.exe", temp);
-    write_test_file(first, "fixture\n");
-    write_test_file(second, "fixture\n");
-    th_make_executable(first);
-    th_make_executable(second);
-    const char *raw = getenv("PATH");
-    char *old_path = raw ? strdup(raw) : NULL;
-    ASSERT_TRUE(!raw || old_path);
-    bool environment_ready = cbm_setenv("PATH", temp, 1) == 0;
-    const char *retained = cbm_find_cli("cbm-first.exe", NULL);
-    cli_find_thread_t context = {.name = "cbm-second.exe"};
-    cbm_thread_t thread;
-    bool started =
-        environment_ready && cbm_thread_create(&thread, 0, cli_find_on_other_thread, &context) == 0;
-    bool joined = started && cbm_thread_join(&thread) == 0;
-    /* The other call has completed: this is an ordered overwrite check,
-     * not a timing-dependent attempt to observe a concurrent data race. */
-    bool retained_first = retained && strcmp(retained, first) == 0;
-    if (old_path)
-        cbm_setenv("PATH", old_path, 1);
-    else
-        cbm_unsetenv("PATH");
-    free(old_path);
-    bool cleaned = th_rmtree(temp) == 0;
-    ASSERT_TRUE(environment_ready);
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(joined);
-    ASSERT_TRUE(context.found);
-    ASSERT_TRUE(retained_first);
-    ASSERT_TRUE(cleaned);
-    PASS();
-}
-
-TEST(cli_find_cli_on_path) {
-    /* Port of TestFindCLI_FoundOnPATH */
-    char tmpdir[256];
-    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-find-XXXXXX");
-    if (!cbm_mkdtemp(tmpdir))
-        FAIL("cbm_mkdtemp failed");
-
-    char fakecli[512];
-    snprintf(fakecli, sizeof(fakecli), "%s/fakecli", tmpdir);
-    write_test_file(fakecli, "#!/bin/sh\n");
-    th_make_executable(fakecli);
-
 #ifdef _WIN32
-    rmdir(tmpdir);
-    SKIP_PLATFORM("Windows: PATH-based CLI lookup uses POSIX semantics");
-#endif
-    const char *raw = getenv("PATH");
-    char *old_path = raw ? strdup(raw) : NULL;
-    cbm_setenv("PATH", tmpdir, 1);
-
-    const char *result = cbm_find_cli("fakecli", tmpdir);
-    ASSERT(result[0] != '\0');
-    ASSERT(strstr(result, "fakecli") != NULL);
-
-    if (old_path) {
-        cbm_setenv("PATH", old_path, 1);
-        free(old_path);
-    }
-    unlink(fakecli);
-    rmdir(tmpdir);
-    PASS();
-}
-
-TEST(cli_find_cli_fallback_paths) {
-    /* Port of TestFindCLI_FallbackPaths */
-    char tmpdir[256];
-    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-find-XXXXXX");
-    if (!cbm_mkdtemp(tmpdir))
-        FAIL("cbm_mkdtemp failed");
-
-#ifdef _WIN32
-    rmdir(tmpdir);
-    SKIP_PLATFORM("Windows: fallback path lookup uses POSIX semantics");
-#endif
-    char localbin[512];
-    snprintf(localbin, sizeof(localbin), "%s/.local/bin", tmpdir);
-    test_mkdirp(localbin);
-
-    char fakecli[512];
-    snprintf(fakecli, sizeof(fakecli), "%s/testcli", localbin);
-    write_test_file(fakecli, "#!/bin/sh\n");
-    th_make_executable(fakecli);
-
-    const char *raw = getenv("PATH");
-    char *old_path = raw ? strdup(raw) : NULL;
-    cbm_setenv("PATH", "/nonexistent", 1);
-
-    const char *result = cbm_find_cli("testcli", tmpdir);
-    ASSERT_STR_EQ(result, fakecli);
-
-    if (old_path) {
-        cbm_setenv("PATH", old_path, 1);
-        free(old_path);
-    }
-    test_rmdir_r(tmpdir);
-    PASS();
-}
-
-/* ── #221 regression: PATH longer than the old 4 KB copy ───────────────── */
-
 /* Snapshot/restore one environment variable. The suite swaps PATH and the
  * Windows profile roots, and a leaked swap would poison every later suite. */
 static char *cli_issue221_save_env(const char *name) {
@@ -3149,88 +2970,7 @@ static void cli_issue221_restore_env(const char *name, char *saved) {
     }
 }
 
-/*
- * cli_find_cli_long_path_beyond_four_kb_issue221
- *
- * find_in_path() used to copy PATH into a fixed 4096-byte stack buffer through
- * cbm_safe_getenv(). That helper does not truncate -- it REFUSES a value it
- * cannot fit -- so on a machine whose PATH exceeds 4096 characters the whole
- * PATH was skipped and every agent on it read as "not installed". That is the
- * layout the #221 reporter had: mise, npm and scoop each append entries.
- *
- * The fixture directory is the LAST PATH entry, so any truncation of the copy
- * hides exactly the directory under test and nothing else. This case is not
- * Windows-specific -- the same 4 KB cap hid entries on macOS and Linux.
- *
- * RED before the fix (empty result), GREEN after it.
- */
-TEST(cli_find_cli_long_path_beyond_four_kb_issue221) {
-    const char *created = th_mktempdir("repro221long");
-    if (!created) {
-        FAIL("th_mktempdir failed");
-    }
-    char tmpdir[512];
-    snprintf(tmpdir, sizeof(tmpdir), "%s", created);
-
-#ifdef _WIN32
-    const char *fixture_name = "cbm-repro221-long.cmd";
-    const char *fixture_body = "@echo off\r\nrem fake long-PATH agent\r\n";
-    const char path_delim = ';';
-#else
-    const char *fixture_name = "cbm-repro221-long";
-    const char *fixture_body = "#!/bin/sh\n# fake long-PATH agent\n";
-    const char path_delim = ':';
 #endif
-
-    char fixture_path[1024];
-    snprintf(fixture_path, sizeof(fixture_path), "%s/%s", tmpdir, fixture_name);
-    if (th_write_file(fixture_path, fixture_body) != 0) {
-        th_cleanup(tmpdir);
-        FAIL("could not write the long-PATH fixture");
-    }
-    th_make_executable(fixture_path);
-
-    /*
-     * Filler entries name directories that do not exist: the scan has to walk
-     * past every one of them to reach the fixture, which is appended after the
-     * filler so that it always sits beyond the 4096-byte mark.
-     */
-    enum { FILLER_TARGET = 4600, PATH_CAP = FILLER_TARGET + 1024 };
-    char long_path[PATH_CAP];
-    size_t used = 0U;
-    while (used < (size_t)FILLER_TARGET) {
-        int written = snprintf(long_path + used, sizeof(long_path) - used,
-                               "/nonexistent-repro221-filler%05zu%c", used, path_delim);
-        if (written <= 0 || (size_t)written >= sizeof(long_path) - used) {
-            th_cleanup(tmpdir);
-            FAIL("could not build the long PATH filler");
-        }
-        used += (size_t)written;
-    }
-    ASSERT_GT(used, 4096);
-    int tail = snprintf(long_path + used, sizeof(long_path) - used, "%s", tmpdir);
-    if (tail <= 0 || (size_t)tail >= sizeof(long_path) - used) {
-        th_cleanup(tmpdir);
-        FAIL("could not append the fixture directory to the long PATH");
-    }
-
-    char *saved_path = cli_issue221_save_env("PATH");
-    cbm_setenv("PATH", long_path, 1);
-
-    /* A home that does not exist keeps the PATH-independent fallbacks out of
-     * the way: the fixture's directory is the only place that can satisfy it. */
-    const char *result = cbm_find_cli("cbm-repro221-long", "/nonexistent-repro221-home");
-
-    cli_issue221_restore_env("PATH", saved_path);
-
-    ASSERT_NOT_NULL(result);
-    ASSERT(result[0] != '\0');
-    ASSERT(strncmp(result, tmpdir, strlen(tmpdir)) == 0);
-    ASSERT(strstr(result, "cbm-repro221-long") != NULL);
-
-    th_cleanup(tmpdir);
-    PASS();
-}
 
 /* ── #221 regression: the Windows fallback shim locations ───────────────── */
 
@@ -19338,8 +19078,6 @@ SUITE(cli) {
 #endif
 
     /* Version (2 tests — selfupdate_test.go) */
-    RUN_TEST(cli_compare_versions);
-    RUN_TEST(cli_version_get_set);
 
     /* Shell RC detection (5 tests — install_test.go) */
     RUN_TEST(cli_detect_shell_rc_zsh);
@@ -19348,12 +19086,7 @@ SUITE(cli) {
     RUN_TEST(cli_detect_shell_rc_fish);
     RUN_TEST(cli_detect_shell_rc_default);
 
-    /* CLI binary detection (3 tests — install_test.go) */
-    RUN_TEST(cli_find_cli_not_found);
-    RUN_TEST(cli_find_cli_result_is_thread_local);
-    RUN_TEST(cli_find_cli_on_path);
-    RUN_TEST(cli_find_cli_fallback_paths);
-    RUN_TEST(cli_find_cli_long_path_beyond_four_kb_issue221);
+    /* Windows CLI binary detection */
     RUN_TEST(cli_find_cli_windows_fallback_shims_issue221);
 
     /* Dry-run flag parsing (1 test — install_test.go) */

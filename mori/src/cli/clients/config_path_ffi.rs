@@ -216,6 +216,7 @@ pub unsafe extern "C" fn cbm_config_edit_target_create_temp(
     }
     #[cfg(windows)]
     {
+        let _ = (target, name, mode);
         status(Err(invalid()))
     }
 }
@@ -238,6 +239,7 @@ pub unsafe extern "C" fn cbm_config_edit_target_commit(
     }
     #[cfg(windows)]
     {
+        let _ = (target, name);
         status(Err(invalid()))
     }
 }
@@ -257,6 +259,7 @@ pub unsafe extern "C" fn cbm_config_edit_target_unlink(
     }
     #[cfg(windows)]
     {
+        let _ = (target, name);
         status(Err(invalid()))
     }
 }
@@ -291,6 +294,8 @@ pub extern "C" fn cbm_rust_config_edit_path_set_invoking_uid_for_test(
 ) {
     #[cfg(unix)]
     unix::set_uid((set != 0).then_some(uid));
+    #[cfg(windows)]
+    let _ = (uid, set);
 }
 
 #[cfg(feature = "native-engine-test-seams")]
@@ -300,4 +305,6 @@ pub extern "C" fn cbm_rust_config_edit_path_set_identity_skew_for_test(
 ) {
     #[cfg(unix)]
     unix::set_identity_skew(set != 0);
+    #[cfg(windows)]
+    let _ = set;
 }

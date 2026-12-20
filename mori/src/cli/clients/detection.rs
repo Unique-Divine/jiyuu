@@ -55,10 +55,16 @@ fn custom(name: &CStr) -> Option<String> {
     env(name).and_then(bounded)
 }
 
-fn dir_exists(path: &str) -> bool {
+pub fn dir_exists(path: &str) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return meta.file_attributes() & 0x10 != 0;
+    }
+    #[cfg(unix)]
     if meta.is_dir() {
         return true;
     }
@@ -72,11 +78,19 @@ fn dir_exists(path: &str) -> bool {
                 target.is_dir() && target.uid() == self_uid
             });
     }
+    #[cfg(unix)]
     false
 }
 
 fn exists(path: &str) -> bool {
-    Path::new(path).exists()
+    #[cfg(windows)]
+    {
+        Path::new(path).symlink_metadata().is_ok()
+    }
+    #[cfg(unix)]
+    {
+        Path::new(path).exists()
+    }
 }
 
 fn simple_home(name: &CStr, home: &str, suffix: &str) -> String {
@@ -334,6 +348,27 @@ pub fn grok_config_dir(home_dir: &str) -> String {
     simple_home(c"GROK_HOME", home_dir, "/.grok")
 }
 
+pub fn claude_code_detected(home_dir: &str) -> bool {
+    let config = claude_config_dir(home_dir);
+    let user_root = claude_user_root(home_dir);
+    let file = |root: &str, suffix: &str| {
+        !root.is_empty()
+            && bounded(format!("{root}/{suffix}"))
+                .is_some_and(|path| exists(&path))
+    };
+    file(&config, "settings.json")
+        || file(&user_root, ".claude.json")
+        || agent_cli_exists("claude", home_dir)
+}
+
+pub fn opencode_detected(home_dir: &str) -> bool {
+    exists(&opencode_config_path(home_dir))
+        || agent_cli_exists("opencode", home_dir)
+        || dir_exists(&truncated(format!("{home_dir}/.config/opencode")))
+        || custom(c"OPENCODE_CONFIG_DIR").is_some_and(|path| dir_exists(&path))
+        || dir_exists(&truncated(format!("{home_dir}/.local/share/opencode")))
+}
+
 pub fn detect_agents(home_dir: &str) -> DetectedAgents {
     if home_dir.is_empty() {
         return DetectedAgents::default();
@@ -341,13 +376,6 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
     let home_path = |suffix: &str| truncated(format!("{home_dir}/{suffix}"));
     let dir = |suffix: &str| dir_exists(&home_path(suffix));
     let cli = |name: &str| agent_cli_exists(name, home_dir);
-    let claude_dir = claude_config_dir(home_dir);
-    let claude_root = claude_user_root(home_dir);
-    let claude_file = |root: &str, suffix: &str| {
-        !root.is_empty()
-            && bounded(format!("{root}/{suffix}"))
-                .is_some_and(|path| exists(&path))
-    };
     let vscode_root = if cfg!(target_os = "macos") {
         "Library/Application Support/Code/User"
     } else if cfg!(windows) {
@@ -362,19 +390,12 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
     let copilot_file =
         |name: &str| exists(&truncated(format!("{copilot}/{name}")));
     DetectedAgents {
-        claude_code: claude_file(&claude_dir, "settings.json")
-            || claude_file(&claude_root, ".claude.json")
-            || cli("claude"),
+        claude_code: claude_code_detected(home_dir),
         codex: dir_exists(&codex_config_dir(home_dir)),
         antigravity: dir(".gemini/antigravity-cli") || cli("antigravity"),
         gemini: exists(&home_path(".gemini/settings.json")) || cli("gemini"),
         zed: dir_exists(&zed_config_dir(home_dir)),
-        opencode: exists(&opencode_config_path(home_dir))
-            || cli("opencode")
-            || dir(".config/opencode")
-            || custom(c"OPENCODE_CONFIG_DIR")
-                .is_some_and(|path| dir_exists(&path))
-            || dir(".local/share/opencode"),
+        opencode: opencode_detected(home_dir),
         aider: cli("aider"),
         kilocode: dir(&format!(
             "{vscode_root}/globalStorage/kilocode.kilo-code"
@@ -416,3 +437,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
         grok: dir_exists(&grok_config_dir(home_dir)) || cli("grok"),
     }
 }
+
+#[cfg(test)]
+#[path = "detection_test.rs"]
+mod tests;

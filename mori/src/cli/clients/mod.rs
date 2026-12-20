@@ -1,8 +1,9 @@
 //! Agent client registry, profiles, adapters, config paths, detection and versions.
-#![allow(dead_code, unused_variables)] // Removed when the entry switches to Rust.
+#![allow(dead_code)] // Removed when the entry switches to Rust.
 
 mod adapters;
 mod detection;
+mod hook_paths;
 mod path_search;
 mod profiles;
 mod registry;
@@ -12,6 +13,7 @@ mod version;
 
 pub use adapters::*;
 pub use detection::*;
+pub use hook_paths::*;
 pub use profiles::*;
 pub use registry::*;
 pub use version::*;
