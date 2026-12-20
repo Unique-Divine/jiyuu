@@ -41,28 +41,7 @@
 
 enum {
     MAIN_MIN_ARGC = 1,
-    MAIN_CLI_ARGC = 2,
-    MAIN_MAX_PORT = 65536,
     MAIN_PATH_CAP = 4096,
-    MAIN_CONNECT_TIMEOUT_MS = 1000,
-    /* #2277: the conflict-remedy STATUS probe runs only after a refusal, so it
-     * gets the same budget as `daemon status`: the daemon hashes the peer's
-     * (~300 MB) image before answering, which can exceed a 1 s connect budget. */
-    MAIN_CONFLICT_STATUS_PROBE_TIMEOUT_MS = 3000,
-    MAIN_STARTUP_TIMEOUT_MS = 10000,
-    /* Backstop for waiting out a held startup transition — see
-     * main_local_transition_acquire. Not a budget for healthy contention: a busy
-     * lock always resolves, either because the live holder finishes or because
-     * the OS finishes reclaiming a dead holder's lock. This only bounds a peer
-     * that never finishes, so a command cannot hang indefinitely. */
-    MAIN_STARTUP_CONTENTION_CEILING_MS = 120000,
-    MAIN_REQUEST_TIMEOUT_MS = 24 * 60 * 60 * 1000,
-    MAIN_HOOK_CONNECT_TIMEOUT_MS = 250,
-    MAIN_HOOK_REQUEST_TIMEOUT_MS = 1500,
-    MAIN_HOOK_CLOSE_TIMEOUT_MS = 250,
-    MAIN_HOOK_NOTICE_INTERVAL_SECONDS = 900,
-    MAIN_CLOSE_TIMEOUT_MS = 5000,
-    MAIN_COORDINATION_CLEANUP_MS = 500,
     /* The watchdog only polls, so the STACK it needs is tiny — but on glibc the
      * thread's static TLS block is carved out of this same allocation, and this
      * image's TLS is ~50 KB. At the old 64 KB the request was almost entirely
@@ -74,13 +53,6 @@ enum {
     PARENT_WATCHDOG_STACK_SIZE = 256 * CBM_SZ_1K,
 };
 
-/* Daemon startup budget, overridable for loaded hosts: a fixed 30 s races
- * whatever else the machine is doing (parallel test waves, CI legs), and a
- * cold daemon on a starved host loses through no fault of its own.
- * CBM_STARTUP_TIMEOUT_MS, clamped to [1s, 10min]; malformed -> default. */
-extern uint32_t cbm_rust_startup_timeout_ms(void);
-#define main_startup_timeout_ms cbm_rust_startup_timeout_ms
-#define SLEN(s) (sizeof(s) - 1)
 #include "foundation/log.h"
 #include "foundation/diagnostics.h"
 #include "foundation/platform.h"
@@ -132,19 +104,6 @@ extern uint32_t cbm_rust_startup_timeout_ms(void);
 #define CBM_PROGRAM_NAME "codebase-memory-mcp"
 #endif
 
-/* ── Globals for signal handling ────────────────────────────────── */
-
-extern atomic_int cbm_rust_shutdown;
-#define g_shutdown cbm_rust_shutdown
-static cbm_daemon_runtime_client_t *g_daemon_client = NULL;
-
-extern uint64_t cbm_rust_main_deadline_after(uint32_t timeout_ms);
-#define main_deadline_after cbm_rust_main_deadline_after
-
-extern bool cbm_rust_session_context(const char *preferred_root, char root_out[MAIN_PATH_CAP],
-                                     char allowed_out[MAIN_PATH_CAP], const char **allowed_out_ptr);
-#define main_session_context cbm_rust_session_context
-
 typedef struct main_local_cli_lease main_local_cli_lease_t;
 
 struct main_local_cli_lease {
@@ -167,79 +126,11 @@ typedef struct {
     bool maintenance_cancelled;
 } main_local_maintenance_context_t;
 
-static void main_local_maintenance_context_init(main_local_maintenance_context_t *context) {
-    memset(context, 0, sizeof(*context));
-    cbm_mutex_init(&context->mutex);
-}
-
-static void main_local_maintenance_context_destroy(main_local_maintenance_context_t *context) {
-    cbm_mutex_destroy(&context->mutex);
-    memset(context, 0, sizeof(*context));
-}
-
-static void main_local_maintenance_server_bind(main_local_maintenance_context_t *context,
-                                               cbm_mcp_server_t *server) {
-    if (!context) {
-        return;
-    }
-    cbm_mutex_lock(&context->mutex);
-    context->server = server;
-    cbm_mutex_unlock(&context->mutex);
-}
-
-static bool main_local_command_cancel(void *opaque) {
-    main_local_maintenance_context_t *context = opaque;
-    if (!context) {
-        return false;
-    }
-    cbm_mutex_lock(&context->mutex);
-    bool cancelled = context->server && cbm_mcp_server_cancel_active(context->server);
-    context->maintenance_cancelled = context->maintenance_cancelled || cancelled;
-    cbm_mutex_unlock(&context->mutex);
-    return cancelled;
-}
-
-static bool main_local_maintenance_was_cancelled(main_local_maintenance_context_t *context) {
-    if (!context) {
-        return false;
-    }
-    cbm_mutex_lock(&context->mutex);
-    bool cancelled = context->maintenance_cancelled;
-    cbm_mutex_unlock(&context->mutex);
-    return cancelled;
-}
-
-static void main_local_maintenance_finish(cbm_daemon_maintenance_monitor_t **monitor,
-                                          main_local_maintenance_context_t *context,
-                                          bool context_initialized, const char *participant) {
-    if (monitor && *monitor && !cbm_daemon_maintenance_monitor_stop(monitor)) {
-        /* The observer still borrows context (and may be inside cancellation).
-         * Freeing command/server/manager memory would be a cross-thread UAF. */
-        cbm_log_error("participant.maintenance_join_failed", "participant", participant, "action",
-                      "process_exit");
-        (void)fflush(stdout);
-        (void)fflush(stderr);
-        _Exit(EXIT_FAILURE);
-    }
-    if (context_initialized) {
-        main_local_maintenance_context_destroy(context);
-    }
-}
-
-_Noreturn void cbm_entry_coordination_cleanup_fail_stop(const char *component);
-_Noreturn void cbm_entry_coordination_cleanup_fail_stop(const char *component) {
-    cbm_log_error("coordination.cleanup_timeout", "component", component, "action", "process_exit");
-    (void)fprintf(stderr,
-                  "mori: coordination cleanup timed out (%s); "
-                  "terminating so the OS releases retained claims\n",
-                  component ? component : "unknown");
-    (void)fflush(stdout);
-    (void)fflush(stderr);
-    _Exit(EXIT_FAILURE);
-}
-
-extern void cbm_rust_project_lock_release_fully(cbm_project_lock_lease_t **lease);
-#define main_project_lock_release_fully cbm_rust_project_lock_release_fully
+extern void cbm_rust_local_maintenance_server_bind(main_local_maintenance_context_t *context,
+                                                   cbm_mcp_server_t *server);
+#define main_local_maintenance_server_bind cbm_rust_local_maintenance_server_bind
+extern bool cbm_rust_local_maintenance_was_cancelled(main_local_maintenance_context_t *context);
+#define main_local_maintenance_was_cancelled cbm_rust_local_maintenance_was_cancelled
 
 /* Test-only ownership proof consumed by the POSIX worker-lease contract tests.
  * The environment variable is otherwise inert, and only a supervised physical
@@ -289,98 +180,23 @@ static bool main_test_worker_project_lock_marker(const main_local_cli_mutation_t
 }
 #endif
 
-static bool main_local_cli_mutation_begin_internal(void *context, const char *project, bool wait) {
-    main_local_cli_mutation_t *mutation = context;
-    if (!mutation || !mutation->manager || !project || !project[0]) {
-        return false;
-    }
-    for (;;) {
-        cbm_project_lock_lease_t *lease = NULL;
-        cbm_private_file_lock_status_t status;
-        if (wait) {
-            uint64_t now = cbm_now_ms();
-            uint64_t deadline = now > UINT64_MAX - 100U ? UINT64_MAX : now + 100U;
-            status = cbm_project_lock_acquire(mutation->manager, project, deadline, NULL, &lease);
-        } else {
-            status = cbm_project_lock_try_acquire(mutation->manager, project, &lease);
-        }
-        if (status == CBM_PRIVATE_FILE_LOCK_OK && lease) {
-            main_local_cli_lease_t *held = calloc(1, sizeof(*held));
-            if (held) {
-                held->project = cbm_strdup(project);
-            }
-            if (!held || !held->project) {
-                free(held);
-                main_project_lock_release_fully(&lease);
-                return false;
-            }
-            held->lease = lease;
-            held->next = mutation->leases;
-            mutation->leases = held;
+bool cbm_entry_worker_project_lock_marker(const main_local_cli_mutation_t *mutation);
+bool cbm_entry_worker_project_lock_marker(const main_local_cli_mutation_t *mutation) {
 #ifdef CBM_ENABLE_TEST_SEAMS
-            if (!main_test_worker_project_lock_marker(mutation)) {
-                mutation->leases = held->next;
-                main_project_lock_release_fully(&held->lease);
-                free(held->project);
-                free(held);
-                return false;
-            }
+    return main_test_worker_project_lock_marker(mutation);
+#else
+    (void)mutation;
+    return true;
 #endif
-            return true;
-        }
-        main_project_lock_release_fully(&lease);
-        if (status != CBM_PRIVATE_FILE_LOCK_BUSY) {
-            cbm_log_error("cli.project_lock_failed", "project", project, "action",
-                          "refuse_mutation");
-            return false;
-        }
-        if (!wait) {
-            return false;
-        }
-        if (mutation->feedback && !mutation->waiting_reported) {
-            (void)fprintf(mutation->feedback, "Waiting for another CBM mutation of %s...\n",
-                          project);
-            (void)fflush(mutation->feedback);
-            mutation->waiting_reported = true;
-        }
-    }
 }
-
-static bool main_local_cli_mutation_begin(void *context, const char *project) {
-    return main_local_cli_mutation_begin_internal(context, project, true);
-}
-
-static bool main_local_cli_mutation_try_begin(void *context, const char *project) {
-    return main_local_cli_mutation_begin_internal(context, project, false);
-}
-
-static void main_local_cli_mutation_end(void *context, const char *project) {
-    main_local_cli_mutation_t *mutation = context;
-    if (!mutation || !project) {
-        return;
-    }
-    main_local_cli_lease_t **cursor = &mutation->leases;
-    while (*cursor && strcmp((*cursor)->project, project) != 0) {
-        cursor = &(*cursor)->next;
-    }
-    main_local_cli_lease_t *held = *cursor;
-    if (held) {
-        *cursor = held->next;
-        main_project_lock_release_fully(&held->lease);
-        free(held->project);
-        free(held);
-    }
-}
-
-static void main_local_cli_mutation_release_all(main_local_cli_mutation_t *mutation) {
-    while (mutation && mutation->leases) {
-        main_local_cli_lease_t *held = mutation->leases;
-        mutation->leases = held->next;
-        main_project_lock_release_fully(&held->lease);
-        free(held->project);
-        free(held);
-    }
-}
+extern bool cbm_rust_local_cli_mutation_begin(void *context, const char *project);
+extern bool cbm_rust_local_cli_mutation_try_begin(void *context, const char *project);
+extern void cbm_rust_local_cli_mutation_end(void *context, const char *project);
+extern void cbm_rust_local_cli_mutation_release_all(main_local_cli_mutation_t *mutation);
+#define main_local_cli_mutation_begin cbm_rust_local_cli_mutation_begin
+#define main_local_cli_mutation_try_begin cbm_rust_local_cli_mutation_try_begin
+#define main_local_cli_mutation_end cbm_rust_local_cli_mutation_end
+#define main_local_cli_mutation_release_all cbm_rust_local_cli_mutation_release_all
 
 #ifdef _WIN32
 FILE *cbm_entry_stdin(void);
@@ -391,11 +207,6 @@ FILE *cbm_entry_stdin(void) {
 
 /* Parent watchdogs run in Rust using the native thread compatibility layer. */
 #ifndef _WIN32
-extern bool cbm_rust_worker_prepare_process_group(void);
-extern void cbm_rust_worker_containment_unavailable(const char *why);
-#define worker_prepare_process_group cbm_rust_worker_prepare_process_group
-#define worker_containment_unavailable cbm_rust_worker_containment_unavailable
-
 /* Test-only crash-orphan probe used by tests/test_worker_watchdog.sh. It is
  * created before the watchdog thread so fork never occurs in a multithreaded
  * worker, and inherits the worker's isolated process group.
@@ -450,17 +261,12 @@ static bool worker_start_watchdog_test_descendant(void) {
 }
 #endif
 
-extern bool cbm_rust_worker_start_parent_watchdog(pid_t initial_ppid, size_t stack);
-extern bool cbm_rust_client_start_parent_watchdog(pid_t initial_ppid, size_t stack);
-#define worker_start_parent_watchdog(pid) cbm_rust_worker_start_parent_watchdog(pid, PARENT_WATCHDOG_STACK_SIZE)
 #else
-extern bool cbm_rust_client_start_parent_watchdog(DWORD initial_ppid, size_t stack);
 FILE *cbm_entry_stderr(void);
 FILE *cbm_entry_stderr(void) {
     return stderr;
 }
 #endif
-#define client_start_parent_watchdog(pid) cbm_rust_client_start_parent_watchdog(pid, PARENT_WATCHDOG_STACK_SIZE)
 
 /* ── CLI mode ───────────────────────────────────────────────────── */
 
@@ -930,25 +736,13 @@ extern int cbm_rust_handle_subcommand(int argc, char **argv,
                                       const char *program, const char *version,
                                       FILE *out, FILE *err, void (*help)(void));
 
-static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
+int cbm_entry_handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
                              main_local_maintenance_context_t *maintenance_context) {
     return cbm_rust_handle_subcommand(argc, argv, project_locks, maintenance_context,
                                       CBM_PROGRAM_NAME, CBM_VERSION, stdout, stderr, print_help);
 }
 
 /* Parse --ui= and --port= into a per-field daemon mutation. */
-extern uint8_t cbm_rust_parse_ui_flags(int argc, char **argv, bool *ui_enabled, int *ui_port,
-                                     bool *explicit_enable);
-#define parse_ui_flags cbm_rust_parse_ui_flags
-
-/* Install platform-specific signal handlers. */
-extern void cbm_rust_setup_signal_handlers(void);
-#define setup_signal_handlers cbm_rust_setup_signal_handlers
-
-
-extern bool cbm_rust_resolve_executable(const char *argv0, char out[MAIN_PATH_CAP]);
-#define main_resolve_executable cbm_rust_resolve_executable
-
 typedef enum {
     MAIN_BUILD_IDENTITY_OK = 0,
     MAIN_BUILD_IDENTITY_INVALID_OUTPUT,
@@ -959,20 +753,17 @@ typedef enum {
     MAIN_BUILD_IDENTITY_CACHE_ENVIRONMENT,
 } main_build_identity_status_t;
 
-extern const char *cbm_rust_build_identity_status_name(main_build_identity_status_t status);
-#define main_build_identity_status_name cbm_rust_build_identity_status_name
-
 extern main_build_identity_status_t cbm_rust_build_identity(
     cbm_daemon_build_identity_t *identity, const char *version, uint32_t protocol_abi,
     char *cache_fingerprint, int (*set_env)(const char *, const char *, int));
 
-static main_build_identity_status_t main_build_identity(cbm_daemon_build_identity_t *identity) {
+main_build_identity_status_t cbm_entry_build_identity(cbm_daemon_build_identity_t *identity) {
     static char cache_fingerprint[CBM_SHA256_HEX_LEN + 1];
     return cbm_rust_build_identity(identity, CBM_VERSION, CBM_DAEMON_RUNTIME_WIRE_ABI,
                                    cache_fingerprint, cbm_setenv);
 }
 
-static cbm_daemon_ipc_endpoint_t *main_daemon_endpoint_new(void) {
+cbm_daemon_ipc_endpoint_t *cbm_entry_daemon_endpoint_new(void) {
     const char *runtime_parent = NULL;
 #ifdef CBM_ENABLE_TEST_SEAMS
     /* Product daemon coordination is deliberately account-wide. Product-level
@@ -987,364 +778,26 @@ static cbm_daemon_ipc_endpoint_t *main_daemon_endpoint_new(void) {
     return cbm_daemon_bootstrap_endpoint_new(runtime_parent);
 }
 
-extern bool cbm_rust_local_cli_feedback_enabled(int argc, char **argv);
-#define main_local_cli_feedback_enabled cbm_rust_local_cli_feedback_enabled
-
-extern int cbm_rust_local_transition_acquire(const cbm_daemon_ipc_endpoint_t *endpoint, FILE *feedback,
-                                             cbm_daemon_ipc_local_transition_t **transition_out);
-#define main_local_transition_acquire cbm_rust_local_transition_acquire
-extern bool cbm_rust_version_cohort_close(cbm_version_cohort_lease_t **lease,
-                                         cbm_version_cohort_manager_t **manager);
-#define main_version_cohort_close cbm_rust_version_cohort_close
-extern bool cbm_rust_project_lock_manager_close(cbm_project_lock_manager_t **manager);
-#define main_project_lock_manager_close cbm_rust_project_lock_manager_close
-extern bool cbm_rust_local_transition_close(cbm_daemon_ipc_local_transition_t **transition);
-#define main_local_transition_close cbm_rust_local_transition_close
-extern bool cbm_rust_set_client_context(cbm_daemon_runtime_client_t *client, const char *preferred_root,
-                                       cbm_mcp_tool_profile_t tool_profile, const char *hook_event,
-                                       const char *hook_dialect, uint32_t timeout_ms);
-#define main_set_client_context cbm_rust_set_client_context
-
-/* Parse a strict MAJOR.MINOR.PATCH triple; false for anything else (dev
- * builds and prereleases never participate in auto-drain decisions). */
-extern bool cbm_rust_semver_newer(const char *candidate, const char *active);
-#define main_semver_newer cbm_rust_semver_newer
-
-/* A conflict refusal plus its remedy (#2277), joined by one space. */
-#define MAIN_CLIENT_FAILURE_DETAIL_CAP \
-    (CBM_DAEMON_CONFLICT_MESSAGE_SIZE + CBM_DAEMON_CONFLICT_REMEDY_SIZE + 1U)
-
-/* A client that cannot reach the daemon must SAY SO, in the caller's own
- * protocol. An MCP client speaks JSON-RPC over stdout, and the old path
- * returned EXIT_FAILURE having written nothing at all: agents saw a transport
- * that closed mid-handshake and reported "Connection closed" with no cause,
- * while the real reason (image rejection, startup timeout, conflict) sat in
- * bootstrap_result.message and was dropped on the floor (#1539).
- *
- * stdout carries a JSON-RPC error object so the agent surfaces the reason;
- * id is null because the failure precedes reading any request. stderr carries
- * the same text for humans reading a terminal. */
-/* #1582: an MCP client that dies before the session exists must SAY so on
- * stdout. #1539 added that for bootstrap failures, but every earlier exit on
- * the client path still wrote to stderr only — which no MCP client surfaces.
- * A reporter's log showed the whole failure as:
- *
- *   Server transport closed unexpectedly, this is likely due to the process
- *   exiting early
- *
- * for what was a specific, nameable refusal. The guarantee is "a server that
- * cannot start always says why", so it belongs on every client-path exit, not
- * just the one that happened to be fixed first. */
-extern void cbm_rust_report_client_failure(cbm_daemon_process_role_t role, const char *detail,
-                                           FILE *out, FILE *err);
-static void main_report_client_failure(cbm_daemon_process_role_t role, const char *detail) {
-    cbm_rust_report_client_failure(role, detail, stdout, stderr);
-}
-
-static void main_report_client_bootstrap_failure(cbm_daemon_process_role_t role,
-                                                 const cbm_daemon_bootstrap_result_t *result) {
-    const char *message = (result && result->message[0])
-                              ? result->message
-                              : "CBM daemon connection failed before the session was "
-                                "established";
-    char detail[MAIN_CLIENT_FAILURE_DETAIL_CAP];
-    (void)snprintf(detail, sizeof(detail), "%s%s%s", message,
-                   (result && result->remedy[0]) ? " " : "", result ? result->remedy : "");
-    main_report_client_failure(role, detail);
-}
-
-/* #2277: a conflict is a legitimate refusal (another build owns the account
- * daemon), but it must name that daemon and the way out. known_active is a
- * STATUS answer the caller already holds; without one this probes STATUS
- * (cross-build by design) itself. When nothing answers, the remedy falls
- * back to pointing at `daemon status`. */
-static void main_conflict_remedy_probe(const cbm_daemon_ipc_endpoint_t *endpoint,
-                                       const cbm_daemon_build_identity_t *identity,
-                                       const cbm_daemon_runtime_status_t *known_active, char *out,
-                                       size_t out_size) {
-    cbm_daemon_runtime_status_t probed;
-    const cbm_daemon_runtime_status_t *active = known_active;
-    if (!active && endpoint && identity &&
-        cbm_daemon_runtime_request_status(endpoint, identity, MAIN_CONFLICT_STATUS_PROBE_TIMEOUT_MS,
-                                          &probed)) {
-        active = &probed;
-    }
-    if (!cbm_daemon_conflict_remedy_format(active, out, out_size)) {
-        out[0] = '\0';
-    }
-}
-
-/* Client bootstrap with the upgrade policy: a CONFLICT against a PERMANENT
- * daemon of a strictly OLDER release is resolved by draining that daemon
- * (the same authenticated path install/update use) and retrying once. A
- * manual binary swap therefore self-heals exactly like the ephemeral
- * lifecycle used to, instead of deadlocking behind the pinned daemon. Same-
- * or newer-build daemons and dev builds are never auto-drained. */
-cbm_daemon_bootstrap_status_t cbm_entry_client_bootstrap_with_upgrade(
-    const cbm_daemon_bootstrap_config_t *config, cbm_daemon_bootstrap_result_t *result,
-    bool report_lifecycle) {
-    cbm_daemon_bootstrap_status_t status = cbm_daemon_bootstrap_execute(config, result);
-    if (status != CBM_DAEMON_BOOTSTRAP_CONFLICT) {
-        return status;
-    }
-    cbm_daemon_runtime_status_t active;
-    bool active_known = cbm_daemon_runtime_request_status(config->endpoint, config->identity,
-                                                          MAIN_CONNECT_TIMEOUT_MS, &active);
-    if (!active_known || !active.permanent ||
-        !main_semver_newer(config->identity->semantic_version, active.semantic_version)) {
-        main_conflict_remedy_probe(config->endpoint, config->identity,
-                                   active_known ? &active : NULL, result->remedy,
-                                   sizeof(result->remedy));
-        return status;
-    }
-    if (report_lifecycle) {
-        (void)fprintf(stderr,
-                      "mori: retiring the active permanent daemon (%s, pid %lu) "
-                      "for this newer build (%s)\n",
-                      active.semantic_version, (unsigned long)active.daemon_pid,
-                      config->identity->semantic_version);
-    }
-    cbm_daemon_runtime_activation_result_t drain;
-    if (!cbm_daemon_runtime_request_activation_shutdown(config->endpoint, config->identity,
-                                                        CBM_DAEMON_RUNTIME_ACTIVATION_UPDATE,
-                                                        main_startup_timeout_ms(), &drain) ||
-        !drain.accepted) {
-        (void)fprintf(stderr, "mori: the active daemon did not accept the "
-                              "upgrade drain; run `mori daemon stop`\n");
-        main_conflict_remedy_probe(config->endpoint, config->identity, &active, result->remedy,
-                                   sizeof(result->remedy));
-        return status;
-    }
-    status = cbm_daemon_bootstrap_execute(config, result);
-    if (status == CBM_DAEMON_BOOTSTRAP_CONFLICT) {
-        main_conflict_remedy_probe(config->endpoint, config->identity, NULL, result->remedy,
-                                   sizeof(result->remedy));
-    }
-    return status;
-}
-
-/* One-shot CLI commands execute through the shared daemon, exactly like MCP
- * sessions and hooks: an active daemon (any starter) is recycled, an absent
- * one is spawned for this command — with a hint that `daemon start` removes
- * that per-command cost. Only supervised index workers stay in-process. */
+extern char *cbm_rust_local_cli_daemon_execute(const char *tool_name, const char *args_json,
+                                               bool quiet_requested);
 static char *main_local_cli_daemon_execute(const char *tool_name, const char *args_json,
                                            bool quiet_requested) {
-    cbm_daemon_ipc_endpoint_t *endpoint = main_daemon_endpoint_new();
-    char executable_path[MAIN_PATH_CAP] = {0};
-    cbm_daemon_build_identity_t identity;
-    bool prepared =
-        endpoint &&
-        cbm_http_server_resolve_binary_path(NULL, executable_path, sizeof(executable_path)) &&
-        main_build_identity(&identity) == MAIN_BUILD_IDENTITY_OK;
-    if (!prepared) {
-        (void)fprintf(stderr, "error: daemon-backed CLI coordination could not be prepared\n");
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        return NULL;
-    }
-    cbm_daemon_bootstrap_config_t config = {
-        .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
-        .endpoint = endpoint,
-        .identity = &identity,
-        .executable_path = executable_path,
-        .connect_timeout_ms = MAIN_CONNECT_TIMEOUT_MS,
-        .startup_timeout_ms = main_startup_timeout_ms(),
-    };
-    cbm_daemon_bootstrap_result_t bootstrap;
-    cbm_daemon_bootstrap_status_t status =
-        cbm_entry_client_bootstrap_with_upgrade(&config, &bootstrap, !quiet_requested);
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    if (status != CBM_DAEMON_BOOTSTRAP_CONNECTED || !bootstrap.client) {
-        (void)fprintf(stderr, "error: %s\n",
-                      bootstrap.message[0] ? bootstrap.message
-                                           : "no CBM daemon connection for CLI execution");
-        if (bootstrap.remedy[0]) {
-            (void)fprintf(stderr, "hint: %s\n", bootstrap.remedy);
-        }
-        return NULL;
-    }
-    if (bootstrap.daemon_spawned && cbm_log_get_level() <= CBM_LOG_INFO) {
-        /* Routine cold-start advice is informational. Default one-shot CLI
-         * output stays pipe-clean; `cli --verbose ...` (or CBM_LOG_LEVEL=info)
-         * opts into this detail. It is advice for a person, so it is a plain
-         * stderr line rather than a structured record whose value escaping
-         * would turn `daemon start` into `daemon_start`. */
-        (void)fprintf(stderr, "hint: this command started a temporary CBM daemon. "
-                              "`mori daemon start` keeps one warm and removes this "
-                              "startup cost from every CLI command.\n");
-    }
-    char session_root[MAIN_PATH_CAP];
-    char allowed_root[MAIN_PATH_CAP];
-    const char *allowed_root_ptr = NULL;
-    char *result = NULL;
-    uint8_t *response = NULL;
-    uint32_t response_length = 0;
-    bool context_ok =
-        main_session_context(NULL, session_root, allowed_root, &allowed_root_ptr) &&
-        main_set_client_context(bootstrap.client, session_root, CBM_MCP_TOOL_PROFILE_ALL, NULL,
-                                NULL, MAIN_CONNECT_TIMEOUT_MS);
-    if (context_ok &&
-        cbm_daemon_application_client_tool(bootstrap.client, tool_name, args_json, &response,
-                                           &response_length, MAIN_REQUEST_TIMEOUT_MS) ==
-            CBM_DAEMON_RUNTIME_APPLICATION_OK &&
-        response && response_length > 0) {
-        result = malloc((size_t)response_length + 1U);
-        if (result) {
-            memcpy(result, response, response_length);
-            result[response_length] = '\0';
-        }
-    }
-    free(response);
-    if (!result) {
-        (void)fprintf(stderr, "error: daemon-backed CLI execution failed\n");
-    }
-    (void)cbm_daemon_runtime_client_close(bootstrap.client, MAIN_CLOSE_TIMEOUT_MS);
-    return result;
+    return cbm_rust_local_cli_daemon_execute(tool_name, args_json, quiet_requested);
 }
 
-static char *main_hook_cwd(const char *input_json) {
-    if (!input_json) {
-        return NULL;
-    }
-    yyjson_doc *document = yyjson_read(input_json, strlen(input_json), 0);
-    yyjson_val *root = document ? yyjson_doc_get_root(document) : NULL;
-    yyjson_val *cwd_value = yyjson_is_obj(root) ? yyjson_obj_get(root, "cwd") : NULL;
-    const char *cwd = yyjson_is_str(cwd_value) ? yyjson_get_str(cwd_value) : NULL;
-    char *copy = NULL;
-    if (cwd && cbm_hook_path_is_abs(cwd)) {
-        size_t length = strlen(cwd);
-        copy = malloc(length + 1U);
-        if (copy) {
-            memcpy(copy, cwd, length + 1U);
-        }
-    }
-    if (document) {
-        yyjson_doc_free(document);
-    }
-    return copy;
+void *cbm_entry_alloc(size_t size);
+void *cbm_entry_alloc(size_t size) {
+    return malloc(size);
 }
 
-/* Hooks never spawn a daemon (a cold spawn livelocks against the fail-open
- * budget), so augmentation is absent until an MCP session or `daemon start`
- * brings one up. That state must be VISIBLE, not silent — but a notice per
- * tool call would nag, so a cache-scoped marker rate-limits it. */
-static bool main_hook_absent_notice_due(void) {
-    const char *cache_dir = cbm_resolve_cache_dir();
-    if (!cache_dir) {
-        return false;
-    }
-    char marker[MAIN_PATH_CAP];
-    int written = snprintf(marker, sizeof(marker), "%s/.hook-daemon-absent-notice", cache_dir);
-    if (written <= 0 || (size_t)written >= sizeof(marker)) {
-        return false;
-    }
-    uint64_t now_seconds = cbm_now_ms() / 1000U;
-    uint64_t stamp_seconds = 0;
-    FILE *stamp = cbm_fopen(marker, "r");
-    if (stamp) {
-        char text[32] = {0};
-        if (fgets(text, sizeof(text), stamp)) {
-            stamp_seconds = strtoull(text, NULL, 10);
-        }
-        (void)fclose(stamp);
-    }
-    if (stamp_seconds != 0 && now_seconds >= stamp_seconds &&
-        now_seconds - stamp_seconds < MAIN_HOOK_NOTICE_INTERVAL_SECONDS) {
-        return false;
-    }
-    FILE *update = cbm_fopen(marker, "w");
-    if (update) {
-        (void)fprintf(update, "%llu\n", (unsigned long long)now_seconds);
-        (void)fclose(update);
-    }
-    return true;
+void cbm_entry_free(void *memory);
+void cbm_entry_free(void *memory) {
+    free(memory);
 }
 
-static void main_hook_report_absent_daemon(const char *hook_dialect) {
-    if (!main_hook_absent_notice_due()) {
-        return;
-    }
-    (void)fprintf(stderr, "mori: no CBM daemon is running, so graph "
-                          "augmentation is skipped. Start an MCP session or run "
-                          "`mori daemon start` to enable it.\n");
-    const char *notice = cbm_hook_admission_notice(CBM_HOOK_ADMISSION_DAEMON_ABSENT, hook_dialect);
-    if (notice) {
-        (void)fputs(notice, stdout);
-        (void)fflush(stdout);
-    }
-}
+enum { MAIN_DAEMON_CTL_UI_READY_TIMEOUT_MS = 30000 };
 
-/* #1388: a version-conflicted daemon is an actionable broken state, unlike a
- * merely absent one - and stdout is the only hook channel Claude Code
- * surfaces, so stderr-only reporting reads as eternal silence in-session.
- * Emit a throttled systemMessage with restart guidance (the misleading
- * "no daemon is running" text pointed at `daemon start`, which cannot heal a
- * build conflict). */
-static void main_hook_report_conflicted_daemon(const char *hook_dialect) {
-    if (hook_dialect || !main_hook_absent_notice_due()) {
-        return;
-    }
-    const char *notice = cbm_hook_admission_notice(CBM_HOOK_ADMISSION_BUILD_CONFLICT, hook_dialect);
-    if (notice) {
-        (void)fputs(notice, stdout);
-        (void)fflush(stdout);
-    }
-}
-
-static int main_run_hook_frontend(cbm_daemon_runtime_client_t *client, const char *hook_event,
-                                  const char *hook_dialect) {
-    char *input = cbm_hook_augment_read_stdin();
-    if (!input) {
-        return 0;
-    }
-    char *hook_cwd = main_hook_cwd(input);
-    bool context_set =
-        main_set_client_context(client, hook_cwd, CBM_MCP_TOOL_PROFILE_ALL, hook_event,
-                                hook_dialect, MAIN_HOOK_CONNECT_TIMEOUT_MS);
-    free(hook_cwd);
-    if (!context_set) {
-        free(input);
-        return 0;
-    }
-    uint8_t *response = NULL;
-    uint32_t response_length = 0;
-    cbm_daemon_runtime_application_status_t status = cbm_daemon_application_client_hook_augment(
-        client, input, &response, &response_length, MAIN_HOOK_REQUEST_TIMEOUT_MS);
-    free(input);
-    if (status == CBM_DAEMON_RUNTIME_APPLICATION_OK && response && response_length > 0) {
-        (void)fwrite(response, 1, response_length, stdout);
-        (void)fflush(stdout);
-    }
-    free(response);
-    return 0; /* hooks always fail open */
-}
-
-extern bool cbm_rust_hook_options(int argc, char **argv, const char **event_out,
-                                  const char **dialect_out);
-#define main_hook_options cbm_rust_hook_options
-
-enum {
-    MAIN_DAEMON_CTL_PROBE_TIMEOUT_MS = 3000,
-    MAIN_DAEMON_CTL_STOP_TIMEOUT_MS = 10000,
-    MAIN_DAEMON_CTL_START_TIMEOUT_MS = 30000,
-    MAIN_DAEMON_CTL_UI_READY_TIMEOUT_MS = 30000,
-    MAIN_DAEMON_CTL_UI_PROBE_TIMEOUT_MS = 250,
-    MAIN_DAEMON_CTL_UI_PROBE_INTERVAL_US = 50000,
-    MAIN_DAEMON_CTL_UI_RESPONSE_CAP = 4096,
-};
-
-typedef struct {
-    char challenge_hex[CBM_SHA256_HEX_LEN + 1U];
-    char proof_hex[CBM_SHA256_HEX_LEN + 1U];
-} main_daemon_ctl_ui_readiness_t;
-
-extern bool cbm_rust_ui_readiness_prepare(cbm_daemon_runtime_client_t *client,
-                                          main_daemon_ctl_ui_readiness_t *readiness);
-#define main_daemon_ctl_ui_readiness_prepare cbm_rust_ui_readiness_prepare
-extern bool cbm_rust_wait_for_ui(int port, const main_daemon_ctl_ui_readiness_t *readiness,
-                                  uint32_t timeout_ms);
-#define main_daemon_ctl_wait_for_ui cbm_rust_wait_for_ui
-
-static uint32_t main_daemon_ctl_ui_ready_timeout_ms(void) {
+uint32_t cbm_entry_daemon_ui_ready_timeout_ms(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     char timeout_text[32];
     const char *configured = cbm_safe_getenv("CBM_TEST_DAEMON_UI_READY_TIMEOUT_MS", timeout_text,
@@ -1362,9 +815,8 @@ static uint32_t main_daemon_ctl_ui_ready_timeout_ms(void) {
     return MAIN_DAEMON_CTL_UI_READY_TIMEOUT_MS;
 }
 
-static void main_daemon_ctl_open_browser(int port) {
-    char url[64];
-    (void)snprintf(url, sizeof(url), "http://127.0.0.1:%d", port);
+bool cbm_entry_browser_test_marker(const char *url);
+bool cbm_entry_browser_test_marker(const char *url) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     char marker_path[MAIN_PATH_CAP];
     if (cbm_safe_getenv("CBM_TEST_DAEMON_OPEN_MARKER", marker_path, sizeof(marker_path), NULL)) {
@@ -1376,26 +828,11 @@ static void main_daemon_ctl_open_browser(int port) {
         if (!opened) {
             (void)fprintf(stderr, "hint: could not record the test browser request\n");
         }
-        return;
+        return true;
     }
 #endif
-#if defined(_WIN32)
-    /* ShellExecuteW resolves the http protocol association directly — no
-     * command shell interprets the argument. Values > 32 signal success. */
-    wchar_t *wide_url = cbm_utf8_to_wide(url);
-    bool opened =
-        wide_url && (INT_PTR)ShellExecuteW(NULL, L"open", wide_url, NULL, NULL, SW_SHOWNORMAL) > 32;
-    free(wide_url);
-#elif defined(__APPLE__)
-    const char *open_argv[] = {"open", url, NULL};
-    bool opened = cbm_exec_no_shell(open_argv) == 0;
-#else
-    const char *open_argv[] = {"xdg-open", url, NULL};
-    bool opened = cbm_exec_no_shell(open_argv) == 0;
-#endif
-    if (!opened) {
-        (void)fprintf(stderr, "hint: could not open a browser automatically; visit %s\n", url);
-    }
+    (void)url;
+    return false;
 }
 
 /* Ask the daemon to enable the UI on `port`; true when it accepted.
@@ -1417,58 +854,6 @@ bool cbm_entry_daemon_ctl_apply_ui_config(cbm_daemon_runtime_client_t *client,
                client, update_mask, true, port, timeout_ms) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
 }
 
-int cbm_entry_daemon_ctl_finish_ui_open(cbm_daemon_runtime_client_t **client_io, int port,
-                                          bool open_browser) {
-    if (!open_browser) {
-        printf("  ui: warming asynchronously on configured port %d\n", port);
-        return EXIT_SUCCESS;
-    }
-    main_daemon_ctl_ui_readiness_t readiness = {0};
-    cbm_daemon_runtime_client_t *client = client_io ? *client_io : NULL;
-    if (!main_daemon_ctl_ui_readiness_prepare(client, &readiness)) {
-        (void)fprintf(stderr,
-                      "error: the active daemon generation could not provide an authenticated "
-                      "UI readiness proof; browser was not opened\n");
-        return EXIT_FAILURE;
-    }
-    /* The generation-bound proof is self-contained.  Do not retain the
-     * application client while polling HTTP: the daemon deliberately serves
-     * one application connection at a time, so an idle retained client would
-     * make `daemon status` and other control probes wait for the whole UI
-     * deadline.  EOF/disconnect cannot weaken the HMAC proof we already hold. */
-    if (client_io && *client_io) {
-        cbm_daemon_runtime_client_t *owned_client = *client_io;
-        *client_io = NULL;
-        (void)cbm_daemon_runtime_client_close(owned_client, MAIN_CLOSE_TIMEOUT_MS);
-    }
-    uint32_t timeout_ms = main_daemon_ctl_ui_ready_timeout_ms();
-    bool ready = main_daemon_ctl_wait_for_ui(port, &readiness, timeout_ms);
-    cbm_secure_zero(&readiness, sizeof(readiness));
-    if (!ready) {
-        (void)fprintf(stderr,
-                      "error: UI endpoint did not become ready within %u ms; browser was not "
-                      "opened\n",
-                      timeout_ms);
-        (void)fprintf(stderr,
-                      "hint: check the daemon log, and if port %d is in use "
-                      "retry with --port=N\n",
-                      port);
-        return EXIT_FAILURE;
-    }
-    printf("  ui: http://127.0.0.1:%d\n", port);
-    main_daemon_ctl_open_browser(port);
-    return EXIT_SUCCESS;
-}
-
-extern int cbm_rust_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpoint_t *endpoint,
-                                   const cbm_daemon_build_identity_t *identity,
-                                   const char *executable_path, FILE *out, FILE *err);
-static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpoint_t *endpoint,
-                               const cbm_daemon_build_identity_t *identity,
-                               const char *executable_path) {
-    return cbm_rust_run_daemon_ctl(argc, argv, endpoint, identity, executable_path, stdout, stderr);
-}
-
 extern int cbm_rust_entry_main(int argc, char **argv);
 
 const char *cbm_entry_version(void);
@@ -1486,624 +871,37 @@ int main(int argc, char **argv) {
 }
 
 int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent);
+extern int cbm_rust_run_role(int argc, char **argv, cbm_daemon_process_role_t role,
+                             uint32_t parent, main_local_maintenance_context_t *maintenance,
+                             FILE *in, FILE *out, FILE *err, size_t watchdog_stack);
 int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent) {
-#ifndef _WIN32
-    pid_t process_initial_ppid = (pid_t)parent;
-#else
-    DWORD process_initial_ppid = parent;
-#endif
-    cbm_mcp_tool_profile_t tool_profile = CBM_MCP_TOOL_PROFILE_ALL;
-    if (role == CBM_DAEMON_PROCESS_MCP_CLIENT &&
-        cbm_mcp_parse_tool_profile_args(argc, (const char *const *)argv, &tool_profile) != 0) {
-        (void)fprintf(stderr, "mori: --tool-profile requires the supported value "
-                              "'analysis' or 'scout'\n");
-        return 2;
-    }
-    const char *hook_event = NULL;
-    const char *hook_dialect = NULL;
-    if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT &&
-        !main_hook_options(argc, argv, &hook_event, &hook_dialect)) {
-        return EXIT_SUCCESS; /* hook adapters are contractually fail-open */
-    }
+    main_local_maintenance_context_t maintenance;
+    return cbm_rust_run_role(argc, argv, role, parent, &maintenance, stdin, stdout, stderr,
+                             PARENT_WATCHDOG_STACK_SIZE);
+}
 
-    /* Hook augmentation is contractually fail-open and time-bounded. It is
-     * daemon-backed but CONNECT-ONLY: a hook never spawns a daemon (a cold
-     * spawn cannot fit the fail-open budget and livelocks against the
-     * last-client-exit teardown), it recycles whichever daemon an MCP
-     * session or `daemon start` already brought up. Arm the deadline before
-     * hashing and IPC. */
-    if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT) {
-#ifndef _WIN32
-        cbm_hook_augment_arm_deadline();
-#endif
-        /* Read stdin now and bail before executable-identity hashing when the
-         * event can never produce output (an un-forced PreToolUse Bash call,
-         * or Copilot's forced PostToolUse after a shell call, that is not a
-         * search). The identity hash costs ~1.1 s of user CPU
-         * per invocation, and with Bash in the installed matcher nearly every
-         * agent command would pay it for nothing. A no-op touches no shared
-         * state, so it needs no identity. Anything else is handed back via
-         * the prefetch so downstream readers see stdin exactly once. */
-        if (!hook_event || strcmp(hook_event, "PostToolUse") == 0) {
-            char *hook_input = cbm_hook_augment_read_stdin();
-            if (!hook_input) {
-                return EXIT_SUCCESS; /* fail open, nothing to augment */
-            }
-            if (cbm_hook_augment_input_is_noop_for(hook_input, hook_event, hook_dialect)) {
-                free(hook_input);
-                return EXIT_SUCCESS;
-            }
-            cbm_hook_augment_prefetch_stdin(hook_input);
-        }
-        const char *hook_settings_cache = cbm_resolve_cache_dir();
-        if (hook_settings_cache && !cbm_runtime_settings_init(hook_settings_cache)) {
-            return EXIT_SUCCESS;
-        }
-#ifndef _WIN32
-        /* The first deadline bounded input and settings loading; subsequent
-         * processing uses the now-resolved saved deadline. */
-        cbm_hook_augment_arm_deadline();
-#endif
-    }
-
-    if (role == CBM_DAEMON_PROCESS_STATELESS) {
-        int result = handle_subcommand(argc, argv, NULL, NULL);
-        return result >= 0 ? result : EXIT_FAILURE;
-    }
-
-    if (role == CBM_DAEMON_PROCESS_LOCAL_CLI) {
-        bool feedback_enabled = main_local_cli_feedback_enabled(argc, argv);
-        FILE *feedback = feedback_enabled ? stderr : NULL;
-        if (feedback) {
-            (void)fputs("Preparing one-shot local CBM command...\n", feedback);
-            (void)fflush(feedback);
-        }
-        cbm_daemon_ipc_endpoint_t *local_endpoint = main_daemon_endpoint_new();
-        char local_executable[MAIN_PATH_CAP];
-        cbm_daemon_build_identity_t local_identity;
-        cbm_project_lock_manager_t *project_locks =
-            local_endpoint ? cbm_project_lock_manager_new(local_endpoint) : NULL;
-        cbm_version_cohort_manager_t *cohort_manager =
-            local_endpoint ? cbm_version_cohort_manager_new(local_endpoint) : NULL;
-        cbm_version_cohort_lease_t *cohort_lease = NULL;
-        cbm_daemon_ipc_local_transition_t *local_transition = NULL;
-        main_local_maintenance_context_t maintenance_context;
-        bool maintenance_context_initialized = false;
-        cbm_daemon_maintenance_monitor_t *maintenance_monitor = NULL;
-        cbm_daemon_conflict_t cohort_conflict;
-        cbm_version_cohort_status_t cohort_status = CBM_VERSION_COHORT_IO;
-        main_build_identity_status_t local_identity_status = MAIN_BUILD_IDENTITY_OK;
-        int result = CBM_NOT_FOUND;
-        int exit_code = EXIT_FAILURE;
-        bool cleanup_ok = true;
-        const char *coordination_failure = NULL;
-        if (!local_endpoint) {
-            coordination_failure = "endpoint";
-        } else if (!project_locks) {
-            coordination_failure = "project-locks";
-        } else if (!cohort_manager) {
-            coordination_failure = "version-cohort";
-        } else if (!main_resolve_executable(argv[0], local_executable)) {
-            coordination_failure = "executable-path";
-        } else if ((local_identity_status = main_build_identity(&local_identity)) !=
-                   MAIN_BUILD_IDENTITY_OK) {
-            coordination_failure = main_build_identity_status_name(local_identity_status);
-        }
-        if (coordination_failure) {
-            /* Name the rule that refused, not just the stage that failed.
-             *
-             * "(endpoint)" alone is what four separate reporters in #1533 and
-             * #1574 were left with: every mode fails, `config list` included,
-             * so the product cannot even be reconfigured out of it, and
-             * CBM_LOG_LEVEL=debug adds nothing. One of them had to build an
-             * instrumented binary to discover that a single ACE on an ancestor
-             * of %LOCALAPPDATA% was the cause. The validation detail already
-             * holds that — it names the directory, the offending SID and the
-             * right it granted — and the daemon-endpoint path a few hundred
-             * lines below has printed it since #1582. This path did not. */
-            const char *why = cbm_daemon_ipc_validation_detail();
-            (void)fprintf(stderr, "mori: secure CLI coordination could not be created (%s)%s%s\n",
-                          coordination_failure, (why && why[0]) ? ": " : "",
-                          (why && why[0]) ? why : "");
-            goto local_cli_cleanup;
-        }
-        cbm_http_server_set_binary_path(local_executable);
-
-        cohort_status = cbm_version_cohort_acquire(cohort_manager, &local_identity,
-                                                   main_deadline_after(MAIN_STARTUP_TIMEOUT_MS),
-                                                   &cohort_lease, &cohort_conflict);
-        if (cohort_status != CBM_VERSION_COHORT_OK) {
-            char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-            bool formatted = cohort_status == CBM_VERSION_COHORT_CONFLICT &&
-                             cbm_daemon_conflict_format(&cohort_conflict, message, sizeof(message));
-            char remedy[CBM_DAEMON_CONFLICT_REMEDY_SIZE] = "";
-            if (cohort_status == CBM_VERSION_COHORT_CONFLICT) {
-                (void)cbm_version_cohort_log_conflict(&cohort_conflict);
-                main_conflict_remedy_probe(local_endpoint, &local_identity, NULL, remedy,
-                                           sizeof(remedy));
-            }
-            (void)fprintf(stderr, "mori: %s%s%s\n",
-                          formatted ? message
-                                    : "CLI exact-build admission could not be verified; retry "
-                                      "after active CBM operations exit",
-                          remedy[0] ? " " : "", remedy);
-            goto local_cli_cleanup;
-        }
-        main_local_maintenance_context_init(&maintenance_context);
-        maintenance_context_initialized = true;
-        maintenance_monitor =
-            cbm_daemon_maintenance_monitor_start(cohort_manager, main_local_command_cancel,
-                                                 &maintenance_context, EXIT_FAILURE, "CLI command");
-        if (!maintenance_monitor) {
-            (void)fprintf(stderr, "mori: CLI maintenance observer could not start safely\n");
-            goto local_cli_cleanup;
-        }
-
-        int transition_status =
-            main_local_transition_acquire(local_endpoint, feedback, &local_transition);
-        if (transition_status != 1 || !local_transition) {
-            if (transition_status == 0) {
-                /* The backstop fired. Name both explanations: after this much
-                 * waiting the likely causes are a peer that is genuinely stuck,
-                 * or (on Windows) a lock left behind by a force-killed process
-                 * that the OS has not reclaimed. "Busy" alone sent reporters
-                 * hunting for a CBM session that had already exited. */
-                (void)fprintf(stderr,
-                              "mori: CLI startup coordination stayed busy for "
-                              "%d seconds. Either another CBM command is still running, or a "
-                              "previous one was force-killed and the operating system has not "
-                              "released its lock yet. Check for running CBM processes; if there "
-                              "are none, retry shortly.\n",
-                              MAIN_STARTUP_CONTENTION_CEILING_MS / 1000);
-            } else {
-                (void)fprintf(stderr, "mori: CLI startup coordination could not "
-                                      "be verified safely; retry after active CBM sessions "
-                                      "exit\n");
-            }
-            goto local_cli_cleanup;
-        }
-        int seal_status = cbm_daemon_ipc_local_transition_seal_legacy(local_transition);
-        if (seal_status != 1) {
-            if (seal_status == 0) {
-                (void)cbm_version_cohort_log_uncoordinated_daemon(&local_identity);
-            }
-            (void)fprintf(stderr, "mori: CBM CLI could not start because a "
-                                  "pre-coordination or unverified CBM generation is active; close "
-                                  "all CBM sessions and commands, then retry\n");
-            goto local_cli_cleanup;
-        }
-
-        cbm_version_cohort_daemon_presence_t daemon_presence =
-            cbm_version_cohort_daemon_presence_under_transition(cohort_manager, local_endpoint,
-                                                                local_transition);
-        if (daemon_presence != CBM_VERSION_COHORT_DAEMON_ABSENT &&
-            daemon_presence != CBM_VERSION_COHORT_DAEMON_COORDINATED) {
-            if (daemon_presence == CBM_VERSION_COHORT_DAEMON_UNCOORDINATED) {
-                (void)cbm_version_cohort_log_uncoordinated_daemon(&local_identity);
-                (void)fprintf(stderr, "mori: CBM CLI could not start because "
-                                      "an active pre-coordination or unverified CBM daemon is "
-                                      "running. Close all CBM sessions and commands, then "
-                                      "retry.\n");
-            } else {
-                (void)fprintf(stderr, "mori: active daemon coordination could "
-                                      "not be verified safely; retry after active CBM sessions "
-                                      "exit\n");
-            }
-            goto local_cli_cleanup;
-        }
-        if (!cbm_daemon_ipc_local_transition_begin_work(local_transition)) {
-            (void)fprintf(stderr, "mori: CLI startup coordination could not enter "
-                                  "local work safely\n");
-            goto local_cli_cleanup;
-        }
-
-        result = handle_subcommand(argc, argv, project_locks, &maintenance_context);
-        exit_code = result >= 0 ? result : EXIT_FAILURE;
-
-    local_cli_cleanup:
-        main_local_maintenance_finish(&maintenance_monitor, &maintenance_context,
-                                      maintenance_context_initialized, "CLI command");
-        cleanup_ok = main_project_lock_manager_close(&project_locks) && cleanup_ok;
-        cleanup_ok = main_local_transition_close(&local_transition) && cleanup_ok;
-        /* Lifetime is the final coordination token released. The mutation
-         * barrier must not prove every old participant gone while this process
-         * still owns a local transition or project mutation lease. */
-        cleanup_ok = main_version_cohort_close(&cohort_lease, &cohort_manager) && cleanup_ok;
-        cbm_daemon_ipc_endpoint_free(local_endpoint);
-        if (!cleanup_ok) {
-            main_report_client_failure(role, "CLI coordination cleanup failed");
-            return EXIT_FAILURE;
-        }
-        return exit_code;
-    }
-
-    char executable_path[MAIN_PATH_CAP];
-    cbm_daemon_build_identity_t identity;
-    if (!main_resolve_executable(argv[0], executable_path)) {
-        (void)fprintf(stderr, "mori: exact executable identity could not be verified "
-                              "(executable-path)\n");
-        return role == CBM_DAEMON_PROCESS_HOOK_CLIENT ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-    main_build_identity_status_t identity_status = main_build_identity(&identity);
-    if (identity_status != MAIN_BUILD_IDENTITY_OK) {
-        const char *validation_detail = cbm_daemon_ipc_validation_detail();
-        (void)fprintf(stderr,
-                      "mori: exact executable identity could not be verified "
-                      "(%s)%s%s\n",
-                      main_build_identity_status_name(identity_status),
-                      validation_detail[0] ? " - " : "", validation_detail);
-        return role == CBM_DAEMON_PROCESS_HOOK_CLIENT ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-    cbm_http_server_set_binary_path(executable_path);
-
-    if (role == CBM_DAEMON_PROCESS_WORKER) {
-        cbm_index_worker_invocation_t invocation;
-        cbm_index_worker_argv_status_t worker_status =
-            cbm_index_worker_parse_process_argv(argc, argv, &invocation);
-        if (worker_status != CBM_INDEX_WORKER_ARGV_VALID) {
-            (void)fprintf(stderr, "CBM index worker could not start: %s\n",
-                          cbm_index_worker_argv_status_message(worker_status));
-            return EXIT_FAILURE;
-        }
-        /* First thing a worker records, and the only thing six 0-byte-log
-         * reports were missing: who I am, what I was asked to index, with what
-         * arguments. Everything below here can crash and the log still names
-         * the run. */
-        char *worker_repo_path = cbm_mcp_get_string_arg(invocation.args_json, "repo_path");
-        cbm_index_worker_log_begin(invocation.args_json, worker_repo_path);
-        free(worker_repo_path);
-        cbm_daemon_ipc_endpoint_t *worker_endpoint = cbm_daemon_bootstrap_endpoint_new(NULL);
-        cbm_project_lock_manager_t *worker_project_locks =
-            worker_endpoint ? cbm_project_lock_manager_new(worker_endpoint) : NULL;
-        cbm_version_cohort_manager_t *worker_cohort_manager =
-            worker_endpoint ? cbm_version_cohort_manager_new(worker_endpoint) : NULL;
-        cbm_version_cohort_lease_t *worker_cohort_lease = NULL;
-        cbm_daemon_ipc_local_transition_t *worker_transition = NULL;
-        main_local_maintenance_context_t worker_maintenance_context;
-        bool worker_maintenance_context_initialized = false;
-        cbm_daemon_maintenance_monitor_t *worker_maintenance_monitor = NULL;
-        cbm_daemon_conflict_t worker_conflict;
-        int result = CBM_NOT_FOUND;
-        bool worker_cleanup_ok = true;
-        cbm_version_cohort_status_t worker_cohort_status =
-            worker_project_locks && worker_cohort_manager
-                ? cbm_version_cohort_acquire(worker_cohort_manager, &identity,
-                                             main_deadline_after(MAIN_STARTUP_TIMEOUT_MS),
-                                             &worker_cohort_lease, &worker_conflict)
-                : CBM_VERSION_COHORT_IO;
-        if (worker_cohort_status != CBM_VERSION_COHORT_OK) {
-            char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-            bool formatted = worker_cohort_status == CBM_VERSION_COHORT_CONFLICT &&
-                             cbm_daemon_conflict_format(&worker_conflict, message, sizeof(message));
-            if (worker_cohort_status == CBM_VERSION_COHORT_CONFLICT) {
-                (void)cbm_version_cohort_log_conflict(&worker_conflict);
-            }
-            (void)fprintf(stderr, "CBM index worker could not start: %s\n",
-                          formatted ? message : "exact-build admission failed");
-            goto worker_cleanup;
-        }
-
-        main_local_maintenance_context_init(&worker_maintenance_context);
-        worker_maintenance_context_initialized = true;
-        worker_maintenance_monitor = cbm_daemon_maintenance_monitor_start(
-            worker_cohort_manager, main_local_command_cancel, &worker_maintenance_context,
-            EXIT_FAILURE, "index worker");
-        if (!worker_maintenance_monitor) {
-            (void)fprintf(stderr,
-                          "CBM index worker could not start: maintenance observer unavailable\n");
-            goto worker_cleanup;
-        }
-
-        int worker_transition_status =
-            main_local_transition_acquire(worker_endpoint, NULL, &worker_transition);
-        if (worker_transition_status != 1 || !worker_transition) {
-            (void)fprintf(stderr, "CBM index worker could not start: local coordination %s\n",
-                          worker_transition_status == 0 ? "remained busy"
-                                                        : "could not be verified safely");
-            goto worker_cleanup;
-        }
-        int worker_seal_status = cbm_daemon_ipc_local_transition_seal_legacy(worker_transition);
-        if (worker_seal_status != 1) {
-            if (worker_seal_status == 0) {
-                (void)cbm_version_cohort_log_uncoordinated_daemon(&identity);
-            }
-            (void)fprintf(stderr, "CBM index worker could not start: a pre-coordination or "
-                                  "unverified CBM generation is active\n");
-            goto worker_cleanup;
-        }
-        cbm_version_cohort_daemon_presence_t worker_daemon_presence =
-            cbm_version_cohort_daemon_presence_under_transition(worker_cohort_manager,
-                                                                worker_endpoint, worker_transition);
-        if (worker_daemon_presence != CBM_VERSION_COHORT_DAEMON_ABSENT &&
-            worker_daemon_presence != CBM_VERSION_COHORT_DAEMON_COORDINATED) {
-            if (worker_daemon_presence == CBM_VERSION_COHORT_DAEMON_UNCOORDINATED) {
-                (void)cbm_version_cohort_log_uncoordinated_daemon(&identity);
-            }
-            (void)fprintf(stderr, "CBM index worker could not start: active daemon coordination "
-                                  "could not be verified safely\n");
-            goto worker_cleanup;
-        }
-        if (!cbm_daemon_ipc_local_transition_begin_work(worker_transition)) {
-            (void)fprintf(stderr, "CBM index worker could not start: local coordination could not "
-                                  "enter worker execution\n");
-            goto worker_cleanup;
-        }
-        cbm_index_set_worker_role_options(true, invocation.response_out, invocation.single_thread,
-                                          invocation.marker_file, invocation.quarantine_file,
-                                          invocation.memory_budget_bytes);
-        cbm_index_set_worker_publish_fence(invocation.publish_fence_file);
-#ifndef _WIN32
-        /* Split into three ordered steps rather than one condition, because the
-         * ORDER is load-bearing and the middle step only exists in test builds:
-         *   1. establish the isolated process group,
-         *   2. (test builds) start the crash-orphan probe, which must inherit
-         *      that group and must fork BEFORE the watchdog thread exists —
-         *      forking a multithreaded process is the bug this ordering avoids,
-         *   3. start the parent-death watchdog thread.
-         * Keeping the probe inside a single `||` chain made its call
-         * unconditional in the source, so with the seam compiled out cppcheck
-         * correctly reported `!probe()` as always false. Guarding the STEP, not
-         * stubbing the function, means release builds simply do not have it. */
-        if (!worker_prepare_process_group()) {
-            worker_containment_unavailable("own process group not established");
-        }
-        if (process_initial_ppid <= 1) {
-            worker_containment_unavailable("no supervising parent at startup");
-        }
-        if (getppid() != process_initial_ppid) {
-            worker_containment_unavailable("parent changed since startup");
-        }
+void cbm_entry_hook_build_seam(cbm_daemon_process_role_t role, cbm_daemon_build_identity_t *identity);
+void cbm_entry_hook_build_seam(cbm_daemon_process_role_t role, cbm_daemon_build_identity_t *identity) {
 #ifdef CBM_ENABLE_TEST_SEAMS
-        if (!worker_start_watchdog_test_descendant()) {
-            worker_containment_unavailable("watchdog test descendant refused");
-        }
-#endif
-        if (!worker_start_parent_watchdog(process_initial_ppid)) {
-            worker_containment_unavailable("parent-death watchdog would not start");
-        }
-#endif
-        cbm_index_supervisor_mark_host();
-        result = handle_subcommand(argc, argv, worker_project_locks, &worker_maintenance_context);
-
-    worker_cleanup:
-        main_local_maintenance_finish(&worker_maintenance_monitor, &worker_maintenance_context,
-                                      worker_maintenance_context_initialized, "index worker");
-        worker_cleanup_ok =
-            main_project_lock_manager_close(&worker_project_locks) && worker_cleanup_ok;
-        worker_cleanup_ok = main_local_transition_close(&worker_transition) && worker_cleanup_ok;
-        /* As in the parent CLI, release cohort lifetime last so activation
-         * cannot overtake physical-worker coordination cleanup. */
-        worker_cleanup_ok =
-            main_version_cohort_close(&worker_cohort_lease, &worker_cohort_manager) &&
-            worker_cleanup_ok;
-        cbm_daemon_ipc_endpoint_free(worker_endpoint);
-        if (!worker_cleanup_ok || worker_cohort_status != CBM_VERSION_COHORT_OK || result < 0) {
-            return EXIT_FAILURE;
-        }
-        return result;
-    }
-
-    cbm_daemon_ipc_endpoint_t *endpoint = main_daemon_endpoint_new();
-    if (!endpoint) {
-        /* #1582: this is where an ownership/ancestry refusal lands, and it was
-         * the silent one — stderr only, so an MCP client saw a transport that
-         * closed with no explanation. Include the validation detail, which
-         * names the directory and the rule that refused. */
-        const char *why = cbm_daemon_ipc_validation_detail();
-        char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-        (void)snprintf(message, sizeof(message), "secure daemon endpoint could not be created%s%s",
-                       (why && why[0]) ? ": " : "", (why && why[0]) ? why : "");
-        main_report_client_failure(role, message);
-        return EXIT_FAILURE;
-    }
-
-    if (role == CBM_DAEMON_PROCESS_DAEMON_CTL) {
-        int ctl_result = main_run_daemon_ctl(argc, argv, endpoint, &identity, executable_path);
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        return ctl_result;
-    }
-
-    if (role == CBM_DAEMON_PROCESS_DAEMON) {
-        setup_signal_handlers();
-        cbm_daemon_host_config_t host_config = {
-            .endpoint = endpoint,
-            .identity = identity,
-            .executable_path = executable_path,
-            .stop_requested = &g_shutdown,
-            /* The role classifier already enforced the byte-exact grammar:
-             * argc==3 can only be the permanent spawn shape. */
-            .permanent = argc == 3,
-        };
-        int result = cbm_daemon_host_run(&host_config);
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        return result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-    /* #1388 test seam: let one binary present a foreign build fingerprint as a
-     * hook client, so the daemon-conflict reporting path is testable without
-     * building a second binary. */
     static char seam_hook_build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
     const char *seam_forced_build = cbm_safe_getenv("CBM_TEST_HOOK_CLIENT_BUILD", seam_hook_build,
                                                     sizeof(seam_hook_build), NULL);
     if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT && seam_forced_build && seam_forced_build[0]) {
-        identity.build_fingerprint = seam_hook_build;
+        identity->build_fingerprint = seam_hook_build;
     }
+#else
+    (void)role;
+    (void)identity;
 #endif
-
-    cbm_version_cohort_manager_t *client_cohort_manager = cbm_version_cohort_manager_new(endpoint);
-    cbm_version_cohort_lease_t *client_cohort_lease = NULL;
-    cbm_daemon_conflict_t client_cohort_conflict;
-    cbm_version_cohort_status_t client_cohort_status =
-        client_cohort_manager
-            ? cbm_version_cohort_acquire(client_cohort_manager, &identity,
-                                         main_deadline_after(role == CBM_DAEMON_PROCESS_HOOK_CLIENT
-                                                                 ? MAIN_HOOK_REQUEST_TIMEOUT_MS
-                                                                 : main_startup_timeout_ms()),
-                                         &client_cohort_lease, &client_cohort_conflict)
-            : CBM_VERSION_COHORT_IO;
-    if (client_cohort_status != CBM_VERSION_COHORT_OK) {
-        char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-        bool formatted =
-            client_cohort_status == CBM_VERSION_COHORT_CONFLICT &&
-            cbm_daemon_conflict_format(&client_cohort_conflict, message, sizeof(message));
-        char remedy[CBM_DAEMON_CONFLICT_REMEDY_SIZE] = "";
-        if (client_cohort_status == CBM_VERSION_COHORT_CONFLICT) {
-            (void)cbm_version_cohort_log_conflict(&client_cohort_conflict);
-            /* Hooks fail open on a tight budget; they skip the extra probe. */
-            if (role != CBM_DAEMON_PROCESS_HOOK_CLIENT) {
-                main_conflict_remedy_probe(endpoint, &identity, NULL, remedy, sizeof(remedy));
-            }
-        }
-        (void)fprintf(stderr, "mori: %s%s%s\n",
-                      formatted ? message : "client exact-build admission failed",
-                      remedy[0] ? " " : "", remedy);
-        if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT &&
-            client_cohort_status == CBM_VERSION_COHORT_CONFLICT) {
-            main_hook_report_conflicted_daemon(hook_dialect);
-        }
-        (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        return role == CBM_DAEMON_PROCESS_HOOK_CLIENT ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-
-    if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT) {
-        /* Connect-only: recycle an active daemon or fail open fast. */
-        cbm_daemon_runtime_connect_result_t hook_connect;
-        cbm_daemon_runtime_client_t *hook_client = cbm_daemon_runtime_client_connect(
-            endpoint, &identity, MAIN_HOOK_CONNECT_TIMEOUT_MS, &hook_connect);
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        if (!hook_client) {
-            if (hook_connect.status == CBM_DAEMON_RUNTIME_CONNECT_CONFLICT) {
-                char conflict_detail[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-                if (cbm_daemon_conflict_format(&hook_connect.conflict, conflict_detail,
-                                               sizeof(conflict_detail))) {
-                    (void)fprintf(stderr, "mori: %s\n", conflict_detail);
-                }
-                main_hook_report_conflicted_daemon(hook_dialect);
-            } else {
-                main_hook_report_absent_daemon(hook_dialect);
-            }
-            (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-            return EXIT_SUCCESS;
-        }
-#ifdef _WIN32
-        /* Windows keeps the upstream fixed augmentation budget, armed only
-         * after the authenticated connection. */
-        cbm_hook_augment_arm_deadline();
-#endif
-        /* Fail-open: a hook must never block the caller's tool use, so the
-         * exit code is EXIT_SUCCESS even when augmentation failed — the
-         * frontend already emitted any visible notice. */
-        (void)main_run_hook_frontend(hook_client, hook_event, hook_dialect);
-        (void)cbm_daemon_runtime_client_close(hook_client, MAIN_HOOK_CLOSE_TIMEOUT_MS);
-        (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-        return EXIT_SUCCESS;
-    }
-
-    cbm_daemon_bootstrap_config_t bootstrap_config = {
-        .role = role,
-        .endpoint = endpoint,
-        .identity = &identity,
-        .executable_path = executable_path,
-        .connect_timeout_ms = MAIN_CONNECT_TIMEOUT_MS,
-        .startup_timeout_ms = main_startup_timeout_ms(),
-    };
-    cbm_daemon_bootstrap_result_t bootstrap_result;
-    cbm_daemon_bootstrap_status_t bootstrap_status =
-        cbm_entry_client_bootstrap_with_upgrade(&bootstrap_config, &bootstrap_result, true);
-    if (bootstrap_status != CBM_DAEMON_BOOTSTRAP_CONNECTED || !bootstrap_result.client) {
-        main_report_client_bootstrap_failure(role, &bootstrap_result);
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-        return EXIT_FAILURE;
-    }
-
-    g_daemon_client = bootstrap_result.client;
-
-    /* Startup requests on the connected client wait within the startup budget,
-     * like the bootstrap before them: a 1 s bound on the reply (a probe budget)
-     * ended the server whenever the daemon's UI save ran long, which the smoke's
-     * `--ui=true --port` run saw as a binary without UI assets. */
-    char mcp_session_root[MAIN_PATH_CAP] = {0};
-    char mcp_allowed_root[MAIN_PATH_CAP] = {0};
-    const char *mcp_allowed_root_ptr = NULL;
-    if (role == CBM_DAEMON_PROCESS_MCP_CLIENT) {
-        bool context_resolved =
-            main_session_context(NULL, mcp_session_root, mcp_allowed_root, &mcp_allowed_root_ptr);
-        cbm_daemon_runtime_application_status_t context_status =
-            context_resolved ? cbm_daemon_application_client_set_context(
-                                   g_daemon_client, mcp_session_root, mcp_allowed_root_ptr,
-                                   tool_profile, NULL, NULL, bootstrap_config.startup_timeout_ms)
-                             : CBM_DAEMON_RUNTIME_APPLICATION_REJECTED;
-        if (context_status != CBM_DAEMON_RUNTIME_APPLICATION_OK) {
-            (void)fprintf(stderr, "mori: daemon session context was rejected\n");
-            (void)cbm_daemon_runtime_client_close(g_daemon_client, MAIN_CLOSE_TIMEOUT_MS);
-            g_daemon_client = NULL;
-            cbm_daemon_ipc_endpoint_free(endpoint);
-            (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-            return EXIT_FAILURE;
-        }
-    }
-
-    /* Persist UI mutations only after the exact-build HELLO succeeds. A
-     * conflicting binary must be observationally read-only: applying its
-     * flags before bootstrap could reconfigure the already-running daemon
-     * even though that client was then rejected. */
-    bool mcp_ui_enabled = false;
-    int mcp_ui_port = 0;
-    uint8_t mcp_ui_update_mask = 0;
-    if (role == CBM_DAEMON_PROCESS_MCP_CLIENT && cbm_mcp_tool_profile_allows_http(tool_profile)) {
-        bool explicitly_enabled = false;
-        mcp_ui_update_mask =
-            parse_ui_flags(argc, argv, &mcp_ui_enabled, &mcp_ui_port, &explicitly_enabled);
-        if (mcp_ui_update_mask != 0 &&
-            cbm_daemon_application_client_set_ui_config(
-                g_daemon_client, mcp_ui_update_mask, mcp_ui_enabled, mcp_ui_port,
-                bootstrap_config.startup_timeout_ms) != CBM_DAEMON_RUNTIME_APPLICATION_OK) {
-            (void)fprintf(stderr, "mori: daemon UI configuration update failed\n");
-            (void)cbm_daemon_runtime_client_close(g_daemon_client, MAIN_CLOSE_TIMEOUT_MS);
-            g_daemon_client = NULL;
-            cbm_daemon_ipc_endpoint_free(endpoint);
-            (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-            return EXIT_FAILURE;
-        }
-        if (explicitly_enabled && !(CBM_EMBEDDED_FILE_COUNT > 0)) {
-            (void)fprintf(stderr, "mori: --ui requested, but this binary was built "
-                                  "without UI support; rebuild with `just build-ui`.\n");
-        }
-    }
-    /* The Windows branch of this call is the #914 fix: identical placement and
-     * failure handling as POSIX (fail-closed — a client that cannot arm its
-     * parent watchdog would linger as an orphan after the editor dies). */
-    if (!client_start_parent_watchdog(process_initial_ppid)) {
-        (void)fprintf(stderr, "mori: parent-death watchdog could not start\n");
-        (void)cbm_daemon_runtime_client_close(g_daemon_client, MAIN_CLOSE_TIMEOUT_MS);
-        g_daemon_client = NULL;
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        (void)main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-        return EXIT_FAILURE;
-    }
-
-    setup_signal_handlers();
-    cbm_daemon_frontend_session_config_t frontend_session = {
-        .bootstrap = bootstrap_config,
-        .session_root = mcp_session_root,
-        .allowed_root = mcp_allowed_root_ptr,
-        .tool_profile = tool_profile,
-        .ui_update_mask = mcp_ui_update_mask,
-        .ui_enabled = mcp_ui_enabled,
-        .ui_port = mcp_ui_port,
-    };
-    int result = cbm_daemon_frontend_mcp_run(g_daemon_client, client_cohort_manager,
-                                             &frontend_session, stdin, stdout);
-    g_daemon_client = NULL; /* frontend consumed the handle */
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    bool client_cohort_cleanup =
-        main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
-    atomic_store(&g_shutdown, 1);
-    if (!client_cohort_cleanup) {
-        return EXIT_FAILURE;
-    }
-    return result < 0 ? EXIT_FAILURE : result;
 }
+
+#ifndef _WIN32
+bool cbm_entry_worker_test_descendant(void);
+bool cbm_entry_worker_test_descendant(void) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    return worker_start_watchdog_test_descendant();
+#else
+    return true;
+#endif
+}
+#endif

@@ -7,9 +7,9 @@ const FINGERPRINT_CAP: usize = 65;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct BuildIdentity {
-    semantic_version: *const c_char,
-    build_fingerprint: *const c_char,
+pub(super) struct BuildIdentity {
+    pub(super) semantic_version: *const c_char,
+    pub(super) build_fingerprint: *const c_char,
     cache_fingerprint: *const c_char,
     protocol_abi: u32,
     store_abi: u32,

@@ -1,5 +1,5 @@
 use std::ffi::{CStr, c_int, c_void};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 
 use socket2::{Domain, Socket, Type};
@@ -231,4 +231,130 @@ unsafe extern "C" fn cbm_rust_wait_for_ui(
             windows_sys::Win32::System::Threading::Sleep(50);
         }
     }
+}
+
+unsafe extern "C" {
+    fn cbm_entry_daemon_ui_ready_timeout_ms() -> u32;
+    fn cbm_entry_browser_test_marker(url: *const std::ffi::c_char) -> bool;
+    fn cbm_daemon_runtime_client_close(
+        client: *mut c_void,
+        timeout: u32,
+    ) -> bool;
+    #[cfg(unix)]
+    fn cbm_exec_no_shell(argv: *const *const std::ffi::c_char) -> c_int;
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        window: *mut c_void,
+        operation: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show: c_int,
+    ) -> *mut c_void;
+}
+
+fn open_browser(port: c_int, err: &mut super::ffi::Stream) {
+    let url = format!("http://127.0.0.1:{port}");
+    let Ok(url_c) = std::ffi::CString::new(url.as_bytes()) else {
+        return;
+    };
+    // SAFETY: native test adapter borrows this NUL-terminated ASCII URL.
+    if unsafe { cbm_entry_browser_test_marker(crate::ffi_output::c_str(&url_c)) }
+    {
+        return;
+    }
+    #[cfg(unix)]
+    let opened = {
+        #[cfg(target_os = "macos")]
+        let browser = c"open";
+        #[cfg(not(target_os = "macos"))]
+        let browser = c"xdg-open";
+        let argv = [browser.as_ptr(), url_c.as_ptr(), std::ptr::null()];
+        crate::ffi_output::rows(&argv);
+        // SAFETY: native no-shell launcher borrows a NULL-terminated argv vector.
+        unsafe { cbm_exec_no_shell(argv.as_ptr()) == 0 }
+    };
+    #[cfg(windows)]
+    let opened = {
+        let operation = [b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
+        let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the Windows shell receives the live NUL-terminated UTF-16 URL and operation.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            ) as isize
+                > 32
+        }
+    };
+    if !opened {
+        let _ = writeln!(
+            err,
+            "hint: could not open a browser automatically; visit {url}"
+        );
+    }
+}
+
+pub(super) fn finish_ui_open(
+    client: &mut *mut c_void,
+    port: c_int,
+    browser: bool,
+    out: &mut super::ffi::Stream,
+    err: &mut super::ffi::Stream,
+) -> c_int {
+    if !browser {
+        let _ = writeln!(
+            out,
+            "  ui: warming asynchronously on configured port {port}"
+        );
+        return 0;
+    }
+    let mut readiness = Readiness {
+        challenge_hex: [0; 65],
+        proof_hex: [0; 65],
+    };
+    // SAFETY: the caller owns the live native client and local proof record is writable.
+    if !unsafe { cbm_rust_ui_readiness_prepare(*client, &mut readiness) } {
+        let _ = err.write_all(b"error: the active daemon generation could not provide an authenticated UI readiness proof; browser was not opened\n");
+        return 1;
+    }
+    // Do not hold an idle application connection while polling HTTP. The
+    // already-authenticated generation proof remains valid after disconnect.
+    if !client.is_null() {
+        let owned = std::mem::replace(client, std::ptr::null_mut());
+        // SAFETY: the caller transferred ownership of the connection for this operation.
+        unsafe { cbm_daemon_runtime_client_close(owned, 5000) };
+    }
+    // SAFETY: native test-seam or default timeout; proof remains live for polling.
+    let (ready, timeout) = unsafe {
+        let timeout = cbm_entry_daemon_ui_ready_timeout_ms();
+        let ready = cbm_rust_wait_for_ui(port, &readiness, timeout);
+        cbm_secure_zero(
+            (&mut readiness as *mut Readiness).cast(),
+            std::mem::size_of::<Readiness>(),
+        );
+        (ready, timeout)
+    };
+    if !ready {
+        let _ = writeln!(
+            err,
+            "error: UI endpoint did not become ready within {timeout} ms; browser was not opened"
+        );
+        let _ = writeln!(
+            err,
+            "hint: check the daemon log, and if port {port} is in use retry with --port=N"
+        );
+        return 1;
+    }
+    let _ = writeln!(out, "  ui: http://127.0.0.1:{port}");
+    open_browser(port, err);
+    0
 }
