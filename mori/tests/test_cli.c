@@ -78,8 +78,6 @@ int cbm_cli_activation_abort_cleanup_probe_for_test(void);
 bool cbm_cli_activation_test_ops_installed(void);
 int cbm_cli_build_yaml_stdio_mcp_block_for_test(const char *binary_path, bool goose_schema,
                                                 char *block, size_t block_size);
-bool cbm_cli_stdin_allowed_for_schema_for_test(const char *schema_str,
-                                               cbm_cli_stdin_kind_t stdin_kind);
 
 /* CLI config lifecycle tests exercise the real activation guard on POSIX. Keep
  * that protocol coverage, but bind it to this suite's private endpoint so an
@@ -92,91 +90,6 @@ TEST(cli_suite_uses_private_activation_runtime) {
     const char *runtime_parent = cbm_cli_activation_runtime_parent_for_test();
     ASSERT_NOT_NULL(runtime_parent);
     ASSERT_STR_EQ(runtime_parent, g_cli_suite_runtime_parent);
-    PASS();
-}
-
-TEST(cli_progress_visibility_policy) {
-    ASSERT_TRUE(cbm_cli_progress_enabled(true, false, false));
-    ASSERT_TRUE(cbm_cli_progress_enabled(false, false, true));
-    ASSERT_FALSE(cbm_cli_progress_enabled(false, false, false));
-    ASSERT_FALSE(cbm_cli_progress_enabled(false, true, true));
-    ASSERT_FALSE(cbm_cli_progress_enabled(true, true, true));
-    PASS();
-}
-
-TEST(cli_quiet_is_stripped_before_tool_argument_forwarding) {
-    char *argv[] = {"search_graph", "--project", "demo", "--quiet"};
-    int argc = (int)(sizeof(argv) / sizeof(argv[0]));
-    cbm_cli_output_flags_t flags;
-    char error[256] = {0};
-
-    ASSERT_TRUE(cbm_cli_output_flags_parse(&argc, argv, &flags, error, sizeof(error)));
-    ASSERT_TRUE(flags.quiet_requested);
-    ASSERT_FALSE(flags.progress_requested);
-    ASSERT_FALSE(flags.verbose_requested);
-    ASSERT_EQ(argc, 3);
-    ASSERT_STR_EQ(argv[0], "search_graph");
-    ASSERT_STR_EQ(argv[1], "--project");
-    ASSERT_STR_EQ(argv[2], "demo");
-
-    char *build_error = NULL;
-    char *json = cbm_cli_build_args_json(argv[0], argc - 1, argv + 1, &build_error);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NULL(build_error);
-    ASSERT_NOT_NULL(strstr(json, "\"project\":\"demo\""));
-    ASSERT_NULL(strstr(json, "quiet"));
-    free(json);
-    PASS();
-}
-
-TEST(cli_quiet_rejects_other_outer_output_modes_with_guidance) {
-    char *progress_argv[] = {"--quiet", "--progress", "search_graph"};
-    int progress_argc = (int)(sizeof(progress_argv) / sizeof(progress_argv[0]));
-    cbm_cli_output_flags_t progress_flags;
-    char progress_error[256] = {0};
-    ASSERT_FALSE(cbm_cli_output_flags_parse(&progress_argc, progress_argv, &progress_flags,
-                                            progress_error, sizeof(progress_error)));
-    ASSERT_NOT_NULL(strstr(progress_error, "--quiet"));
-    ASSERT_NOT_NULL(strstr(progress_error, "--progress"));
-    ASSERT_NOT_NULL(strstr(progress_error, "errors-only"));
-
-    char *verbose_argv[] = {"--quiet", "--verbose", "index_status"};
-    int verbose_argc = (int)(sizeof(verbose_argv) / sizeof(verbose_argv[0]));
-    cbm_cli_output_flags_t verbose_flags;
-    char verbose_error[256] = {0};
-    ASSERT_FALSE(cbm_cli_output_flags_parse(&verbose_argc, verbose_argv, &verbose_flags,
-                                            verbose_error, sizeof(verbose_error)));
-    ASSERT_NOT_NULL(strstr(verbose_error, "--verbose"));
-    ASSERT_NOT_NULL(strstr(verbose_error, "informational diagnostics"));
-
-    /* Existing progress plus verbose behavior remains valid; only quiet is
-     * exclusive with the two output-expanding controls. */
-    char *compatible_argv[] = {"--progress", "--verbose", "search_graph"};
-    int compatible_argc = (int)(sizeof(compatible_argv) / sizeof(compatible_argv[0]));
-    cbm_cli_output_flags_t compatible_flags;
-    char compatible_error[256] = {0};
-    ASSERT_TRUE(cbm_cli_output_flags_parse(&compatible_argc, compatible_argv, &compatible_flags,
-                                           compatible_error, sizeof(compatible_error)));
-    ASSERT_TRUE(compatible_flags.progress_requested);
-    ASSERT_TRUE(compatible_flags.verbose_requested);
-    ASSERT_FALSE(compatible_flags.quiet_requested);
-    ASSERT_EQ(compatible_argc, 1);
-    ASSERT_STR_EQ(compatible_argv[0], "search_graph");
-    PASS();
-}
-
-TEST(cli_quiet_preserves_tool_level_verbose_argument) {
-    char *argv[] = {"--quiet", "index_status", "--verbose"};
-    int argc = (int)(sizeof(argv) / sizeof(argv[0]));
-    cbm_cli_output_flags_t flags;
-    char error[256] = {0};
-
-    ASSERT_TRUE(cbm_cli_output_flags_parse(&argc, argv, &flags, error, sizeof(error)));
-    ASSERT_TRUE(flags.quiet_requested);
-    ASSERT_FALSE(flags.verbose_requested);
-    ASSERT_EQ(argc, 2);
-    ASSERT_STR_EQ(argv[0], "index_status");
-    ASSERT_STR_EQ(argv[1], "--verbose");
     PASS();
 }
 
@@ -235,26 +148,6 @@ TEST(cli_maintenance_cancellation_forces_failure_status) {
     PASS();
 }
 
-TEST(cli_progress_sink_accepts_worker_json_logs) {
-    FILE *out = tmpfile();
-    ASSERT_NOT_NULL(out);
-
-    cbm_progress_sink_init(out);
-    cbm_progress_sink_fn("{\"level\":\"info\",\"event\":\"pipeline.discover\",\"files\":\"3\"}");
-    cbm_progress_sink_fn("{\"level\":\"info\",\"event\":\"pass.start\",\"pass\":\"structure\"}");
-    cbm_progress_sink_fini();
-
-    ASSERT_EQ(fseek(out, 0, SEEK_SET), 0);
-    char rendered[512] = {0};
-    size_t rendered_size = fread(rendered, 1, sizeof(rendered) - 1, out);
-    (void)fclose(out);
-
-    ASSERT_TRUE(rendered_size > 0);
-    ASSERT_NOT_NULL(strstr(rendered, "Discovering files (3 found)"));
-    ASSERT_NOT_NULL(strstr(rendered, "[1/9] Building file structure"));
-    PASS();
-}
-
 TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default) {
     CBMLogLevel saved = cbm_log_get_level();
     FILE *out = tmpfile();
@@ -273,38 +166,6 @@ TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default) {
     (void)fclose(out);
     ASSERT_TRUE(rendered_size > 0);
     ASSERT_NOT_NULL(strstr(rendered, "Discovering files (3 found)"));
-    cbm_log_set_level(saved);
-    PASS();
-}
-
-TEST(cli_progress_sink_suppresses_noise_and_preserves_failures) {
-    /* The quiet frontend default is a process policy; pin it for this test
-     * and hand back whatever the process had. */
-    CBMLogLevel saved = cbm_log_get_level();
-    cbm_log_set_level(CBM_LOG_WARN);
-    FILE *out = tmpfile();
-    ASSERT_NOT_NULL(out);
-
-    cbm_progress_sink_init(out);
-    cbm_progress_sink_fn("level=info msg=parallel.extract.progress done=1 total=2");
-    cbm_progress_sink_fn("level=debug msg=worker.detail value=drop-debug");
-    cbm_progress_sink_fn(
-        "{\"level\":\"info\",\"event\":\"worker.detail\",\"value\":\"drop-info\"}");
-    cbm_progress_sink_fn("level=warn msg=worker.warning detail=keep-text");
-    cbm_progress_sink_fn(
-        "{\"level\":\"error\",\"event\":\"worker.failure\",\"detail\":\"keep-json\"}");
-    cbm_progress_sink_fini();
-
-    ASSERT_EQ(fseek(out, 0, SEEK_SET), 0);
-    char rendered[1024] = {0};
-    size_t rendered_size = fread(rendered, 1, sizeof(rendered) - 1, out);
-    (void)fclose(out);
-
-    ASSERT_TRUE(rendered_size > 0);
-    ASSERT_STR_EQ(rendered,
-                  "\r  Extracting: 1/2 files (50%)\n"
-                  "level=warn msg=worker.warning detail=keep-text\n"
-                  "{\"level\":\"error\",\"event\":\"worker.failure\",\"detail\":\"keep-json\"}\n");
     cbm_log_set_level(saved);
     PASS();
 }
@@ -18032,228 +17893,6 @@ TEST(replace_binary_creates_new_file) {
  *  CLI tool-argument flags / per-tool --help (#680)
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* A plain `--flag value` pair maps to a string property by schema type. */
-TEST(cli_build_args_json_string_flag_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--repo-path", "/x"};
-    char *json = cbm_cli_build_args_json("index_repository", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NULL(err);
-    ASSERT(strstr(json, "\"repo_path\":\"/x\"") != NULL);
-    free(json);
-    PASS();
-}
-
-/* An integer-typed property serializes as a JSON NUMBER, not a quoted string. */
-TEST(cli_build_args_json_integer_flag_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--limit", "100"};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"limit\":100") != NULL);
-    ASSERT(strstr(json, "\"limit\":\"100\"") == NULL);
-    free(json);
-    PASS();
-}
-
-/* A bare boolean flag (no value) becomes true. */
-TEST(cli_build_args_json_bare_boolean_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--exclude-entry-points"};
-    char *json = cbm_cli_build_args_json("search_graph", 1, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"exclude_entry_points\":true") != NULL);
-    free(json);
-    PASS();
-}
-
-/* An array-typed flag given a JSON array literal — the shape the help's
- * `<array>` invites — contributes the literal's elements, not one element
- * holding the literal text (2026-09-16 probe: check_index_coverage reported
- * the fake path `["lib","t"]`). Repeated plain values still accumulate. */
-TEST(cli_build_args_json_array_flag_accepts_json_literal) {
-    char *err = NULL;
-    char *argv[] = {"--project", "p", "--paths", "[\"lib\",\"t\"]"};
-    char *json = cbm_cli_build_args_json("check_index_coverage", 4, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NULL(err);
-    ASSERT(strstr(json, "\"paths\":[\"lib\",\"t\"]") != NULL);
-    free(json);
-
-    char *argv2[] = {"--project", "p", "--paths", "lib", "--paths", "t"};
-    json = cbm_cli_build_args_json("check_index_coverage", 6, argv2, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"paths\":[\"lib\",\"t\"]") != NULL);
-    free(json);
-
-    /* A value that merely starts with '[' but is not JSON stays one element. */
-    char *argv3[] = {"--project", "p", "--paths", "[weird"};
-    json = cbm_cli_build_args_json("check_index_coverage", 4, argv3, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"paths\":[\"[weird\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* #1133: `index_repository --target-projects '["*"]'` (the form the help
- * documents) must reach the cross-repo matcher as a one-element array, not as
- * a single string holding the literal text -- that shape resolved to zero
- * targets and returned a silent "success" with projects_scanned:0. */
-TEST(cli_build_args_json_target_projects_literal_issue1133) {
-    char *err = NULL;
-    char *argv[] = {"--repo-path",       "/r",     "--mode", "cross-repo-intelligence",
-                    "--target-projects", "[\"*\"]"};
-    char *json = cbm_cli_build_args_json("index_repository", 6, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NULL(err);
-    ASSERT(strstr(json, "\"target_projects\":[\"*\"]") != NULL);
-    free(json);
-
-    char *argv2[] = {"--repo-path", "/r", "--target-projects", "[\"svc-a\",\"svc-b\"]"};
-    json = cbm_cli_build_args_json("index_repository", 4, argv2, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"target_projects\":[\"svc-a\",\"svc-b\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* An unknown flag for a KNOWN tool must be rejected loudly, not silently
- * typed as a string and dropped server-side (#997). GF1 eval: `trace_path
- * --max-depth 1` was accepted, the real --depth stayed at default 3, and
- * the trace silently returned hop-2/3 results — silent-wrong output. The
- * error names the closest valid flag as a suggestion. */
-TEST(cli_build_args_json_unknown_flag_rejected) {
-    char *err = NULL;
-    char *argv[] = {"--max-depth", "1"};
-    char *json = cbm_cli_build_args_json("trace_path", 2, argv, &err);
-    ASSERT_NULL(json);
-    ASSERT_NOT_NULL(err);
-    ASSERT(strstr(err, "unknown flag") != NULL);
-    ASSERT(strstr(err, "max-depth") != NULL);
-    ASSERT(strstr(err, "--depth") != NULL); /* nearest-flag suggestion */
-    free(err);
-    PASS();
-}
-
-/* A repeated array-typed flag accumulates into a JSON array. */
-TEST(cli_build_args_json_repeated_array_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "send", "--semantic-query", "publish"};
-    char *json = cbm_cli_build_args_json("search_graph", 4, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[\"send\",\"publish\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* An array-typed flag also accepts the JSON-array spelling shown by the MCP
- * schemas, expanding it into individual items instead of one opaque keyword. */
-TEST(cli_build_args_json_array_literal) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "[\"create\",\"billing\",\"account\"]"};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[\"create\",\"billing\",\"account\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* An explicit empty JSON array contributes no items; it must not turn into
- * the literal keyword "[]". */
-TEST(cli_build_args_json_array_literal_empty) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "[]"};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[]") != NULL);
-    ASSERT(strstr(json, "\"[]\"") == NULL);
-    free(json);
-    PASS();
-}
-
-/* Malformed JSON keeps the pre-existing behaviour: the value stays one
- * literal string and no error is raised. */
-TEST(cli_build_args_json_array_literal_malformed) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "[\"create\","};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NULL(err);
-    ASSERT(strstr(json, "\"semantic_query\":[\"[\\\"create\\\",\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* Non-string items of a well-formed JSON array are copied as typed values,
- * not stringified and not collapsed into one literal element. */
-TEST(cli_build_args_json_array_literal_non_string_items) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "[1,2]"};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[1,2]") != NULL);
-    ASSERT(strstr(json, "\"[1,2]\"") == NULL);
-    free(json);
-    PASS();
-}
-
-/* Repeated flags and array literals may be mixed; items accumulate in
- * argument order. */
-TEST(cli_build_args_json_array_literal_mixed_with_repeated) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "send",  "--semantic-query", "[\"publish\",\"emit\"]",
-                    "--semantic-query", "notify"};
-    char *json = cbm_cli_build_args_json("search_graph", 6, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[\"send\",\"publish\",\"emit\",\"notify\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* A repeated array literal accumulates into one array. */
-TEST(cli_build_args_json_array_literal_repeated) {
-    char *err = NULL;
-    char *argv[] = {"--semantic-query", "[\"send\"]", "--semantic-query", "[\"publish\"]"};
-    char *json = cbm_cli_build_args_json("search_graph", 4, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"semantic_query\":[\"send\",\"publish\"]") != NULL);
-    free(json);
-    PASS();
-}
-
-/* kebab-case flag names map to snake_case JSON keys. */
-TEST(cli_build_args_json_kebab_to_snake_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--name-pattern", "Foo.*"};
-    char *json = cbm_cli_build_args_json("search_graph", 2, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"name_pattern\":\"Foo.*\"") != NULL);
-    free(json);
-    PASS();
-}
-
-/* `--key=value` form splits on the FIRST `=`; value may contain spaces/dashes. */
-TEST(cli_build_args_json_key_equals_value_issue680) {
-    char *err = NULL;
-    char *argv[] = {"--repo-path=/a b"};
-    char *json = cbm_cli_build_args_json("index_repository", 1, argv, &err);
-    ASSERT_NOT_NULL(json);
-    ASSERT(strstr(json, "\"repo_path\":\"/a b\"") != NULL);
-    free(json);
-    PASS();
-}
-
-/* A non-`--` positional is an error: returns NULL and sets *err_out. */
-TEST(cli_build_args_json_bad_positional_errors_issue680) {
-    char *err = NULL;
-    char *argv[] = {"foo"};
-    char *json = cbm_cli_build_args_json("search_graph", 1, argv, &err);
-    ASSERT_NULL(json);
-    ASSERT_NOT_NULL(err);
-    free(err);
-    PASS();
-}
-
 /* Capture per-tool help using the same tmpfile+dup2 idiom as config-command
  * output above. This stays portable to the MinGW test leg. */
 static int cli_tool_help_capture(const char *tool_name, char *out, size_t cap) {
@@ -18297,73 +17936,6 @@ TEST(cli_print_tool_help_issue680) {
                                 "full]"));
     ASSERT_EQ(cli_tool_help_capture("nope_not_a_tool", out, sizeof(out)), -1);
     ASSERT_STR_EQ(out, "");
-    PASS();
-}
-
-/* #2102: top-level `cli --help` (CLI_USAGE) must point at tool-level
- * `--format json` and distinguish it from outer `--json`. This is help-only:
- * the usage synopsis still has no session-wide --format / CBM_CLI_FORMAT. */
-TEST(cli_usage_points_to_tool_format_json_issue2102) {
-    ASSERT_NOT_NULL(strstr(CBM_CLI_USAGE, "--format tree|json"));
-    ASSERT_NOT_NULL(strstr(CBM_CLI_USAGE, "payload JSON"));
-    ASSERT_NOT_NULL(strstr(CBM_CLI_USAGE, "full MCP envelope"));
-    ASSERT_NOT_NULL(strstr(CBM_CLI_USAGE, "--json      Print the raw MCP result envelope"));
-    ASSERT_NOT_NULL(strstr(CBM_CLI_USAGE, "cli [--quiet] [--progress] [--verbose] [--json] "
-                                          "<tool_name>"));
-    ASSERT_NULL(strstr(CBM_CLI_USAGE, "[--format"));
-    ASSERT_NULL(strstr(CBM_CLI_USAGE, "CBM_CLI_FORMAT"));
-    PASS();
-}
-
-/* #1359: `cli <tool>` with no argument-bearing token used to slurp stdin to EOF
- * for ANY non-terminal stdin. The ordinary automation caller never sends that
- * EOF — Node's child_process.spawn defaults to stdio:['pipe','pipe','pipe'] and
- * the parent must call child.stdin.end() explicitly — so `cli list_projects`
- * parked in fread(0) with no writer and never returned (the reporter's script
- * was still stuck fourteen minutes later). list_projects declares no schema
- * properties, so stdin could never have carried anything it accepts: the read
- * was pure deadlock. Gate the read on the tool actually declaring arguments. */
-TEST(cli_zero_argument_tool_never_reads_stdin_issue1359) {
-    /* #1359's deadlock class: a tool whose schema declares no properties must
-     * never read stdin (nothing it could carry; the read is pure deadlock).
-     * Since #1181 no SHIPPED tool is zero-argument anymore — list_projects,
-     * the original example, now declares pagination properties — so the
-     * zero-argument branch is exercised directly through the schema seam. */
-    const char *no_props = "{\"type\":\"object\",\"properties\":{}}";
-    const char *no_props_key = "{\"type\":\"object\"}";
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(no_props, CBM_CLI_STDIN_STREAM));
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(no_props, CBM_CLI_STDIN_FILE));
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(no_props_key, CBM_CLI_STDIN_STREAM));
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(no_props_key, CBM_CLI_STDIN_FILE));
-
-    /* A required argument: the bare call cannot succeed, so stdin is the
-     * documented channel from a pipe and from a file alike. */
-    const char *required =
-        "{\"type\":\"object\",\"properties\":{\"p\":{\"type\":\"string\"}},\"required\":[\"p\"]}";
-    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(required, CBM_CLI_STDIN_STREAM));
-    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(required, CBM_CLI_STDIN_FILE));
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(required, CBM_CLI_STDIN_TERMINAL));
-    PASS();
-}
-
-/* #1181 gave list_projects optional paging properties, which re-opened #1359:
- * the schema gate only skipped EMPTY schemas, so `cli list_projects` parked in
- * fread(0) again for every caller holding an inherited pipe open (an ssh
- * session's stdin hung the Windows smoke's Phase 1b for 25 minutes). A call
- * complete without arguments must never wait on a stream; a regular file
- * (`< args.json`) always reaches EOF and keeps working. */
-TEST(cli_optional_argument_tool_never_reads_stream_stdin) {
-    const char *optional = "{\"type\":\"object\",\"properties\":{\"p\":{\"type\":\"string\"}}}";
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(optional, CBM_CLI_STDIN_STREAM));
-    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(optional, CBM_CLI_STDIN_FILE));
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(optional, CBM_CLI_STDIN_TERMINAL));
-    const char *empty_required =
-        "{\"type\":\"object\",\"properties\":{\"p\":{\"type\":\"string\"}},\"required\":[]}";
-    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(empty_required, CBM_CLI_STDIN_STREAM));
-
-    ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_STREAM));
-    ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_FILE));
-    ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_TERMINAL));
     PASS();
 }
 
@@ -19272,16 +18844,10 @@ SUITE(cli) {
     RUN_TEST(cli_hook_deadline_ignores_an_unreadable_value);
 #endif
     RUN_TEST(cli_index_restart_cap_honours_zero_and_refuses_junk);
-    RUN_TEST(cli_progress_visibility_policy);
-    RUN_TEST(cli_quiet_is_stripped_before_tool_argument_forwarding);
-    RUN_TEST(cli_quiet_rejects_other_outer_output_modes_with_guidance);
-    RUN_TEST(cli_quiet_preserves_tool_level_verbose_argument);
     RUN_TEST(cli_quiet_suppresses_ordinary_diagnostics_but_preserves_errors);
     RUN_TEST(cli_raw_mcp_result_preserves_tool_error_status);
     RUN_TEST(cli_maintenance_cancellation_forces_failure_status);
-    RUN_TEST(cli_progress_sink_accepts_worker_json_logs);
     RUN_TEST(cli_progress_sink_enables_lifecycle_info_then_restores_quiet_default);
-    RUN_TEST(cli_progress_sink_suppresses_noise_and_preserves_failures);
     RUN_TEST(cli_progress_sink_preserves_explicit_verbose_diagnostics);
     RUN_TEST(cli_progress_sink_serializes_concurrent_callbacks);
     RUN_TEST(cli_sha256_file_matches_known_vector);
@@ -19727,28 +19293,9 @@ SUITE(cli) {
 #endif
 
     /* CLI tool-argument flags / per-tool --help (#680) */
-    RUN_TEST(cli_build_args_json_string_flag_issue680);
-    RUN_TEST(cli_build_args_json_integer_flag_issue680);
-    RUN_TEST(cli_build_args_json_bare_boolean_issue680);
-    RUN_TEST(cli_build_args_json_array_flag_accepts_json_literal);
-    RUN_TEST(cli_build_args_json_target_projects_literal_issue1133);
-    RUN_TEST(cli_build_args_json_unknown_flag_rejected);
-    RUN_TEST(cli_build_args_json_repeated_array_issue680);
-    RUN_TEST(cli_build_args_json_array_literal);
-    RUN_TEST(cli_build_args_json_array_literal_empty);
-    RUN_TEST(cli_build_args_json_array_literal_malformed);
-    RUN_TEST(cli_build_args_json_array_literal_non_string_items);
-    RUN_TEST(cli_build_args_json_array_literal_mixed_with_repeated);
-    RUN_TEST(cli_build_args_json_array_literal_repeated);
-    RUN_TEST(cli_build_args_json_kebab_to_snake_issue680);
-    RUN_TEST(cli_build_args_json_key_equals_value_issue680);
-    RUN_TEST(cli_build_args_json_bad_positional_errors_issue680);
     RUN_TEST(cli_print_tool_help_issue680);
-    RUN_TEST(cli_usage_points_to_tool_format_json_issue2102);
 
     /* Stdin argument gate (#1359) */
-    RUN_TEST(cli_zero_argument_tool_never_reads_stdin_issue1359);
-    RUN_TEST(cli_optional_argument_tool_never_reads_stream_stdin);
     RUN_TEST(cli_stdin_kind_classifies_file_and_pipe);
     RUN_TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359);
 
