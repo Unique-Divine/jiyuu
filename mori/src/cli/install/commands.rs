@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{args, engine, mori_mcp, self_path};
 use crate::clients;
+use crate::config_text_edit::{marked_bytes, shown};
 
 const INSTALL_USAGE: &str = concat!(
     "usage: mori install [--dry-run]\n\n",
@@ -70,21 +71,23 @@ pub(super) fn install(
         )?;
         return Ok(1);
     };
-    writeln!(out, "Registering {binary} as the mori-graph MCP server.\n")?;
+    // The path prints byte for byte, as the C `printf` wrote it.
+    out.write_all(&marked_bytes(&format!(
+        "Registering {binary} as the mori-graph MCP server.\n\n"
+    )))?;
     backend.follow_begin(&home);
     let result = register_clients(backend, &home, &binary, dry_run, out, err);
     backend.follow_clear();
     let (any, ok) = result?;
     if !any {
-        writeln!(
-            out,
+        out.write_all(&marked_bytes(&format!(
             concat!(
                 "No Claude Code or Codex setup found. Register the server by hand:\n",
                 "  claude mcp add --scope user mori-graph -- {}\n",
-                "  codex mcp add mori-graph -- {}"
+                "  codex mcp add mori-graph -- {}\n"
             ),
             binary, binary
-        )?;
+        )))?;
     }
     out.write_all(concat!(
         "\nAgent skills and hooks are not installed. Use the mori-graph agent skill from\n",
@@ -106,6 +109,10 @@ fn register_clients(
 ) -> io::Result<(bool, bool)> {
     let mut any = false;
     let mut ok = true;
+    // Neither JSON nor TOML can hold a path that is not UTF-8, and the C
+    // editors refused one. Its text carries a mark the JSON editor would
+    // write, so registration stops here.
+    let holdable = !binary.contains('\0');
     for (client, label) in
         [(Client::Claude, "Claude Code"), (Client::Codex, "Codex")]
     {
@@ -118,7 +125,7 @@ fn register_clients(
         let display = config.display();
         if dry_run {
             writeln!(out, "  {label}: would register mori-graph in {display}")?;
-        } else if backend.register(client, &config, binary) {
+        } else if holdable && backend.register(client, &config, binary) {
             writeln!(out, "  {label}: registered mori-graph in {display}")?;
         } else {
             ok = false;
@@ -171,9 +178,7 @@ impl Registration for System {
             return Some(path);
         }
         let (path, exact) = self_path::detect(home);
-        exact
-            .then_some(path)
-            .and_then(|path| path.into_os_string().into_string().ok())
+        exact.then(|| shown(&path).to_string())
     }
 
     fn follow_begin(&mut self, home: &Path) {
@@ -221,6 +226,7 @@ mod tests {
     struct Backend {
         writes: Vec<String>,
         follow: bool,
+        binary: Option<String>,
     }
 
     impl Registration for Backend {
@@ -228,7 +234,7 @@ mod tests {
             Some("/home/test".into())
         }
         fn self_path(&self, _: &Path) -> Option<String> {
-            Some("/bin/mori".into())
+            Some(self.binary.clone().unwrap_or("/bin/mori".into()))
         }
         fn follow_begin(&mut self, _: &Path) {
             self.follow = true;
@@ -285,6 +291,28 @@ mod tests {
                 .unwrap()
                 .contains("error: Claude Code: could not register")
         );
+    }
+
+    // C printed the path with `%s` and its editors refused it, since
+    // neither JSON nor TOML can hold a path that is not UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_path_that_is_not_utf8_prints_as_bytes_and_is_not_registered() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff/mori"));
+        let mut backend = Backend {
+            binary: Some(shown(path).to_string()),
+            ..Backend::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(install(&[], &mut backend, &mut out, &mut err).unwrap(), 1);
+        assert!(backend.writes.is_empty());
+        assert!(out.starts_with(
+            b"Registering /opt/\xff/mori as the mori-graph MCP server.\n\n"
+        ));
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("error: Claude Code: could not register"));
+        assert!(err.contains("error: Codex: could not register"));
     }
 
     // C: cli_update_prints_mise_steps_and_fails. The C also passed `--yes`
