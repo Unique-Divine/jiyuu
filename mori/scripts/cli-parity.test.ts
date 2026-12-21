@@ -77,7 +77,7 @@ fi
 if [ "$1" = config ]; then
   case "$2:$3" in
     list:) echo 'Configuration: auto_index ui_port'; ${(opts.installHooks ?? name === "codebase-memory-mcp") ? "echo '  install_hooks             = true'" : ":"} ;;
-    get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; exit 1 ;;
+    get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; echo 'Known keys: auto_index${(opts.installHooks ?? name === "codebase-memory-mcp") ? " install_hooks" : ""} ui_port' >&2; exit 1 ;;
     set:ui_enabled) echo 'ui_enabled must be true or false' >&2; exit 1 ;;
     set:ui_port) echo 'ui_port must be a port between 1 and 65535' >&2; exit 1 ;;
     get:auto_index) cat "$CBM_CACHE_DIR/auto_index" 2>/dev/null || echo false ;;
@@ -336,8 +336,12 @@ describe("runParity with stand-in binaries", () => {
     await withDir(async (dir) => {
       const opts = await setup(dir, {}, { installHooks: true })
       const failed = (await runParity(opts)).filter((r) => !passed(r))
-      expect(failed.map((r) => r.name)).toEqual(["config list"])
-      expect(failed[0]!.diff).toContain("install_hooks")
+      expect(failed.map((r) => r.name)).toEqual([
+        "config list",
+        "config get unknown key",
+        "config set unknown key",
+      ])
+      for (const r of failed) expect(r.diff).toContain("install_hooks")
     })
   })
 
