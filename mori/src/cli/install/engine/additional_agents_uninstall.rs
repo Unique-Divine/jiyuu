@@ -49,6 +49,13 @@ impl Engine<'_> {
                 &hook_path,
             );
         }
+        // Taken here, so a profile that cannot be removed below does not
+        // count against this step.
+        let line = before.line(
+            self.uninstall_errors,
+            dry_run,
+            "SessionStart + SubagentStart hooks",
+        );
         self.uninstall_agent_skill_path("Copilot", &skills_dir, dry_run);
         self.uninstall_tiered_agent_profiles(
             profiles_path(
@@ -60,15 +67,7 @@ impl Engine<'_> {
             ),
             dry_run,
         );
-        say!(
-            self,
-            "  {}",
-            before.line(
-                self.uninstall_errors,
-                dry_run,
-                "SessionStart + SubagentStart hooks"
-            )
-        );
+        say!(self, "  {}", line);
     }
 
     /// `uninstall_additional_agents`.
@@ -371,6 +370,13 @@ impl Engine<'_> {
                     &hp,
                 );
             }
+            // Taken here, so a profile that cannot be removed below does not
+            // count against this step.
+            let line = before.line(
+                self.uninstall_errors,
+                dry_run,
+                "SessionStart + PostToolUse hooks",
+            );
             self.uninstall_agent_skill("Factory Droid", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(
                 profiles(
@@ -382,15 +388,7 @@ impl Engine<'_> {
                 ),
                 dry_run,
             );
-            say!(
-                self,
-                "  {}",
-                before.line(
-                    self.uninstall_errors,
-                    dry_run,
-                    "SessionStart + PostToolUse hooks"
-                )
-            );
+            say!(self, "  {}", line);
         }
         if agents.crush
             && let Some(cp) =

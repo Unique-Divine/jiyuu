@@ -616,6 +616,13 @@ impl Engine<'_> {
                     );
                 }
             }
+            // Taken here, so a profile that cannot be removed below does not
+            // count against this step.
+            let line = before.line(
+                self.uninstall_errors,
+                dry_run,
+                "MCP config + instruction reference",
+            );
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "KiloCode",
@@ -629,15 +636,7 @@ impl Engine<'_> {
                 },
                 dry_run,
             );
-            say!(
-                self,
-                "KiloCode: {}",
-                before.line(
-                    self.uninstall_errors,
-                    dry_run,
-                    "MCP config + instruction reference"
-                )
-            );
+            say!(self, "KiloCode: {}", line);
         }
         if agents.vscode {
             let code_user = vscode_user_dir(home);

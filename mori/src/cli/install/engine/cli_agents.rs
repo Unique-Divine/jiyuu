@@ -609,6 +609,13 @@ impl Engine<'_> {
                 );
             }
         }
+        // Taken here, so a profile that cannot be removed below does not
+        // count against this step.
+        let line = before.line(
+            self.uninstall_errors,
+            dry_run,
+            "MCP config + hooks + instructions",
+        );
         self.uninstall_tiered_agent_profiles(
             profiles(
                 "Gemini CLI",
@@ -619,15 +626,7 @@ impl Engine<'_> {
             ),
             dry_run,
         );
-        say!(
-            self,
-            "Gemini CLI: {}",
-            before.line(
-                self.uninstall_errors,
-                dry_run,
-                "MCP config + hooks + instructions"
-            )
-        );
+        say!(self, "Gemini CLI: {}", line);
     }
 
     /// The Codex block of `uninstall_cli_agents`.
