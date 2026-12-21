@@ -558,11 +558,10 @@ fn a_profile_that_cannot_be_removed_leaves_the_config_line_true() {
         let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
         let pass = install(home, binary, false, false);
         assert!(pass.ok, "{}{}", pass.out, pass.err);
-        // The editors do not follow a link, so this profile stays.
+        // The editors refuse a directory, so this profile step fails.
         let profile = format!("{home}/.gemini/agents/codebase-memory-scout.md");
-        let target = format!("{home}/profile.md");
-        std::fs::rename(&profile, &target).unwrap();
-        std::os::unix::fs::symlink(&target, &profile).unwrap();
+        std::fs::remove_file(&profile).unwrap();
+        std::fs::create_dir(&profile).unwrap();
 
         let pass = uninstall(home, binary, false);
         assert_eq!(pass.errors, 1, "{}{}", pass.out, pass.err);
