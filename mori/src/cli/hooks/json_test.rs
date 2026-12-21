@@ -276,6 +276,69 @@ fn a_matcherless_identity_ignores_the_matcher_key() {
     );
 }
 
+// The C printed the surviving array again, four spaces from column 0,
+// which left a two-space file with mixed indentation and no comments.
+#[test]
+fn remove_keeps_the_indentation_and_comments_of_what_stays() {
+    let scratch = Scratch::new("json-remove-bytes");
+    let ours = "{\"type\": \"command\", \"command\": \"mori hook\"}";
+    let path = scratch.write(
+        "settings.json",
+        &format!(
+            "{{\n  \"model\": \"opus\",\n  \"hooks\": {{\n    \"PreToolUse\": [\n      \
+             // mine\n      {{\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          \
+             {{\"type\": \"command\", \"command\": \"echo guard\"}},\n          \
+             {ours}\n        ]\n      }},\n      {{\n        \"matcher\": \"Bash\",\n        \
+             \"hooks\": [{ours}]\n      }},\n      {{\"hooks\": [{ours}], \"note\": 1.50}}\n    \
+             ]\n  }}\n}}\n"
+        ),
+    );
+    let mut args = remove(&path, "mori hook");
+    args.matcher = None;
+    assert_eq!(remove_hooks_json(&args), Ok(()));
+    assert_eq!(
+        read(&path),
+        "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"PreToolUse\": [\n      \
+         // mine\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          \
+         {\"type\": \"command\", \"command\": \"echo guard\"}\n        ]\n      },\n      \
+         {\n        \"matcher\": \"Bash\",\n        \"hooks\": []\n      },\n      \
+         {\"hooks\": [], \"note\": 1.50}\n    ]\n  }\n}\n"
+    );
+}
+
+// The uninstall case of `scripts/cli-parity.ts`: a legacy gate hook beside
+// the user's own in a file `JSON.stringify(value, null, 2)` wrote.
+#[test]
+fn remove_leaves_a_two_space_file_two_space() {
+    let scratch = Scratch::new("json-remove-indent");
+    let entry = |matcher: &str, command: &str| {
+        format!(
+            "      {{\n        \"matcher\": \"{matcher}\",\n        \"hooks\": [\n          \
+             {{\n            \"type\": \"command\",\n            \"command\": \
+             \"{command}\"\n          }}\n        ]\n      }}"
+        )
+    };
+    let document = |entries: &[String]| {
+        format!(
+            "{{\n  \"model\": \"opus\",\n  \"hooks\": {{\n    \"PreToolUse\": [\n{}\n    \
+             ]\n  }}\n}}\n",
+            entries.join(",\n")
+        )
+    };
+    let mine = entry("Bash", "~/bin/my-own-hook");
+    let gate =
+        entry("Grep|Glob|Bash", "~/.claude/hooks/cbm-code-discovery-gate");
+    let path = scratch.write("settings.json", &document(&[mine.clone(), gate]));
+    assert_eq!(
+        remove_hooks_json(&HookRemove {
+            matcher: Some("Grep|Glob|Bash"),
+            ..remove(&path, "~/.claude/hooks/cbm-code-discovery-gate")
+        }),
+        Ok(())
+    );
+    assert_eq!(read(&path), document(&[mine]));
+}
+
 #[test]
 fn remove_is_a_no_op_without_a_file_hooks_or_event() {
     let scratch = Scratch::new("json-absent");

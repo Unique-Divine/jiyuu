@@ -3,6 +3,7 @@
 
 use std::ffi::CStr;
 
+pub(crate) use super::edit::ElementRemoval;
 use super::edit::{Edit, lookup, update};
 use super::file::{Snapshot, write};
 use super::parser::{decoded_string, scan, validate_document, validate_entry};
@@ -265,6 +266,19 @@ pub(crate) fn remove_entry_if_unchanged(
     expected: Option<&[u8]>,
 ) -> Result<()> {
     location(file, path, key)?.edit(Edit::Remove, Expected::Exact(expected))
+}
+
+/// Delete elements of the array `key`, each against the result of the
+/// removal before it. Every other byte of the file stays as it is.
+pub(crate) fn remove_array_elements_if_unchanged(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+    removals: &[ElementRemoval<'_>],
+    expected: Option<&[u8]>,
+) -> Result<()> {
+    location(file, path, key)?
+        .edit(Edit::RemoveElements(removals), Expected::Exact(expected))
 }
 
 /// Replace the value of member `field` inside the entry `key`.

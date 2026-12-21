@@ -366,6 +366,22 @@ pub(super) fn scan(
     Ok(found)
 }
 
+/// Every member of the container that opens at `start`, in order.
+pub(super) fn members(
+    text: &[u8],
+    start: usize,
+    open: u8,
+) -> Result<Vec<Member>> {
+    let mut parser = Parser {
+        text,
+        pos: start,
+        strict: false,
+    };
+    let mut members = Vec::new();
+    parser.container(open, 0, |member| members.push(member))?;
+    Ok(members)
+}
+
 // The reference matcher decodes ASCII line continuations only and permits
 // escaped surrogate bytes when comparing a token against a raw C string.
 fn string_equals(token: &[u8], mut target: &[u8]) -> bool {
