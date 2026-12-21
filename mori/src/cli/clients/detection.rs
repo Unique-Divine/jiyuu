@@ -255,7 +255,7 @@ mod raw {
     ) -> Result<Option<Vec<u8>>, ()> {
         let file = CString::new(config).map_err(|_| ())?;
         let Some(mut value) =
-            crate::config_json_like::get_string_at_path(&file, path, key)
+            crate::config_json_like::get_path_string_at_path(&file, path, key)
                 .map_err(|_| ())?
         else {
             return Ok(None);
@@ -264,11 +264,7 @@ mod raw {
         if let Some(end) = value.iter().position(|&byte| byte == 0) {
             value.truncate(end);
         }
-        // shortcut: a workspace that is not UTF-8 still reads as an error,
-        // as before; return the bytes when the engine can address them.
-        String::from_utf8(value)
-            .map(|value| Some(value.into_bytes()))
-            .map_err(|_| ())
+        Ok(Some(value))
     }
 
     pub(super) fn openclaw_workspace_path(
@@ -325,10 +321,7 @@ mod raw {
     }
 }
 
-// shortcut: the install engine and the config editors build and print paths
-// as `String`, so a path that is not UTF-8 reaches them as `None` and each
-// caller has to skip the block that needs it. Carry bytes through the engine
-// to honor such a path.
+// Text callers require UTF-8. Filesystem callers use os_path instead.
 fn text(path: Vec<u8>) -> Option<String> {
     String::from_utf8(path).ok()
 }
@@ -400,6 +393,116 @@ pub fn cline_root_dir(home_dir: &str) -> String {
     bounded(format!("{home_dir}/.cline")).unwrap_or_default()
 }
 
+pub(super) fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(bytes).into())
+    }
+    #[cfg(windows)]
+    {
+        String::from_utf8(bytes).ok().map(Into::into)
+    }
+}
+
+pub fn expand_user_path_native(
+    home: &str,
+    value: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    raw::expand_user_path(home.as_bytes(), value.as_encoded_bytes())
+        .and_then(os_path)
+        .map(std::path::PathBuf::into_os_string)
+}
+
+pub fn claude_config_path(
+    home_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::claude_config_dir(
+        home_dir.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+pub fn claude_user_path(
+    home_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::claude_user_root(
+        home_dir.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+pub fn codex_user_path(
+    home_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::codex_config_dir(
+        home_dir.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+pub fn codex_user_detected(home_dir: &std::path::Path) -> bool {
+    let home = home_dir.as_os_str().as_encoded_bytes();
+    raw::dir_exists(&raw::codex_config_dir(home))
+        || super::path_search::agent_cli_exists_bytes(b"codex", home)
+}
+
+pub fn claude_user_detected(home_dir: &std::path::Path) -> bool {
+    claude_detected_bytes(home_dir.as_os_str().as_encoded_bytes())
+}
+
+pub fn qwen_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::qwen_home_dir(home_dir.as_bytes()))
+}
+
+pub fn openclaw_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
+    raw::openclaw_config_path(home_dir.as_bytes()).and_then(os_path)
+}
+
+pub fn openclaw_workspace_dir(
+    home_dir: &str,
+    config_path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    raw::openclaw_workspace_path(
+        home_dir.as_bytes(),
+        config_path.as_os_str().as_encoded_bytes(),
+    )
+    .and_then(os_path)
+}
+
+pub fn kiro_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::kiro_home_dir(home_dir.as_bytes()))
+}
+
+pub fn copilot_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::copilot_config_dir(home_dir.as_bytes()))
+}
+
+pub fn vibe_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::vibe_config_dir(home_dir.as_bytes()))
+}
+
+pub fn grok_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::grok_config_dir(home_dir.as_bytes()))
+}
+
+pub fn hermes_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::hermes_home_dir_for(home_dir.as_bytes(), cfg!(windows)))
+}
+
+pub fn zed_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::zed_config_dir(home_dir.as_bytes()))
+}
+
+pub fn cline_data_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::cline_data_dir(home_dir.as_bytes()))
+}
+
+pub fn opencode_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::opencode_config_path(home_dir.as_bytes()))
+}
+
+pub fn crush_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::crush_config_path(home_dir.as_bytes()))
+}
+
 pub fn cline_data_dir(home_dir: &str) -> Option<String> {
     text(raw::cline_data_dir(home_dir.as_bytes()))
 }
@@ -454,7 +557,10 @@ pub fn grok_config_dir(home_dir: &str) -> Option<String> {
 }
 
 pub fn claude_code_detected(home_dir: &str) -> bool {
-    let home = home_dir.as_bytes();
+    claude_detected_bytes(home_dir.as_bytes())
+}
+
+fn claude_detected_bytes(home: &[u8]) -> bool {
     let file = |root: Vec<u8>, suffix: &str| {
         !root.is_empty()
             && raw::bounded([&root[..], b"/", suffix.as_bytes()].concat())
@@ -462,7 +568,7 @@ pub fn claude_code_detected(home_dir: &str) -> bool {
     };
     file(raw::claude_config_dir(home), "settings.json")
         || file(raw::claude_user_root(home), ".claude.json")
-        || agent_cli_exists("claude", home_dir)
+        || super::path_search::agent_cli_exists_bytes(b"claude", home)
 }
 
 pub fn opencode_detected(home_dir: &str) -> bool {
@@ -547,75 +653,6 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
             || cli("vibe"),
         grok: raw::dir_exists(&raw::grok_config_dir(home)) || cli("grok"),
     }
-}
-
-/// Clears each detected agent whose configured path is not UTF-8 and
-/// returns their names: `text` explains why the engine cannot serve them.
-/// Each entry lists only paths the agent's engine block uses.
-pub fn take_unaddressable(
-    home_dir: &str,
-    agents: &mut DetectedAgents,
-) -> Vec<&'static str> {
-    let home = home_dir.as_bytes();
-    let config = raw::openclaw_config_path(home).unwrap_or_default();
-    let mut taken = Vec::new();
-    let mut check = |detected: &mut bool, name, paths: &[Vec<u8>]| {
-        if *detected
-            && paths.iter().any(|path| std::str::from_utf8(path).is_err())
-        {
-            *detected = false;
-            taken.push(name);
-        }
-    };
-    check(
-        &mut agents.claude_code,
-        "Claude Code",
-        &[raw::claude_config_dir(home)],
-    );
-    check(
-        &mut agents.codex,
-        "Codex CLI",
-        &[raw::codex_config_dir(home)],
-    );
-    check(&mut agents.zed, "Zed", &[raw::zed_config_dir(home)]);
-    check(
-        &mut agents.opencode,
-        "OpenCode",
-        &[raw::opencode_config_path(home)],
-    );
-    check(
-        &mut agents.openclaw,
-        "OpenClaw",
-        &[
-            raw::openclaw_workspace_path(home, &config).unwrap_or_default(),
-            config,
-        ],
-    );
-    check(&mut agents.kiro, "Kiro", &[raw::kiro_home_dir(home)]);
-    check(
-        &mut agents.hermes,
-        "Hermes",
-        &[raw::hermes_home_dir_for(home, cfg!(windows))],
-    );
-    check(&mut agents.cline, "Cline", &[raw::cline_data_dir(home)]);
-    check(&mut agents.qwen, "Qwen", &[raw::qwen_home_dir(home)]);
-    check(
-        &mut agents.copilot_cli,
-        "Copilot CLI",
-        &[raw::copilot_config_dir(home)],
-    );
-    check(&mut agents.crush, "Crush", &[raw::crush_config_path(home)]);
-    check(
-        &mut agents.mistral_vibe,
-        "Mistral Vibe",
-        &[raw::vibe_config_dir(home)],
-    );
-    check(
-        &mut agents.grok,
-        "Grok Build",
-        &[raw::grok_config_dir(home)],
-    );
-    taken
 }
 
 #[cfg(test)]

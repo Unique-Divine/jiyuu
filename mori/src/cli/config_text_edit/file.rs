@@ -5,7 +5,7 @@ use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{MAX_BYTES, invalid, single_line, text};
+use super::{MAX_BYTES, config_path, invalid, text};
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -70,7 +70,7 @@ pub(crate) struct Target<'a> {
 
 impl<'a> Target<'a> {
     pub(super) fn open(requested: &'a Path) -> io::Result<Self> {
-        single_line(requested.as_os_str().as_encoded_bytes(), 32768)?;
+        config_path(requested.as_os_str().as_encoded_bytes())?;
         #[cfg(windows)]
         platform::check_path_len(requested, 0)?;
         Self::open_validated(requested)

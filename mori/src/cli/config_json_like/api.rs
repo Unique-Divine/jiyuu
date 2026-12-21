@@ -219,15 +219,33 @@ pub(crate) fn read_document(file: &CStr) -> Result<Option<Vec<u8>>> {
 
 /// The decoded string at `key`, or `None` when the file or the key is
 /// missing. Any other value, or a duplicated key on the way, is an error.
+#[cfg(test)]
 pub(crate) fn get_string_at_path(
     file: &CStr,
     path: &[&str],
     key: &str,
 ) -> Result<Option<Vec<u8>>> {
+    get_string_at_path_impl(file, path, key, false)
+}
+
+pub(crate) fn get_path_string_at_path(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+) -> Result<Option<Vec<u8>>> {
+    get_string_at_path_impl(file, path, key, true)
+}
+
+fn get_string_at_path_impl(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+    allow_non_utf8: bool,
+) -> Result<Option<Vec<u8>>> {
     let location = location(file, path, key)?;
     let snapshot = Snapshot::read(file).map_err(|_| Invalid)?;
     let document = snapshot.content().unwrap_or_default();
-    lookup(document, &location.path, location.key)?
+    lookup(document, &location.path, location.key, allow_non_utf8)?
         .map(|range| decoded_string(&document[range]))
         .transpose()
 }

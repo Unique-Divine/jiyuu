@@ -10,9 +10,9 @@ use crate::client_config::{
     legacy_verify_agent_content,
 };
 use crate::clients::{
-    DetectedAgents, GraphDialect, cline_data_dir, cline_root_dir,
-    copilot_config_dir, crush_config_path, goose_config_dir, grok_config_dir,
-    hermes_home_dir, qwen_home_dir, vibe_config_dir,
+    DetectedAgents, GraphDialect, cline_data_path, cline_root_dir,
+    copilot_config_path, crush_config_file, goose_config_dir, grok_config_path,
+    hermes_config_path, qwen_config_path, vibe_config_path,
 };
 use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
 
@@ -22,6 +22,16 @@ mod uninstall;
 fn profiles<'a>(
     label: &'a str,
     verify_path: &'a str,
+    binary_path: Option<&'a str>,
+    legacy: Option<LegacyVerifyAgent>,
+    dialect: GraphDialect,
+) -> ProfileSet<'a> {
+    profiles_path(label, verify_path.as_ref(), binary_path, legacy, dialect)
+}
+
+fn profiles_path<'a>(
+    label: &'a str,
+    verify_path: &'a std::ffi::OsStr,
     binary_path: Option<&'a str>,
     legacy: Option<LegacyVerifyAgent>,
     dialect: GraphDialect,
@@ -51,19 +61,27 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let Some(config_dir) =
-            self.addressable(false, "Copilot", copilot_config_dir(home))
+            self.addressable(false, "Copilot", copilot_config_path(home))
         else {
             return;
         };
-        let hooks_dir = format!("{config_dir}/hooks");
-        let hook_path = format!("{config_dir}/hooks/codebase-memory-mcp.json");
-        let skills_dir = format!("{config_dir}/skills");
-        let agent_path = format!("{config_dir}/agents/codebase-memory.agent.md");
-        self.install_agent_skill("Copilot", &skills_dir, force, dry_run);
+        let hooks_dir =
+            crate::install::engine::append_path(&config_dir, "hooks");
+        let hook_path = crate::install::engine::append_path(
+            &config_dir,
+            "hooks/codebase-memory-mcp.json",
+        );
+        let skills_dir =
+            crate::install::engine::append_path(&config_dir, "skills");
+        let agent_path = crate::install::engine::append_path(
+            &config_dir,
+            "agents/codebase-memory.agent.md",
+        );
+        self.install_agent_skill_path("Copilot", &skills_dir, force, dry_run);
         self.install_tiered_agent_profiles(
-            profiles(
+            profiles_path(
                 "Copilot",
-                &agent_path,
+                agent_path.as_os_str(),
                 Some(binary_path),
                 Some(LegacyVerifyAgent::Copilot),
                 GraphDialect::Copilot,
@@ -71,14 +89,16 @@ impl Engine<'_> {
             dry_run,
         );
         if self.planning() {
-            self.plan_record("Copilot", "hook", &hook_path);
+            self.plan_record("Copilot", "hook", &hook_path.to_string_lossy());
             return;
         }
         if !self.hooks {
             if !dry_run
-                && file_exists(&hook_path)
-                && client_config::remove_copilot_hooks(&hook_path, binary_path)
-                    != AgentEdit::Ok
+                && std::fs::metadata(&hook_path).is_ok()
+                && client_config::remove_copilot_hooks_path(
+                    &hook_path,
+                    binary_path,
+                ) != AgentEdit::Ok
             {
                 self.record_error(false, "Copilot", "hook_disable", &hook_path);
             }
@@ -87,9 +107,11 @@ impl Engine<'_> {
         }
         let mut hook_ok = true;
         if !dry_run
-            && (!client_config::mkdirp(&hooks_dir, DIR_MODE)
-                || client_config::upsert_copilot_hooks(binary_path, &hook_path)
-                    != AgentEdit::Ok)
+            && (!client_config::mkdirp_path(hooks_dir.as_os_str(), DIR_MODE)
+                || client_config::upsert_copilot_hooks_path(
+                    binary_path,
+                    &hook_path,
+                ) != AgentEdit::Ok)
         {
             hook_ok = false;
             self.record_error(
@@ -183,12 +205,14 @@ impl Engine<'_> {
         }
         if agents.cline
             && let Some(cline_data) =
-                self.addressable(false, "Cline", cline_data_dir(home))
+                self.addressable(false, "Cline", cline_data_path(home))
         {
             let cline_root = cline_root_dir(home);
             let cli_cp = format!("{cline_root}/mcp.json");
-            let ide_cp =
-                format!("{cline_data}/settings/cline_mcp_settings.json");
+            let ide_cp = crate::install::engine::append_path(
+                &cline_data,
+                "settings/cline_mcp_settings.json",
+            );
             let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
             let skills_dir = format!("{cline_root}/skills");
             self.install_generic_agent_config(
@@ -199,13 +223,15 @@ impl Engine<'_> {
                 dry_run,
                 client_config::upsert_cline_mcp,
             );
-            self.install_generic_agent_config(
+            self.install_generic_agent_config_path(
                 "Cline IDE",
                 binary_path,
                 &ide_cp,
                 None,
                 dry_run,
-                client_config::upsert_cline_mcp,
+                |binary, path| {
+                    client_config::upsert_cline_mcp_path(binary, path)
+                },
             );
             self.install_agent_skill("Cline", &skills_dir, force, dry_run);
             self.reconcile_cline_context_hooks(
@@ -223,17 +249,25 @@ impl Engine<'_> {
         }
         if agents.copilot_cli
             && let Some(config_dir) =
-                self.addressable(false, "Copilot CLI", copilot_config_dir(home))
+                self.addressable(false, "Copilot CLI", copilot_config_path(home))
         {
-            let cp = format!("{config_dir}/mcp-config.json");
-            let ip = format!("{config_dir}/copilot-instructions.md");
-            self.install_generic_agent_config(
+            let cp = crate::install::engine::append_path(
+                &config_dir,
+                "mcp-config.json",
+            );
+            let ip = crate::install::engine::append_path(
+                &config_dir,
+                "copilot-instructions.md",
+            );
+            self.install_generic_agent_config_path(
                 "Copilot CLI",
                 binary_path,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::upsert_copilot_mcp,
+                |binary, path| {
+                    client_config::upsert_copilot_mcp_path(binary, path)
+                },
             );
         }
         if agents.vscode || agents.copilot_cli {
@@ -249,16 +283,18 @@ impl Engine<'_> {
         }
         if agents.crush
             && let Some(cp) =
-                self.addressable(false, "Crush", crush_config_path(home))
+                self.addressable(false, "Crush", crush_config_file(home))
         {
             let ip = format!("{home}/.config/crush/codebase-memory.md");
-            self.install_generic_agent_config(
+            self.install_generic_agent_config_path(
                 "Crush",
                 binary_path,
                 &cp,
                 None,
                 dry_run,
-                client_config::upsert_crush_mcp,
+                |binary, path| {
+                    client_config::upsert_crush_mcp_path(binary, path)
+                },
             );
             if self.planning() {
                 self.plan_record("Crush", "instructions", &ip);
@@ -305,38 +341,47 @@ impl Engine<'_> {
         }
         if agents.mistral_vibe
             && let Some(config_dir) =
-                self.addressable(false, "Mistral Vibe", vibe_config_dir(home))
+                self.addressable(false, "Mistral Vibe", vibe_config_path(home))
         {
-            let cp = format!("{config_dir}/config.toml");
-            let ip = format!("{config_dir}/AGENTS.md");
-            let skills_dir = format!("{config_dir}/skills");
-            let ap = format!("{config_dir}/agents/codebase-memory.toml");
-            let prompt_path = format!("{config_dir}/prompts/codebase-memory.md");
-            self.install_generic_agent_config(
+            let cp =
+                crate::install::engine::append_path(&config_dir, "config.toml");
+            let ip =
+                crate::install::engine::append_path(&config_dir, "AGENTS.md");
+            let skills_dir =
+                crate::install::engine::append_path(&config_dir, "skills");
+            let ap = crate::install::engine::append_path(
+                &config_dir,
+                "agents/codebase-memory.toml",
+            );
+            let prompt_path = crate::install::engine::append_path(
+                &config_dir,
+                "prompts/codebase-memory.md",
+            );
+            self.install_generic_agent_config_path(
                 "Mistral Vibe",
                 binary_path,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::upsert_vibe_mcp,
+                client_config::upsert_vibe_mcp_path,
             );
-            self.install_agent_skill(
+            self.install_agent_skill_path(
                 "Mistral Vibe",
                 &skills_dir,
                 force,
                 dry_run,
             );
             self.install_tiered_agent_profiles(
-                profiles(
+                profiles_path(
                     "Mistral Vibe",
-                    &ap,
+                    ap.as_os_str(),
                     Some(binary_path),
                     Some(LegacyVerifyAgent::Vibe),
                     GraphDialect::Vibe,
                 ),
                 dry_run,
             );
-            self.install_tiered_profile_prompts(
+            self.install_tiered_profile_prompts_path(
                 "Mistral Vibe",
                 &prompt_path,
                 GraphDialect::Vibe,
@@ -346,25 +391,38 @@ impl Engine<'_> {
         }
         if agents.grok
             && let Some(config_dir) =
-                self.addressable(false, "Grok Build", grok_config_dir(home))
+                self.addressable(false, "Grok Build", grok_config_path(home))
         {
-            let cp = format!("{config_dir}/config.toml");
-            let ip = format!("{config_dir}/rules/codebase-memory.md");
-            let skills_dir = format!("{config_dir}/skills");
-            let ap = format!("{config_dir}/agents/codebase-memory.md");
-            self.install_generic_agent_config(
+            let cp =
+                crate::install::engine::append_path(&config_dir, "config.toml");
+            let ip = crate::install::engine::append_path(
+                &config_dir,
+                "rules/codebase-memory.md",
+            );
+            let skills_dir =
+                crate::install::engine::append_path(&config_dir, "skills");
+            let ap = crate::install::engine::append_path(
+                &config_dir,
+                "agents/codebase-memory.md",
+            );
+            self.install_generic_agent_config_path(
                 "Grok Build",
                 binary_path,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::upsert_grok_mcp,
+                client_config::upsert_grok_mcp_path,
             );
-            self.install_agent_skill("Grok Build", &skills_dir, force, dry_run);
+            self.install_agent_skill_path(
+                "Grok Build",
+                &skills_dir,
+                force,
+                dry_run,
+            );
             self.install_tiered_agent_profiles(
-                profiles(
+                profiles_path(
                     "Grok Build",
-                    &ap,
+                    ap.as_os_str(),
                     Some(binary_path),
                     None,
                     GraphDialect::Grok,
@@ -391,31 +449,35 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let Some(hermes_home) =
-            self.addressable(false, "Hermes", hermes_home_dir(home))
+            self.addressable(false, "Hermes", hermes_config_path(home))
         else {
             return;
         };
-        let cp = format!("{hermes_home}/config.yaml");
-        let skills_dir = format!("{hermes_home}/skills");
-        self.install_generic_agent_config(
+        let cp =
+            crate::install::engine::append_path(&hermes_home, "config.yaml");
+        let skills_dir =
+            crate::install::engine::append_path(&hermes_home, "skills");
+        self.install_generic_agent_config_path(
             "Hermes",
             binary_path,
             &cp,
             None,
             dry_run,
-            client_config::upsert_hermes_mcp,
+            client_config::upsert_hermes_mcp_path,
         );
-        self.install_agent_skill("Hermes", &skills_dir, force, dry_run);
+        self.install_agent_skill_path("Hermes", &skills_dir, force, dry_run);
         if self.planning() {
-            self.plan_record("Hermes", "hook", &cp);
+            self.plan_record("Hermes", "hook", &cp.to_string_lossy());
             return;
         }
         let mut hook_result = Ok(hooks::Ownership::Owned);
         if !dry_run {
             hook_result = if !self.hooks {
-                hooks::remove_hermes_context_hook(&cp, binary_path)
-            } else if prepare_config_parent(&cp) {
-                hooks::upsert_hermes_context_hook(&cp, binary_path)
+                hooks::remove_hermes_context_hook_path(&cp, binary_path)
+            } else if crate::install::engine::prepare_config_parent_os(
+                cp.as_os_str(),
+            ) {
+                hooks::upsert_hermes_context_hook_path(&cp, binary_path)
             } else {
                 Err(hooks::HookError)
             };
@@ -436,7 +498,7 @@ impl Engine<'_> {
                 self.print_hooks_skipped()
             }
             Ok(hooks::Ownership::Owned) => {
-                say!(self, "  hook: {cp} (pre_llm_call)")
+                say!(self, "  hook: {} (pre_llm_call)", cp.display())
             }
         }
     }
@@ -591,27 +653,32 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let Some(qwen_home) =
-            self.addressable(false, "Qwen", qwen_home_dir(home))
+            self.addressable(false, "Qwen", qwen_config_path(home))
         else {
             return;
         };
-        let cp = format!("{qwen_home}/settings.json");
-        let ip = format!("{qwen_home}/QWEN.md");
-        let skills_dir = format!("{qwen_home}/skills");
-        let ap = format!("{qwen_home}/agents/codebase-memory.md");
-        self.install_generic_agent_config(
+        let cp =
+            crate::install::engine::append_path(&qwen_home, "settings.json");
+        let ip = crate::install::engine::append_path(&qwen_home, "QWEN.md");
+        let skills_dir =
+            crate::install::engine::append_path(&qwen_home, "skills");
+        let ap = crate::install::engine::append_path(
+            &qwen_home,
+            "agents/codebase-memory.md",
+        );
+        self.install_generic_agent_config_path(
             "Qwen Code",
             binary_path,
             &cp,
             Some(&ip),
             dry_run,
-            client_config::install_editor_mcp,
+            |binary, path| client_config::install_editor_mcp_path(binary, path),
         );
-        self.install_agent_skill("Qwen Code", &skills_dir, force, dry_run);
+        self.install_agent_skill_path("Qwen Code", &skills_dir, force, dry_run);
         self.install_tiered_agent_profiles(
-            profiles(
+            profiles_path(
                 "Qwen Code",
-                &ap,
+                ap.as_os_str(),
                 Some(binary_path),
                 Some(LegacyVerifyAgent::Qwen),
                 GraphDialect::Qwen,
@@ -619,13 +686,21 @@ impl Engine<'_> {
             dry_run,
         );
         if self.planning() {
-            self.plan_record("Qwen Code", "hook", &cp);
+            self.plan_record("Qwen Code", "hook", &cp.to_string_lossy());
         } else if !dry_run {
             let windows = cfg!(windows);
             let hook_result = if self.hooks {
-                hooks::upsert_qwen_lifecycle_hooks(&cp, binary_path, windows)
+                hooks::upsert_qwen_lifecycle_hooks_path(
+                    cp.as_os_str(),
+                    binary_path,
+                    windows,
+                )
             } else {
-                hooks::remove_qwen_lifecycle_hooks(&cp, binary_path, windows)
+                hooks::remove_qwen_lifecycle_hooks_path(
+                    cp.as_os_str(),
+                    binary_path,
+                    windows,
+                )
             };
             if hook_result.is_err() {
                 let op = if self.hooks {

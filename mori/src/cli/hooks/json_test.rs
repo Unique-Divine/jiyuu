@@ -5,7 +5,7 @@ use super::*;
 
 fn upsert<'a>(path: &'a str, command: &'a str) -> HookUpsert<'a> {
     HookUpsert {
-        settings_path: path,
+        settings_path: path.as_ref(),
         hook_event: "PreToolUse",
         matcher: Some("Bash"),
         command,
@@ -15,7 +15,7 @@ fn upsert<'a>(path: &'a str, command: &'a str) -> HookUpsert<'a> {
 
 fn remove<'a>(path: &'a str, command: &'a str) -> HookRemove<'a> {
     HookRemove {
-        settings_path: path,
+        settings_path: path.as_ref(),
         hook_event: "PreToolUse",
         matcher: Some("Bash"),
         match_command: command,
@@ -438,4 +438,38 @@ fn linked_settings_are_rejected_without_changing_the_target() {
         Err(HookError)
     );
     assert_eq!(read(&target), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_editor_keeps_the_original_bytes_of_its_file_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let scratch = super::super::test_support::Scratch::new("byte-path");
+    let path = Path::new(&scratch.path(""))
+        .join(std::ffi::OsStr::from_bytes(b"settings-\xff.json"));
+    let args = HookUpsert {
+        settings_path: path.as_os_str(),
+        hook_event: "SessionStart",
+        command: "mori hook-augment",
+        ..HookUpsert::default()
+    };
+    upsert_hooks_json(&args).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("mori hook-augment")
+    );
+    remove_hooks_json(&HookRemove {
+        settings_path: path.as_os_str(),
+        hook_event: "SessionStart",
+        match_command: "mori hook-augment",
+        ..HookRemove::default()
+    })
+    .unwrap();
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("mori hook-augment")
+    );
 }

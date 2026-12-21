@@ -9,10 +9,28 @@ use std::path::Path;
 
 use crate::config_text_edit::{self as text, Markers, Ownership};
 
+#[cfg(feature = "native-engine-abi")]
+pub(in crate::install) fn os_string(
+    value: &std::ffi::CStr,
+) -> Option<std::ffi::OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(value.to_bytes().to_vec()))
+    }
+    #[cfg(windows)]
+    {
+        value.to_str().ok().map(Into::into)
+    }
+}
+
 /// `cbm_safe_getenv` into a buffer of `size` bytes: the settings resolver's
 /// value, `None` when unset or longer than the buffer.
 #[cfg(feature = "native-engine-abi")]
-pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
+pub(in crate::install) fn env(
+    name: &str,
+    size: usize,
+) -> Option<std::ffi::OsString> {
     use std::ffi::{CStr, CString, c_char};
     unsafe extern "C" {
         fn cbm_safe_getenv(
@@ -38,19 +56,26 @@ pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
         }
         CStr::from_ptr(value)
     };
-    value.to_str().ok().map(str::to_owned)
+    os_string(value)
 }
 
 // Pure-Rust tests link no C and read every variable as unset, so they never
 // see the settings of the machine they run on.
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn env(_name: &str, _size: usize) -> Option<String> {
+pub(in crate::install) fn env(
+    _name: &str,
+    _size: usize,
+) -> Option<std::ffi::OsString> {
     None
+}
+
+pub(in crate::install) fn env_text(name: &str, size: usize) -> Option<String> {
+    env(name, size)?.into_string().ok()
 }
 
 /// `cbm_get_home_dir`: `HOME`, else `USERPROFILE`.
 #[cfg(feature = "native-engine-abi")]
-pub(in crate::install) fn home_dir() -> Option<String> {
+pub(in crate::install) fn home_path() -> Option<std::path::PathBuf> {
     unsafe extern "C" {
         fn cbm_get_home_dir() -> *const std::ffi::c_char;
     }
@@ -63,12 +88,16 @@ pub(in crate::install) fn home_dir() -> Option<String> {
         }
         std::ffi::CStr::from_ptr(home)
     };
-    home.to_str().ok().map(str::to_owned)
+    os_string(home).map(Into::into)
 }
 
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn home_dir() -> Option<String> {
+pub(in crate::install) fn home_path() -> Option<std::path::PathBuf> {
     None
+}
+
+pub(in crate::install) fn home_dir() -> Option<String> {
+    home_path()?.into_os_string().into_string().ok()
 }
 
 /// `cbm_resolve_cache_dir`: `CBM_CACHE_DIR`, else the default under home.
@@ -136,6 +165,13 @@ pub(in crate::install) fn dir_exists(path: &str) -> bool {
 /// `cbm_json_mcp_paths_equal`: equal after treating `\` as `/`, and ignoring
 /// ASCII case on Windows.
 pub(in crate::install) fn json_mcp_paths_equal(left: &str, right: &str) -> bool {
+    json_mcp_paths_equal_bytes(left.as_bytes(), right.as_bytes())
+}
+
+pub(in crate::install) fn json_mcp_paths_equal_bytes(
+    left: &[u8],
+    right: &[u8],
+) -> bool {
     let fold = |byte: u8| {
         let byte = if byte == b'\\' { b'/' } else { byte };
         if cfg!(windows) {
@@ -146,13 +182,18 @@ pub(in crate::install) fn json_mcp_paths_equal(left: &str, right: &str) -> bool 
     };
     left.len() == right.len()
         && left
-            .bytes()
-            .zip(right.bytes())
+            .iter()
+            .copied()
+            .zip(right.iter().copied())
             .all(|(a, b)| fold(a) == fold(b))
 }
 
 /// `cbm_same_file`: both paths name the same file on disk.
 pub(in crate::install) fn same_file(left: &str, right: &str) -> bool {
+    same_file_path(Path::new(left), Path::new(right))
+}
+
+pub(in crate::install) fn same_file_path(left: &Path, right: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::metadata(left), std::fs::metadata(right))
     else {
         return false;
@@ -167,7 +208,9 @@ pub(in crate::install) fn same_file(left: &str, right: &str) -> bool {
         // File indexes are unreliable on Windows; compare the paths.
         let _ = (a, b);
         let normal = |path: &str| cut_c(path).replace('\\', "/");
-        normal(left) == normal(right)
+        left.to_str()
+            .zip(right.to_str())
+            .is_some_and(|(left, right)| normal(left) == normal(right))
     }
 }
 
@@ -202,8 +245,16 @@ pub(in crate::install) fn text_owned_document_status(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_owned_document_status_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_owned_document_status_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::document_status(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
     ))
@@ -216,8 +267,16 @@ pub(in crate::install) fn text_migrate_owned_document(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_migrate_owned_document_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_migrate_owned_document_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::migrate(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
         None,
@@ -230,8 +289,16 @@ pub(in crate::install) fn text_remove_owned_document_any(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_remove_owned_document_any_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_remove_owned_document_any_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::remove_document(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
     ))

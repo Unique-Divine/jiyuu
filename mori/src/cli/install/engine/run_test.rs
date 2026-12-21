@@ -72,15 +72,10 @@ fn tree(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
     files
 }
 
-#[cfg(unix)]
-const NOT_UTF8: &str = "reason=path_not_utf8";
-
-// The Copilot durable context also runs for VS Code. With no Copilot
-// directory it has to stop: a path built from "" would be `/hooks/...`,
-// `/skills` and `/agents/...` under the file system root.
+// VS Code and Copilot CLI share one durable configuration directory.
 #[cfg(unix)]
 #[test]
-fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
+fn vscode_and_copilot_share_the_non_utf8_directory() {
     isolated(&[("COPILOT_HOME", "{home}/cop\u{fffd}")], |home| {
         let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
         let vscode = if cfg!(target_os = "macos") {
@@ -89,28 +84,41 @@ fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
             format!("{home}/.config/Code/User")
         };
         std::fs::create_dir_all(&vscode).unwrap();
+        let copilot =
+            std::path::PathBuf::from(std::env::var_os("COPILOT_HOME").unwrap());
+        std::fs::create_dir_all(&copilot).unwrap();
+        std::fs::write(copilot.join("mcp-config.json"), b"{}").unwrap();
+        assert!(crate::clients::detect_agents(home).copilot_cli);
         std::fs::create_dir_all(format!("{home}/.cursor")).unwrap();
         let root_paths = ["/hooks", "/skills", "/agents"];
         let in_root = || root_paths.map(|path| std::fs::metadata(path).is_ok());
         let root_before = in_root();
         let plan = plan_json(home, binary).unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&plan).unwrap();
+        assert!(
+            receipt["agents_detected"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("copilot-cli"))
+        );
         for path in root_paths {
             assert!(!plan.contains(&format!("\"{path}")), "{plan}");
         }
         let before = tree(std::path::Path::new(home));
 
         let dry = install(home, binary, false, true);
-        assert!(dry.err.contains(NOT_UTF8), "{}", dry.err);
+        assert!(dry.ok, "{}", dry.err);
         assert_eq!(tree(std::path::Path::new(home)), before);
 
         let pass = install(home, binary, false, false);
-        assert!(!pass.ok);
-        assert_eq!(pass.errors, 1, "{}", pass.err);
-        assert_eq!(
-            pass.err,
-            "error: agent_config agent=Copilot op=resolve_path path= \
-             reason=path_not_utf8\n"
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert_eq!(pass.errors, 0, "{}", pass.err);
+        assert!(
+            std::fs::read_to_string(copilot.join("mcp-config.json"))
+                .unwrap()
+                .contains(binary)
         );
+        assert!(copilot.join("hooks/codebase-memory-mcp.json").is_file());
         for path in root_paths {
             assert!(!pass.out.contains(&format!(" {path}/")), "{}", pass.out);
         }
@@ -120,13 +128,13 @@ fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
         assert!(read(&format!("{home}/.cursor/mcp.json")).contains(binary));
 
         let pass = uninstall(home, binary, false);
-        assert_eq!(pass.errors, 1, "{}", pass.err);
+        assert_eq!(pass.errors, 0, "{}", pass.err);
         assert!(
-            pass.err.contains("agent=Copilot op=resolve_path")
-                && pass.err.contains(NOT_UTF8),
-            "{}",
-            pass.err
+            !std::fs::read_to_string(copilot.join("mcp-config.json"))
+                .unwrap()
+                .contains(binary)
         );
+        assert!(!copilot.join("hooks/codebase-memory-mcp.json").exists());
         for path in root_paths {
             assert!(!pass.out.contains(&format!(" {path}/")), "{}", pass.out);
         }
@@ -136,16 +144,15 @@ fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
     });
 }
 
-// Codex CLI is skipped before any block runs: it is not listed as detected,
-// it is reported once, and the fallback `~/.codex` is left alone.
+// Codex uses the configured byte path and leaves the fallback directory alone.
 #[cfg(unix)]
 #[test]
-fn an_unaddressable_codex_home_is_skipped_and_reported() {
+fn codex_home_is_edited_and_reported_with_non_utf8_bytes() {
     use std::os::unix::ffi::OsStringExt;
 
     isolated(&[("CODEX_HOME", "{home}/cod\u{fffd}x")], |home| {
         let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
-        let codex = [home.as_bytes(), b"/cod\xe9x"].concat();
+        let codex = [home.as_bytes(), b"/cod\xffx"].concat();
         let codex = std::ffi::OsString::from_vec(codex);
         std::fs::create_dir(&codex).unwrap();
         write(&format!("{home}/.codex/config.toml"), "# mine\n");
@@ -153,28 +160,306 @@ fn an_unaddressable_codex_home_is_skipped_and_reported() {
         assert!(crate::clients::detect_agents(home).codex);
         let fallback = format!("{home}/.codex");
         let before = tree(std::path::Path::new(&fallback));
-        let untouched = || {
-            tree(std::path::Path::new(&fallback)) == before
-                && std::fs::read_dir(&codex).unwrap().count() == 0
-        };
-        let error = "error: agent_config agent=Codex CLI op=resolve_path \
-                     path= reason=path_not_utf8\n";
+        let config = std::path::Path::new(&codex).join("config.toml");
 
-        let pass = install(home, binary, false, false);
-        assert!(!pass.ok);
-        assert_eq!(pass.err, error);
+        let plan = plan_json(home, binary).unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&plan).unwrap();
         assert!(
-            pass.out.starts_with("Detected agents: Cursor\n"),
-            "{}",
-            pass.out
+            receipt["agents_detected"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("codex"))
         );
+        let pass = install(home, binary, false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(std::fs::read_to_string(&config).unwrap().contains(binary));
+        assert!(std::path::Path::new(&codex).join("AGENTS.md").is_file());
         assert!(read(&format!("{home}/.cursor/mcp.json")).contains(binary));
-        assert!(untouched());
+        assert_eq!(tree(std::path::Path::new(&fallback)), before);
 
         let pass = uninstall(home, binary, false);
-        assert_eq!(pass.errors, 1);
-        assert_eq!(pass.err, error);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(!std::fs::read_to_string(&config).unwrap().contains(binary));
         assert!(!read(&format!("{home}/.cursor/mcp.json")).contains(binary));
-        assert!(untouched());
+        assert_eq!(tree(std::path::Path::new(&fallback)), before);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_config_overrides_do_not_skip_client_files() {
+    use std::path::PathBuf;
+
+    isolated(
+        &[
+            ("CLINE_DATA_DIR", "{home}/cline-\u{fffd}"),
+            ("OPENCODE_CONFIG", "{home}/open-\u{fffd}.json"),
+            ("CRUSH_GLOBAL_CONFIG", "{home}/crush-\u{fffd}.json"),
+        ],
+        |home| {
+            let cline =
+                PathBuf::from(std::env::var_os("CLINE_DATA_DIR").unwrap());
+            let opencode =
+                PathBuf::from(std::env::var_os("OPENCODE_CONFIG").unwrap());
+            let crush =
+                PathBuf::from(std::env::var_os("CRUSH_GLOBAL_CONFIG").unwrap());
+            std::fs::create_dir_all(&cline).unwrap();
+            std::fs::write(&opencode, b"{}").unwrap();
+            std::fs::write(&crush, b"{}").unwrap();
+            std::fs::create_dir_all(format!("{home}/.config/crush")).unwrap();
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let files = [
+                cline.join("settings/cline_mcp_settings.json"),
+                opencode,
+                crush,
+                PathBuf::from(format!("{home}/.cline/mcp.json")),
+            ];
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for path in &files {
+                assert!(
+                    std::fs::read_to_string(path).unwrap().contains(binary),
+                    "{path:?}"
+                );
+            }
+            for path in [
+                ".cline/rules/codebase-memory-mcp.md",
+                ".config/opencode/AGENTS.md",
+                ".config/crush/codebase-memory.md",
+            ] {
+                assert!(
+                    std::path::Path::new(home).join(path).is_file(),
+                    "{path}"
+                );
+            }
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for path in &files {
+                assert!(
+                    !std::fs::read_to_string(path).unwrap().contains(binary),
+                    "{path:?}"
+                );
+            }
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mori_install_registers_non_utf8_client_directories() {
+    use crate::install::commands::{System, install as command_install};
+    use std::path::PathBuf;
+
+    isolated(
+        &[
+            ("CLAUDE_CONFIG_DIR", "{home}/claude-\u{fffd}"),
+            ("CODEX_HOME", "{home}/codex-\u{fffd}"),
+            ("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}"),
+        ],
+        |home| {
+            let claude =
+                PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+            let codex = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+            std::fs::create_dir(&claude).unwrap();
+            std::fs::create_dir(&codex).unwrap();
+            std::fs::write(claude.join("settings.json"), b"{}").unwrap();
+            let xdg = crate::install::engine::env(
+                "XDG_CONFIG_HOME",
+                crate::install::engine::BUF_1K,
+            )
+            .unwrap();
+            assert_eq!(xdg, std::env::var_os("XDG_CONFIG_HOME").unwrap());
+            assert!(xdg.as_encoded_bytes().contains(&0xff));
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(
+                command_install(&[], &mut System, &mut out, &mut err).unwrap(),
+                0
+            );
+            assert!(err.is_empty(), "{:?}", String::from_utf8_lossy(&err));
+            for config in
+                [claude.join(".claude.json"), codex.join("config.toml")]
+            {
+                assert!(
+                    std::fs::read_to_string(config)
+                        .unwrap()
+                        .contains("mori-graph")
+                );
+            }
+            assert!(!std::path::Path::new(home).join(".claude.json").exists());
+            assert!(!std::path::Path::new(home).join(".codex").exists());
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn registry_env_paths_preserve_non_utf8_bytes_in_durable_context() {
+    use std::path::PathBuf;
+    isolated(
+        &[
+            ("KIMI_CODE_HOME", "{home}/kimi-\u{fffd}"),
+            ("PI_CODING_AGENT_DIR", "{home}/omp-\u{fffd}"),
+            ("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}"),
+        ],
+        |home| {
+            let kimi =
+                PathBuf::from(std::env::var_os("KIMI_CODE_HOME").unwrap());
+            let omp =
+                PathBuf::from(std::env::var_os("PI_CODING_AGENT_DIR").unwrap());
+            let xdg =
+                PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+            let gitlab = xdg.join("gitlab/duo");
+            for dir in [&kimi, &omp, &gitlab] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            let configs = [
+                kimi.join("mcp.json"),
+                omp.join("mcp.json"),
+                gitlab.join("mcp.json"),
+            ];
+            for config in &configs {
+                assert!(
+                    std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+            for file in [
+                kimi.join("AGENTS.md"),
+                kimi.join("config.toml"),
+                omp.join("agents/codebase-memory.md"),
+            ] {
+                assert!(file.is_file(), "{file:?}");
+            }
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for config in &configs {
+                assert!(
+                    !std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+            assert!(!std::path::Path::new(home).join(".kimi-code").exists());
+        },
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn remaining_text_clients_edit_non_utf8_config_directories() {
+    use std::path::PathBuf;
+    isolated(
+        &[
+            ("VIBE_HOME", "{home}/vibe-\u{fffd}"),
+            ("GROK_HOME", "{home}/grok-\u{fffd}"),
+            ("HERMES_HOME", "{home}/hermes-\u{fffd}"),
+            ("KIRO_HOME", "{home}/kiro-\u{fffd}"),
+            ("QWEN_HOME", "{home}/qwen-\u{fffd}"),
+            ("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}"),
+        ],
+        |home| {
+            let config_paths = [
+                ("VIBE_HOME", "config.toml"),
+                ("GROK_HOME", "config.toml"),
+                ("HERMES_HOME", "config.yaml"),
+                ("KIRO_HOME", "settings/mcp.json"),
+                ("QWEN_HOME", "settings.json"),
+                ("XDG_CONFIG_HOME", "zed/settings.json"),
+            ]
+            .map(|(name, suffix)| {
+                let path =
+                    PathBuf::from(std::env::var_os(name).unwrap()).join(suffix);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                path
+            });
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for config in &config_paths {
+                assert!(
+                    std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for config in &config_paths {
+                assert!(
+                    !std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn openclaw_uses_non_utf8_config_and_workspace_paths() {
+    use std::path::PathBuf;
+    isolated(
+        &[
+            ("OPENCLAW_CONFIG_PATH", "{home}/openclaw-\u{fffd}.json"),
+            ("OPENCLAW_WORKSPACE_DIR", "{home}/workspace-\u{fffd}"),
+        ],
+        |home| {
+            let config =
+                PathBuf::from(std::env::var_os("OPENCLAW_CONFIG_PATH").unwrap());
+            let workspace = PathBuf::from(
+                std::env::var_os("OPENCLAW_WORKSPACE_DIR").unwrap(),
+            );
+            std::fs::write(&config, b"{}").unwrap();
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            assert!(std::fs::read_to_string(&config).unwrap().contains(binary));
+            assert!(workspace.join("AGENTS.md").is_file());
+            assert!(workspace.join("TOOLS.md").is_file());
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            assert!(!std::fs::read_to_string(&config).unwrap().contains(binary));
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_claude_edits_non_utf8_config_directory_and_hooks() {
+    use std::path::PathBuf;
+    isolated(&[("CLAUDE_CONFIG_DIR", "{home}/claude-\u{fffd}")], |home| {
+        let config_dir =
+            PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+        std::fs::create_dir(&config_dir).unwrap();
+        std::fs::write(config_dir.join("settings.json"), b"{}").unwrap();
+        let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+        let pass = install(home, binary, false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(
+            std::fs::read_to_string(config_dir.join(".claude.json"))
+                .unwrap()
+                .contains(binary)
+        );
+        assert!(
+            std::fs::read_to_string(config_dir.join("settings.json"))
+                .unwrap()
+                .contains(binary)
+        );
+        assert!(config_dir.join("agents/codebase-memory.md").is_file());
+        let pass = uninstall(home, binary, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(
+            !std::fs::read_to_string(config_dir.join(".claude.json"))
+                .unwrap()
+                .contains(binary)
+        );
+        assert!(
+            !std::fs::read_to_string(config_dir.join("settings.json"))
+                .unwrap()
+                .contains(binary)
+        );
+        assert!(!std::path::Path::new(home).join(".claude.json").exists());
     });
 }

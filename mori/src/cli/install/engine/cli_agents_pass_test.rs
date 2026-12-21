@@ -634,7 +634,7 @@ fn codex_pointer_migrates_although_the_hook_preflight_fails() {
 fn agentty_resolver_prefers_the_explicit_config_path() {
     let mut options = ResolveOptions {
         home_dir: "/h",
-        agentty_mcp_config: Some("/h/override.json"),
+        agentty_mcp_config: Some("/h/override.json".as_ref()),
         ..Default::default()
     };
     let resolve = |options: &ResolveOptions<'_>| {

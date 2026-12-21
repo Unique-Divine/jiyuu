@@ -55,6 +55,21 @@ fn errors_count_per_direction_and_uninstall_lists_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn error_details_inspect_the_native_target_path() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch("raw-error");
+    let path = dir.join(std::ffi::OsStr::from_bytes(b"config-\xff.json"));
+    std::fs::write(&path, b"12345").unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut engine = Engine::new(&mut out, &mut err);
+    engine.record_error(true, "Cursor", "mcp_uninstall", &path);
+    assert!(engine.failures[0].detail.contains("regular file, 5 bytes"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn plan_mode_records_targets_and_prints_nothing() {
     let (mut out, mut err) = (Vec::new(), Vec::new());

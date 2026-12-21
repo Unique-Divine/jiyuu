@@ -22,7 +22,7 @@ fn uninstall_names_only_the_profiles_that_exist() {
     let verify = format!("{}/agents/codebase-memory.md", dir.display());
     let profiles = ProfileSet {
         label: "Qwen Code",
-        verify_path: &verify,
+        verify_path: verify.as_ref(),
         binary_path: None,
         legacy_verify_content: None,
         dialect: GraphDialect::Qwen,

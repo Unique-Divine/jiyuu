@@ -9,6 +9,7 @@
 //! ```
 
 use crate::config_json_like::ElementRemoval;
+use std::ffi::OsStr;
 
 use super::node::Node;
 use super::{HookError, HookResult};
@@ -19,7 +20,7 @@ mod file;
 /// One hook entry to write. Mirrors the C `hooks_upsert_args_t`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HookUpsert<'a> {
-    pub settings_path: &'a str,
+    pub settings_path: &'a OsStr,
     pub hook_event: &'a str,
     /// `None` writes an entry with no `matcher` key.
     pub matcher: Option<&'a str>,
@@ -42,7 +43,7 @@ pub struct HookUpsert<'a> {
 /// One hook identity to remove. Mirrors the C `hooks_remove_args_t`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HookRemove<'a> {
-    pub settings_path: &'a str,
+    pub settings_path: &'a OsStr,
     pub hook_event: &'a str,
     pub matcher: Option<&'a str>,
     pub old_matchers: &'a [&'a str],
@@ -52,7 +53,7 @@ pub struct HookRemove<'a> {
 }
 
 /// The settings document at `path`, or `None` when the file is missing.
-pub(super) fn read_settings(path: &str) -> HookResult<Option<Vec<u8>>> {
+pub(super) fn read_settings(path: &OsStr) -> HookResult<Option<Vec<u8>>> {
     file::read(path)
 }
 
@@ -207,7 +208,7 @@ fn hook_entry(args: &HookUpsert<'_>) -> Node {
 /// the array is empty. The write fails if the file no longer holds
 /// `expected`, so a concurrent edit is never overwritten.
 fn write_event(
-    settings_path: &str,
+    settings_path: &OsStr,
     hook_event: &str,
     event: Vec<Node>,
     expected: Option<&[u8]>,
@@ -296,19 +297,20 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
 #[cfg(test)]
 pub(super) mod prewrite {
     use std::cell::RefCell;
+    use std::ffi::OsStr;
 
-    type Callback = Box<dyn FnOnce(&str)>;
+    type Callback = Box<dyn FnOnce(&OsStr)>;
 
     thread_local! {
         static HOOK: RefCell<Option<Callback>> = const { RefCell::new(None) };
     }
 
     /// Arm `hook` for the next write on this thread.
-    pub(in super::super) fn once(hook: impl FnOnce(&str) + 'static) {
+    pub(in super::super) fn once(hook: impl FnOnce(&OsStr) + 'static) {
         HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
-    pub(super) fn run(settings_path: &str) {
+    pub(super) fn run(settings_path: &OsStr) {
         let hook = HOOK.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
             hook(settings_path);

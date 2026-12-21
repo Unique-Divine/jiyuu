@@ -19,7 +19,7 @@ pub(in crate::install) fn installed_binary_path(home: &str) -> String {
 /// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR` and
 /// the binary a coordinated activation is replacing.
 pub(in crate::install) struct ClaudeEnv {
-    config_dir: Option<String>,
+    config_dir: Option<std::ffi::OsString>,
     previous_binary: Option<String>,
 }
 
@@ -50,8 +50,10 @@ pub(in crate::install) fn removed_word(dry_run: bool) -> &'static str {
 
 /// `cbm_remove_managed_instructions`: remove our block, then the file when
 /// that left it empty.
-fn remove_managed_instructions(instructions_path: &str) -> bool {
-    if client_config::remove_instructions(instructions_path) != AgentEdit::Ok {
+fn remove_managed_instructions(instructions_path: &std::path::Path) -> bool {
+    if client_config::remove_instructions_path(instructions_path)
+        != AgentEdit::Ok
+    {
         return false;
     }
     let emptied = std::fs::symlink_metadata(instructions_path)
@@ -121,6 +123,23 @@ impl Engine<'_> {
         dry_run: bool,
         remove_mcp: McpEditFn,
     ) {
+        self.uninstall_agent_mcp_instr_path(
+            name,
+            std::path::Path::new(config_path),
+            instr_path.map(std::path::Path::new),
+            dry_run,
+            |binary, _| remove_mcp(binary, config_path),
+        );
+    }
+
+    pub(super) fn uninstall_agent_mcp_instr_path(
+        &mut self,
+        name: &str,
+        config_path: &std::path::Path,
+        instr_path: Option<&std::path::Path>,
+        dry_run: bool,
+        remove_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
+    ) {
         let before = Before::read([config_path]);
         let edit = if dry_run {
             AgentEdit::Ok
@@ -132,7 +151,7 @@ impl Engine<'_> {
         };
         match edit {
             AgentEdit::Error => {
-                self.record_error(true, name, "mcp_uninstall", config_path);
+                self.record_error(true, name, "mcp_uninstall", &config_path);
                 say!(self, "{name}: could not remove MCP config entry");
             }
             AgentEdit::Ok => {
@@ -147,14 +166,14 @@ impl Engine<'_> {
         if let Some(instr_path) = instr_path {
             let before = Before::read([instr_path]);
             if !dry_run
-                && client_config::remove_instructions(instr_path)
+                && client_config::remove_instructions_path(instr_path)
                     != AgentEdit::Ok
             {
                 self.record_error(
                     true,
                     name,
                     "instructions_uninstall",
-                    instr_path,
+                    &instr_path,
                 );
             }
             say!(self, "  {}", before.line(dry_run, "instructions"));
@@ -168,7 +187,20 @@ impl Engine<'_> {
         skills_dir: &str,
         dry_run: bool,
     ) {
-        let removed = client_config::remove_skills(skills_dir, dry_run);
+        self.uninstall_agent_skill_path(
+            label,
+            std::path::Path::new(skills_dir),
+            dry_run,
+        );
+    }
+
+    pub(super) fn uninstall_agent_skill_path(
+        &mut self,
+        label: &str,
+        skills_dir: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let removed = client_config::remove_skills_path(skills_dir, dry_run);
         say!(self, "  {label} skill: {removed} {}", removed_word(dry_run));
     }
 
@@ -179,13 +211,26 @@ impl Engine<'_> {
         instructions_path: &str,
         dry_run: bool,
     ) {
+        self.uninstall_managed_agent_instructions_path(
+            label,
+            std::path::Path::new(instructions_path),
+            dry_run,
+        );
+    }
+
+    pub(super) fn uninstall_managed_agent_instructions_path(
+        &mut self,
+        label: &str,
+        instructions_path: &std::path::Path,
+        dry_run: bool,
+    ) {
         let before = Before::read([instructions_path]);
         if !dry_run && !remove_managed_instructions(instructions_path) {
             self.record_error(
                 true,
                 label,
                 "instructions_uninstall",
-                instructions_path,
+                &instructions_path,
             );
         }
         say!(

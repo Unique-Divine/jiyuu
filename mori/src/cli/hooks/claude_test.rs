@@ -209,11 +209,15 @@ fn claude_hook_mutation_converges_mixed_owned_duplicates() {
     let scratch = Scratch::new("claude-duplicates");
     let config_dir = scratch.path(".claude");
     let context = ClaudeContext {
-        config_dir: Some(&config_dir),
+        config_dir: Some(config_dir.as_ref()),
         previous_binary: None,
     };
-    let current =
-        build_claude_hook_command(SUBAGENT, context.config_dir, false).unwrap();
+    let current = build_claude_hook_command(
+        SUBAGENT,
+        context.config_dir.and_then(std::ffi::OsStr::to_str),
+        false,
+    )
+    .unwrap();
     let released = format!("{config_dir}/hooks/{SUBAGENT}");
     let original = format!(
         "{{\"hooks\":{{\"SubagentStart\":[\
@@ -291,7 +295,7 @@ fn claude_hooks_use_exec_form_across_shells_issue1733() {
             scratch.path(".claude")
         };
         let context = ClaudeContext {
-            config_dir: custom.then_some(config_dir.as_str()),
+            config_dir: custom.then_some(config_dir.as_ref()),
             previous_binary: None,
         };
         let path = format!("{config_dir}/settings.json");
@@ -397,7 +401,7 @@ fn script_form_hooks_converge_on_exec_form() {
     // Add the unquoted released spelling next to the current one.
     assert_eq!(
         upsert_hooks_json(&HookUpsert {
-            settings_path: &path,
+            settings_path: path.as_ref(),
             hook_event: "SessionStart",
             matcher: Some("startup"),
             command: "~/.claude/hooks/cbm-session-reminder",
@@ -448,7 +452,7 @@ fn claude_hooks_fail_when_a_command_cannot_be_built() {
     let scratch = Scratch::new("claude-bad-dir");
     let path = scratch.path("settings.json");
     let context = ClaudeContext {
-        config_dir: Some("/bad\ndir"),
+        config_dir: Some("/bad\ndir".as_ref()),
         previous_binary: None,
     };
     assert_eq!(upsert_claude_hooks(&context, &path, None), Err(HookError));
@@ -510,7 +514,7 @@ fn complete_session_hooks_need_all_four_current_entries() {
 
     // A custom config dir moves the settings file.
     let custom = ClaudeContext {
-        config_dir: Some(home),
+        config_dir: Some(home.as_ref()),
         previous_binary: None,
     };
     assert!(!has_complete_claude_session_hooks(&custom, home, None));

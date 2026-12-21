@@ -3,7 +3,7 @@
 
 use super::shared::{Before, installed_binary_path};
 use super::{
-    DIR_MODE, Engine, ProfileSet, env, file_exists, home_dir,
+    DIR_MODE, Engine, ProfileSet, env_text, file_exists, home_dir,
     prepare_config_parent, say,
 };
 use super::{json_like_add_unique_string, json_like_remove_string};
@@ -11,8 +11,8 @@ use crate::client_config::{
     self, AgentEdit, LegacyVerifyAgent, legacy_verify_agent_content,
 };
 use crate::clients::{
-    DetectedAgents, GraphDialect, kiro_home_dir, openclaw_config_path,
-    openclaw_workspace_path, zed_config_dir, zed_instructions_path,
+    DetectedAgents, GraphDialect, kiro_config_path, openclaw_config_file,
+    openclaw_workspace_dir, zed_config_path, zed_instructions_path,
 };
 
 /// `cbm_app_config_dir`: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME`,
@@ -23,7 +23,7 @@ fn app_config_dir() -> Option<String> {
     } else {
         "XDG_CONFIG_HOME"
     };
-    if let Some(value) = env(name, 256).filter(|value| !value.is_empty()) {
+    if let Some(value) = env_text(name, 256).filter(|value| !value.is_empty()) {
         #[cfg(windows)]
         let value = super::normalize_path_sep(value);
         return Some(value);
@@ -179,18 +179,21 @@ impl Engine<'_> {
     ) {
         if agents.zed
             && let Some(config_dir) =
-                self.addressable(false, "Zed", zed_config_dir(home))
+                self.addressable(false, "Zed", zed_config_path(home))
         {
             let ip = zed_instructions_path(home);
-            let cp = format!("{config_dir}/settings.json");
+            let cp = crate::install::engine::append_path(
+                &config_dir,
+                "settings.json",
+            );
             let skills_dir = format!("{home}/.agents/skills");
-            self.install_generic_agent_config(
+            self.install_generic_agent_config_path(
                 "Zed",
                 binary_path,
                 &cp,
-                Some(&ip),
+                Some(std::path::Path::new(&ip)),
                 dry_run,
-                client_config::install_zed_mcp,
+                |binary, path| client_config::install_zed_mcp_path(binary, path),
             );
             self.install_agent_skill("Zed", &skills_dir, force, dry_run);
         }
@@ -209,7 +212,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "KiloCode",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Kilo,
@@ -290,7 +293,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Cursor",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Cursor,
@@ -312,21 +315,33 @@ impl Engine<'_> {
         }
         if agents.kiro
             && let Some(kiro_home) =
-                self.addressable(false, "Kiro", kiro_home_dir(home))
+                self.addressable(false, "Kiro", kiro_config_path(home))
         {
-            let cp = format!("{kiro_home}/settings/mcp.json");
-            let ip = format!("{kiro_home}/steering/codebase-memory.md");
-            let skills_dir = format!("{kiro_home}/skills");
-            let ap = format!("{kiro_home}/agents/codebase-memory.json");
-            self.install_generic_agent_config(
+            let cp = crate::install::engine::append_path(
+                &kiro_home,
+                "settings/mcp.json",
+            );
+            let ip = crate::install::engine::append_path(
+                &kiro_home,
+                "steering/codebase-memory.md",
+            );
+            let skills_dir =
+                crate::install::engine::append_path(&kiro_home, "skills");
+            let ap = crate::install::engine::append_path(
+                &kiro_home,
+                "agents/codebase-memory.json",
+            );
+            self.install_generic_agent_config_path(
                 "Kiro",
                 binary_path,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::install_editor_mcp,
+                |binary, path| {
+                    client_config::install_editor_mcp_path(binary, path)
+                },
             );
-            self.install_agent_skill("Kiro", &skills_dir, force, dry_run);
+            self.install_agent_skill_path("Kiro", &skills_dir, force, dry_run);
             let legacy_agent_content =
                 client_config::legacy_kiro_verify_agent_content(binary_path);
             if legacy_agent_content.is_none() {
@@ -335,7 +350,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Kiro",
-                    verify_path: &ap,
+                    verify_path: ap.as_os_str(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: legacy_agent_content.as_deref(),
                     dialect: GraphDialect::Kiro,
@@ -370,7 +385,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Junie",
-                    verify_path: &agent_path,
+                    verify_path: agent_path.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Junie,
@@ -390,25 +405,27 @@ impl Engine<'_> {
         binary_path: &str,
         dry_run: bool,
     ) {
-        let Some(cp) = openclaw_config_path(home) else {
+        let Some(cp) = openclaw_config_file(home) else {
             let _ = writeln!(
                 self.err,
                 "  warning: OpenClaw config path could not be resolved"
             );
             return;
         };
-        let workspace = openclaw_workspace_path(home, &cp);
-        self.install_generic_agent_config(
+        let workspace = openclaw_workspace_dir(home, &cp);
+        self.install_generic_agent_config_path(
             "OpenClaw",
             binary_path,
             &cp,
             None,
             dry_run,
-            client_config::install_openclaw_mcp,
+            |binary, path| {
+                client_config::install_openclaw_mcp_path(binary, path)
+            },
         );
         if !self.hooks && !self.planning() {
             if !dry_run
-                && file_exists(&cp)
+                && std::fs::metadata(&cp).is_ok()
                 && client_config::remove_openclaw_compaction(&cp)
                     != AgentEdit::Ok
             {
@@ -426,17 +443,27 @@ impl Engine<'_> {
             }
             return;
         };
-        let agents_path = format!("{workspace}/AGENTS.md");
-        let tools_path = format!("{workspace}/TOOLS.md");
+        let agents_path =
+            crate::install::engine::append_path(&workspace, "AGENTS.md");
+        let tools_path =
+            crate::install::engine::append_path(&workspace, "TOOLS.md");
         if self.planning() {
-            self.plan_record("OpenClaw", "instructions", &agents_path);
-            self.plan_record("OpenClaw", "instructions", &tools_path);
-            self.plan_record("OpenClaw", "hook", &cp);
+            self.plan_record(
+                "OpenClaw",
+                "instructions",
+                &agents_path.to_string_lossy(),
+            );
+            self.plan_record(
+                "OpenClaw",
+                "instructions",
+                &tools_path.to_string_lossy(),
+            );
+            self.plan_record("OpenClaw", "hook", &cp.to_string_lossy());
             return;
         }
         let mut compaction_installed = true;
         if !dry_run {
-            if client_config::upsert_instructions(
+            if client_config::upsert_instructions_path(
                 &agents_path,
                 client_config::AGENT_INSTRUCTIONS,
             ) != AgentEdit::Ok
@@ -448,7 +475,7 @@ impl Engine<'_> {
                     &agents_path,
                 );
             }
-            if client_config::upsert_instructions(
+            if client_config::upsert_instructions_path(
                 &tools_path,
                 client_config::AGENT_INSTRUCTIONS,
             ) != AgentEdit::Ok
@@ -468,8 +495,8 @@ impl Engine<'_> {
                 self.record_error(false, "OpenClaw", "compaction_install", &cp);
             }
         }
-        say!(self, "  instructions: {agents_path}");
-        say!(self, "  tools context: {tools_path}");
+        say!(self, "  instructions: {}", agents_path.display());
+        say!(self, "  tools context: {}", tools_path.display());
         if self.hooks && compaction_installed {
             say!(self, "  compaction: reinjects Codebase Memory");
         } else if self.hooks {
@@ -490,17 +517,22 @@ impl Engine<'_> {
         let installed_binary = installed_binary_path(home);
         if agents.zed
             && let Some(config_dir) =
-                self.addressable(true, "Zed", zed_config_dir(home))
+                self.addressable(true, "Zed", zed_config_path(home))
         {
             let ip = zed_instructions_path(home);
-            let cp = format!("{config_dir}/settings.json");
+            let cp = crate::install::engine::append_path(
+                &config_dir,
+                "settings.json",
+            );
             let skills_dir = format!("{home}/.agents/skills");
-            self.uninstall_agent_mcp_instr(
+            self.uninstall_agent_mcp_instr_path(
                 "Zed",
                 &cp,
-                Some(&ip),
+                Some(std::path::Path::new(&ip)),
                 dry_run,
-                client_config::remove_zed_mcp_owned,
+                |binary, path| {
+                    client_config::remove_zed_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill("Zed", &skills_dir, dry_run);
         }
@@ -560,7 +592,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "KiloCode",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Kilo,
@@ -607,7 +639,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Cursor",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Cursor,
@@ -631,15 +663,17 @@ impl Engine<'_> {
             );
         }
         if agents.openclaw
-            && let Some(cp) = openclaw_config_path(home)
+            && let Some(cp) = openclaw_config_file(home)
         {
-            let workspace = openclaw_workspace_path(home, &cp);
-            self.uninstall_agent_mcp_instr(
+            let workspace = openclaw_workspace_dir(home, &cp);
+            self.uninstall_agent_mcp_instr_path(
                 "OpenClaw",
                 &cp,
                 None,
                 dry_run,
-                client_config::remove_openclaw_mcp_owned,
+                |binary, path| {
+                    client_config::remove_openclaw_mcp_owned_path(binary, path)
+                },
             );
             let before = Before::read([&cp]);
             if !dry_run
@@ -650,11 +684,13 @@ impl Engine<'_> {
             }
             let compaction = before.line(dry_run, "compaction augmentation");
             if let Some(workspace) = workspace {
-                let agents_path = format!("{workspace}/AGENTS.md");
-                let tools_path = format!("{workspace}/TOOLS.md");
+                let agents_path =
+                    crate::install::engine::append_path(&workspace, "AGENTS.md");
+                let tools_path =
+                    crate::install::engine::append_path(&workspace, "TOOLS.md");
                 let before = Before::read([&agents_path, &tools_path]);
                 if !dry_run {
-                    if client_config::remove_instructions(&agents_path)
+                    if client_config::remove_instructions_path(&agents_path)
                         != AgentEdit::Ok
                     {
                         self.record_error(
@@ -664,7 +700,7 @@ impl Engine<'_> {
                             &agents_path,
                         );
                     }
-                    if client_config::remove_instructions(&tools_path)
+                    if client_config::remove_instructions_path(&tools_path)
                         != AgentEdit::Ok
                     {
                         self.record_error(
@@ -687,20 +723,32 @@ impl Engine<'_> {
         }
         if agents.kiro
             && let Some(kiro_home) =
-                self.addressable(true, "Kiro", kiro_home_dir(home))
+                self.addressable(true, "Kiro", kiro_config_path(home))
         {
-            let cp = format!("{kiro_home}/settings/mcp.json");
-            let ip = format!("{kiro_home}/steering/codebase-memory.md");
-            let skills_dir = format!("{kiro_home}/skills");
-            let ap = format!("{kiro_home}/agents/codebase-memory.json");
-            self.uninstall_agent_mcp_instr(
+            let cp = crate::install::engine::append_path(
+                &kiro_home,
+                "settings/mcp.json",
+            );
+            let ip = crate::install::engine::append_path(
+                &kiro_home,
+                "steering/codebase-memory.md",
+            );
+            let skills_dir =
+                crate::install::engine::append_path(&kiro_home, "skills");
+            let ap = crate::install::engine::append_path(
+                &kiro_home,
+                "agents/codebase-memory.json",
+            );
+            self.uninstall_agent_mcp_instr_path(
                 "Kiro",
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_editor_mcp_owned,
+                |binary, path| {
+                    client_config::remove_editor_mcp_owned_path(binary, path)
+                },
             );
-            self.uninstall_agent_skill("Kiro", &skills_dir, dry_run);
+            self.uninstall_agent_skill_path("Kiro", &skills_dir, dry_run);
             let legacy_agent_content =
                 client_config::legacy_kiro_verify_agent_content(
                     &installed_binary,
@@ -711,7 +759,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Kiro",
-                    verify_path: &ap,
+                    verify_path: ap.as_os_str(),
                     binary_path: Some(&installed_binary),
                     legacy_verify_content: legacy_agent_content.as_deref(),
                     dialect: GraphDialect::Kiro,
@@ -735,7 +783,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Junie",
-                    verify_path: &agent_path,
+                    verify_path: agent_path.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Junie,

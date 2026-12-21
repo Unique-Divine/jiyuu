@@ -1,4 +1,5 @@
 use super::*;
+use crate::clients::agent_client_resolve_path;
 use crate::install::plan::Plan;
 
 fn scratch(name: &str) -> String {
@@ -29,7 +30,7 @@ fn context(home: &str, vars: &[(&str, &str)]) -> RegistryContext {
         &|name, size| {
             vars.iter()
                 .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned())
+                .map(|(_, value)| OsString::from(*value))
                 .filter(|value| value.len() < size)
         },
         Box::new(|_| false),
@@ -44,17 +45,17 @@ fn planned(engine: &mut Engine<'_>) -> serde_json::Value {
 #[test]
 fn omp_agent_dir_follows_profile_then_relocation_then_default() {
     let dir = |vars: &[(&str, &str)]| context("/h", vars).omp_agent_dir;
-    assert_eq!(dir(&[]).as_deref(), Some("/h/.omp/agent"));
+    assert_eq!(dir(&[]).as_deref(), Some(OsStr::new("/h/.omp/agent")));
     assert_eq!(
         dir(&[("OMP_PROFILE", "work"), ("PI_CODING_AGENT_DIR", "/x")])
             .as_deref(),
-        Some("/h/.omp/profiles/work/agent")
+        Some(OsStr::new("/h/.omp/profiles/work/agent"))
     );
     assert_eq!(dir(&[("OMP_PROFILE", "../up")]), None);
     assert_eq!(
         dir(&[("OMP_PROFILE", ""), ("PI_CODING_AGENT_DIR", "~/custom")])
             .as_deref(),
-        Some("/h/custom")
+        Some(OsStr::new("/h/custom"))
     );
     assert_eq!(dir(&[("PI_CODING_AGENT_DIR", "relative")]), None);
     let long = "p".repeat(BUF_1K);
@@ -68,7 +69,7 @@ fn omp_agent_dir_follows_profile_then_relocation_then_default() {
 #[test]
 fn omp_blocks_fall_back_to_the_default_directory() {
     let relocated = context("/h", &[("PI_CODING_AGENT_DIR", "/opt/omp")]);
-    assert_eq!(relocated.omp_dir().as_deref(), Some("/opt/omp"));
+    assert_eq!(relocated.omp_dir().as_deref(), Some(OsStr::new("/opt/omp")));
     assert_eq!(
         agent_client_resolve_path(AgentClientId::Omp, &relocated.options()),
         Ok(Some("/opt/omp/mcp.json".to_owned()))
@@ -76,7 +77,10 @@ fn omp_blocks_fall_back_to_the_default_directory() {
     // An invalid profile leaves the directory unset, and the blocks then
     // use the default one.
     let invalid = context("/h", &[("OMP_PROFILE", "a b")]);
-    assert_eq!(invalid.omp_dir().as_deref(), Some("/h/.omp/agent"));
+    assert_eq!(
+        invalid.omp_dir().as_deref(),
+        Some(OsStr::new("/h/.omp/agent"))
+    );
     assert_eq!(context(&"h".repeat(BUF_1K), &[]).omp_dir(), None);
 }
 
@@ -91,8 +95,14 @@ fn environment_paths_expand_against_home_or_are_dropped() {
             ("APPDATA", ""),
         ],
     );
-    assert_eq!(registry.xdg_config_home.as_deref(), Some("/h/cfg"));
-    assert_eq!(registry.kimi_code_home.as_deref(), Some("/opt/kimi"));
+    assert_eq!(
+        registry.xdg_config_home.as_deref(),
+        Some(OsStr::new("/h/cfg"))
+    );
+    assert_eq!(
+        registry.kimi_code_home.as_deref(),
+        Some(OsStr::new("/opt/kimi"))
+    );
     assert_eq!(registry.glab_config_dir, None);
     assert_eq!(registry.appdata_dir, None);
     assert_eq!(registry.agentty_mcp_config, None);
@@ -134,10 +144,10 @@ fn a_symlink_is_not_a_present_path() {
     mkdir(&home, "real");
     std::os::unix::fs::symlink(format!("{home}/real"), format!("{home}/link"))
         .unwrap();
-    assert!(registry_path_exists(&format!("{home}/real")));
-    assert!(!registry_path_exists(&format!("{home}/link")));
-    assert!(!registry_path_exists(&format!("{home}/absent")));
-    assert!(!registry_path_exists(""));
+    assert!(registry_path_exists(format!("{home}/real").as_ref()));
+    assert!(!registry_path_exists(format!("{home}/link").as_ref()));
+    assert!(!registry_path_exists(format!("{home}/absent").as_ref()));
+    assert!(!registry_path_exists("".as_ref()));
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -294,5 +304,42 @@ fn dry_runs_name_the_mcp_config_and_write_nothing() {
             .join(".tabnine/mcp_servers.json")
             .exists()
     );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn registry_resolves_and_edits_non_utf8_environment_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = scratch("byte-path");
+    let root = std::path::Path::new(&home).join(OsStr::from_bytes(b"xdg-\xff"));
+    let registry = RegistryContext::resolve(
+        &home,
+        &|name, _| {
+            (name == "XDG_CONFIG_HOME").then(|| root.clone().into_os_string())
+        },
+        Box::new(|_| false),
+    );
+    let config = root.join("gitlab/duo/mcp.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, b"{}").unwrap();
+    let profile = crate::clients::agent_client_by_id(AgentClientId::GitlabDuo);
+    assert_eq!(
+        resolve_path(profile, &registry.options()).as_deref(),
+        Some(config.as_os_str())
+    );
+    assert!(agent_client_detect(profile.id, &registry.options()));
+    let binary = "/opt/mori";
+    assert_eq!(
+        profile.install_mcp.unwrap()(profile.id, config.as_os_str(), binary),
+        AgentEdit::Ok
+    );
+    assert!(std::fs::read_to_string(&config).unwrap().contains(binary));
+    assert_eq!(
+        profile.remove_mcp.unwrap()(profile.id, config.as_os_str(), binary),
+        AgentEdit::Ok
+    );
+    assert!(!std::fs::read_to_string(&config).unwrap().contains(binary));
+    assert!(!std::path::Path::new(&home).join(".gitlab").exists());
     std::fs::remove_dir_all(home).unwrap();
 }

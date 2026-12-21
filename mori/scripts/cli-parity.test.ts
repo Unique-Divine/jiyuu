@@ -238,6 +238,9 @@ describe("invocations", () => {
       "uninstall-no-delete-indexes": 1,
       "uninstall-custom-dir": 1,
       "uninstall-errors": 1,
+      "rovo-byte-content": 1,
+      "continue-byte-content": 1,
+      "openclaw-byte-content": 1,
     })
     expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
@@ -504,6 +507,34 @@ describe("runParity with stand-in binaries", () => {
         cases: () => [one({ differs })],
       })
       expect(results[0]!.diff).toContain('+mori: file 644 record "mori\\n"')
+    })
+  })
+
+  test("a known byte-content difference checks both files exactly", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'printf "c" >> "$HOME/record"' },
+        { extra: 'printf "mori" >> "$HOME/record"' },
+      )
+      const seed = [{ path: "home/record", bytePrefix: [0xff] }]
+      const reference = { exit: 0, files: [{ ...seed[0]!, content: "c" }] }
+      const expected = { exit: 0, files: [{ ...seed[0]!, content: "mori" }] }
+      const run = (expect: Invocation["expect"]) =>
+        runParity({
+          ...opts,
+          cases: () => [
+            one({
+              seed,
+              differs: { reason: "different bytes", reference },
+              expect,
+            }),
+          ],
+        })
+      expect(passed((await run(expected))[0]!)).toBe(true)
+      expect((await run(reference))[0]!.failures).toEqual([
+        "rs: home/record does not contain the expected bytes",
+      ])
     })
   })
 

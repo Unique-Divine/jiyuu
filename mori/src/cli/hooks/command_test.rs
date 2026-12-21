@@ -7,7 +7,7 @@ const UNSET: ClaudeContext<'static> = ClaudeContext {
 
 fn custom(config_dir: &str) -> ClaudeContext<'_> {
     ClaudeContext {
-        config_dir: Some(config_dir),
+        config_dir: Some(config_dir.as_ref()),
         previous_binary: None,
     }
 }
@@ -52,7 +52,7 @@ fn posix_claude_hook_command_quotes_a_custom_config_dir() {
     assert_eq!(
         build_claude_hook_command(
             "cbm-session-reminder",
-            context.config_dir,
+            context.config_dir.and_then(std::ffi::OsStr::to_str),
             false
         )
         .as_deref(),

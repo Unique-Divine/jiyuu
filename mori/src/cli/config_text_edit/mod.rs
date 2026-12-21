@@ -54,7 +54,24 @@ fn text(bytes: &[u8], allow_bom: bool) -> io::Result<&str> {
 
 /// A config file path as every entry point accepts it.
 pub(crate) fn config_path(value: &[u8]) -> io::Result<&Path> {
-    Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
+    if value.is_empty() || value.len() > MAX_PATH_BYTES || value.contains(&b'\n')
+    {
+        return Err(invalid("invalid path"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // File names can contain arbitrary bytes. Validate the Unicode
+        // portions for the same control characters the text editor rejects.
+        for chunk in value.utf8_chunks() {
+            text(chunk.valid().as_bytes(), false)?;
+        }
+        Ok(Path::new(std::ffi::OsStr::from_bytes(value)))
+    }
+    #[cfg(windows)]
+    {
+        Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
+    }
 }
 
 fn single_line(bytes: &[u8], limit: usize) -> io::Result<&str> {
@@ -265,6 +282,38 @@ pub(crate) fn write_document(
         }
     };
     if !allowed {
+        return Err(invalid("document does not match the write precondition"));
+    }
+    target.write(&old, current, None)
+}
+
+/// A conditional write for a byte-scanning client format. Keep the usual
+/// size, control-character and snapshot checks, while accepting non-UTF-8 bytes.
+pub(crate) fn write_document_bytes_if_unchanged(
+    path: &Path,
+    current: &[u8],
+    expected: &[u8],
+) -> io::Result<()> {
+    if std::str::from_utf8(current).is_ok()
+        && std::str::from_utf8(expected).is_ok()
+    {
+        return write_document(
+            path,
+            current,
+            Write::IfUnchanged(Some(expected)),
+        );
+    }
+    for bytes in [current, expected] {
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid("text exceeds the document limit"));
+        }
+        for (index, chunk) in bytes.utf8_chunks().enumerate() {
+            text(chunk.valid().as_bytes(), index == 0)?;
+        }
+    }
+    let target = Target::open(path)?;
+    let old = target.read()?;
+    if old.content() != Some(expected) {
         return Err(invalid("document does not match the write precondition"));
     }
     target.write(&old, current, None)

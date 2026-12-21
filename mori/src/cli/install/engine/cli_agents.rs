@@ -12,13 +12,23 @@ use crate::client_config::{
 };
 use crate::clients::{
     ADAPTER_MARKER_END, ADAPTER_MARKER_START, DetectedAgents, GraphDialect,
-    client_adapter_opencode, codex_config_dir, opencode_config_path,
+    client_adapter_opencode, codex_user_path, opencode_config_file,
 };
 use crate::hooks;
 
 fn profiles<'a>(
     label: &'a str,
     verify_path: &'a str,
+    binary_path: Option<&'a str>,
+    agent: LegacyVerifyAgent,
+    dialect: GraphDialect,
+) -> ProfileSet<'a> {
+    profiles_path(label, verify_path.as_ref(), binary_path, agent, dialect)
+}
+
+fn profiles_path<'a>(
+    label: &'a str,
+    verify_path: &'a std::ffi::OsStr,
     binary_path: Option<&'a str>,
     agent: LegacyVerifyAgent,
     dialect: GraphDialect,
@@ -34,23 +44,30 @@ fn profiles<'a>(
 }
 
 /// `uninstall_codex_activation_pointer`.
-fn uninstall_codex_activation_pointer(path: &str, dry_run: bool) -> bool {
-    dry_run || client_config::remove_instructions(path) == AgentEdit::Ok
+fn uninstall_codex_activation_pointer(
+    path: &std::path::Path,
+    dry_run: bool,
+) -> bool {
+    dry_run || client_config::remove_instructions_path(path) == AgentEdit::Ok
 }
 
 impl Engine<'_> {
     /// `install_codex_activation_pointer`.
     fn install_codex_activation_pointer(
         &mut self,
-        path: &str,
+        path: &std::path::Path,
         dry_run: bool,
     ) -> bool {
         if self.planning() {
-            self.plan_record("Codex CLI", "instructions", path);
+            self.plan_record(
+                "Codex CLI",
+                "instructions",
+                &path.to_string_lossy(),
+            );
             return true;
         }
         dry_run
-            || client_config::upsert_instructions(
+            || client_config::upsert_instructions_path(
                 path,
                 client_config::CODEX_INSTRUCTIONS,
             ) == AgentEdit::Ok
@@ -59,25 +76,34 @@ impl Engine<'_> {
     /// `report_codex_activation_pointer_install`.
     fn report_codex_activation_pointer_install(
         &mut self,
-        path: &str,
+        path: &std::path::Path,
         installed: bool,
     ) {
-        say!(self, "  instructions: {path} (managed activation pointer)");
+        say!(
+            self,
+            "  instructions: {} (managed activation pointer)",
+            path.display()
+        );
         if !installed {
-            self.record_error(false, "Codex CLI", "instructions_install", path);
+            self.record_error(false, "Codex CLI", "instructions_install", &path);
         }
     }
 
     /// `report_codex_activation_pointer_uninstall`.
     fn report_codex_activation_pointer_uninstall(
         &mut self,
-        path: &str,
+        path: &std::path::Path,
         removed: bool,
         line: &str,
     ) {
         say!(self, "  instructions: {line}");
         if !removed {
-            self.record_error(true, "Codex CLI", "instructions_uninstall", path);
+            self.record_error(
+                true,
+                "Codex CLI",
+                "instructions_uninstall",
+                &path,
+            );
         }
     }
 
@@ -178,19 +204,25 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let Some(config_dir) =
-            self.addressable(false, "Codex CLI", codex_config_dir(home))
-        else {
+        let Some(config_dir) = self.addressable(
+            false,
+            "Codex CLI",
+            codex_user_path(std::path::Path::new(home)),
+        ) else {
             return;
         };
-        let cp = format!("{config_dir}/config.toml");
-        let ip = format!("{config_dir}/AGENTS.md");
-        let ap = format!("{config_dir}/agents/codebase-memory.toml");
+        let cp = crate::install::engine::append_path(&config_dir, "config.toml");
+        let ip = crate::install::engine::append_path(&config_dir, "AGENTS.md");
+        let ap = crate::install::engine::append_path(
+            &config_dir,
+            "agents/codebase-memory.toml",
+        );
         // A broken hook config must not keep legacy full guidance active.
         let pointer_installed =
             self.install_codex_activation_pointer(&ip, dry_run);
-        let hooks_json = format!("{config_dir}/hooks.json");
-        let use_hooks_json = file_exists(&hooks_json);
+        let hooks_json =
+            crate::install::engine::append_path(&config_dir, "hooks.json");
+        let use_hooks_json = std::fs::metadata(&hooks_json).is_ok();
         let commands = hooks::build_augment_command(binary_path)
             .and_then(|unix| {
                 hooks::build_augment_command_windows(binary_path)
@@ -204,7 +236,7 @@ impl Engine<'_> {
         };
         let preflight_failure = match &commands {
             Some((command, command_windows)) => {
-                client_config::reconcile_codex_hooks_command_detailed(
+                client_config::reconcile_codex_hooks_command_detailed_path(
                     &cp,
                     command,
                     command_windows,
@@ -244,22 +276,22 @@ impl Engine<'_> {
                 return;
             }
         };
-        self.install_generic_agent_config(
+        self.install_generic_agent_config_path(
             "Codex CLI",
             binary_path,
             &cp,
             None,
             dry_run,
-            client_config::upsert_codex_mcp,
+            client_config::upsert_codex_mcp_path,
         );
         if !self.planning() {
             self.report_codex_activation_pointer_install(&ip, pointer_installed);
         }
         self.install_codex_skill(home, &config_dir, force, dry_run);
         self.install_tiered_agent_profiles(
-            profiles(
+            profiles_path(
                 "Codex CLI",
-                &ap,
+                ap.as_os_str(),
                 Some(binary_path),
                 LegacyVerifyAgent::Codex,
                 GraphDialect::Codex,
@@ -270,46 +302,53 @@ impl Engine<'_> {
         // Writing both representations makes Codex warn about loading two.
         let hook_target = if use_hooks_json { &hooks_json } else { &cp };
         if self.planning() {
-            self.plan_record("Codex CLI", "hook", hook_target);
+            self.plan_record(
+                "Codex CLI",
+                "hook",
+                &hook_target.to_string_lossy(),
+            );
             return;
         }
         let mut hook_ok = true;
         let mut pretool_written = true;
         if !self.hooks && !dry_run {
-            let toml_ok = client_config::reconcile_codex_hooks_command(
+            let toml_ok = client_config::reconcile_codex_hooks_command_path(
                 &cp,
                 &command,
                 &command_windows,
                 CodexHookAction::Remove,
                 false,
             ) == AgentEdit::Ok;
-            let json_ok = !file_exists(&hooks_json)
-                || hooks::remove_paired_lifecycle_hooks_json(
-                    &hooks_json,
+            let json_ok = !std::fs::metadata(&hooks_json).is_ok()
+                || hooks::remove_paired_lifecycle_hooks_json_path(
+                    hooks_json.as_os_str(),
                     &command,
                 )
                 .is_ok();
             // The PreToolUse hook shares hooks.json with the lifecycle pair.
-            let pretool_ok = !file_exists(&hooks_json)
-                || hooks::remove_codex_pretool_hooks_json(&hooks_json, &command)
-                    .is_ok();
+            let pretool_ok = !std::fs::metadata(&hooks_json).is_ok()
+                || hooks::remove_codex_pretool_hooks_json_path(
+                    hooks_json.as_os_str(),
+                    &command,
+                )
+                .is_ok();
             hook_ok = toml_ok && json_ok && pretool_ok;
         } else if !dry_run && use_hooks_json {
-            hook_ok = hooks::upsert_paired_lifecycle_hooks_json(
-                &hooks_json,
+            hook_ok = hooks::upsert_paired_lifecycle_hooks_json_path(
+                hooks_json.as_os_str(),
                 &command,
                 Some(&command_windows),
                 None,
                 hooks::HOOK_TIMEOUT_SEC,
             )
             .is_ok()
-                && hooks::upsert_codex_pretool_hooks_json(
-                    &hooks_json,
+                && hooks::upsert_codex_pretool_hooks_json_path(
+                    hooks_json.as_os_str(),
                     &command,
                     Some(&command_windows),
                 )
                 .is_ok()
-                && client_config::reconcile_codex_hooks_command(
+                && client_config::reconcile_codex_hooks_command_path(
                     &cp,
                     &command,
                     &command_windows,
@@ -317,7 +356,7 @@ impl Engine<'_> {
                     false,
                 ) == AgentEdit::Ok;
         } else if !dry_run {
-            match client_config::reconcile_codex_hooks_command_detailed(
+            match client_config::reconcile_codex_hooks_command_detailed_path(
                 &cp,
                 &command,
                 &command_windows,
@@ -334,7 +373,7 @@ impl Engine<'_> {
             } else {
                 "hook_disable"
             };
-            self.record_error(false, "Codex CLI", operation, hook_target);
+            self.record_error(false, "Codex CLI", operation, &hook_target);
         } else if !self.hooks {
             self.print_hooks_skipped();
         } else {
@@ -374,19 +413,21 @@ impl Engine<'_> {
         }
         if agents.opencode
             && let Some(cp) =
-                self.addressable(false, "OpenCode", opencode_config_path(home))
+                self.addressable(false, "OpenCode", opencode_config_file(home))
         {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =
                 format!("{home}/.config/opencode/agents/codebase-memory.md");
-            self.install_generic_agent_config(
+            self.install_generic_agent_config_path(
                 "OpenCode",
                 binary_path,
                 &cp,
-                Some(&ip),
+                Some(std::path::Path::new(&ip)),
                 dry_run,
-                client_config::upsert_opencode_mcp,
+                |binary, path| {
+                    client_config::upsert_opencode_mcp_path(binary, path)
+                },
             );
             self.install_agent_skill("OpenCode", &skills_dir, force, dry_run);
             self.install_tiered_agent_profiles(
@@ -577,14 +618,19 @@ impl Engine<'_> {
 
     /// The Codex block of `uninstall_cli_agents`.
     fn uninstall_codex_config(&mut self, home: &str, dry_run: bool) {
-        let Some(config_dir) =
-            self.addressable(true, "Codex CLI", codex_config_dir(home))
-        else {
+        let Some(config_dir) = self.addressable(
+            true,
+            "Codex CLI",
+            codex_user_path(std::path::Path::new(home)),
+        ) else {
             return;
         };
-        let cp = format!("{config_dir}/config.toml");
-        let ip = format!("{config_dir}/AGENTS.md");
-        let ap = format!("{config_dir}/agents/codebase-memory.toml");
+        let cp = crate::install::engine::append_path(&config_dir, "config.toml");
+        let ip = crate::install::engine::append_path(&config_dir, "AGENTS.md");
+        let ap = crate::install::engine::append_path(
+            &config_dir,
+            "agents/codebase-memory.toml",
+        );
         let before = Before::read([&ip]);
         let pointer_removed = uninstall_codex_activation_pointer(&ip, dry_run);
         let pointer_line = before.line(dry_run, "managed activation pointer");
@@ -595,7 +641,7 @@ impl Engine<'_> {
         });
         let preflight_failure = match (&hook_command, &hook_command_windows) {
             (Some(command), Some(command_windows)) => {
-                client_config::reconcile_codex_hooks_command_detailed(
+                client_config::reconcile_codex_hooks_command_detailed_path(
                     &cp,
                     command,
                     command_windows,
@@ -610,12 +656,12 @@ impl Engine<'_> {
             (Some(command), Some(command_windows))
                 if preflight_failure.is_none() =>
             {
-                self.uninstall_agent_mcp_instr(
+                self.uninstall_agent_mcp_instr_path(
                     "Codex CLI",
                     &cp,
                     None,
                     dry_run,
-                    client_config::remove_codex_mcp_owned,
+                    client_config::remove_codex_mcp_owned_path,
                 );
                 self.report_codex_activation_pointer_uninstall(
                     &ip,
@@ -623,7 +669,7 @@ impl Engine<'_> {
                     &pointer_line,
                 );
                 if !dry_run
-                    && client_config::reconcile_codex_hooks_command(
+                    && client_config::reconcile_codex_hooks_command_path(
                         &cp,
                         command,
                         command_windows,
@@ -655,9 +701,9 @@ impl Engine<'_> {
         }
         self.uninstall_codex_skills(home, &config_dir, dry_run);
         self.uninstall_tiered_agent_profiles(
-            profiles(
+            profiles_path(
                 "Codex CLI",
-                &ap,
+                ap.as_os_str(),
                 Some(&installed_binary),
                 LegacyVerifyAgent::Codex,
                 GraphDialect::Codex,
@@ -665,16 +711,17 @@ impl Engine<'_> {
             dry_run,
         );
         if !dry_run {
-            let hooks_json = format!("{config_dir}/hooks.json");
-            if file_exists(&hooks_json)
+            let hooks_json =
+                crate::install::engine::append_path(&config_dir, "hooks.json");
+            if std::fs::metadata(&hooks_json).is_ok()
                 && !hook_command.as_deref().is_some_and(|command| {
-                    hooks::remove_paired_lifecycle_hooks_json(
-                        &hooks_json,
+                    hooks::remove_paired_lifecycle_hooks_json_path(
+                        hooks_json.as_os_str(),
                         command,
                     )
                     .is_ok()
-                        && hooks::remove_codex_pretool_hooks_json(
-                            &hooks_json,
+                        && hooks::remove_codex_pretool_hooks_json_path(
+                            hooks_json.as_os_str(),
                             command,
                         )
                         .is_ok()
@@ -705,18 +752,20 @@ impl Engine<'_> {
         }
         if agents.opencode
             && let Some(cp) =
-                self.addressable(true, "OpenCode", opencode_config_path(home))
+                self.addressable(true, "OpenCode", opencode_config_file(home))
         {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =
                 format!("{home}/.config/opencode/agents/codebase-memory.md");
-            self.uninstall_agent_mcp_instr(
+            self.uninstall_agent_mcp_instr_path(
                 "OpenCode",
                 &cp,
-                Some(&ip),
+                Some(std::path::Path::new(&ip)),
                 dry_run,
-                client_config::remove_opencode_mcp_owned,
+                |binary, path| {
+                    client_config::remove_opencode_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill("OpenCode", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(

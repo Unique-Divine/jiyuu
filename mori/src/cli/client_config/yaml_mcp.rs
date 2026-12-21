@@ -1,8 +1,10 @@
 //! MCP entries in YAML client configs (Hermes and goose).
 
+use std::path::Path;
+
 use crate::config_yaml_edit::{self as yaml_edit, OwnedEdit};
 
-use super::{AgentEdit, CLI_BUF_8K, c_path};
+use super::{AgentEdit, CLI_BUF_8K};
 
 const ENTRY_KEY: &str = "codebase-memory-mcp";
 
@@ -31,13 +33,15 @@ pub fn build_yaml_stdio_mcp_block(
 
 fn edit(
     binary_path: &str,
-    config_path: &str,
+    config_path: &Path,
     section_key: &str,
     goose_schema: bool,
     remove: bool,
 ) -> Option<OwnedEdit> {
     let block = build_yaml_stdio_mcp_block(binary_path, goose_schema)?;
-    let file = c_path(config_path)?;
+    let file =
+        std::ffi::CString::new(config_path.as_os_str().as_encoded_bytes())
+            .ok()?;
     if remove {
         yaml_edit::remove_owned_mapping_entry(
             &file,
@@ -59,7 +63,7 @@ fn edit(
 // A same-name entry with other content is left alone and is an error.
 fn upsert(
     binary_path: &str,
-    config_path: &str,
+    config_path: &Path,
     section_key: &str,
     goose_schema: bool,
 ) -> AgentEdit {
@@ -71,7 +75,7 @@ fn upsert(
 
 fn remove(
     binary_path: &str,
-    config_path: &str,
+    config_path: &Path,
     section_key: &str,
     goose_schema: bool,
 ) -> AgentEdit {
@@ -83,22 +87,38 @@ fn remove(
 }
 
 /// `cbm_upsert_hermes_mcp`: `mcp_servers.codebase-memory-mcp.command`.
+#[cfg(test)]
 pub fn upsert_hermes_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    upsert_hermes_mcp_path(binary_path, Path::new(config_path))
+}
+
+pub fn upsert_hermes_mcp_path(
+    binary_path: &str,
+    config_path: &Path,
+) -> AgentEdit {
     upsert(binary_path, config_path, "mcp_servers", false)
 }
 
 /// `cbm_remove_hermes_mcp_owned`: `Foreign` when a modified entry is left in
 /// place.
+#[cfg(test)]
 pub fn remove_hermes_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_hermes_mcp_owned_path(binary_path, Path::new(config_path))
+}
+
+pub fn remove_hermes_mcp_owned_path(
+    binary_path: &str,
+    config_path: &Path,
 ) -> AgentEdit {
     remove(binary_path, config_path, "mcp_servers", false)
 }
 
 /// `cbm_upsert_goose_mcp`: `extensions.codebase-memory-mcp`.
 pub fn upsert_goose_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
-    upsert(binary_path, config_path, "extensions", true)
+    upsert(binary_path, Path::new(config_path), "extensions", true)
 }
 
 /// `cbm_remove_goose_mcp_owned`: `Foreign` when a modified entry is left in
@@ -107,7 +127,7 @@ pub fn remove_goose_mcp_owned(
     binary_path: &str,
     config_path: &str,
 ) -> AgentEdit {
-    remove(binary_path, config_path, "extensions", true)
+    remove(binary_path, Path::new(config_path), "extensions", true)
 }
 
 #[cfg(test)]

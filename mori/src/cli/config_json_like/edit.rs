@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use super::parser::{Member, Scan, members, scan, validate_document};
+use super::parser::{
+    Member, Scan, members, scan, validate_document, validate_document_bytes,
+};
 use super::{Invalid, MAX_BYTES, Result};
 
 /// One array element to delete: element `index`, or with `nested` the
@@ -30,11 +32,16 @@ pub(super) fn lookup(
     source: &[u8],
     path: &[&[u8]],
     key: &[u8],
+    allow_non_utf8: bool,
 ) -> Result<Option<Range<usize>>> {
     if source.is_empty() {
         return Ok(None);
     }
-    let mut start = validate_document(source)?;
+    let mut start = if allow_non_utf8 {
+        validate_document_bytes(source)?
+    } else {
+        validate_document(source)?
+    };
     for component in path {
         let Some(hit) = unique(scan(source, start, b'{', Some(component))?)?
         else {
