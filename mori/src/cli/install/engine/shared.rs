@@ -27,11 +27,12 @@ pub(in crate::install) fn installed_binary_path(
 /// The binary a removal looks for when the real path is not UTF-8. JSON,
 /// TOML, YAML and the owned text documents cannot hold such a path, so no
 /// entry or script on disk is ours and there is nothing to remove. This
-/// text passes the editors' checks and names no binary an install wrote,
-/// so every removal finds nothing and reports no error. The reference C
+/// text passes the editors' checks, which want our binary's name, and is
+/// no path an install wrote, so every removal finds nothing and reports
+/// no error. The reference C
 /// reported an error for each such step and exited 1.
 pub(in crate::install) const UNOWNED_BINARY: &str =
-    "codebase-memory-mcp at a path that is not UTF-8";
+    "/home that is not UTF-8/.local/bin/codebase-memory-mcp";
 
 /// The text removals compare with: the installed binary, or the text that
 /// owns nothing.

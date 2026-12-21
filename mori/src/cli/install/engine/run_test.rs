@@ -554,17 +554,12 @@ fn a_home_that_is_not_utf8_with_nothing_of_ours_uninstalls_clean() {
 #[test]
 fn a_profile_that_cannot_be_removed_leaves_the_config_line_true() {
     isolated(&[], |home| {
-        std::fs::create_dir_all(format!("{home}/.gemini")).unwrap();
+        write(&format!("{home}/.gemini/settings.json"), "{}\n");
         let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
         let pass = install(home, binary, false, false);
         assert!(pass.ok, "{}{}", pass.out, pass.err);
         // The editors do not follow a link, so this profile stays.
-        let agents = std::path::PathBuf::from(format!("{home}/.gemini/agents"));
-        let profile = std::fs::read_dir(&agents)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .min()
-            .unwrap();
+        let profile = format!("{home}/.gemini/agents/codebase-memory-scout.md");
         let target = format!("{home}/profile.md");
         std::fs::rename(&profile, &target).unwrap();
         std::os::unix::fs::symlink(&target, &profile).unwrap();
