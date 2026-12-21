@@ -418,7 +418,10 @@ mod tests {
                 Node::Unsigned(3)
             ]))
         );
-        // Strict JSON has no U+2028 line end, so this file is refused.
+        // A deliberate difference from the C: yyjson ends a comment at CR
+        // or LF only, so it read this file. Here the comment ends at
+        // U+2028 too, as the byte editor reads it, and the strict parser
+        // then refuses the file. It fails closed, with nothing written.
         assert!(Node::parse("[1, // c\u{2028}2,\n3]".as_bytes()).is_err());
     }
 
