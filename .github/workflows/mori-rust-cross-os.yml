@@ -4,10 +4,21 @@ name: Mori Rust cross-OS
 "on":
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # What the two recipes compile: the list of job jiyuu-mori in CI, plus
+    # the files the crate embeds and the checkout rules for their line ends.
     paths:
       - .github/workflows/mori-rust-cross-os.yml
-      - mori/src/cli/**
-      - mori/src/entry/**
+      - mori/jiyuu-mori/**
+      - mori/src/**/*.rs
+      - mori/src/cli/client_config/text/**
+      - mori/src/cli/client_config/testdata/**
+      - mori/src/foundation/constants.h
+      - mori/internal/cbm/**/*.rs
+      - mori/tests/fixtures/**
+      - mori/.gitattributes
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +28,12 @@ concurrency:
 jobs:
   check:
     name: jiyuu-mori / ${{ matrix.os }}
+    # Drafts and stack members skip these, as they skip the heavy Mori jobs
+    # in CI.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+       !contains(github.event.pull_request.labels.*.name, 'ci:stack-member'))
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
