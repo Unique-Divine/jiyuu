@@ -276,9 +276,11 @@ mod tests {
             install(&[], &mut backend, &mut Vec::new(), &mut err).unwrap(),
             1
         );
+        let home = std::path::Path::new("/home/test");
         assert_eq!(
             backend.writes,
-            ["/home/test/.claude.json", "/home/test/.codex/config.toml"]
+            [".claude.json", ".codex/config.toml"]
+                .map(|leaf| home.join(leaf).to_string_lossy().into_owned())
         );
         assert!(!backend.follow);
         assert!(

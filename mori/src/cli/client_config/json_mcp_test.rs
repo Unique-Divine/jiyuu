@@ -1069,7 +1069,8 @@ fn openhands_settings_mcp_leaves_other_shape() {
     assert_eq!(read(&config), original);
 }
 
-#[cfg(unix)]
+// APFS refuses to create a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn json_client_edit_preserves_non_utf8_path_bytes() {
     use std::os::unix::ffi::OsStrExt;

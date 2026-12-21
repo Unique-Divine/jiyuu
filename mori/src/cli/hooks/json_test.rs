@@ -490,7 +490,8 @@ fn linked_settings_are_rejected_without_changing_the_target() {
     assert_eq!(read(&target), original);
 }
 
-#[cfg(unix)]
+// APFS refuses to create a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn hook_editor_keeps_the_original_bytes_of_its_file_name() {
     use std::os::unix::ffi::OsStrExt;

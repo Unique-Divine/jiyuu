@@ -55,7 +55,8 @@ fn a_manual_mori_graph_entry_is_refused_and_kept() {
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX_ENTRY);
 }
 
-#[cfg(unix)]
+// APFS refuses to create a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn registers_in_non_utf8_client_directories() {
     use std::os::unix::ffi::OsStrExt;
