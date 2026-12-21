@@ -1704,7 +1704,7 @@ def main():
             )
             # A same-build MCP session must still be able to start the shared
             # daemon while an unrelated one-shot CLI operation is active. The
-            # daemon then stops with its final MCP session; the standalone CLI
+            # daemon then stops with its final MCP session; the one-shot CLI
             # neither becomes a daemon session nor keeps that daemon alive.
             overlap_client = McpClient(
                 binary, cli_first_env, tmpdir / "cli-first-overlap-client.err"
