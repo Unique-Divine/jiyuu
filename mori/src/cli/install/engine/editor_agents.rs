@@ -209,7 +209,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "KiloCode",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Kilo,
@@ -290,7 +290,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Cursor",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Cursor,
@@ -335,7 +335,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Kiro",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: legacy_agent_content.as_deref(),
                     dialect: GraphDialect::Kiro,
@@ -370,7 +370,7 @@ impl Engine<'_> {
             self.install_tiered_agent_profiles(
                 ProfileSet {
                     label: "Junie",
-                    verify_path: &agent_path,
+                    verify_path: agent_path.as_ref(),
                     binary_path: Some(binary_path),
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Junie,
@@ -559,7 +559,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "KiloCode",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Kilo,
@@ -602,7 +602,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Cursor",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Cursor,
@@ -704,7 +704,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Kiro",
-                    verify_path: &ap,
+                    verify_path: ap.as_ref(),
                     binary_path: Some(&installed_binary),
                     legacy_verify_content: legacy_agent_content.as_deref(),
                     dialect: GraphDialect::Kiro,
@@ -728,7 +728,7 @@ impl Engine<'_> {
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {
                     label: "Junie",
-                    verify_path: &agent_path,
+                    verify_path: agent_path.as_ref(),
                     binary_path: None,
                     legacy_verify_content: Some(legacy_verify_agent_content(
                         LegacyVerifyAgent::Junie,

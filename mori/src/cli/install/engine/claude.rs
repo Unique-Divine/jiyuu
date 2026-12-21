@@ -21,7 +21,7 @@ const SCRIPTS: [ClaudeScript; 3] = [
 fn profiles<'a>(agent_path: &'a str, binary_path: &'a str) -> ProfileSet<'a> {
     ProfileSet {
         label: "Claude Code",
-        verify_path: agent_path,
+        verify_path: agent_path.as_ref(),
         binary_path: Some(binary_path),
         legacy_verify_content: Some(legacy_verify_agent_content(
             LegacyVerifyAgent::Claude,

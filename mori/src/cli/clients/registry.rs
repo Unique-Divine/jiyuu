@@ -1,3 +1,5 @@
+use std::ffi::{OsStr, OsString};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum AgentClientId {
@@ -38,7 +40,7 @@ pub const CAP_AGENT: u32 = 1 << 3;
 pub const CAP_HOOK: u32 = 1 << 4;
 pub const CAP_PLUGIN: u32 = 1 << 5;
 
-pub type AgentEditFn = fn(AgentClientId, &str, &str) -> AgentEdit;
+pub type AgentEditFn = fn(AgentClientId, &OsStr, &str) -> AgentEdit;
 pub struct AgentClientProfile {
     pub id: AgentClientId,
     pub stable_id: &'static str,
@@ -53,19 +55,19 @@ pub struct AgentClientProfile {
 #[derive(Default)]
 pub struct ResolveOptions<'a> {
     pub home_dir: &'a str,
-    pub xdg_config_home: Option<&'a str>,
-    pub appdata_dir: Option<&'a str>,
-    pub glab_config_dir: Option<&'a str>,
-    pub kimi_code_home: Option<&'a str>,
-    pub continue_config_path: Option<&'a str>,
-    pub trae_config_path: Option<&'a str>,
-    pub roo_config_path: Option<&'a str>,
-    pub cody_config_path: Option<&'a str>,
-    pub omp_agent_dir: Option<&'a str>,
-    pub agentty_mcp_config: Option<&'a str>,
+    pub xdg_config_home: Option<&'a OsStr>,
+    pub appdata_dir: Option<&'a OsStr>,
+    pub glab_config_dir: Option<&'a OsStr>,
+    pub kimi_code_home: Option<&'a OsStr>,
+    pub continue_config_path: Option<&'a OsStr>,
+    pub trae_config_path: Option<&'a OsStr>,
+    pub roo_config_path: Option<&'a OsStr>,
+    pub cody_config_path: Option<&'a OsStr>,
+    pub omp_agent_dir: Option<&'a OsStr>,
+    pub agentty_mcp_config: Option<&'a OsStr>,
 
     pub is_windows: bool,
-    pub path_exists: Option<&'a dyn Fn(&str) -> bool>,
+    pub path_exists: Option<&'a dyn Fn(&OsStr) -> bool>,
     pub command_exists: Option<&'a dyn Fn(&str) -> bool>,
 }
 
@@ -89,8 +91,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_SKILL | CAP_AGENT | CAP_HOOK,
         detection_command: Some("qodercli"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Kimi,
@@ -99,8 +101,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
         detection_command: Some("kimi"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::GitlabDuo,
@@ -109,8 +111,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_HOOK,
         detection_command: Some("duo"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::RovoDev,
@@ -119,8 +121,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
         detection_command: Some("rovodev"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Amp,
@@ -129,8 +131,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
         detection_command: Some("amp"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Devin,
@@ -139,8 +141,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_HOOK,
         detection_command: Some("devin"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Tabnine,
@@ -149,8 +151,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP,
         detection_command: Some("tabnine"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Continue,
@@ -159,8 +161,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Conditional,
         capabilities: CAP_MCP,
         detection_command: Some("cn"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::VisualStudio,
@@ -169,8 +171,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Conditional,
         capabilities: CAP_MCP,
         detection_command: Some("devenv"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Trae,
@@ -179,8 +181,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Conditional,
         capabilities: CAP_MCP,
         detection_command: None,
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::RooCode,
@@ -189,8 +191,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Conditional,
         capabilities: CAP_MCP,
         detection_command: None,
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::AmazonQ,
@@ -199,8 +201,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP,
         detection_command: None,
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Codebuddy,
@@ -209,8 +211,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
         detection_command: Some("codebuddy"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::IbmBobIde,
@@ -219,8 +221,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Conditional,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL,
         detection_command: None,
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::IbmBobShell,
@@ -229,8 +231,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS,
         detection_command: Some("bob"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Pochi,
@@ -239,8 +241,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_INSTRUCTIONS | CAP_SKILL | CAP_AGENT,
         detection_command: Some("pochi"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Pi,
@@ -259,8 +261,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::OptIn,
         capabilities: CAP_MCP,
         detection_command: None,
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Omp,
@@ -269,8 +271,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_SKILL | CAP_AGENT,
         detection_command: Some("omp"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
     AgentClientProfile {
         id: AgentClientId::Agentty,
@@ -279,8 +281,8 @@ static PROFILES: [AgentClientProfile; 20] = [
         stability: AgentStability::Stable,
         capabilities: CAP_MCP | CAP_SKILL,
         detection_command: Some("agentty"),
-        install_mcp: Some(agent_client_install_mcp),
-        remove_mcp: Some(agent_client_remove_mcp),
+        install_mcp: Some(agent_client_install_mcp_path),
+        remove_mcp: Some(agent_client_remove_mcp_path),
     },
 ];
 
@@ -304,17 +306,21 @@ pub fn agent_client_by_stable_id(
         .find(|profile| profile.stable_id == stable_id)
 }
 
-fn present(value: Option<&str>) -> Option<&str> {
+fn present(value: Option<&OsStr>) -> Option<&OsStr> {
     value.filter(|value| !value.is_empty())
 }
 
-fn join(base: &str, suffix: &str) -> String {
-    let separator = if base.ends_with(['/', '\\']) { "" } else { "/" };
-    format!("{base}{separator}{suffix}")
+fn join(base: &OsStr, suffix: &str) -> OsString {
+    let mut path = base.to_owned();
+    if !matches!(base.as_encoded_bytes().last(), Some(b'/' | b'\\')) {
+        path.push("/");
+    }
+    path.push(suffix);
+    path
 }
 
 impl ResolveOptions<'_> {
-    fn exists(&self, path: &str) -> bool {
+    fn exists(&self, path: &OsStr) -> bool {
         self.path_exists.map_or_else(
             || {
                 #[cfg(windows)]
@@ -330,15 +336,15 @@ impl ResolveOptions<'_> {
         )
     }
 
-    fn home(&self, suffix: &str) -> String {
+    fn home(&self, suffix: &str) -> OsString {
         if self.home_dir.is_empty() {
-            String::new()
+            OsString::new()
         } else {
-            join(self.home_dir, suffix)
+            join(self.home_dir.as_ref(), suffix)
         }
     }
 
-    fn glab(&self, suffix: &str) -> String {
+    fn glab(&self, suffix: &str) -> OsString {
         if let Some(root) = present(self.glab_config_dir) {
             join(root, &format!("duo{suffix}"))
         } else if let Some(root) =
@@ -352,7 +358,7 @@ impl ResolveOptions<'_> {
         }
     }
 
-    fn devin(&self, suffix: &str) -> String {
+    fn devin(&self, suffix: &str) -> OsString {
         if let Some(root) = present(self.appdata_dir).filter(|_| self.is_windows)
         {
             join(root, &format!("devin{suffix}"))
@@ -361,7 +367,7 @@ impl ResolveOptions<'_> {
         }
     }
 
-    fn first_existing(&self, paths: &[&str]) -> Result<String, ResolveError> {
+    fn first_existing(&self, paths: &[&str]) -> Result<OsString, ResolveError> {
         let paths: Vec<_> =
             paths.iter().map(|suffix| self.home(suffix)).collect();
         if paths.iter().any(|path| path.len() >= 1024) {
@@ -374,10 +380,10 @@ impl ResolveOptions<'_> {
             .clone())
     }
 
-    fn explicit(&self, path: Option<&str>) -> Option<String> {
+    fn explicit(&self, path: Option<&OsStr>) -> Option<OsString> {
         present(path)
             .filter(|path| self.exists(path))
-            .map(str::to_owned)
+            .map(OsStr::to_owned)
     }
 }
 
@@ -386,6 +392,15 @@ pub fn agent_client_resolve_path(
     id: AgentClientId,
     options: &ResolveOptions<'_>,
 ) -> Result<Option<String>, ResolveError> {
+    agent_client_resolve_path_native(id, options)?
+        .map(|path| path.into_string().map_err(|_| ResolveError))
+        .transpose()
+}
+
+pub fn agent_client_resolve_path_native(
+    id: AgentClientId,
+    options: &ResolveOptions<'_>,
+) -> Result<Option<OsString>, ResolveError> {
     let path = resolve_path(id, options)?;
     if path.as_ref().is_some_and(|path| path.len() >= 1024) {
         return Err(ResolveError);
@@ -396,7 +411,7 @@ pub fn agent_client_resolve_path(
 fn resolve_path(
     id: AgentClientId,
     options: &ResolveOptions<'_>,
-) -> Result<Option<String>, ResolveError> {
+) -> Result<Option<OsString>, ResolveError> {
     use AgentClientId::*;
     let o = options;
     if o.home_dir.is_empty() {
@@ -454,20 +469,20 @@ fn resolve_path(
         Pochi => o.home(".pochi/config.jsonc"),
         Omp => present(o.omp_agent_dir).map_or_else(
             || o.home(".omp/agent/mcp.json"),
-            |root| format!("{root}/mcp.json"),
+            |root| join(root, "mcp.json"),
         ),
         Agentty => present(o.agentty_mcp_config)
-            .map_or_else(|| o.home(".agentty/mcp.json"), str::to_owned),
+            .map_or_else(|| o.home(".agentty/mcp.json"), OsStr::to_owned),
     };
     Ok(Some(path))
 }
 
-fn marker_path(id: AgentClientId, o: &ResolveOptions<'_>) -> Option<String> {
+fn marker_path(id: AgentClientId, o: &ResolveOptions<'_>) -> Option<OsString> {
     use AgentClientId::*;
     Some(match id {
         Qoder => o.home(".qoder"),
         Kimi => present(o.kimi_code_home)
-            .map_or_else(|| o.home(".kimi-code"), str::to_owned),
+            .map_or_else(|| o.home(".kimi-code"), OsStr::to_owned),
         GitlabDuo => o.glab(""),
         RovoDev => o.home(".rovodev"),
         Amp => o.home(".config/amp"),
@@ -478,7 +493,7 @@ fn marker_path(id: AgentClientId, o: &ResolveOptions<'_>) -> Option<String> {
         IbmBobIde => o.home(".bob/mcp.json"),
         Pochi => o.home(".pochi"),
         Omp => present(o.omp_agent_dir)
-            .map_or_else(|| o.home(".omp/agent"), str::to_owned),
+            .map_or_else(|| o.home(".omp/agent"), OsStr::to_owned),
         Pi => o.home(".pi/agent"),
         Agentty => o.home(".agentty"),
         _ => return None,
@@ -486,7 +501,7 @@ fn marker_path(id: AgentClientId, o: &ResolveOptions<'_>) -> Option<String> {
 }
 
 fn resolved_exists(id: AgentClientId, options: &ResolveOptions<'_>) -> bool {
-    agent_client_resolve_path(id, options)
+    agent_client_resolve_path_native(id, options)
         .ok()
         .flatten()
         .is_some_and(|path| {
@@ -533,6 +548,14 @@ pub fn agent_client_install_mcp(
     config_path: &str,
     binary_path: &str,
 ) -> AgentEdit {
+    agent_client_install_mcp_path(id, config_path.as_ref(), binary_path)
+}
+
+pub fn agent_client_install_mcp_path(
+    id: AgentClientId,
+    config_path: &OsStr,
+    binary_path: &str,
+) -> AgentEdit {
     super::registry_edit::edit(id, config_path, binary_path, false)
 }
 
@@ -541,44 +564,55 @@ pub fn agent_client_remove_mcp(
     config_path: &str,
     binary_path: &str,
 ) -> AgentEdit {
+    agent_client_remove_mcp_path(id, config_path.as_ref(), binary_path)
+}
+
+pub fn agent_client_remove_mcp_path(
+    id: AgentClientId,
+    config_path: &OsStr,
+    binary_path: &str,
+) -> AgentEdit {
     super::registry_edit::edit(id, config_path, binary_path, true)
 }
 
 fn normalize_absolute(
-    input: &str,
+    input: &[u8],
     windows: bool,
-) -> Result<String, ResolveError> {
-    let input = if windows {
-        input.replace('\\', "/")
-    } else {
-        input.to_owned()
-    };
-    let (prefix, rest, unc) = if windows {
-        let bytes = input.as_bytes();
-        if bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && bytes.get(1..3) == Some(b":/")
+) -> Result<Vec<u8>, ResolveError> {
+    let mut input = input.to_vec();
+    if windows {
+        for byte in &mut input {
+            if *byte == b'\\' {
+                *byte = b'/';
+            }
+        }
+    }
+    let (mut prefix, rest, unc) = if windows {
+        if input.first().is_some_and(u8::is_ascii_alphabetic)
+            && input.get(1..3) == Some(b":/")
         {
             (input[..3].to_ascii_uppercase(), &input[3..], false)
-        } else if let Some(rest) = input.strip_prefix("//") {
-            ("//".to_owned(), rest, true)
+        } else if let Some(rest) = input.strip_prefix(b"//") {
+            (b"//".to_vec(), rest, true)
         } else {
             return Err(ResolveError);
         }
     } else {
         (
-            "/".to_owned(),
-            input.strip_prefix('/').ok_or(ResolveError)?,
+            b"/".to_vec(),
+            input.strip_prefix(b"/").ok_or(ResolveError)?,
             false,
         )
     };
     let mut parts = Vec::new();
     for component in rest
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
+        .split(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty() && *part != b".")
     {
-        if component == ".."
+        if component == b".."
             || (windows
-                && (component.ends_with(['.', ' ']) || component.contains(':')))
+                && (matches!(component.last(), Some(b'.' | b' '))
+                    || component.contains(&b':')))
         {
             return Err(ResolveError);
         }
@@ -587,7 +621,8 @@ fn normalize_absolute(
     if unc && parts.len() < 2 {
         return Err(ResolveError);
     }
-    Ok(prefix + &parts.join("/"))
+    prefix.extend_from_slice(&parts.join(&b'/'));
+    Ok(prefix)
 }
 
 pub(super) fn trim_scalar(value: &str) -> &str {
@@ -603,9 +638,9 @@ pub(super) fn trim_scalar(value: &str) -> &str {
 }
 
 fn rovo_override(
-    config: &str,
+    config: &OsStr,
     options: &ResolveOptions<'_>,
-) -> Result<Option<String>, ResolveError> {
+) -> Result<Option<OsString>, ResolveError> {
     use std::io::Read;
     let Ok(file) = std::fs::File::open(config) else {
         return Ok(None);
@@ -641,9 +676,11 @@ fn rovo_override(
             {
                 return Err(ResolveError);
             }
-            let value = trim_scalar(
-                std::str::from_utf8(value).map_err(|_| ResolveError)?,
-            );
+            let value = value.trim_ascii();
+            let value = match value {
+                [b'"', body @ .., b'"'] | [b'\'', body @ .., b'\''] => body,
+                _ => value,
+            };
             if value.is_empty() {
                 return Err(ResolveError);
             }
@@ -653,18 +690,20 @@ fn rovo_override(
     let Some(value) = found else {
         return Ok(None);
     };
-    let expanded = if let Some(rest) = value.strip_prefix("~/").or_else(|| {
+    let expanded = if let Some(rest) = value.strip_prefix(b"~/").or_else(|| {
         options
             .is_windows
-            .then(|| value.strip_prefix("~\\"))
+            .then(|| value.strip_prefix(b"~\\"))
             .flatten()
     }) {
-        format!("{}/{rest}", options.home_dir)
+        [options.home_dir.as_bytes(), b"/", rest].concat()
     } else {
         value.to_owned()
     };
-    let root =
-        normalize_absolute(&options.home(".rovodev"), options.is_windows)?;
+    let root = normalize_absolute(
+        options.home(".rovodev").as_encoded_bytes(),
+        options.is_windows,
+    )?;
     let target = normalize_absolute(&expanded, options.is_windows)?;
     let prefix_matches = target.get(..root.len()).is_some_and(|prefix| {
         if options.is_windows {
@@ -674,12 +713,15 @@ fn rovo_override(
         }
     });
     if !prefix_matches
-        || target.as_bytes().get(root.len()) != Some(&b'/')
+        || target.get(root.len()) != Some(&b'/')
         || target.len() <= root.len() + 1
     {
         return Err(ResolveError);
     }
-    Ok(Some(target))
+    super::detection::os_path(target)
+        .map(std::path::PathBuf::into_os_string)
+        .map(Some)
+        .ok_or(ResolveError)
 }
 
 #[cfg(test)]
@@ -787,7 +829,7 @@ mod tests {
             agent_client_resolve_path(AgentClientId::RooCode, &options),
             Ok(None)
         );
-        options.roo_config_path = Some("/home/test/roo.json");
+        options.roo_config_path = Some("/home/test/roo.json".as_ref());
         assert_eq!(
             agent_client_resolve_path(AgentClientId::RooCode, &options),
             Ok(Some("/home/test/roo.json".into()))

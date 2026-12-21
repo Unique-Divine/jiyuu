@@ -400,7 +400,7 @@ pub fn cline_root_dir(home_dir: &str) -> String {
     bounded(format!("{home_dir}/.cline")).unwrap_or_default()
 }
 
-fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
+pub(super) fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -410,6 +410,15 @@ fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
     {
         String::from_utf8(bytes).ok().map(Into::into)
     }
+}
+
+pub fn expand_user_path_native(
+    home: &str,
+    value: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    raw::expand_user_path(home.as_bytes(), value.as_encoded_bytes())
+        .and_then(os_path)
+        .map(std::path::PathBuf::into_os_string)
 }
 
 pub fn claude_user_path(

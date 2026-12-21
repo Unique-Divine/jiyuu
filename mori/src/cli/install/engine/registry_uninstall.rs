@@ -1,7 +1,7 @@
 //! Uninstall of the registry clients: the MCP entry by profile, then each
 //! client's durable context.
 
-use super::{RegistryContext, profile_set, resolve_path};
+use super::{RegistryContext, profile_set, profile_set_path, resolve_path};
 use crate::client_config::{AgentEdit, LegacyVerifyAgent};
 use crate::clients::{
     AgentClientId, CAP_MCP, GraphDialect, agent_client_at,
@@ -167,25 +167,30 @@ impl Engine<'_> {
         registry: &RegistryContext,
         dry_run: bool,
     ) {
-        let kimi_home = registry.kimi_home();
-        let instructions_path = format!("{kimi_home}/AGENTS.md");
-        let skills_dir = format!("{kimi_home}/skills");
-        let config_path = format!("{kimi_home}/config.toml");
-        if !dry_run && hooks::remove_kimi_context_hook(&config_path).is_err() {
+        let kimi_home = std::path::PathBuf::from(registry.kimi_home());
+        let instructions_path =
+            crate::install::engine::append_path(&kimi_home, "AGENTS.md");
+        let skills_dir =
+            crate::install::engine::append_path(&kimi_home, "skills");
+        let config_path =
+            crate::install::engine::append_path(&kimi_home, "config.toml");
+        if !dry_run
+            && hooks::remove_kimi_context_hook_path(&config_path).is_err()
+        {
             self.record_error(
                 true,
                 "Kimi Code CLI",
                 "prompt_hook_uninstall",
-                &config_path,
+                &config_path.to_string_lossy(),
             );
         }
         say!(self, "  hook: removed managed UserPromptSubmit entry");
-        self.uninstall_managed_agent_instructions(
+        self.uninstall_managed_agent_instructions_path(
             "Kimi Code CLI",
             &instructions_path,
             dry_run,
         );
-        self.uninstall_agent_skill("Kimi Code CLI", &skills_dir, dry_run);
+        self.uninstall_agent_skill_path("Kimi Code CLI", &skills_dir, dry_run);
     }
 
     /// `uninstall_rovo_durable_context`.
@@ -298,17 +303,22 @@ impl Engine<'_> {
         registry: &RegistryContext,
         dry_run: bool,
     ) {
-        let Some(agent_dir) = registry.omp_dir() else {
+        let Some(agent_dir) = registry.omp_dir().map(std::path::PathBuf::from)
+        else {
             self.record_error(true, "Oh My Pi (omp)", "context_resolve", "omp");
             return;
         };
-        let skills_dir = format!("{agent_dir}/skills");
-        let agent_path = format!("{agent_dir}/agents/codebase-memory.md");
-        self.uninstall_agent_skill("Oh My Pi (omp)", &skills_dir, dry_run);
+        let skills_dir =
+            crate::install::engine::append_path(&agent_dir, "skills");
+        let agent_path = crate::install::engine::append_path(
+            &agent_dir,
+            "agents/codebase-memory.md",
+        );
+        self.uninstall_agent_skill_path("Oh My Pi (omp)", &skills_dir, dry_run);
         self.uninstall_tiered_agent_profiles(
-            profile_set(
+            profile_set_path(
                 "Oh My Pi (omp)",
-                &agent_path,
+                agent_path.as_os_str(),
                 None,
                 LegacyVerifyAgent::Omp,
                 GraphDialect::Omp,
@@ -346,7 +356,8 @@ impl Engine<'_> {
             if profile.capabilities & CAP_MCP != 0 {
                 match (resolve_path(profile, &options), profile.remove_mcp) {
                     (Some(path), Some(remove_mcp)) => {
-                        config_resolved = true;
+                        config_resolved = path.to_str().is_some();
+                        let display = path.to_string_lossy();
                         let edit_result = if dry_run {
                             AgentEdit::Ok
                         } else {
@@ -355,22 +366,22 @@ impl Engine<'_> {
                         if edit_result == AgentEdit::Foreign {
                             say!(
                                 self,
-                                "  mcp: preserved modified or foreign entry in {path}"
+                                "  mcp: preserved modified or foreign entry in {display}"
                             );
                         } else if edit_result != AgentEdit::Ok {
                             self.record_error(
                                 true,
                                 profile.display_name,
                                 "mcp_uninstall",
-                                &path,
+                                &display,
                             );
                         } else {
                             say!(
                                 self,
-                                "  mcp: removed canonical entry from {path}"
+                                "  mcp: removed canonical entry from {display}"
                             );
                         }
-                        config_path = path;
+                        config_path = path.into_string().unwrap_or_default();
                     }
                     _ => self.record_error(
                         true,

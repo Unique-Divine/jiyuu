@@ -245,8 +245,16 @@ pub(in crate::install) fn text_migrate_owned_document(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_migrate_owned_document_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_migrate_owned_document_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::migrate(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
         None,
@@ -259,8 +267,16 @@ pub(in crate::install) fn text_remove_owned_document_any(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_remove_owned_document_any_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_remove_owned_document_any_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::remove_document(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
     ))

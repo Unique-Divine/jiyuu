@@ -45,7 +45,10 @@ fn is_real_directory(path: &Path) -> bool {
 /// was removed, or would be in a dry run. Legacy cleanup never deletes a tree
 /// it cannot prove it owns.
 pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
-    let path = Path::new(path);
+    remove_empty_directory_path(Path::new(path), dry_run)
+}
+
+fn remove_empty_directory_path(path: &Path, dry_run: bool) -> bool {
     if !is_real_directory(path) {
         return false;
     }
@@ -58,16 +61,24 @@ pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
 /// `cbm_install_skills`: the number of skills written, or that a dry run
 /// would write. An existing `SKILL.md` is kept unless `force` is set.
 pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
+    install_skills_path(Path::new(skills_dir), force, dry_run)
+}
+
+pub fn install_skills_path(
+    skills_dir: &Path,
+    force: bool,
+    dry_run: bool,
+) -> usize {
     // Historical files may have been customized, so only empty old
     // directories go.
     for old in OLD_SKILL_NAMES {
-        remove_empty_directory(&format!("{skills_dir}/{old}"), dry_run);
+        remove_empty_directory_path(&skills_dir.join(old), dry_run);
     }
 
     let mut count = 0;
     for skill in &SKILLS {
-        let skill_path = format!("{skills_dir}/{}", skill.name);
-        let file_path = format!("{skill_path}/SKILL.md");
+        let skill_path = skills_dir.join(skill.name);
+        let file_path = skill_path.join("SKILL.md");
         let blocked = {
             #[cfg(not(windows))]
             let state = fs::symlink_metadata(&skill_path);
@@ -82,18 +93,19 @@ pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
             count += 1;
             continue;
         }
-        if !mkdirp(&skill_path, DIR_PERMS) {
+        if !mkdirp_path(skill_path.as_os_str(), DIR_PERMS) {
             continue;
         }
-        let written = text_edit::config_path(file_path.as_bytes())
-            .and_then(|path| {
-                text_edit::write_document(
-                    path,
-                    skill.content.as_bytes(),
-                    Write::Overwrite,
-                )
-            })
-            .is_ok();
+        let written =
+            text_edit::config_path(file_path.as_os_str().as_encoded_bytes())
+                .and_then(|path| {
+                    text_edit::write_document(
+                        path,
+                        skill.content.as_bytes(),
+                        Write::Overwrite,
+                    )
+                })
+                .is_ok();
         count += usize::from(written);
     }
     count
@@ -102,24 +114,31 @@ pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
 /// `cbm_remove_skills`: the number of skills removed. A `SKILL.md` whose
 /// content differs from the current skill is left in place.
 pub fn remove_skills(skills_dir: &str, dry_run: bool) -> usize {
+    remove_skills_path(Path::new(skills_dir), dry_run)
+}
+
+pub fn remove_skills_path(skills_dir: &Path, dry_run: bool) -> usize {
     let mut count = 0;
     for skill in &SKILLS {
-        let skill_path = format!("{skills_dir}/{}", skill.name);
-        let file_path = format!("{skill_path}/SKILL.md");
-        if !is_real_directory(Path::new(&skill_path))
-            || fs::metadata(&file_path).is_err()
-        {
+        let skill_path = skills_dir.join(skill.name);
+        let file_path = skill_path.join("SKILL.md");
+        if !is_real_directory(&skill_path) || fs::metadata(&file_path).is_err() {
             continue;
         }
         if dry_run {
             count += 1;
             continue;
         }
-        let removed = text_edit::config_path(file_path.as_bytes())
-            .and_then(|path| {
-                text_edit::remove_document(path, skill.content.as_bytes(), &[])
-            })
-            .is_ok_and(|ownership| ownership == Ownership::Owned);
+        let removed =
+            text_edit::config_path(file_path.as_os_str().as_encoded_bytes())
+                .and_then(|path| {
+                    text_edit::remove_document(
+                        path,
+                        skill.content.as_bytes(),
+                        &[],
+                    )
+                })
+                .is_ok_and(|ownership| ownership == Ownership::Owned);
         if removed {
             // Fails, as intended, while user files remain.
             let _ = fs::remove_dir(&skill_path);

@@ -54,7 +54,24 @@ fn text(bytes: &[u8], allow_bom: bool) -> io::Result<&str> {
 
 /// A config file path as every entry point accepts it.
 pub(crate) fn config_path(value: &[u8]) -> io::Result<&Path> {
-    Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
+    if value.is_empty() || value.len() > MAX_PATH_BYTES || value.contains(&b'\n')
+    {
+        return Err(invalid("invalid path"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // File names can contain arbitrary bytes. Validate the Unicode
+        // portions for the same control characters the text editor rejects.
+        for chunk in value.utf8_chunks() {
+            text(chunk.valid().as_bytes(), false)?;
+        }
+        Ok(Path::new(std::ffi::OsStr::from_bytes(value)))
+    }
+    #[cfg(windows)]
+    {
+        Ok(Path::new(single_line(value, MAX_PATH_BYTES)?))
+    }
 }
 
 fn single_line(bytes: &[u8], limit: usize) -> io::Result<&str> {

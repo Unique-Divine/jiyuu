@@ -2,6 +2,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::path::Path;
 
 use crate::{config_toml_edit, config_yaml_edit};
 
@@ -17,6 +18,13 @@ pub fn upsert_kimi_context_hook(
     config_path: &str,
     binary_path: &str,
 ) -> HookResult {
+    upsert_kimi_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn upsert_kimi_context_hook_path(
+    config_path: &Path,
+    binary_path: &str,
+) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "kimi")?;
     let escaped = config_toml_edit::escape_basic_string(&command, BUF_8K)
         .map_err(|_| HookError)?;
@@ -26,15 +34,24 @@ pub fn upsert_kimi_context_hook(
 
 /// Remove the managed block. Foreign tables found between the markers stay.
 pub fn remove_kimi_context_hook(config_path: &str) -> HookResult {
+    remove_kimi_context_hook_path(Path::new(config_path))
+}
+
+pub fn remove_kimi_context_hook_path(config_path: &Path) -> HookResult {
     managed_block(config_path, "[[hooks]]\n", false)
 }
 
-fn managed_block(config_path: &str, body: &str, install: bool) -> HookResult {
+fn managed_block(config_path: &Path, body: &str, install: bool) -> HookResult {
     let (begin, end) = (KIMI_HOOK_BEGIN, KIMI_HOOK_END);
     if install {
-        config_toml_edit::upsert_managed_block(config_path, begin, end, body)
+        config_toml_edit::upsert_managed_block_path(
+            config_path,
+            begin,
+            end,
+            body,
+        )
     } else {
-        config_toml_edit::remove_managed_block_owned(
+        config_toml_edit::remove_managed_block_owned_path(
             config_path,
             begin,
             end,

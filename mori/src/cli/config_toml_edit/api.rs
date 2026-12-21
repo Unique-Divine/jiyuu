@@ -165,7 +165,16 @@ pub(crate) fn remove_managed_block_owned(
     end: &str,
     owned: &str,
 ) -> Result<()> {
-    managed_edit(Path::new(path), begin, end, Some(owned), false)
+    remove_managed_block_owned_path(Path::new(path), begin, end, owned)
+}
+
+pub(crate) fn remove_managed_block_owned_path(
+    path: &Path,
+    begin: &str,
+    end: &str,
+    owned: &str,
+) -> Result<()> {
+    managed_edit(path, begin, end, Some(owned), false)
 }
 
 /// Remove an unmarked `[table]` that an older release wrote.

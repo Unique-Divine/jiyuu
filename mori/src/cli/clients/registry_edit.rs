@@ -1,5 +1,5 @@
 //! Ownership checks use the same snapshot passed to the conditional editors.
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 
 use crate::config_json_like;
 use crate::config_text_edit::{self as text, Write};
@@ -186,14 +186,14 @@ fn continue_edit(
 
 pub(super) fn edit(
     id: AgentClientId,
-    path: &str,
+    path: &OsStr,
     binary: &str,
     remove: bool,
 ) -> AgentEdit {
     if path.is_empty() || binary.is_empty() || binary.contains('\0') {
         return AgentEdit::Error;
     }
-    let Ok(path) = CString::new(path) else {
+    let Ok(path) = CString::new(path.as_encoded_bytes()) else {
         return AgentEdit::Error;
     };
     match id {

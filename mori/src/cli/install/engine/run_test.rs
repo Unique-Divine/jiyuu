@@ -305,3 +305,58 @@ fn mori_install_registers_non_utf8_client_directories() {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn registry_env_paths_preserve_non_utf8_bytes_in_durable_context() {
+    use std::path::PathBuf;
+    isolated(
+        &[
+            ("KIMI_CODE_HOME", "{home}/kimi-\u{fffd}"),
+            ("PI_CODING_AGENT_DIR", "{home}/omp-\u{fffd}"),
+            ("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}"),
+        ],
+        |home| {
+            let kimi =
+                PathBuf::from(std::env::var_os("KIMI_CODE_HOME").unwrap());
+            let omp =
+                PathBuf::from(std::env::var_os("PI_CODING_AGENT_DIR").unwrap());
+            let xdg =
+                PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+            let gitlab = xdg.join("gitlab/duo");
+            for dir in [&kimi, &omp, &gitlab] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            let configs = [
+                kimi.join("mcp.json"),
+                omp.join("mcp.json"),
+                gitlab.join("mcp.json"),
+            ];
+            for config in &configs {
+                assert!(
+                    std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+            for file in [
+                kimi.join("AGENTS.md"),
+                kimi.join("config.toml"),
+                omp.join("agents/codebase-memory.md"),
+            ] {
+                assert!(file.is_file(), "{file:?}");
+            }
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for config in &configs {
+                assert!(
+                    !std::fs::read_to_string(config).unwrap().contains(binary),
+                    "{config:?}"
+                );
+            }
+            assert!(!std::path::Path::new(home).join(".kimi-code").exists());
+        },
+    );
+}

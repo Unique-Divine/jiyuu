@@ -51,9 +51,9 @@ fn agent_clients_resolve_documented_paths_and_precedence() {
     assert_eq!(resolve(Qoder, &o), "/home/tester/.qoder/settings.json");
     assert_eq!(resolve(Kimi, &o), "/home/tester/.kimi-code/mcp.json");
     assert_eq!(resolve(GitlabDuo, &o), "/home/tester/.gitlab/duo/mcp.json");
-    o.kimi_code_home = Some("/opt/kimi home");
-    o.glab_config_dir = Some("/opt/gitlab");
-    o.xdg_config_home = Some("/xdg");
+    o.kimi_code_home = Some("/opt/kimi home".as_ref());
+    o.glab_config_dir = Some("/opt/gitlab".as_ref());
+    o.xdg_config_home = Some("/xdg".as_ref());
     assert_eq!(resolve(Kimi, &o), "/opt/kimi home/mcp.json");
     assert_eq!(resolve(GitlabDuo, &o), "/opt/gitlab/duo/mcp.json");
     o.glab_config_dir = None;
@@ -64,7 +64,7 @@ fn agent_clients_resolve_documented_paths_and_precedence() {
     );
     assert_eq!(resolve(Devin, &o), "/home/tester/.config/devin/config.json");
     o.is_windows = true;
-    o.appdata_dir = Some("/roaming");
+    o.appdata_dir = Some("/roaming".as_ref());
     assert_eq!(resolve(Devin, &o), "/roaming/devin/config.json");
 }
 
@@ -120,7 +120,10 @@ fn agent_clients_next_wave_metadata_matches_supported_surfaces() {
 #[test]
 fn agent_clients_rovo_compatibility_prefers_existing_documented_filename() {
     let paths = RefCell::new(vec!["/home/tester/.rovodev/mcp_config.json"]);
-    let probe = |path: &str| paths.borrow().contains(&path);
+    let probe = |path: &std::ffi::OsStr| {
+        path.to_str()
+            .is_some_and(|path| paths.borrow().contains(&path))
+    };
     let o = ResolveOptions {
         path_exists: Some(&probe),
         ..options()
@@ -142,7 +145,11 @@ fn agent_clients_resolve_rovo_override_and_conditional_paths() {
     let safe = format!("{home}/.rovodev/custom/rovo mcp.json");
     fs::write(&config, format!("mcp:\n  mcpConfigPath: \"{safe}\"\n")).unwrap();
     let paths = RefCell::new(vec![config.as_str()]);
-    let probe = |value: &str| paths.borrow().contains(&value);
+    let probe = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .is_some_and(|value| paths.borrow().contains(&value))
+    };
     let mut o = ResolveOptions {
         home_dir: &home,
         is_windows: cfg!(windows),
@@ -156,11 +163,29 @@ fn agent_clients_resolve_rovo_override_and_conditional_paths() {
     );
     fs::write(&config, raw).unwrap();
     assert_eq!(resolve(RovoDev, &o), safe);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(
+            &config,
+            b"mcp:\n  mcpConfigPath: ~/.rovodev/mcp-\xff.json\n",
+        )
+        .unwrap();
+        let raw = agent_client_resolve_path_native(RovoDev, &o)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            raw.as_bytes(),
+            [home.as_bytes(), b"/.rovodev/mcp-\xff.json"].concat()
+        );
+        fs::write(&config, format!("mcp:\n  mcpConfigPath: \"{safe}\"\n"))
+            .unwrap();
+    }
     assert_eq!(agent_client_resolve_path(Continue, &o), Ok(None));
-    o.continue_config_path = Some(&config);
+    o.continue_config_path = Some(config.as_ref());
     assert_eq!(resolve(Continue, &o), config);
     assert_eq!(agent_client_resolve_path(Trae, &o), Ok(None));
-    o.trae_config_path = Some("/missing/trae.json");
+    o.trae_config_path = Some("/missing/trae.json".as_ref());
     assert_eq!(agent_client_resolve_path(Trae, &o), Ok(None));
     paths.borrow_mut().push("/missing/trae.json");
     assert_eq!(resolve(Trae, &o), "/missing/trae.json");
@@ -235,7 +260,7 @@ fn agent_clients_detect_installed_client_directories_before_mcp_exists() {
         (Pi, "/home/tester/.pi/agent"),
     ] {
         assert!(!agent_client_detect(id, &options()));
-        let probe = |value: &str| value == path;
+        let probe = |value: &std::ffi::OsStr| value == path;
         let o = ResolveOptions {
             path_exists: Some(&probe),
             ..options()
@@ -258,7 +283,11 @@ fn agent_clients_marker_detection_remains_fail_closed_for_conditional_clients() 
 #[test]
 fn agent_clients_amazon_q_prefers_current_then_existing_legacy_config() {
     let paths = RefCell::new(Vec::new());
-    let probe = |value: &str| paths.borrow().contains(&value);
+    let probe = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .is_some_and(|value| paths.borrow().contains(&value))
+    };
     let o = ResolveOptions {
         path_exists: Some(&probe),
         ..options()
@@ -280,7 +309,11 @@ fn agent_clients_amazon_q_prefers_current_then_existing_legacy_config() {
 #[test]
 fn agent_clients_codebuddy_bob_and_pochi_use_documented_global_paths() {
     let paths = RefCell::new(Vec::new());
-    let probe = |value: &str| paths.borrow().contains(&value);
+    let probe = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .is_some_and(|value| paths.borrow().contains(&value))
+    };
     let o = ResolveOptions {
         path_exists: Some(&probe),
         ..options()
@@ -329,9 +362,9 @@ fn agent_clients_cody_is_opt_in_and_requires_explicit_existing_settings() {
     };
     assert_eq!(agent_client_resolve_path(SourcegraphCody, &o), Ok(None));
     assert!(!agent_client_detect(SourcegraphCody, &o));
-    o.cody_config_path = Some(path);
+    o.cody_config_path = Some(path.as_ref());
     assert!(!agent_client_detect(SourcegraphCody, &o));
-    let probe = |value: &str| value == path;
+    let probe = |value: &std::ffi::OsStr| value == path;
     o.path_exists = Some(&probe);
     assert_eq!(resolve(SourcegraphCody, &o), path);
     assert!(agent_client_detect(SourcegraphCody, &o));
@@ -341,7 +374,7 @@ fn agent_clients_cody_is_opt_in_and_requires_explicit_existing_settings() {
 fn agent_clients_omp_resolves_to_injected_agent_dir_when_provided() {
     let mut o = options();
     assert_eq!(resolve(Omp, &o), "/home/tester/.omp/agent/mcp.json");
-    o.omp_agent_dir = Some("/custom/agent");
+    o.omp_agent_dir = Some("/custom/agent".as_ref());
     assert_eq!(resolve(Omp, &o), "/custom/agent/mcp.json");
     assert_eq!(agent_client_by_id(Omp).capabilities & CAP_INSTRUCTIONS, 0);
 }
@@ -372,7 +405,7 @@ fn agent_clients_registry_callbacks_apply_the_selected_schema() {
         let path = fixture.file("{\"keep\":true}\n");
         let profile = agent_client_by_id(id);
         assert_eq!(
-            profile.install_mcp.unwrap()(id, &path, "/usr/bin/cbm"),
+            profile.install_mcp.unwrap()(id, path.as_ref(), "/usr/bin/cbm"),
             AgentEdit::Ok
         );
         let installed = fs::read_to_string(&path).unwrap();
@@ -380,17 +413,17 @@ fn agent_clients_registry_callbacks_apply_the_selected_schema() {
         assert!(installed.contains("\"codebase-memory-mcp\""));
         assert!(installed.contains("/usr/bin/cbm"));
         assert_eq!(
-            profile.install_mcp.unwrap()(id, &path, "/usr/bin/cbm"),
+            profile.install_mcp.unwrap()(id, path.as_ref(), "/usr/bin/cbm"),
             AgentEdit::Ok
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), installed);
         assert_eq!(
-            profile.remove_mcp.unwrap()(id, &path, "/usr/bin/other"),
+            profile.remove_mcp.unwrap()(id, path.as_ref(), "/usr/bin/other"),
             AgentEdit::Foreign
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), installed);
         assert_eq!(
-            profile.remove_mcp.unwrap()(id, &path, "/usr/bin/cbm"),
+            profile.remove_mcp.unwrap()(id, path.as_ref(), "/usr/bin/cbm"),
             AgentEdit::Ok
         );
         assert!(

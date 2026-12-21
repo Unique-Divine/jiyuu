@@ -284,28 +284,37 @@ impl<'a> Engine<'a> {
         instructions_path: &str,
         dry_run: bool,
     ) {
+        self.install_managed_agent_instructions_path(
+            label,
+            std::path::Path::new(instructions_path),
+            dry_run,
+        )
+    }
+
+    pub(super) fn install_managed_agent_instructions_path(
+        &mut self,
+        label: &str,
+        instructions_path: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let display = instructions_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "instructions", instructions_path);
+            self.plan_record(label, "instructions", &display);
             return;
         }
         let mut installed = true;
         if !dry_run
-            && (!prepare_config_parent(instructions_path)
-                || client_config::upsert_instructions(
+            && (!prepare_config_parent_os(instructions_path.as_os_str())
+                || client_config::upsert_instructions_path(
                     instructions_path,
                     client_config::AGENT_INSTRUCTIONS,
                 ) != AgentEdit::Ok)
         {
             installed = false;
-            self.record_error(
-                false,
-                label,
-                "instructions_install",
-                instructions_path,
-            );
+            self.record_error(false, label, "instructions_install", &display);
         }
         if installed {
-            say!(self, "  instructions: {instructions_path}");
+            say!(self, "  instructions: {display}");
         }
     }
 
@@ -317,18 +326,34 @@ impl<'a> Engine<'a> {
         force: bool,
         dry_run: bool,
     ) {
-        let Some(skill_path) =
-            fit(format!("{skills_dir}/codebase-memory/SKILL.md"), BUF_1K)
-        else {
+        self.install_agent_skill_path(
+            label,
+            std::path::Path::new(skills_dir),
+            force,
+            dry_run,
+        )
+    }
+
+    pub(super) fn install_agent_skill_path(
+        &mut self,
+        label: &str,
+        skills_dir: &std::path::Path,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let mut skill_path = skills_dir.as_os_str().to_owned();
+        skill_path.push("/codebase-memory/SKILL.md");
+        if skill_path.len() >= BUF_1K {
             return;
-        };
+        }
+        let display = skill_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "skill", &skill_path);
+            self.plan_record(label, "skill", &display);
             return;
         }
         let installed =
-            client_config::install_skills(skills_dir, force, dry_run);
-        say!(self, "  skill: {skill_path} ({installed} installed)");
+            client_config::install_skills_path(skills_dir, force, dry_run);
+        say!(self, "  skill: {display} ({installed} installed)");
     }
 
     /// `install_generated_client_extension`: write a generated extension
@@ -448,6 +473,16 @@ fn describe_target(path: &str) -> String {
         format!(" (target: {kind}, {} bytes)", info.len())
     };
     cut(&text, 160)
+}
+
+pub(super) fn append_path(
+    base: &std::path::Path,
+    suffix: &str,
+) -> std::path::PathBuf {
+    let mut path = base.as_os_str().to_owned();
+    path.push("/");
+    path.push(suffix);
+    path.into()
 }
 
 /// `prepare_config_parent`: create the parent directory of a config file,

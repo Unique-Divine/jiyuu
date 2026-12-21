@@ -25,7 +25,7 @@ fn profiles<'a>(
 ) -> ProfileSet<'a> {
     ProfileSet {
         label,
-        verify_path,
+        verify_path: verify_path.as_ref(),
         binary_path,
         legacy_verify_content: Some(legacy_verify_agent_content(agent)),
         dialect,
