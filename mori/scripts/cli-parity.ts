@@ -178,6 +178,10 @@ export function normalize(text: string, ctx: NormalizeContext): string {
     "mori update [--dry-run]\n                                      Upgrade Mori through mise",
     "mori update       Print the upgrade steps (mise and mori/v* releases)",
   )
+  out = out.replace(
+    "mise does not manage this Mori binary, so `mori update` cannot upgrade it.",
+    "mori update does not download or replace binaries.",
+  )
   return out
 }
 
@@ -357,26 +361,25 @@ export function invocations(repo: string, project: string): Invocation[] {
       name: "update",
       args: ["update"],
       env: { PATH: `${SIDE_TOKEN}/home/bin` },
-      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+      expect: { exit: 1, stderr: ["mise install"] },
     },
     {
+      // No mise on PATH: the dry run makes the same ownership decision.
       name: "update --dry-run",
       scope: "update",
       args: ["update", "--dry-run"],
-      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
-      rustExpect: {
-        exit: 0,
-        stdout: [
-          "mise upgrade --no-prune github:Unique-Divine/jiyuu",
-          "daemon stop",
-        ],
-      },
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
+      expect: { exit: 1, stderr: ["mise install"] },
     },
     {
       name: "update --help",
       scope: "update",
       args: ["update", "--help"],
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+      rustExpect: {
+        exit: 0,
+        stdout: ["Usage: mori update [--dry-run]", "mise upgrade --no-prune"],
+      },
     },
     {
       name: "config list",

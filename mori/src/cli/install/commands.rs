@@ -135,9 +135,13 @@ fn register_clients(
     Ok((any, ok))
 }
 
-pub(super) fn update_fallback(err: &mut impl Write) -> io::Result<i32> {
+/// The manual upgrade steps, after the reason `mori update` did not run.
+pub(super) fn update_fallback(
+    reason: &str,
+    err: &mut impl Write,
+) -> io::Result<i32> {
+    writeln!(err, "{reason}\n")?;
     err.write_all(concat!(
-        "mori update does not download or replace binaries.\n\n",
         "Mori installs and upgrades through mise and the mori/v* releases of\n",
         "Unique-Divine/jiyuu. Bump the version in ~/.config/mise/config.toml:\n\n",
         "  \"github:Unique-Divine/jiyuu\" = { version = \"<x.y.z>\", version_prefix = \"mori/v\" }\n\n",
@@ -280,7 +284,9 @@ mod tests {
     #[test]
     fn update_reports_mise_and_fails() {
         let mut err = Vec::new();
-        assert_eq!(update_fallback(&mut err).unwrap(), 1);
-        assert!(String::from_utf8(err).unwrap().contains("mise install\n"));
+        assert_eq!(update_fallback("why", &mut err).unwrap(), 1);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.starts_with("why\n\nMori installs"), "{err}");
+        assert!(err.contains("mise install\n"));
     }
 }

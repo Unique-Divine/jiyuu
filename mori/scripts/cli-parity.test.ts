@@ -70,6 +70,7 @@ if [ "$#" -eq 0 ]; then
 fi
 if [ "$1" = update ]; then
   echo 'does not download or replace binaries' >&2
+  echo '  mise install' >&2
   exit 1
 fi
 if [ "$1" = config ]; then
@@ -310,14 +311,14 @@ describe("runParity with stand-in binaries", () => {
     })
   })
 
-  test("update dry-run checks both sides despite the accepted output difference", async () => {
+  test("update help checks both sides despite the accepted output difference", async () => {
     await withDir(async (dir) => {
       const opts = await setup(dir)
       const cases: typeof invocations = (repo, project) =>
-        invocations(repo, project).filter((inv) => inv.name === "update --dry-run")
+        invocations(repo, project).filter((inv) => inv.name === "update --help")
       await writeFile(opts.mori, `#!/bin/sh
+echo 'Usage: mori update [--dry-run]'
 echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
-echo 'mori daemon stop'
 `)
       const matched = await runParity({ ...opts, cases })
       expect(matched.map(passed)).toEqual([true])

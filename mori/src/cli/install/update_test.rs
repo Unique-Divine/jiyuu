@@ -1,23 +1,21 @@
 use super::*;
 
-#[test]
-fn dry_run_never_invokes_a_command() {
-    let mut out = Vec::new();
-    assert_eq!(
-        run(
-            &[b"--dry-run"],
-            Some(Path::new("/old/mori")),
-            None,
-            |_, _| panic!("command ran"),
-            &mut out,
-            &mut Vec::new()
-        )
-        .unwrap(),
-        0
-    );
-    let out = String::from_utf8(out).unwrap();
-    assert!(out.contains("mise upgrade --no-prune"));
-    assert!(out.contains(r#""/old/mori" daemon stop"#));
+fn without_commands(args: &[&[u8]]) -> (i32, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = run(
+        args,
+        Some(Path::new("/old/mori")),
+        None,
+        |_, _| panic!("command ran"),
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    (
+        status,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
 }
 
 #[test]
@@ -25,7 +23,7 @@ fn unidentified_executable_gets_manual_steps() {
     let mut err = Vec::new();
     assert_eq!(
         run(
-            &[],
+            &[b"update"],
             None,
             None,
             |_, _| panic!("command ran"),
@@ -35,25 +33,51 @@ fn unidentified_executable_gets_manual_steps() {
         .unwrap(),
         1
     );
-    assert!(String::from_utf8(err).unwrap().contains("mise install"));
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.starts_with("mise does not manage this Mori binary"));
+    assert!(err.contains("mise install"));
 }
 
 #[test]
-fn unsupported_option_keeps_the_manual_steps() {
-    let mut err = Vec::new();
-    assert_eq!(
-        run(
-            &[b"--help"],
-            Some(Path::new("/old/mori")),
-            None,
-            |_, _| panic!("command ran"),
-            &mut Vec::new(),
-            &mut err
-        )
-        .unwrap(),
-        1
-    );
-    assert!(String::from_utf8(err).unwrap().contains("mise install"));
+fn unsupported_argument_on_either_side_starts_nothing() {
+    let cases: &[(&[&[u8]], &str)] = &[
+        (&[b"--bogus", b"update"], "--bogus"),
+        (&[b"--bogus", b"update", b"--dry-run"], "--bogus"),
+        (&[b"--dry-run", b"update"], "--dry-run"),
+        (&[b"--profile", b"--ui=true", b"update"], "--ui=true"),
+        (&[b"update", b"--dry-run", b"--bogus"], "--bogus"),
+        (&[b"update", b"--profile"], "--profile"),
+        (&[b"update", b"update"], "update"),
+        (&[], ""),
+    ];
+    for (args, named) in cases {
+        let (status, out, err) = without_commands(args);
+        assert_eq!(status, 1, "{args:?}");
+        assert_eq!(out, "", "{args:?}");
+        if !args.is_empty() {
+            assert!(
+                err.starts_with(&format!(
+                    "error: `mori update` does not support argument {named:?}"
+                )),
+                "{args:?}: {err}"
+            );
+        }
+        assert!(err.contains("mise install"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn help_prints_usage_and_starts_nothing() {
+    for args in [
+        &[b"update".as_slice(), b"--help"][..],
+        &[b"update", b"-h"],
+        &[b"--profile", b"update", b"--dry-run", b"--help"],
+    ] {
+        let (status, out, err) = without_commands(args);
+        assert_eq!((status, err.as_str()), (0, ""), "{args:?}");
+        assert!(out.starts_with("Usage: mori update [--dry-run]\n"));
+        assert!(out.contains("mise upgrade --no-prune"));
+    }
 }
 
 #[cfg(unix)]
@@ -87,13 +111,19 @@ fn mise_upgrade_and_handoff() {
             r#"#!/bin/sh
 case "$1" in
 where) read -r version < "$HOME/active"
-       [ "$MODE" != where-fail ] || { echo 'where failed' >&2; exit 7; }
-       printf '%s/installs/jiyuu/%s\n' "$HOME" "$version";;
+       case "$MODE" in
+       where-fail) echo 'where failed' >&2; exit 7;;
+       where-relative) echo installs/jiyuu/1.0;;
+       where-empty) echo;;
+       where-missing) printf '%s/installs/jiyuu/9.9\n' "$HOME";;
+       *) printf '%s/installs/jiyuu/%s\n' "$HOME" "$version";;
+       esac;;
 upgrade) [ "$2" = --no-prune ] && [ "$3" = github:Unique-Divine/jiyuu ] || exit 9
          case "$MODE" in
-         upgrade|stop-fail|stop-spawn) printf '1.1\n' > "$HOME/active";;
+         upgrade|stop-fail|stop-spawn|profile) printf '1.1\n' > "$HOME/active";;
          bad-after) printf 'missing\n' > "$HOME/active";;
          fail) echo 'mise failed' >&2; exit 7;;
+         quiet-fail) exit 7;;
          esac;;
 *) exit 9;;
 esac
@@ -106,11 +136,19 @@ esac
         }
         for (mode, expected, stopped) in [
             ("upgrade", 0, true),
+            ("profile", 0, true),
             ("pin", 0, false),
+            ("dry", 0, false),
+            ("dry-outside", 1, false),
             ("fail", 1, false),
+            ("quiet-fail", 1, false),
             ("outside", 1, false),
             ("where-fail", 1, false),
+            ("where-relative", 1, false),
+            ("where-empty", 1, false),
+            ("where-missing", 1, false),
             ("where-spawn", 1, false),
+            ("where-absent", 1, false),
             ("upgrade-spawn", 1, false),
             ("bad-after", 1, false),
             ("after-spawn", 1, false),
@@ -122,15 +160,29 @@ esac
             let mut out = Vec::new();
             let mut err = Vec::new();
             let outside = home.join("manual/mori");
-            let running = if mode == "outside" { &outside } else { &exe };
+            let running = if mode.contains("outside") {
+                &outside
+            } else {
+                &exe
+            };
+            let args: &[&[u8]] = match mode {
+                "dry" | "dry-outside" => &[b"update", b"--dry-run"],
+                "profile" => &[b"--profile", b"update"],
+                _ => &[b"update"],
+            };
             let mut where_calls = 0;
             let status = run(
-                &[],
+                args,
                 Some(running),
                 Some(&home),
                 |program, args| {
                     if args[0] == "where" {
                         where_calls += 1;
+                    } else {
+                        assert!(!mode.starts_with("dry"), "{mode} ran {args:?}");
+                    }
+                    if mode == "where-absent" {
+                        return Err(io::ErrorKind::NotFound.into());
                     }
                     if (mode == "where-spawn" && args[0] == "where")
                         || (mode == "upgrade-spawn" && args[0] == "upgrade")
@@ -166,25 +218,60 @@ esac
                     "daemon stop\n"
                 );
             }
-            if mode == "pin" {
-                assert!(
-                    String::from_utf8_lossy(&out)
-                        .contains("already current at 1.0")
-                );
-            }
-            if mode == "fail" {
-                assert!(String::from_utf8_lossy(&err).contains("mise failed"));
-            }
-            if mode.contains("spawn") {
-                assert!(
-                    String::from_utf8_lossy(&err).contains("fake spawn failure")
-                );
-            }
-            if mode == "where-fail" {
-                assert!(String::from_utf8_lossy(&err).contains("where failed"));
-            }
-            if mode == "outside" {
-                assert!(String::from_utf8_lossy(&err).contains("mise install"));
+            let out = String::from_utf8(out).unwrap();
+            let err = String::from_utf8(err).unwrap();
+            let has = |text: &str, needle: &str| {
+                assert!(text.contains(needle), "{mode}: {needle:?} in {text:?}");
+            };
+            match mode {
+                "upgrade" | "profile" => {
+                    has(&out, "Mori upgraded from 1.0 to 1.1.\n");
+                    assert_eq!(err, "", "{mode}");
+                }
+                "pin" => has(&out, "already current at 1.0"),
+                "dry" => {
+                    has(&out, "mise upgrade --no-prune github:Unique-Divine/");
+                    has(&out, &format!("{exe:?} daemon stop"));
+                }
+                "outside" | "dry-outside" => {
+                    assert!(err.starts_with("mise does not manage"), "{err}");
+                    has(&err, "mise install");
+                    assert_eq!(out, "", "{mode}");
+                }
+                "fail" => {
+                    has(&err, "mise failed\n");
+                    has(&err, "error: mise upgrade failed (exit status: 7)");
+                }
+                "quiet-fail" => assert_eq!(
+                    err,
+                    "error: mise upgrade failed (exit status: 7)\n"
+                ),
+                "where-fail" => {
+                    has(&err, "mise where failed (exit status: 7): where failed")
+                }
+                "where-relative" => has(
+                    &err,
+                    r#"mise where printed "installs/jiyuu/1.0", which is not"#,
+                ),
+                "where-empty" => has(&err, r#"mise where printed "", which"#),
+                "where-missing" => has(&err, "/installs/jiyuu/9.9\": "),
+                "bad-after" => has(&err, "/installs/jiyuu/missing\": "),
+                "where-absent" => has(&err, "mise was not found on PATH"),
+                "stop-fail" => {
+                    has(&out, "Mori upgraded from 1.0 to 1.1.\n");
+                    has(
+                        &err,
+                        "error: stopping the old Mori daemon failed \
+                         (exit status: 1)\n",
+                    );
+                    has(&err, "The upgrade completed, but the old daemon");
+                    has(&err, &format!("\n  {exe:?} daemon stop\n"));
+                }
+                "stop-spawn" => {
+                    has(&err, "fake spawn failure");
+                    has(&err, &format!("\n  {exe:?} daemon stop\n"));
+                }
+                _ => has(&err, "fake spawn failure"),
             }
         }
     }
