@@ -71,19 +71,17 @@ fn continue_update(
     binary: &str,
     remove: bool,
 ) -> Result<Option<String>, AgentEdit> {
-    if binary.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-        || binary.len() > 64 * 1024
-    {
-        return Err(AgentEdit::Error);
-    }
+    let quoted =
+        crate::config_yaml_edit::encode_double_quoted_scalar(binary.as_bytes())
+            .map_err(|_| AgentEdit::Error)?;
+    let quoted = std::str::from_utf8(&quoted).map_err(|_| AgentEdit::Error)?;
     let eol = if document.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let quoted = binary.replace('\\', "\\\\").replace('"', "\\\"");
     let canonical = format!(
-        "  - name: codebase-memory-mcp{eol}    command: \"{quoted}\"{eol}    args: []{eol}"
+        "  - name: codebase-memory-mcp{eol}    command: {quoted}{eol}    args: []{eol}"
     );
     let mut lines = Vec::new();
     let mut offset = 0;
