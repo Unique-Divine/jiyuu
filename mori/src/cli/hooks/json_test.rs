@@ -348,7 +348,9 @@ fn remove_keeps_the_line_break_after_a_line_comment() {
 #[test]
 fn remove_counts_entries_after_a_comment_that_ends_in_a_lone_cr() {
     let document = |entries: &str| {
-        format!("{{\"hooks\": {{\"PreToolUse\": [\n  // mine\r  {entries}\n]}}}}\n")
+        format!(
+            "{{\"hooks\": {{\"PreToolUse\": [\n  // mine\r  {entries}\n]}}}}\n"
+        )
     };
     assert_eq!(
         remove_ours(&document(&format!("{GUARD},\n  {OURS}"))),

@@ -541,7 +541,10 @@ impl Engine<'_> {
             let ip = format!("{home}/.config/kilo/rules/codebase-memory-mcp.md");
             let ap = format!("{home}/.config/kilo/agents/codebase-memory.md");
             let (legacy_cp, legacy_ip) = kilo_legacy_paths(home);
-            let before = Before::read([&cp, &ip, &legacy_cp, &legacy_ip]);
+            let before = Before::read(
+                self.uninstall_errors,
+                [&cp, &ip, &legacy_cp, &legacy_ip],
+            );
             if !dry_run {
                 if client_config::remove_kilo_mcp_owned(&installed_binary, &cp)
                     != AgentEdit::Ok
@@ -605,7 +608,11 @@ impl Engine<'_> {
             say!(
                 self,
                 "KiloCode: {}",
-                before.line(dry_run, "MCP config + instruction reference")
+                before.line(
+                    self.uninstall_errors,
+                    dry_run,
+                    "MCP config + instruction reference"
+                )
             );
         }
         if agents.vscode {
@@ -675,20 +682,27 @@ impl Engine<'_> {
                     client_config::remove_openclaw_mcp_owned_path(binary, path)
                 },
             );
-            let before = Before::read([&cp]);
+            let before = Before::read(self.uninstall_errors, [&cp]);
             if !dry_run
                 && client_config::remove_openclaw_compaction(&cp)
                     != AgentEdit::Ok
             {
                 self.record_error(true, "OpenClaw", "compaction_uninstall", &cp);
             }
-            let compaction = before.line(dry_run, "compaction augmentation");
+            let compaction = before.line(
+                self.uninstall_errors,
+                dry_run,
+                "compaction augmentation",
+            );
             if let Some(workspace) = workspace {
                 let agents_path =
                     crate::install::engine::append_path(&workspace, "AGENTS.md");
                 let tools_path =
                     crate::install::engine::append_path(&workspace, "TOOLS.md");
-                let before = Before::read([&agents_path, &tools_path]);
+                let before = Before::read(
+                    self.uninstall_errors,
+                    [&agents_path, &tools_path],
+                );
                 if !dry_run {
                     if client_config::remove_instructions_path(&agents_path)
                         != AgentEdit::Ok
@@ -714,7 +728,11 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  {}",
-                    before.line(dry_run, "workspace instructions")
+                    before.line(
+                        self.uninstall_errors,
+                        dry_run,
+                        "workspace instructions"
+                    )
                 );
                 say!(self, "  {compaction}");
             } else {

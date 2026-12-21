@@ -36,7 +36,7 @@ impl Engine<'_> {
             "agents/codebase-memory.agent.md",
         );
         let binary_path = installed_binary_path(home);
-        let before = Before::read([&hook_path]);
+        let before = Before::read(self.uninstall_errors, [&hook_path]);
         if !dry_run
             && client_config::remove_copilot_hooks_path(&hook_path, &binary_path)
                 != AgentEdit::Ok
@@ -62,7 +62,11 @@ impl Engine<'_> {
         say!(
             self,
             "  {}",
-            before.line(dry_run, "SessionStart + SubagentStart hooks")
+            before.line(
+                self.uninstall_errors,
+                dry_run,
+                "SessionStart + SubagentStart hooks"
+            )
         );
     }
 
@@ -83,7 +87,7 @@ impl Engine<'_> {
             let skills_dir =
                 crate::install::engine::append_path(&hermes_home, "skills");
             let binary_path = installed_binary_path(home);
-            let before = Before::read([&cp]);
+            let before = Before::read(self.uninstall_errors, [&cp]);
             let hook_result = if dry_run {
                 Ok(hooks::Ownership::Owned)
             } else {
@@ -102,7 +106,11 @@ impl Engine<'_> {
                 Ok(hooks::Ownership::Owned) => say!(
                     self,
                     "  hook: {}",
-                    before.line(dry_run, "canonical pre_llm_call entry")
+                    before.line(
+                        self.uninstall_errors,
+                        dry_run,
+                        "canonical pre_llm_call entry"
+                    )
                 ),
             }
             self.uninstall_agent_mcp_instr_path(
@@ -170,7 +178,10 @@ impl Engine<'_> {
                 ),
                 dry_run,
             );
-            let before = Before::read([&cp, &session_hp, &coverage_hp]);
+            let before = Before::read(
+                self.uninstall_errors,
+                [&cp, &session_hp, &coverage_hp],
+            );
             if !dry_run {
                 if hooks::remove_augment_session_hook(&cp, &session_hp).is_err()
                 {
@@ -201,7 +212,11 @@ impl Engine<'_> {
             say!(
                 self,
                 "  {}",
-                before.line(dry_run, "SessionStart + PostToolUse hooks")
+                before.line(
+                    self.uninstall_errors,
+                    dry_run,
+                    "SessionStart + PostToolUse hooks"
+                )
             );
         }
         if agents.cline
@@ -333,7 +348,7 @@ impl Engine<'_> {
                 dry_run,
                 client_config::remove_factory_mcp_owned,
             );
-            let before = Before::read([&hp]);
+            let before = Before::read(self.uninstall_errors, [&hp]);
             if !dry_run
                 && hooks::remove_factory_hooks(&hp, &installed_binary).is_err()
             {
@@ -358,7 +373,11 @@ impl Engine<'_> {
             say!(
                 self,
                 "  {}",
-                before.line(dry_run, "SessionStart + PostToolUse hooks")
+                before.line(
+                    self.uninstall_errors,
+                    dry_run,
+                    "SessionStart + PostToolUse hooks"
+                )
             );
         }
         if agents.crush

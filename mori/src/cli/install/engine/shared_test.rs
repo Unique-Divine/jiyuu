@@ -63,21 +63,23 @@ fn a_line_says_removed_only_when_a_file_changed() {
 
     // A dry run goes by the legacy text in the files.
     for (paths, expected) in [
-        (vec![&absent, &legacy], "would remove entry"),
+        (vec![&absent, &legacy], "may remove entry"),
         (vec![&other, &absent], "no entry to remove"),
         (vec![], "no entry to remove"),
     ] {
-        assert_eq!(Before::read(paths).line(true, "entry"), expected);
+        assert_eq!(Before::read(0, paths).line(0, true, "entry"), expected);
     }
 
     // A real run goes by what changed, whatever the files hold.
-    let before = Before::read([&legacy, &other, &absent]);
-    assert_eq!(before.line(false, "entry"), "no entry to remove");
+    let before = Before::read(2, [&legacy, &other, &absent]);
+    assert_eq!(before.line(2, false, "entry"), "no entry to remove");
     std::fs::write(&other, "{}").unwrap();
-    assert_eq!(before.line(false, "entry"), "removed entry");
-    let before = Before::read([&legacy]);
+    assert_eq!(before.line(2, false, "entry"), "removed entry");
+    // An error the step recorded outranks a file it did change.
+    assert_eq!(before.line(3, false, "entry"), "could not remove entry");
+    let before = Before::read(0, [&legacy]);
     std::fs::remove_file(&legacy).unwrap();
-    assert_eq!(before.line(false, "entry"), "removed entry");
+    assert_eq!(before.line(0, false, "entry"), "removed entry");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -101,8 +103,8 @@ fn mcp_and_instruction_lines_follow_what_the_step_did() {
     std::fs::write(&notes, BLOCK).unwrap();
     assert_eq!(
         mcp_lines(&config, Some(&notes), true, delete_config),
-        "Cursor: would remove MCP config entry\n\
-         \x20 would remove instructions\n"
+        "Cursor: may remove MCP config entry\n\
+         \x20 may remove instructions\n"
     );
     assert_eq!(std::fs::read_to_string(&config).unwrap(), entry);
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), BLOCK);
@@ -153,8 +155,8 @@ fn managed_context_extension_and_skill_lines_do_not_claim_a_dry_run() {
     assert_eq!(engine.uninstall_errors, 0);
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "  instructions: would remove managed context\n\
-         \x20 extension: would remove managed block\n\
+        "  instructions: may remove managed context\n\
+         \x20 extension: may remove managed block\n\
          \x20 Pi skill: 0 would be removed\n\
          \x20 instructions: removed managed context\n\
          \x20 extension: removed managed block\n\
@@ -164,5 +166,37 @@ fn managed_context_extension_and_skill_lines_do_not_claim_a_dry_run() {
          \x20 Pi skill: 0 removed\n"
     );
     assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// A file the editors refuse to follow stays as it is, and the line must not
+// read as if nothing of ours was there.
+#[cfg(unix)]
+#[test]
+fn a_failed_removal_says_so() {
+    let dir = scratch("failed");
+    let target = format!("{dir}/target.md");
+    let notes = format!("{dir}/AGENTS.md");
+    let config = format!("{dir}/mcp.json");
+    std::fs::write(&target, BLOCK).unwrap();
+    std::os::unix::fs::symlink(&target, &notes).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut engine = Engine::new(&mut out, &mut err);
+    engine.uninstall_managed_agent_instructions("Pi", &notes, false);
+    engine.uninstall_agent_mcp_instr(
+        "Cursor",
+        &config,
+        Some(&notes),
+        false,
+        keep_config,
+    );
+    assert_eq!(engine.uninstall_errors, 2);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "  instructions: could not remove managed context\n\
+         Cursor: no MCP config entry to remove\n\
+         \x20 could not remove instructions\n"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), BLOCK);
     std::fs::remove_dir_all(dir).unwrap();
 }
