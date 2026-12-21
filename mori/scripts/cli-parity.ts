@@ -1610,7 +1610,11 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
             ...(await homeTree(join(side.root, tree), ctx, inv.jsonWhitespace)),
           )
         }
-        outs.push([normalize(formatResult(raw), ctx), ...trees].join("\n"))
+        // The C reference still lists the unused install_hooks preference.
+        const output = inv.name === "config list" && side.label === "c"
+          ? formatResult(raw).replace(/^  install_hooks + = .*\n/m, "")
+          : formatResult(raw)
+        outs.push([normalize(output, ctx), ...trees].join("\n"))
       }
       const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
       results.push(cmp)

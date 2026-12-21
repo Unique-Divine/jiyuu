@@ -49,6 +49,7 @@ function fakeBinary(
     extra?: string
     exitCode?: number
     endBeforeResponse?: 1 | 6
+    installHooks?: boolean
   } = {},
 ): string {
   const code = opts.exitCode ?? 0
@@ -75,7 +76,7 @@ if [ "$1" = update ]; then
 fi
 if [ "$1" = config ]; then
   case "$2:$3" in
-    list:) echo 'Configuration: auto_index ui_port' ;;
+    list:) echo 'Configuration: auto_index ui_port'; ${(opts.installHooks ?? name === "codebase-memory-mcp") ? "echo '  install_hooks             = true'" : ":"} ;;
     get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; exit 1 ;;
     set:ui_enabled) echo 'ui_enabled must be true or false' >&2; exit 1 ;;
     set:ui_port) echo 'ui_port must be a port between 1 and 65535' >&2; exit 1 ;;
@@ -324,6 +325,15 @@ describe("runParity with stand-in binaries", () => {
       const opts = await setup(dir, { extra: 'echo "$HOME" > "$HOME/config"' })
       const results = await runParity(opts)
       expect(results.filter((r) => !passed(r))).toEqual([])
+    })
+  })
+
+  test("only the C reference may list the retired install_hooks key", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, {}, { installHooks: true })
+      const failed = (await runParity(opts)).filter((r) => !passed(r))
+      expect(failed.map((r) => r.name)).toEqual(["config list"])
+      expect(failed[0]!.diff).toContain("install_hooks")
     })
   })
 

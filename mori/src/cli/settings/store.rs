@@ -16,7 +16,6 @@ pub(crate) const AUTO_INDEX_LIMIT: &CStr = c"auto_index_limit";
 pub(crate) const AUTO_WATCH: &CStr = c"auto_watch";
 pub(crate) const IGNORE_WORKTREES: &CStr = c"ignore_worktrees";
 pub(crate) const DOC_CANDIDATES: &CStr = c"doc_candidates";
-pub(crate) const INSTALL_HOOKS: &CStr = c"install_hooks";
 pub(crate) const UI_LANG: &CStr = c"ui-lang";
 pub(crate) const WATCHER_ENABLED: &CStr = c"watcher_enabled";
 pub(crate) const WATCH_NON_GIT: &CStr = c"watch_non_git";
@@ -45,7 +44,7 @@ const fn key(
 
 /// list, get, help and key validation all read this table. The defaults
 /// mirror the fallbacks of the runtime readers; keep them in sync.
-pub(crate) static KEYS: [Key; 15] = [
+pub(crate) static KEYS: [Key; 14] = [
     key(
         AUTO_INDEX,
         c"false",
@@ -82,7 +81,6 @@ pub(crate) static KEYS: [Key; 15] = [
         c"false",
         c"Also poll non-git project roots for changes (file-tree scan); off by default",
     ),
-    key(INSTALL_HOOKS, c"true", c"Install managed client hooks"),
     key(UI_LANG, c"auto", c"Pin graph UI language: en, zh, or auto"),
     key(
         UI_ENABLED,

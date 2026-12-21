@@ -2,6 +2,8 @@
 //! preflight, and the pass halves of the Qoder, Qwen, Copilot and Windows
 //! Claude Code hook tests.
 
+#[cfg(not(windows))]
+use super::Engine;
 use crate::client_config::{
     RELEASED_SKILL_CONTENTS, SKILL_COUNT, SKILLS, build_copilot_hook_manifest,
     install_skills,
@@ -222,6 +224,21 @@ fn codex_home_at_the_agents_root_is_one_skill_root() {
     });
 }
 
+#[cfg(not(windows))]
+struct SharedOutput<'a>(&'a std::cell::RefCell<Vec<u8>>);
+
+#[cfg(not(windows))]
+impl std::io::Write for SharedOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 // C: cli_codex_preflight_reports_heading_and_reason
 #[cfg(not(windows))]
 #[test]
@@ -238,8 +255,13 @@ fn codex_preflight_refusal_reports_its_heading_and_reason() {
         write(&config, ambiguous);
         assert_eq!(install_skills(&legacy_root, false, false), SKILL_COUNT);
 
-        let pass = install_with(home, BINARY, false, false, Some("codex"), true);
-        assert!(!pass.ok, "{}{}", pass.out, pass.err);
+        let output = std::cell::RefCell::new(Vec::new());
+        let mut out = SharedOutput(&output);
+        let mut err = SharedOutput(&output);
+        let mut engine = Engine::new(&mut out, &mut err);
+        engine.selection = Some("codex".to_owned());
+        engine.hooks = true;
+        assert!(!engine.install_agent_configs(home, BINARY, false, false));
         assert_eq!(read(&config), ambiguous);
         assert_eq!(
             read(&format!("{home}/.codex/AGENTS.md")),
@@ -250,22 +272,12 @@ fn codex_preflight_refusal_reports_its_heading_and_reason() {
         );
         assert!(!Path::new(&canonical_file(home)).exists());
         assert_eq!(read(&legacy), skill());
-        // The C reads one stream, where the error follows the heading. Here
-        // the two are captured apart: nothing but the pointer report, which
-        // the engine prints after the error, may follow the heading.
+        let combined = String::from_utf8(output.into_inner()).unwrap();
         assert!(
-            pass.out.contains("\nCodex CLI:\n  instructions: "),
-            "{}",
-            pass.out
+            combined.contains("Codex CLI:\nerror: agent_config agent=Codex CLI op=hook_preflight path="),
+            "{combined}"
         );
-        assert!(
-            pass.err.starts_with(
-                "error: agent_config agent=Codex CLI op=hook_preflight path="
-            ),
-            "{}",
-            pass.err
-        );
-        assert!(pass.err.contains("reason=ambiguous_hook_ownership"));
+        assert!(combined.contains("reason=ambiguous_hook_ownership"));
     });
 }
 
