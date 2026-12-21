@@ -403,6 +403,13 @@ fn line_has_comment(source: &[u8], end: usize) -> bool {
             b'/' if !in_string && line.get(at + 1) == Some(&b'/') => {
                 return true;
             }
+            // A block comment can hold a quote.
+            b'/' if !in_string && line.get(at + 1) == Some(&b'*') => {
+                match line[at + 2..].windows(2).position(|w| w == b"*/") {
+                    Some(close) => at += close + 3,
+                    None => return false,
+                }
+            }
             _ => {}
         }
         at += 1;
