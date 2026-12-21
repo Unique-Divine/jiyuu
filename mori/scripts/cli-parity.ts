@@ -34,7 +34,7 @@
 //
 // Where mori differs from the reference on purpose, the case says so in
 // `differs`: the command output is then not compared, and each side has its
-// own expectations.
+// own expectations. With `stdoutOnly` the exit code and stderr still are.
 import {
   cp,
   lstat,
@@ -87,6 +87,9 @@ export interface Difference {
   // What the reference must print, so the difference stays the known one.
   // "skip" leaves the reference out of the case: nothing of it is run.
   reference: Expectation | "skip"
+  // The wording on stdout is the whole difference: the exit code and
+  // stderr of the two sides are still compared.
+  stdoutOnly?: boolean
 }
 
 // A file, or a directory when `content` is absent. `path` is relative to
@@ -1298,6 +1301,7 @@ function uninstallCases(): Invocation[] {
       differs: {
         reason: "mori says removed only for what it removed",
         reference,
+        stdoutOnly: true,
       },
     }),
   })
@@ -1372,20 +1376,19 @@ function uninstallCases(): Invocation[] {
       "agentty",
     ].map((name) => `\n${name}:\n`),
   ]
-  // mori's line for each client's MCP entry: `removed` in a real run and
-  // `would remove` in a dry run. The seed's Cursor entry starts another
-  // program, so a real run keeps it and finds no entry of ours to remove.
-  // The phrases without a verb belong to steps whose seeded files this list
-  // does not vouch for.
+  // mori's line for each step: `removed` in a real run and `may remove` in
+  // a dry run. The seed's Cursor entry starts another program, so a real
+  // run keeps it and finds none of ours. Cline IDE has no seeded entry, and
+  // both runs say so.
   const moriClients = (verb: string) => [
-    "PreToolUse + SessionStart + SubagentStart hooks",
+    `\n  ${verb} PreToolUse + SessionStart + SubagentStart hooks\n`,
     `Gemini CLI: ${verb} MCP config + hooks + instructions\n`,
     `Aider: ${verb} instructions + loader reference\n`,
     `KiloCode: ${verb} MCP config + instruction reference\n`,
     verb === "removed"
       ? "Cursor: no MCP config entry to remove\n"
       : `Cursor: ${verb} MCP config entry\n`,
-    "Cline IDE: ",
+    "Cline IDE: no MCP config entry to remove\n",
     ...[
       "Codex CLI",
       "OpenCode",
@@ -1411,7 +1414,7 @@ function uninstallCases(): Invocation[] {
     ...clients.filter((line) => !line.includes("removed")),
   ]
   const removedClients = moriClients("removed")
-  const dryClients = moriClients("would remove")
+  const dryClients = moriClients("may remove")
   const nothingLeft = "Codex CLI: no MCP config entry to remove\n"
   const over = (scope: string, cases: Invocation[]) =>
     scoped(
@@ -1951,8 +1954,13 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
             .replace(/^  install_hooks + = .*\n/m, "")
             .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
           : formatResult(raw)
-        const output =
-          inv.differs || inv.rustExpect ? [] : [normalize(text, ctx)]
+        const output = inv.rustExpect
+          ? []
+          : inv.differs?.stdoutOnly
+            ? [normalize(formatResult({ ...raw, stdout: "" }), ctx)]
+            : inv.differs
+              ? []
+              : [normalize(text, ctx)]
         outs.push([...output, ...trees].join("\n"))
       }
       const skipped = inv.differs?.reference === "skip"

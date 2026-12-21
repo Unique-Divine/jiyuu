@@ -518,6 +518,26 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
         (await run({ expect: wanted, differs: swapped })).failures,
       ).toEqual(['c: stdout lacks "would remove entry"'])
     })
+    // `stdoutOnly` still compares the exit code and stderr of the sides.
+    for (const [extra, same] of [
+      ["echo warned >&2", false],
+      ["exit 3", false],
+      ["echo quiet", true],
+    ] as const) {
+      await withDir(async (dir) => {
+        const opts = await setup(dir, {}, { extra })
+        const differs = {
+          reason: "wording",
+          reference: { exit: 0 },
+          stdoutOnly: true,
+        }
+        const [result] = await runParity({
+          ...opts,
+          cases: () => [one({ differs, expect: { exit: 0 } })],
+        })
+        expect(result!.same).toBe(same)
+      })
+    }
     await withDir(async (dir) => {
       const opts = await setup(
         dir,
