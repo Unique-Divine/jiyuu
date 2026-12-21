@@ -72,6 +72,7 @@ if [ "$#" -eq 0 ]; then
 fi
 if [ "$1" = update ]; then
   echo 'does not download or replace binaries' >&2
+  echo '  mise install' >&2
   exit 1
 fi
 if [ "$1" = config ]; then
@@ -223,6 +224,7 @@ describe("invocations", () => {
     }
     expect(perScope).toEqual({
       "unknown-command": 1,
+      update: 2,
       "allow-root": 16,
       "cli-usage": 11,
       daemon: 11,
@@ -312,6 +314,23 @@ describe("runParity with stand-in binaries", () => {
       const results = await runParity(await setup(dir))
       expect(results.filter((r) => !passed(r))).toEqual([])
       expect(results.length).toBe(26)
+    })
+  })
+
+  test("update help checks both sides despite the accepted output difference", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir)
+      const cases: typeof invocations = (repo, project) =>
+        invocations(repo, project).filter((inv) => inv.name === "update --help")
+      await writeFile(opts.mori, `#!/bin/sh
+echo 'Usage: mori update [--dry-run]'
+echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
+`)
+      const matched = await runParity({ ...opts, cases })
+      expect(matched.map(passed)).toEqual([true])
+      await writeFile(opts.mori, "#!/bin/sh\nexit 0\n")
+      const failed = await runParity({ ...opts, cases })
+      expect(failed.map(passed)).toEqual([false])
     })
   })
 

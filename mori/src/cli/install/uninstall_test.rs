@@ -121,8 +121,6 @@ fn malformed_and_unknown_flags_fail_before_the_guard() {
                 commands::install(args, &mut System, &mut out, &mut err);
             assert_eq!(status.unwrap(), 1);
         }
-        // update takes no options: it prints the mise steps and fails.
-        assert_eq!(commands::update(&mut Vec::new()).unwrap(), 1);
         assert_eq!(run(&[b"--not-an-uninstall-option"]).status, 1);
         assert!(fake::take().actions.is_empty());
     });

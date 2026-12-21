@@ -9,7 +9,8 @@ const USAGE: &str = r#"Usage:
                                       MCP server for Claude Code and Codex
   mori uninstall [-y|-n] [--dry-run] [--delete-indexes]
                                       Remove configs written by older installs
-  mori update       Print the upgrade steps (mise and mori/v* releases)
+  mori update [--dry-run]
+                                      Upgrade Mori through mise
   mori config <list|get|set|reset>
   mori daemon <start|stop|status>
                                       start keeps a daemon warm: CLI calls skip

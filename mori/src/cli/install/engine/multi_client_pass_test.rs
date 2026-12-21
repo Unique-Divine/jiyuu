@@ -218,8 +218,6 @@ fn dry_run_commands_finish_without_the_activation_guard() {
             &mut err,
         );
         assert_eq!(installed.unwrap(), 0);
-        // update only prints upgrade steps, and always exits non-zero.
-        assert_eq!(commands::update(&mut err).unwrap(), 1);
         let uninstalled = crate::install::uninstall::uninstall(
             &[b"--dry-run", b"--yes"],
             &mut std::io::empty(),

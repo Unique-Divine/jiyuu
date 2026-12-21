@@ -78,6 +78,8 @@ export interface Invocation {
   // File trees are still compared.
   differs?: Difference
   expect: Expectation
+  // Deliberate CLI behavior difference from the pinned C reference.
+  rustExpect?: Expectation
 }
 
 export interface Difference {
@@ -195,6 +197,15 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   out = out.replace(EVENT_PID, "$1<PID>")
   out = out.replace(EVENT_TIME, "$1<TIME>")
   out = out.replace(EVENT_BUILD, "$1<FINGERPRINT>")
+  // The Rust update command now drives mise (jiyuu#1648).
+  out = out.replace(
+    "mori update [--dry-run]\n                                      Upgrade Mori through mise",
+    "mori update       Print the upgrade steps (mise and mori/v* releases)",
+  )
+  out = out.replace(
+    "mise does not manage this Mori binary, so `mori update` cannot upgrade it.",
+    "mori update does not download or replace binaries.",
+  )
   return out
 }
 
@@ -373,7 +384,26 @@ export function invocations(repo: string, project: string): Invocation[] {
     {
       name: "update",
       args: ["update"],
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
+      expect: { exit: 1, stderr: ["mise install"] },
+    },
+    {
+      // No mise on PATH: the dry run makes the same ownership decision.
+      name: "update --dry-run",
+      scope: "update",
+      args: ["update", "--dry-run"],
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
+      expect: { exit: 1, stderr: ["mise install"] },
+    },
+    {
+      name: "update --help",
+      scope: "update",
+      args: ["update", "--help"],
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+      rustExpect: {
+        exit: 0,
+        stdout: ["Usage: mori update [--dry-run]", "mise upgrade --no-prune"],
+      },
     },
     {
       name: "config list",
@@ -1857,7 +1887,9 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const raw = await runOne(side, inv, repo, env)
         const needles = (texts?: string[]) =>
           texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
-        const wanted = reference ?? inv.expect
+        const wanted =
+          reference ??
+          (side.label === "rs" ? (inv.rustExpect ?? inv.expect) : inv.expect)
         const expect = {
           exit: wanted.exit,
           stdout: needles(wanted.stdout),
@@ -1919,7 +1951,8 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
             .replace(/^  install_hooks + = .*\n/m, "")
             .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
           : formatResult(raw)
-        const output = inv.differs ? [] : [normalize(text, ctx)]
+        const output =
+          inv.differs || inv.rustExpect ? [] : [normalize(text, ctx)]
         outs.push([...output, ...trees].join("\n"))
       }
       const skipped = inv.differs?.reference === "skip"
