@@ -477,6 +477,13 @@ const CRUSH: Client = (&["mcp"], JsonMcpSchema::Crush);
 
 /// Cursor, Gemini, OpenHands and Qwen: `mcpServers`.
 pub fn install_editor_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    install_editor_mcp_path(binary_path, config_path)
+}
+
+pub fn install_editor_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, EDITOR.0, EDITOR.1)
 }
 
@@ -488,11 +495,25 @@ pub fn remove_editor_mcp_owned(
     binary_path: &str,
     config_path: &str,
 ) -> AgentEdit {
+    remove_editor_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_editor_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     remove_default(config_path, EDITOR.0, EDITOR.1, Some(binary_path))
 }
 
 /// OpenClaw: nested `mcp.servers`.
 pub fn install_openclaw_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    install_openclaw_mcp_path(binary_path, config_path)
+}
+
+pub fn install_openclaw_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, OPENCLAW.0, OPENCLAW.1)
 }
 
@@ -503,6 +524,13 @@ pub fn remove_openclaw_mcp(config_path: &str) -> AgentEdit {
 pub fn remove_openclaw_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_openclaw_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_openclaw_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     remove_default(config_path, OPENCLAW.0, OPENCLAW.1, Some(binary_path))
 }
@@ -525,6 +553,13 @@ pub fn remove_vscode_mcp_owned(
 
 /// Zed: `context_servers`.
 pub fn install_zed_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    install_zed_mcp_path(binary_path, config_path)
+}
+
+pub fn install_zed_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, ZED.0, ZED.1)
 }
 
@@ -533,6 +568,13 @@ pub fn remove_zed_mcp(config_path: &str) -> AgentEdit {
 }
 
 pub fn remove_zed_mcp_owned(binary_path: &str, config_path: &str) -> AgentEdit {
+    remove_zed_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_zed_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     remove_default(config_path, ZED.0, ZED.1, Some(binary_path))
 }
 
@@ -603,12 +645,26 @@ pub fn remove_cline_mcp_owned_path(
 
 /// Copilot CLI: `mcpServers` with `type: local`.
 pub fn upsert_copilot_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    upsert_copilot_mcp_path(binary_path, config_path)
+}
+
+pub fn upsert_copilot_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, COPILOT.0, COPILOT.1)
 }
 
 pub fn remove_copilot_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_copilot_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_copilot_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     remove_default(config_path, COPILOT.0, COPILOT.1, Some(binary_path))
 }
@@ -693,7 +749,7 @@ fn edit_string_list(
 
 /// `cbm_upsert_openclaw_compaction`: list our instruction section in
 /// `agents.defaults.compaction.postCompactionSections`.
-pub fn upsert_openclaw_compaction(config_path: &str) -> AgentEdit {
+pub fn upsert_openclaw_compaction(config_path: impl AsRef<OsStr>) -> AgentEdit {
     edit_string_list(
         config_path.as_ref(),
         &OPENCLAW_COMPACTION_PATH,
@@ -704,7 +760,7 @@ pub fn upsert_openclaw_compaction(config_path: &str) -> AgentEdit {
 }
 
 /// `cbm_remove_openclaw_compaction`.
-pub fn remove_openclaw_compaction(config_path: &str) -> AgentEdit {
+pub fn remove_openclaw_compaction(config_path: impl AsRef<OsStr>) -> AgentEdit {
     edit_string_list(
         config_path.as_ref(),
         &OPENCLAW_COMPACTION_PATH,

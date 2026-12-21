@@ -3,6 +3,7 @@
 //! document, so it does not keep comments or formatting. Tests that check
 //! those run in the linked build.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -10,7 +11,7 @@ use std::path::Path;
 use super::super::node::Node;
 use super::{HookError, HookResult};
 
-pub(super) fn read(path: &str) -> HookResult<Option<Vec<u8>>> {
+pub(super) fn read(path: &OsStr) -> HookResult<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -35,7 +36,7 @@ fn member<'a>(
 }
 
 pub(super) fn edit_event(
-    path: &str,
+    path: &OsStr,
     hook_event: &str,
     raw: Option<&[u8]>,
     expected: Option<&[u8]>,

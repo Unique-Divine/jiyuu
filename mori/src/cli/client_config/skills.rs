@@ -48,7 +48,7 @@ pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
     remove_empty_directory_path(Path::new(path), dry_run)
 }
 
-fn remove_empty_directory_path(path: &Path, dry_run: bool) -> bool {
+pub fn remove_empty_directory_path(path: &Path, dry_run: bool) -> bool {
     if !is_real_directory(path) {
         return false;
     }

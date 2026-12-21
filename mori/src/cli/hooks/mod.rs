@@ -44,7 +44,7 @@ pub enum Ownership {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClaudeContext<'a> {
     /// `$CLAUDE_CONFIG_DIR`. `None` or empty means unset.
-    pub config_dir: Option<&'a str>,
+    pub config_dir: Option<&'a std::ffi::OsStr>,
     /// The C `g_previous_managed_mcp_command`: the binary a coordinated
     /// activation is replacing, whose exec-form hooks are removed on upsert.
     pub previous_binary: Option<&'a str>,

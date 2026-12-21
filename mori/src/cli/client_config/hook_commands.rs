@@ -140,18 +140,26 @@ pub fn upsert_copilot_hooks(
     binary_path: &str,
     manifest_path: &str,
 ) -> AgentEdit {
+    upsert_copilot_hooks_path(binary_path, std::path::Path::new(manifest_path))
+}
+
+pub fn upsert_copilot_hooks_path(
+    binary_path: &str,
+    manifest_path: &std::path::Path,
+) -> AgentEdit {
     let Some((manifest, previous)) = copilot_manifests(binary_path) else {
         return AgentEdit::Error;
     };
     let migrated =
-        text_edit::config_path(manifest_path.as_bytes()).and_then(|path| {
-            text_edit::migrate(
-                path,
-                manifest.as_bytes(),
-                &[previous.as_bytes()],
-                None,
-            )
-        });
+        text_edit::config_path(manifest_path.as_os_str().as_encoded_bytes())
+            .and_then(|path| {
+                text_edit::migrate(
+                    path,
+                    manifest.as_bytes(),
+                    &[previous.as_bytes()],
+                    None,
+                )
+            });
     match migrated {
         Ok(Ownership::Owned) => AgentEdit::Ok,
         Ok(Ownership::Foreign) | Err(_) => AgentEdit::Error,
@@ -164,17 +172,25 @@ pub fn remove_copilot_hooks(
     manifest_path: &str,
     binary_path: &str,
 ) -> AgentEdit {
+    remove_copilot_hooks_path(std::path::Path::new(manifest_path), binary_path)
+}
+
+pub fn remove_copilot_hooks_path(
+    manifest_path: &std::path::Path,
+    binary_path: &str,
+) -> AgentEdit {
     let Some((manifest, previous)) = copilot_manifests(binary_path) else {
         return AgentEdit::Error;
     };
     let removed =
-        text_edit::config_path(manifest_path.as_bytes()).and_then(|path| {
-            text_edit::remove_document(
-                path,
-                manifest.as_bytes(),
-                &[previous.as_bytes()],
-            )
-        });
+        text_edit::config_path(manifest_path.as_os_str().as_encoded_bytes())
+            .and_then(|path| {
+                text_edit::remove_document(
+                    path,
+                    manifest.as_bytes(),
+                    &[previous.as_bytes()],
+                )
+            });
     match removed {
         Ok(_) => AgentEdit::Ok,
         Err(_) => AgentEdit::Error,

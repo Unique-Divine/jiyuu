@@ -679,3 +679,28 @@ fn cli_detect_agents_finds_agentty() {
         format!("{}/.agentty/mcp.json", o.home_dir)
     );
 }
+
+#[test]
+fn continue_preserves_non_utf8_file_content() {
+    let fixture = Fixture::new();
+    let config = fixture.dir.join("config.yaml");
+    let before = b"name: local\n# comment \xff\nmcpServers:\n  - name: other\n    command: other\n";
+    fs::write(&config, before).unwrap();
+    let binary = "/usr/bin/mori";
+    assert_eq!(
+        agent_client_install_mcp_path(Continue, config.as_os_str(), binary),
+        AgentEdit::Ok
+    );
+    let updated = fs::read(&config).unwrap();
+    assert!(updated.starts_with(before));
+    assert!(
+        updated
+            .windows(binary.len())
+            .any(|bytes| bytes == binary.as_bytes())
+    );
+    assert_eq!(
+        agent_client_remove_mcp_path(Continue, config.as_os_str(), binary),
+        AgentEdit::Ok
+    );
+    assert_eq!(fs::read(&config).unwrap(), before);
+}

@@ -165,6 +165,13 @@ pub(in crate::install) fn dir_exists(path: &str) -> bool {
 /// `cbm_json_mcp_paths_equal`: equal after treating `\` as `/`, and ignoring
 /// ASCII case on Windows.
 pub(in crate::install) fn json_mcp_paths_equal(left: &str, right: &str) -> bool {
+    json_mcp_paths_equal_bytes(left.as_bytes(), right.as_bytes())
+}
+
+pub(in crate::install) fn json_mcp_paths_equal_bytes(
+    left: &[u8],
+    right: &[u8],
+) -> bool {
     let fold = |byte: u8| {
         let byte = if byte == b'\\' { b'/' } else { byte };
         if cfg!(windows) {
@@ -175,13 +182,18 @@ pub(in crate::install) fn json_mcp_paths_equal(left: &str, right: &str) -> bool 
     };
     left.len() == right.len()
         && left
-            .bytes()
-            .zip(right.bytes())
+            .iter()
+            .copied()
+            .zip(right.iter().copied())
             .all(|(a, b)| fold(a) == fold(b))
 }
 
 /// `cbm_same_file`: both paths name the same file on disk.
 pub(in crate::install) fn same_file(left: &str, right: &str) -> bool {
+    same_file_path(Path::new(left), Path::new(right))
+}
+
+pub(in crate::install) fn same_file_path(left: &Path, right: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::metadata(left), std::fs::metadata(right))
     else {
         return false;
@@ -196,7 +208,9 @@ pub(in crate::install) fn same_file(left: &str, right: &str) -> bool {
         // File indexes are unreliable on Windows; compare the paths.
         let _ = (a, b);
         let normal = |path: &str| cut_c(path).replace('\\', "/");
-        normal(left) == normal(right)
+        left.to_str()
+            .zip(right.to_str())
+            .is_some_and(|(left, right)| normal(left) == normal(right))
     }
 }
 
@@ -231,8 +245,16 @@ pub(in crate::install) fn text_owned_document_status(
     current: &str,
     released: &[&str],
 ) -> i32 {
+    text_owned_document_status_path(Path::new(path), current, released)
+}
+
+pub(in crate::install) fn text_owned_document_status_path(
+    path: &Path,
+    current: &str,
+    released: &[&str],
+) -> i32 {
     status(text::document_status(
-        Path::new(path),
+        path,
         current.as_bytes(),
         &released_bytes(released),
     ))

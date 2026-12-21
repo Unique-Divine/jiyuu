@@ -22,15 +22,15 @@ fn paths_need_a_home_a_config_dir_and_room() {
     assert!(skill_paths_init("/h", &long).is_none());
 
     let paths = skill_paths_init("/h", "/h/.codex").unwrap();
-    assert_eq!(paths.canonical_dir, "/h/.agents/skills");
-    assert_eq!(paths.legacy_dir, "/h/.codex/skills");
+    assert_eq!(paths.canonical_dir, Path::new("/h/.agents/skills"));
+    assert_eq!(paths.legacy_dir, Path::new("/h/.codex/skills"));
     assert_eq!(
         paths.canonical_file,
-        "/h/.agents/skills/codebase-memory/SKILL.md"
+        Path::new("/h/.agents/skills/codebase-memory/SKILL.md")
     );
     assert_eq!(
         paths.legacy_file,
-        "/h/.codex/skills/codebase-memory/SKILL.md"
+        Path::new("/h/.codex/skills/codebase-memory/SKILL.md")
     );
     assert!(!paths.same_dir);
     assert!(skill_paths_init("/h", "/h/.agents").unwrap().same_dir);

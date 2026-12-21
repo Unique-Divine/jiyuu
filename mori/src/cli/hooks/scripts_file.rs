@@ -1,14 +1,12 @@
 //! Writing and removing the owned hook scripts.
 
-use std::ffi::{CString, c_char, c_int, c_uint};
+use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
 use std::path::Path;
 
 use crate::config_text_edit as text_edit;
 
-use super::super::command::claude_config_dir;
-use super::super::{
-    BUF_1K, ClaudeContext, HookError, HookResult, Ownership, fit,
-};
+use super::super::command::{claude_config_dir_path, config_child_path};
+use super::super::{BUF_1K, ClaudeContext, HookError, HookResult, Ownership};
 use super::{
     ClaudeScript, build_augment_coverage_script, build_augment_session_script,
     build_current_hook_script, released_hook_scripts,
@@ -25,8 +23,8 @@ const SCRIPT_MODE: u32 = 0o755;
 /// `DIR_PERMS`, the mode of a parent directory the installer creates.
 const DIR_MODE: c_int = 0o750;
 
-fn mkdir_p(path: &str, mode: c_int) -> bool {
-    let Ok(path) = CString::new(path) else {
+fn mkdir_p(path: &OsStr, mode: c_int) -> bool {
+    let Ok(path) = CString::new(path.as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: `path` is a NUL-terminated string that outlives the call, and
@@ -41,13 +39,13 @@ fn ensure_parent_dir(path: &str) -> HookResult {
     }
     match path.rfind(['/', '\\']) {
         None | Some(0) => Ok(()),
-        Some(end) if mkdir_p(&path[..end], DIR_MODE) => Ok(()),
+        Some(end) if mkdir_p(path[..end].as_ref(), DIR_MODE) => Ok(()),
         Some(_) => Err(HookError),
     }
 }
 
-fn file(path: &str) -> std::io::Result<&Path> {
-    text_edit::config_path(path.as_bytes())
+fn file(path: &Path) -> std::io::Result<&Path> {
+    text_edit::config_path(path.as_os_str().as_encoded_bytes())
 }
 
 fn bytes<'a>(texts: &'a [&'a str]) -> Vec<&'a [u8]> {
@@ -59,6 +57,14 @@ fn bytes<'a>(texts: &'a [&'a str]) -> Vec<&'a [u8]> {
 /// and reported as false.
 pub fn write_owned_hook_script(
     path: &str,
+    script: &str,
+    legacy: &[&str],
+) -> bool {
+    write_owned_hook_script_path(Path::new(path), script, legacy)
+}
+
+pub fn write_owned_hook_script_path(
+    path: &Path,
     script: &str,
     legacy: &[&str],
 ) -> bool {
@@ -77,6 +83,14 @@ pub fn write_owned_hook_script(
 /// Delete `path` when its bytes are `current` or one of `released`.
 pub fn remove_owned_hook_script(
     path: &str,
+    current: &str,
+    released: &[&str],
+) -> HookResult<Ownership> {
+    remove_owned_hook_script_path(Path::new(path), current, released)
+}
+
+pub fn remove_owned_hook_script_path(
+    path: &Path,
     current: &str,
     released: &[&str],
 ) -> HookResult<Ownership> {
@@ -99,8 +113,23 @@ pub fn remove_owned_legacy_hook_script(
     current_script: &str,
     released: &[&str],
 ) -> HookResult {
-    let legacy_path = fit(format!("{hooks_dir}/{legacy_name}"), BUF_1K)?;
-    remove_owned_hook_script(&legacy_path, current_script, released).map(drop)
+    remove_owned_legacy_hook_script_path(
+        Path::new(hooks_dir),
+        legacy_name,
+        current_script,
+        released,
+    )
+}
+
+pub fn remove_owned_legacy_hook_script_path(
+    hooks_dir: &Path,
+    legacy_name: &str,
+    current_script: &str,
+    released: &[&str],
+) -> HookResult {
+    let legacy_path = config_child_path(hooks_dir, legacy_name)?;
+    remove_owned_hook_script_path(&legacy_path, current_script, released)
+        .map(drop)
 }
 
 /// Install one Claude Code hook script under `<config dir>/hooks`.
@@ -111,27 +140,27 @@ pub fn install_claude_hook_script(
     binary_path: &str,
 ) -> bool {
     let install = || -> HookResult<bool> {
-        let config_dir = claude_config_dir(context, home);
-        if config_dir.is_empty() {
+        let config_dir = claude_config_dir_path(context, home);
+        if config_dir.as_os_str().is_empty() {
             return Ok(false);
         }
-        let hooks_dir = fit(format!("{config_dir}/hooks"), BUF_1K)?;
-        if !mkdir_p(&hooks_dir, SCRIPT_MODE as c_int) {
+        let hooks_dir = config_child_path(&config_dir, "hooks")?;
+        if !mkdir_p(hooks_dir.as_os_str(), SCRIPT_MODE as c_int) {
             return Ok(false);
         }
-        let script_path = fit(format!("{hooks_dir}/{}", script.name()), BUF_1K)?;
+        let script_path = config_child_path(&hooks_dir, script.name())?;
         let text = build_current_hook_script(script, binary_path)?;
         let released = released_hook_scripts(script, binary_path);
         let released: Vec<&str> = released.iter().map(String::as_str).collect();
         if cfg!(windows) {
-            remove_owned_legacy_hook_script(
+            remove_owned_legacy_hook_script_path(
                 &hooks_dir,
                 script.legacy_name(),
                 &text,
                 &released,
             )?;
         }
-        Ok(write_owned_hook_script(&script_path, &text, &released))
+        Ok(write_owned_hook_script_path(&script_path, &text, &released))
     };
     install().unwrap_or(false)
 }
@@ -147,12 +176,12 @@ pub fn hook_script_write_would_succeed(
     script_name: &str,
 ) -> bool {
     let check = || -> HookResult<bool> {
-        let config_dir = claude_config_dir(context, home);
-        if config_dir.is_empty() {
+        let config_dir = claude_config_dir_path(context, home);
+        if config_dir.as_os_str().is_empty() {
             return Ok(false);
         }
         let script_path =
-            fit(format!("{config_dir}/hooks/{script_name}"), BUF_1K)?;
+            config_child_path(&config_dir, &format!("hooks/{script_name}"))?;
         // An unknown name is checked against the gate text, as in C.
         let script = ClaudeScript::from_name(script_name);
         let text = build_current_hook_script(

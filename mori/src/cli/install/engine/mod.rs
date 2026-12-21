@@ -224,7 +224,7 @@ impl<'a> Engine<'a> {
             label,
             binary_path,
             std::path::Path::new(config_path),
-            instr_path,
+            instr_path.map(std::path::Path::new),
             dry_run,
             |binary, _| install_mcp(binary, config_path),
         )
@@ -235,7 +235,7 @@ impl<'a> Engine<'a> {
         label: &str,
         binary_path: &str,
         config_path: &std::path::Path,
-        instr_path: Option<&str>,
+        instr_path: Option<&std::path::Path>,
         dry_run: bool,
         install_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
     ) -> bool {
@@ -243,7 +243,11 @@ impl<'a> Engine<'a> {
         if self.planning() {
             self.plan_record(label, "mcp_config", &display);
             if let Some(instr_path) = instr_path {
-                self.plan_record(label, "instructions", instr_path);
+                self.plan_record(
+                    label,
+                    "instructions",
+                    &instr_path.to_string_lossy(),
+                );
             }
             return true;
         }
@@ -259,8 +263,8 @@ impl<'a> Engine<'a> {
         say!(self, "  mcp: {display}");
         if let Some(instr_path) = instr_path {
             if !dry_run
-                && (!prepare_config_parent(instr_path)
-                    || client_config::upsert_instructions(
+                && (!prepare_config_parent_os(instr_path.as_os_str())
+                    || client_config::upsert_instructions_path(
                         instr_path,
                         client_config::AGENT_INSTRUCTIONS,
                     ) != AgentEdit::Ok)
@@ -269,10 +273,10 @@ impl<'a> Engine<'a> {
                     false,
                     label,
                     "instructions_install",
-                    instr_path,
+                    &instr_path.to_string_lossy(),
                 );
             }
-            say!(self, "  instructions: {instr_path}");
+            say!(self, "  instructions: {}", instr_path.display());
         }
         mcp_installed
     }

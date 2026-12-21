@@ -287,6 +287,38 @@ pub(crate) fn write_document(
     target.write(&old, current, None)
 }
 
+/// A conditional write for a byte-scanning client format. Keep the usual
+/// size, control-character and snapshot checks, while accepting non-UTF-8 bytes.
+pub(crate) fn write_document_bytes_if_unchanged(
+    path: &Path,
+    current: &[u8],
+    expected: &[u8],
+) -> io::Result<()> {
+    if std::str::from_utf8(current).is_ok()
+        && std::str::from_utf8(expected).is_ok()
+    {
+        return write_document(
+            path,
+            current,
+            Write::IfUnchanged(Some(expected)),
+        );
+    }
+    for bytes in [current, expected] {
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid("text exceeds the document limit"));
+        }
+        for (index, chunk) in bytes.utf8_chunks().enumerate() {
+            text(chunk.valid().as_bytes(), index == 0)?;
+        }
+    }
+    let target = Target::open(path)?;
+    let old = target.read()?;
+    if old.content() != Some(expected) {
+        return Err(invalid("document does not match the write precondition"));
+    }
+    target.write(&old, current, None)
+}
+
 fn document_owner(
     old: &Snapshot,
     current: &[u8],

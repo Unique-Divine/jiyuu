@@ -142,7 +142,20 @@ pub fn resolve_hook_command(
     context: &ClaudeContext<'_>,
     script_name: &str,
 ) -> HookResult<String> {
-    build_claude_hook_command(script_name, context.config_dir, cfg!(windows))
+    if context.config_dir.is_some_and(|dir| dir.to_str().is_none()) {
+        if !hook_script_name_safe(script_name) {
+            return Err(HookError);
+        }
+        return fit(
+            format!("\"$CLAUDE_CONFIG_DIR/hooks/{script_name}\""),
+            BUF_8K,
+        );
+    }
+    build_claude_hook_command(
+        script_name,
+        context.config_dir.and_then(std::ffi::OsStr::to_str),
+        cfg!(windows),
+    )
 }
 
 /// The shell-quoted form shipped before the Windows `cmd.exe` wrapper. It
@@ -151,7 +164,14 @@ pub fn resolve_previous_hook_command(
     context: &ClaudeContext<'_>,
     script_name: &str,
 ) -> HookResult<String> {
-    build_claude_hook_command(script_name, context.config_dir, false)
+    if context.config_dir.is_some_and(|dir| dir.to_str().is_none()) {
+        return resolve_hook_command(context, script_name);
+    }
+    build_claude_hook_command(
+        script_name,
+        context.config_dir.and_then(std::ffi::OsStr::to_str),
+        false,
+    )
 }
 
 /// The unquoted form shipped before hook paths were shell quoted. It is an
@@ -163,7 +183,11 @@ pub fn resolve_released_hook_command(
     if script_name.is_empty() {
         return Err(HookError);
     }
-    let command = match set(context.config_dir) {
+    if context.config_dir.is_some_and(|dir| dir.to_str().is_none()) {
+        return resolve_hook_command(context, script_name);
+    }
+    let command = match set(context.config_dir.and_then(std::ffi::OsStr::to_str))
+    {
         Some(config_dir) => format!("{config_dir}/hooks/{script_name}"),
         None => format!("~/.claude/hooks/{script_name}"),
     };
@@ -172,18 +196,55 @@ pub fn resolve_released_hook_command(
 
 /// `$CLAUDE_CONFIG_DIR`, else `<home>/.claude`, else empty. Like the C
 /// `snprintf` into a 1 KiB buffer, a longer result is cut, not refused.
+#[cfg(test)]
 pub fn claude_config_dir(context: &ClaudeContext<'_>, home: &str) -> String {
-    let mut dir = match set(context.config_dir) {
+    claude_config_dir_path(context, home)
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(super) fn claude_config_dir_path(
+    context: &ClaudeContext<'_>,
+    home: &str,
+) -> std::path::PathBuf {
+    let dir = match context.config_dir.filter(|dir| !dir.is_empty()) {
         Some(config_dir) => config_dir.to_owned(),
-        None if !home.is_empty() => format!("{home}/.claude"),
-        None => String::new(),
+        None if !home.is_empty() => format!("{home}/.claude").into(),
+        None => std::ffi::OsString::new(),
     };
-    let mut end = dir.len().min(BUF_1K - 1);
-    while !dir.is_char_boundary(end) {
-        end -= 1;
+    if dir.len() < BUF_1K {
+        return dir.into();
     }
-    dir.truncate(end);
-    dir
+    if let Some(text) = dir.to_str() {
+        let mut end = BUF_1K - 1;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].into();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(&dir.as_encoded_bytes()[..BUF_1K - 1]).into()
+    }
+    #[cfg(windows)]
+    {
+        std::path::PathBuf::new()
+    }
+}
+
+pub(super) fn config_child_path(
+    base: &std::path::Path,
+    suffix: &str,
+) -> HookResult<std::path::PathBuf> {
+    let mut path = base.as_os_str().to_owned();
+    path.push("/");
+    path.push(suffix);
+    if path.len() >= BUF_1K {
+        Err(HookError)
+    } else {
+        Ok(path.into())
+    }
 }
 
 #[cfg(test)]

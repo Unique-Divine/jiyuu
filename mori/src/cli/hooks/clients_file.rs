@@ -65,7 +65,7 @@ fn managed_block(config_path: &Path, body: &str, install: bool) -> HookResult {
 /// shortcut: the C opened in text mode, which on Windows turns CRLF into LF
 /// before the comparison. This reads bytes. Revisit if a Windows build shows
 /// a difference.
-fn read_capped(path: &str) -> Option<Vec<u8>> {
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
     (bytes.len() <= 10 * 1024 * 1024).then_some(bytes)
 }
@@ -81,12 +81,13 @@ fn hermes_item(binary_path: &str) -> HookResult<String> {
 }
 
 fn hermes_edit(
-    config_path: &str,
+    config_path: &Path,
     binary_path: &str,
     remove: bool,
 ) -> HookResult<Ownership> {
     let item = hermes_item(binary_path)?;
-    let path = CString::new(config_path).map_err(|_| HookError)?;
+    let path = CString::new(config_path.as_os_str().as_encoded_bytes())
+        .map_err(|_| HookError)?;
     let identity = format!("\"{HERMES_HOOK_ID}\"");
     let status = config_yaml_edit::mapping_sequence_item(
         &path,
@@ -109,6 +110,13 @@ pub fn upsert_hermes_context_hook(
     config_path: &str,
     binary_path: &str,
 ) -> HookResult<Ownership> {
+    upsert_hermes_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn upsert_hermes_context_hook_path(
+    config_path: &Path,
+    binary_path: &str,
+) -> HookResult<Ownership> {
     hermes_edit(config_path, binary_path, false)
 }
 
@@ -118,6 +126,13 @@ pub fn remove_hermes_context_hook(
     config_path: &str,
     binary_path: &str,
 ) -> HookResult<Ownership> {
+    remove_hermes_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn remove_hermes_context_hook_path(
+    config_path: &Path,
+    binary_path: &str,
+) -> HookResult<Ownership> {
     let before = read_capped(config_path);
     let result = hermes_edit(config_path, binary_path, true)?;
     let (Ownership::Owned, Some(before)) = (result, before) else {
@@ -125,7 +140,8 @@ pub fn remove_hermes_context_hook(
     };
     let after = read_capped(config_path).ok_or(HookError)?;
     if before != after && hermes_pre_llm_sequence_is_empty(&after) {
-        let path = CString::new(config_path).map_err(|_| HookError)?;
+        let path = CString::new(config_path.as_os_str().as_encoded_bytes())
+            .map_err(|_| HookError)?;
         match config_yaml_edit::remove_mapping_entry(
             &path,
             b"hooks",

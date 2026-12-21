@@ -70,7 +70,7 @@ fn install_honors_a_custom_config_dir() {
     let scratch = Scratch::new("scripts-custom");
     let config_dir = scratch.path("custom claude");
     let context = ClaudeContext {
-        config_dir: Some(&config_dir),
+        config_dir: Some(config_dir.as_ref()),
         previous_binary: None,
     };
     assert!(install_claude_hook_script(

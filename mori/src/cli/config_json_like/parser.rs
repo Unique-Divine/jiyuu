@@ -293,9 +293,19 @@ pub(super) fn validate_entry(text: &[u8]) -> Result<&[u8]> {
 }
 
 fn validate(text: &[u8], strict: bool) -> Result<Range<usize>> {
+    std::str::from_utf8(text).map_err(|_| Invalid)?;
+    validate_bytes(text, strict)
+}
+
+/// Read-only path lookup can scan arbitrary bytes inside strings/comments.
+/// The edit and entry validators still require a UTF-8 document.
+pub(super) fn validate_document_bytes(text: &[u8]) -> Result<usize> {
+    Ok(validate_bytes(text, false)?.start)
+}
+
+fn validate_bytes(text: &[u8], strict: bool) -> Result<Range<usize>> {
     // Slice comparisons may call C memcmp from the uninstrumented Rust parser.
     crate::ffi_output::bytes(text);
-    std::str::from_utf8(text).map_err(|_| Invalid)?;
     let mut parser = Parser {
         text,
         pos: 0,

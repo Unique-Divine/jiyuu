@@ -625,15 +625,10 @@ fn normalize_absolute(
     Ok(prefix)
 }
 
-pub(super) fn trim_scalar(value: &str) -> &str {
-    let value = value.trim_matches(|c: char| c.is_ascii_whitespace());
-    if value.len() >= 2
-        && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\'')))
-    {
-        &value[1..value.len() - 1]
-    } else {
-        value
+pub(super) fn trim_scalar(value: &[u8]) -> &[u8] {
+    match value.trim_ascii() {
+        [b'"', body @ .., b'"'] | [b'\'', body @ .., b'\''] => body,
+        value => value,
     }
 }
 
@@ -676,11 +671,7 @@ fn rovo_override(
             {
                 return Err(ResolveError);
             }
-            let value = value.trim_ascii();
-            let value = match value {
-                [b'"', body @ .., b'"'] | [b'\'', body @ .., b'\''] => body,
-                _ => value,
-            };
+            let value = trim_scalar(value);
             if value.is_empty() {
                 return Err(ResolveError);
             }

@@ -7,7 +7,7 @@ use super::shared::ClaudeEnv;
 use super::{Engine, config_follow_begin, say};
 use crate::clients::{
     DetectedAgents, agent_client_at, agent_client_count, agent_client_detect,
-    config_edit_path_follow_clear, detect_agents, take_unaddressable,
+    config_edit_path_follow_clear, detect_agents,
 };
 use crate::hooks;
 use crate::install::plan::Plan;
@@ -102,25 +102,7 @@ impl Engine<'_> {
         say!(self, "\n");
     }
 
-    /// Reports and drops each agent whose configured path is not UTF-8, so
-    /// no block edits the fallback location in its place.
-    fn skip_unaddressable(
-        &mut self,
-        uninstalling: bool,
-        home: &str,
-        agents: &mut DetectedAgents,
-    ) {
-        for name in take_unaddressable(home, agents) {
-            if agents.vscode && name == "Copilot CLI" {
-                // The shared Copilot context pass reports this same path.
-                continue;
-            }
-            self.addressable::<String>(uninstalling, name, None);
-        }
-    }
-
-    /// Passes on a resolved agent path. `None` is a path that is not UTF-8:
-    /// it is reported here and the caller skips the block that needs it.
+    /// Passes on a resolved agent path, reporting a failed resolution.
     pub(super) fn addressable<T>(
         &mut self,
         uninstalling: bool,
@@ -133,7 +115,7 @@ impl Engine<'_> {
                 agent,
                 "resolve_path",
                 "",
-                Some("path_not_utf8"),
+                Some("path_unresolved"),
             );
         }
         path
@@ -155,7 +137,6 @@ impl Engine<'_> {
         {
             return false;
         }
-        self.skip_unaddressable(false, home, &mut agents);
         config_follow_begin(home);
         if !self.planning() {
             self.print_detected_agents(&agents, home);
@@ -211,9 +192,6 @@ impl Engine<'_> {
         bin_path: &str,
         dry_run: bool,
     ) {
-        let mut agents = *agents;
-        self.skip_unaddressable(true, home, &mut agents);
-        let agents = &agents;
         config_follow_begin(home);
         if agents.claude_code {
             self.uninstall_claude_code(home, bin_path, dry_run);
@@ -240,9 +218,7 @@ impl Engine<'_> {
             self.install_agent_configs(home, binary_path, false, true);
             plan = self.plan.take().unwrap_or_default();
         }
-        let mut detected = detect_agents(home);
-        take_unaddressable(home, &mut detected);
-        let mut agents = detected_names(&detected, RECEIPT_NAMES);
+        let mut agents = detected_names(&detect_agents(home), RECEIPT_NAMES);
         let registry = RegistryContext::init(home);
         let options = registry.options();
         agents.extend(

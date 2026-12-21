@@ -17,14 +17,14 @@ pub(in crate::install) fn installed_binary_path(home: &str) -> String {
 /// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR` and
 /// the binary a coordinated activation is replacing.
 pub(in crate::install) struct ClaudeEnv {
-    config_dir: Option<String>,
+    config_dir: Option<std::ffi::OsString>,
     previous_binary: Option<String>,
 }
 
 impl ClaudeEnv {
     pub(in crate::install) fn read() -> Self {
         Self {
-            config_dir: super::env_text("CLAUDE_CONFIG_DIR", super::BUF_1K),
+            config_dir: super::env("CLAUDE_CONFIG_DIR", super::BUF_1K),
             previous_binary: client_config::previous_managed_mcp_command(),
         }
     }
@@ -65,7 +65,7 @@ impl Engine<'_> {
         self.uninstall_agent_mcp_instr_path(
             name,
             std::path::Path::new(config_path),
-            instr_path,
+            instr_path.map(std::path::Path::new),
             dry_run,
             |binary, _| remove_mcp(binary, config_path),
         );
@@ -75,7 +75,7 @@ impl Engine<'_> {
         &mut self,
         name: &str,
         config_path: &std::path::Path,
-        instr_path: Option<&str>,
+        instr_path: Option<&std::path::Path>,
         dry_run: bool,
         remove_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
     ) {
@@ -99,14 +99,14 @@ impl Engine<'_> {
         say!(self, "{name}: removed MCP config entry");
         if let Some(instr_path) = instr_path {
             if !dry_run
-                && client_config::remove_instructions(instr_path)
+                && client_config::remove_instructions_path(instr_path)
                     != AgentEdit::Ok
             {
                 self.record_error(
                     true,
                     name,
                     "instructions_uninstall",
-                    instr_path,
+                    &instr_path.to_string_lossy(),
                 );
             }
             say!(self, "  removed instructions");

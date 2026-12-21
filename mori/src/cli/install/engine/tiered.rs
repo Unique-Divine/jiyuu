@@ -127,9 +127,30 @@ impl Engine<'_> {
         legacy_verify_content: Option<&str>,
         dry_run: bool,
     ) {
+        self.install_tiered_profile_prompts_path(
+            label,
+            std::path::Path::new(verify_path),
+            dialect,
+            legacy_verify_content,
+            dry_run,
+        );
+    }
+
+    pub(in crate::install) fn install_tiered_profile_prompts_path(
+        &mut self,
+        label: &str,
+        verify_path: &std::path::Path,
+        dialect: GraphDialect,
+        legacy_verify_content: Option<&str>,
+        dry_run: bool,
+    ) {
         let action = self.tiered_install_action(dry_run);
-        let profiles =
-            prompt_set(label, verify_path, dialect, legacy_verify_content);
+        let profiles = prompt_set(
+            label,
+            verify_path.as_os_str(),
+            dialect,
+            legacy_verify_content,
+        );
         self.tiered_profiles(&profiles, action, true);
     }
 
@@ -142,8 +163,29 @@ impl Engine<'_> {
         legacy_verify_content: Option<&str>,
         dry_run: bool,
     ) {
-        let profiles =
-            prompt_set(label, verify_path, dialect, legacy_verify_content);
+        self.uninstall_tiered_profile_prompts_path(
+            label,
+            std::path::Path::new(verify_path),
+            dialect,
+            legacy_verify_content,
+            dry_run,
+        );
+    }
+
+    pub(in crate::install) fn uninstall_tiered_profile_prompts_path(
+        &mut self,
+        label: &str,
+        verify_path: &std::path::Path,
+        dialect: GraphDialect,
+        legacy_verify_content: Option<&str>,
+        dry_run: bool,
+    ) {
+        let profiles = prompt_set(
+            label,
+            verify_path.as_os_str(),
+            dialect,
+            legacy_verify_content,
+        );
         self.tiered_profiles(&profiles, uninstall_action(dry_run), true);
     }
 
@@ -277,13 +319,13 @@ fn uninstall_action(dry_run: bool) -> TieredAction {
 
 fn prompt_set<'a>(
     label: &'a str,
-    verify_path: &'a str,
+    verify_path: &'a std::ffi::OsStr,
     dialect: GraphDialect,
     legacy_verify_content: Option<&'a str>,
 ) -> ProfileSet<'a> {
     ProfileSet {
         label,
-        verify_path: verify_path.as_ref(),
+        verify_path,
         binary_path: None,
         legacy_verify_content,
         dialect,

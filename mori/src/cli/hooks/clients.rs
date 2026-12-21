@@ -23,7 +23,7 @@ pub const AUGMENT_HOOK_TIMEOUT_MS: i32 = 5000;
 
 /// A hook with a matcher (or none), one command and a timeout.
 fn upsert(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     hook_event: &str,
     matcher: Option<&str>,
     command: &str,
@@ -31,7 +31,7 @@ fn upsert(
     timeout: i32,
 ) -> HookResult {
     upsert_hooks_json(&HookUpsert {
-        settings_path,
+        settings_path: settings_path.as_ref(),
         hook_event,
         matcher,
         command,
@@ -42,13 +42,13 @@ fn upsert(
 }
 
 fn remove(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     hook_event: &str,
     matcher: Option<&str>,
     match_command: &str,
 ) -> HookResult {
     remove_hooks_json(&HookRemove {
-        settings_path,
+        settings_path: settings_path.as_ref(),
         hook_event,
         matcher,
         match_command,
@@ -268,7 +268,7 @@ over grep/file search for code discovery.' >&2",
 
 pub fn upsert_gemini_hooks(settings_path: &str) -> HookResult {
     upsert_hooks_json(&HookUpsert {
-        settings_path,
+        settings_path: settings_path.as_ref(),
         hook_event: "BeforeTool",
         matcher: Some(GEMINI_HOOK_MATCHER),
         command: GEMINI_HOOK_COMMAND,
@@ -280,7 +280,7 @@ pub fn upsert_gemini_hooks(settings_path: &str) -> HookResult {
 
 pub fn remove_gemini_hooks(settings_path: &str) -> HookResult {
     remove_hooks_json(&HookRemove {
-        settings_path,
+        settings_path: settings_path.as_ref(),
         hook_event: "BeforeTool",
         matcher: Some(GEMINI_HOOK_MATCHER),
         old_matchers: GEMINI_OLD_MATCHERS,
@@ -345,7 +345,7 @@ pub fn upsert_gemini_session_hooks(settings_path: &str) -> HookResult {
         .enumerate()
         .map(|(index, matcher)| {
             upsert_hooks_json(&HookUpsert {
-                settings_path,
+                settings_path: settings_path.as_ref(),
                 hook_event: "SessionStart",
                 matcher: Some(matcher),
                 command: GEMINI_SESSION_COMMAND,
@@ -364,7 +364,7 @@ pub fn remove_gemini_session_hooks(settings_path: &str) -> HookResult {
         .enumerate()
         .map(|(index, matcher)| {
             remove_hooks_json(&HookRemove {
-                settings_path,
+                settings_path: settings_path.as_ref(),
                 hook_event: "SessionStart",
                 matcher: Some(matcher),
                 old_matchers: gemini_session_old_matchers(index),
@@ -381,6 +381,22 @@ const PAIRED_SESSION_MATCHER: &str = "startup|resume|clear|compact";
 /// SessionStart and SubagentStart with one command. Codex and Qwen use it.
 pub fn upsert_paired_lifecycle_hooks_json(
     settings_path: &str,
+    command: &str,
+    command_windows: Option<&str>,
+    shell: Option<&str>,
+    timeout: i32,
+) -> HookResult {
+    upsert_paired_lifecycle_hooks_json_path(
+        settings_path.as_ref(),
+        command,
+        command_windows,
+        shell,
+        timeout,
+    )
+}
+
+pub fn upsert_paired_lifecycle_hooks_json_path(
+    settings_path: &std::ffi::OsStr,
     command: &str,
     command_windows: Option<&str>,
     shell: Option<&str>,
@@ -406,6 +422,16 @@ pub fn upsert_paired_lifecycle_hooks_json(
 
 pub fn remove_paired_lifecycle_hooks_json(
     settings_path: &str,
+    canonical_command: &str,
+) -> HookResult {
+    remove_paired_lifecycle_hooks_json_path(
+        settings_path.as_ref(),
+        canonical_command,
+    )
+}
+
+pub fn remove_paired_lifecycle_hooks_json_path(
+    settings_path: &std::ffi::OsStr,
     canonical_command: &str,
 ) -> HookResult {
     all([
@@ -439,12 +465,24 @@ pub fn upsert_qwen_lifecycle_hooks(
     binary_path: &str,
     windows: bool,
 ) -> HookResult {
+    upsert_qwen_lifecycle_hooks_path(
+        settings_path.as_ref(),
+        binary_path,
+        windows,
+    )
+}
+
+pub fn upsert_qwen_lifecycle_hooks_path(
+    settings_path: &std::ffi::OsStr,
+    binary_path: &str,
+    windows: bool,
+) -> HookResult {
     let (hook, released) = qwen_commands(binary_path, windows)?;
     all([
-        remove_paired_lifecycle_hooks_json(settings_path, &released),
+        remove_paired_lifecycle_hooks_json_path(settings_path, &released),
         // The C passed the shell buffer here even when it was empty, and an
         // empty shell is not written.
-        upsert_paired_lifecycle_hooks_json(
+        upsert_paired_lifecycle_hooks_json_path(
             settings_path,
             &hook.command,
             None,
@@ -467,10 +505,22 @@ pub fn remove_qwen_lifecycle_hooks(
     binary_path: &str,
     windows: bool,
 ) -> HookResult {
+    remove_qwen_lifecycle_hooks_path(
+        settings_path.as_ref(),
+        binary_path,
+        windows,
+    )
+}
+
+pub fn remove_qwen_lifecycle_hooks_path(
+    settings_path: &std::ffi::OsStr,
+    binary_path: &str,
+    windows: bool,
+) -> HookResult {
     let (hook, released) = qwen_commands(binary_path, windows)?;
     all([
-        remove_paired_lifecycle_hooks_json(settings_path, &hook.command),
-        remove_paired_lifecycle_hooks_json(settings_path, &released),
+        remove_paired_lifecycle_hooks_json_path(settings_path, &hook.command),
+        remove_paired_lifecycle_hooks_json_path(settings_path, &released),
         remove(
             settings_path,
             "PostToolUse",
@@ -488,6 +538,18 @@ pub fn upsert_codex_pretool_hooks_json(
     command: &str,
     command_windows: Option<&str>,
 ) -> HookResult {
+    upsert_codex_pretool_hooks_json_path(
+        settings_path.as_ref(),
+        command,
+        command_windows,
+    )
+}
+
+pub fn upsert_codex_pretool_hooks_json_path(
+    settings_path: &std::ffi::OsStr,
+    command: &str,
+    command_windows: Option<&str>,
+) -> HookResult {
     upsert_hooks_json(&HookUpsert {
         settings_path,
         hook_event: "PreToolUse",
@@ -501,6 +563,16 @@ pub fn upsert_codex_pretool_hooks_json(
 
 pub fn remove_codex_pretool_hooks_json(
     settings_path: &str,
+    canonical_command: &str,
+) -> HookResult {
+    remove_codex_pretool_hooks_json_path(
+        settings_path.as_ref(),
+        canonical_command,
+    )
+}
+
+pub fn remove_codex_pretool_hooks_json_path(
+    settings_path: &std::ffi::OsStr,
     canonical_command: &str,
 ) -> HookResult {
     remove(settings_path, "PreToolUse", Some("Bash"), canonical_command)
@@ -522,7 +594,7 @@ pub fn upsert_factory_hooks(
     let (command, released) = factory_commands(binary_path)?;
     all([
         upsert_hooks_json(&HookUpsert {
-            settings_path,
+            settings_path: settings_path.as_ref(),
             hook_event: "SessionStart",
             command: &command,
             old_commands: &[&released],
@@ -547,7 +619,7 @@ pub fn remove_factory_hooks(
     let (command, released) = factory_commands(binary_path)?;
     all([
         remove_hooks_json(&HookRemove {
-            settings_path,
+            settings_path: settings_path.as_ref(),
             hook_event: "SessionStart",
             old_commands: &[&released],
             match_command: &command,

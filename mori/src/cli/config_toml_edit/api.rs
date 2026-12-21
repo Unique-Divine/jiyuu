@@ -30,10 +30,6 @@ fn text(value: &str, max: usize, multiline: bool) -> Result<&[u8]> {
     }
 }
 
-fn path(value: &str) -> Result<&Path> {
-    validate_path(Path::new(value))
-}
-
 fn validate_path(path: &Path) -> Result<&Path> {
     let bytes = path.as_os_str().as_encoded_bytes();
     if bytes.is_empty()
@@ -128,6 +124,7 @@ fn managed_edit(
 }
 
 /// Write `block` between the marker comments, replacing an earlier block.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn upsert_managed_block(
     path: &str,
     begin: &str,
@@ -159,6 +156,7 @@ pub(crate) fn remove_managed_block(
 
 /// Remove the marked block. Tables other than the one that starts with
 /// `owned` stay in the file.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn remove_managed_block_owned(
     path: &str,
     begin: &str,
@@ -178,13 +176,23 @@ pub(crate) fn remove_managed_block_owned_path(
 }
 
 /// Remove an unmarked `[table]` that an older release wrote.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn remove_legacy_table(
     path_text: &str,
     table: &str,
     begin: &str,
     end: &str,
 ) -> Result<OwnedEdit> {
-    let path = path(path_text)?;
+    remove_legacy_table_path(Path::new(path_text), table, begin, end)
+}
+
+pub(crate) fn remove_legacy_table_path(
+    path: &Path,
+    table: &str,
+    begin: &str,
+    end: &str,
+) -> Result<OwnedEdit> {
+    let path = validate_path(path)?;
     let markers = markers(begin, end)?;
     let key = parse_key(table.as_bytes())?;
     let file = read(path)?;
@@ -201,13 +209,13 @@ pub(crate) fn remove_legacy_table(
 }
 
 fn named_edit(
-    path_text: &str,
+    path: &Path,
     table: &str,
     identity_key: &str,
     identity: &str,
     operation: Operation<'_>,
 ) -> Result<OwnedEdit> {
-    let path = path(path_text)?;
+    let path = validate_path(path)?;
     let table = identifier(table)?;
     let identity_key = identifier(identity_key)?;
     let identity = text(identity, SHORT_INPUT, false)?;
@@ -220,8 +228,19 @@ fn named_edit(
 }
 
 /// Install `[[table]]` with `key = "value"` and exactly `body`.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn upsert_owned_named_array_table(
     path: &str,
+    table: &str,
+    key: &str,
+    value: &str,
+    body: &str,
+) -> Result<OwnedEdit> {
+    upsert_owned_named_array_table_path(Path::new(path), table, key, value, body)
+}
+
+pub(crate) fn upsert_owned_named_array_table_path(
+    path: &Path,
     table: &str,
     key: &str,
     value: &str,
@@ -232,8 +251,19 @@ pub(crate) fn upsert_owned_named_array_table(
 }
 
 /// Remove `[[table]]` with `key = "value"` when its body is exactly `body`.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn remove_owned_named_array_table(
     path: &str,
+    table: &str,
+    key: &str,
+    value: &str,
+    body: &str,
+) -> Result<OwnedEdit> {
+    remove_owned_named_array_table_path(Path::new(path), table, key, value, body)
+}
+
+pub(crate) fn remove_owned_named_array_table_path(
+    path: &Path,
     table: &str,
     key: &str,
     value: &str,
@@ -252,6 +282,7 @@ pub(crate) fn codex_hook_failure_name(failure: Option<Failure>) -> &'static str 
 
 /// Install or remove the Codex hook block. `Ok` tells whether the block
 /// holds a PreToolUse hook. With `check_only` the file is not written.
+#[cfg(any(test, feature = "native-engine-test-seams"))]
 pub(crate) fn reconcile_codex_hooks(
     path_text: &str,
     begin: &str,
@@ -261,8 +292,28 @@ pub(crate) fn reconcile_codex_hooks(
     upsert: bool,
     check_only: bool,
 ) -> std::result::Result<bool, Failure> {
+    reconcile_codex_hooks_path(
+        Path::new(path_text),
+        begin,
+        end,
+        command,
+        windows,
+        upsert,
+        check_only,
+    )
+}
+
+pub(crate) fn reconcile_codex_hooks_path(
+    path_text: &Path,
+    begin: &str,
+    end: &str,
+    command: &str,
+    windows: &str,
+    upsert: bool,
+    check_only: bool,
+) -> std::result::Result<bool, Failure> {
     let argument = |_| Failure::InvalidArgument;
-    let path = path(path_text).map_err(argument)?;
+    let path = validate_path(path_text).map_err(argument)?;
     let markers = markers(begin, end).map_err(argument)?;
     let (command, windows) = (command.as_bytes(), windows.as_bytes());
     if command.len() > MAX_BYTES || windows.len() > MAX_BYTES {
