@@ -220,6 +220,7 @@ describe("invocations", () => {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
     expect(perScope).toEqual({
+      "unknown-command": 1,
       "allow-root": 16,
       "cli-usage": 11,
       daemon: 11,
@@ -452,6 +453,78 @@ describe("runParity with stand-in binaries", () => {
       expect(results.filter((r) => !passed(r)).map((r) => r.name)).toEqual([
         "own",
       ])
+    })
+  })
+
+  test("a known difference is checked per side, trees included", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo "removed entry"' },
+        { extra: 'echo "would remove entry"' },
+      )
+      const differs = {
+        reason: "mori does not claim a removal on a dry run",
+        reference: { exit: 0, stdout: ["removed entry"] },
+      }
+      const wanted = { exit: 0, stdout: ["would remove entry"] }
+      const run = async (inv: Partial<Invocation>, mori = opts.mori) =>
+        (await runParity({ ...opts, mori, cases: () => [one(inv)] }))[0]!
+      expect((await run({ expect: wanted })).same).toBe(false)
+      expect(passed(await run({ expect: wanted, differs }))).toBe(true)
+      // Each side still has to print its own output.
+      expect((await run({ expect: wanted, differs }, opts.c)).failures).toEqual(
+        ['rs: stdout lacks "would remove entry"'],
+      )
+      const swapped = { ...differs, reference: wanted }
+      expect(
+        (await run({ expect: wanted, differs: swapped })).failures,
+      ).toEqual(['c: stdout lacks "would remove entry"'])
+    })
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo c > "$HOME/record"' },
+        { extra: 'echo mori > "$HOME/record"' },
+      )
+      const differs = { reason: "wording", reference: { exit: 0 } }
+      const results = await runParity({
+        ...opts,
+        cases: () => [one({ differs })],
+      })
+      expect(results[0]!.diff).toContain('+mori: file 644 record "mori\\n"')
+    })
+  })
+
+  test("a known difference can leave the reference out", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo ran > "$HOME/reference-ran"' },
+        { extra: "echo 'unknown command' >&2" },
+      )
+      const kept: string[] = []
+      const results = await runParity({
+        ...opts,
+        keep: true,
+        log: (line) => kept.push(line),
+        cases: () => [
+          one({
+            differs: { reason: "no such command there", reference: "skip" },
+            expect: { exit: 0, stderr: ["unknown command"] },
+          }),
+        ],
+      })
+      expect(results.filter((r) => !passed(r))).toEqual([])
+      const scratch = kept.at(-1)!.replace(/^kept /, "")
+      try {
+        expect(
+          await Bun.file(join(scratch, "c/home/reference-ran")).exists(),
+        ).toBe(false)
+        expect(kept).toContain("differs on purpose  case")
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
     })
   })
 
