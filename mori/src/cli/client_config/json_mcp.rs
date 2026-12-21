@@ -203,12 +203,12 @@ struct Entry<'a> {
     argument: Option<&'a str>,
 }
 
-// The entry's ownership in one snapshot, and the command it names.
+// The entry's ownership in one snapshot.
 fn snapshot_ownership(
     document: &[u8],
     entry: &Entry<'_>,
     expected_binary: Option<&str>,
-) -> (Ownership, Option<Vec<u8>>) {
+) -> Ownership {
     let fields = ownership_fields(entry.schema, entry.argument);
     let Ok((result, command)) = json_like::match_object_entry(
         document,
@@ -216,7 +216,7 @@ fn snapshot_ownership(
         entry.name,
         &fields,
     ) else {
-        return (Ownership::Invalid, None);
+        return Ownership::Invalid;
     };
     // C reads the captured command as a NUL-terminated string.
     let command = command.map(|mut command| {
@@ -225,7 +225,7 @@ fn snapshot_ownership(
         command
     });
     let name = command.as_deref().unwrap_or_default();
-    let ownership = match result {
+    match result {
         ObjectMatch::Match | ObjectMatch::MatchWithExtras
             if !owned_command(name, expected_binary) =>
         {
@@ -235,8 +235,7 @@ fn snapshot_ownership(
         ObjectMatch::Missing => Ownership::Missing,
         ObjectMatch::Mismatch => Ownership::Mismatch,
         ObjectMatch::MatchWithExtras => Ownership::MatchWithExtras,
-    };
-    (ownership, command)
+    }
 }
 
 // Replace only the `command` member, so keys the client added survive.
@@ -271,9 +270,7 @@ fn upsert_entry(
         return AgentEdit::Error;
     };
     if let Some(document) = &document {
-        let (ownership, _) =
-            snapshot_ownership(document, entry, Some(binary_path));
-        match ownership {
+        match snapshot_ownership(document, entry, Some(binary_path)) {
             // #1630: OpenCode writes `"enabled": true` beside our members.
             // The entry already names this binary, and a rewrite would drop
             // the client's keys, so leave it.
@@ -312,7 +309,7 @@ fn remove_entry(
         Ok(None) => return AgentEdit::Ok,
         Err(_) => return AgentEdit::Error,
     };
-    match snapshot_ownership(&document, entry, expected_binary).0 {
+    match snapshot_ownership(&document, entry, expected_binary) {
         Ownership::Missing | Ownership::Mismatch | Ownership::Stale => {
             AgentEdit::Ok
         }
@@ -883,8 +880,7 @@ fn junie_preflight(binary_path: &str, config_path: &OsStr) -> AgentEdit {
                 &document,
                 &junie_entry(name, argument),
                 Some(binary_path),
-            )
-            .0,
+            ),
             Ownership::Match | Ownership::Missing | Ownership::Stale
         )
     });
