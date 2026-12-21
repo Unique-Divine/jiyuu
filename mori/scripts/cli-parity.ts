@@ -1217,15 +1217,16 @@ function uninstallCases(): Invocation[] {
   ]
   // mori's line for each client's MCP entry: `removed` in a real run and
   // `would remove` in a dry run. The seed's Cursor entry starts another
-  // program, so a real run keeps it. The phrases without a verb belong to
-  // steps whose seeded files this list does not vouch for.
+  // program, so a real run keeps it and finds no entry of ours to remove.
+  // The phrases without a verb belong to steps whose seeded files this list
+  // does not vouch for.
   const moriClients = (verb: string) => [
     "PreToolUse + SessionStart + SubagentStart hooks",
     `Gemini CLI: ${verb} MCP config + hooks + instructions\n`,
     `Aider: ${verb} instructions + loader reference\n`,
     `KiloCode: ${verb} MCP config + instruction reference\n`,
     verb === "removed"
-      ? "Cursor: preserved modified or foreign MCP entry\n"
+      ? "Cursor: no MCP config entry to remove\n"
       : `Cursor: ${verb} MCP config entry\n`,
     "Cline IDE: ",
     ...[
@@ -1744,9 +1745,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
             ...(await homeTree(join(side.root, tree), ctx, inv.jsonWhitespace)),
           )
         }
-        // The C reference still lists the unused install_hooks preference.
-        const text = inv.name === "config list" && side.label === "c"
-          ? formatResult(raw).replace(/^  install_hooks + = .*\n/m, "")
+        // The C reference still names the retired install_hooks key, in
+        // `config list` and in the known keys of an unknown-key error.
+        const text = inv.args[0] === "config" && side.label === "c"
+          ? formatResult(raw)
+            .replace(/^  install_hooks + = .*\n/m, "")
+            .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
           : formatResult(raw)
         const output = inv.differs ? [] : [normalize(text, ctx)]
         outs.push([...output, ...trees].join("\n"))
