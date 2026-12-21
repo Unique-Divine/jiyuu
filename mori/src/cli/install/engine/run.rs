@@ -88,7 +88,11 @@ fn detected_names(
 
 impl Engine<'_> {
     /// `print_detected_agents`.
-    fn print_detected_agents(&mut self, agents: &DetectedAgents, home: &str) {
+    fn print_detected_agents(
+        &mut self,
+        agents: &DetectedAgents,
+        home: &std::path::Path,
+    ) {
         let _ = write!(self.out, "Detected agents:");
         let names = detected_names(agents, SUMMARY_NAMES);
         for name in &names {
@@ -125,7 +129,7 @@ impl Engine<'_> {
     /// configured or `--clients` named an unknown one.
     pub(in crate::install) fn install_agent_configs(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -188,7 +192,7 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_agent_configs(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         bin_path: &str,
         dry_run: bool,
     ) {
@@ -208,7 +212,7 @@ impl Engine<'_> {
     /// cannot drift from what install does.
     pub(in crate::install) fn install_plan_json(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         skip_config: bool,
     ) -> Option<String> {

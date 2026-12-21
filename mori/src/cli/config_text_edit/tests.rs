@@ -1035,3 +1035,50 @@ fn windows_path_byte_limit() {
         assert_eq!(path.exists(), !accepted);
     }
 }
+
+// A path byte that is not UTF-8 is marked in text and comes back as the
+// byte, so the path differs from one named with a literal U+FFFD.
+#[cfg(unix)]
+#[test]
+fn a_shown_path_keeps_bytes_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/h/cod\xffx"));
+    let text = shown(odd).to_string();
+    assert_eq!(text, "/h/cod\0ffx");
+    assert_eq!(&*marked_bytes(&text), b"/h/cod\xffx");
+
+    let literal = shown("/h/cod\u{fffd}x").to_string();
+    assert_eq!(literal, "/h/cod\u{fffd}x");
+    assert_eq!(&*marked_bytes(&literal), literal.as_bytes());
+
+    // A NUL that is no mark stays as it is.
+    assert_eq!(&*marked_bytes("a\0zz"), b"a\0zz");
+    assert_eq!(&*marked_bytes("tail\0f"), b"tail\0f");
+    // A mark is two hex digits: a sign is not one.
+    assert_eq!(&*marked_bytes("a\0+fz"), b"a\0+fz");
+    assert_eq!(&*marked_bytes("a\0-1z"), b"a\0-1z");
+    assert_eq!(&*marked_bytes("a\0Ffz"), b"a\xffz");
+}
+
+// The byte budget counts path bytes, so a cut never falls inside a mark
+// and a path of many such bytes keeps as much of its name as any other.
+#[cfg(unix)]
+#[test]
+fn a_cut_shown_path_never_ends_inside_a_mark() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/h/\xff\xff\xffend"));
+    for (max, bytes) in [
+        (3, &b"/h/"[..]),
+        (4, b"/h/\xff"),
+        (5, b"/h/\xff\xff"),
+        (7, b"/h/\xff\xff\xffe"),
+        (99, b"/h/\xff\xff\xffend"),
+    ] {
+        let text = shown_within(odd, max);
+        assert_eq!(&*marked_bytes(&text), bytes, "{max}");
+        assert_eq!(text.len(), bytes.len() + 2 * (bytes.len() - 3).min(3));
+    }
+    // A cut inside a character marks the bytes it keeps.
+    let wide = Path::new(std::ffi::OsStr::from_bytes(b"/\xff/\xc3\xa9"));
+    assert_eq!(shown_within(wide, 4), "/\0ff/\0c3");
+}

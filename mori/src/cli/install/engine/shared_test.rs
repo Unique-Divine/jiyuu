@@ -14,20 +14,20 @@ fn scratch(name: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
-fn delete_config(_binary: &str, config: &str) -> AgentEdit {
+fn delete_config(_binary: &str, config: &std::path::Path) -> AgentEdit {
     std::fs::remove_file(config).unwrap();
     AgentEdit::Ok
 }
 
-fn keep_config(_binary: &str, _config: &str) -> AgentEdit {
+fn keep_config(_binary: &str, _config: &std::path::Path) -> AgentEdit {
     AgentEdit::Ok
 }
 
-fn foreign_config(_binary: &str, _config: &str) -> AgentEdit {
+fn foreign_config(_binary: &str, _config: &std::path::Path) -> AgentEdit {
     AgentEdit::Foreign
 }
 
-fn broken_config(_binary: &str, _config: &str) -> AgentEdit {
+fn broken_config(_binary: &str, _config: &std::path::Path) -> AgentEdit {
     AgentEdit::Error
 }
 
@@ -43,7 +43,7 @@ fn mcp_lines(
     engine.uninstall_agent_mcp_instr(
         "Cursor",
         config,
-        instructions,
+        instructions.map(std::path::Path::new),
         dry_run,
         remove_mcp,
     );
@@ -149,7 +149,11 @@ fn managed_context_extension_and_skill_lines_do_not_claim_a_dry_run() {
     let mut engine = Engine::new(&mut out, &mut err);
     for dry_run in [true, false, false] {
         engine.uninstall_managed_agent_instructions("Pi", &notes, dry_run);
-        engine.uninstall_generated_client_extension("Pi", &extension, dry_run);
+        engine.uninstall_generated_client_extension(
+            "Pi",
+            extension.as_ref(),
+            dry_run,
+        );
         engine.uninstall_agent_skill("Pi", &format!("{dir}/skills"), dry_run);
     }
     assert_eq!(engine.uninstall_errors, 0);
@@ -186,7 +190,7 @@ fn a_failed_removal_says_so() {
     engine.uninstall_agent_mcp_instr(
         "Cursor",
         &config,
-        Some(&notes),
+        Some(notes.as_ref()),
         false,
         keep_config,
     );
@@ -198,5 +202,59 @@ fn a_failed_removal_says_so() {
          \x20 could not remove instructions\n"
     );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), BLOCK);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// C wrote a path with `%s`, byte for byte. A directory `cod\xffx` and one
+// named with a literal U+FFFD must not print the same.
+#[cfg(unix)]
+#[test]
+fn lines_and_error_reports_print_a_path_byte_for_byte() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/absent/cod\xffx"));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut engine = Engine::new(&mut out, &mut err);
+    engine.record_error(true, "Codex", "mcp_uninstall", odd);
+    engine.record_error(true, "Codex", "mcp_uninstall", "/absent/cod\u{fffd}x");
+    engine.failures_report(false);
+    say!(engine, "  mcp: {}", crate::config_text_edit::shown(odd));
+    assert_eq!(out, b"  mcp: /absent/cod\xffx\n");
+    let has = |needle: &[u8]| err.windows(needle.len()).any(|at| at == needle);
+    assert!(err.starts_with(
+        b"error: agent_config agent=Codex op=mcp_uninstall \
+          path=/absent/cod\xffx (target: does not exist"
+    ));
+    assert!(has(b"  Codex (mcp_uninstall): /absent/cod\xffx (target"));
+    assert!(has(
+        "  Codex (mcp_uninstall): /absent/cod\u{fffd}x (target".as_bytes()
+    ));
+}
+
+// Neither JSON nor YAML can hold a string that is not UTF-8: an add is
+// refused, and a removal has nothing to remove.
+#[cfg(unix)]
+#[test]
+fn list_edits_refuse_a_value_that_is_not_utf8() {
+    use crate::install::engine::{
+        json_like_add_unique_string, json_like_remove_string, normalize_path,
+        yaml_remove_string_list_item, yaml_upsert_string_list_item,
+    };
+    use std::os::unix::ffi::OsStrExt;
+    let dir = scratch("bytes");
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/h/\xff/notes.md"));
+    let json = format!("{dir}/config.json");
+    let yaml = format!("{dir}/config.yml");
+    std::fs::write(&json, "{}\n").unwrap();
+    std::fs::write(&yaml, "read: []\n").unwrap();
+    assert_eq!(json_like_add_unique_string(&json, "paths", odd), -1);
+    assert_eq!(json_like_remove_string(&json, "paths", odd), 0);
+    assert_eq!(yaml_upsert_string_list_item(&yaml, "read", odd), -1);
+    assert_eq!(yaml_remove_string_list_item(&yaml, "read", odd), 0);
+    assert_eq!(std::fs::read_to_string(&json).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), "read: []\n");
+
+    // Separators change and every other byte stays.
+    let mixed = PathBuf::from(std::ffi::OsStr::from_bytes(b"c:\\h\\\xff"));
+    assert_eq!(normalize_path(mixed).as_os_str().as_bytes(), b"C:/h/\xff");
     std::fs::remove_dir_all(dir).unwrap();
 }

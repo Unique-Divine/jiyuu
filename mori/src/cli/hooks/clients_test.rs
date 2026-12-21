@@ -465,3 +465,21 @@ fn hermes_empty_sequence_check_reads_the_installed_layout_only() {
         );
     }
 }
+
+// JSON cannot hold a script path that is not UTF-8, and the C write failed
+// for one. Nothing is written, and a removal finds nothing to remove.
+#[cfg(unix)]
+#[test]
+fn augment_hooks_refuse_a_script_path_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("augment-bytes");
+    let path = scratch.write("settings.json", "{}");
+    let script =
+        std::path::Path::new(std::ffi::OsStr::from_bytes(b"/h/\xff/session.sh"));
+    assert_eq!(upsert_augment_session_hook(&path, script), Err(HookError));
+    assert_eq!(upsert_augment_coverage_hook(&path, script), Err(HookError));
+    assert_eq!(read(&path), "{}");
+    assert_eq!(remove_augment_session_hook(&path, script), Ok(()));
+    assert_eq!(remove_augment_coverage_hook(&path, script), Ok(()));
+    assert!(!read(&path).contains("session.sh"));
+}

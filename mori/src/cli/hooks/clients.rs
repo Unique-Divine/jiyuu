@@ -64,7 +64,7 @@ const QODER_SESSION_MATCHER: &str = "startup|resume|clear|compact|new";
 /// Qoder: context at SessionStart and SubagentStart, coverage after Read.
 /// An earlier version hooked UserPromptSubmit, which is removed.
 pub fn upsert_qoder_context_hook(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let hook = build_qoder_hook_command(binary_path, cfg!(windows))?;
@@ -87,7 +87,7 @@ pub fn upsert_qoder_context_hook(
 }
 
 pub fn remove_qoder_context_hook(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let hook = build_qoder_hook_command(binary_path, cfg!(windows))?;
@@ -120,7 +120,7 @@ pub(crate) fn kimi_hook_block(escaped_command: &str) -> HookResult<String> {
 
 /// GitLab Duo: one SessionStart hook with no matcher.
 pub fn upsert_gitlab_session_hook(
-    hooks_path: &str,
+    hooks_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_command(binary_path)?;
@@ -135,7 +135,7 @@ pub fn upsert_gitlab_session_hook(
 }
 
 pub fn remove_gitlab_session_hook(
-    hooks_path: &str,
+    hooks_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_command(binary_path)?;
@@ -148,7 +148,7 @@ const DEVIN_EVENTS: [&str; 3] =
 /// Write the Devin hooks. `include_session_start` is false when Devin also
 /// loads a Claude settings file that already carries our SessionStart hook.
 pub fn upsert_devin_context_hooks(
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
     include_session_start: bool,
 ) -> HookResult {
@@ -170,7 +170,7 @@ pub fn upsert_devin_context_hooks(
 }
 
 pub fn remove_devin_context_hooks(
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "devin")?;
@@ -181,7 +181,7 @@ pub fn remove_devin_context_hooks(
 }
 
 pub fn remove_devin_session_hook(
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "devin")?;
@@ -264,7 +264,9 @@ grep/file search for code discovery.' >&2",
 over grep/file search for code discovery.' >&2",
 ];
 
-pub fn upsert_gemini_hooks(settings_path: &str) -> HookResult {
+pub fn upsert_gemini_hooks(
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> HookResult {
     upsert_hooks_json(&HookUpsert {
         settings_path: settings_path.as_ref(),
         hook_event: "BeforeTool",
@@ -276,7 +278,9 @@ pub fn upsert_gemini_hooks(settings_path: &str) -> HookResult {
     })
 }
 
-pub fn remove_gemini_hooks(settings_path: &str) -> HookResult {
+pub fn remove_gemini_hooks(
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> HookResult {
     remove_hooks_json(&HookRemove {
         settings_path: settings_path.as_ref(),
         hook_event: "BeforeTool",
@@ -291,7 +295,7 @@ pub fn remove_gemini_hooks(settings_path: &str) -> HookResult {
 /// Coverage context after `read_file`. The C compiles this for POSIX only,
 /// and the caller keeps that condition.
 pub fn upsert_gemini_coverage_hook(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "gemini")?;
@@ -306,7 +310,7 @@ pub fn upsert_gemini_coverage_hook(
 }
 
 pub fn remove_gemini_coverage_hook(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "gemini")?;
@@ -337,7 +341,9 @@ fn gemini_session_old_matchers(index: usize) -> &'static [&'static str] {
 }
 
 /// Gemini CLI SessionStart reminder, one entry per source.
-pub fn upsert_gemini_session_hooks(settings_path: &str) -> HookResult {
+pub fn upsert_gemini_session_hooks(
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> HookResult {
     GEMINI_SESSION_MATCHERS
         .iter()
         .enumerate()
@@ -356,7 +362,9 @@ pub fn upsert_gemini_session_hooks(settings_path: &str) -> HookResult {
         .fold(Ok(()), HookResult::and)
 }
 
-pub fn remove_gemini_session_hooks(settings_path: &str) -> HookResult {
+pub fn remove_gemini_session_hooks(
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> HookResult {
     GEMINI_SESSION_MATCHERS
         .iter()
         .enumerate()
@@ -592,7 +600,7 @@ fn factory_commands(binary_path: &str) -> HookResult<(String, String)> {
 }
 
 pub fn upsert_factory_hooks(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let (command, released) = factory_commands(binary_path)?;
@@ -617,7 +625,7 @@ pub fn upsert_factory_hooks(
 }
 
 pub fn remove_factory_hooks(
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: &str,
 ) -> HookResult {
     let (command, released) = factory_commands(binary_path)?;
@@ -633,48 +641,65 @@ pub fn remove_factory_hooks(
     ])
 }
 
+/// A script path as the command a settings file holds. JSON cannot hold a
+/// path that is not UTF-8, so the write fails for one, and a removal has
+/// nothing to look for.
+fn embedded(path: &(impl AsRef<std::path::Path> + ?Sized)) -> HookResult<&str> {
+    path.as_ref().to_str().ok_or(super::HookError)
+}
+
 /// Augment runs the session adapter script at SessionStart.
 pub fn upsert_augment_session_hook(
-    settings_path: &str,
-    script_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
     upsert(
         settings_path,
         "SessionStart",
         None,
-        script_path,
+        embedded(script_path)?,
         None,
         AUGMENT_HOOK_TIMEOUT_MS,
     )
 }
 
 pub fn remove_augment_session_hook(
-    settings_path: &str,
-    script_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
-    remove(settings_path, "SessionStart", None, script_path)
+    match script_path.as_ref().to_str() {
+        Some(script_path) => {
+            remove(settings_path, "SessionStart", None, script_path)
+        }
+        None => Ok(()),
+    }
 }
 
 /// Augment runs the coverage adapter script after its `view` tool.
 pub fn upsert_augment_coverage_hook(
-    settings_path: &str,
-    script_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
     upsert(
         settings_path,
         "PostToolUse",
         Some("view"),
-        script_path,
+        embedded(script_path)?,
         None,
         AUGMENT_HOOK_TIMEOUT_MS,
     )
 }
 
 pub fn remove_augment_coverage_hook(
-    settings_path: &str,
-    script_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
-    remove(settings_path, "PostToolUse", Some("view"), script_path)
+    match script_path.as_ref().to_str() {
+        Some(script_path) => {
+            remove(settings_path, "PostToolUse", Some("view"), script_path)
+        }
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

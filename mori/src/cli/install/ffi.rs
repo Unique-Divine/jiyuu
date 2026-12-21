@@ -134,10 +134,11 @@ pub unsafe extern "C" fn cbm_install_agent_configs(
 ) -> c_int {
     // SAFETY: guaranteed by the caller.
     let (Some(home), Some(binary_path)) =
-        (unsafe { text(home) }, unsafe { text(binary_path) })
+        (unsafe { config_path(home) }, unsafe { text(binary_path) })
     else {
         return -1;
     };
+    let home = std::path::Path::new(&home);
     on_streams(|out, err| {
         let mut engine = Engine::new(out, err);
         engine.selection = lock(&SELECTION).clone();
@@ -159,10 +160,11 @@ pub unsafe extern "C" fn cbm_build_install_plan_json(
 ) -> *mut c_char {
     // SAFETY: guaranteed by the caller.
     let (Some(home), Some(binary_path)) =
-        (unsafe { text(home) }, unsafe { text(binary_path) })
+        (unsafe { config_path(home) }, unsafe { text(binary_path) })
     else {
         return std::ptr::null_mut();
     };
+    let home = std::path::Path::new(&home);
     let mut json = None;
     on_streams(|out, err| {
         let mut engine = Engine::new(out, err);

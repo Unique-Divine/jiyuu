@@ -316,13 +316,26 @@ fn a_config_that_cannot_be_cleaned_does_not_keep_binary_and_index() {
     });
 }
 
-// The engine takes home as text. A home it cannot hold must stop the
-// command by name, before the guard, and leave the installation whole.
+/// `mori uninstall` with output that may hold a path that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_bytes(args: &[&[u8]]) -> (i32, Vec<u8>, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    fake::install(0);
+    let status = uninstall(args, &mut &b""[..], &mut out, &mut err);
+    fake::take();
+    (status, out, String::from_utf8_lossy(&err).into_owned())
+}
+
+// A home that is not UTF-8 loses its binary like any other and the run
+// exits 0, and the installation in the scratch home beside it stays whole.
+// The reference C removed the binary too, then exited 1: its text editors
+// refused every path that is not UTF-8.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn a_home_that_is_not_utf8_is_refused_and_nothing_is_removed() {
+fn a_home_that_is_not_utf8_is_uninstalled() {
     use std::os::unix::ffi::OsStrExt;
     isolated(CACHE, |home| {
+        let fallback = Indexes::new(home, "fallback");
         let odd =
             Path::new(home).join(std::ffi::OsStr::from_bytes(b"home-\xff"));
         let installed = odd.join(".local/bin/codebase-memory-mcp");
@@ -331,36 +344,41 @@ fn a_home_that_is_not_utf8_is_refused_and_nothing_is_removed() {
         // SAFETY: the sandbox child runs this one test on one thread.
         unsafe { std::env::set_var("HOME", &odd) };
 
-        fake::install(0);
-        let run = run(&[b"--yes", b"--delete-indexes"]);
-        let guard = fake::take();
+        let (status, out, err) = run_bytes(&[b"--yes"]);
 
-        assert_eq!(run.status, 1, "{}{}", run.out, run.err);
-        assert_eq!(
-            run.err,
-            "error: HOME is not valid UTF-8; mori uninstall cannot use it\n"
+        assert_eq!(status, 0, "{}{err}", String::from_utf8_lossy(&out));
+        assert!(!installed.exists());
+        let line =
+            [b"Removed ", installed.as_os_str().as_bytes(), b"\n"].concat();
+        assert!(
+            out.windows(line.len()).any(|at| at == line),
+            "{}",
+            String::from_utf8_lossy(&out)
         );
-        assert!(guard.actions.is_empty());
-        assert!(installed.is_file());
+        assert!(fallback.intact());
+        assert!(fallback.binary_kept());
     });
 }
 
+// `--dir` is a path too. The default binary and the indexes stay.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn a_dir_that_is_not_utf8_is_refused_and_nothing_is_removed() {
+fn a_dir_that_is_not_utf8_is_uninstalled() {
+    use std::os::unix::ffi::OsStrExt;
     isolated(CACHE, |home| {
-        let indexes = Indexes::new(home, "dir");
-        fake::install(0);
-        let run = run(&[b"--yes", b"--delete-indexes", b"--dir=/bin-\xff"]);
-        let guard = fake::take();
-        assert_eq!(run.status, 1, "{}{}", run.out, run.err);
-        assert!(
-            run.err.ends_with("error: --dir is not valid UTF-8\n"),
-            "{}",
-            run.err
-        );
-        assert!(guard.actions.is_empty());
-        assert!(indexes.intact());
-        assert!(indexes.binary_kept());
+        let fallback = Indexes::new(home, "dir");
+        let dir = Path::new(home).join(std::ffi::OsStr::from_bytes(b"bin-\xff"));
+        let installed = dir.join("codebase-memory-mcp");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&installed, "binary").unwrap();
+        let arg = [b"--dir=", dir.as_os_str().as_bytes()].concat();
+
+        let (status, out, err) = run_bytes(&[b"--yes", &arg]);
+
+        assert_eq!(status, 0, "{}{err}", String::from_utf8_lossy(&out));
+        assert!(!installed.exists());
+        assert!(fallback.intact());
+        assert!(fallback.binary_kept());
     });
 }
 

@@ -1,6 +1,7 @@
 //! The agent client registry: clients installed from their registry profile
 //! (MCP entry by profile, then each client's durable context).
 
+use crate::install::engine::append_path;
 use std::ffi::{OsStr, OsString};
 
 use super::{
@@ -24,7 +25,7 @@ type EnvLookup<'a> = &'a dyn Fn(&str, usize) -> Option<OsString>;
 /// `cbm_agent_registry_context_t`: the directories and probes the registry
 /// resolves client paths against.
 pub(in crate::install) struct RegistryContext {
-    home: String,
+    home: std::path::PathBuf,
     xdg_config_home: Option<OsString>,
     appdata_dir: Option<OsString>,
     glab_config_dir: Option<OsString>,
@@ -40,7 +41,10 @@ pub(in crate::install) struct RegistryContext {
 }
 
 /// `cbm_omp_agent_dir`.
-fn omp_agent_dir(home: &str, lookup: EnvLookup<'_>) -> Option<OsString> {
+fn omp_agent_dir(
+    home: &std::path::Path,
+    lookup: EnvLookup<'_>,
+) -> Option<OsString> {
     if let Some(profile) =
         lookup("OMP_PROFILE", 256).filter(|profile| !profile.is_empty())
     {
@@ -49,8 +53,10 @@ fn omp_agent_dir(home: &str, lookup: EnvLookup<'_>) -> Option<OsString> {
         }) {
             return None;
         }
+        // The check above leaves only ASCII, so this is the whole name.
+        let profile = profile.to_str()?;
         return fit(
-            format!("{home}/.omp/profiles/{}/agent", profile.to_str()?),
+            append_path(home, &format!(".omp/profiles/{profile}/agent")),
             BUF_1K,
         )
         .map(Into::into);
@@ -60,13 +66,13 @@ fn omp_agent_dir(home: &str, lookup: EnvLookup<'_>) -> Option<OsString> {
     {
         return expand_user_path_native(home, &agent_dir);
     }
-    fit(format!("{home}/.omp/agent"), BUF_1K).map(Into::into)
+    fit(append_path(home, ".omp/agent"), BUF_1K).map(Into::into)
 }
 
 /// `cbm_agent_registry_env_path`.
 fn env_path(
     env_name: &str,
-    home: &str,
+    home: &std::path::Path,
     lookup: EnvLookup<'_>,
 ) -> Option<OsString> {
     lookup(env_name, BUF_1K)
@@ -92,7 +98,7 @@ fn registry_path_exists(path: &OsStr) -> bool {
 
 impl RegistryContext {
     /// `cbm_init_agent_registry_context`.
-    pub(in crate::install) fn init(home: &str) -> Self {
+    pub(in crate::install) fn init(home: &std::path::Path) -> Self {
         let probe_home = home.to_owned();
         // `cbm_agent_registry_command_exists`.
         Self::resolve(
@@ -103,7 +109,7 @@ impl RegistryContext {
     }
 
     fn resolve(
-        home: &str,
+        home: &std::path::Path,
         lookup: EnvLookup<'_>,
         command_exists: Box<dyn Fn(&str) -> bool>,
     ) -> Self {
@@ -130,7 +136,7 @@ impl RegistryContext {
 
     pub(in crate::install) fn options(&self) -> ResolveOptions<'_> {
         ResolveOptions {
-            home_dir: &self.home,
+            home_dir: self.home.as_os_str(),
             xdg_config_home: self.xdg_config_home.as_deref(),
             appdata_dir: self.appdata_dir.as_deref(),
             glab_config_dir: self.glab_config_dir.as_deref(),
@@ -148,36 +154,36 @@ impl RegistryContext {
     }
 
     /// The Windows application data directory, when it applies.
-    fn windows_appdata(&self) -> Option<&str> {
+    fn windows_appdata(&self) -> Option<&std::path::Path> {
         self.appdata_dir
             .as_deref()
-            .and_then(OsStr::to_str)
             .filter(|dir| self.is_windows && !dir.is_empty())
+            .map(std::path::Path::new)
     }
 
     /// `cbm_gitlab_hooks_path`.
-    fn gitlab_hooks_path(&self) -> Option<String> {
+    fn gitlab_hooks_path(&self) -> Option<std::path::PathBuf> {
         let (base, suffix) = match self.windows_appdata() {
             Some(appdata) => (appdata, "GitLab/duo/hooks.json"),
-            None => (self.home.as_str(), ".gitlab/duo/hooks.json"),
+            None => (self.home.as_path(), ".gitlab/duo/hooks.json"),
         };
-        fit(format!("{base}/{suffix}"), BUF_1K)
+        fit(append_path(base, suffix), BUF_1K)
     }
 
     /// `cbm_devin_user_dir`.
-    fn devin_user_dir(&self) -> Option<String> {
+    fn devin_user_dir(&self) -> Option<std::path::PathBuf> {
         let (base, suffix) = match self.windows_appdata() {
             Some(appdata) => (appdata, "devin"),
-            None => (self.home.as_str(), ".config/devin"),
+            None => (self.home.as_path(), ".config/devin"),
         };
-        fit(format!("{base}/{suffix}"), BUF_1K)
+        fit(append_path(base, suffix), BUF_1K)
     }
 
     /// The Kimi home both Kimi blocks start from.
     fn kimi_home(&self) -> OsString {
         match self.kimi_code_home.as_deref() {
             Some(kimi_home) if !kimi_home.is_empty() => kimi_home.to_owned(),
-            _ => format!("{}/.kimi-code", self.home).into(),
+            _ => append_path(&self.home, ".kimi-code").into(),
         }
     }
 
@@ -187,9 +193,8 @@ impl RegistryContext {
             Some(agent_dir) if !agent_dir.is_empty() => {
                 Some(agent_dir.to_owned())
             }
-            _ => {
-                fit(format!("{}/.omp/agent", self.home), BUF_1K).map(Into::into)
-            }
+            _ => fit(append_path(&self.home, ".omp/agent"), BUF_1K)
+                .map(Into::into),
         }
     }
 }
@@ -229,7 +234,7 @@ fn pi_adapter(_binary_path: &str) -> Option<String> {
 
 fn profile_set<'a>(
     label: &'a str,
-    verify_path: &'a str,
+    verify_path: &'a (impl AsRef<OsStr> + ?Sized),
     binary_path: Option<&'a str>,
     legacy: LegacyVerifyAgent,
     dialect: GraphDialect,
@@ -270,7 +275,7 @@ impl Engine<'_> {
     /// `print_detected_registry_agents`.
     pub(in crate::install) fn print_detected_registry_agents(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         any: &mut bool,
     ) {
         let registry = RegistryContext::init(home);
@@ -297,15 +302,15 @@ impl Engine<'_> {
     /// `install_qoder_durable_context`.
     fn install_qoder_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
-        settings_path: &str,
+        settings_path: &std::path::Path,
         config_resolved: bool,
         force: bool,
         dry_run: bool,
     ) {
-        let skills_dir = format!("{home}/.qoder/skills");
-        let agent_path = format!("{home}/.qoder/agents/codebase-memory.md");
+        let skills_dir = append_path(home, ".qoder/skills");
+        let agent_path = append_path(home, ".qoder/agents/codebase-memory.md");
         self.install_agent_skill("Qoder CLI", &skills_dir, force, dry_run);
         self.install_tiered_agent_profiles(
             profile_set(
@@ -375,7 +380,8 @@ impl Engine<'_> {
         if installed {
             say!(
                 self,
-                "  hooks: {settings_path} (SessionStart + SubagentStart + PostToolUse Read)"
+                "  hooks: {settings_path} (SessionStart + SubagentStart + PostToolUse Read)",
+                settings_path = super::shown(settings_path)
             );
         }
     }
@@ -444,7 +450,8 @@ impl Engine<'_> {
         if installed {
             say!(
                 self,
-                "  hook: {hooks_path} (SessionStart; experimental vendor surface)"
+                "  hook: {hooks_path} (SessionStart; experimental vendor surface)",
+                hooks_path = crate::install::engine::shown(&hooks_path)
             );
         }
     }
@@ -455,7 +462,7 @@ impl Engine<'_> {
         &mut self,
         registry: &RegistryContext,
         binary_path: &str,
-        config_path: &str,
+        config_path: &std::path::Path,
         config_resolved: bool,
         inherit_claude_session: bool,
         force: bool,
@@ -470,8 +477,8 @@ impl Engine<'_> {
             );
             return;
         };
-        let instructions_path = format!("{devin_dir}/AGENTS.md");
-        let skills_dir = format!("{devin_dir}/skills");
+        let instructions_path = append_path(&devin_dir, "AGENTS.md");
+        let skills_dir = append_path(&devin_dir, "skills");
         self.install_managed_agent_instructions(
             "Devin CLI / Local",
             &instructions_path,
@@ -558,14 +565,14 @@ impl Engine<'_> {
     /// `install_pi_durable_context`.
     fn install_pi_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.pi/agent/AGENTS.md");
-        let skills_dir = format!("{home}/.pi/agent/skills");
-        let extension_path = format!("{home}/.pi/agent/extensions/cbmem.ts");
+        let instructions_path = append_path(home, ".pi/agent/AGENTS.md");
+        let skills_dir = append_path(home, ".pi/agent/skills");
+        let extension_path = append_path(home, ".pi/agent/extensions/cbmem.ts");
         self.install_managed_agent_instructions(
             "Pi",
             &instructions_path,
@@ -606,11 +613,7 @@ impl Engine<'_> {
             dry_run,
         );
         if self.planning() {
-            self.plan_record(
-                "Kimi Code CLI",
-                "hook",
-                &config_path.to_string_lossy(),
-            );
+            self.plan_record("Kimi Code CLI", "hook", &config_path);
             return;
         }
         if !self.hooks {
@@ -646,20 +649,25 @@ impl Engine<'_> {
             );
         }
         if installed {
-            say!(self, "  hook: {} (UserPromptSubmit)", config_path.display());
+            say!(
+                self,
+                "  hook: {} (UserPromptSubmit)",
+                crate::install::engine::shown(&config_path)
+            );
         }
     }
 
     /// `install_rovo_durable_context`.
     fn install_rovo_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         force: bool,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.rovodev/AGENTS.md");
-        let skills_dir = format!("{home}/.rovodev/skills");
-        let agent_path = format!("{home}/.rovodev/subagents/codebase-memory.md");
+        let instructions_path = append_path(home, ".rovodev/AGENTS.md");
+        let skills_dir = append_path(home, ".rovodev/skills");
+        let agent_path =
+            append_path(home, ".rovodev/subagents/codebase-memory.md");
         self.install_managed_agent_instructions(
             "Rovo Dev CLI",
             &instructions_path,
@@ -681,12 +689,12 @@ impl Engine<'_> {
     /// `install_amp_durable_context`.
     fn install_amp_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         force: bool,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.config/amp/AGENTS.md");
-        let skills_dir = format!("{home}/.config/agents/skills");
+        let instructions_path = append_path(home, ".config/amp/AGENTS.md");
+        let skills_dir = append_path(home, ".config/agents/skills");
         self.install_managed_agent_instructions(
             "Amp",
             &instructions_path,
@@ -698,13 +706,14 @@ impl Engine<'_> {
     /// `install_codebuddy_durable_context`.
     fn install_codebuddy_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         force: bool,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.codebuddy/CODEBUDDY.md");
-        let skills_dir = format!("{home}/.codebuddy/skills");
-        let agent_path = format!("{home}/.codebuddy/agents/codebase-memory.md");
+        let instructions_path = append_path(home, ".codebuddy/CODEBUDDY.md");
+        let skills_dir = append_path(home, ".codebuddy/skills");
+        let agent_path =
+            append_path(home, ".codebuddy/agents/codebase-memory.md");
         self.install_managed_agent_instructions(
             "CodeBuddy Code CLI",
             &instructions_path,
@@ -731,19 +740,19 @@ impl Engine<'_> {
     /// `install_bob_durable_context`.
     fn install_bob_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         ide: bool,
         force: bool,
         dry_run: bool,
     ) {
-        let rules_path = format!("{home}/.bob/rules/codebase-memory.md");
+        let rules_path = append_path(home, ".bob/rules/codebase-memory.md");
         self.install_managed_agent_instructions(
             if ide { "IBM Bob IDE" } else { "IBM Bob Shell" },
             &rules_path,
             dry_run,
         );
         if ide {
-            let skills_dir = format!("{home}/.bob/skills");
+            let skills_dir = append_path(home, ".bob/skills");
             self.install_agent_skill("IBM Bob IDE", &skills_dir, force, dry_run);
         }
     }
@@ -751,13 +760,13 @@ impl Engine<'_> {
     /// `install_pochi_durable_context`.
     fn install_pochi_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         force: bool,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.pochi/README.pochi.md");
-        let skills_dir = format!("{home}/.pochi/skills");
-        let agent_path = format!("{home}/.pochi/agents/codebase-memory.md");
+        let instructions_path = append_path(home, ".pochi/README.pochi.md");
+        let skills_dir = append_path(home, ".pochi/skills");
+        let agent_path = append_path(home, ".pochi/agents/codebase-memory.md");
         self.install_managed_agent_instructions(
             "Pochi",
             &instructions_path,
@@ -812,7 +821,7 @@ impl Engine<'_> {
     /// `install_agent_client_registry`.
     pub(in crate::install) fn install_agent_client_registry(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         inherit_claude_session: bool,
         force: bool,
@@ -836,7 +845,7 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let home = registry.home.as_str();
+        let home = registry.home.as_path();
         let options = registry.options();
         for profile in (0..agent_client_count()).filter_map(agent_client_at) {
             if (self.selection.is_some()
@@ -849,18 +858,18 @@ impl Engine<'_> {
                 say!(self, "{}:", profile.display_name);
             }
 
-            let mut config_path = String::new();
+            let mut config_path = std::path::PathBuf::new();
             let mut config_resolved = false;
             if profile.capabilities & CAP_MCP != 0 {
                 match (resolve_path(profile, &options), profile.install_mcp) {
                     (Some(path), Some(install_mcp)) => {
-                        config_resolved = path.to_str().is_some();
-                        let display = path.to_string_lossy();
+                        config_resolved = true;
+                        let display = crate::install::engine::shown(&path);
                         if self.planning() {
                             self.plan_record(
                                 profile.display_name,
                                 "mcp_config",
-                                &display,
+                                &path,
                             );
                         } else {
                             let edit_result = if dry_run {
@@ -888,7 +897,7 @@ impl Engine<'_> {
                                 say!(self, "  mcp: {display}");
                             }
                         }
-                        config_path = path.into_string().unwrap_or_default();
+                        config_path = path.into();
                     }
                     _ => self.record_error(
                         false,
@@ -956,7 +965,7 @@ impl Engine<'_> {
                     self.install_omp_durable_context(registry, force, dry_run)
                 }
                 AgentClientId::Agentty => {
-                    let skills_dir = format!("{home}/.agentty/skills");
+                    let skills_dir = append_path(home, ".agentty/skills");
                     self.install_agent_skill(
                         profile.display_name,
                         &skills_dir,

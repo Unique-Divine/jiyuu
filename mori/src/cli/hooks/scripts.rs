@@ -273,16 +273,25 @@ pub fn build_augment_coverage_script(binary_path: &str) -> HookResult<String> {
 }
 
 pub(crate) fn cline_hook_path_for(
-    cline_root: &str,
+    cline_root: &(impl AsRef<std::path::Path> + ?Sized),
     event: &str,
     windows: bool,
-) -> HookResult<String> {
+) -> HookResult<std::path::PathBuf> {
     let extension = if windows { ".ps1" } else { "" };
-    fit(format!("{cline_root}/hooks/{event}{extension}"), BUF_1K)
+    let mut path = cline_root.as_ref().as_os_str().to_owned();
+    path.push(format!("/hooks/{event}{extension}"));
+    if path.len() < BUF_1K {
+        Ok(path.into())
+    } else {
+        Err(HookError)
+    }
 }
 
 /// `<cline root>/hooks/<event>`, with `.ps1` on Windows.
-pub fn cline_hook_path(cline_root: &str, event: &str) -> HookResult<String> {
+pub fn cline_hook_path(
+    cline_root: &(impl AsRef<std::path::Path> + ?Sized),
+    event: &str,
+) -> HookResult<std::path::PathBuf> {
     cline_hook_path_for(cline_root, event, cfg!(windows))
 }
 

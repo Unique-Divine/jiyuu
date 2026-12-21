@@ -14,14 +14,16 @@ fn scratch(name: &str) -> String {
 
 #[test]
 fn paths_need_a_home_a_config_dir_and_room() {
-    assert!(skill_paths_init("", "/h/.codex").is_none());
-    assert!(skill_paths_init("/h", "").is_none());
-    assert!(skill_paths_init(&"a".repeat(BUF_1K), "/h/.codex").is_none());
+    assert!(skill_paths_init("".as_ref(), "/h/.codex").is_none());
+    assert!(skill_paths_init("/h".as_ref(), "").is_none());
+    assert!(
+        skill_paths_init("a".repeat(BUF_1K).as_ref(), "/h/.codex").is_none()
+    );
     // The directory fits and the file under it does not.
     let long = format!("/{}", "a".repeat(BUF_1K - 20));
-    assert!(skill_paths_init("/h", &long).is_none());
+    assert!(skill_paths_init("/h".as_ref(), &long).is_none());
 
-    let paths = skill_paths_init("/h", "/h/.codex").unwrap();
+    let paths = skill_paths_init("/h".as_ref(), "/h/.codex").unwrap();
     assert_eq!(paths.canonical_dir, Path::new("/h/.agents/skills"));
     assert_eq!(paths.legacy_dir, Path::new("/h/.codex/skills"));
     assert_eq!(
@@ -33,7 +35,11 @@ fn paths_need_a_home_a_config_dir_and_room() {
         Path::new("/h/.codex/skills/codebase-memory/SKILL.md")
     );
     assert!(!paths.same_dir);
-    assert!(skill_paths_init("/h", "/h/.agents").unwrap().same_dir);
+    assert!(
+        skill_paths_init("/h".as_ref(), "/h/.agents")
+            .unwrap()
+            .same_dir
+    );
 }
 
 #[cfg(unix)]
@@ -46,7 +52,8 @@ fn a_linked_config_dir_is_the_same_skill_dir() {
         format!("{home}/.codex"),
     )
     .unwrap();
-    let paths = skill_paths_init(&home, &format!("{home}/.codex")).unwrap();
+    let paths =
+        skill_paths_init(home.as_ref(), &format!("{home}/.codex")).unwrap();
     assert!(paths.same_dir);
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -102,9 +109,14 @@ fn plan_records_the_canonical_skill_when_nothing_is_installed() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut engine = Engine::new(&mut out, &mut err);
     engine.plan = Some(Plan::default());
-    engine.install_codex_skill(&home, &format!("{home}/.codex"), false, false);
+    engine.install_codex_skill(
+        home.as_ref(),
+        &format!("{home}/.codex"),
+        false,
+        false,
+    );
     // A path that cannot be built records nothing and is no error in a plan.
-    engine.install_codex_skill(&home, "", false, false);
+    engine.install_codex_skill(home.as_ref(), "", false, false);
     assert_eq!(engine.install_errors, 0);
     let json = engine.plan.take().unwrap().json(&[]).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -129,17 +141,17 @@ fn unsafe_skill_paths_warn_in_a_dry_run_and_fail_a_real_install() {
     std::fs::write(format!("{config_dir}/skills/codebase-memory"), "x").unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut engine = Engine::new(&mut out, &mut err);
-    engine.install_codex_skill(&home, &config_dir, false, false);
-    engine.install_codex_skill(&home, &config_dir, true, true);
+    engine.install_codex_skill(home.as_ref(), &config_dir, false, false);
+    engine.install_codex_skill(home.as_ref(), &config_dir, true, true);
     assert_eq!(engine.install_errors, 0);
-    engine.install_codex_skill(&home, &config_dir, true, false);
+    engine.install_codex_skill(home.as_ref(), &config_dir, true, false);
     assert_eq!(engine.install_errors, 1);
 
     std::fs::create_dir_all(&canonical).unwrap();
-    engine.install_codex_skill(&home, &config_dir, false, true);
+    engine.install_codex_skill(home.as_ref(), &config_dir, false, true);
     assert_eq!(engine.install_errors, 1);
-    engine.install_codex_skill(&home, &config_dir, false, false);
-    engine.install_codex_skill(&home, "", false, false);
+    engine.install_codex_skill(home.as_ref(), &config_dir, false, false);
+    engine.install_codex_skill(home.as_ref(), "", false, false);
     assert_eq!(engine.install_errors, 3);
 
     let legacy_warning = format!(
@@ -171,17 +183,17 @@ fn uninstall_counts_nothing_when_no_skill_is_installed() {
     let blocked = format!("{config_dir}/skills/codebase-memory");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut engine = Engine::new(&mut out, &mut err);
-    engine.uninstall_codex_skills(&home, &config_dir, false);
-    engine.uninstall_codex_skills(&home, "", true);
+    engine.uninstall_codex_skills(home.as_ref(), &config_dir, false);
+    engine.uninstall_codex_skills(home.as_ref(), "", true);
     assert_eq!(engine.uninstall_errors, 0);
-    engine.uninstall_codex_skills(&home, "", false);
+    engine.uninstall_codex_skills(home.as_ref(), "", false);
     assert_eq!(engine.uninstall_errors, 1);
 
     std::fs::create_dir_all(format!("{config_dir}/skills")).unwrap();
     std::fs::write(&blocked, "x").unwrap();
-    engine.uninstall_codex_skills(&home, &config_dir, true);
+    engine.uninstall_codex_skills(home.as_ref(), &config_dir, true);
     assert_eq!(engine.uninstall_errors, 1);
-    engine.uninstall_codex_skills(&home, &config_dir, false);
+    engine.uninstall_codex_skills(home.as_ref(), &config_dir, false);
     assert_eq!(engine.uninstall_errors, 2);
     assert_eq!(
         String::from_utf8(out).unwrap(),

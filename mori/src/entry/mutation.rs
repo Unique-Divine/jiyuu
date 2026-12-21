@@ -102,10 +102,6 @@ const _: () = {
     assert!(offset_of!(Mutation, feedback) == 2 * PTR);
     assert!(offset_of!(Mutation, index_worker) == 3 * PTR);
     assert!(offset_of!(Mutation, waiting_reported) == 3 * PTR + 1);
-    assert!(
-        offset_of!(Mutation, waiting_reported) + size_of::<bool>()
-            == 3 * PTR + 2
-    );
 
     const MUTEX_SIZE: usize = size_of::<NativeMutex>();
     const MUTEX_ALIGN: usize = align_of::<NativeMutex>();
@@ -123,10 +119,6 @@ const _: () = {
     assert!(offset_of!(Maintenance, mutex) == 0);
     assert!(offset_of!(Maintenance, server) == SERVER);
     assert!(offset_of!(Maintenance, cancelled) == SERVER + PTR);
-    assert!(
-        offset_of!(Maintenance, cancelled) + size_of::<bool>()
-            == SERVER + PTR + 1
-    );
 
     #[cfg(windows)]
     {

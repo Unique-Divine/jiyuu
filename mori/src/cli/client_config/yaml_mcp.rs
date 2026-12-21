@@ -117,7 +117,10 @@ pub fn remove_hermes_mcp_owned_path(
 }
 
 /// `cbm_upsert_goose_mcp`: `extensions.codebase-memory-mcp`.
-pub fn upsert_goose_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+pub fn upsert_goose_mcp(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     upsert(binary_path, Path::new(config_path), "extensions", true)
 }
 
@@ -125,7 +128,7 @@ pub fn upsert_goose_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
 /// place.
 pub fn remove_goose_mcp_owned(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
     remove(binary_path, Path::new(config_path), "extensions", true)
 }

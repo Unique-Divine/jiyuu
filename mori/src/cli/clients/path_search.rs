@@ -228,8 +228,14 @@ pub(super) fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
             })
 }
 
-pub fn agent_cli_exists(name: &str, home_dir: &str) -> bool {
-    agent_cli_exists_bytes(name.as_bytes(), home_dir.as_bytes())
+pub fn agent_cli_exists(
+    name: &str,
+    home_dir: impl AsRef<std::path::Path>,
+) -> bool {
+    agent_cli_exists_bytes(
+        name.as_bytes(),
+        home_dir.as_ref().as_os_str().as_encoded_bytes(),
+    )
 }
 
 thread_local! {

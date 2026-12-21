@@ -33,14 +33,25 @@ fn mkdir_p(path: &OsStr, mode: c_int) -> bool {
 }
 
 /// The C `ensure_parent_dir`. A path with no directory part needs nothing.
-fn ensure_parent_dir(path: &str) -> HookResult {
+fn ensure_parent_dir(path: &Path) -> HookResult {
+    let path = path.as_os_str().as_encoded_bytes();
     if path.is_empty() || path.len() >= BUF_1K {
         return Err(HookError);
     }
-    match path.rfind(['/', '\\']) {
+    match path.iter().rposition(|byte| matches!(byte, b'/' | b'\\')) {
         None | Some(0) => Ok(()),
-        Some(end) if mkdir_p(path[..end].as_ref(), DIR_MODE) => Ok(()),
-        Some(_) => Err(HookError),
+        Some(end) => {
+            // SAFETY: an ASCII separator lies on an encoded character
+            // boundary.
+            let parent = unsafe {
+                std::ffi::OsStr::from_encoded_bytes_unchecked(&path[..end])
+            };
+            if mkdir_p(parent, DIR_MODE) {
+                Ok(())
+            } else {
+                Err(HookError)
+            }
+        }
     }
 }
 
@@ -55,14 +66,6 @@ fn bytes<'a>(texts: &'a [&'a str]) -> Vec<&'a [u8]> {
 /// Write `script` at `path` with mode 0755 when the file is absent, equal
 /// to `script`, or equal to one of `legacy`. Anything else is left alone
 /// and reported as false.
-pub fn write_owned_hook_script(
-    path: &str,
-    script: &str,
-    legacy: &[&str],
-) -> bool {
-    write_owned_hook_script_path(Path::new(path), script, legacy)
-}
-
 pub fn write_owned_hook_script_path(
     path: &Path,
     script: &str,
@@ -138,7 +141,7 @@ pub fn remove_owned_legacy_hook_script_path(
 pub fn install_claude_hook_script(
     context: &ClaudeContext<'_>,
     script: ClaudeScript,
-    home: &str,
+    home: &(impl AsRef<std::path::Path> + ?Sized),
     binary_path: &str,
 ) -> bool {
     let install = || -> HookResult<bool> {
@@ -173,7 +176,7 @@ pub fn install_claude_hook_script(
 /// warns instead of promising.
 pub fn hook_script_write_would_succeed(
     context: &ClaudeContext<'_>,
-    home: &str,
+    home: &(impl AsRef<std::path::Path> + ?Sized),
     binary_path: &str,
     script_name: &str,
 ) -> bool {
@@ -211,31 +214,31 @@ pub fn hook_script_write_would_succeed(
 }
 
 fn install_adapter_script(
-    script_path: &str,
+    script_path: &Path,
     script: HookResult<String>,
 ) -> bool {
     ensure_parent_dir(script_path).is_ok()
         && script.is_ok_and(|script| {
-            write_owned_hook_script(script_path, &script, &[])
+            write_owned_hook_script_path(script_path, &script, &[])
         })
 }
 
 pub fn install_augment_session_script(
     binary_path: &str,
-    script_path: &str,
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> bool {
     install_adapter_script(
-        script_path,
+        script_path.as_ref(),
         build_augment_session_script(binary_path),
     )
 }
 
 pub fn install_augment_coverage_script(
     binary_path: &str,
-    script_path: &str,
+    script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> bool {
     install_adapter_script(
-        script_path,
+        script_path.as_ref(),
         build_augment_coverage_script(binary_path),
     )
 }

@@ -36,15 +36,27 @@ pub(super) use deps::*;
 #[cfg(feature = "native-engine-abi")]
 pub(super) use selection::{CLIENT_TOKENS, CLIENTS};
 #[cfg(feature = "native-engine-abi")]
+pub(super) use shared::UNOWNED_BINARY;
+#[cfg(feature = "native-engine-abi")]
 pub(super) use tiered::ProfileSet;
 
 /// Print one line to the run's stdout, like the C `printf`.
 macro_rules! say {
     ($engine:expr, $($arg:tt)*) => {{
-        let _ = writeln!($engine.out, $($arg)*);
+        $crate::install::engine::emit(
+            $engine.out,
+            format_args!("{}\n", format_args!($($arg)*)),
+        );
     }};
 }
 pub(super) use say;
+
+pub(super) use crate::config_text_edit::{marked_bytes, shown};
+
+/// Write formatted text, paths byte for byte.
+pub(super) fn emit(out: &mut dyn Write, text: std::fmt::Arguments<'_>) {
+    let _ = out.write_all(&marked_bytes(&text.to_string()));
+}
 
 /// The size of the C path buffers. A longer path failed or was cut there.
 pub(super) const BUF_1K: usize = 1024;
@@ -53,8 +65,8 @@ pub(super) const BUF_8K: usize = 8192;
 pub(super) const DIR_MODE: u32 = 0o755;
 
 /// `snprintf` into a C buffer of `size` bytes: `None` when it would not fit.
-pub(super) fn fit(text: String, size: usize) -> Option<String> {
-    (text.len() < size).then_some(text)
+pub(super) fn fit<T: AsRef<std::ffi::OsStr>>(text: T, size: usize) -> Option<T> {
+    (text.as_ref().len() < size).then_some(text)
 }
 
 /// One agent configuration uninstall could not clean.
@@ -113,7 +125,12 @@ impl<'a> Engine<'a> {
     }
 
     /// `plan_record`.
-    pub(super) fn plan_record(&mut self, agent: &str, kind: &str, path: &str) {
+    pub(super) fn plan_record(
+        &mut self,
+        agent: &str,
+        kind: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
+    ) {
         if let Some(plan) = &mut self.plan {
             plan.record(self.hooks, agent, kind, path);
         }
@@ -141,15 +158,18 @@ impl<'a> Engine<'a> {
             self.failures.len()
         );
         for entry in &self.failures {
-            let _ = write!(
+            let reason = if entry.reason.is_empty() {
+                String::new()
+            } else {
+                format!(" reason={}", entry.reason)
+            };
+            emit(
                 self.err,
-                "  {} ({}): {}",
-                entry.agent, entry.operation, entry.path
+                format_args!(
+                    "  {} ({}): {}{reason}{}\n",
+                    entry.agent, entry.operation, entry.path, entry.detail
+                ),
             );
-            if !entry.reason.is_empty() {
-                let _ = write!(self.err, " reason={}", entry.reason);
-            }
-            let _ = writeln!(self.err, "{}", entry.detail);
         }
         let _ = writeln!(
             self.err,
@@ -171,23 +191,32 @@ impl<'a> Engine<'a> {
         } else {
             self.install_errors += 1;
         }
-        let path = path.as_ref();
-        let detail = describe_target(path);
-        let path = path.to_string_lossy();
-        let _ = write!(
-            self.err,
-            "error: agent_config agent={agent} op={operation} path={path}"
-        );
+        let native = path.as_ref();
+        let detail = describe_target(native);
+        let path = shown(native).to_string();
         let reason = reason.unwrap_or("");
-        if !reason.is_empty() {
-            let _ = write!(self.err, " reason={reason}");
-        }
-        let _ = writeln!(self.err, "{detail}");
+        let shown_reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" reason={reason}")
+        };
+        emit(
+            self.err,
+            format_args!(
+                "error: agent_config agent={agent} op={operation} \
+                 path={path}{shown_reason}{detail}\n"
+            ),
+        );
         if uninstalling {
             self.failures.push(Failure {
                 agent: cut(agent, 64),
                 operation: cut(operation, 48),
-                path: cut(&path, BUF_1K),
+                path: match native.to_str() {
+                    Some(path) => cut(path, BUF_1K),
+                    None => {
+                        crate::config_text_edit::shown_within(native, BUF_1K - 1)
+                    }
+                },
                 reason: cut(reason, 160),
                 detail,
             });
@@ -217,18 +246,18 @@ impl<'a> Engine<'a> {
         &mut self,
         label: &str,
         binary_path: &str,
-        config_path: &str,
-        instr_path: Option<&str>,
+        config_path: &(impl AsRef<std::path::Path> + ?Sized),
+        instr_path: Option<&std::path::Path>,
         dry_run: bool,
         install_mcp: McpEditFn,
     ) -> bool {
         self.install_generic_agent_config_path(
             label,
             binary_path,
-            std::path::Path::new(config_path),
-            instr_path.map(std::path::Path::new),
+            config_path.as_ref(),
+            instr_path,
             dry_run,
-            |binary, _| install_mcp(binary, config_path),
+            install_mcp,
         )
     }
 
@@ -241,15 +270,11 @@ impl<'a> Engine<'a> {
         dry_run: bool,
         install_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
     ) -> bool {
-        let display = config_path.to_string_lossy();
+        let display = shown(&config_path);
         if self.planning() {
-            self.plan_record(label, "mcp_config", &display);
+            self.plan_record(label, "mcp_config", config_path);
             if let Some(instr_path) = instr_path {
-                self.plan_record(
-                    label,
-                    "instructions",
-                    &instr_path.to_string_lossy(),
-                );
+                self.plan_record(label, "instructions", &instr_path);
             }
             return true;
         }
@@ -278,7 +303,7 @@ impl<'a> Engine<'a> {
                     &instr_path,
                 );
             }
-            say!(self, "  instructions: {}", instr_path.display());
+            say!(self, "  instructions: {}", shown(&instr_path));
         }
         mcp_installed
     }
@@ -287,12 +312,12 @@ impl<'a> Engine<'a> {
     pub(super) fn install_managed_agent_instructions(
         &mut self,
         label: &str,
-        instructions_path: &str,
+        instructions_path: &(impl AsRef<std::path::Path> + ?Sized),
         dry_run: bool,
     ) {
         self.install_managed_agent_instructions_path(
             label,
-            std::path::Path::new(instructions_path),
+            instructions_path.as_ref(),
             dry_run,
         )
     }
@@ -303,9 +328,9 @@ impl<'a> Engine<'a> {
         instructions_path: &std::path::Path,
         dry_run: bool,
     ) {
-        let display = instructions_path.to_string_lossy();
+        let display = shown(&instructions_path);
         if self.planning() {
-            self.plan_record(label, "instructions", &display);
+            self.plan_record(label, "instructions", instructions_path);
             return;
         }
         let mut installed = true;
@@ -333,16 +358,11 @@ impl<'a> Engine<'a> {
     pub(super) fn install_agent_skill(
         &mut self,
         label: &str,
-        skills_dir: &str,
+        skills_dir: &(impl AsRef<std::path::Path> + ?Sized),
         force: bool,
         dry_run: bool,
     ) {
-        self.install_agent_skill_path(
-            label,
-            std::path::Path::new(skills_dir),
-            force,
-            dry_run,
-        )
+        self.install_agent_skill_path(label, skills_dir.as_ref(), force, dry_run)
     }
 
     pub(super) fn install_agent_skill_path(
@@ -357,9 +377,9 @@ impl<'a> Engine<'a> {
         if skill_path.len() >= BUF_1K {
             return;
         }
-        let display = skill_path.to_string_lossy();
+        let display = shown(&skill_path);
         if self.planning() {
-            self.plan_record(label, "skill", &display);
+            self.plan_record(label, "skill", &skill_path);
             return;
         }
         let installed =
@@ -372,7 +392,7 @@ impl<'a> Engine<'a> {
     pub(super) fn install_generated_client_extension(
         &mut self,
         label: &str,
-        path: &str,
+        path: &std::path::Path,
         binary_path: &str,
         generate: fn(&str) -> Option<String>,
         dry_run: bool,
@@ -394,13 +414,15 @@ impl<'a> Engine<'a> {
                     self,
                     "  extension: {path} would be skipped — the file there is not ours (no \
                      codebase-memory-mcp markers), so it is left untouched; delete it or add the \
-                     markers to let the installer manage it"
+                     markers to let the installer manage it",
+                    path = shown(&path)
                 );
             } else {
                 say!(
                     self,
                     "  extension: {path} left untouched — the file there is not ours (no \
-                     codebase-memory-mcp markers)"
+                     codebase-memory-mcp markers)",
+                    path = shown(&path)
                 );
             }
             return;
@@ -427,7 +449,7 @@ impl<'a> Engine<'a> {
             self.record_error(false, label, "extension_install", path);
         }
         if installed {
-            say!(self, "  extension: {path}");
+            say!(self, "  extension: {path}", path = shown(&path));
         }
     }
 
@@ -435,7 +457,7 @@ impl<'a> Engine<'a> {
     pub(super) fn uninstall_generated_client_extension(
         &mut self,
         label: &str,
-        path: &str,
+        path: &std::path::Path,
         dry_run: bool,
     ) {
         let before = shared::Before::read(self.uninstall_errors, [path]);
@@ -502,8 +524,10 @@ pub(super) fn append_path(
 
 /// `prepare_config_parent`: create the parent directory of a config file,
 /// following symlinks the user owns on the way.
-pub(super) fn prepare_config_parent(path: &str) -> bool {
-    prepare_config_parent_os(std::ffi::OsStr::new(path))
+pub(super) fn prepare_config_parent(
+    path: &(impl AsRef<std::path::Path> + ?Sized),
+) -> bool {
+    prepare_config_parent_os(path.as_ref().as_os_str())
 }
 
 pub(super) fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {

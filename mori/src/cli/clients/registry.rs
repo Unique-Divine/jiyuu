@@ -54,7 +54,7 @@ pub struct AgentClientProfile {
 
 #[derive(Default)]
 pub struct ResolveOptions<'a> {
-    pub home_dir: &'a str,
+    pub home_dir: &'a OsStr,
     pub xdg_config_home: Option<&'a OsStr>,
     pub appdata_dir: Option<&'a OsStr>,
     pub glab_config_dir: Option<&'a OsStr>,
@@ -340,7 +340,7 @@ impl ResolveOptions<'_> {
         if self.home_dir.is_empty() {
             OsString::new()
         } else {
-            join(self.home_dir.as_ref(), suffix)
+            join(self.home_dir, suffix)
         }
     }
 
@@ -687,7 +687,7 @@ fn rovo_override(
             .then(|| value.strip_prefix(b"~\\"))
             .flatten()
     }) {
-        [options.home_dir.as_bytes(), b"/", rest].concat()
+        [options.home_dir.as_encoded_bytes(), b"/", rest].concat()
     } else {
         value.to_owned()
     };
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn agent_clients_visual_studio_cleanup_survives_missing_command() {
         let options = ResolveOptions {
-            home_dir: "C:/Users/test",
+            home_dir: "C:/Users/test".as_ref(),
             is_windows: true,
             path_exists: Some(&|path| path == "C:/Users/test/.mcp.json"),
             command_exists: Some(&|_| false),
@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn agent_clients_roo_code_requires_an_explicit_existing_config() {
         let mut options = ResolveOptions {
-            home_dir: "/home/test",
+            home_dir: "/home/test".as_ref(),
             path_exists: Some(&|path| path == "/home/test/roo.json"),
             ..Default::default()
         };

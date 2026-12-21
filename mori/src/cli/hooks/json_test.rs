@@ -340,6 +340,38 @@ fn remove_keeps_the_line_break_after_a_line_comment() {
             "{comment}"
         );
     }
+    // A `//` inside a string, as in a URL, is no comment: the line below
+    // it goes whole and no empty line stays.
+    let url = "{\"hooks\": [{\"type\": \"command\", \
+               \"command\": \"curl http://x\"}]}";
+    let document = |entries: &str| {
+        format!("{{\"hooks\": {{\"PreToolUse\": [\n  {entries}\n]}}}}\n")
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{url},\n  {OURS}"))),
+        (Ok(()), document(url))
+    );
+    // A quote inside a block comment opens no string: the `//` after it
+    // is still a comment, and the line break below it stays.
+    let quoted = "/* \" */ // user hooks,";
+    let document = |entries: &str| {
+        format!(
+            "{{\"hooks\": {{\"PreToolUse\": [\n  {quoted}\n  {entries}\n]}}}}\n"
+        )
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{OURS}, {GUARD}"))),
+        (Ok(()), document(GUARD).replace("\n  {", "\n {"))
+    );
+    // A `//` inside a block comment is no line comment.
+    let block = format!("{GUARD} /* see http://x */");
+    let document = |entries: &str| {
+        format!("{{\"hooks\": {{\"PreToolUse\": [\n  {entries}\n]}}}}\n")
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{block},\n  {OURS}"))),
+        (Ok(()), document(&block))
+    );
 }
 
 // A comment may end in a lone CR. `Node` once read on to the LF and took

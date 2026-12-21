@@ -227,9 +227,9 @@ impl Engine<'_> {
                 );
                 continue;
             };
-            let display = path.to_string_lossy();
+            let display = crate::install::engine::shown(&path);
             match action {
-                TieredAction::Plan => self.plan_record(label, kind, &display),
+                TieredAction::Plan => self.plan_record(label, kind, path),
                 TieredAction::PreviewInstall => {
                     say!(self, "  {kind}: {display}")
                 }

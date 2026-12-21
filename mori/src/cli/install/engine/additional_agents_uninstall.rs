@@ -1,6 +1,6 @@
 //! The uninstall block of the same agents.
 
-use super::super::shared::{Before, installed_binary_path, removed_word};
+use super::super::shared::{Before, owned_binary_text, removed_word};
 use super::super::{Engine, file_exists, say};
 use super::{profiles, profiles_path};
 use crate::client_config::{
@@ -12,12 +12,13 @@ use crate::clients::{
     hermes_config_path, qwen_config_path, vibe_config_path,
 };
 use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
+use crate::install::engine::append_path;
 
 impl Engine<'_> {
     /// `uninstall_copilot_durable_context`.
     pub(in crate::install) fn uninstall_copilot_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
         let Some(config_dir) =
@@ -35,7 +36,7 @@ impl Engine<'_> {
             &config_dir,
             "agents/codebase-memory.agent.md",
         );
-        let binary_path = installed_binary_path(home);
+        let binary_path = owned_binary_text(home);
         let before = Before::read(self.uninstall_errors, [&hook_path]);
         if !dry_run
             && client_config::remove_copilot_hooks_path(&hook_path, &binary_path)
@@ -48,6 +49,13 @@ impl Engine<'_> {
                 &hook_path,
             );
         }
+        // Taken here, so a profile that cannot be removed below does not
+        // count against this step.
+        let line = before.line(
+            self.uninstall_errors,
+            dry_run,
+            "SessionStart + SubagentStart hooks",
+        );
         self.uninstall_agent_skill_path("Copilot", &skills_dir, dry_run);
         self.uninstall_tiered_agent_profiles(
             profiles_path(
@@ -59,25 +67,17 @@ impl Engine<'_> {
             ),
             dry_run,
         );
-        say!(
-            self,
-            "  {}",
-            before.line(
-                self.uninstall_errors,
-                dry_run,
-                "SessionStart + SubagentStart hooks"
-            )
-        );
+        say!(self, "  {}", line);
     }
 
     /// `uninstall_additional_agents`.
     pub(in crate::install) fn uninstall_additional_agents(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
-        let installed_binary = installed_binary_path(home);
+        let installed_binary = owned_binary_text(home);
         if agents.hermes
             && let Some(hermes_home) =
                 self.addressable(true, "Hermes", hermes_config_path(home))
@@ -86,7 +86,7 @@ impl Engine<'_> {
                 crate::install::engine::append_path(&hermes_home, "config.yaml");
             let skills_dir =
                 crate::install::engine::append_path(&hermes_home, "skills");
-            let binary_path = installed_binary_path(home);
+            let binary_path = owned_binary_text(home);
             let before = Before::read(self.uninstall_errors, [&cp]);
             let hook_result = if dry_run {
                 Ok(hooks::Ownership::Owned)
@@ -118,23 +118,28 @@ impl Engine<'_> {
                 &cp,
                 None,
                 dry_run,
-                client_config::remove_hermes_mcp_owned_path,
+                |binary, path| {
+                    client_config::remove_hermes_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill_path("Hermes", &skills_dir, dry_run);
         }
         if agents.openhands {
-            let cp = format!("{home}/.openhands/mcp.json");
-            let skills_dir = format!("{home}/.agents/skills");
-            let settings_path = format!("{home}/.openhands/settings.json");
-            let profiles_dir = format!("{home}/.openhands/agent-profiles");
+            let cp = append_path(home, ".openhands/mcp.json");
+            let skills_dir = append_path(home, ".agents/skills");
+            let settings_path = append_path(home, ".openhands/settings.json");
+            let profiles_dir = append_path(home, ".openhands/agent-profiles");
             self.uninstall_agent_mcp_instr(
                 "OpenHands",
                 &cp,
                 None,
                 dry_run,
-                client_config::remove_editor_mcp_owned,
+                |binary, path| {
+                    client_config::remove_editor_mcp_owned_path(binary, path)
+                },
             );
-            let removed = client_config::remove_skills(&skills_dir, dry_run);
+            let removed =
+                client_config::remove_skills_path(&skills_dir, dry_run);
             say!(self, "  {removed} skill(s) {}", removed_word(dry_run));
             if !dry_run
                 && client_config::remove_openhands_settings_mcp(&settings_path)
@@ -151,22 +156,28 @@ impl Engine<'_> {
         }
         if agents.augment {
             const LABEL: &str = "Augment/Auggie";
-            let cp = format!("{home}/.augment/settings.json");
-            let ip = format!("{home}/.augment/rules/codebase-memory.md");
-            let ap = format!("{home}/.augment/agents/codebase-memory.md");
-            let session_hp =
-                format!("{home}/.augment/hooks/{AUGMENT_SESSION_SCRIPT}");
-            let coverage_hp =
-                format!("{home}/.augment/hooks/{AUGMENT_COVERAGE_SCRIPT}");
+            let cp = append_path(home, ".augment/settings.json");
+            let ip = append_path(home, ".augment/rules/codebase-memory.md");
+            let ap = append_path(home, ".augment/agents/codebase-memory.md");
+            let session_hp = append_path(
+                home,
+                &format!(".augment/hooks/{AUGMENT_SESSION_SCRIPT}"),
+            );
+            let coverage_hp = append_path(
+                home,
+                &format!(".augment/hooks/{AUGMENT_COVERAGE_SCRIPT}"),
+            );
             // The scripts are matched against a rebuild from the exact path
             // the install embedded.
-            let binary_path = installed_binary_path(home);
+            let binary_path = owned_binary_text(home);
             self.uninstall_agent_mcp_instr(
                 LABEL,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_editor_mcp_owned,
+                |binary, path| {
+                    client_config::remove_editor_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_tiered_agent_profiles(
                 profiles(
@@ -224,13 +235,13 @@ impl Engine<'_> {
                 self.addressable(true, "Cline", cline_data_path(home))
         {
             let cline_root = cline_root_dir(home);
-            let cli_cp = format!("{cline_root}/mcp.json");
+            let cli_cp = append_path(&cline_root, "mcp.json");
             let ide_cp = crate::install::engine::append_path(
                 &cline_data,
                 "settings/cline_mcp_settings.json",
             );
-            let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
-            let skills_dir = format!("{cline_root}/skills");
+            let ip = append_path(&cline_root, "rules/codebase-memory-mcp.md");
+            let skills_dir = append_path(&cline_root, "skills");
             self.uninstall_agent_mcp_instr(
                 "Cline",
                 &cli_cp,
@@ -258,7 +269,7 @@ impl Engine<'_> {
             );
         }
         if agents.warp {
-            let skills_dir = format!("{home}/.agents/skills");
+            let skills_dir = append_path(home, ".agents/skills");
             self.uninstall_agent_skill("Warp", &skills_dir, dry_run);
         }
         if agents.qwen
@@ -336,11 +347,11 @@ impl Engine<'_> {
             self.uninstall_copilot_durable_context(home, dry_run);
         }
         if agents.factory_droid {
-            let cp = format!("{home}/.factory/mcp.json");
-            let ip = format!("{home}/.factory/AGENTS.md");
-            let hp = format!("{home}/.factory/hooks.json");
-            let ap = format!("{home}/.factory/droids/codebase-memory.md");
-            let skills_dir = format!("{home}/.factory/skills");
+            let cp = append_path(home, ".factory/mcp.json");
+            let ip = append_path(home, ".factory/AGENTS.md");
+            let hp = append_path(home, ".factory/hooks.json");
+            let ap = append_path(home, ".factory/droids/codebase-memory.md");
+            let skills_dir = append_path(home, ".factory/skills");
             self.uninstall_agent_mcp_instr(
                 "Factory Droid",
                 &cp,
@@ -359,6 +370,13 @@ impl Engine<'_> {
                     &hp,
                 );
             }
+            // Taken here, so a profile that cannot be removed below does not
+            // count against this step.
+            let line = before.line(
+                self.uninstall_errors,
+                dry_run,
+                "SessionStart + PostToolUse hooks",
+            );
             self.uninstall_agent_skill("Factory Droid", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(
                 profiles(
@@ -370,21 +388,13 @@ impl Engine<'_> {
                 ),
                 dry_run,
             );
-            say!(
-                self,
-                "  {}",
-                before.line(
-                    self.uninstall_errors,
-                    dry_run,
-                    "SessionStart + PostToolUse hooks"
-                )
-            );
+            say!(self, "  {}", line);
         }
         if agents.crush
             && let Some(cp) =
                 self.addressable(true, "Crush", crush_config_file(home))
         {
-            let ip = format!("{home}/.config/crush/codebase-memory.md");
+            let ip = append_path(home, ".config/crush/codebase-memory.md");
             if !dry_run
                 && client_config::remove_crush_context_path(&cp, &ip)
                     != AgentEdit::Ok
@@ -405,10 +415,10 @@ impl Engine<'_> {
                     client_config::remove_crush_mcp_owned_path(binary, path)
                 },
             );
-            let legacy_ip = format!("{home}/.config/crush/CRUSH.md");
+            let legacy_ip = append_path(home, ".config/crush/CRUSH.md");
             if !dry_run
                 && file_exists(&legacy_ip)
-                && client_config::remove_instructions(&legacy_ip)
+                && client_config::remove_instructions_path(&legacy_ip)
                     != AgentEdit::Ok
             {
                 self.record_error(
@@ -421,8 +431,8 @@ impl Engine<'_> {
         }
         if agents.goose {
             let config_dir = goose_config_dir(home);
-            let cp = format!("{config_dir}/config.yaml");
-            let ip = format!("{home}/.config/goose/.goosehints");
+            let cp = append_path(&config_dir, "config.yaml");
+            let ip = append_path(home, ".config/goose/.goosehints");
             self.uninstall_agent_mcp_instr(
                 "Goose",
                 &cp,
@@ -454,7 +464,9 @@ impl Engine<'_> {
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_vibe_mcp_owned_path,
+                |binary, path| {
+                    client_config::remove_vibe_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill_path(
                 "Mistral Vibe",
@@ -500,7 +512,9 @@ impl Engine<'_> {
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_grok_mcp_owned_path,
+                |binary, path| {
+                    client_config::remove_grok_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill_path("Grok Build", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(

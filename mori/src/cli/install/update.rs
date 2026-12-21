@@ -20,8 +20,7 @@ pub(super) fn system(
                 .map(|p| PathBuf::from(p).join("mise"))
         })
         .or_else(|| {
-            super::engine::home_dir()
-                .map(|p| PathBuf::from(p).join(".local/share/mise"))
+            super::engine::home_path().map(|p| p.join(".local/share/mise"))
         });
     run(
         args,

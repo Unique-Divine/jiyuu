@@ -28,7 +28,9 @@ pub struct DetectedAgents {
     pub grok: bool,
 }
 
+use super::path_search::agent_cli_exists_bytes;
 pub use super::path_search::{agent_cli_exists, find_cli};
+use std::path::{Path, PathBuf};
 
 const PATH_CAP: usize = 1024;
 
@@ -360,13 +362,13 @@ pub fn zed_config_dir(home_dir: &str) -> Option<String> {
     text(raw::zed_config_dir(home_dir.as_bytes()))
 }
 
-pub fn zed_instructions_path(home_dir: &str) -> String {
+pub fn zed_instructions_path(home_dir: impl AsRef<Path>) -> PathBuf {
     let suffix = if cfg!(windows) {
         "AppData/Roaming/Zed/AGENTS.md"
     } else {
         ".config/zed/AGENTS.md"
     };
-    truncated(format!("{home_dir}/{suffix}"))
+    home_child(os(&home_dir), suffix)
 }
 
 pub fn expand_user_path(home_dir: &str, value: &str) -> Option<String> {
@@ -389,11 +391,24 @@ pub fn qwen_home_dir(home_dir: &str) -> Option<String> {
     text(raw::qwen_home_dir(home_dir.as_bytes()))
 }
 
-pub fn cline_root_dir(home_dir: &str) -> String {
-    bounded(format!("{home_dir}/.cline")).unwrap_or_default()
+pub fn cline_root_dir(home_dir: impl AsRef<Path>) -> PathBuf {
+    raw::bounded([os(&home_dir), b"/.cline"].concat())
+        .and_then(os_path)
+        .unwrap_or_default()
 }
 
-pub(super) fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
+/// The home as the bytes the resolvers work on.
+fn os(home: &impl AsRef<Path>) -> &[u8] {
+    home.as_ref().as_os_str().as_encoded_bytes()
+}
+
+/// `{home}/{suffix}` cut to the C path buffer.
+fn home_child(home: &[u8], suffix: &str) -> PathBuf {
+    os_path(raw::truncated([home, b"/", suffix.as_bytes()].concat()))
+        .unwrap_or_default()
+}
+
+pub(crate) fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -406,10 +421,10 @@ pub(super) fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
 }
 
 pub fn expand_user_path_native(
-    home: &str,
+    home: &Path,
     value: &std::ffi::OsStr,
 ) -> Option<std::ffi::OsString> {
-    raw::expand_user_path(home.as_bytes(), value.as_encoded_bytes())
+    raw::expand_user_path(os(&home), value.as_encoded_bytes())
         .and_then(os_path)
         .map(std::path::PathBuf::into_os_string)
 }
@@ -448,59 +463,81 @@ pub fn claude_user_detected(home_dir: &std::path::Path) -> bool {
     claude_detected_bytes(home_dir.as_os_str().as_encoded_bytes())
 }
 
-pub fn qwen_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::qwen_home_dir(home_dir.as_bytes()))
+pub fn qwen_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::qwen_home_dir(os(&home_dir)))
 }
 
-pub fn openclaw_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
-    raw::openclaw_config_path(home_dir.as_bytes()).and_then(os_path)
+pub fn openclaw_config_file(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    raw::openclaw_config_path(os(&home_dir)).and_then(os_path)
 }
 
 pub fn openclaw_workspace_dir(
-    home_dir: &str,
+    home_dir: impl AsRef<Path>,
     config_path: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     raw::openclaw_workspace_path(
-        home_dir.as_bytes(),
+        os(&home_dir),
         config_path.as_os_str().as_encoded_bytes(),
     )
     .and_then(os_path)
 }
 
-pub fn kiro_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::kiro_home_dir(home_dir.as_bytes()))
+pub fn kiro_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::kiro_home_dir(os(&home_dir)))
 }
 
-pub fn copilot_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::copilot_config_dir(home_dir.as_bytes()))
+pub fn copilot_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::copilot_config_dir(os(&home_dir)))
 }
 
-pub fn vibe_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::vibe_config_dir(home_dir.as_bytes()))
+pub fn vibe_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::vibe_config_dir(os(&home_dir)))
 }
 
-pub fn grok_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::grok_config_dir(home_dir.as_bytes()))
+pub fn grok_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::grok_config_dir(os(&home_dir)))
 }
 
-pub fn hermes_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::hermes_home_dir_for(home_dir.as_bytes(), cfg!(windows)))
+pub fn hermes_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::hermes_home_dir_for(os(&home_dir), cfg!(windows)))
 }
 
-pub fn zed_config_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::zed_config_dir(home_dir.as_bytes()))
+pub fn zed_config_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::zed_config_dir(os(&home_dir)))
 }
 
-pub fn cline_data_path(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::cline_data_dir(home_dir.as_bytes()))
+pub fn cline_data_path(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::cline_data_dir(os(&home_dir)))
 }
 
-pub fn opencode_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::opencode_config_path(home_dir.as_bytes()))
+pub fn opencode_config_file(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::opencode_config_path(os(&home_dir)))
 }
 
-pub fn crush_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
-    os_path(raw::crush_config_path(home_dir.as_bytes()))
+pub fn crush_config_file(
+    home_dir: impl AsRef<Path>,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::crush_config_path(os(&home_dir)))
 }
 
 pub fn cline_data_dir(home_dir: &str) -> Option<String> {
@@ -539,13 +576,13 @@ pub fn crush_config_path(home_dir: &str) -> Option<String> {
     text(raw::crush_config_path(home_dir.as_bytes()))
 }
 
-pub fn goose_config_dir(home_dir: &str) -> String {
+pub fn goose_config_dir(home_dir: impl AsRef<Path>) -> PathBuf {
     let suffix = if cfg!(windows) {
         "AppData/Roaming/Block/goose/config"
     } else {
         ".config/goose"
     };
-    truncated(format!("{home_dir}/{suffix}"))
+    home_child(os(&home_dir), suffix)
 }
 
 pub fn vibe_config_dir(home_dir: &str) -> Option<String> {
@@ -556,8 +593,8 @@ pub fn grok_config_dir(home_dir: &str) -> Option<String> {
     text(raw::grok_config_dir(home_dir.as_bytes()))
 }
 
-pub fn claude_code_detected(home_dir: &str) -> bool {
-    claude_detected_bytes(home_dir.as_bytes())
+pub fn claude_code_detected(home_dir: impl AsRef<Path>) -> bool {
+    claude_detected_bytes(os(&home_dir))
 }
 
 fn claude_detected_bytes(home: &[u8]) -> bool {
@@ -571,23 +608,28 @@ fn claude_detected_bytes(home: &[u8]) -> bool {
         || super::path_search::agent_cli_exists_bytes(b"claude", home)
 }
 
-pub fn opencode_detected(home_dir: &str) -> bool {
-    raw::exists(&raw::opencode_config_path(home_dir.as_bytes()))
-        || agent_cli_exists("opencode", home_dir)
-        || dir_exists(&truncated(format!("{home_dir}/.config/opencode")))
+pub fn opencode_detected(home_dir: impl AsRef<Path>) -> bool {
+    let home = os(&home_dir);
+    let dir = |suffix: &str| {
+        raw::dir_exists(&raw::truncated([home, suffix.as_bytes()].concat()))
+    };
+    raw::exists(&raw::opencode_config_path(home))
+        || agent_cli_exists_bytes(b"opencode", home)
+        || dir("/.config/opencode")
         || raw::custom(c"OPENCODE_CONFIG_DIR")
             .is_some_and(|path| raw::dir_exists(&path))
-        || dir_exists(&truncated(format!("{home_dir}/.local/share/opencode")))
+        || dir("/.local/share/opencode")
 }
 
-pub fn detect_agents(home_dir: &str) -> DetectedAgents {
-    if home_dir.is_empty() {
+pub fn detect_agents(home_dir: impl AsRef<Path>) -> DetectedAgents {
+    let home = os(&home_dir);
+    if home.is_empty() {
         return DetectedAgents::default();
     }
-    let home = home_dir.as_bytes();
-    let home_path = |suffix: &str| truncated(format!("{home_dir}/{suffix}"));
-    let dir = |suffix: &str| dir_exists(&home_path(suffix));
-    let cli = |name: &str| agent_cli_exists(name, home_dir);
+    let home_path =
+        |suffix: &str| raw::truncated([home, b"/", suffix.as_bytes()].concat());
+    let dir = |suffix: &str| raw::dir_exists(&home_path(suffix));
+    let cli = |name: &str| agent_cli_exists_bytes(name.as_bytes(), home);
     let vscode_root = if cfg!(target_os = "macos") {
         "Library/Application Support/Code/User"
     } else if cfg!(windows) {
@@ -605,12 +647,13 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
         ))
     };
     DetectedAgents {
-        claude_code: claude_code_detected(home_dir),
+        claude_code: claude_detected_bytes(home),
         codex: raw::dir_exists(&raw::codex_config_dir(home)),
         antigravity: dir(".gemini/antigravity-cli") || cli("antigravity"),
-        gemini: exists(&home_path(".gemini/settings.json")) || cli("gemini"),
+        gemini: raw::exists(&home_path(".gemini/settings.json"))
+            || cli("gemini"),
         zed: raw::dir_exists(&raw::zed_config_dir(home)),
-        opencode: opencode_detected(home_dir),
+        opencode: opencode_detected(&home_dir),
         aider: cli("aider"),
         kilocode: dir(&format!(
             "{vscode_root}/globalStorage/kilocode.kilo-code"
@@ -631,7 +674,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
         hermes: !hermes.is_empty()
             && (raw::dir_exists(&hermes) || cli("hermes")),
         openhands: dir(".openhands") || cli("openhands"),
-        cline: dir_exists(&cline_root_dir(home_dir))
+        cline: raw::dir_exists(os(&cline_root_dir(&home_dir)))
             || raw::dir_exists(&raw::cline_data_dir(home))
             || cli("cline"),
         warp: dir(".warp")
@@ -648,7 +691,7 @@ pub fn detect_agents(home_dir: &str) -> DetectedAgents {
         crush: raw::exists(&raw::crush_config_path(home))
             || cli("crush")
             || dir(".config/crush"),
-        goose: dir_exists(&goose_config_dir(home_dir)) || cli("goose"),
+        goose: raw::dir_exists(os(&goose_config_dir(&home_dir))) || cli("goose"),
         mistral_vibe: raw::dir_exists(&raw::vibe_config_dir(home))
             || cli("vibe"),
         grok: raw::dir_exists(&raw::grok_config_dir(home)) || cli("grok"),

@@ -269,7 +269,10 @@ fn cli_cline_data_dir_only_redirects_data_state() {
     let home = fixture.home();
     let data = format!("{home}/custom-cline-data");
     with_test_env(&[(c"CLINE_DATA_DIR", &data)], || {
-        assert_eq!(cline_root_dir(home), format!("{home}/.cline"));
+        assert_eq!(
+            cline_root_dir(home),
+            std::path::PathBuf::from(format!("{home}/.cline"))
+        );
         assert_eq!(cline_data_dir(home).unwrap(), data);
         assert!(detect_agents(home).cline);
     });
@@ -529,4 +532,17 @@ fn openclaw_workspace_lookup_reads_raw_config_bytes() {
         crate::client_config::install_openclaw_mcp_path("/bin/mori", &config),
         crate::clients::AgentEdit::Error
     );
+}
+
+// Detection reads the home as bytes. The directory beside it, which a
+// lossy name could reach, holds no client.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn detect_agents_reads_a_home_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Fixture::new();
+    let home = fixture.0.join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+    assert!(with_test_env(&[], || detect_agents(&home)).cursor);
+    assert!(!fixture.scan().cursor);
 }

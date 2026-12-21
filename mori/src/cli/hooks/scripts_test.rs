@@ -234,14 +234,28 @@ fn cline_adapter_scripts_and_paths() {
     assert_eq!(
         cline_hook_path_for("/home/u/Documents/Cline", "TaskStart", false)
             .as_deref(),
-        Ok("/home/u/Documents/Cline/hooks/TaskStart")
+        Ok(std::path::Path::new(
+            "/home/u/Documents/Cline/hooks/TaskStart"
+        ))
     );
     assert_eq!(
         cline_hook_path_for("C:/Cline", "TaskStart", true).as_deref(),
-        Ok("C:/Cline/hooks/TaskStart.ps1")
+        Ok(std::path::Path::new("C:/Cline/hooks/TaskStart.ps1"))
     );
     assert_eq!(
         cline_hook_path_for(&"r".repeat(BUF_1K), "TaskStart", false),
         Err(HookError)
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::ffi::OsStr::from_bytes(b"/h/\xff/Cline");
+        assert_eq!(
+            cline_hook_path_for(root, "TaskStart", false)
+                .unwrap()
+                .as_os_str()
+                .as_bytes(),
+            b"/h/\xff/Cline/hooks/TaskStart"
+        );
+    }
 }

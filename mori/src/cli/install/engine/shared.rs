@@ -2,18 +2,42 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Engine, deps::home_dir, say, text_remove_owned_document};
+use super::{
+    Engine, append_path, deps::home_path, say, text_remove_owned_document,
+};
 use crate::client_config::{self, AgentEdit, McpEditFn};
 use crate::hooks::{self, ClaudeContext};
 
 /// `cbm_agent_installed_binary_path`: where older installs put the binary.
-pub(in crate::install) fn installed_binary_path(home: &str) -> String {
+/// `None` when that path is not UTF-8.
+pub(in crate::install) fn installed_binary_path(
+    home: &std::path::Path,
+) -> Option<String> {
     let leaf = if cfg!(windows) {
         "codebase-memory-mcp.exe"
     } else {
         "codebase-memory-mcp"
     };
-    format!("{home}/.local/bin/{leaf}")
+    append_path(home, &format!(".local/bin/{leaf}"))
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+/// The binary a removal looks for when the real path is not UTF-8. JSON,
+/// TOML, YAML and the owned text documents cannot hold such a path, so no
+/// entry or script on disk is ours and there is nothing to remove. This
+/// text passes the editors' checks, which want our binary's name, and is
+/// no path an install wrote, so every removal finds nothing and reports
+/// no error. The reference C
+/// reported an error for each such step and exited 1.
+pub(in crate::install) const UNOWNED_BINARY: &str =
+    "/home that is not UTF-8/.local/bin/codebase-memory-mcp";
+
+/// The text removals compare with: the installed binary, or the text that
+/// owns nothing.
+pub(in crate::install) fn owned_binary_text(home: &std::path::Path) -> String {
+    installed_binary_path(home).unwrap_or_else(|| UNOWNED_BINARY.to_owned())
 }
 
 /// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR`.
@@ -131,17 +155,17 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_agent_mcp_instr(
         &mut self,
         name: &str,
-        config_path: &str,
-        instr_path: Option<&str>,
+        config_path: &(impl AsRef<std::path::Path> + ?Sized),
+        instr_path: Option<&std::path::Path>,
         dry_run: bool,
         remove_mcp: McpEditFn,
     ) {
         self.uninstall_agent_mcp_instr_path(
             name,
-            std::path::Path::new(config_path),
-            instr_path.map(std::path::Path::new),
+            config_path.as_ref(),
+            instr_path,
             dry_run,
-            |binary, _| remove_mcp(binary, config_path),
+            remove_mcp,
         );
     }
 
@@ -159,7 +183,7 @@ impl Engine<'_> {
         } else {
             // The C reads the process home here, not the home it was given.
             let binary_path =
-                installed_binary_path(&home_dir().unwrap_or_default());
+                owned_binary_text(&home_path().unwrap_or_default());
             remove_mcp(&binary_path, config_path)
         };
         match edit {
@@ -205,14 +229,10 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_agent_skill(
         &mut self,
         label: &str,
-        skills_dir: &str,
+        skills_dir: &(impl AsRef<std::path::Path> + ?Sized),
         dry_run: bool,
     ) {
-        self.uninstall_agent_skill_path(
-            label,
-            std::path::Path::new(skills_dir),
-            dry_run,
-        );
+        self.uninstall_agent_skill_path(label, skills_dir.as_ref(), dry_run);
     }
 
     pub(super) fn uninstall_agent_skill_path(
@@ -229,12 +249,12 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_managed_agent_instructions(
         &mut self,
         label: &str,
-        instructions_path: &str,
+        instructions_path: &(impl AsRef<std::path::Path> + ?Sized),
         dry_run: bool,
     ) {
         self.uninstall_managed_agent_instructions_path(
             label,
-            std::path::Path::new(instructions_path),
+            instructions_path.as_ref(),
             dry_run,
         );
     }
@@ -265,7 +285,7 @@ impl Engine<'_> {
     /// still match what the installer wrote. Returns false on any failure.
     pub(in crate::install) fn remove_cline_context_hooks(
         &mut self,
-        cline_root: &str,
+        cline_root: &Path,
         binary_path: &str,
         dry_run: bool,
         uninstalling: bool,
@@ -307,7 +327,7 @@ impl Engine<'_> {
     /// `reconcile_cline_context_hooks`.
     pub(in crate::install) fn reconcile_cline_context_hooks(
         &mut self,
-        cline_root: &str,
+        cline_root: &Path,
         binary_path: &str,
         dry_run: bool,
     ) {
@@ -333,12 +353,12 @@ impl Engine<'_> {
     pub(in crate::install) fn remove_augment_owned_hook_scripts(
         &mut self,
         binary_path: &str,
-        session_path: &str,
-        coverage_path: &str,
+        session_path: &Path,
+        coverage_path: &Path,
         uninstall: bool,
     ) {
         type Build = fn(&str) -> hooks::HookResult<String>;
-        let scripts: [(&str, Build, &str, &str); 2] = [
+        let scripts: [(&Path, Build, &str, &str); 2] = [
             (
                 session_path,
                 hooks::build_augment_session_script,

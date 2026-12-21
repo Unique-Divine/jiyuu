@@ -41,11 +41,11 @@ fn fit_path(base: &Path, suffix: &str) -> Option<PathBuf> {
 }
 
 fn skill_paths_init(
-    home: &str,
+    home: &std::path::Path,
     config_dir: &(impl AsRef<Path> + ?Sized),
 ) -> Option<SkillPaths> {
     let config_dir = config_dir.as_ref();
-    if home.is_empty() || config_dir.as_os_str().is_empty() {
+    if home.as_os_str().is_empty() || config_dir.as_os_str().is_empty() {
         return None;
     }
     let canonical_dir = fit_path(Path::new(home), ".agents/skills")?;
@@ -115,11 +115,13 @@ fn skill_state(
 impl Engine<'_> {
     /// `cbm_warn_codex_skill_conflict`.
     fn warn_codex_skill_conflict(&mut self, paths: &SkillPaths, reason: &str) {
-        let _ = writeln!(
+        super::emit(
             self.err,
-            "warning: Codex skill migration skipped: {reason}; documented_location={} legacy={}",
-            paths.canonical_file.display(),
-            paths.legacy_file.display()
+            format_args!(
+                "warning: Codex skill migration skipped: {reason}; documented_location={} legacy={}\n",
+                crate::install::engine::shown(&paths.canonical_file),
+                crate::install::engine::shown(&paths.legacy_file)
+            ),
         );
     }
 
@@ -159,7 +161,7 @@ impl Engine<'_> {
         operation: &str,
     ) -> bool {
         let state = skill_state(skills_dir, skill_file);
-        let display = skill_file.to_string_lossy();
+        let display = crate::install::engine::shown(&skill_file);
         if state == SkillState::Absent {
             return true;
         }
@@ -202,7 +204,7 @@ impl Engine<'_> {
     /// `install_codex_skill`.
     pub(in crate::install) fn install_codex_skill(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         config_dir: &(impl AsRef<Path> + ?Sized),
         force: bool,
         dry_run: bool,
@@ -227,11 +229,7 @@ impl Engine<'_> {
                     || legacy == SkillState::Absent
                     || legacy == SkillState::Managed)
             {
-                self.plan_record(
-                    "Codex CLI",
-                    "skill",
-                    &paths.canonical_file.to_string_lossy(),
-                );
+                self.plan_record("Codex CLI", "skill", &paths.canonical_file);
             }
             if !paths.same_dir
                 && legacy == SkillState::Managed
@@ -241,7 +239,7 @@ impl Engine<'_> {
                 self.plan_record(
                     "Codex CLI",
                     "cleanup_skill",
-                    &paths.legacy_file.to_string_lossy(),
+                    &paths.legacy_file,
                 );
             }
             return;
@@ -261,7 +259,7 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  preserved non-owned Codex skill: {}",
-                    paths.canonical_file.display()
+                    crate::install::engine::shown(&paths.canonical_file)
                 );
                 return;
             }
@@ -338,7 +336,7 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  preserved non-owned Codex skill: {}",
-                    paths.canonical_file.display()
+                    crate::install::engine::shown(&paths.canonical_file)
                 );
             }
             return;
@@ -351,7 +349,7 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  legacy Codex skill: {} (would replace for migration)",
-                    paths.legacy_file.display()
+                    crate::install::engine::shown(&paths.legacy_file)
                 );
             } else {
                 let replaced = client_config::install_skills_path(
@@ -362,7 +360,7 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  legacy Codex skill: {} ({replaced} updated for migration)",
-                    paths.legacy_file.display()
+                    crate::install::engine::shown(&paths.legacy_file)
                 );
                 if skill_state(&paths.legacy_dir, &paths.legacy_file)
                     != SkillState::Managed
@@ -389,7 +387,7 @@ impl Engine<'_> {
             say!(
                 self,
                 "  skill: {} (0 installed)",
-                paths.canonical_file.display()
+                crate::install::engine::shown(&paths.canonical_file)
             );
         }
 
@@ -398,7 +396,7 @@ impl Engine<'_> {
                 say!(
                     self,
                     "  legacy Codex skill: {} (would remove after canonical install)",
-                    paths.legacy_file.display()
+                    crate::install::engine::shown(&paths.legacy_file)
                 );
             }
             return;
@@ -429,7 +427,7 @@ impl Engine<'_> {
             say!(
                 self,
                 "  legacy Codex skill: {} (removed)",
-                paths.legacy_file.display()
+                crate::install::engine::shown(&paths.legacy_file)
             );
         }
     }
@@ -437,7 +435,7 @@ impl Engine<'_> {
     /// `uninstall_codex_skills`.
     pub(in crate::install) fn uninstall_codex_skills(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         config_dir: &(impl AsRef<Path> + ?Sized),
         dry_run: bool,
     ) {
