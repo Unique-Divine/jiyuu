@@ -69,7 +69,6 @@ const EXTERNAL_INPUTS = [
         "install --dir · --clients · --skip-config · --skip-binary",
         "Installation destination and integration selection. Force, reset-indexes, plan, and dry-run are operations.",
       ],
-      ["CBM_DOWNLOAD_URL", "Installer download source."],
       [
         "CLAUDE_CONFIG_DIR · CODEX_HOME · KIRO_HOME · HERMES_HOME · QWEN_HOME · CLINE_DATA_DIR",
         "Agent integration locations.",

@@ -76,7 +76,7 @@ impl Engine<'_> {
             );
             return;
         };
-        let before = Before::read([&hooks_path]);
+        let before = Before::read(self.uninstall_errors, [&hooks_path]);
         if !dry_run
             && hooks::remove_gitlab_session_hook(&hooks_path, binary_path)
                 .is_err()
@@ -91,7 +91,11 @@ impl Engine<'_> {
         say!(
             self,
             "  hook: {}",
-            before.line(dry_run, "canonical SessionStart entry")
+            before.line(
+                self.uninstall_errors,
+                dry_run,
+                "canonical SessionStart entry"
+            )
         );
     }
 
@@ -179,7 +183,7 @@ impl Engine<'_> {
             crate::install::engine::append_path(&kimi_home, "skills");
         let config_path =
             crate::install::engine::append_path(&kimi_home, "config.toml");
-        let before = Before::read([&config_path]);
+        let before = Before::read(self.uninstall_errors, [&config_path]);
         if !dry_run
             && hooks::remove_kimi_context_hook_path(&config_path).is_err()
         {
@@ -193,7 +197,11 @@ impl Engine<'_> {
         say!(
             self,
             "  hook: {}",
-            before.line(dry_run, "managed UserPromptSubmit entry")
+            before.line(
+                self.uninstall_errors,
+                dry_run,
+                "managed UserPromptSubmit entry"
+            )
         );
         self.uninstall_managed_agent_instructions_path(
             "Kimi Code CLI",
@@ -368,7 +376,8 @@ impl Engine<'_> {
                     (Some(path), Some(remove_mcp)) => {
                         config_resolved = path.to_str().is_some();
                         let display = path.to_string_lossy();
-                        let before = Before::read([&path]);
+                        let before =
+                            Before::read(self.uninstall_errors, [&path]);
                         let edit_result = if dry_run {
                             AgentEdit::Ok
                         } else {
@@ -390,7 +399,11 @@ impl Engine<'_> {
                             say!(
                                 self,
                                 "  mcp: {} from {display}",
-                                before.line(dry_run, "canonical entry")
+                                before.line(
+                                    self.uninstall_errors,
+                                    dry_run,
+                                    "canonical entry"
+                                )
                             );
                         }
                         config_path = path.into_string().unwrap_or_default();

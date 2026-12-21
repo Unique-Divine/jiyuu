@@ -13,10 +13,7 @@ use super::super::{
 use super::*;
 
 const BINARY: &str = "/usr/local/bin/codebase-memory-mcp";
-const UNSET: ClaudeContext<'static> = ClaudeContext {
-    config_dir: None,
-    previous_binary: None,
-};
+const UNSET: ClaudeContext<'static> = ClaudeContext { config_dir: None };
 
 fn mode(path: &str) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -71,7 +68,6 @@ fn install_honors_a_custom_config_dir() {
     let config_dir = scratch.path("custom claude");
     let context = ClaudeContext {
         config_dir: Some(config_dir.as_ref()),
-        previous_binary: None,
     };
     assert!(install_claude_hook_script(
         &context,

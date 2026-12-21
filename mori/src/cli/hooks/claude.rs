@@ -78,34 +78,6 @@ fn exec_form<'a>(
     }
 }
 
-/// Remove the exec-form hook of the binary a coordinated activation is
-/// replacing. Nothing happens when there is none or it is the same binary.
-fn remove_previous_exec_hook(
-    context: &ClaudeContext<'_>,
-    settings_path: &std::ffi::OsStr,
-    hook_event: &str,
-    matcher: &str,
-    old_matchers: &[&str],
-    binary_path: Option<&str>,
-) -> HookResult {
-    let Some(previous) = context.previous_binary.filter(|path| !path.is_empty())
-    else {
-        return Ok(());
-    };
-    if binary_path == Some(previous) {
-        return Ok(());
-    }
-    remove_hooks_json(&HookRemove {
-        settings_path,
-        hook_event,
-        matcher: Some(matcher),
-        old_matchers,
-        match_command: previous,
-        match_args: CLAUDE_EXEC_ARGS,
-        ..HookRemove::default()
-    })
-}
-
 const TOOL_HOOKS: [(&str, &str, &[&str]); 2] = [
     ("PreToolUse", HOOK_SEARCH_MATCHER, OLD_SEARCH_MATCHERS),
     ("PostToolUse", HOOK_READ_MATCHER, OLD_READ_MATCHERS),
@@ -142,16 +114,6 @@ pub fn upsert_claude_hooks_path(
 ) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Gate)?;
     let (command, command_args) = exec_form(binary_path, &commands);
-    for (hook_event, matcher, old_matchers) in TOOL_HOOKS {
-        remove_previous_exec_hook(
-            context,
-            settings_path,
-            hook_event,
-            matcher,
-            old_matchers,
-            binary_path,
-        )?;
-    }
     all(TOOL_HOOKS, |(hook_event, matcher, old_matchers)| {
         upsert_hooks_json(&HookUpsert {
             settings_path,
@@ -215,14 +177,6 @@ pub fn upsert_session_hooks_path(
     let commands = Commands::resolve(context, ClaudeScript::Session)?;
     let (command, command_args) = exec_form(binary_path, &commands);
     all(SESSION_MATCHERS, |matcher| {
-        remove_previous_exec_hook(
-            context,
-            settings_path,
-            "SessionStart",
-            matcher,
-            &[],
-            binary_path,
-        )?;
         upsert_hooks_json(&HookUpsert {
             settings_path,
             hook_event: "SessionStart",
@@ -290,14 +244,6 @@ pub fn upsert_claude_subagent_hooks_path(
 ) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Subagent)?;
     let (command, command_args) = exec_form(binary_path, &commands);
-    remove_previous_exec_hook(
-        context,
-        settings_path,
-        "SubagentStart",
-        "*",
-        &[],
-        binary_path,
-    )?;
     upsert_hooks_json(&HookUpsert {
         settings_path,
         hook_event: "SubagentStart",

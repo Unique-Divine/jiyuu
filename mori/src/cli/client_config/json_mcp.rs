@@ -1,7 +1,6 @@
 //! MCP server entries in JSON, JSONC and JSON5 client configs. An edit
 //! replaces one entry and keeps every other byte of the file.
 
-use std::cell::RefCell;
 use std::ffi::{CStr, OsStr};
 
 use crate::config_json_like::{
@@ -120,34 +119,6 @@ fn ownership_fields<'a>(
     fields
 }
 
-thread_local! {
-    // Never filled from config content: only the running executable is
-    // evidence that an entry naming another path is ours.
-    static PREVIOUS_MANAGED_MCP_COMMAND: RefCell<Option<String>> =
-        const { RefCell::new(None) };
-}
-
-/// The binary that started the current install or update
-/// (`g_previous_managed_mcp_command`). An exact-shape entry that still names
-/// it may be replaced.
-pub fn previous_managed_mcp_command() -> Option<String> {
-    PREVIOUS_MANAGED_MCP_COMMAND.with(|previous| previous.borrow().clone())
-}
-
-/// Run `operation` with `previous` as the previous managed binary on this
-/// thread, then restore the earlier value.
-#[cfg(test)]
-pub fn with_previous_managed_mcp_command<T>(
-    previous: Option<&str>,
-    operation: impl FnOnce() -> T,
-) -> T {
-    let saved = PREVIOUS_MANAGED_MCP_COMMAND
-        .with(|slot| slot.replace(previous.map(str::to_owned)));
-    let result = operation();
-    PREVIOUS_MANAGED_MCP_COMMAND.with(|slot| slot.replace(saved));
-    result
-}
-
 // Equality for our own binary path (#1582): clients and installers spell one
 // Windows file with either separator, and Windows ignores case. Separators
 // always compare equal; case folds only on Windows.
@@ -163,11 +134,7 @@ fn paths_equal(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| fold(a) == fold(b))
 }
 
-fn owned_command(
-    command: &[u8],
-    expected_binary: Option<&str>,
-    previous_managed_binary: Option<&str>,
-) -> bool {
+fn owned_command(command: &[u8], expected_binary: Option<&str>) -> bool {
     let names = |binary: Option<&str>| {
         binary.is_some_and(|binary| {
             !binary.is_empty() && paths_equal(command, binary.as_bytes())
@@ -175,7 +142,6 @@ fn owned_command(
     };
     !command.is_empty()
         && (names(expected_binary)
-            || names(previous_managed_binary)
             || command == b"codebase-memory-mcp"
             || command == b"codebase-memory-mcp.exe")
 }
@@ -242,7 +208,6 @@ fn snapshot_ownership(
     document: &[u8],
     entry: &Entry<'_>,
     expected_binary: Option<&str>,
-    previous_managed_binary: Option<&str>,
 ) -> (Ownership, Option<Vec<u8>>) {
     let fields = ownership_fields(entry.schema, entry.argument);
     let Ok((result, command)) = json_like::match_object_entry(
@@ -262,11 +227,7 @@ fn snapshot_ownership(
     let name = command.as_deref().unwrap_or_default();
     let ownership = match result {
         ObjectMatch::Match | ObjectMatch::MatchWithExtras
-            if !owned_command(
-                name,
-                expected_binary,
-                previous_managed_binary,
-            ) =>
+            if !owned_command(name, expected_binary) =>
         {
             stale(name, result == ObjectMatch::MatchWithExtras)
         }
@@ -310,31 +271,13 @@ fn upsert_entry(
         return AgentEdit::Error;
     };
     if let Some(document) = &document {
-        let previous = previous_managed_mcp_command();
-        let (ownership, command) = snapshot_ownership(
-            document,
-            entry,
-            Some(binary_path),
-            previous.as_deref(),
-        );
+        let (ownership, _) =
+            snapshot_ownership(document, entry, Some(binary_path));
         match ownership {
             // #1630: OpenCode writes `"enabled": true` beside our members.
             // The entry already names this binary, and a rewrite would drop
-            // the client's keys, so leave it. During a relocating update the
-            // entry still names the previous binary: repair that one member.
-            Ownership::MatchWithExtras => {
-                let via_previous = command
-                    .as_deref()
-                    .zip(previous.as_deref())
-                    .is_some_and(|(command, previous)| {
-                        command == previous.as_bytes()
-                            && command != binary_path.as_bytes()
-                    });
-                if !via_previous {
-                    return AgentEdit::Ok;
-                }
-                return repair_command(&file, entry, binary_path, document);
-            }
+            // the client's keys, so leave it.
+            Ownership::MatchWithExtras => return AgentEdit::Ok,
             Ownership::ExtrasStale => {
                 return repair_command(&file, entry, binary_path, document);
             }
@@ -369,7 +312,7 @@ fn remove_entry(
         Ok(None) => return AgentEdit::Ok,
         Err(_) => return AgentEdit::Error,
     };
-    match snapshot_ownership(&document, entry, expected_binary, None).0 {
+    match snapshot_ownership(&document, entry, expected_binary).0 {
         Ownership::Missing | Ownership::Mismatch | Ownership::Stale => {
             AgentEdit::Ok
         }
@@ -909,14 +852,12 @@ fn junie_preflight(binary_path: &str, config_path: &str) -> AgentEdit {
         Ok(None) => return AgentEdit::Ok,
         Err(_) => return AgentEdit::Error,
     };
-    let previous = previous_managed_mcp_command();
     let writable = JUNIE_ENTRIES.iter().all(|&(name, argument)| {
         matches!(
             snapshot_ownership(
                 &document,
                 &junie_entry(name, argument),
                 Some(binary_path),
-                previous.as_deref(),
             )
             .0,
             Ownership::Match | Ownership::Missing | Ownership::Stale

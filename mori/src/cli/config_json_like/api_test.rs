@@ -1113,6 +1113,7 @@ fn remove_elements(
         "Event",
         removals,
         Some(expected.as_bytes()),
+        |_| true,
     )
 }
 
@@ -1188,6 +1189,7 @@ fn array_element_removal_fails_closed() {
                 key,
                 &[whole(0)],
                 Some(document.as_bytes()),
+                |_| true,
             )
             .is_err()
         );
@@ -1200,9 +1202,26 @@ fn array_element_removal_fails_closed() {
             "Event",
             &[whole(1)],
             Some(b"{}"),
+            |_| true,
         )
         .is_err()
     );
+    // A result the caller rejects is not written.
+    assert!(
+        remove_array_elements_if_unchanged(
+            &fixture.path,
+            &["hooks"],
+            "Event",
+            &[whole(1)],
+            Some(document.as_bytes()),
+            |edited| {
+                assert_ne!(edited, document.as_bytes());
+                false
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(fixture.read(), document);
     remove_elements(&fixture, &[]).unwrap();
     assert_eq!(fixture.read(), document);
 }
