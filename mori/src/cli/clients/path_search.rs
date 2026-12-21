@@ -324,12 +324,15 @@ mod tests {
             in_path(b"fakecli", &long).as_deref(),
             Some(file.as_os_str().as_bytes())
         );
-        let non_utf8 = dir.join(std::ffi::OsStr::from_bytes(b"fake\xff"));
-        std::fs::rename(&file, &non_utf8).unwrap();
-        assert_eq!(
-            in_path(b"fake\xff", path).as_deref(),
-            Some(non_utf8.as_os_str().as_bytes())
-        );
+        // APFS refuses to create a name that is not UTF-8.
+        if cfg!(not(target_os = "macos")) {
+            let non_utf8 = dir.join(std::ffi::OsStr::from_bytes(b"fake\xff"));
+            std::fs::rename(&file, &non_utf8).unwrap();
+            assert_eq!(
+                in_path(b"fake\xff", path).as_deref(),
+                Some(non_utf8.as_os_str().as_bytes())
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
