@@ -61,9 +61,32 @@ struct Maintenance {
     cancelled: bool,
 }
 
-// Keep these ABI assertions in sync with main.c.
+// Keep these ABI assertions in sync with main.c: both files state the same
+// offsets, ends and sizes. Each compiler checks only its own struct. A size
+// rounds up to the alignment, so a `bool` added after the last field of
+// `Mutation` or `Maintenance` changes no number here. The two patterns
+// below name every field, which stops the build until that field is added
+// to this block and to main.c. C has no such check: there the `ABI_END`
+// line names the last field and whoever adds one must move it. On Unix the
+// mutex size is each side's own `pthread_mutex_t`, with no number stated.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
+    const fn _mutation_fields(mutation: &Mutation) {
+        let Mutation {
+            manager: _,
+            leases: _,
+            feedback: _,
+            index_worker: _,
+            waiting_reported: _,
+        } = mutation;
+    }
+    const fn _maintenance_fields(maintenance: &Maintenance) {
+        let Maintenance {
+            mutex: _,
+            server: _,
+            cancelled: _,
+        } = maintenance;
+    }
     const PTR: usize = size_of::<Handle>();
     const ALIGN: usize = align_of::<Handle>();
     assert!(size_of::<Lease>() == 3 * PTR);
@@ -79,6 +102,10 @@ const _: () = {
     assert!(offset_of!(Mutation, feedback) == 2 * PTR);
     assert!(offset_of!(Mutation, index_worker) == 3 * PTR);
     assert!(offset_of!(Mutation, waiting_reported) == 3 * PTR + 1);
+    assert!(
+        offset_of!(Mutation, waiting_reported) + size_of::<bool>()
+            == 3 * PTR + 2
+    );
 
     const MUTEX_SIZE: usize = size_of::<NativeMutex>();
     const MUTEX_ALIGN: usize = align_of::<NativeMutex>();
@@ -96,6 +123,10 @@ const _: () = {
     assert!(offset_of!(Maintenance, mutex) == 0);
     assert!(offset_of!(Maintenance, server) == SERVER);
     assert!(offset_of!(Maintenance, cancelled) == SERVER + PTR);
+    assert!(
+        offset_of!(Maintenance, cancelled) + size_of::<bool>()
+            == SERVER + PTR + 1
+    );
 
     #[cfg(windows)]
     {

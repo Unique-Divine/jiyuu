@@ -98,11 +98,18 @@ typedef struct {
     bool maintenance_cancelled;
 } main_local_maintenance_context_t;
 
-/* Keep these ABI assertions in sync with entry/mutation.rs. */
+/* Keep these ABI assertions in sync with entry/mutation.rs: both files state
+ * the same offsets, ends and sizes. Each compiler checks only its own struct.
+ * A size rounds up to the alignment, so a bool added after the last field of
+ * the mutation or maintenance struct changes no number here. ABI_END names
+ * the last field: move it when you add one, and add the field to mutation.rs,
+ * where the build stops until its assertions name every field. */
 #define ABI_PTR sizeof(void *)
 #define ABI_ALIGN _Alignof(void *)
 #define ABI_ROUND(n, a) (((n) + (a) - 1) / (a) * (a))
 #define ABI_FIELD(type, field, offset) _Static_assert(offsetof(type, field) == (offset), #field)
+#define ABI_END(type, field, end) \
+    _Static_assert(offsetof(type, field) + sizeof(((type *)0)->field) == (end), #field " end")
 #define ABI_TYPE(type, size, align) \
     _Static_assert(sizeof(type) == (size), #type " size"); \
     _Static_assert(_Alignof(type) == (align), #type " alignment")
@@ -116,6 +123,7 @@ ABI_FIELD(main_local_cli_mutation_t, leases, ABI_PTR);
 ABI_FIELD(main_local_cli_mutation_t, feedback, 2 * ABI_PTR);
 ABI_FIELD(main_local_cli_mutation_t, index_worker, 3 * ABI_PTR);
 ABI_FIELD(main_local_cli_mutation_t, waiting_reported, 3 * ABI_PTR + 1);
+ABI_END(main_local_cli_mutation_t, waiting_reported, 3 * ABI_PTR + 2);
 #ifdef _WIN32
 ABI_TYPE(CRITICAL_SECTION, 4 * ABI_PTR + 8, ABI_ALIGN);
 ABI_FIELD(CRITICAL_SECTION, DebugInfo, 0);
@@ -137,9 +145,11 @@ ABI_TYPE(main_local_maintenance_context_t,
 ABI_FIELD(main_local_maintenance_context_t, mutex, 0);
 ABI_FIELD(main_local_maintenance_context_t, server, ABI_SERVER);
 ABI_FIELD(main_local_maintenance_context_t, maintenance_cancelled, ABI_SERVER + ABI_PTR);
+ABI_END(main_local_maintenance_context_t, maintenance_cancelled, ABI_SERVER + ABI_PTR + 1);
 #undef ABI_MAINT_ALIGN
 #undef ABI_SERVER
 #undef ABI_TYPE
+#undef ABI_END
 #undef ABI_FIELD
 #undef ABI_ROUND
 #undef ABI_ALIGN
