@@ -165,6 +165,13 @@ fn strip_jsonc(document: &[u8]) -> HookResult<Vec<u8>> {
 
 /// The number tokens of a document, in order. A visitor only sees a real
 /// after it became an `f64`, so the reader takes each number's text here.
+///
+/// Only position ties a text to its value: the reader must call the visitor
+/// once per number token, in document order. `serde_json` feature
+/// `arbitrary_precision` breaks that, because it delivers every number as a
+/// map, so it must stay off for the whole build (Cargo unifies features
+/// across the workspace). Comments never reach the scanner: `strip_jsonc`
+/// blanks them first.
 struct Numbers<'a> {
     document: &'a [u8],
     at: usize,
@@ -431,6 +438,40 @@ mod tests {
         for bad in [&b"1.0 2.0"[..], b"[1.0,]", b"1.", b"-", b"1e", b"01"] {
             assert!(Node::parse_strict(bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn numbers_in_comments_and_keys_do_not_shift_the_reals() {
+        let node = Node::parse(
+            b"// 9.5\n{\"k\\\" 8.25\": /* 7.75, -1e3 */ 1.50, // 6.5\n \
+              \"3.25\\\\\": [2.0, 4], }",
+        )
+        .unwrap();
+        assert_eq!(
+            node,
+            Node::Object(vec![
+                ("k\" 8.25".to_owned(), Node::Real("1.50".to_owned())),
+                (
+                    "3.25\\".to_owned(),
+                    Node::Array(vec![
+                        Node::Real("2.0".to_owned()),
+                        Node::Unsigned(4)
+                    ])
+                ),
+            ])
+        );
+    }
+
+    // With `arbitrary_precision` a `Number` keeps its text and prints
+    // "1.50". `Numbers` needs the feature off; see its comment.
+    #[test]
+    fn serde_json_arbitrary_precision_is_off() {
+        let number: serde_json::Number = serde_json::from_str("1.50").unwrap();
+        assert_eq!(
+            number.to_string(),
+            "1.5",
+            "serde_json feature arbitrary_precision must stay off"
+        );
     }
 
     /// `serde_json` refuses the 128th open container.

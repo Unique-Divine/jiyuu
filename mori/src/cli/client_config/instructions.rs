@@ -1,7 +1,5 @@
 //! Managed instruction blocks in agent instruction files.
 
-use std::fs;
-
 use crate::config_text_edit::{self as text_edit, Markers};
 
 use super::skills::{DIR_PERMS, mkdirp};
@@ -10,31 +8,6 @@ use super::{AgentEdit, CLI_BUF_1K, status};
 pub const CMM_MARKER_START: &str = "<!-- codebase-memory-mcp:start -->";
 pub const CMM_MARKER_END: &str = "<!-- codebase-memory-mcp:end -->";
 pub const WINDSURF_GLOBAL_RULES_MAX_BYTES: usize = 6000;
-
-const READ_MAX_BYTES: u64 = 10 * 1024 * 1024;
-
-/// `read_file_str`: the file's bytes, or `None` when it cannot be read or is
-/// larger than 10 MB.
-pub fn read_file_str(path: &str) -> Option<Vec<u8>> {
-    if fs::metadata(path).ok()?.len() > READ_MAX_BYTES {
-        return None;
-    }
-    let bytes = fs::read(path).ok()?;
-    // C opens the file in text mode, which on Windows drops the CR of each
-    // CRLF and stops at Ctrl-Z.
-    #[cfg(windows)]
-    let bytes = {
-        let end = bytes.iter().position(|&b| b == 0x1a).unwrap_or(bytes.len());
-        let mut text = Vec::with_capacity(end);
-        for (index, &byte) in bytes[..end].iter().enumerate() {
-            if byte != b'\r' || bytes[..end].get(index + 1) != Some(&b'\n') {
-                text.push(byte);
-            }
-        }
-        text
-    };
-    Some(bytes)
-}
 
 /// `ensure_parent_dir`: create the directory that holds `path`.
 pub fn ensure_parent_dir(path: &str) -> AgentEdit {

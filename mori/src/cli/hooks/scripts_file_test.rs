@@ -1,5 +1,5 @@
-//! Hook scripts against real files. These need the text editor and
-//! `cbm_mkdir_p_ex`, which link only with the C program.
+//! Hook scripts against real files. A build without the C program takes
+//! `cbm_mkdir_p_ex` from `client_config/test_shims.rs`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -169,31 +169,30 @@ fn the_dry_run_check_reads_only() {
     assert!(!hook_script_write_would_succeed(&UNSET, "", BINARY, "x"));
 }
 
-// C: repro_issue409_install_wires_hook_augment_not_blocking_gate
+// C: repro_issue409_install_wires_hook_augment_not_blocking_gate. The repro
+// predates #1387: the settings entry is still rewired, but a gate script
+// whose bytes no installer wrote is not ours and stays.
 #[test]
-#[ignore = "stale repro: a gate script that is not ours stays (#1387), and \
-            the search matcher is now Grep|Glob|Bash"]
-fn repro_issue409_install_wires_hook_augment_not_blocking_gate() {
+fn repro_issue409_install_rewires_settings_and_keeps_the_unowned_gate() {
     let scratch = Scratch::new("scripts-repro-409");
     let home = scratch.path("");
     let home = home.trim_end_matches('/');
     // The blocking gate a release before v0.7.0 left on disk.
-    let script_path = scratch.write(
-        ".claude/hooks/cbm-code-discovery-gate",
-        concat!(
-            "#!/bin/bash\n",
-            "# Gate hook: nudges Claude toward codebase-memory-mcp for code ",
-            "discovery.\n",
-            "# First Grep/Glob/Read per session -> block. Subsequent -> ",
-            "allow.\n",
-            "# PPID = Claude Code process PID, unique per session.\n",
-            "GATE=/tmp/cbm-code-discovery-gate-$PPID\n",
-            "if [ -f \"$GATE\" ]; then exit 0; fi\n",
-            "touch \"$GATE\"\n",
-            "echo 'BLOCKED: use codebase-memory-mcp' >&2\n",
-            "exit 2\n",
-        ),
+    let blocking_gate = concat!(
+        "#!/bin/bash\n",
+        "# Gate hook: nudges Claude toward codebase-memory-mcp for code ",
+        "discovery.\n",
+        "# First Grep/Glob/Read per session -> block. Subsequent -> ",
+        "allow.\n",
+        "# PPID = Claude Code process PID, unique per session.\n",
+        "GATE=/tmp/cbm-code-discovery-gate-$PPID\n",
+        "if [ -f \"$GATE\" ]; then exit 0; fi\n",
+        "touch \"$GATE\"\n",
+        "echo 'BLOCKED: use codebase-memory-mcp' >&2\n",
+        "exit 2\n",
     );
+    let script_path =
+        scratch.write(".claude/hooks/cbm-code-discovery-gate", blocking_gate);
     let settings_path = scratch.write(
         ".claude/settings.json",
         "{\"hooks\":{\"PreToolUse\":[\
@@ -203,16 +202,18 @@ fn repro_issue409_install_wires_hook_augment_not_blocking_gate() {
     );
 
     assert_eq!(upsert_claude_hooks(&UNSET, &settings_path, None), Ok(()));
-    install_claude_hook_script(&UNSET, ClaudeScript::Gate, home, BINARY);
+    assert!(!install_claude_hook_script(
+        &UNSET,
+        ClaudeScript::Gate,
+        home,
+        BINARY
+    ));
 
-    let script = read(&script_path);
-    assert!(!script.contains("PPID"), "{script}");
-    assert!(!script.contains("exit 2"), "{script}");
-    assert!(script.contains("hook-augment"), "{script}");
+    assert_eq!(read(&script_path), blocking_gate);
     let settings = read(&settings_path);
     assert!(settings.contains("cbm-code-discovery-gate"), "{settings}");
-    assert!(settings.contains("\"Grep|Glob\""), "{settings}");
-    assert!(!settings.contains("Glob|Read"), "{settings}");
+    assert!(settings.contains("\"Grep|Glob|Bash\""), "{settings}");
+    assert!(!settings.contains("Glob|Read\""), "{settings}");
 }
 
 // C: cli_uninstall_removes_claude_hook_scripts,

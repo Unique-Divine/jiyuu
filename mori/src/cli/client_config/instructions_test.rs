@@ -126,12 +126,3 @@ fn ensure_parent_dir_accepts_bare_names_and_rejects_long_paths() {
     );
     assert!(Path::new(&scratch.path("a/b")).is_dir());
 }
-
-// no C unit test
-#[test]
-fn read_file_str_returns_bytes_or_none() {
-    let scratch = Scratch::new();
-    let path = scratch.write("config.json", "{\"a\": 1}\n");
-    assert_eq!(read_file_str(&path).as_deref(), Some(&b"{\"a\": 1}\n"[..]));
-    assert_eq!(read_file_str(&scratch.path("missing.json")), None);
-}

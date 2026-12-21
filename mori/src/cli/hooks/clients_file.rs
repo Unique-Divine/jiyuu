@@ -121,6 +121,6 @@ pub fn remove_hermes_context_hook(
     Ok(Ownership::Owned)
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 #[path = "clients_file_test.rs"]
 mod tests;

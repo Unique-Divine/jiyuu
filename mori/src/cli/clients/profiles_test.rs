@@ -146,6 +146,14 @@ fn agent_profiles_codex_declares_transport_and_escapes_binary_path() {
             .is_none()
         );
     }
+    let handoff = render_graph_profile(
+        GraphDialect::Codex,
+        GraphTier::Verify,
+        GraphAccess::Handoff,
+        None,
+    )
+    .unwrap();
+    assert!(!handoff.contains("[mcp_servers."));
     let rc1 = render_graph_profile_codex_rc1(GraphTier::Verify).unwrap();
     assert!(
         rc1.contains("[mcp_servers.codebase-memory-mcp]\nenabled_tools = [")

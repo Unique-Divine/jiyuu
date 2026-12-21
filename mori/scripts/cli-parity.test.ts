@@ -17,6 +17,7 @@ import {
   reapDaemons,
   runParity,
   sideEnv,
+  withoutJsonWhitespace,
   type Invocation,
 } from "./cli-parity"
 
@@ -469,6 +470,31 @@ describe("runParity with stand-in binaries", () => {
         '+mori: file 644 record "mori\\n"',
       )
     })
+  })
+
+  test("jsonWhitespace files may differ in whitespace only", async () => {
+    await withDir(async (dir) => {
+      const write = (json: string) => `printf '%s' '${json}' > "$HOME/config"`
+      const run = async (mori: string, jsonWhitespace?: string[]) => {
+        const opts = await setup(
+          dir,
+          { extra: write('{"a": [1,\n  "b c"]}') },
+          { extra: write(mori) },
+        )
+        const cases = () => [one({ jsonWhitespace })]
+        return (await runParity({ ...opts, cases }))[0]!.same
+      }
+      expect(await run('{\n"a":[1,"b c"]}')).toBe(false)
+      expect(await run('{\n"a":[1,"b c"]}', ["config"])).toBe(true)
+      expect(await run('{"a": [1,\n  "b  c"]}', ["config"])).toBe(false)
+    })
+  })
+})
+
+describe("withoutJsonWhitespace", () => {
+  test("leaves text that is not JSON alone", () => {
+    expect(withoutJsonWhitespace('{ "a" : 1 }\n')).toBe('{"a":1}')
+    expect(withoutJsonWhitespace("{ a: 1 }\n")).toBe("{ a: 1 }\n")
   })
 })
 

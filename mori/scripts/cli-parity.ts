@@ -63,6 +63,10 @@ export interface Invocation {
   seed?: SeedEntry[]
   // Side directories whose file trees are compared. Default: home.
   trees?: string[]
+  // Files, as paths below a tree, where the Rust build differs from the
+  // reference on purpose in whitespace only. They are compared as parsed
+  // JSON, so every value still has to match.
+  jsonWhitespace?: string[]
   // After this command, every daemon the scope reported must have exited.
   reap?: boolean
   expect: Expectation
@@ -1096,7 +1100,13 @@ function uninstallCases(): Invocation[] {
     { path: "cache/work-project.db", content: "index\n" },
     { path: "cache/work-project.db.adr.db", content: "decisions\n" },
   ]
-  const shared = { ...NO_AGENTS_ON_PATH, trees: ["home", "cache"] }
+  const shared = {
+    ...NO_AGENTS_ON_PATH,
+    trees: ["home", "cache"],
+    // Removing a hook keeps the bytes of the entries that stay. The
+    // reference prints the event array again, four spaces from column 0.
+    jsonWhitespace: [".claude/settings.json"],
+  }
   const done = "Uninstall complete."
   const dryRun = "(dry-run \u2014 no files were modified)"
   const found = "Found 1 index(es):"
@@ -1419,10 +1429,21 @@ async function runMcp(
   }
 }
 
+// JSON text with its insignificant whitespace removed, or the text itself
+// when it does not parse.
+export function withoutJsonWhitespace(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text))
+  } catch {
+    return text
+  }
+}
+
 // Compare file modes, symlink targets and contents without following symlinks.
 async function homeTree(
   root: string,
   ctx: NormalizeContext,
+  jsonWhitespace: string[] = [],
   relative = "",
 ): Promise<string[]> {
   const entries: string[] = []
@@ -1434,7 +1455,7 @@ async function homeTree(
     const label = normalize(path, ctx)
     if (stat.isDirectory()) {
       entries.push(`directory ${mode} ${label}`)
-      entries.push(...(await homeTree(root, ctx, path)))
+      entries.push(...(await homeTree(root, ctx, jsonWhitespace, path)))
     } else if (stat.isSymbolicLink()) {
       entries.push(
         `symlink ${mode} ${label} ${normalize(await readlink(file), ctx)}`,
@@ -1443,14 +1464,12 @@ async function homeTree(
       const bytes = await readFile(file)
       let contents: string
       try {
-        contents = JSON.stringify(
-          normalize(
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-              bytes,
-            ),
-            ctx,
-          ),
-        )
+        let text = new TextDecoder("utf-8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(bytes)
+        if (jsonWhitespace.includes(path)) text = withoutJsonWhitespace(text)
+        contents = JSON.stringify(normalize(text, ctx))
       } catch {
         contents = `base64:${bytes.toString("base64")}`
       }
@@ -1587,7 +1606,9 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const trees: string[] = []
         for (const tree of inv.trees ?? ["home"]) {
           trees.push(`--- ${tree}`)
-          trees.push(...(await homeTree(join(side.root, tree), ctx)))
+          trees.push(
+            ...(await homeTree(join(side.root, tree), ctx, inv.jsonWhitespace)),
+          )
         }
         outs.push([normalize(formatResult(raw), ctx), ...trees].join("\n"))
       }

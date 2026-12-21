@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::super::test_support::{Scratch, read};
-use super::super::toml_mcp::{remove_codex_mcp, upsert_codex_mcp};
+use super::super::toml_mcp::{remove_codex_mcp_owned, upsert_codex_mcp};
 use super::*;
 
 const BINARY: &str = "/usr/local/bin/codebase-memory-mcp";
@@ -728,7 +728,10 @@ fn mcp_installers_preserve_foreign_same_name_entries() {
     );
     assert_eq!(read(&json_path), foreign_json);
     scratch.write("settings.json", &foreign_json);
-    assert_eq!(remove_editor_mcp(&json_path), AgentEdit::Ok);
+    assert_eq!(
+        remove_editor_mcp_owned("/opt/codebase-memory-mcp", &json_path),
+        AgentEdit::Ok
+    );
     assert_eq!(read(&json_path), foreign_json);
 
     let toml_path = scratch.write("config.toml", foreign_toml);
@@ -738,7 +741,10 @@ fn mcp_installers_preserve_foreign_same_name_entries() {
     );
     assert_eq!(read(&toml_path), foreign_toml);
     scratch.write("config.toml", foreign_toml);
-    assert_eq!(remove_codex_mcp(&toml_path), AgentEdit::Ok);
+    assert_eq!(
+        remove_codex_mcp_owned("/opt/codebase-memory-mcp", &toml_path),
+        AgentEdit::Ok
+    );
     assert_eq!(read(&toml_path), foreign_toml);
 }
 
