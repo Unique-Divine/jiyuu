@@ -1033,3 +1033,23 @@ fn windows_path_byte_limit() {
         assert_eq!(path.exists(), !accepted);
     }
 }
+
+// A path byte that is not UTF-8 is marked in text and comes back as the
+// byte, so the path differs from one named with a literal U+FFFD.
+#[cfg(unix)]
+#[test]
+fn a_shown_path_keeps_bytes_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/h/cod\xffx"));
+    let text = shown(odd).to_string();
+    assert_eq!(text, "/h/cod\0ffx");
+    assert_eq!(&*marked_bytes(&text), b"/h/cod\xffx");
+
+    let literal = shown("/h/cod\u{fffd}x").to_string();
+    assert_eq!(literal, "/h/cod\u{fffd}x");
+    assert_eq!(&*marked_bytes(&literal), literal.as_bytes());
+
+    // A NUL that is no mark stays as it is.
+    assert_eq!(&*marked_bytes("a\0zz"), b"a\0zz");
+    assert_eq!(&*marked_bytes("tail\0f"), b"tail\0f");
+}

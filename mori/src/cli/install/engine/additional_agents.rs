@@ -15,13 +15,14 @@ use crate::clients::{
     hermes_config_path, qwen_config_path, vibe_config_path,
 };
 use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
+use crate::install::engine::append_path;
 
 #[path = "additional_agents_uninstall.rs"]
 mod uninstall;
 
 fn profiles<'a>(
     label: &'a str,
-    verify_path: &'a str,
+    verify_path: &'a (impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: Option<&'a str>,
     legacy: Option<LegacyVerifyAgent>,
     dialect: GraphDialect,
@@ -47,15 +48,20 @@ fn profiles_path<'a>(
 }
 
 /// `cbm_filename_has_suffix`.
-fn filename_has_suffix(name: &str, suffix: &str) -> bool {
-    name.ends_with(suffix)
+fn filename_has_suffix(
+    name: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    suffix: &str,
+) -> bool {
+    name.as_ref()
+        .as_encoded_bytes()
+        .ends_with(suffix.as_bytes())
 }
 
 impl Engine<'_> {
     /// `install_copilot_durable_context`.
     pub(in crate::install) fn install_copilot_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -89,7 +95,7 @@ impl Engine<'_> {
             dry_run,
         );
         if self.planning() {
-            self.plan_record("Copilot", "hook", &hook_path.to_string_lossy());
+            self.plan_record("Copilot", "hook", &hook_path);
             return;
         }
         if !self.hooks {
@@ -134,7 +140,7 @@ impl Engine<'_> {
     /// `mcp_server_refs` of every existing OpenHands agent profile.
     pub(in crate::install) fn openhands_update_profile_refs(
         &mut self,
-        profiles_dir: &str,
+        profiles_dir: &std::path::Path,
         installing: bool,
         dry_run: bool,
     ) {
@@ -143,14 +149,15 @@ impl Engine<'_> {
         };
         // OS directory order, as the C reads it.
         for entry in entries.map_while(Result::ok) {
+            // The C matched the suffix on the raw name.
             let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !filename_has_suffix(name, ".json") {
+            if !filename_has_suffix(&name, ".json") {
                 continue;
             }
-            let profile_path = format!("{profiles_dir}/{name}");
+            let mut profile_path = profiles_dir.as_os_str().to_owned();
+            profile_path.push("/");
+            profile_path.push(&name);
+            let profile_path = std::path::PathBuf::from(profile_path);
             if !std::fs::metadata(&profile_path)
                 .is_ok_and(|state| state.is_file())
                 || dry_run
@@ -189,7 +196,7 @@ impl Engine<'_> {
     pub(in crate::install) fn install_additional_agent_configs(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -208,20 +215,22 @@ impl Engine<'_> {
                 self.addressable(false, "Cline", cline_data_path(home))
         {
             let cline_root = cline_root_dir(home);
-            let cli_cp = format!("{cline_root}/mcp.json");
+            let cli_cp = append_path(&cline_root, "mcp.json");
             let ide_cp = crate::install::engine::append_path(
                 &cline_data,
                 "settings/cline_mcp_settings.json",
             );
-            let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
-            let skills_dir = format!("{cline_root}/skills");
+            let ip = append_path(&cline_root, "rules/codebase-memory-mcp.md");
+            let skills_dir = append_path(&cline_root, "skills");
             self.install_generic_agent_config(
                 "Cline",
                 binary_path,
                 &cli_cp,
                 Some(&ip),
                 dry_run,
-                client_config::upsert_cline_mcp,
+                |binary, path| {
+                    client_config::upsert_cline_mcp_path(binary, path)
+                },
             );
             self.install_generic_agent_config_path(
                 "Cline IDE",
@@ -241,7 +250,7 @@ impl Engine<'_> {
             );
         }
         if agents.warp {
-            let skills_dir = format!("{home}/.agents/skills");
+            let skills_dir = append_path(home, ".agents/skills");
             self.install_agent_skill("Warp", &skills_dir, force, dry_run);
         }
         if agents.qwen {
@@ -285,7 +294,7 @@ impl Engine<'_> {
             && let Some(cp) =
                 self.addressable(false, "Crush", crush_config_file(home))
         {
-            let ip = format!("{home}/.config/crush/codebase-memory.md");
+            let ip = append_path(home, ".config/crush/codebase-memory.md");
             self.install_generic_agent_config_path(
                 "Crush",
                 binary_path,
@@ -300,7 +309,7 @@ impl Engine<'_> {
                 self.plan_record("Crush", "instructions", &ip);
             } else {
                 if !dry_run {
-                    if client_config::upsert_instructions(
+                    if client_config::upsert_instructions_path(
                         &ip,
                         client_config::CRUSH_CONTEXT,
                     ) != AgentEdit::Ok
@@ -323,13 +332,17 @@ impl Engine<'_> {
                         );
                     }
                 }
-                say!(self, "  task context: {ip}");
+                say!(
+                    self,
+                    "  task context: {ip}",
+                    ip = crate::install::engine::shown(&ip)
+                );
             }
         }
         if agents.goose {
             let config_dir = goose_config_dir(home);
-            let cp = format!("{config_dir}/config.yaml");
-            let ip = format!("{home}/.config/goose/.goosehints");
+            let cp = append_path(&config_dir, "config.yaml");
+            let ip = append_path(home, ".config/goose/.goosehints");
             self.install_generic_agent_config(
                 "Goose",
                 binary_path,
@@ -443,7 +456,7 @@ impl Engine<'_> {
 
     fn install_hermes(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -467,7 +480,7 @@ impl Engine<'_> {
         );
         self.install_agent_skill_path("Hermes", &skills_dir, force, dry_run);
         if self.planning() {
-            self.plan_record("Hermes", "hook", &cp.to_string_lossy());
+            self.plan_record("Hermes", "hook", &cp);
             return;
         }
         let mut hook_result = Ok(hooks::Ownership::Owned);
@@ -498,29 +511,33 @@ impl Engine<'_> {
                 self.print_hooks_skipped()
             }
             Ok(hooks::Ownership::Owned) => {
-                say!(self, "  hook: {} (pre_llm_call)", cp.display())
+                say!(
+                    self,
+                    "  hook: {} (pre_llm_call)",
+                    crate::install::engine::shown(&cp)
+                )
             }
         }
     }
 
     fn install_openhands(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
     ) {
-        let cp = format!("{home}/.openhands/mcp.json");
-        let skills_dir = format!("{home}/.agents/skills");
-        let settings_path = format!("{home}/.openhands/settings.json");
-        let profiles_dir = format!("{home}/.openhands/agent-profiles");
+        let cp = append_path(home, ".openhands/mcp.json");
+        let skills_dir = append_path(home, ".agents/skills");
+        let settings_path = append_path(home, ".openhands/settings.json");
+        let profiles_dir = append_path(home, ".openhands/agent-profiles");
         self.install_generic_agent_config(
             "OpenHands",
             binary_path,
             &cp,
             None,
             dry_run,
-            client_config::install_editor_mcp,
+            |binary, path| client_config::install_editor_mcp_path(binary, path),
         );
         self.install_agent_skill("OpenHands", &skills_dir, force, dry_run);
         // OpenHands loads a server only from settings.json `mcp_config`, and
@@ -543,26 +560,39 @@ impl Engine<'_> {
                 &settings_path,
             );
         }
-        say!(self, "  settings mcp_config: {settings_path}");
+        say!(
+            self,
+            "  settings mcp_config: {settings_path}",
+            settings_path = crate::install::engine::shown(&settings_path)
+        );
         self.openhands_update_profile_refs(&profiles_dir, true, dry_run);
     }
 
-    fn install_augment(&mut self, home: &str, binary_path: &str, dry_run: bool) {
+    fn install_augment(
+        &mut self,
+        home: &std::path::Path,
+        binary_path: &str,
+        dry_run: bool,
+    ) {
         const LABEL: &str = "Augment/Auggie";
-        let cp = format!("{home}/.augment/settings.json");
-        let ip = format!("{home}/.augment/rules/codebase-memory.md");
-        let ap = format!("{home}/.augment/agents/codebase-memory.md");
-        let session_hp =
-            format!("{home}/.augment/hooks/{AUGMENT_SESSION_SCRIPT}");
-        let coverage_hp =
-            format!("{home}/.augment/hooks/{AUGMENT_COVERAGE_SCRIPT}");
+        let cp = append_path(home, ".augment/settings.json");
+        let ip = append_path(home, ".augment/rules/codebase-memory.md");
+        let ap = append_path(home, ".augment/agents/codebase-memory.md");
+        let session_hp = append_path(
+            home,
+            &format!(".augment/hooks/{AUGMENT_SESSION_SCRIPT}"),
+        );
+        let coverage_hp = append_path(
+            home,
+            &format!(".augment/hooks/{AUGMENT_COVERAGE_SCRIPT}"),
+        );
         self.install_generic_agent_config(
             LABEL,
             binary_path,
             &cp,
             Some(&ip),
             dry_run,
-            client_config::install_editor_mcp,
+            |binary, path| client_config::install_editor_mcp_path(binary, path),
         );
         self.install_tiered_agent_profiles(
             profiles(
@@ -647,7 +677,7 @@ impl Engine<'_> {
 
     fn install_qwen(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -686,7 +716,7 @@ impl Engine<'_> {
             dry_run,
         );
         if self.planning() {
-            self.plan_record("Qwen Code", "hook", &cp.to_string_lossy());
+            self.plan_record("Qwen Code", "hook", &cp);
         } else if !dry_run {
             let windows = cfg!(windows);
             let hook_result = if self.hooks {
@@ -724,16 +754,16 @@ impl Engine<'_> {
 
     fn install_factory_droid(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
     ) {
-        let cp = format!("{home}/.factory/mcp.json");
-        let ip = format!("{home}/.factory/AGENTS.md");
-        let hp = format!("{home}/.factory/hooks.json");
-        let ap = format!("{home}/.factory/droids/codebase-memory.md");
-        let skills_dir = format!("{home}/.factory/skills");
+        let cp = append_path(home, ".factory/mcp.json");
+        let ip = append_path(home, ".factory/AGENTS.md");
+        let hp = append_path(home, ".factory/hooks.json");
+        let ap = append_path(home, ".factory/droids/codebase-memory.md");
+        let skills_dir = append_path(home, ".factory/skills");
         self.install_generic_agent_config(
             "Factory Droid",
             binary_path,

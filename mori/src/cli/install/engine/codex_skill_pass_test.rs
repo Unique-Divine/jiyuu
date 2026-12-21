@@ -261,7 +261,12 @@ fn codex_preflight_refusal_reports_its_heading_and_reason() {
         let mut engine = Engine::new(&mut out, &mut err);
         engine.selection = Some("codex".to_owned());
         engine.hooks = true;
-        assert!(!engine.install_agent_configs(home, BINARY, false, false));
+        assert!(!engine.install_agent_configs(
+            home.as_ref(),
+            BINARY,
+            false,
+            false
+        ));
         assert_eq!(read(&config), ambiguous);
         assert_eq!(
             read(&format!("{home}/.codex/AGENTS.md")),

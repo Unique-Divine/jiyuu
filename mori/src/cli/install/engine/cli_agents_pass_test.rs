@@ -270,7 +270,7 @@ fn opencode_module_without_markers_is_left_to_the_user() {
         // list the module, and must print nothing: stdout is the receipt.
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let plan = Engine::new(&mut out, &mut err)
-            .install_plan_json(home, binary, false)
+            .install_plan_json(home.as_ref(), binary, false)
             .unwrap();
         assert!(!plan.contains("cbm-augment.ts"), "{plan}");
         let printed = String::from_utf8(out).unwrap();
@@ -633,7 +633,7 @@ fn codex_pointer_migrates_although_the_hook_preflight_fails() {
 #[test]
 fn agentty_resolver_prefers_the_explicit_config_path() {
     let mut options = ResolveOptions {
-        home_dir: "/h",
+        home_dir: "/h".as_ref(),
         agentty_mcp_config: Some("/h/override.json".as_ref()),
         ..Default::default()
     };

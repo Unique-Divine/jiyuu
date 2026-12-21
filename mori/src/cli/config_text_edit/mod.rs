@@ -52,6 +52,67 @@ fn text(bytes: &[u8], allow_bom: bool) -> io::Result<&str> {
     Ok(text)
 }
 
+/// A path in a printed line. The C `printf` wrote a path byte for byte, so
+/// two directories that differ in a byte that is not UTF-8 print apart.
+/// Each such byte is formatted as NUL and two hex digits, which no path
+/// holds, and [`marked_bytes`] turns the mark back where the text is written.
+/// The text of a path with such a byte is refused by the JSON, TOML and
+/// YAML editors, as the C ones refused the path itself.
+pub(crate) struct Shown<'a>(&'a std::path::Path);
+
+pub(crate) fn shown(path: &(impl AsRef<std::path::Path> + ?Sized)) -> Shown<'_> {
+    Shown(path.as_ref())
+}
+
+impl std::fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A Windows path is text; one that is not prints as it always has.
+        if cfg!(windows) {
+            return std::fmt::Display::fmt(&self.0.display(), f);
+        }
+        f.write_str(&marked_text(self.0.as_os_str().as_encoded_bytes()))
+    }
+}
+
+/// `bytes` as text, each byte that is not UTF-8 marked.
+pub(crate) fn marked_text(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            let _ = write!(text, "\0{byte:02x}");
+        }
+    }
+    text
+}
+
+/// The bytes of formatted text, with every [`Shown`] mark turned back into
+/// the path byte it stands for.
+pub(crate) fn marked_bytes(text: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !text.contains('\0') {
+        return text.as_bytes().into();
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        rest = tail;
+        let byte = (first == 0)
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match byte {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &tail[2..];
+            }
+            None => bytes.push(first),
+        }
+    }
+    bytes.into()
+}
+
 /// A config file path as every entry point accepts it.
 pub(crate) fn config_path(value: &[u8]) -> io::Result<&Path> {
     if value.is_empty() || value.len() > MAX_PATH_BYTES || value.contains(&b'\n')

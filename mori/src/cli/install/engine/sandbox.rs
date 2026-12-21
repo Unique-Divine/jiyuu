@@ -171,14 +171,15 @@ fn pass(
     Pass {
         ok,
         errors,
-        out: String::from_utf8(out).unwrap(),
-        err: String::from_utf8(err).unwrap(),
+        // A path that is not UTF-8 prints as its bytes.
+        out: String::from_utf8_lossy(&out).into_owned(),
+        err: String::from_utf8_lossy(&err).into_owned(),
     }
 }
 
 /// `cbm_install_agent_configs(home, binary, force, dry_run)`.
 pub(super) fn install(
-    home: &str,
+    home: &(impl AsRef<Path> + ?Sized),
     binary: &str,
     force: bool,
     dry_run: bool,
@@ -188,7 +189,7 @@ pub(super) fn install(
 
 /// The install pass with a `--clients` list and the hooks switch.
 pub(super) fn install_with(
-    home: &str,
+    home: &(impl AsRef<Path> + ?Sized),
     binary: &str,
     force: bool,
     dry_run: bool,
@@ -196,24 +197,36 @@ pub(super) fn install_with(
     hooks: bool,
 ) -> Pass {
     pass(selection, hooks, |engine| {
-        let ok = engine.install_agent_configs(home, binary, force, dry_run);
+        let ok =
+            engine.install_agent_configs(home.as_ref(), binary, force, dry_run);
         (ok, engine.install_errors)
     })
 }
 
 /// The agent half of `mori uninstall`: detect, then clean every client.
-pub(super) fn uninstall(home: &str, binary: &str, dry_run: bool) -> Pass {
+pub(super) fn uninstall(
+    home: &(impl AsRef<Path> + ?Sized),
+    binary: &str,
+    dry_run: bool,
+) -> Pass {
     pass(None, true, |engine| {
         let agents = detect_agents(home);
-        engine.uninstall_agent_configs(&agents, home, binary, dry_run);
+        engine.uninstall_agent_configs(&agents, home.as_ref(), binary, dry_run);
         (engine.uninstall_errors == 0, engine.uninstall_errors)
     })
 }
 
 /// `cbm_build_install_plan_json(home, binary)`.
-pub(super) fn plan_json(home: &str, binary: &str) -> Option<String> {
+pub(super) fn plan_json(
+    home: &(impl AsRef<Path> + ?Sized),
+    binary: &str,
+) -> Option<String> {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    Engine::new(&mut out, &mut err).install_plan_json(home, binary, false)
+    Engine::new(&mut out, &mut err).install_plan_json(
+        home.as_ref(),
+        binary,
+        false,
+    )
 }
 
 /// Writes `text` at `path`, creating the parent directories.

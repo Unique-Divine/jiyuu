@@ -205,11 +205,16 @@ pub fn claude_config_dir(context: &ClaudeContext<'_>, home: &str) -> String {
 
 pub(super) fn claude_config_dir_path(
     context: &ClaudeContext<'_>,
-    home: &str,
+    home: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> std::path::PathBuf {
+    let home = home.as_ref().as_os_str();
     let dir = match context.config_dir.filter(|dir| !dir.is_empty()) {
         Some(config_dir) => config_dir.to_owned(),
-        None if !home.is_empty() => format!("{home}/.claude").into(),
+        None if !home.is_empty() => {
+            let mut dir = home.to_owned();
+            dir.push("/.claude");
+            dir
+        }
         None => std::ffi::OsString::new(),
     };
     if dir.len() < BUF_1K {

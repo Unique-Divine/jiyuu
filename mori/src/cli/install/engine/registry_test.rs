@@ -26,7 +26,7 @@ fn mkdir(home: &str, relative: &str) {
 /// A context from the given variables, with no agent command on the path.
 fn context(home: &str, vars: &[(&str, &str)]) -> RegistryContext {
     RegistryContext::resolve(
-        home,
+        home.as_ref(),
         &|name, size| {
             vars.iter()
                 .find(|(key, _)| *key == name)
@@ -117,20 +117,22 @@ fn gitlab_and_devin_paths_use_appdata_only_on_windows() {
     registry.is_windows = false;
     assert_eq!(
         registry.gitlab_hooks_path().as_deref(),
-        Some("/h/.gitlab/duo/hooks.json")
+        Some(std::path::Path::new("/h/.gitlab/duo/hooks.json"))
     );
     assert_eq!(
         registry.devin_user_dir().as_deref(),
-        Some("/h/.config/devin")
+        Some(std::path::Path::new("/h/.config/devin"))
     );
     registry.is_windows = true;
     assert_eq!(
         registry.gitlab_hooks_path().as_deref(),
-        Some("C:/Users/u/AppData/GitLab/duo/hooks.json")
+        Some(std::path::Path::new(
+            "C:/Users/u/AppData/GitLab/duo/hooks.json"
+        ))
     );
     assert_eq!(
         registry.devin_user_dir().as_deref(),
-        Some("C:/Users/u/AppData/devin")
+        Some(std::path::Path::new("C:/Users/u/AppData/devin"))
     );
     let long = context(&"h".repeat(BUF_1K - 10), &[]);
     assert_eq!(long.gitlab_hooks_path(), None);
@@ -314,7 +316,7 @@ fn registry_resolves_and_edits_non_utf8_environment_paths() {
     let home = scratch("byte-path");
     let root = std::path::Path::new(&home).join(OsStr::from_bytes(b"xdg-\xff"));
     let registry = RegistryContext::resolve(
-        &home,
+        home.as_ref(),
         &|name, _| {
             (name == "XDG_CONFIG_HOME").then(|| root.clone().into_os_string())
         },

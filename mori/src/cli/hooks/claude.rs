@@ -392,7 +392,7 @@ fn session_hooks_complete(document: &[u8], command: &str, exec: bool) -> bool {
 /// hooks with the expected command, arguments and timeout.
 pub fn has_complete_claude_session_hooks(
     context: &ClaudeContext<'_>,
-    home: &str,
+    home: &(impl AsRef<std::path::Path> + ?Sized),
     binary_path: Option<&str>,
 ) -> bool {
     let check = || -> HookResult<bool> {

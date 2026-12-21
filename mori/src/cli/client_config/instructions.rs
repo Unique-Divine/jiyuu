@@ -64,6 +64,7 @@ fn upsert_block(path: &Path, content: &str, limit: usize) -> AgentEdit {
 
 /// `cbm_upsert_instructions`: write `content` between the marker comments,
 /// replacing an earlier block and keeping the rest of the file.
+#[cfg(test)]
 pub fn upsert_instructions(path: &str, content: &str) -> AgentEdit {
     upsert_instructions_path(Path::new(path), content)
 }
@@ -74,11 +75,15 @@ pub fn upsert_instructions_path(path: &Path, content: &str) -> AgentEdit {
 
 /// `cbm_upsert_windsurf_rules`: the same block, refused when the file would
 /// exceed Windsurf's 6000-byte limit for global rules.
-pub fn upsert_windsurf_rules(path: &str, content: &str) -> AgentEdit {
+pub fn upsert_windsurf_rules(
+    path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+    content: &str,
+) -> AgentEdit {
     upsert_block(Path::new(path), content, WINDSURF_GLOBAL_RULES_MAX_BYTES)
 }
 
 /// `cbm_remove_instructions`: remove the marked block.
+#[cfg(test)]
 pub fn remove_instructions(path: &str) -> AgentEdit {
     remove_instructions_path(Path::new(path))
 }

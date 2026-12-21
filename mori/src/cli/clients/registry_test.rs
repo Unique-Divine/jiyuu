@@ -34,7 +34,7 @@ impl Drop for Fixture {
 
 fn options<'a>() -> ResolveOptions<'a> {
     ResolveOptions {
-        home_dir: "/home/tester",
+        home_dir: "/home/tester".as_ref(),
         path_exists: Some(&|_| false),
         command_exists: Some(&|_| false),
         ..Default::default()
@@ -151,7 +151,7 @@ fn agent_clients_resolve_rovo_override_and_conditional_paths() {
             .is_some_and(|value| paths.borrow().contains(&value))
     };
     let mut o = ResolveOptions {
-        home_dir: &home,
+        home_dir: home.as_ref(),
         is_windows: cfg!(windows),
         path_exists: Some(&probe),
         ..Default::default()
@@ -198,7 +198,7 @@ fn agent_clients_rovo_override_rejects_relative_and_traversal_paths() {
     fs::create_dir(fixture.dir.join(".rovodev")).unwrap();
     let config = format!("{home}/.rovodev/config.yml");
     let o = ResolveOptions {
-        home_dir: &home,
+        home_dir: home.as_ref(),
         is_windows: cfg!(windows),
         ..Default::default()
     };
@@ -216,7 +216,7 @@ fn agent_clients_rovo_override_rejects_absolute_paths_outside_user_root() {
     fs::create_dir(fixture.dir.join(".rovodev")).unwrap();
     let config = format!("{home}/.rovodev/config.yml");
     let o = ResolveOptions {
-        home_dir: &home,
+        home_dir: home.as_ref(),
         is_windows: cfg!(windows),
         ..Default::default()
     };
@@ -706,13 +706,13 @@ fn cli_detect_agents_finds_agentty() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.dir.join(".agentty")).unwrap();
     let o = ResolveOptions {
-        home_dir: fixture.dir.to_str().unwrap(),
+        home_dir: fixture.dir.as_os_str(),
         ..Default::default()
     };
     assert!(agent_client_detect(Agentty, &o));
     assert_eq!(
         resolve(Agentty, &o),
-        format!("{}/.agentty/mcp.json", o.home_dir)
+        format!("{}/.agentty/mcp.json", o.home_dir.display())
     );
 }
 

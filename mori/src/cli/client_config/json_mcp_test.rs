@@ -1082,3 +1082,17 @@ fn json_client_edit_preserves_non_utf8_path_bytes() {
     assert_eq!(remove_opencode_mcp_owned_path(BINARY, &path), AgentEdit::Ok);
     assert!(!std::fs::read_to_string(&path).unwrap().contains(BINARY));
 }
+
+// The C editor refused a string that is not UTF-8.
+#[cfg(unix)]
+#[test]
+fn crush_context_refuses_a_path_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let config = scratch.write("crush.json", "{}\n");
+    let odd =
+        std::path::Path::new(std::ffi::OsStr::from_bytes(b"/h/\xff/notes.md"));
+    assert_eq!(upsert_crush_context_path(&config, odd), AgentEdit::Error);
+    assert_eq!(remove_crush_context_path(&config, odd), AgentEdit::Error);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "{}\n");
+}

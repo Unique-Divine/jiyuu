@@ -8,6 +8,10 @@ pub(super) struct Plan {
 struct Entry {
     agent: String,
     kind: String,
+    /// The path as `shown` writes it. A byte that is not UTF-8 is NUL and
+    /// two hex digits, `\u0000ff` in the receipt: JSON must be UTF-8, no
+    /// path holds NUL, and so the escape is no other path's text. The C
+    /// receipt failed to serialize for such a path.
     path: String,
 }
 
@@ -152,5 +156,23 @@ mod tests {
             serde_json::json!([{"agent":"Codex","path":"enabled"}])
         );
         assert_eq!(value["cleanup_actions_planned"][0]["path"], "legacy");
+    }
+
+    #[test]
+    fn a_path_byte_that_is_not_utf8_has_its_own_escape() {
+        let mut plan = Plan::default();
+        plan.record(false, "Codex", "mcp_config", "/h/cod\0ffx/config.toml");
+        plan.record(false, "Codex", "mcp_config", "/h/cod\u{fffd}x/config.toml");
+        let json = plan.json(&[]).unwrap();
+        assert!(json.contains(r#""/h/cod\u0000ffx/config.toml""#), "{json}");
+        assert!(json.contains("\"/h/cod\u{fffd}x/config.toml\""), "{json}");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["config_files_planned"],
+            serde_json::json!([
+                "/h/cod\0ffx/config.toml",
+                "/h/cod\u{fffd}x/config.toml"
+            ])
+        );
     }
 }

@@ -103,10 +103,9 @@ impl Engine<'_> {
                     uninstall,
                     "Claude Code",
                     "legacy_hook_script_uninstall",
-                    &legacy_path
+                    legacy_path
                         .as_deref()
-                        .unwrap_or(Path::new(script.legacy_name()))
-                        .to_string_lossy(),
+                        .unwrap_or(Path::new(script.legacy_name())),
                 );
                 ok = false;
             }
@@ -117,7 +116,7 @@ impl Engine<'_> {
     /// `install_claude_code_config`.
     pub(in crate::install) fn install_claude_code_config(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -136,8 +135,7 @@ impl Engine<'_> {
             self.plan_record(
                 "Claude Code",
                 "skill",
-                &append_path(&skills_dir, "codebase-memory/SKILL.md")
-                    .to_string_lossy(),
+                &append_path(&skills_dir, "codebase-memory/SKILL.md"),
             );
             self.install_tiered_agent_profiles(
                 profiles(&agent_path, binary_path),
@@ -146,12 +144,12 @@ impl Engine<'_> {
             self.plan_record(
                 "Claude Code",
                 "mcp_config",
-                &append_path(&user_root, ".claude.json").to_string_lossy(),
+                &append_path(&user_root, ".claude.json"),
             );
             self.plan_record(
                 "Claude Code",
                 "hook",
-                &append_path(&config_dir, "settings.json").to_string_lossy(),
+                &append_path(&config_dir, "settings.json"),
             );
             for script in SCRIPTS {
                 self.plan_record(
@@ -160,8 +158,7 @@ impl Engine<'_> {
                     &append_path(
                         &config_dir,
                         &format!("hooks/{}", script.name()),
-                    )
-                    .to_string_lossy(),
+                    ),
                 );
             }
             return;
@@ -210,7 +207,7 @@ impl Engine<'_> {
         {
             self.record_error(false, "Claude Code", "mcp_install", &mcp_path);
         }
-        say!(self, "  mcp: {}", mcp_path.display());
+        say!(self, "  mcp: {}", crate::install::engine::shown(&mcp_path));
 
         let settings_path = append_path(&config_dir, "settings.json");
         self.install_claude_hooks(
@@ -223,14 +220,17 @@ impl Engine<'_> {
 
         // When CLAUDE_CONFIG_DIR is set and a legacy ~/.claude tree still
         // exists, mention it so stale files can be cleaned up.
-        if !home.is_empty() {
-            let legacy_dir = format!("{home}/.claude");
-            if Path::new(&legacy_dir) != config_dir && dir_exists(&legacy_dir) {
-                let _ = writeln!(
+        if !home.as_os_str().is_empty() {
+            let legacy_dir = append_path(home, ".claude");
+            if legacy_dir != config_dir && dir_exists(&legacy_dir) {
+                super::emit(
                     self.err,
-                    "  note: $CLAUDE_CONFIG_DIR={} used; legacy {legacy_dir} still exists.\n        \
-                     Remove stale {{skills,hooks,settings.json,.mcp.json}} there if no longer needed.",
-                    config_dir.display()
+                    format_args!(
+                        "  note: $CLAUDE_CONFIG_DIR={} used; legacy {} still exists.\n        \
+                         Remove stale {{skills,hooks,settings.json,.mcp.json}} there if no longer needed.\n",
+                        crate::install::engine::shown(&config_dir),
+                        crate::install::engine::shown(&legacy_dir)
+                    ),
                 );
             }
         }
@@ -238,7 +238,7 @@ impl Engine<'_> {
 
     fn install_claude_hooks(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         config_dir: &Path,
         settings_path: &Path,
@@ -371,7 +371,7 @@ impl Engine<'_> {
                         "  hooks: {}/hooks/{} would be skipped — the file there is not ours \
                          (modified, or written by another install), so the rewrite is refused \
                          and existing hook entries are left untouched",
-                        config_dir.display(),
+                        crate::install::engine::shown(&config_dir),
                         script.name()
                     );
                 }
@@ -382,7 +382,7 @@ impl Engine<'_> {
     /// `uninstall_claude_code`.
     pub(in crate::install) fn uninstall_claude_code(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         installed_binary: &str,
         dry_run: bool,
     ) {

@@ -463,3 +463,73 @@ fn legacy_claude_edits_non_utf8_config_directory_and_hooks() {
         assert!(!std::path::Path::new(home).join(".claude.json").exists());
     });
 }
+
+// The engine takes home as a path. A home that is not UTF-8 is served like
+// any other, and the scratch home beside it is left alone.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_home_that_is_not_utf8_installs_and_uninstalls() {
+    use std::os::unix::ffi::OsStrExt;
+    isolated(&[], |scratch| {
+        let home = std::path::Path::new(scratch)
+            .join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::create_dir_all(home.join(".qoder")).unwrap();
+        let fallback = format!("{scratch}/.cursor");
+        write(&format!("{fallback}/mcp.json"), "{}\n");
+        let before = tree(std::path::Path::new(&fallback));
+        // Uninstall owns what names the binary under the process home.
+        let binary = &format!("{scratch}/.local/bin/codebase-memory-mcp");
+        assert!(crate::clients::detect_agents(&home).cursor);
+        let cursor = home.join(".cursor/mcp.json");
+        let qoder = home.join(".qoder/settings.json");
+        let text = |path: &std::path::Path| {
+            std::fs::read_to_string(path).unwrap_or_default()
+        };
+
+        let plan = plan_json(&home, binary).unwrap();
+        assert!(plan.contains(r"/home-\u0000ff/.cursor/mcp.json"), "{plan}");
+
+        let pass = install(&home, binary, false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(text(&cursor).contains(binary));
+        assert!(text(&qoder).contains(binary));
+        assert!(!pass.out.contains("unresolved"), "{}", pass.out);
+
+        let pass = uninstall(&home, binary, false);
+        assert_eq!(pass.errors, 0, "{}{}", pass.out, pass.err);
+        assert!(!text(&cursor).contains(binary));
+        assert!(!text(&qoder).contains(binary));
+        assert_eq!(tree(std::path::Path::new(&fallback)), before);
+    });
+}
+
+// VS Code's directory comes from XDG_CONFIG_HOME as bytes, and the default
+// under ~/.config is left alone.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_xdg_config_home_that_is_not_utf8_holds_the_vscode_config() {
+    isolated(&[("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}")], |home| {
+        let xdg = std::path::PathBuf::from(
+            std::env::var_os("XDG_CONFIG_HOME").unwrap(),
+        );
+        assert!(xdg.as_os_str().as_encoded_bytes().contains(&0xff));
+        let user = xdg.join("Code/User");
+        std::fs::create_dir_all(&user).unwrap();
+        let fallback = format!("{home}/.config/Code/User");
+        write(&format!("{fallback}/mcp.json"), "{}\n");
+        let before = tree(std::path::Path::new(&fallback));
+        let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+        let config = user.join("mcp.json");
+
+        let pass = install(home, binary, false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        assert!(std::fs::read_to_string(&config).unwrap().contains(binary));
+        assert_eq!(tree(std::path::Path::new(&fallback)), before);
+
+        let pass = uninstall(home, binary, false);
+        assert_eq!(pass.errors, 0, "{}{}", pass.out, pass.err);
+        assert!(!std::fs::read_to_string(&config).unwrap().contains(binary));
+        assert_eq!(tree(std::path::Path::new(&fallback)), before);
+    });
+}

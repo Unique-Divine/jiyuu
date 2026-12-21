@@ -15,10 +15,11 @@ use crate::clients::{
     client_adapter_opencode, codex_user_path, opencode_config_file,
 };
 use crate::hooks;
+use crate::install::engine::append_path;
 
 fn profiles<'a>(
     label: &'a str,
-    verify_path: &'a str,
+    verify_path: &'a (impl AsRef<std::ffi::OsStr> + ?Sized),
     binary_path: Option<&'a str>,
     agent: LegacyVerifyAgent,
     dialect: GraphDialect,
@@ -59,11 +60,7 @@ impl Engine<'_> {
         dry_run: bool,
     ) -> bool {
         if self.planning() {
-            self.plan_record(
-                "Codex CLI",
-                "instructions",
-                &path.to_string_lossy(),
-            );
+            self.plan_record("Codex CLI", "instructions", &path);
             return true;
         }
         dry_run
@@ -82,7 +79,7 @@ impl Engine<'_> {
         say!(
             self,
             "  instructions: {} (managed activation pointer)",
-            path.display()
+            crate::install::engine::shown(&path)
         );
         if !installed {
             self.record_error(false, "Codex CLI", "instructions_install", &path);
@@ -110,20 +107,20 @@ impl Engine<'_> {
     /// `install_gemini_config`.
     fn install_gemini_config(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         dry_run: bool,
     ) {
-        let cp = format!("{home}/.gemini/settings.json");
-        let ip = format!("{home}/.gemini/GEMINI.md");
-        let ap = format!("{home}/.gemini/agents/codebase-memory.md");
+        let cp = append_path(home, ".gemini/settings.json");
+        let ip = append_path(home, ".gemini/GEMINI.md");
+        let ap = append_path(home, ".gemini/agents/codebase-memory.md");
         self.install_generic_agent_config(
             "Gemini CLI",
             binary_path,
             &cp,
             Some(&ip),
             dry_run,
-            client_config::install_editor_mcp,
+            |binary, path| client_config::install_editor_mcp_path(binary, path),
         );
         self.install_tiered_agent_profiles(
             profiles(
@@ -199,7 +196,7 @@ impl Engine<'_> {
     /// The Codex block of `install_cli_agent_configs`.
     fn install_codex_config(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -302,11 +299,7 @@ impl Engine<'_> {
         // Writing both representations makes Codex warn about loading two.
         let hook_target = if use_hooks_json { &hooks_json } else { &cp };
         if self.planning() {
-            self.plan_record(
-                "Codex CLI",
-                "hook",
-                &hook_target.to_string_lossy(),
-            );
+            self.plan_record("Codex CLI", "hook", &hook_target);
             return;
         }
         let mut hook_ok = true;
@@ -400,7 +393,7 @@ impl Engine<'_> {
     pub(in crate::install) fn install_cli_agent_configs(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -415,10 +408,10 @@ impl Engine<'_> {
             && let Some(cp) =
                 self.addressable(false, "OpenCode", opencode_config_file(home))
         {
-            let ip = format!("{home}/.config/opencode/AGENTS.md");
-            let skills_dir = format!("{home}/.config/opencode/skills");
+            let ip = append_path(home, ".config/opencode/AGENTS.md");
+            let skills_dir = append_path(home, ".config/opencode/skills");
             let ap =
-                format!("{home}/.config/opencode/agents/codebase-memory.md");
+                append_path(home, ".config/opencode/agents/codebase-memory.md");
             self.install_generic_agent_config_path(
                 "OpenCode",
                 binary_path,
@@ -443,7 +436,7 @@ impl Engine<'_> {
             // OpenCode has no hook configuration. A plugin module is its
             // only way to run the graph lookup before a grep or glob.
             let plugin_path =
-                format!("{home}/.config/opencode/plugins/cbm-augment.ts");
+                append_path(home, ".config/opencode/plugins/cbm-augment.ts");
             if self.hooks {
                 self.install_generated_client_extension(
                     "OpenCode",
@@ -482,15 +475,18 @@ impl Engine<'_> {
     /// The Antigravity block of `install_cli_agent_configs`.
     fn install_antigravity_config(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         dry_run: bool,
     ) {
         // The MCP config is the one Antigravity's CLI and IDE share.
-        let cp = format!("{home}/.gemini/config/mcp_config.json");
-        let ip = format!("{home}/.gemini/GEMINI.md");
+        let cp = append_path(home, ".gemini/config/mcp_config.json");
+        let ip = append_path(home, ".gemini/GEMINI.md");
         if !dry_run && !self.planning() {
-            client_config::mkdirp(&format!("{home}/.gemini/config"), DIR_MODE);
+            client_config::mkdirp_path(
+                append_path(home, ".gemini/config").as_os_str(),
+                DIR_MODE,
+            );
         }
         self.install_generic_agent_config(
             "Antigravity",
@@ -504,7 +500,7 @@ impl Engine<'_> {
         // settings file. Clean it up without creating that file.
         if !dry_run && !self.planning() {
             let legacy_settings =
-                format!("{home}/.gemini/antigravity-cli/settings.json");
+                append_path(home, ".gemini/antigravity-cli/settings.json");
             if file_exists(&legacy_settings)
                 && hooks::remove_gemini_session_hooks(&legacy_settings).is_err()
             {
@@ -519,9 +515,9 @@ impl Engine<'_> {
     }
 
     /// The Aider block of `install_cli_agent_configs`.
-    fn install_aider_config(&mut self, home: &str, dry_run: bool) {
-        let cp = format!("{home}/.aider.conf.yml");
-        let ip = format!("{home}/CONVENTIONS.md");
+    fn install_aider_config(&mut self, home: &std::path::Path, dry_run: bool) {
+        let cp = append_path(home, ".aider.conf.yml");
+        let ip = append_path(home, "CONVENTIONS.md");
         if self.planning() {
             self.plan_record("Aider", "instructions", &ip);
             self.plan_record("Aider", "instructions", &cp);
@@ -529,7 +525,7 @@ impl Engine<'_> {
             say!(self, "Aider:");
             if !dry_run {
                 // Aider cannot call MCP tools, so it gets the CLI form.
-                if client_config::upsert_instructions(
+                if client_config::upsert_instructions_path(
                     &ip,
                     client_config::AIDER_INSTRUCTIONS,
                 ) != AgentEdit::Ok
@@ -545,21 +541,35 @@ impl Engine<'_> {
                     self.record_error(false, "Aider", "loader_install", &cp);
                 }
             }
-            say!(self, "  instructions: {ip}");
-            say!(self, "  loader: {cp}");
+            say!(
+                self,
+                "  instructions: {ip}",
+                ip = crate::install::engine::shown(&ip)
+            );
+            say!(
+                self,
+                "  loader: {cp}",
+                cp = crate::install::engine::shown(&cp)
+            );
         }
     }
 
     /// `uninstall_gemini_config`.
-    fn uninstall_gemini_config(&mut self, home: &str, dry_run: bool) {
+    fn uninstall_gemini_config(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
         let installed_binary = installed_binary_path(home);
-        let cp = format!("{home}/.gemini/settings.json");
-        let ip = format!("{home}/.gemini/GEMINI.md");
-        let ap = format!("{home}/.gemini/agents/codebase-memory.md");
+        let cp = append_path(home, ".gemini/settings.json");
+        let ip = append_path(home, ".gemini/GEMINI.md");
+        let ap = append_path(home, ".gemini/agents/codebase-memory.md");
         let before = Before::read([&cp, &ip]);
         if !dry_run {
-            if client_config::remove_editor_mcp_owned(&installed_binary, &cp)
-                != AgentEdit::Ok
+            if client_config::remove_editor_mcp_owned_path(
+                &installed_binary,
+                &cp,
+            ) != AgentEdit::Ok
             {
                 self.record_error(true, "Gemini CLI", "mcp_uninstall", &cp);
             }
@@ -590,7 +600,7 @@ impl Engine<'_> {
                     &cp,
                 );
             }
-            if client_config::remove_instructions(&ip) != AgentEdit::Ok {
+            if client_config::remove_instructions_path(&ip) != AgentEdit::Ok {
                 self.record_error(
                     true,
                     "Gemini CLI",
@@ -617,7 +627,7 @@ impl Engine<'_> {
     }
 
     /// The Codex block of `uninstall_cli_agents`.
-    fn uninstall_codex_config(&mut self, home: &str, dry_run: bool) {
+    fn uninstall_codex_config(&mut self, home: &std::path::Path, dry_run: bool) {
         let Some(config_dir) = self.addressable(
             true,
             "Codex CLI",
@@ -661,7 +671,9 @@ impl Engine<'_> {
                     &cp,
                     None,
                     dry_run,
-                    client_config::remove_codex_mcp_owned_path,
+                    |binary, path| {
+                        client_config::remove_codex_mcp_owned_path(binary, path)
+                    },
                 );
                 self.report_codex_activation_pointer_uninstall(
                     &ip,
@@ -741,7 +753,7 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_cli_agents(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
         if agents.codex {
@@ -754,10 +766,10 @@ impl Engine<'_> {
             && let Some(cp) =
                 self.addressable(true, "OpenCode", opencode_config_file(home))
         {
-            let ip = format!("{home}/.config/opencode/AGENTS.md");
-            let skills_dir = format!("{home}/.config/opencode/skills");
+            let ip = append_path(home, ".config/opencode/AGENTS.md");
+            let skills_dir = append_path(home, ".config/opencode/skills");
             let ap =
-                format!("{home}/.config/opencode/agents/codebase-memory.md");
+                append_path(home, ".config/opencode/agents/codebase-memory.md");
             self.uninstall_agent_mcp_instr_path(
                 "OpenCode",
                 &cp,
@@ -779,7 +791,7 @@ impl Engine<'_> {
                 dry_run,
             );
             let plugin_path =
-                format!("{home}/.config/opencode/plugins/cbm-augment.ts");
+                append_path(home, ".config/opencode/plugins/cbm-augment.ts");
             self.uninstall_generated_client_extension(
                 "OpenCode",
                 &plugin_path,
@@ -795,9 +807,13 @@ impl Engine<'_> {
     }
 
     /// The Antigravity block of `uninstall_cli_agents`.
-    fn uninstall_antigravity_config(&mut self, home: &str, dry_run: bool) {
-        let cp = format!("{home}/.gemini/config/mcp_config.json");
-        let ip = format!("{home}/.gemini/GEMINI.md");
+    fn uninstall_antigravity_config(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let cp = append_path(home, ".gemini/config/mcp_config.json");
+        let ip = append_path(home, ".gemini/GEMINI.md");
         self.uninstall_agent_mcp_instr(
             "Antigravity",
             &cp,
@@ -806,7 +822,7 @@ impl Engine<'_> {
             client_config::remove_antigravity_mcp_owned,
         );
         if !dry_run {
-            let sp = format!("{home}/.gemini/antigravity-cli/settings.json");
+            let sp = append_path(home, ".gemini/antigravity-cli/settings.json");
             if hooks::remove_gemini_session_hooks(&sp).is_err() {
                 self.record_error(
                     true,
@@ -819,15 +835,15 @@ impl Engine<'_> {
     }
 
     /// The Aider block of `uninstall_cli_agents`.
-    fn uninstall_aider_config(&mut self, home: &str, dry_run: bool) {
-        let cp = format!("{home}/.aider.conf.yml");
-        let ip = format!("{home}/CONVENTIONS.md");
+    fn uninstall_aider_config(&mut self, home: &std::path::Path, dry_run: bool) {
+        let cp = append_path(home, ".aider.conf.yml");
+        let ip = append_path(home, "CONVENTIONS.md");
         let before = Before::read([&cp, &ip]);
         if !dry_run {
             if yaml_remove_string_list_item(&cp, "read", &ip) != 0 {
                 self.record_error(true, "Aider", "loader_uninstall", &cp);
             }
-            if client_config::remove_instructions(&ip) != AgentEdit::Ok {
+            if client_config::remove_instructions_path(&ip) != AgentEdit::Ok {
                 self.record_error(true, "Aider", "instructions_uninstall", &ip);
             }
         }

@@ -19,10 +19,6 @@ unsafe extern "C" {
 /// `mkdirp`: create a directory and its parents. Every caller names a place
 /// under the user's own configuration, so a symlink the user owns on the way
 /// there is followed.
-pub fn mkdirp(path: &str, mode: u32) -> bool {
-    mkdirp_path(path.as_ref(), mode)
-}
-
 pub fn mkdirp_path(path: &std::ffi::OsStr, mode: u32) -> bool {
     let Ok(path) = std::ffi::CString::new(path.as_encoded_bytes()) else {
         return false;
@@ -115,6 +111,7 @@ pub fn install_skills_path(
 
 /// `cbm_remove_skills`: the number of skills removed. A `SKILL.md` whose
 /// content differs from the current skill is left in place.
+#[cfg(test)]
 pub fn remove_skills(skills_dir: &str, dry_run: bool) -> usize {
     remove_skills_path(Path::new(skills_dir), dry_run)
 }

@@ -3,8 +3,8 @@
 
 use super::shared::{Before, installed_binary_path};
 use super::{
-    DIR_MODE, Engine, ProfileSet, env_text, file_exists, home_dir,
-    prepare_config_parent, say,
+    DIR_MODE, Engine, ProfileSet, file_exists, home_path, prepare_config_parent,
+    say,
 };
 use super::{json_like_add_unique_string, json_like_remove_string};
 use crate::client_config::{
@@ -14,42 +14,43 @@ use crate::clients::{
     DetectedAgents, GraphDialect, kiro_config_path, openclaw_config_file,
     openclaw_workspace_dir, zed_config_path, zed_instructions_path,
 };
+use crate::install::engine::append_path;
+use std::path::{Path, PathBuf};
 
 /// `cbm_app_config_dir`: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME`,
 /// falling back to the directory under the process home.
-fn app_config_dir() -> Option<String> {
-    let name = if cfg!(windows) {
-        "APPDATA"
-    } else {
-        "XDG_CONFIG_HOME"
-    };
-    if let Some(value) = env_text(name, 256).filter(|value| !value.is_empty()) {
-        #[cfg(windows)]
-        let value = super::normalize_path_sep(value);
-        return Some(value);
-    }
-    let suffix = if cfg!(windows) {
-        "AppData/Roaming"
-    } else {
-        ".config"
-    };
-    home_dir().map(|home| format!("{home}/{suffix}"))
+fn app_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let (configured, suffix) = (
+        super::env_text("APPDATA", 256)
+            .map(super::normalize_path_sep)
+            .map(PathBuf::from),
+        "AppData/Roaming",
+    );
+    #[cfg(not(windows))]
+    let (configured, suffix) = (
+        super::env("XDG_CONFIG_HOME", 256).map(PathBuf::from),
+        ".config",
+    );
+    configured
+        .filter(|value| !value.as_os_str().is_empty())
+        .or_else(|| home_path().map(|home| append_path(&home, suffix)))
 }
 
 /// The `Code/User` directory of VS Code.
-fn vscode_user_dir(home: &str) -> String {
+fn vscode_user_dir(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
-        format!("{home}/Library/Application Support/Code/User")
+        append_path(home, "Library/Application Support/Code/User")
     } else {
         // glibc prints a null string argument this way.
-        let config = app_config_dir().unwrap_or_else(|| "(null)".to_owned());
-        format!("{config}/Code/User")
+        let config = app_config_dir().unwrap_or_else(|| "(null)".into());
+        append_path(&config, "Code/User")
     }
 }
 
 /// The MCP config and rules file of releases that targeted the retired
 /// Kilo Code extension storage in VS Code.
-fn kilo_legacy_paths(home: &str) -> (String, String) {
+fn kilo_legacy_paths(home: &Path) -> (PathBuf, PathBuf) {
     let code = if cfg!(target_os = "macos") {
         "Library/Application Support/Code"
     } else if cfg!(windows) {
@@ -58,29 +59,36 @@ fn kilo_legacy_paths(home: &str) -> (String, String) {
         ".config/Code"
     };
     (
-        format!(
-            "{home}/{code}/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"
+        append_path(
+            home,
+            &format!(
+                "{code}/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"
+            ),
         ),
-        format!("{home}/.kilocode/rules/codebase-memory-mcp.md"),
+        append_path(home, ".kilocode/rules/codebase-memory-mcp.md"),
     )
 }
 
 /// The `mcp.json` path of every profile directory under
 /// `Code/User/profiles`, in the order the OS lists them. Empty when the
 /// directory is absent.
-fn vscode_profile_configs(code_user: &str) -> Vec<String> {
-    let profiles_dir = format!("{code_user}/profiles");
+fn vscode_profile_configs(code_user: &Path) -> Vec<PathBuf> {
+    let profiles_dir = append_path(code_user, "profiles");
     let Ok(entries) = std::fs::read_dir(&profiles_dir) else {
         return Vec::new();
     };
     entries
         .map_while(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .map(|name| format!("{profiles_dir}/{name}"))
+        .map(|entry| {
+            let mut profile = profiles_dir.clone().into_os_string();
+            profile.push("/");
+            profile.push(entry.file_name());
+            PathBuf::from(profile)
+        })
         .filter(|profile| {
             std::fs::metadata(profile).is_ok_and(|state| state.is_dir())
         })
-        .map(|profile| format!("{profile}/mcp.json"))
+        .map(|profile| append_path(&profile, "mcp.json"))
         .collect()
 }
 
@@ -89,8 +97,8 @@ impl Engine<'_> {
     fn install_windsurf_config(
         &mut self,
         binary_path: &str,
-        config_path: &str,
-        rules_path: &str,
+        config_path: &Path,
+        rules_path: &Path,
         dry_run: bool,
     ) {
         if self.planning() {
@@ -101,8 +109,10 @@ impl Engine<'_> {
         say!(self, "Windsurf:");
         if !dry_run {
             if !prepare_config_parent(config_path)
-                || client_config::install_editor_mcp(binary_path, config_path)
-                    != AgentEdit::Ok
+                || client_config::install_editor_mcp_path(
+                    binary_path,
+                    config_path,
+                ) != AgentEdit::Ok
             {
                 self.record_error(false, "Windsurf", "mcp_install", config_path);
             }
@@ -120,15 +130,23 @@ impl Engine<'_> {
                 );
             }
         }
-        say!(self, "  mcp: {config_path}");
-        say!(self, "  instructions: {rules_path}");
+        say!(
+            self,
+            "  mcp: {config_path}",
+            config_path = crate::install::engine::shown(&config_path)
+        );
+        say!(
+            self,
+            "  instructions: {rules_path}",
+            rules_path = crate::install::engine::shown(&rules_path)
+        );
     }
 
     /// `install_vscode_profile_configs`: a named profile does not read the
     /// default `mcp.json`, so each existing profile gets its own.
     fn install_vscode_profile_configs(
         &mut self,
-        code_user: &str,
+        code_user: &Path,
         binary_path: &str,
         dry_run: bool,
     ) {
@@ -147,7 +165,7 @@ impl Engine<'_> {
     /// `uninstall_vscode_profile_configs`.
     fn uninstall_vscode_profile_configs(
         &mut self,
-        code_user: &str,
+        code_user: &Path,
         binary_path: &str,
         dry_run: bool,
     ) {
@@ -172,7 +190,7 @@ impl Engine<'_> {
     pub(in crate::install) fn install_editor_agent_configs(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         force: bool,
         dry_run: bool,
@@ -186,7 +204,7 @@ impl Engine<'_> {
                 &config_dir,
                 "settings.json",
             );
-            let skills_dir = format!("{home}/.agents/skills");
+            let skills_dir = append_path(home, ".agents/skills");
             self.install_generic_agent_config_path(
                 "Zed",
                 binary_path,
@@ -198,9 +216,10 @@ impl Engine<'_> {
             self.install_agent_skill("Zed", &skills_dir, force, dry_run);
         }
         if agents.kilocode {
-            let cp = format!("{home}/.config/kilo/kilo.jsonc");
-            let ip = format!("{home}/.config/kilo/rules/codebase-memory-mcp.md");
-            let ap = format!("{home}/.config/kilo/agents/codebase-memory.md");
+            let cp = append_path(home, ".config/kilo/kilo.jsonc");
+            let ip =
+                append_path(home, ".config/kilo/rules/codebase-memory-mcp.md");
+            let ap = append_path(home, ".config/kilo/agents/codebase-memory.md");
             self.install_generic_agent_config(
                 "KiloCode",
                 binary_path,
@@ -233,7 +252,7 @@ impl Engine<'_> {
                 }
                 let (legacy_cp, legacy_ip) = kilo_legacy_paths(home);
                 if file_exists(&legacy_cp)
-                    && client_config::remove_editor_mcp_owned(
+                    && client_config::remove_editor_mcp_owned_path(
                         binary_path,
                         &legacy_cp,
                     ) != AgentEdit::Ok
@@ -246,7 +265,7 @@ impl Engine<'_> {
                     );
                 }
                 if file_exists(&legacy_ip)
-                    && client_config::remove_instructions(&legacy_ip)
+                    && client_config::remove_instructions_path(&legacy_ip)
                         != AgentEdit::Ok
                 {
                     self.record_error(
@@ -260,7 +279,7 @@ impl Engine<'_> {
         }
         if agents.vscode {
             let code_user = vscode_user_dir(home);
-            let cp = format!("{code_user}/mcp.json");
+            let cp = append_path(&code_user, "mcp.json");
             self.install_generic_agent_config(
                 "VS Code",
                 binary_path,
@@ -276,16 +295,18 @@ impl Engine<'_> {
             );
         }
         if agents.cursor {
-            let cp = format!("{home}/.cursor/mcp.json");
-            let skills_dir = format!("{home}/.cursor/skills");
-            let ap = format!("{home}/.cursor/agents/codebase-memory.md");
+            let cp = append_path(home, ".cursor/mcp.json");
+            let skills_dir = append_path(home, ".cursor/skills");
+            let ap = append_path(home, ".cursor/agents/codebase-memory.md");
             self.install_generic_agent_config(
                 "Cursor",
                 binary_path,
                 &cp,
                 None,
                 dry_run,
-                client_config::install_editor_mcp,
+                |binary, path| {
+                    client_config::install_editor_mcp_path(binary, path)
+                },
             );
             self.install_agent_skill("Cursor", &skills_dir, force, dry_run);
             // No hook: Cursor's sessionStart context delivery races in the
@@ -305,9 +326,9 @@ impl Engine<'_> {
             );
         }
         if agents.windsurf {
-            let cp = format!("{home}/.codeium/windsurf/mcp_config.json");
+            let cp = append_path(home, ".codeium/windsurf/mcp_config.json");
             let ip =
-                format!("{home}/.codeium/windsurf/memories/global_rules.md");
+                append_path(home, ".codeium/windsurf/memories/global_rules.md");
             self.install_windsurf_config(binary_path, &cp, &ip, dry_run);
         }
         if agents.openclaw {
@@ -360,12 +381,13 @@ impl Engine<'_> {
             );
         }
         if agents.junie {
-            let cp = format!("{home}/.junie/mcp/mcp.json");
-            let sd = format!("{home}/.junie/mcp");
-            let skills_dir = format!("{home}/.junie/skills");
-            let agent_path = format!("{home}/.junie/agents/codebase-memory.md");
+            let cp = append_path(home, ".junie/mcp/mcp.json");
+            let sd = append_path(home, ".junie/mcp");
+            let skills_dir = append_path(home, ".junie/skills");
+            let agent_path =
+                append_path(home, ".junie/agents/codebase-memory.md");
             if !dry_run && !self.planning() {
-                client_config::mkdirp(&sd, DIR_MODE);
+                client_config::mkdirp_path(sd.as_os_str(), DIR_MODE);
             }
             let direct_profiles_ready = self.install_generic_agent_config(
                 "Junie",
@@ -401,7 +423,7 @@ impl Engine<'_> {
     /// The OpenClaw block of `install_editor_agent_configs`.
     fn install_openclaw_config(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
         dry_run: bool,
     ) {
@@ -448,17 +470,9 @@ impl Engine<'_> {
         let tools_path =
             crate::install::engine::append_path(&workspace, "TOOLS.md");
         if self.planning() {
-            self.plan_record(
-                "OpenClaw",
-                "instructions",
-                &agents_path.to_string_lossy(),
-            );
-            self.plan_record(
-                "OpenClaw",
-                "instructions",
-                &tools_path.to_string_lossy(),
-            );
-            self.plan_record("OpenClaw", "hook", &cp.to_string_lossy());
+            self.plan_record("OpenClaw", "instructions", &agents_path);
+            self.plan_record("OpenClaw", "instructions", &tools_path);
+            self.plan_record("OpenClaw", "hook", &cp);
             return;
         }
         let mut compaction_installed = true;
@@ -495,8 +509,16 @@ impl Engine<'_> {
                 self.record_error(false, "OpenClaw", "compaction_install", &cp);
             }
         }
-        say!(self, "  instructions: {}", agents_path.display());
-        say!(self, "  tools context: {}", tools_path.display());
+        say!(
+            self,
+            "  instructions: {}",
+            crate::install::engine::shown(&agents_path)
+        );
+        say!(
+            self,
+            "  tools context: {}",
+            crate::install::engine::shown(&tools_path)
+        );
         if self.hooks && compaction_installed {
             say!(self, "  compaction: reinjects Codebase Memory");
         } else if self.hooks {
@@ -511,7 +533,7 @@ impl Engine<'_> {
     pub(in crate::install) fn uninstall_editor_agents(
         &mut self,
         agents: &DetectedAgents,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
         let installed_binary = installed_binary_path(home);
@@ -524,7 +546,7 @@ impl Engine<'_> {
                 &config_dir,
                 "settings.json",
             );
-            let skills_dir = format!("{home}/.agents/skills");
+            let skills_dir = append_path(home, ".agents/skills");
             self.uninstall_agent_mcp_instr_path(
                 "Zed",
                 &cp,
@@ -537,9 +559,10 @@ impl Engine<'_> {
             self.uninstall_agent_skill("Zed", &skills_dir, dry_run);
         }
         if agents.kilocode {
-            let cp = format!("{home}/.config/kilo/kilo.jsonc");
-            let ip = format!("{home}/.config/kilo/rules/codebase-memory-mcp.md");
-            let ap = format!("{home}/.config/kilo/agents/codebase-memory.md");
+            let cp = append_path(home, ".config/kilo/kilo.jsonc");
+            let ip =
+                append_path(home, ".config/kilo/rules/codebase-memory-mcp.md");
+            let ap = append_path(home, ".config/kilo/agents/codebase-memory.md");
             let (legacy_cp, legacy_ip) = kilo_legacy_paths(home);
             let before = Before::read([&cp, &ip, &legacy_cp, &legacy_ip]);
             if !dry_run {
@@ -556,7 +579,8 @@ impl Engine<'_> {
                         &cp,
                     );
                 }
-                if client_config::remove_instructions(&ip) != AgentEdit::Ok {
+                if client_config::remove_instructions_path(&ip) != AgentEdit::Ok
+                {
                     self.record_error(
                         true,
                         "KiloCode",
@@ -565,7 +589,7 @@ impl Engine<'_> {
                     );
                 }
                 if file_exists(&legacy_cp)
-                    && client_config::remove_editor_mcp_owned(
+                    && client_config::remove_editor_mcp_owned_path(
                         &installed_binary,
                         &legacy_cp,
                     ) != AgentEdit::Ok
@@ -578,7 +602,7 @@ impl Engine<'_> {
                     );
                 }
                 if file_exists(&legacy_ip)
-                    && client_config::remove_instructions(&legacy_ip)
+                    && client_config::remove_instructions_path(&legacy_ip)
                         != AgentEdit::Ok
                 {
                     self.record_error(
@@ -610,7 +634,7 @@ impl Engine<'_> {
         }
         if agents.vscode {
             let code_user = vscode_user_dir(home);
-            let cp = format!("{code_user}/mcp.json");
+            let cp = append_path(&code_user, "mcp.json");
             self.uninstall_agent_mcp_instr(
                 "VS Code",
                 &cp,
@@ -625,15 +649,17 @@ impl Engine<'_> {
             );
         }
         if agents.cursor {
-            let cp = format!("{home}/.cursor/mcp.json");
-            let skills_dir = format!("{home}/.cursor/skills");
-            let ap = format!("{home}/.cursor/agents/codebase-memory.md");
+            let cp = append_path(home, ".cursor/mcp.json");
+            let skills_dir = append_path(home, ".cursor/skills");
+            let ap = append_path(home, ".cursor/agents/codebase-memory.md");
             self.uninstall_agent_mcp_instr(
                 "Cursor",
                 &cp,
                 None,
                 dry_run,
-                client_config::remove_editor_mcp_owned,
+                |binary, path| {
+                    client_config::remove_editor_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill("Cursor", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(
@@ -651,15 +677,17 @@ impl Engine<'_> {
             );
         }
         if agents.windsurf {
-            let cp = format!("{home}/.codeium/windsurf/mcp_config.json");
+            let cp = append_path(home, ".codeium/windsurf/mcp_config.json");
             let ip =
-                format!("{home}/.codeium/windsurf/memories/global_rules.md");
+                append_path(home, ".codeium/windsurf/memories/global_rules.md");
             self.uninstall_agent_mcp_instr(
                 "Windsurf",
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_editor_mcp_owned,
+                |binary, path| {
+                    client_config::remove_editor_mcp_owned_path(binary, path)
+                },
             );
         }
         if agents.openclaw
@@ -769,9 +797,10 @@ impl Engine<'_> {
             );
         }
         if agents.junie {
-            let cp = format!("{home}/.junie/mcp/mcp.json");
-            let skills_dir = format!("{home}/.junie/skills");
-            let agent_path = format!("{home}/.junie/agents/codebase-memory.md");
+            let cp = append_path(home, ".junie/mcp/mcp.json");
+            let skills_dir = append_path(home, ".junie/skills");
+            let agent_path =
+                append_path(home, ".junie/agents/codebase-memory.md");
             self.uninstall_agent_mcp_instr(
                 "Junie",
                 &cp,

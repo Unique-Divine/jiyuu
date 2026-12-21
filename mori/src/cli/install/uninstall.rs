@@ -2,10 +2,13 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::io::{IsTerminal, Read, Write};
+use std::path::Path;
 
 use super::activation::activate;
 use super::args::{self, Uninstall};
-use super::engine::{Engine, cache_dir, home_path, normalize_path_sep, say};
+use super::engine::{
+    Engine, append_path, cache_dir, emit, home_path, normalize_path, say, shown,
+};
 use super::indexes;
 use super::prompt::Prompt;
 use super::transaction::native::{Removal, fail_stop, log_deferred};
@@ -41,9 +44,10 @@ unsafe extern "C" {
 }
 
 /// The directory part of the binary path, as the C split it.
-fn parent_dir(bin_path: &str) -> Option<&str> {
-    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
-    match bin_path.rfind(separators) {
+fn parent_dir(bin_path: &[u8]) -> Option<&[u8]> {
+    let separator =
+        |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    match bin_path.iter().rposition(separator) {
         None | Some(0) => None,
         Some(slash) => Some(&bin_path[..slash]),
     }
@@ -53,10 +57,10 @@ fn parent_dir(bin_path: &str) -> Option<&str> {
 /// to the binary. Uninstall cannot prove it owns that file, so it stays.
 fn report_leftover_installer(
     out: &mut dyn Write,
-    bin_path: &str,
+    bin_path: &Path,
     dry_run: bool,
 ) {
-    let Some(dir) = parent_dir(bin_path) else {
+    let Some(dir) = parent_dir(bin_path.as_os_str().as_encoded_bytes()) else {
         return;
     };
     let names: &[&str] = if cfg!(windows) {
@@ -65,31 +69,39 @@ fn report_leftover_installer(
         &["install.sh"]
     };
     for name in names {
-        let installer_path = format!("{dir}/{name}");
-        if installer_path.len() >= 1024
+        // SAFETY: the bytes are a prefix of an encoded path, cut at an
+        // ASCII separator.
+        let dir = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(dir) };
+        let installer_path = append_path(Path::new(dir), name);
+        if installer_path.as_os_str().len() >= 1024
             || std::fs::metadata(&installer_path).is_err()
         {
             continue;
         }
+        let installer_path = shown(&installer_path);
         if dry_run {
-            let _ = writeln!(
+            emit(
                 out,
-                "Would leave {installer_path} in place (remove it yourself if you want it gone)."
+                format_args!(
+                    "Would leave {installer_path} in place (remove it yourself if you want it gone).\n"
+                ),
             );
         } else {
-            let _ = write!(
+            emit(
                 out,
-                "\nLeft in place: {installer_path}\n  \
-                 This is the updater; uninstall does not delete it because it cannot\n  \
-                 prove it owns it. To remove it as well:\n\n    rm \"{installer_path}\"\n"
+                format_args!(
+                    "\nLeft in place: {installer_path}\n  \
+                     This is the updater; uninstall does not delete it because it cannot\n  \
+                     prove it owns it. To remove it as well:\n\n    rm \"{installer_path}\"\n"
+                ),
             );
         }
     }
 }
 
 struct Activation<'a> {
-    home: &'a str,
-    bin_path: &'a str,
+    home: &'a Path,
+    bin_path: &'a Path,
     agents: DetectedAgents,
     binary_exists: bool,
     delete_indexes: bool,
@@ -110,10 +122,20 @@ fn uninstall_activate(
         dry_run,
         ..
     } = *activation;
-    engine.uninstall_agent_configs(&activation.agents, home, bin_path, dry_run);
+    // The editors match the binary path as text. With a byte that is not
+    // UTF-8 marked, it owns no entry: no config file can hold such a path.
+    engine.uninstall_agent_configs(
+        &activation.agents,
+        home,
+        &shown(bin_path).to_string(),
+        dry_run,
+    );
 
     #[cfg(windows)]
-    if let Some(bin_dir) = parent_dir(bin_path).filter(|dir| dir.len() < 1024) {
+    if let Some(bin_dir) = parent_dir(bin_path.as_os_str().as_encoded_bytes())
+        .and_then(|dir| std::str::from_utf8(dir).ok())
+        .filter(|dir| dir.len() < 1024)
+    {
         use super::windows_path::{Removal as PathRemoval, remove_user_path};
         match remove_user_path(bin_dir.as_bytes(), dry_run) {
             PathRemoval::Removed => {
@@ -165,9 +187,12 @@ fn uninstall_activate(
                 "uninstall_transaction_removal_recovery",
                 fail_stop,
             );
-            let _ = writeln!(
+            emit(
                 engine.err,
-                "error: failed to remove {bin_path}; completed configuration/index cleanup may remain"
+                format_args!(
+                    "error: failed to remove {}; completed configuration/index cleanup may remain\n",
+                    shown(bin_path)
+                ),
             );
             return PARTIAL;
         }
@@ -183,9 +208,9 @@ fn uninstall_activate(
     }
     if activation.binary_exists {
         if dry_run {
-            say!(engine, "Would remove {bin_path}");
+            say!(engine, "Would remove {}", shown(bin_path));
         } else {
-            say!(engine, "Removed {bin_path}");
+            say!(engine, "Removed {}", shown(bin_path));
         }
     }
     report_leftover_installer(engine.out, bin_path, dry_run);
@@ -229,15 +254,6 @@ pub(super) fn uninstall(
             writeln!(err, "error: HOME not set (use USERPROFILE on Windows)");
         return 1;
     };
-    // shortcut: the engine builds every client path from home as text, so
-    // a home that is not UTF-8 stops here. Upgrade when Engine takes a Path.
-    let Ok(home) = home.into_os_string().into_string() else {
-        let _ = writeln!(
-            err,
-            "error: HOME is not valid UTF-8; mori uninstall cannot use it"
-        );
-        return 1;
-    };
     let _ = writeln!(out, "mori uninstall\n");
 
     let agents = detect_agents(&home);
@@ -265,24 +281,25 @@ pub(super) fn uninstall(
         "codebase-memory-mcp"
     };
     let bin_path = match requested_bin_dir {
-        Some(dir) => match std::str::from_utf8(dir) {
-            Ok(dir) => format!("{dir}/{leaf}"),
-            Err(_) => {
+        // Only Windows, where a path is text, can refuse the bytes.
+        Some(dir) => match crate::clients::os_path(dir.to_vec()) {
+            Some(dir) => append_path(&dir, leaf),
+            None => {
                 let _ = writeln!(err, "error: --dir is not valid UTF-8");
                 return 1;
             }
         },
-        None => format!("{home}/.local/bin/{leaf}"),
+        None => append_path(&home, &format!(".local/bin/{leaf}")),
     };
-    if bin_path.len() >= 1024 {
+    if bin_path.as_os_str().len() >= 1024 {
         let _ = writeln!(err, "error: uninstall target path is too long");
         return 1;
     }
-    let bin_path = normalize_path_sep(bin_path);
+    let bin_path = normalize_path(bin_path);
     let binary_exists = std::fs::symlink_metadata(&bin_path).is_ok();
     let mut transaction = None;
     if !dry_run && binary_exists {
-        let staged = CString::new(bin_path.as_str())
+        let staged = CString::new(bin_path.as_os_str().as_encoded_bytes())
             .map_err(|_| "invalid argument".to_owned())
             .and_then(|path| Removal::stage(&path));
         match staged {

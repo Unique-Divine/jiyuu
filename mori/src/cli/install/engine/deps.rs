@@ -96,10 +96,6 @@ pub(in crate::install) fn home_path() -> Option<std::path::PathBuf> {
     None
 }
 
-pub(in crate::install) fn home_dir() -> Option<String> {
-    home_path()?.into_os_string().into_string().ok()
-}
-
 /// `cbm_resolve_cache_dir`: `CBM_CACHE_DIR`, else the default under home.
 #[cfg(feature = "native-engine-abi")]
 pub(in crate::install) fn cache_dir() -> Option<std::path::PathBuf> {
@@ -136,14 +132,39 @@ pub(in crate::install) fn normalize_path_sep(path: String) -> String {
     String::from_utf8(path).unwrap_or_default()
 }
 
+/// `cbm_normalize_path_sep` on a native path.
+pub(in crate::install) fn normalize_path(
+    path: std::path::PathBuf,
+) -> std::path::PathBuf {
+    let mut path = path.into_os_string().into_encoded_bytes();
+    for byte in &mut path {
+        if *byte == b'\\' {
+            *byte = b'/';
+        }
+    }
+    if let [drive, b':', rest @ ..] = path.as_mut_slice()
+        && drive.is_ascii_lowercase()
+        && rest.first().is_none_or(|byte| *byte == b'/')
+    {
+        drive.make_ascii_uppercase();
+    }
+    // SAFETY: only ASCII bytes were replaced, each by an ASCII byte, so the
+    // bytes are still an encoded OS string.
+    unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(path) }.into()
+}
+
 /// `cbm_file_exists`: the path resolves, through symlinks, to anything.
-pub(in crate::install) fn file_exists(path: &str) -> bool {
+pub(in crate::install) fn file_exists(
+    path: &(impl AsRef<std::path::Path> + ?Sized),
+) -> bool {
     std::fs::metadata(path).is_ok()
 }
 
 /// `dir_exists`: a directory, or a symlink the user owns to a directory the
 /// user owns.
-pub(in crate::install) fn dir_exists(path: &str) -> bool {
+pub(in crate::install) fn dir_exists(
+    path: &(impl AsRef<std::path::Path> + ?Sized),
+) -> bool {
     let Ok(info) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -241,11 +262,11 @@ fn released_bytes<'a>(released: &[&'a str]) -> Vec<&'a [u8]> {
 
 /// `cbm_text_owned_document_status`: 0 ours or absent, 1 foreign, -1 error.
 pub(in crate::install) fn text_owned_document_status(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     current: &str,
     released: &[&str],
 ) -> i32 {
-    text_owned_document_status_path(Path::new(path), current, released)
+    text_owned_document_status_path(path.as_ref(), current, released)
 }
 
 pub(in crate::install) fn text_owned_document_status_path(
@@ -263,11 +284,11 @@ pub(in crate::install) fn text_owned_document_status_path(
 /// `cbm_text_migrate_owned_document`: write `current` over a document that
 /// is absent, current, or a released version. 1 leaves a foreign file alone.
 pub(in crate::install) fn text_migrate_owned_document(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     current: &str,
     released: &[&str],
 ) -> i32 {
-    text_migrate_owned_document_path(Path::new(path), current, released)
+    text_migrate_owned_document_path(path.as_ref(), current, released)
 }
 
 pub(in crate::install) fn text_migrate_owned_document_path(
@@ -285,11 +306,11 @@ pub(in crate::install) fn text_migrate_owned_document_path(
 
 /// `cbm_text_remove_owned_document_any`.
 pub(in crate::install) fn text_remove_owned_document_any(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     current: &str,
     released: &[&str],
 ) -> i32 {
-    text_remove_owned_document_any_path(Path::new(path), current, released)
+    text_remove_owned_document_any_path(path.as_ref(), current, released)
 }
 
 pub(in crate::install) fn text_remove_owned_document_any_path(
@@ -306,7 +327,7 @@ pub(in crate::install) fn text_remove_owned_document_any_path(
 
 /// `cbm_text_remove_owned_document`.
 pub(in crate::install) fn text_remove_owned_document(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     owned: &str,
 ) -> i32 {
     text_remove_owned_document_any(path, owned, &[])
@@ -315,19 +336,19 @@ pub(in crate::install) fn text_remove_owned_document(
 /// `cbm_text_managed_block_status`: 0 when the file is absent, blank, or
 /// carries our markers; 1 when it holds only someone else's content.
 pub(in crate::install) fn text_managed_block_status(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     begin: &str,
     end: &str,
 ) -> i32 {
     status(
         Markers::new(begin.as_bytes(), end.as_bytes())
-            .and_then(|markers| text::block_status(Path::new(path), markers)),
+            .and_then(|markers| text::block_status(path.as_ref(), markers)),
     )
 }
 
 /// `cbm_text_upsert_managed_block`.
 pub(in crate::install) fn text_upsert_managed_block(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     begin: &str,
     end: &str,
     content: &str,
@@ -335,7 +356,7 @@ pub(in crate::install) fn text_upsert_managed_block(
     edit(
         Markers::new(begin.as_bytes(), end.as_bytes()).and_then(|markers| {
             text::upsert(
-                Path::new(path),
+                path.as_ref(),
                 markers,
                 content.as_bytes(),
                 16 * 1024 * 1024,
@@ -346,13 +367,13 @@ pub(in crate::install) fn text_upsert_managed_block(
 
 /// `cbm_text_remove_managed_block`.
 pub(in crate::install) fn text_remove_managed_block(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     begin: &str,
     end: &str,
 ) -> i32 {
     edit(
         Markers::new(begin.as_bytes(), end.as_bytes())
-            .and_then(|markers| text::remove_block(Path::new(path), markers)),
+            .and_then(|markers| text::remove_block(path.as_ref(), markers)),
     )
 }
 
@@ -363,11 +384,17 @@ fn c_text(values: [&str; 3]) -> Option<[std::ffi::CString; 3]> {
 
 /// `cbm_json_like_add_unique_string`: 0 when the array holds `value` after.
 pub(in crate::install) fn json_like_add_unique_string(
-    file: &str,
+    file: &(impl AsRef<std::path::Path> + ?Sized),
     key: &str,
-    value: &str,
+    value: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    let Ok(file) = std::ffi::CString::new(file) else {
+    // The C editor refuses a string that is not UTF-8, on add and remove.
+    let Some(value) = value.as_ref().to_str() else {
+        return -1;
+    };
+    let Ok(file) =
+        std::ffi::CString::new(file.as_ref().as_os_str().as_encoded_bytes())
+    else {
         return -1;
     };
     match crate::config_json_like::add_unique_string_at_path(
@@ -383,11 +410,17 @@ pub(in crate::install) fn json_like_add_unique_string(
 
 /// `cbm_json_like_remove_string`.
 pub(in crate::install) fn json_like_remove_string(
-    file: &str,
+    file: &(impl AsRef<std::path::Path> + ?Sized),
     key: &str,
-    value: &str,
+    value: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    let Ok(file) = std::ffi::CString::new(file) else {
+    // The C editor refuses a string that is not UTF-8, on add and remove.
+    let Some(value) = value.as_ref().to_str() else {
+        return -1;
+    };
+    let Ok(file) =
+        std::ffi::CString::new(file.as_ref().as_os_str().as_encoded_bytes())
+    else {
         return -1;
     };
     match crate::config_json_like::remove_string_at_path(&file, &[], key, value)
@@ -398,12 +431,13 @@ pub(in crate::install) fn json_like_remove_string(
 }
 
 fn yaml_string_list_item(
-    path: &str,
+    path: &Path,
     key: &str,
     item: &str,
     remove: bool,
 ) -> i32 {
-    let Ok(path) = std::ffi::CString::new(path) else {
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+    else {
         return -1;
     };
     // The C callers passed C strings, which cannot hold a NUL.
@@ -416,18 +450,26 @@ fn yaml_string_list_item(
 
 /// Add `item` to the top-level string list `key`: 0 done, -1 refused.
 pub(in crate::install) fn yaml_upsert_string_list_item(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     key: &str,
-    item: &str,
+    item: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    yaml_string_list_item(path, key, item, false)
+    // The C editor refuses an item that is not UTF-8, on add and remove.
+    let Some(item) = item.as_ref().to_str() else {
+        return -1;
+    };
+    yaml_string_list_item(path.as_ref(), key, item, false)
 }
 
 /// Remove `item` from the top-level string list `key`.
 pub(in crate::install) fn yaml_remove_string_list_item(
-    path: &str,
+    path: &(impl AsRef<std::path::Path> + ?Sized),
     key: &str,
-    item: &str,
+    item: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    yaml_string_list_item(path, key, item, true)
+    // The C editor refuses an item that is not UTF-8, on add and remove.
+    let Some(item) = item.as_ref().to_str() else {
+        return -1;
+    };
+    yaml_string_list_item(path.as_ref(), key, item, true)
 }

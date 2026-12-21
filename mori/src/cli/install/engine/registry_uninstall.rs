@@ -8,6 +8,7 @@ use crate::clients::{
     agent_client_cleanup_candidate, agent_client_count,
 };
 use crate::hooks;
+use crate::install::engine::append_path;
 use crate::install::engine::shared::{Before, installed_binary_path};
 use crate::install::engine::{Engine, say};
 
@@ -15,14 +16,14 @@ impl Engine<'_> {
     /// `uninstall_qoder_durable_context`.
     fn uninstall_qoder_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         binary_path: &str,
-        settings_path: &str,
+        settings_path: &std::path::Path,
         config_resolved: bool,
         dry_run: bool,
     ) {
-        let skills_dir = format!("{home}/.qoder/skills");
-        let agent_path = format!("{home}/.qoder/agents/codebase-memory.md");
+        let skills_dir = append_path(home, ".qoder/skills");
+        let agent_path = append_path(home, ".qoder/agents/codebase-memory.md");
         let mut cleanup_ok = true;
         if !dry_run
             && config_resolved
@@ -100,7 +101,7 @@ impl Engine<'_> {
         &mut self,
         registry: &RegistryContext,
         binary_path: &str,
-        config_path: &str,
+        config_path: &std::path::Path,
         config_resolved: bool,
         dry_run: bool,
     ) {
@@ -113,8 +114,8 @@ impl Engine<'_> {
             );
             return;
         };
-        let instructions_path = format!("{devin_dir}/AGENTS.md");
-        let skills_dir = format!("{devin_dir}/skills");
+        let instructions_path = append_path(&devin_dir, "AGENTS.md");
+        let skills_dir = append_path(&devin_dir, "skills");
         let mut cleanup_ok = true;
         if !dry_run
             && config_resolved
@@ -148,9 +149,13 @@ impl Engine<'_> {
     }
 
     /// `uninstall_pi_durable_context`.
-    fn uninstall_pi_durable_context(&mut self, home: &str, dry_run: bool) {
-        let instructions_path = format!("{home}/.pi/agent/AGENTS.md");
-        let skills_dir = format!("{home}/.pi/agent/skills");
+    fn uninstall_pi_durable_context(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let instructions_path = append_path(home, ".pi/agent/AGENTS.md");
+        let skills_dir = append_path(home, ".pi/agent/skills");
         // The C spells these steps out; they are the shared step exactly.
         self.uninstall_managed_agent_instructions(
             "Pi",
@@ -158,7 +163,7 @@ impl Engine<'_> {
             dry_run,
         );
         self.uninstall_agent_skill("Pi", &skills_dir, dry_run);
-        let extension_path = format!("{home}/.pi/agent/extensions/cbmem.ts");
+        let extension_path = append_path(home, ".pi/agent/extensions/cbmem.ts");
         self.uninstall_generated_client_extension(
             "Pi",
             &extension_path,
@@ -204,10 +209,15 @@ impl Engine<'_> {
     }
 
     /// `uninstall_rovo_durable_context`.
-    fn uninstall_rovo_durable_context(&mut self, home: &str, dry_run: bool) {
-        let instructions_path = format!("{home}/.rovodev/AGENTS.md");
-        let skills_dir = format!("{home}/.rovodev/skills");
-        let agent_path = format!("{home}/.rovodev/subagents/codebase-memory.md");
+    fn uninstall_rovo_durable_context(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let instructions_path = append_path(home, ".rovodev/AGENTS.md");
+        let skills_dir = append_path(home, ".rovodev/skills");
+        let agent_path =
+            append_path(home, ".rovodev/subagents/codebase-memory.md");
         self.uninstall_managed_agent_instructions(
             "Rovo Dev CLI",
             &instructions_path,
@@ -227,9 +237,13 @@ impl Engine<'_> {
     }
 
     /// `uninstall_amp_durable_context`.
-    fn uninstall_amp_durable_context(&mut self, home: &str, dry_run: bool) {
-        let instructions_path = format!("{home}/.config/amp/AGENTS.md");
-        let skills_dir = format!("{home}/.config/agents/skills");
+    fn uninstall_amp_durable_context(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let instructions_path = append_path(home, ".config/amp/AGENTS.md");
+        let skills_dir = append_path(home, ".config/agents/skills");
         self.uninstall_managed_agent_instructions(
             "Amp",
             &instructions_path,
@@ -241,12 +255,13 @@ impl Engine<'_> {
     /// `uninstall_codebuddy_durable_context`.
     fn uninstall_codebuddy_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
-        let instructions_path = format!("{home}/.codebuddy/CODEBUDDY.md");
-        let skills_dir = format!("{home}/.codebuddy/skills");
-        let agent_path = format!("{home}/.codebuddy/agents/codebase-memory.md");
+        let instructions_path = append_path(home, ".codebuddy/CODEBUDDY.md");
+        let skills_dir = append_path(home, ".codebuddy/skills");
+        let agent_path =
+            append_path(home, ".codebuddy/agents/codebase-memory.md");
         self.uninstall_managed_agent_instructions(
             "CodeBuddy Code CLI",
             &instructions_path,
@@ -268,27 +283,31 @@ impl Engine<'_> {
     /// `uninstall_bob_durable_context`.
     fn uninstall_bob_durable_context(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         ide: bool,
         dry_run: bool,
     ) {
-        let rules_path = format!("{home}/.bob/rules/codebase-memory.md");
+        let rules_path = append_path(home, ".bob/rules/codebase-memory.md");
         self.uninstall_managed_agent_instructions(
             if ide { "IBM Bob IDE" } else { "IBM Bob Shell" },
             &rules_path,
             dry_run,
         );
         if ide {
-            let skills_dir = format!("{home}/.bob/skills");
+            let skills_dir = append_path(home, ".bob/skills");
             self.uninstall_agent_skill("IBM Bob IDE", &skills_dir, dry_run);
         }
     }
 
     /// `uninstall_pochi_durable_context`.
-    fn uninstall_pochi_durable_context(&mut self, home: &str, dry_run: bool) {
-        let instructions_path = format!("{home}/.pochi/README.pochi.md");
-        let skills_dir = format!("{home}/.pochi/skills");
-        let agent_path = format!("{home}/.pochi/agents/codebase-memory.md");
+    fn uninstall_pochi_durable_context(
+        &mut self,
+        home: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let instructions_path = append_path(home, ".pochi/README.pochi.md");
+        let skills_dir = append_path(home, ".pochi/skills");
+        let agent_path = append_path(home, ".pochi/agents/codebase-memory.md");
         self.uninstall_managed_agent_instructions(
             "Pochi",
             &instructions_path,
@@ -340,7 +359,7 @@ impl Engine<'_> {
     /// `uninstall_agent_client_registry`.
     pub(in crate::install) fn uninstall_agent_client_registry(
         &mut self,
-        home: &str,
+        home: &std::path::Path,
         dry_run: bool,
     ) {
         let registry = RegistryContext::init(home);
@@ -352,7 +371,7 @@ impl Engine<'_> {
         registry: &RegistryContext,
         dry_run: bool,
     ) {
-        let home = registry.home.as_str();
+        let home = registry.home.as_path();
         let options = registry.options();
         let binary_path = installed_binary_path(home);
         let binary_path = binary_path.as_str();
@@ -361,13 +380,13 @@ impl Engine<'_> {
                 continue;
             }
             say!(self, "{}:", profile.display_name);
-            let mut config_path = String::new();
+            let mut config_path = std::path::PathBuf::new();
             let mut config_resolved = false;
             if profile.capabilities & CAP_MCP != 0 {
                 match (resolve_path(profile, &options), profile.remove_mcp) {
                     (Some(path), Some(remove_mcp)) => {
-                        config_resolved = path.to_str().is_some();
-                        let display = path.to_string_lossy();
+                        config_resolved = true;
+                        let display = crate::install::engine::shown(&path);
                         let before = Before::read([&path]);
                         let edit_result = if dry_run {
                             AgentEdit::Ok
@@ -393,7 +412,7 @@ impl Engine<'_> {
                                 before.line(dry_run, "canonical entry")
                             );
                         }
-                        config_path = path.into_string().unwrap_or_default();
+                        config_path = path.into();
                     }
                     _ => self.record_error(
                         true,
@@ -453,7 +472,7 @@ impl Engine<'_> {
                     self.uninstall_omp_durable_context(registry, dry_run)
                 }
                 AgentClientId::Agentty => {
-                    let skills_dir = format!("{home}/.agentty/skills");
+                    let skills_dir = append_path(home, ".agentty/skills");
                     self.uninstall_agent_skill(
                         profile.display_name,
                         &skills_dir,

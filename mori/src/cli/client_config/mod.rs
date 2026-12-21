@@ -37,15 +37,17 @@ pub use yaml_mcp::*;
 
 /// An MCP install or removal as the install engine calls it:
 /// `(binary_path, config_path)`.
-pub type McpEditFn = fn(&str, &str) -> AgentEdit;
+pub type McpEditFn = fn(&str, &std::path::Path) -> AgentEdit;
 
 const CLI_BUF_1K: usize = 1024;
 const CLI_BUF_8K: usize = 8192;
 
 /// A path for the editors that take C strings. A path with an interior NUL
 /// cannot name a file.
-fn c_path(path: &str) -> Option<std::ffi::CString> {
-    std::ffi::CString::new(path).ok()
+fn c_path(
+    path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> Option<std::ffi::CString> {
+    std::ffi::CString::new(path.as_ref().as_encoded_bytes()).ok()
 }
 
 fn status<T, E>(result: Result<T, E>) -> AgentEdit {

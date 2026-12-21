@@ -480,6 +480,7 @@ const FACTORY: Client = (&["mcpServers"], JsonMcpSchema::Factory);
 const CRUSH: Client = (&["mcp"], JsonMcpSchema::Crush);
 
 /// Cursor, Gemini, OpenHands and Qwen: `mcpServers`.
+#[cfg(test)]
 pub fn install_editor_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     install_editor_mcp_path(binary_path, config_path)
 }
@@ -491,6 +492,7 @@ pub fn install_editor_mcp_path(
     upsert_default(binary_path, config_path, EDITOR.0, EDITOR.1)
 }
 
+#[cfg(test)]
 pub fn remove_editor_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -534,13 +536,16 @@ pub fn remove_openclaw_mcp_owned_path(
 }
 
 /// VS Code: `servers` with `type: stdio`.
-pub fn install_vscode_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+pub fn install_vscode_mcp(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     upsert_default(binary_path, config_path, VSCODE.0, VSCODE.1)
 }
 
 pub fn remove_vscode_mcp_owned(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
     remove_default(config_path, VSCODE.0, VSCODE.1, Some(binary_path))
 }
@@ -591,15 +596,22 @@ pub fn remove_opencode_mcp_owned_path(
 }
 
 /// Kilo: the OpenCode shape.
-pub fn upsert_kilo_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+pub fn upsert_kilo_mcp(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     upsert_default(binary_path, config_path, KILO.0, KILO.1)
 }
 
-pub fn remove_kilo_mcp_owned(binary_path: &str, config_path: &str) -> AgentEdit {
+pub fn remove_kilo_mcp_owned(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     remove_default(config_path, KILO.0, KILO.1, Some(binary_path))
 }
 
 /// Cline: `mcpServers`.
+#[cfg(test)]
 pub fn upsert_cline_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_cline_mcp_path(binary_path, config_path)
 }
@@ -655,13 +667,16 @@ pub fn remove_copilot_mcp_owned_path(
 }
 
 /// Factory: `mcpServers` with `type: stdio`.
-pub fn upsert_factory_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+pub fn upsert_factory_mcp(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     upsert_default(binary_path, config_path, FACTORY.0, FACTORY.1)
 }
 
 pub fn remove_factory_mcp_owned(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
     remove_default(config_path, FACTORY.0, FACTORY.1, Some(binary_path))
 }
@@ -697,16 +712,16 @@ pub fn remove_crush_mcp_owned_path(
 /// Antigravity uses the editor `mcpServers` format.
 pub fn upsert_antigravity_mcp(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
-    install_editor_mcp(binary_path, config_path)
+    install_editor_mcp_path(binary_path, config_path)
 }
 
 pub fn remove_antigravity_mcp_owned(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
-    remove_editor_mcp_owned(binary_path, config_path)
+    remove_editor_mcp_owned_path(binary_path, config_path)
 }
 
 const OPENCLAW_COMPACTION_PATH: [&str; 3] = ["agents", "defaults", "compaction"];
@@ -757,8 +772,12 @@ pub fn remove_openclaw_compaction(config_path: impl AsRef<OsStr>) -> AgentEdit {
 /// `options.context_paths`.
 pub fn upsert_crush_context_path(
     config_path: impl AsRef<OsStr>,
-    context_path: &str,
+    context_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> AgentEdit {
+    // The editor refuses a string that is not UTF-8, as the C one did.
+    let Some(context_path) = context_path.as_ref().to_str() else {
+        return AgentEdit::Error;
+    };
     edit_string_list(
         config_path.as_ref(),
         &["options"],
@@ -771,8 +790,12 @@ pub fn upsert_crush_context_path(
 /// `cbm_remove_crush_context_path`.
 pub fn remove_crush_context_path(
     config_path: impl AsRef<OsStr>,
-    context_path: &str,
+    context_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> AgentEdit {
+    // The editor refuses a string that is not UTF-8, as the C one did.
+    let Some(context_path) = context_path.as_ref().to_str() else {
+        return AgentEdit::Error;
+    };
     edit_string_list(
         config_path.as_ref(),
         &["options"],
@@ -824,7 +847,7 @@ fn openhands_ownership(document: &[u8]) -> Option<ObjectMatch> {
 /// same-name entry with another shape is an error.
 pub fn upsert_openhands_settings_mcp(
     binary_path: &str,
-    settings_path: &str,
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
     let Some(file) = c_path(settings_path) else {
         return AgentEdit::Error;
@@ -856,7 +879,9 @@ pub fn upsert_openhands_settings_mcp(
 
 /// `cbm_remove_openhands_settings_mcp`: remove the entry when it is exactly
 /// ours. An entry with added keys stays and is an error.
-pub fn remove_openhands_settings_mcp(settings_path: &str) -> AgentEdit {
+pub fn remove_openhands_settings_mcp(
+    settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
     let Some(file) = c_path(settings_path) else {
         return AgentEdit::Error;
     };
@@ -900,7 +925,7 @@ fn junie_entry(
 
 // Check all three entries before writing any, so a foreign one stops the
 // install with the file untouched.
-fn junie_preflight(binary_path: &str, config_path: &str) -> AgentEdit {
+fn junie_preflight(binary_path: &str, config_path: &OsStr) -> AgentEdit {
     let Some(file) = c_path(config_path) else {
         return AgentEdit::Error;
     };
@@ -931,8 +956,11 @@ fn junie_preflight(binary_path: &str, config_path: &str) -> AgentEdit {
 
 /// `cbm_upsert_junie_mcp`: the default, scout and analysis servers under
 /// `mcpServers`.
-pub fn upsert_junie_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
-    if junie_preflight(binary_path, config_path) != AgentEdit::Ok {
+pub fn upsert_junie_mcp(
+    binary_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
+) -> AgentEdit {
+    if junie_preflight(binary_path, config_path.as_ref()) != AgentEdit::Ok {
         return AgentEdit::Error;
     }
     let installed = JUNIE_ENTRIES.iter().all(|&(name, argument)| {
@@ -950,11 +978,14 @@ pub fn upsert_junie_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
 }
 
 // Removal tries every entry even after one fails.
-fn remove_junie(config_path: &str, expected_binary: Option<&str>) -> AgentEdit {
+fn remove_junie(
+    config_path: &OsStr,
+    expected_binary: Option<&str>,
+) -> AgentEdit {
     let mut result = AgentEdit::Ok;
     for (name, argument) in JUNIE_ENTRIES {
         if remove_entry(
-            config_path.as_ref(),
+            config_path,
             &junie_entry(name, argument),
             expected_binary,
         ) != AgentEdit::Ok
@@ -968,9 +999,9 @@ fn remove_junie(config_path: &str, expected_binary: Option<&str>) -> AgentEdit {
 /// `cbm_remove_junie_mcp_owned`.
 pub fn remove_junie_mcp_owned(
     binary_path: &str,
-    config_path: &str,
+    config_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
 ) -> AgentEdit {
-    remove_junie(config_path, Some(binary_path))
+    remove_junie(config_path.as_ref(), Some(binary_path))
 }
 
 #[cfg(test)]
