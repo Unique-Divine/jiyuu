@@ -54,15 +54,19 @@ fn unsupported_argument_on_either_side_starts_nothing() {
         let (status, out, err) = without_commands(args);
         assert_eq!(status, 1, "{args:?}");
         assert_eq!(out, "", "{args:?}");
-        if !args.is_empty() {
-            assert!(
-                err.starts_with(&format!(
-                    "error: `mori update` does not support argument {named:?}"
-                )),
-                "{args:?}: {err}"
-            );
-        }
-        assert!(err.contains("mise install"), "{args:?}: {err}");
+        let first = if args.first() == Some(&b"--dry-run".as_slice()) {
+            "error: put \"--dry-run\" after `update`; nothing".to_owned()
+        } else {
+            format!("error: `mori update` does not support argument {named:?};")
+        };
+        assert!(err.starts_with(&first), "{args:?}: {err}");
+        assert!(
+            err.ends_with(
+                "nothing was upgraded.\n\nUsage: mori update [--dry-run]\n\
+                 Run `mori update --help` for details.\n"
+            ),
+            "{args:?}: {err}"
+        );
     }
 }
 
@@ -113,6 +117,7 @@ case "$1" in
 where) read -r version < "$HOME/active"
        case "$MODE" in
        where-fail) echo 'where failed' >&2; exit 7;;
+       where-quiet) exit 7;;
        where-relative) echo installs/jiyuu/1.0;;
        where-empty) echo;;
        where-missing) printf '%s/installs/jiyuu/9.9\n' "$HOME";;
@@ -120,10 +125,11 @@ where) read -r version < "$HOME/active"
        esac;;
 upgrade) [ "$2" = --no-prune ] && [ "$3" = github:Unique-Divine/jiyuu ] || exit 9
          case "$MODE" in
-         upgrade|stop-fail|stop-spawn|profile) printf '1.1\n' > "$HOME/active";;
+         upgrade|stop-fail|stop-spawn|stop-gone|profile|after-spawn) printf '1.1\n' > "$HOME/active";;
          bad-after) printf 'missing\n' > "$HOME/active";;
          fail) echo 'mise failed' >&2; exit 7;;
          quiet-fail) exit 7;;
+         loud) echo upgrading; printf '1.1\n' > "$HOME/active";;
          esac;;
 *) exit 9;;
 esac
@@ -144,6 +150,7 @@ esac
             ("quiet-fail", 1, false),
             ("outside", 1, false),
             ("where-fail", 1, false),
+            ("where-quiet", 1, false),
             ("where-relative", 1, false),
             ("where-empty", 1, false),
             ("where-missing", 1, false),
@@ -154,6 +161,7 @@ esac
             ("after-spawn", 1, false),
             ("stop-fail", 1, true),
             ("stop-spawn", 1, false),
+            ("stop-gone", 1, false),
         ] {
             fs::write(home.join("active"), "1.0\n").unwrap();
             let _ = fs::remove_file(home.join("stopped"));
@@ -181,7 +189,9 @@ esac
                     } else {
                         assert!(!mode.starts_with("dry"), "{mode} ran {args:?}");
                     }
-                    if mode == "where-absent" {
+                    if mode == "where-absent"
+                        || (mode == "stop-gone" && args[0] == "daemon")
+                    {
                         return Err(io::ErrorKind::NotFound.into());
                     }
                     if (mode == "where-spawn" && args[0] == "where")
@@ -230,6 +240,7 @@ esac
                 }
                 "pin" => has(&out, "already current at 1.0"),
                 "dry" => {
+                    assert!(out.starts_with("Ran:\n  mise where "), "{out}");
                     has(&out, "mise upgrade --no-prune github:Unique-Divine/");
                     has(&out, &format!("{exe:?} daemon stop"));
                 }
@@ -249,13 +260,33 @@ esac
                 "where-fail" => {
                     has(&err, "mise where failed (exit status: 7): where failed")
                 }
+                "where-quiet" => {
+                    has(&err, "error: mise where failed (exit status: 7)\n")
+                }
                 "where-relative" => has(
                     &err,
                     r#"mise where printed "installs/jiyuu/1.0", which is not"#,
                 ),
                 "where-empty" => has(&err, r#"mise where printed "", which"#),
                 "where-missing" => has(&err, "/installs/jiyuu/9.9\": "),
-                "bad-after" => has(&err, "/installs/jiyuu/missing\": "),
+                "bad-after" | "after-spawn" => {
+                    let reason = if mode == "bad-after" {
+                        "/installs/jiyuu/missing\": "
+                    } else {
+                        "fake spawn failure"
+                    };
+                    has(&err, reason);
+                    has(&err, "`mise upgrade` succeeded, but the selected");
+                    has(&err, &format!("\n  {exe:?} daemon stop\n"));
+                    let active = fs::read_to_string(home.join("active"));
+                    assert_eq!(active.unwrap() == "1.1\n", mode != "bad-after");
+                }
+                "stop-gone" => {
+                    has(&out, "Mori upgraded from 1.0 to 1.1.\n");
+                    has(&err, &format!("old Mori executable {exe:?} no longer"));
+                    has(&err, "may still be running. `mori daemon stop`");
+                    assert!(!err.contains("is still running"), "{err}");
+                }
                 "where-absent" => has(&err, "mise was not found on PATH"),
                 "stop-fail" => {
                     has(&out, "Mori upgraded from 1.0 to 1.1.\n");
@@ -273,6 +304,38 @@ esac
                 }
                 _ => has(&err, "fake spawn failure"),
             }
+        }
+        // A failed write after the version changed still stops the daemon.
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for mode in ["upgrade", "loud"] {
+            fs::write(home.join("active"), "1.0\n").unwrap();
+            let _ = fs::remove_file(home.join("stopped"));
+            let result = run(
+                &[b"update"],
+                Some(&exe),
+                Some(&home),
+                |program, args| {
+                    Command::new(program)
+                        .args(args)
+                        .env_clear()
+                        .env("PATH", home.join("bin"))
+                        .env("HOME", &home)
+                        .env("MODE", mode)
+                        .output()
+                },
+                &mut Broken,
+                &mut Vec::new(),
+            );
+            assert_eq!(result.unwrap_err().to_string(), "closed", "{mode}");
+            assert!(home.join("stopped").exists(), "{mode}");
         }
     }
     fs::remove_dir_all(scratch).unwrap();

@@ -81,13 +81,15 @@ fn assert_same(args: &[&str]) {
     let c = run(&c_binary(), "c", args);
     let mut rs = run(Path::new(MORI), "rs", args);
     // `mori update` drives mise (jiyuu#1648), so its usage line differs
-    // from the pinned C on purpose. Everything else must still match.
-    let help = String::from_utf8_lossy(&rs.stdout).replace(
-        "mori update [--dry-run]\n                                      \
-         Upgrade Mori through mise",
-        "mori update       Print the upgrade steps (mise and mori/v* releases)",
-    );
-    rs.stdout = help.into_bytes();
+    // from the pinned C on purpose. Every other byte must still match.
+    const RUST: &[u8] =
+        b"mori update [--dry-run]\n                                      \
+                          Upgrade Mori through mise";
+    const C: &[u8] =
+        b"mori update       Print the upgrade steps (mise and mori/v* releases)";
+    if let Some(at) = rs.stdout.windows(RUST.len()).position(|w| w == RUST) {
+        rs.stdout.splice(at..at + RUST.len(), C.iter().copied());
+    }
     let show = |o: &Output| {
         format!(
             "status {:?}\nstdout {}\nstderr {}",
@@ -148,7 +150,7 @@ fn top_level_command_precedence_matches_c() {
 }
 
 /// An argument `update` does not know, on either side of the command name,
-/// prints the manual steps and starts nothing. `--profile` stays accepted.
+/// prints the usage and starts nothing. `--profile` stays accepted.
 #[test]
 fn update_refuses_unsupported_arguments() {
     for args in [
@@ -166,8 +168,8 @@ fn update_refuses_unsupported_arguments() {
             .unwrap();
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
-        assert!(err.contains("does not support argument"), "{args:?}: {err}");
-        assert!(err.contains("mise install"), "{args:?}: {err}");
+        assert!(err.contains("nothing was upgraded"), "{args:?}: {err}");
+        assert!(err.contains("mori update --help"), "{args:?}: {err}");
     }
     let output = command_in(Path::new(MORI), &Scratch::new("update-help"))
         .env("PATH", "")

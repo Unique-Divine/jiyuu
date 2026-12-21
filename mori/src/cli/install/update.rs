@@ -45,14 +45,19 @@ const HELP: &str = concat!(
     "A binary that mise does not manage gets the manual upgrade steps and\n",
     "exit status 1.\n\n",
     "Options:\n",
-    "  --dry-run     Print the commands without running them\n",
+    "  --dry-run     Run only the read-only `mise where` check, then print\n",
+    "                the commands an upgrade would run\n",
     "  -h, --help    Show this help and exit\n",
 );
 
 enum Request<'a> {
     Help,
-    Run { dry_run: bool },
+    Run {
+        dry_run: bool,
+    },
     Unsupported(&'a [u8]),
+    /// An option of this command, given before the command name.
+    Misplaced(&'a [u8]),
 }
 
 /// `args` is the command line after the program name. `--profile` is the
@@ -63,6 +68,7 @@ fn request<'a>(args: &[&'a [u8]]) -> Request<'a> {
         match args.next() {
             Some(b"update") => break,
             Some(b"--profile") => {}
+            Some(arg @ b"--dry-run") => return Request::Misplaced(arg),
             other => return Request::Unsupported(other.unwrap_or_default()),
         }
     }
@@ -84,10 +90,12 @@ fn install_dir(result: &io::Result<Output>) -> Result<PathBuf, String> {
         Err(error) => return Err(spawn_error("mise where", error)),
     };
     if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let said = said.trim_end();
+        let colon = if said.is_empty() { "" } else { ": " };
         return Err(format!(
-            "mise where failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
+            "mise where failed ({}){colon}{said}",
+            output.status
         ));
     }
     let printed = String::from_utf8_lossy(&output.stdout);
@@ -114,19 +122,18 @@ fn spawn_error(step: &str, error: &io::Error) -> String {
     }
 }
 
-/// Pass a child's output through and report whether the step succeeded.
-/// A child can fail without printing, so the step and status are named here.
-fn finish(
+/// Pass a child's output through. A child can fail without printing, so
+/// the step and its status are named here.
+fn relay(
     step: &str,
-    result: io::Result<Output>,
+    result: &io::Result<Output>,
     out: &mut impl Write,
     err: &mut impl Write,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     let output = match result {
         Ok(output) => output,
         Err(error) => {
-            writeln!(err, "error: {}", spawn_error(step, &error))?;
-            return Ok(false);
+            return writeln!(err, "error: {}", spawn_error(step, error));
         }
     };
     out.write_all(&output.stdout)?;
@@ -134,7 +141,11 @@ fn finish(
     if !output.status.success() {
         writeln!(err, "error: {step} failed ({})", output.status)?;
     }
-    Ok(output.status.success())
+    Ok(())
+}
+
+fn succeeded(result: &io::Result<Output>) -> bool {
+    result.as_ref().is_ok_and(|output| output.status.success())
 }
 
 fn run(
@@ -145,25 +156,38 @@ fn run(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
-    const UNMANAGED: &str = "mise does not manage this Mori binary, \
-                             so `mori update` cannot upgrade it.";
     // An argument this command does not know must never start an upgrade.
     let dry_run = match request(args) {
         Request::Help => {
             out.write_all(HELP.as_bytes())?;
             return Ok(0);
         }
-        Request::Unsupported(arg) => {
-            let reason = format!(
-                "error: `mori update` does not support argument {:?}; nothing was upgraded.",
-                String::from_utf8_lossy(arg)
-            );
-            return update_fallback(&reason, err);
-        }
         Request::Run { dry_run } => dry_run,
+        refused => {
+            match refused {
+                Request::Misplaced(arg) => writeln!(
+                    err,
+                    "error: put {:?} after `update`; nothing was upgraded.",
+                    String::from_utf8_lossy(arg)
+                )?,
+                Request::Unsupported(arg) => writeln!(
+                    err,
+                    "error: `mori update` does not support argument {:?}; \
+                     nothing was upgraded.",
+                    String::from_utf8_lossy(arg)
+                )?,
+                _ => {}
+            }
+            writeln!(
+                err,
+                "\nUsage: mori update [--dry-run]\n\
+                 Run `mori update --help` for details."
+            )?;
+            return Ok(1);
+        }
     };
     let Some(exe) = exe else {
-        return update_fallback(UNMANAGED, err);
+        return update_fallback(err);
     };
     let mise = Path::new("mise");
     let where_args = ["where", TOOL];
@@ -174,7 +198,7 @@ fn run(
         .and_then(|root| root.join("installs").canonicalize().ok())
         .is_some_and(|root| exe.starts_with(root));
     if !owns {
-        return update_fallback(UNMANAGED, err);
+        return update_fallback(err);
     }
     let active = match active {
         Ok(active) => active,
@@ -190,27 +214,40 @@ fn run(
     if dry_run {
         writeln!(
             out,
-            "mise upgrade --no-prune {TOOL}\nmise where {TOOL}\n\
-             If the version changes, run the old executable: {exe:?} daemon stop"
+            "Ran:\n  mise where {TOOL}\n\
+             An upgrade would run:\n  mise upgrade --no-prune {TOOL}\n  \
+             mise where {TOOL}\n\
+             and, if the version changes, the old executable:\n  \
+             {exe:?} daemon stop"
         )?;
         return Ok(0);
     }
     // Keep the old executable available for the daemon stop after the upgrade.
-    if !finish("mise upgrade", command(mise, UPGRADE), out, err)? {
+    let upgrade = command(mise, UPGRADE);
+    // A failed write must not skip the steps after a successful upgrade, so
+    // it is held until the handoff is done.
+    let printed = relay("mise upgrade", &upgrade, out, err);
+    if !succeeded(&upgrade) {
+        printed?;
         return Ok(1);
     }
     let after = match install_dir(&command(mise, &where_args)) {
         Ok(after) => after,
         Err(reason) => {
-            writeln!(err, "error: {reason}")?;
+            printed?;
             writeln!(
                 err,
-                "error: cannot determine the upgraded Mori installation"
+                "error: {reason}\n\
+                 `mise upgrade` succeeded, but the selected Mori version \
+                 could not be verified.\n\
+                 If the version changed, stop the old daemon with:\n\n  \
+                 {exe:?} daemon stop"
             )?;
             return Ok(1);
         }
     };
     if active == after {
+        printed?;
         writeln!(
             out,
             "Mori is already current at {} within the configured pin.",
@@ -226,14 +263,27 @@ fn run(
         )?;
         return Ok(0);
     }
+    let stop = command(exe, &["daemon", "stop"]);
+    printed?;
     writeln!(
         out,
         "Mori upgraded from {} to {}.",
         version(&active),
         version(&after)
     )?;
-    let stop = command(exe, &["daemon", "stop"]);
-    if finish("stopping the old Mori daemon", stop, out, err)? {
+    if matches!(&stop, Err(error) if error.kind() == io::ErrorKind::NotFound) {
+        // The new binary's `daemon stop` reaches the same daemon endpoint.
+        writeln!(
+            err,
+            "error: the old Mori executable {exe:?} no longer exists, so it \
+             could not stop its daemon.\n\
+             A daemon from the old version may still be running. `mori daemon \
+             stop` from the new\nversion stops it once no session uses it."
+        )?;
+        return Ok(1);
+    }
+    relay("stopping the old Mori daemon", &stop, out, err)?;
+    if succeeded(&stop) {
         return Ok(0);
     }
     // A retry of `mori update` finds nothing to upgrade and cannot stop the
