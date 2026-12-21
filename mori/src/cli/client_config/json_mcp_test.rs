@@ -12,12 +12,6 @@ fn parse(path: &str) -> Value {
 }
 
 // An `mcpServers` file whose entry of ours has only a command.
-/// `path` as it reads inside a JSON string, where Windows separators are
-/// escaped.
-fn in_json(path: &str) -> String {
-    path.replace('\\', "\\\\")
-}
-
 fn command_only(command: &str) -> String {
     format!(
         "{{\"mcpServers\":{{\"codebase-memory-mcp\":{{\"command\":\"{command}\"}}}}}}"
