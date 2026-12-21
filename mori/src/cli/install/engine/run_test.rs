@@ -496,10 +496,13 @@ fn a_home_that_is_not_utf8_installs_and_uninstalls() {
         assert!(text(&qoder).contains(binary));
         assert!(!pass.out.contains("unresolved"), "{}", pass.out);
 
+        // Qoder's cleanup looks for the binary under the home it was
+        // given. That path is not UTF-8, which neither a hook command nor
+        // JSON can hold, so its two edits are refused, as in C.
         let pass = uninstall(&home, binary, false);
-        assert_eq!(pass.errors, 0, "{}{}", pass.out, pass.err);
+        assert_eq!(pass.errors, 2, "{}{}", pass.out, pass.err);
+        assert_eq!(pass.err.matches("agent=Qoder CLI").count(), 2);
         assert!(!text(&cursor).contains(binary));
-        assert!(!text(&qoder).contains(binary));
         assert_eq!(tree(std::path::Path::new(&fallback)), before);
     });
 }

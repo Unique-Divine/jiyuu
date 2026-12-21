@@ -144,6 +144,8 @@ fn windsurf_plan_records_both_paths_and_dry_run_prints_them() {
 #[test]
 fn kilo_legacy_paths_sit_in_the_retired_extension_storage() {
     let (config, rules) = kilo_legacy_paths("/h".as_ref());
+    // Text, so the checks compare bytes and not path components.
+    let config = config.to_str().unwrap();
     assert!(config.starts_with("/h/"));
     assert!(config.ends_with(
         "/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"
