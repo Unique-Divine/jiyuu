@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int};
 
-use crate::startup::{ProcessRole, argv_bytes};
+use crate::startup::{ProcessRole, argv_bytes, unknown_command};
 
 unsafe extern "C" {
     fn cbm_alloc_init();
@@ -84,6 +84,17 @@ unsafe extern "C" fn cbm_rust_entry_main(
     }
     // SAFETY: the process argv remains live for the duration of entry.
     let args = unsafe { argv_bytes(argc, argv) };
+    if let Some(word) = unknown_command(args.clone()) {
+        error(
+            &[
+                b"mori: unknown command: ".as_slice(),
+                word,
+                b"\nRun `mori --help` for the commands.\n",
+            ]
+            .concat(),
+        );
+        return 2;
+    }
     let configure_stateless = matches!(role, ProcessRole::Stateless)
         && args.clone().nth(1) == Some(b"config".as_slice());
     if !matches!(role, ProcessRole::Stateless | ProcessRole::HookClient)

@@ -1,7 +1,7 @@
 //! Editor agents: Zed, KiloCode, VS Code, Cursor, Windsurf, OpenClaw, Kiro
 //! and Junie.
 
-use super::shared::installed_binary_path;
+use super::shared::{Before, installed_binary_path};
 use super::{
     DIR_MODE, Engine, ProfileSet, env, file_exists, home_dir,
     prepare_config_parent, say,
@@ -508,6 +508,8 @@ impl Engine<'_> {
             let cp = format!("{home}/.config/kilo/kilo.jsonc");
             let ip = format!("{home}/.config/kilo/rules/codebase-memory-mcp.md");
             let ap = format!("{home}/.config/kilo/agents/codebase-memory.md");
+            let (legacy_cp, legacy_ip) = kilo_legacy_paths(home);
+            let before = Before::read([&cp, &ip, &legacy_cp, &legacy_ip]);
             if !dry_run {
                 if client_config::remove_kilo_mcp_owned(&installed_binary, &cp)
                     != AgentEdit::Ok
@@ -530,7 +532,6 @@ impl Engine<'_> {
                         &ip,
                     );
                 }
-                let (legacy_cp, legacy_ip) = kilo_legacy_paths(home);
                 if file_exists(&legacy_cp)
                     && client_config::remove_editor_mcp_owned(
                         &installed_binary,
@@ -569,7 +570,11 @@ impl Engine<'_> {
                 },
                 dry_run,
             );
-            say!(self, "KiloCode: removed MCP config + instruction reference");
+            say!(
+                self,
+                "KiloCode: {}",
+                before.line(dry_run, "MCP config + instruction reference")
+            );
         }
         if agents.vscode {
             let code_user = vscode_user_dir(home);
@@ -636,15 +641,18 @@ impl Engine<'_> {
                 dry_run,
                 client_config::remove_openclaw_mcp_owned,
             );
+            let before = Before::read([&cp]);
             if !dry_run
                 && client_config::remove_openclaw_compaction(&cp)
                     != AgentEdit::Ok
             {
                 self.record_error(true, "OpenClaw", "compaction_uninstall", &cp);
             }
+            let compaction = before.line(dry_run, "compaction augmentation");
             if let Some(workspace) = workspace {
                 let agents_path = format!("{workspace}/AGENTS.md");
                 let tools_path = format!("{workspace}/TOOLS.md");
+                let before = Before::read([&agents_path, &tools_path]);
                 if !dry_run {
                     if client_config::remove_instructions(&agents_path)
                         != AgentEdit::Ok
@@ -669,13 +677,12 @@ impl Engine<'_> {
                 }
                 say!(
                     self,
-                    "  removed workspace instructions + compaction augmentation"
+                    "  {}",
+                    before.line(dry_run, "workspace instructions")
                 );
+                say!(self, "  {compaction}");
             } else {
-                say!(
-                    self,
-                    "  removed compaction augmentation; workspace instructions unresolved"
-                );
+                say!(self, "  {compaction}; workspace instructions unresolved");
             }
         }
         if agents.kiro

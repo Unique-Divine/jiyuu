@@ -31,6 +31,10 @@
 // Matching output alone would pass when both binaries fail the same way, so
 // each invocation also has fixed expectations on its exit code and output,
 // checked on both sides.
+//
+// Where mori differs from the reference on purpose, the case says so in
+// `differs`: the command output is then not compared, and each side has its
+// own expectations.
 import {
   cp,
   lstat,
@@ -69,7 +73,18 @@ export interface Invocation {
   jsonWhitespace?: string[]
   // After this command, every daemon the scope reported must have exited.
   reap?: boolean
+  // Set where mori's output differs from the reference on purpose. The
+  // command output is then not compared and `expect` applies to mori alone.
+  // File trees are still compared.
+  differs?: Difference
   expect: Expectation
+}
+
+export interface Difference {
+  reason: string
+  // What the reference must print, so the difference stays the known one.
+  // "skip" leaves the reference out of the case: nothing of it is run.
+  reference: Expectation | "skip"
 }
 
 // A file, or a directory when `content` is absent. `path` is relative to
@@ -506,6 +521,7 @@ export function invocations(repo: string, project: string): Invocation[] {
       mcp: mcpReadRequests(project),
       expect: { exit: 0 },
     },
+    ...unknownCommandCases(),
     ...allowRootCases(),
     ...cliUsageCases(),
     ...daemonCases(),
@@ -526,6 +542,25 @@ function scoped(
 
 const ok = (...stdout: string[]): Expectation => ({ exit: 0, stdout })
 const fails = (...stderr: string[]): Expectation => ({ exit: 1, stderr })
+
+// A leading word that names no command is an error in mori. The reference
+// starts the MCP server for it and waits on stdin, so it is left out.
+function unknownCommandCases(): Invocation[] {
+  return scoped("unknown-command", {}, [
+    {
+      name: "unknown command",
+      args: ["instal"],
+      differs: {
+        reason: "the reference starts the MCP server for an unknown command",
+        reference: "skip",
+      },
+      expect: {
+        exit: 2,
+        stderr: ["mori: unknown command: instal", "Run `mori --help`"],
+      },
+    },
+  ])
+}
 
 // `allow-root` keeps its records in the cache directory, so these cases
 // compare that tree too. /usr is one level below the root, which the policy
@@ -1088,11 +1123,26 @@ export function legacyInstallSeed(): SeedEntry[] {
 // `uninstall` over the seeded HOME, one scope per flag set because each run
 // changes the files. The cache holds one project index and its ADR sidecar,
 // which only --delete-indexes removes, and the cache tree is compared too.
+//
+// The reference prints "removed" for every client it detects, also on a dry
+// run and when nothing was there. mori says what each step did, so every
+// case that reaches a client gives the reference's output and mori's.
 function uninstallCases(): Invocation[] {
-  const uninstall = (name: string, args: string[], expect: Expectation) => ({
+  const uninstall = (
+    name: string,
+    args: string[],
+    reference: Expectation,
+    mori?: Expectation,
+  ): Invocation => ({
     name: `uninstall ${name}`,
     args: ["uninstall", ...args],
-    expect,
+    expect: mori ?? reference,
+    ...(mori && {
+      differs: {
+        reason: "mori says removed only for what it removed",
+        reference,
+      },
+    }),
   })
   const seed: SeedEntry[] = [
     { path: "bin" },
@@ -1112,6 +1162,8 @@ function uninstallCases(): Invocation[] {
   const found = "Found 1 index(es):"
   const kept = "Indexes kept in <SIDE>/cache."
   const removedBinary = `Removed ${LEGACY_BIN}`
+  const wouldRemoveBinary = `Would remove ${LEGACY_BIN}`
+  const wouldDeleteIndexes = "(dry-run \u2014 indexes would be deleted)"
   const preserved =
     "  mcp: preserved modified or foreign entry in " +
     "<SIDE>/home/.tabnine/mcp_servers.json"
@@ -1163,6 +1215,46 @@ function uninstallCases(): Invocation[] {
       "agentty",
     ].map((name) => `\n${name}:\n`),
   ]
+  // mori's line for each client's MCP entry: `removed` in a real run and
+  // `would remove` in a dry run. The seed's Cursor entry starts another
+  // program, so a real run keeps it. The phrases without a verb belong to
+  // steps whose seeded files this list does not vouch for.
+  const moriClients = (verb: string) => [
+    "PreToolUse + SessionStart + SubagentStart hooks",
+    `Gemini CLI: ${verb} MCP config + hooks + instructions\n`,
+    `Aider: ${verb} instructions + loader reference\n`,
+    `KiloCode: ${verb} MCP config + instruction reference\n`,
+    verb === "removed"
+      ? "Cursor: preserved modified or foreign MCP entry\n"
+      : `Cursor: ${verb} MCP config entry\n`,
+    "Cline IDE: ",
+    ...[
+      "Codex CLI",
+      "OpenCode",
+      "Antigravity",
+      "Zed",
+      "VS Code",
+      "Windsurf",
+      "OpenClaw",
+      "Kiro",
+      "Junie",
+      "Hermes",
+      "OpenHands",
+      "Augment/Auggie",
+      "Cline",
+      "Qwen Code",
+      "Copilot CLI",
+      "Factory Droid",
+      "Crush",
+      "Goose",
+      "Mistral Vibe",
+      "Grok Build",
+    ].map((name) => `${name}: ${verb} MCP config entry\n`),
+    ...clients.filter((line) => !line.includes("removed")),
+  ]
+  const removedClients = moriClients("removed")
+  const dryClients = moriClients("would remove")
+  const nothingLeft = "Codex CLI: no MCP config entry to remove\n"
   const over = (scope: string, cases: Invocation[]) =>
     scoped(
       scope,
@@ -1196,11 +1288,13 @@ function uninstallCases(): Invocation[] {
         "--dry-run",
         ["--dry-run"],
         ok(...clients, found, kept, done, dryRun),
+        ok(...dryClients, found, kept, wouldRemoveBinary, done, dryRun),
       ),
       uninstall(
         "--dry-run --delete-indexes",
         ["--dry-run", "--delete-indexes"],
-        ok(found, "(dry-run \u2014 indexes would be deleted)", done, dryRun),
+        ok(found, wouldDeleteIndexes, done, dryRun),
+        ok(found, wouldDeleteIndexes, wouldRemoveBinary, done, dryRun),
       ),
     ]),
     ...over("uninstall-yes", [
@@ -1208,17 +1302,35 @@ function uninstallCases(): Invocation[] {
         "-y",
         ["-y"],
         ok(...clients, preserved, found, kept, removedBinary, done),
+        ok(...removedClients, preserved, found, kept, removedBinary, done),
       ),
-      uninstall("-y a second time", ["-y"], ok(found, kept, done)),
+      uninstall(
+        "-y a second time",
+        ["-y"],
+        ok(found, kept, done),
+        ok(nothingLeft, found, kept, done),
+      ),
     ]),
     ...over("uninstall-no", [
-      uninstall("-n", ["-n"], ok(...clients, found, kept, removedBinary, done)),
+      uninstall(
+        "-n",
+        ["-n"],
+        ok(...clients, found, kept, removedBinary, done),
+        ok(...removedClients, found, kept, removedBinary, done),
+      ),
     ]),
     ...over("uninstall-delete-indexes", [
       uninstall(
         "-y --delete-indexes",
         ["-y", "--delete-indexes"],
         ok(...clients, found, "Removed 1 index(es).", removedBinary, done),
+        ok(
+          ...removedClients,
+          found,
+          "Removed 1 index(es).",
+          removedBinary,
+          done,
+        ),
       ),
     ]),
     ...over("uninstall-no-delete-indexes", [
@@ -1226,6 +1338,13 @@ function uninstallCases(): Invocation[] {
         "-n --delete-indexes",
         ["-n", "--delete-indexes"],
         ok(found, "Removed 1 index(es).", removedBinary, done),
+        ok(
+          ...removedClients,
+          found,
+          "Removed 1 index(es).",
+          removedBinary,
+          done,
+        ),
       ),
     ]),
     ...scoped("uninstall-custom-dir", shared, [
@@ -1248,10 +1367,18 @@ function uninstallCases(): Invocation[] {
     ]),
     ...scoped("uninstall-errors", shared, [
       {
-        ...uninstall("-y over a config that does not parse", ["-y"], {
-          exit: 1,
-          stdout: ["Uninstall finished with errors"],
-        }),
+        ...uninstall(
+          "-y over a config that does not parse",
+          ["-y"],
+          { exit: 1, stdout: ["Uninstall finished with errors"] },
+          {
+            exit: 1,
+            stdout: [
+              "Cursor: could not remove MCP config entry\n",
+              "Uninstall finished with errors",
+            ],
+          },
+        ),
         seed: [
           { path: "bin" },
           { path: "home/.cursor/mcp.json", content: '{ "mcpServers": [\n' },
@@ -1575,6 +1702,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
       const outs: string[] = []
       const failures: string[] = []
       for (const side of scopes.get(scope)!) {
+        const reference =
+          side.label === "c" ? inv.differs?.reference : undefined
+        if (reference === "skip") {
+          outs.push("")
+          continue
+        }
         await writeSeed(side, inv.seed ?? [])
         const env = sideEnv(side, path)
         for (const [key, value] of Object.entries(inv.env ?? {})) {
@@ -1583,10 +1716,11 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const raw = await runOne(side, inv, repo, env)
         const needles = (texts?: string[]) =>
           texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
+        const wanted = reference ?? inv.expect
         const expect = {
-          exit: inv.expect.exit,
-          stdout: needles(inv.expect.stdout),
-          stderr: needles(inv.expect.stderr),
+          exit: wanted.exit,
+          stdout: needles(wanted.stdout),
+          stderr: needles(wanted.stderr),
         }
         for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
@@ -1611,15 +1745,29 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
           )
         }
         // The C reference still lists the unused install_hooks preference.
-        const output = inv.name === "config list" && side.label === "c"
+        const text = inv.name === "config list" && side.label === "c"
           ? formatResult(raw).replace(/^  install_hooks + = .*\n/m, "")
           : formatResult(raw)
-        outs.push([normalize(output, ctx), ...trees].join("\n"))
+        const output = inv.differs ? [] : [normalize(text, ctx)]
+        outs.push([...output, ...trees].join("\n"))
       }
-      const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
+      const skipped = inv.differs?.reference === "skip"
+      const cmp = compare(
+        inv.name,
+        skipped ? outs[1]! : outs[0]!,
+        outs[1]!,
+        failures,
+      )
       results.push(cmp)
-      const status = !cmp.same ? "DIFF" : failures.length ? "FAIL" : "same"
+      const status = !cmp.same
+        ? "DIFF"
+        : failures.length
+          ? "FAIL"
+          : inv.differs
+            ? "differs on purpose"
+            : "same"
       log(`${status}  ${inv.name}`)
+      if (inv.differs) log(`  ${inv.differs.reason}`)
       if (!cmp.same) log(cmp.diff)
       for (const failure of failures) log(`  ${failure}`)
       if (failures.length) log(outs[0]!)

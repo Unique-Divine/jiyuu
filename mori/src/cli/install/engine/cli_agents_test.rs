@@ -51,9 +51,9 @@ fn dry_run_uninstall_prints_antigravity_and_aider_lines() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         concat!(
-            "Antigravity: removed MCP config entry\n",
-            "  removed instructions\n",
-            "Aider: removed instructions + loader reference\n",
+            "Antigravity: no MCP config entry to remove\n",
+            "  no instructions to remove\n",
+            "Aider: no instructions + loader reference to remove\n",
         )
     );
     assert!(err.is_empty());

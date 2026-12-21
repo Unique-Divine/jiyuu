@@ -454,7 +454,11 @@ impl Engine<'_> {
                 removed += 1;
             }
         }
-        say!(self, "  Codex CLI skills: {removed} removed");
+        say!(
+            self,
+            "  Codex CLI skills: {removed} {}",
+            super::shared::removed_word(dry_run)
+        );
     }
 }
 

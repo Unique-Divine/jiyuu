@@ -2,7 +2,7 @@
 //! plan, error and output state. Same steps as `cbm_rust_tiered_profiles`,
 //! which the C installer still calls until the entry switches to Rust.
 
-use super::{Engine, prepare_config_parent, say};
+use super::{Engine, file_exists, prepare_config_parent, say};
 use super::{text_migrate_owned_document, text_remove_owned_document_any};
 use crate::clients::{
     GraphAccess, GraphDialect, GraphTier, graph_dialect_direct_capable,
@@ -184,10 +184,15 @@ impl Engine<'_> {
             match action {
                 TieredAction::Plan => self.plan_record(label, kind, path),
                 TieredAction::PreviewInstall => say!(self, "  {kind}: {path}"),
-                TieredAction::PreviewUninstall => say!(
-                    self,
-                    "  {label} {kind}: would remove owned profile {path}"
-                ),
+                // An absent profile gets no line.
+                TieredAction::PreviewUninstall => {
+                    if file_exists(path) {
+                        say!(
+                            self,
+                            "  {label} {kind}: would remove owned profile {path}"
+                        );
+                    }
+                }
                 TieredAction::Install | TieredAction::Uninstall => {
                     let Some(current) = render(profiles, prompts, tier, access)
                     else {
@@ -208,6 +213,7 @@ impl Engine<'_> {
                         contents.push(legacy);
                     }
                     if uninstalling {
+                        let existed = file_exists(path);
                         let result = text_remove_owned_document_any(
                             path, &current, &contents,
                         );
@@ -223,7 +229,7 @@ impl Engine<'_> {
                                 self,
                                 "  {label} {kind}: preserved modified profile {path}"
                             );
-                        } else {
+                        } else if existed {
                             say!(
                                 self,
                                 "  {label} {kind}: removed owned profile {path}"
@@ -281,3 +287,7 @@ fn prompt_set<'a>(
         force_handoff: false,
     }
 }
+
+#[cfg(test)]
+#[path = "tiered_test.rs"]
+mod tests;

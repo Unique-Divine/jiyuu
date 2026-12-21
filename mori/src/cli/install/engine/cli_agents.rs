@@ -1,7 +1,7 @@
 //! The command-line agents: Codex, Gemini CLI, OpenCode, Antigravity and
 //! Aider.
 
-use super::shared::installed_binary_path;
+use super::shared::{Before, installed_binary_path};
 use super::{
     DIR_MODE, Engine, ProfileSet, file_exists, say, text_remove_managed_block,
 };
@@ -73,8 +73,9 @@ impl Engine<'_> {
         &mut self,
         path: &str,
         removed: bool,
+        line: &str,
     ) {
-        say!(self, "  instructions: removed managed activation pointer");
+        say!(self, "  instructions: {line}");
         if !removed {
             self.record_error(true, "Codex CLI", "instructions_uninstall", path);
         }
@@ -514,6 +515,7 @@ impl Engine<'_> {
         let cp = format!("{home}/.gemini/settings.json");
         let ip = format!("{home}/.gemini/GEMINI.md");
         let ap = format!("{home}/.gemini/agents/codebase-memory.md");
+        let before = Before::read([&cp, &ip]);
         if !dry_run {
             if client_config::remove_editor_mcp_owned(&installed_binary, &cp)
                 != AgentEdit::Ok
@@ -568,7 +570,8 @@ impl Engine<'_> {
         );
         say!(
             self,
-            "Gemini CLI: removed MCP config + hooks + instructions + tiered subagents"
+            "Gemini CLI: {}",
+            before.line(dry_run, "MCP config + hooks + instructions")
         );
     }
 
@@ -582,7 +585,9 @@ impl Engine<'_> {
         let cp = format!("{config_dir}/config.toml");
         let ip = format!("{config_dir}/AGENTS.md");
         let ap = format!("{config_dir}/agents/codebase-memory.toml");
+        let before = Before::read([&ip]);
         let pointer_removed = uninstall_codex_activation_pointer(&ip, dry_run);
+        let pointer_line = before.line(dry_run, "managed activation pointer");
         let installed_binary = installed_binary_path(home);
         let hook_command = hooks::build_augment_command(&installed_binary).ok();
         let hook_command_windows = hook_command.as_ref().and_then(|_| {
@@ -615,6 +620,7 @@ impl Engine<'_> {
                 self.report_codex_activation_pointer_uninstall(
                     &ip,
                     pointer_removed,
+                    &pointer_line,
                 );
                 if !dry_run
                     && client_config::reconcile_codex_hooks_command(
@@ -643,6 +649,7 @@ impl Engine<'_> {
                 self.report_codex_activation_pointer_uninstall(
                     &ip,
                     pointer_removed,
+                    &pointer_line,
                 );
             }
         }
@@ -766,6 +773,7 @@ impl Engine<'_> {
     fn uninstall_aider_config(&mut self, home: &str, dry_run: bool) {
         let cp = format!("{home}/.aider.conf.yml");
         let ip = format!("{home}/CONVENTIONS.md");
+        let before = Before::read([&cp, &ip]);
         if !dry_run {
             if yaml_remove_string_list_item(&cp, "read", &ip) != 0 {
                 self.record_error(true, "Aider", "loader_uninstall", &cp);
@@ -774,7 +782,11 @@ impl Engine<'_> {
                 self.record_error(true, "Aider", "instructions_uninstall", &ip);
             }
         }
-        say!(self, "Aider: removed instructions + loader reference");
+        say!(
+            self,
+            "Aider: {}",
+            before.line(dry_run, "instructions + loader reference")
+        );
     }
 }
 
