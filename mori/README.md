@@ -655,9 +655,17 @@ mori daemon status
 mori daemon stop
 mori install --dry-run      # list the Claude Code and Codex registrations
 mori uninstall --dry-run    # list what older installs wrote
-mori update                 # print the mise upgrade steps
+mori update                 # upgrade within the configured mise pin
+mori update --dry-run       # print the commands without running them
 mori --version
 ```
+
+When mise manages the running binary, `mori update` runs `mise upgrade
+github:Unique-Divine/jiyuu` and leaves the mise config alone. Mise updates
+its lockfile when enabled. If the version changes, Mori stops the daemon
+using the old executable. If the pin holds the version, the command prints
+the config line to edit and exits successfully. Other binaries print the
+manual upgrade steps and exit 1.
 
 ## Graph UI
 

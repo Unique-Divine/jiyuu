@@ -66,6 +66,8 @@ export interface Invocation {
   // After this command, every daemon the scope reported must have exited.
   reap?: boolean
   expect: Expectation
+  // Deliberate CLI behavior difference from the pinned C reference.
+  rustExpect?: Expectation
 }
 
 // A file, or a directory when `content` is absent. `path` is relative to
@@ -171,6 +173,11 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   out = out.replace(EVENT_PID, "$1<PID>")
   out = out.replace(EVENT_TIME, "$1<TIME>")
   out = out.replace(EVENT_BUILD, "$1<FINGERPRINT>")
+  // The Rust update command now drives mise (jiyuu#1648).
+  out = out.replace(
+    "mori update [--dry-run]\n                                      Upgrade Mori through mise",
+    "mori update       Print the upgrade steps (mise and mori/v* releases)",
+  )
   return out
 }
 
@@ -350,6 +357,19 @@ export function invocations(repo: string, project: string): Invocation[] {
       name: "update",
       args: ["update"],
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+    },
+    {
+      name: "update --dry-run",
+      scope: "update",
+      args: ["update", "--dry-run"],
+      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+      rustExpect: {
+        exit: 0,
+        stdout: [
+          "mise upgrade --no-prune github:Unique-Divine/jiyuu",
+          "mori daemon stop",
+        ],
+      },
     },
     {
       name: "config list",
@@ -1564,10 +1584,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const raw = await runOne(side, inv, repo, env)
         const needles = (texts?: string[]) =>
           texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
+        const sideExpect =
+          side.label === "rs" ? (inv.rustExpect ?? inv.expect) : inv.expect
         const expect = {
-          exit: inv.expect.exit,
-          stdout: needles(inv.expect.stdout),
-          stderr: needles(inv.expect.stderr),
+          exit: sideExpect.exit,
+          stdout: needles(sideExpect.stdout),
+          stderr: needles(sideExpect.stderr),
         }
         for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
@@ -1589,7 +1611,10 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
           trees.push(`--- ${tree}`)
           trees.push(...(await homeTree(join(side.root, tree), ctx)))
         }
-        outs.push([normalize(formatResult(raw), ctx), ...trees].join("\n"))
+        const receipt = inv.rustExpect
+          ? trees
+          : [normalize(formatResult(raw), ctx), ...trees]
+        outs.push(receipt.join("\n"))
       }
       const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
       results.push(cmp)

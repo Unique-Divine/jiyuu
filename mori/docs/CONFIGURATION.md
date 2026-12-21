@@ -376,7 +376,7 @@ into a shared tree. Three rules keep Mori working there:
 
 ## 5. Agent and Editor Integration Files
 
-Command `mori install` registers the running binary as MCP server `mori-graph` for Claude Code (`~/.claude.json`) and Codex (`~/.codex/config.toml`) when they are present. It writes no agent skills, hooks, or agent profiles; to register another client, see the [README](../README.md#register-the-mcp-server). Command `mori uninstall` removes what older `codebase-memory-mcp` installs wrote for any client, and the binary in `~/.local/bin`. It keeps the `mori-graph` entries that `mori install` writes. Command `mori update` downloads nothing and prints the mise upgrade steps. To see which files `install` or `uninstall` would touch on your machine without writing anything:
+Command `mori install` registers the running binary as MCP server `mori-graph` for Claude Code (`~/.claude.json`) and Codex (`~/.codex/config.toml`) when they are present. It writes no agent skills, hooks, or agent profiles; to register another client, see the [README](../README.md#register-the-mcp-server). Command `mori uninstall` removes what older `codebase-memory-mcp` installs wrote for any client, and the binary in `~/.local/bin`. It keeps the `mori-graph` entries that `mori install` writes. Command `mori update` runs the mise upgrade for binaries managed by mise, within the configured version pin. To see which files `install` or `uninstall` would touch on your machine without writing anything:
 
 ```bash
 mori install --dry-run

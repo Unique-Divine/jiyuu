@@ -48,7 +48,8 @@ file says was made because the path was missing.
   documents and CLI help are removed.
 - Upstream's self-installer is removed: archive extraction, the checksum
   manifest, binary replacement, and the shell `PATH` edit. Command
-  `mori update` prints the mise upgrade steps and exits with status 1.
+  `mori update` delegates upgrades to mise for mise-managed binaries.
+  Other binaries print the manual upgrade steps and exit with status 1.
 - `tests/test_language_count_contract.sh` checks one surface, Mori's
   `README.md`, instead of two (upstream `README.md` and the Chocolatey nuspec
   under `pkg/`).

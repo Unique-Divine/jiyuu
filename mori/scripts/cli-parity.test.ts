@@ -220,6 +220,7 @@ describe("invocations", () => {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
     expect(perScope).toEqual({
+      update: 1,
       "allow-root": 16,
       "cli-usage": 11,
       daemon: 11,
@@ -306,6 +307,23 @@ describe("runParity with stand-in binaries", () => {
       const results = await runParity(await setup(dir))
       expect(results.filter((r) => !passed(r))).toEqual([])
       expect(results.length).toBe(26)
+    })
+  })
+
+  test("update dry-run checks both sides despite the accepted output difference", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir)
+      const cases: typeof invocations = (repo, project) =>
+        invocations(repo, project).filter((inv) => inv.name === "update --dry-run")
+      await writeFile(opts.mori, `#!/bin/sh
+echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
+echo 'mori daemon stop'
+`)
+      const matched = await runParity({ ...opts, cases })
+      expect(matched.map(passed)).toEqual([true])
+      await writeFile(opts.mori, "#!/bin/sh\nexit 0\n")
+      const failed = await runParity({ ...opts, cases })
+      expect(failed.map(passed)).toEqual([false])
     })
   })
 

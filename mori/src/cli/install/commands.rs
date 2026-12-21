@@ -135,7 +135,7 @@ fn register_clients(
     Ok((any, ok))
 }
 
-pub(super) fn update(err: &mut impl Write) -> io::Result<i32> {
+pub(super) fn update_fallback(err: &mut impl Write) -> io::Result<i32> {
     err.write_all(concat!(
         "mori update does not download or replace binaries.\n\n",
         "Mori installs and upgrades through mise and the mori/v* releases of\n",
@@ -277,12 +277,10 @@ mod tests {
         );
     }
 
-    // C: cli_update_prints_mise_steps_and_fails. The C also passed `--yes`
-    // and `--force`; `update` takes no arguments, so no flag can change it.
     #[test]
     fn update_reports_mise_and_fails() {
         let mut err = Vec::new();
-        assert_eq!(update(&mut err).unwrap(), 1);
+        assert_eq!(update_fallback(&mut err).unwrap(), 1);
         assert!(String::from_utf8(err).unwrap().contains("mise install\n"));
     }
 }
