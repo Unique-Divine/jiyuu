@@ -412,6 +412,32 @@ fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
     }
 }
 
+pub fn claude_user_path(
+    home_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::claude_user_root(
+        home_dir.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+pub fn codex_user_path(
+    home_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    os_path(raw::codex_config_dir(
+        home_dir.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+pub fn codex_user_detected(home_dir: &std::path::Path) -> bool {
+    let home = home_dir.as_os_str().as_encoded_bytes();
+    raw::dir_exists(&raw::codex_config_dir(home))
+        || super::path_search::agent_cli_exists_bytes(b"codex", home)
+}
+
+pub fn claude_user_detected(home_dir: &std::path::Path) -> bool {
+    claude_detected_bytes(home_dir.as_os_str().as_encoded_bytes())
+}
+
 pub fn cline_data_path(home_dir: &str) -> Option<std::path::PathBuf> {
     os_path(raw::cline_data_dir(home_dir.as_bytes()))
 }
@@ -478,7 +504,10 @@ pub fn grok_config_dir(home_dir: &str) -> Option<String> {
 }
 
 pub fn claude_code_detected(home_dir: &str) -> bool {
-    let home = home_dir.as_bytes();
+    claude_detected_bytes(home_dir.as_bytes())
+}
+
+fn claude_detected_bytes(home: &[u8]) -> bool {
     let file = |root: Vec<u8>, suffix: &str| {
         !root.is_empty()
             && raw::bounded([&root[..], b"/", suffix.as_bytes()].concat())
@@ -486,7 +515,7 @@ pub fn claude_code_detected(home_dir: &str) -> bool {
     };
     file(raw::claude_config_dir(home), "settings.json")
         || file(raw::claude_user_root(home), ".claude.json")
-        || agent_cli_exists("claude", home_dir)
+        || super::path_search::agent_cli_exists_bytes(b"claude", home)
 }
 
 pub fn opencode_detected(home_dir: &str) -> bool {

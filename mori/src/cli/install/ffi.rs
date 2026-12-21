@@ -31,6 +31,15 @@ unsafe fn text<'a>(value: *const c_char) -> Option<&'a str> {
     unsafe { CStr::from_ptr(value) }.to_str().ok()
 }
 
+// SAFETY: `value` is NULL or a NUL-terminated string.
+unsafe fn config_path(value: *const c_char) -> Option<std::ffi::OsString> {
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: guaranteed by the caller.
+    super::engine::os_string(unsafe { CStr::from_ptr(value) })
+}
+
 // SAFETY: `argv` holds `argc` pointers, each NULL or NUL-terminated.
 unsafe fn arguments<'a>(argc: c_int, argv: *mut *mut c_char) -> Vec<&'a [u8]> {
     if argv.is_null() {
@@ -168,7 +177,9 @@ pub unsafe extern "C" fn cbm_install_mori_claude_mcp(
     config_path: *const c_char,
 ) -> c_int {
     // SAFETY: guaranteed by the caller.
-    match (unsafe { text(binary_path) }, unsafe { text(config_path) }) {
+    match (unsafe { text(binary_path) }, unsafe {
+        self::config_path(config_path)
+    }) {
         (Some(binary), Some(config)) => {
             mori_mcp::install_claude(binary, config) as c_int
         }
@@ -184,7 +195,9 @@ pub unsafe extern "C" fn cbm_install_mori_codex_mcp(
     config_path: *const c_char,
 ) -> c_int {
     // SAFETY: guaranteed by the caller.
-    match (unsafe { text(binary_path) }, unsafe { text(config_path) }) {
+    match (unsafe { text(binary_path) }, unsafe {
+        self::config_path(config_path)
+    }) {
         (Some(binary), Some(config)) => {
             mori_mcp::install_codex(binary, config) as c_int
         }

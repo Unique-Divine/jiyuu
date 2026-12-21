@@ -9,10 +9,28 @@ use std::path::Path;
 
 use crate::config_text_edit::{self as text, Markers, Ownership};
 
+#[cfg(feature = "native-engine-abi")]
+pub(in crate::install) fn os_string(
+    value: &std::ffi::CStr,
+) -> Option<std::ffi::OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(value.to_bytes().to_vec()))
+    }
+    #[cfg(windows)]
+    {
+        value.to_str().ok().map(Into::into)
+    }
+}
+
 /// `cbm_safe_getenv` into a buffer of `size` bytes: the settings resolver's
 /// value, `None` when unset or longer than the buffer.
 #[cfg(feature = "native-engine-abi")]
-pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
+pub(in crate::install) fn env(
+    name: &str,
+    size: usize,
+) -> Option<std::ffi::OsString> {
     use std::ffi::{CStr, CString, c_char};
     unsafe extern "C" {
         fn cbm_safe_getenv(
@@ -38,19 +56,26 @@ pub(in crate::install) fn env(name: &str, size: usize) -> Option<String> {
         }
         CStr::from_ptr(value)
     };
-    value.to_str().ok().map(str::to_owned)
+    os_string(value)
 }
 
 // Pure-Rust tests link no C and read every variable as unset, so they never
 // see the settings of the machine they run on.
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn env(_name: &str, _size: usize) -> Option<String> {
+pub(in crate::install) fn env(
+    _name: &str,
+    _size: usize,
+) -> Option<std::ffi::OsString> {
     None
+}
+
+pub(in crate::install) fn env_text(name: &str, size: usize) -> Option<String> {
+    env(name, size)?.into_string().ok()
 }
 
 /// `cbm_get_home_dir`: `HOME`, else `USERPROFILE`.
 #[cfg(feature = "native-engine-abi")]
-pub(in crate::install) fn home_dir() -> Option<String> {
+pub(in crate::install) fn home_path() -> Option<std::path::PathBuf> {
     unsafe extern "C" {
         fn cbm_get_home_dir() -> *const std::ffi::c_char;
     }
@@ -63,12 +88,16 @@ pub(in crate::install) fn home_dir() -> Option<String> {
         }
         std::ffi::CStr::from_ptr(home)
     };
-    home.to_str().ok().map(str::to_owned)
+    os_string(home).map(Into::into)
 }
 
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn home_dir() -> Option<String> {
+pub(in crate::install) fn home_path() -> Option<std::path::PathBuf> {
     None
+}
+
+pub(in crate::install) fn home_dir() -> Option<String> {
+    home_path()?.into_os_string().into_string().ok()
 }
 
 /// `cbm_resolve_cache_dir`: `CBM_CACHE_DIR`, else the default under home.

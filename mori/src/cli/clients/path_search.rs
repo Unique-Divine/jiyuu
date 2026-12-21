@@ -206,7 +206,7 @@ pub fn find_cli(name: &str, home_dir: &str) -> Option<String> {
     String::from_utf8(find_cli_bytes(name.as_bytes(), home_dir.as_bytes())?).ok()
 }
 
-fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
+pub(super) fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
     // SAFETY: the platform home getter returns TLS storage or NULL.
     let actual = borrowed_bytes(unsafe { cbm_get_home_dir() });
     if actual.as_deref() == Some(home_dir) {

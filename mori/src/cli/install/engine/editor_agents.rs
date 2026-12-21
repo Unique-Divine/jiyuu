@@ -3,7 +3,7 @@
 
 use super::shared::installed_binary_path;
 use super::{
-    DIR_MODE, Engine, ProfileSet, env, file_exists, home_dir,
+    DIR_MODE, Engine, ProfileSet, env_text, file_exists, home_dir,
     prepare_config_parent, say,
 };
 use super::{json_like_add_unique_string, json_like_remove_string};
@@ -23,7 +23,7 @@ fn app_config_dir() -> Option<String> {
     } else {
         "XDG_CONFIG_HOME"
     };
-    if let Some(value) = env(name, 256).filter(|value| !value.is_empty()) {
+    if let Some(value) = env_text(name, 256).filter(|value| !value.is_empty()) {
         #[cfg(windows)]
         let value = super::normalize_path_sep(value);
         return Some(value);

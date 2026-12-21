@@ -54,3 +54,22 @@ fn a_manual_mori_graph_entry_is_refused_and_kept() {
     assert_eq!(fs::read_to_string(&claude).unwrap(), CLAUDE_ENTRY);
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX_ENTRY);
 }
+
+#[cfg(unix)]
+#[test]
+fn registers_in_non_utf8_client_directories() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TestDir::new("mori-mcp-byte-path");
+    let client = dir.path().join(std::ffi::OsStr::from_bytes(b"client-\xff"));
+    fs::create_dir(&client).unwrap();
+    for name in [".claude.json", "config.toml"] {
+        let config = client.join(name);
+        let edit = if name.ends_with(".json") {
+            install_claude(BINARY, &config)
+        } else {
+            install_codex(BINARY, &config)
+        };
+        assert_eq!(edit, AgentEdit::Ok);
+        assert!(fs::read_to_string(config).unwrap().contains(BINARY));
+    }
+}

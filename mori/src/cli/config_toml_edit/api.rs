@@ -31,10 +31,19 @@ fn text(value: &str, max: usize, multiline: bool) -> Result<&[u8]> {
 }
 
 fn path(value: &str) -> Result<&Path> {
-    if text(value, MAX_PATH, false)?.is_empty() {
+    validate_path(Path::new(value))
+}
+
+fn validate_path(path: &Path) -> Result<&Path> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty()
+        || bytes.len() > MAX_PATH
+        || bytes.iter().any(|&byte| byte < 0x20 || byte == 0x7f)
+        || (cfg!(windows) && path.to_str().is_none())
+    {
         return Err(Error);
     }
-    Ok(Path::new(value))
+    Ok(path)
 }
 
 fn identifier(value: &str) -> Result<&[u8]> {
@@ -97,13 +106,13 @@ pub(crate) fn escape_basic_string(
 }
 
 fn managed_edit(
-    path_text: &str,
+    path: &Path,
     begin: &str,
     end: &str,
     body: Option<&str>,
     install: bool,
 ) -> Result<()> {
-    let path = path(path_text)?;
+    let path = validate_path(path)?;
     let markers = markers(begin, end)?;
     let body = body.map(|body| text(body, MAX_BYTES, true)).transpose()?;
     if let Some(body) = body {
@@ -125,6 +134,15 @@ pub(crate) fn upsert_managed_block(
     end: &str,
     block: &str,
 ) -> Result<()> {
+    managed_edit(Path::new(path), begin, end, Some(block), true)
+}
+
+pub(crate) fn upsert_managed_block_path(
+    path: &Path,
+    begin: &str,
+    end: &str,
+    block: &str,
+) -> Result<()> {
     managed_edit(path, begin, end, Some(block), true)
 }
 
@@ -136,7 +154,7 @@ pub(crate) fn remove_managed_block(
     begin: &str,
     end: &str,
 ) -> Result<()> {
-    managed_edit(path, begin, end, None, false)
+    managed_edit(Path::new(path), begin, end, None, false)
 }
 
 /// Remove the marked block. Tables other than the one that starts with
@@ -147,7 +165,7 @@ pub(crate) fn remove_managed_block_owned(
     end: &str,
     owned: &str,
 ) -> Result<()> {
-    managed_edit(path, begin, end, Some(owned), false)
+    managed_edit(Path::new(path), begin, end, Some(owned), false)
 }
 
 /// Remove an unmarked `[table]` that an older release wrote.

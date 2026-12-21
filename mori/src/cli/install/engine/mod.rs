@@ -456,7 +456,7 @@ pub(super) fn prepare_config_parent(path: &str) -> bool {
     prepare_config_parent_os(std::ffi::OsStr::new(path))
 }
 
-fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {
+pub(super) fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {
     let bytes = path.as_encoded_bytes();
     if bytes.is_empty() || bytes.len() >= BUF_1K {
         return false;
@@ -476,12 +476,11 @@ fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {
 
 /// `cli_config_follow_begin`: let the config writers follow user-owned
 /// symlinked config files under the user's configuration roots.
-pub(super) fn config_follow_begin(home: &str) {
+pub(super) fn config_follow_begin(home: impl AsRef<std::path::Path>) {
+    let home = home.as_ref();
     crate::clients::config_edit_path_follow_clear();
-    if !home.is_empty() {
-        let _ = crate::clients::config_edit_path_follow_add_root(
-            std::path::Path::new(home),
-        );
+    if !home.as_os_str().is_empty() {
+        let _ = crate::clients::config_edit_path_follow_add_root(home);
     }
     if let Some(xdg_config) = env("XDG_CONFIG_HOME", usize::MAX)
         && !xdg_config.is_empty()

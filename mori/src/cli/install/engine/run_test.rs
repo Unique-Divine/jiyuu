@@ -257,3 +257,51 @@ fn non_utf8_config_overrides_do_not_skip_client_files() {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn mori_install_registers_non_utf8_client_directories() {
+    use crate::install::commands::{System, install as command_install};
+    use std::path::PathBuf;
+
+    isolated(
+        &[
+            ("CLAUDE_CONFIG_DIR", "{home}/claude-\u{fffd}"),
+            ("CODEX_HOME", "{home}/codex-\u{fffd}"),
+            ("XDG_CONFIG_HOME", "{home}/xdg-\u{fffd}"),
+        ],
+        |home| {
+            let claude =
+                PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+            let codex = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+            std::fs::create_dir(&claude).unwrap();
+            std::fs::create_dir(&codex).unwrap();
+            std::fs::write(claude.join("settings.json"), b"{}").unwrap();
+            let xdg = crate::install::engine::env(
+                "XDG_CONFIG_HOME",
+                crate::install::engine::BUF_1K,
+            )
+            .unwrap();
+            assert_eq!(xdg, std::env::var_os("XDG_CONFIG_HOME").unwrap());
+            assert!(xdg.as_encoded_bytes().contains(&0xff));
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(
+                command_install(&[], &mut System, &mut out, &mut err).unwrap(),
+                0
+            );
+            assert!(err.is_empty(), "{:?}", String::from_utf8_lossy(&err));
+            for config in
+                [claude.join(".claude.json"), codex.join("config.toml")]
+            {
+                assert!(
+                    std::fs::read_to_string(config)
+                        .unwrap()
+                        .contains("mori-graph")
+                );
+            }
+            assert!(!std::path::Path::new(home).join(".claude.json").exists());
+            assert!(!std::path::Path::new(home).join(".codex").exists());
+        },
+    );
+}

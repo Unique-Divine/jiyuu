@@ -24,7 +24,7 @@ pub(in crate::install) struct ClaudeEnv {
 impl ClaudeEnv {
     pub(in crate::install) fn read() -> Self {
         Self {
-            config_dir: super::env("CLAUDE_CONFIG_DIR", super::BUF_1K),
+            config_dir: super::env_text("CLAUDE_CONFIG_DIR", super::BUF_1K),
             previous_binary: client_config::previous_managed_mcp_command(),
         }
     }

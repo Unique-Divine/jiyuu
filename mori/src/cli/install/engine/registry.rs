@@ -2,8 +2,8 @@
 //! (MCP entry by profile, then each client's durable context).
 
 use super::{
-    BUF_1K, Engine, ProfileSet, env, file_exists, fit, prepare_config_parent,
-    say,
+    BUF_1K, Engine, ProfileSet, env_text, file_exists, fit,
+    prepare_config_parent, say,
 };
 use crate::client_config::{
     AgentEdit, LegacyVerifyAgent, current_platform_is_windows,
@@ -91,7 +91,7 @@ impl RegistryContext {
         // `cbm_agent_registry_command_exists`.
         Self::resolve(
             home,
-            &env,
+            &env_text,
             Box::new(move |command| agent_cli_exists(command, &probe_home)),
         )
     }
