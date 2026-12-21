@@ -16,7 +16,7 @@ mod text;
 mod toml_mcp;
 mod yaml_mcp;
 
-#[cfg(all(test, unix, not(feature = "native-engine-abi")))]
+#[cfg(all(test, not(feature = "native-engine-abi")))]
 mod test_shims;
 #[cfg(test)]
 mod test_support;
