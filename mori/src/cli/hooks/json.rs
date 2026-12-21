@@ -11,13 +11,7 @@
 use super::node::Node;
 use super::{HookError, HookResult};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "json_file.rs"]
-mod file;
-// Without the C program the editors do not link, so the pure-Rust tests
-// read and write through a stand-in.
-#[cfg(not(feature = "native-engine-abi"))]
-#[path = "json_file_plain.rs"]
 mod file;
 
 /// One hook entry to write. Mirrors the C `hooks_upsert_args_t`.

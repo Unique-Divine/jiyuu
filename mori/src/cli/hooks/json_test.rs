@@ -348,14 +348,12 @@ fn comments_and_trailing_commas_are_read() {
     let after = read(&path);
     assert_eq!(count_hook_command(&after, "PreToolUse", "echo guard"), 1);
     assert_eq!(count_hook_command(&after, "PreToolUse", "mori hook"), 1);
-    // The linked build splices the event array and keeps the user's bytes.
-    #[cfg(feature = "native-engine-abi")]
+    // The editor splices the event array and keeps the user's bytes.
     assert!(after.contains("// user note"));
 }
 
-// C: cli_hook_upsert_rejects_linked_settings. The stand-in used without the
-// C program does not check links, so this runs in the linked build only.
-#[cfg(all(unix, feature = "c-backend"))]
+// C: cli_hook_upsert_rejects_linked_settings
+#[cfg(unix)]
 #[test]
 fn linked_settings_are_rejected_without_changing_the_target() {
     let scratch = Scratch::new("json-links");

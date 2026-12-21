@@ -1,5 +1,4 @@
-//! Kimi and Hermes hooks against real files. These need the config editors,
-//! which link only with the C program.
+//! Kimi and Hermes hooks against real files.
 
 use super::super::super::test_support::{Scratch, count, read};
 use super::*;

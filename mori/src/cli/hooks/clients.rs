@@ -12,10 +12,8 @@ use super::json::{
 };
 use super::{BUF_8K, HookResult, fit};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "clients_file.rs"]
 mod file;
-#[cfg(feature = "native-engine-abi")]
 pub use file::*;
 
 pub const GEMINI_HOOK_TIMEOUT_MS: i32 = 5000;

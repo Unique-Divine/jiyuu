@@ -1,5 +1,5 @@
-//! Hook scripts against real files. These need the text editor and
-//! `cbm_mkdir_p_ex`, which link only with the C program.
+//! Hook scripts against real files. A build without the C program takes
+//! `cbm_mkdir_p_ex` from `client_config/test_shims.rs`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
