@@ -102,12 +102,18 @@ pub unsafe extern "C" fn cbm_cmd_uninstall(
     })
 }
 
+/// # Safety
+/// `argv` holds `argc` NUL-terminated strings.
 #[unsafe(no_mangle)]
-pub extern "C" fn cbm_cmd_update(
-    _argc: c_int,
-    _argv: *mut *mut c_char,
+pub unsafe extern "C" fn cbm_cmd_update(
+    argc: c_int,
+    argv: *mut *mut c_char,
 ) -> c_int {
-    on_streams(|_, mut err| commands::update(&mut err).unwrap_or(1))
+    // SAFETY: guaranteed by the caller.
+    let args = unsafe { arguments(argc, argv) };
+    on_streams(|mut out, mut err| {
+        super::update::system(&args, &mut out, &mut err).unwrap_or(1)
+    })
 }
 
 /// # Safety
