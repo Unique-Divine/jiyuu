@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString, OsString, c_int};
+use std::ffi::{CStr, CString, OsString, c_char, c_int};
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
@@ -15,21 +15,13 @@ const DIRECTORY_FLAGS: c_int =
 const READ_FLAGS: c_int =
     libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-#[cfg(any(not(test), feature = "c-backend"))]
 unsafe extern "C" {
     fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool;
     fn cbm_log_activation_ancestor_group_writable(
-        path: *const std::ffi::c_char,
-        mode: *const std::ffi::c_char,
+        path: *const c_char,
+        mode: *const c_char,
     );
 }
-
-// The pure-Rust test build links no C program.
-#[cfg(all(test, not(feature = "c-backend")))]
-#[path = "without_c.rs"]
-mod without_c;
-#[cfg(all(test, not(feature = "c-backend")))]
-use without_c::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Identity(u64, u64);

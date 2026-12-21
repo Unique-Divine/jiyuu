@@ -1,11 +1,12 @@
-//! Stand-ins for the two C functions the Unix checks call, for the test
-//! build without the C program.
+//! C symbols the Unix checks reference, defined for pure-Rust test builds
+//! that link no C.
 
 use std::ffi::{c_char, c_int};
 
-/// As `cbm_macos_extended_acl_fd_is_empty` in `foundation/macos_acl.c`.
+/// As `foundation/macos_acl.c`.
 #[cfg(target_os = "macos")]
-pub(super) unsafe fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool {
+#[unsafe(no_mangle)]
+extern "C" fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool {
     use std::ffi::c_void;
     use std::io;
 
@@ -40,11 +41,15 @@ pub(super) unsafe fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) unsafe fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool {
+#[unsafe(no_mangle)]
+extern "C" fn cbm_macos_extended_acl_fd_is_empty(fd: c_int) -> bool {
     fd >= 0
 }
 
-pub(super) unsafe fn cbm_log_activation_ancestor_group_writable(
+// The logger is C. Without it the warning goes nowhere; the test that reads
+// it needs feature `c-backend`.
+#[unsafe(no_mangle)]
+extern "C" fn cbm_log_activation_ancestor_group_writable(
     _path: *const c_char,
     _mode: *const c_char,
 ) {
