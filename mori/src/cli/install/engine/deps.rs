@@ -102,7 +102,7 @@ pub(in crate::install) fn home_dir() -> Option<String> {
 
 /// `cbm_resolve_cache_dir`: `CBM_CACHE_DIR`, else the default under home.
 #[cfg(feature = "native-engine-abi")]
-pub(in crate::install) fn cache_dir() -> Option<String> {
+pub(in crate::install) fn cache_dir() -> Option<std::path::PathBuf> {
     unsafe extern "C" {
         fn cbm_resolve_cache_dir() -> *const std::ffi::c_char;
     }
@@ -115,11 +115,11 @@ pub(in crate::install) fn cache_dir() -> Option<String> {
         }
         std::ffi::CStr::from_ptr(cache)
     };
-    cache.to_str().ok().map(str::to_owned)
+    os_string(cache).map(Into::into)
 }
 
 #[cfg(not(feature = "native-engine-abi"))]
-pub(in crate::install) fn cache_dir() -> Option<String> {
+pub(in crate::install) fn cache_dir() -> Option<std::path::PathBuf> {
     None
 }
 
