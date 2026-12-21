@@ -25,3 +25,8 @@ tests/fixtures/profile_text/*.proftext -text
 # Golden profile-map outputs: tests/test_profile_map_v2.py compares the
 # producer's LF bytes against them, so they keep their exact bytes too.
 tests/fixtures/profile_map_v2/*.tsv -text
+
+# The Rust build embeds these files, and tests compare against them byte for
+# byte. A CRLF checkout would install skills and instructions with CRLF.
+src/cli/client_config/text/**     text eol=lf
+src/cli/client_config/testdata/** text eol=lf
