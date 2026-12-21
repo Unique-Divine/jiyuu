@@ -14,8 +14,7 @@ pub(super) struct Scratch(PathBuf);
 impl Scratch {
     pub(super) fn new(tag: &str) -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir()
-            .canonicalize()
+        let root = crate::settings::test_dir::canonical(&std::env::temp_dir())
             .expect("temp dir")
             .join(format!("mori-hooks-{tag}-{}-{id}", std::process::id()));
         fs::create_dir_all(&root).expect("create scratch dir");

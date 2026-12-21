@@ -87,7 +87,7 @@ const BACKSLASH: u16 = b'\\' as u16;
 
 fn character_forbidden(character: u16) -> bool {
     character < u16::from(b' ')
-        || [b':', b'*', b'?', b'"', b'<', b'>', b'|']
+        || b":*?\"<>|"
             .iter()
             .any(|&forbidden| character == u16::from(forbidden))
 }
@@ -107,7 +107,7 @@ fn path_syntax_valid(path: &[u16]) -> bool {
         return false;
     }
     let mut component_start = 3;
-    for index in component_start..=length {
+    for index in 3..=length {
         if index < length && path[index] != BACKSLASH {
             if character_forbidden(path[index]) {
                 return false;

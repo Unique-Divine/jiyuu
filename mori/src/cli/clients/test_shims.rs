@@ -60,3 +60,18 @@ extern "C" fn cbm_mcp_tool_description(_name: *const c_char) -> *const c_char {
 extern "C" fn cbm_mcp_tool_input_schema(_name: *const c_char) -> *const c_char {
     std::ptr::null()
 }
+
+// shortcut: reports no directory, as when the variable is unset. Tests name
+// these directories through `with_test_env`. Read `APPDATA` and
+// `LOCALAPPDATA` here if a Windows test needs the real ones.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn cbm_app_config_dir() -> *const c_char {
+    std::ptr::null()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn cbm_app_local_dir() -> *const c_char {
+    std::ptr::null()
+}

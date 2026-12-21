@@ -82,7 +82,7 @@ mod raw {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            return meta.file_attributes() & 0x10 != 0;
+            meta.file_attributes() & 0x10 != 0
         }
         #[cfg(unix)]
         if meta.is_dir() {

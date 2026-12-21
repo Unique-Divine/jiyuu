@@ -230,7 +230,7 @@ mod unix {
     ) -> io::Result<File> {
         // SAFETY: dirfd is pinned by the caller and name is terminated.
         let fd = unsafe {
-            libc::openat(dirfd, name.as_ptr(), flags, mode as libc::mode_t)
+            libc::openat(dirfd, name.as_ptr(), flags, mode as libc::c_uint)
         };
         if fd < 0 {
             return Err(io::Error::last_os_error());

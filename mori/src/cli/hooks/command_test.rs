@@ -41,10 +41,13 @@ fn windows_claude_hook_command_is_shell_portable() {
 
 #[test]
 fn posix_claude_hook_command_quotes_a_custom_config_dir() {
-    assert_eq!(
-        resolve_hook_command(&UNSET, "cbm-code-discovery-gate").as_deref(),
-        Ok("\"$HOME/.claude/hooks/cbm-code-discovery-gate\"")
-    );
+    // On Windows this resolves to the cmd.exe form.
+    if cfg!(unix) {
+        assert_eq!(
+            resolve_hook_command(&UNSET, "cbm-code-discovery-gate").as_deref(),
+            Ok("\"$HOME/.claude/hooks/cbm-code-discovery-gate\"")
+        );
+    }
     let context = custom("/home/u/it's $(x)");
     assert_eq!(
         build_claude_hook_command(
