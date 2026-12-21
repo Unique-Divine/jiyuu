@@ -1,14 +1,10 @@
 use super::*;
 
-const UNSET: ClaudeContext<'static> = ClaudeContext {
-    config_dir: None,
-    previous_binary: None,
-};
+const UNSET: ClaudeContext<'static> = ClaudeContext { config_dir: None };
 
 fn custom(config_dir: &str) -> ClaudeContext<'_> {
     ClaudeContext {
         config_dir: Some(config_dir.as_ref()),
-        previous_binary: None,
     }
 }
 

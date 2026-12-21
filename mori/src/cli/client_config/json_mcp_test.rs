@@ -50,28 +50,6 @@ fn editor_mcp_idempotent() {
     assert_eq!(read(&config).matches(NAME_KEY).count(), 1);
 }
 
-// cli_editor_mcp_repairs_known_previous_managed_entry
-#[test]
-fn editor_mcp_repairs_known_previous_managed_entry() {
-    let scratch = Scratch::new();
-    let stale_command = scratch.path("retired-install/codebase-memory-mcp");
-    let original = command_only(&in_json(&stale_command));
-    let config = scratch.write(".claude.json", &original);
-
-    let result = with_previous_managed_mcp_command(Some(&stale_command), || {
-        install_editor_mcp(BINARY, &config)
-    });
-    assert_eq!(result, AgentEdit::Ok);
-
-    let data = read(&config);
-    assert!(data.contains(BINARY));
-    assert!(!data.contains(&in_json(&stale_command)));
-
-    scratch.write(".claude.json", &original);
-    assert_eq!(remove_editor_mcp_owned(BINARY, &config), AgentEdit::Ok);
-    assert_eq!(read(&config), original);
-}
-
 // cli_editor_mcp_preserves_unrecorded_posix_absolute_entries_without_probe
 #[cfg(unix)]
 #[test]
@@ -322,68 +300,6 @@ fn junie_mcp_install_issue651() {
     assert!(!data.contains("\"codebase-memory-scout\""));
     assert!(data.contains("\"codebase-memory-analysis\""));
     assert!(data.contains("/opt/user-tool"));
-}
-
-// cli_junie_mcp_repairs_all_known_previous_aliases_atomically
-#[test]
-fn junie_mcp_repairs_all_known_previous_aliases_atomically() {
-    let scratch = Scratch::new();
-    let previous = scratch.path("retired-install/codebase-memory-mcp");
-    let escaped = in_json(&previous);
-    let original = format!(
-        "{{\"mcpServers\":{{\
-         \"codebase-memory-mcp\":{{\"command\":\"{escaped}\"}},\
-         \"codebase-memory-scout\":{{\"command\":\"{escaped}\",\
-         \"args\":[\"--tool-profile=scout\"]}},\
-         \"codebase-memory-analysis\":{{\"command\":\"{escaped}\",\
-         \"args\":[\"--tool-profile=analysis\"]}}}}}}"
-    );
-    let config = scratch.write("mcp.json", &original);
-
-    let result = with_previous_managed_mcp_command(Some(&previous), || {
-        upsert_junie_mcp(BINARY, &config)
-    });
-
-    let data = read(&config);
-    assert_eq!(result, AgentEdit::Ok);
-    assert!(!data.contains(&escaped));
-    assert!(data.contains(NAME_KEY));
-    assert!(data.contains("\"codebase-memory-scout\""));
-    assert!(data.contains("\"codebase-memory-analysis\""));
-    assert!(data.contains("--tool-profile=scout"));
-    assert!(data.contains("--tool-profile=analysis"));
-}
-
-// cli_editor_mcp_field_repairs_annotated_entry_via_previous_issue1630
-#[test]
-fn editor_mcp_field_repairs_annotated_entry_via_previous_issue1630() {
-    let scratch = Scratch::new();
-    let config = scratch.write(
-        ".claude.json",
-        "{\n\
-         \x20 // user config\n\
-         \x20 \"mcpServers\": {\n\
-         \x20   \"codebase-memory-mcp\": {\n\
-         \x20     \"command\": \"/old/place/codebase-memory-mcp\",\n\
-         \x20     \"enabled\": true,\n\
-         \x20     \"timeout\": 5\n\
-         \x20   },\n\
-         \x20 },\n\
-         }\n",
-    );
-
-    let result = with_previous_managed_mcp_command(
-        Some("/old/place/codebase-memory-mcp"),
-        || install_editor_mcp("/opt/codebase-memory-mcp", &config),
-    );
-    assert_eq!(result, AgentEdit::Ok);
-
-    let data = read(&config);
-    assert!(data.contains("\"command\": \"/opt/codebase-memory-mcp\""));
-    assert!(!data.contains("/old/place/"));
-    assert!(data.contains("\"enabled\": true"));
-    assert!(data.contains("\"timeout\": 5"));
-    assert!(data.contains("// user config"));
 }
 
 // cli_opencode_moved_entry_without_authority_refuses_issue1630

@@ -16,25 +16,21 @@ pub(in crate::install) fn installed_binary_path(home: &str) -> String {
     format!("{home}/.local/bin/{leaf}")
 }
 
-/// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR` and
-/// the binary a coordinated activation is replacing.
+/// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR`.
 pub(in crate::install) struct ClaudeEnv {
     config_dir: Option<std::ffi::OsString>,
-    previous_binary: Option<String>,
 }
 
 impl ClaudeEnv {
     pub(in crate::install) fn read() -> Self {
         Self {
             config_dir: super::env("CLAUDE_CONFIG_DIR", super::BUF_1K),
-            previous_binary: client_config::previous_managed_mcp_command(),
         }
     }
 
     pub(in crate::install) fn context(&self) -> ClaudeContext<'_> {
         ClaudeContext {
             config_dir: self.config_dir.as_deref(),
-            previous_binary: self.previous_binary.as_deref(),
         }
     }
 }
