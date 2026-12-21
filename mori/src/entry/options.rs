@@ -56,7 +56,7 @@ pub(super) fn ui_flags<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> UiFlags 
         if let Some(value) = arg.strip_prefix(b"--port=") {
             let (port, remaining) = decimal_prefix(value);
             if remaining.is_empty() && (1..65536).contains(&port) {
-                flags.port = Some(port as i32);
+                flags.port = Some(port as std::ffi::c_int);
             }
         }
     }
