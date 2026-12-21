@@ -111,7 +111,7 @@ fn register_clients(
     let mut ok = true;
     // Neither JSON nor TOML can hold a path that is not UTF-8, and the C
     // editors refused one. Its text carries a mark the JSON editor would
-    // write, so registration stops here.
+    // write, so registration stops here, in a dry run too.
     let holdable = !binary.contains('\0');
     for (client, label) in
         [(Client::Claude, "Claude Code"), (Client::Codex, "Codex")]
@@ -123,7 +123,7 @@ fn register_clients(
         let Some(config) = config else { continue };
         any = true;
         let display = config.display();
-        if dry_run {
+        if holdable && dry_run {
             writeln!(out, "  {label}: would register mori-graph in {display}")?;
         } else if holdable && backend.register(client, &config, binary) {
             writeln!(out, "  {label}: registered mori-graph in {display}")?;
@@ -313,6 +313,18 @@ mod tests {
         assert!(out.starts_with(
             b"Registering /opt/\xff/mori as the mori-graph MCP server.\n\n"
         ));
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("error: Claude Code: could not register"));
+        assert!(err.contains("error: Codex: could not register"));
+
+        // A dry run says the same: it must not promise a registration the
+        // real run refuses.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let dry = install(&[b"--dry-run"], &mut backend, &mut out, &mut err);
+        assert_eq!(dry.unwrap(), 1);
+        assert!(backend.writes.is_empty());
+        let out = String::from_utf8_lossy(&out);
+        assert!(!out.contains("would register"), "{out}");
         let err = String::from_utf8(err).unwrap();
         assert!(err.contains("error: Claude Code: could not register"));
         assert!(err.contains("error: Codex: could not register"));
