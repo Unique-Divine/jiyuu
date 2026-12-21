@@ -136,12 +136,13 @@ fn relay(
             return writeln!(err, "error: {}", spawn_error(step, error));
         }
     };
-    out.write_all(&output.stdout)?;
+    // A stdout that cannot be written must not hide the errors.
+    let wrote = out.write_all(&output.stdout);
     err.write_all(&output.stderr)?;
     if !output.status.success() {
         writeln!(err, "error: {step} failed ({})", output.status)?;
     }
-    Ok(())
+    wrote
 }
 
 fn succeeded(result: &io::Result<Output>) -> bool {
@@ -234,7 +235,6 @@ fn run(
     let after = match install_dir(&command(mise, &where_args)) {
         Ok(after) => after,
         Err(reason) => {
-            printed?;
             writeln!(
                 err,
                 "error: {reason}\n\
@@ -243,7 +243,7 @@ fn run(
                  If the version changed, stop the old daemon with:\n\n  \
                  {exe:?} daemon stop"
             )?;
-            return Ok(1);
+            return printed.map(|()| 1);
         }
     };
     if active == after {
@@ -264,13 +264,15 @@ fn run(
         return Ok(0);
     }
     let stop = command(exe, &["daemon", "stop"]);
-    printed?;
-    writeln!(
-        out,
-        "Mori upgraded from {} to {}.",
-        version(&active),
-        version(&after)
-    )?;
+    // The stdout error stays held until stderr has the way to finish.
+    let said = printed.and_then(|()| {
+        writeln!(
+            out,
+            "Mori upgraded from {} to {}.",
+            version(&active),
+            version(&after)
+        )
+    });
     if matches!(&stop, Err(error) if error.kind() == io::ErrorKind::NotFound) {
         // The new binary's `daemon stop` reaches the same daemon endpoint.
         writeln!(
@@ -280,11 +282,11 @@ fn run(
              A daemon from the old version may still be running. `mori daemon \
              stop` from the new\nversion stops it once no session uses it."
         )?;
-        return Ok(1);
+        return said.map(|()| 1);
     }
-    relay("stopping the old Mori daemon", &stop, out, err)?;
+    let relayed = relay("stopping the old Mori daemon", &stop, out, err);
     if succeeded(&stop) {
-        return Ok(0);
+        return said.and(relayed).map(|()| 0);
     }
     // A retry of `mori update` finds nothing to upgrade and cannot stop the
     // old daemon, so name the command that finishes the handoff.
@@ -293,7 +295,7 @@ fn run(
         "The upgrade completed, but the old daemon is still running. Close the\n\
          sessions that use it, then run:\n\n  {exe:?} daemon stop"
     )?;
-    Ok(1)
+    said.and(relayed).map(|()| 1)
 }
 
 #[cfg(test)]
