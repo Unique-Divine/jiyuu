@@ -385,15 +385,29 @@ fn insert(
     }
 }
 
-/// Whether the line that ends at `end` holds `//`. Joining the next line
-/// to it would turn that line into comment text. A `//` inside a string
-/// also counts, which only keeps a newline.
+/// Whether the line that ends at `end` holds `//` outside a string, such
+/// as the one in a URL. Joining the next line to it would turn that line
+/// into comment text.
 fn line_has_comment(source: &[u8], end: usize) -> bool {
     let start = source[..end]
         .iter()
         .rposition(|&byte| is_line_end(byte))
         .map_or(0, |i| i + 1);
-    source[start..end].windows(2).any(|pair| pair == b"//")
+    let line = &source[start..end];
+    let mut at = 0;
+    let mut in_string = false;
+    while at < line.len() {
+        match line[at] {
+            b'\\' if in_string => at += 1,
+            b'"' => in_string = !in_string,
+            b'/' if !in_string && line.get(at + 1) == Some(&b'/') => {
+                return true;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
 }
 
 fn leading_whitespace(source: &[u8], token: usize) -> usize {

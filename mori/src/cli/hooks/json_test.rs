@@ -340,6 +340,17 @@ fn remove_keeps_the_line_break_after_a_line_comment() {
             "{comment}"
         );
     }
+    // A `//` inside a string, as in a URL, is no comment: the line below
+    // it goes whole and no empty line stays.
+    let url = "{\"hooks\": [{\"type\": \"command\", \
+               \"command\": \"curl http://x\"}]}";
+    let document = |entries: &str| {
+        format!("{{\"hooks\": {{\"PreToolUse\": [\n  {entries}\n]}}}}\n")
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{url},\n  {OURS}"))),
+        (Ok(()), document(url))
+    );
 }
 
 // A comment may end in a lone CR. `Node` once read on to the LF and took
