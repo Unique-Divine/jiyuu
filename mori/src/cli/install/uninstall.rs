@@ -7,7 +7,8 @@ use std::path::Path;
 use super::activation::activate;
 use super::args::{self, Uninstall};
 use super::engine::{
-    Engine, append_path, cache_dir, emit, home_path, normalize_path, say, shown,
+    Engine, UNOWNED_BINARY, append_path, cache_dir, emit, home_path,
+    normalize_path, say, shown,
 };
 use super::indexes;
 use super::prompt::Prompt;
@@ -122,12 +123,12 @@ fn uninstall_activate(
         dry_run,
         ..
     } = *activation;
-    // The editors match the binary path as text. With a byte that is not
-    // UTF-8 marked, it owns no entry: no config file can hold such a path.
+    // No config file can hold a binary path that is not UTF-8, so such a
+    // binary owns no entry.
     engine.uninstall_agent_configs(
         &activation.agents,
         home,
-        &shown(bin_path).to_string(),
+        bin_path.to_str().unwrap_or(UNOWNED_BINARY),
         dry_run,
     );
 

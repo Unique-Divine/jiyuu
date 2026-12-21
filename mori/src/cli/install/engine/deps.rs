@@ -388,7 +388,7 @@ pub(in crate::install) fn json_like_add_unique_string(
     key: &str,
     value: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    // The C editor refuses a string that is not UTF-8, on add and remove.
+    // JSON cannot hold a string that is not UTF-8.
     let Some(value) = value.as_ref().to_str() else {
         return -1;
     };
@@ -414,9 +414,9 @@ pub(in crate::install) fn json_like_remove_string(
     key: &str,
     value: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    // The C editor refuses a string that is not UTF-8, on add and remove.
+    // No file holds a string that is not UTF-8: nothing to remove.
     let Some(value) = value.as_ref().to_str() else {
-        return -1;
+        return 0;
     };
     let Ok(file) =
         std::ffi::CString::new(file.as_ref().as_os_str().as_encoded_bytes())
@@ -454,7 +454,7 @@ pub(in crate::install) fn yaml_upsert_string_list_item(
     key: &str,
     item: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    // The C editor refuses an item that is not UTF-8, on add and remove.
+    // YAML cannot hold an item that is not UTF-8.
     let Some(item) = item.as_ref().to_str() else {
         return -1;
     };
@@ -467,9 +467,9 @@ pub(in crate::install) fn yaml_remove_string_list_item(
     key: &str,
     item: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> i32 {
-    // The C editor refuses an item that is not UTF-8, on add and remove.
+    // No file holds an item that is not UTF-8: nothing to remove.
     let Some(item) = item.as_ref().to_str() else {
-        return -1;
+        return 0;
     };
     yaml_string_list_item(path.as_ref(), key, item, true)
 }

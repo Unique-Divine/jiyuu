@@ -473,8 +473,12 @@ fn a_home_that_is_not_utf8_installs_and_uninstalls() {
     isolated(&[], |scratch| {
         let home = std::path::Path::new(scratch)
             .join(std::ffi::OsStr::from_bytes(b"home-\xff"));
-        std::fs::create_dir_all(home.join(".cursor")).unwrap();
         std::fs::create_dir_all(home.join(".qoder")).unwrap();
+        // A server of the user's own, so cleanup has a file to restore.
+        const SEED: &str = "{\n  \"mcpServers\": {\n    \"keep\": \
+                            {\"command\": \"x\"}\n  }\n}\n";
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(home.join(".cursor/mcp.json"), SEED).unwrap();
         let fallback = format!("{scratch}/.cursor");
         write(&format!("{fallback}/mcp.json"), "{}\n");
         let before = tree(std::path::Path::new(&fallback));
@@ -495,15 +499,86 @@ fn a_home_that_is_not_utf8_installs_and_uninstalls() {
         assert!(text(&cursor).contains(binary));
         assert!(text(&qoder).contains(binary));
         assert!(!pass.out.contains("unresolved"), "{}", pass.out);
+        let qoder_installed = std::fs::read(&qoder).unwrap();
 
         // Qoder's cleanup looks for the binary under the home it was
-        // given. That path is not UTF-8, which neither a hook command nor
-        // JSON can hold, so its two edits are refused, as in C.
+        // given. No file can hold that path, so nothing in Qoder's file is
+        // its own: the file stays byte for byte and no error is recorded.
+        // The reference C recorded errors here and exited 1.
         let pass = uninstall(&home, binary, false);
-        assert_eq!(pass.errors, 2, "{}{}", pass.out, pass.err);
-        assert_eq!(pass.err.matches("agent=Qoder CLI").count(), 2);
-        assert!(!text(&cursor).contains(binary));
+        assert_eq!(pass.errors, 0, "{}{}", pass.out, pass.err);
+        assert_eq!(pass.err, "", "{}", pass.out);
+        assert_eq!(std::fs::read(&qoder).unwrap(), qoder_installed);
+        assert_eq!(text(&cursor), SEED);
         assert_eq!(tree(std::path::Path::new(&fallback)), before);
+    });
+}
+
+// The same home with nothing of ours in it: every client's cleanup finds
+// nothing, changes nothing and records no error.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_home_that_is_not_utf8_with_nothing_of_ours_uninstalls_clean() {
+    use std::os::unix::ffi::OsStrExt;
+    isolated(&[], |scratch| {
+        let home = std::path::Path::new(scratch)
+            .join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+        for (file, text) in [
+            (".claude/settings.json", "{}\n"),
+            (
+                ".claude/hooks/cbm-code-discovery-gate",
+                "#!/bin/sh\n# mine\n",
+            ),
+            (".codex/config.toml", "model = \"x\"\n"),
+            (".qoder/settings.json", "{}\n"),
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let before = tree(&home);
+        // What `mori uninstall` passes for a binary under such a home.
+        let binary = crate::install::engine::UNOWNED_BINARY;
+
+        let pass = uninstall(&home, binary, false);
+        assert_eq!(pass.errors, 0, "{}{}", pass.out, pass.err);
+        assert_eq!(pass.err, "", "{}", pass.out);
+        assert_eq!(tree(&home), before);
+    });
+}
+
+// A step's line is taken before the profile steps that follow it, so a
+// profile that cannot be removed does not turn "removed" into "could not
+// remove" for the config that was cleaned.
+#[cfg(unix)]
+#[test]
+fn a_profile_that_cannot_be_removed_leaves_the_config_line_true() {
+    isolated(&[], |home| {
+        std::fs::create_dir_all(format!("{home}/.gemini")).unwrap();
+        let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+        let pass = install(home, binary, false, false);
+        assert!(pass.ok, "{}{}", pass.out, pass.err);
+        // The editors do not follow a link, so this profile stays.
+        let agents = std::path::PathBuf::from(format!("{home}/.gemini/agents"));
+        let profile = std::fs::read_dir(&agents)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .min()
+            .unwrap();
+        let target = format!("{home}/profile.md");
+        std::fs::rename(&profile, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &profile).unwrap();
+
+        let pass = uninstall(home, binary, false);
+        assert_eq!(pass.errors, 1, "{}{}", pass.out, pass.err);
+        assert!(pass.err.contains("op=agent_uninstall"), "{}", pass.err);
+        assert!(
+            pass.out.contains(
+                "Gemini CLI: removed MCP config + hooks + instructions\n"
+            ),
+            "{}",
+            pass.out
+        );
     });
 }
 

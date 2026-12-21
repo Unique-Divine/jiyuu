@@ -9,7 +9,7 @@ use crate::clients::{
 };
 use crate::hooks;
 use crate::install::engine::append_path;
-use crate::install::engine::shared::{Before, installed_binary_path};
+use crate::install::engine::shared::{Before, owned_binary_text};
 use crate::install::engine::{Engine, say};
 
 impl Engine<'_> {
@@ -381,7 +381,7 @@ impl Engine<'_> {
     ) {
         let home = registry.home.as_path();
         let options = registry.options();
-        let binary_path = installed_binary_path(home);
+        let binary_path = owned_binary_text(home);
         let binary_path = binary_path.as_str();
         for profile in (0..agent_client_count()).filter_map(agent_client_at) {
             if !agent_client_cleanup_candidate(profile.id, &options) {

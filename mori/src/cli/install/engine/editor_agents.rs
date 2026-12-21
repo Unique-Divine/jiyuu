@@ -1,7 +1,7 @@
 //! Editor agents: Zed, KiloCode, VS Code, Cursor, Windsurf, OpenClaw, Kiro
 //! and Junie.
 
-use super::shared::{Before, installed_binary_path};
+use super::shared::{Before, owned_binary_text};
 use super::{
     DIR_MODE, Engine, ProfileSet, file_exists, home_path, prepare_config_parent,
     say,
@@ -536,7 +536,7 @@ impl Engine<'_> {
         home: &std::path::Path,
         dry_run: bool,
     ) {
-        let installed_binary = installed_binary_path(home);
+        let installed_binary = owned_binary_text(home);
         if agents.zed
             && let Some(config_dir) =
                 self.addressable(true, "Zed", zed_config_path(home))

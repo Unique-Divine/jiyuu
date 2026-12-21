@@ -217,7 +217,7 @@ fn lines_and_error_reports_print_a_path_byte_for_byte() {
     engine.record_error(true, "Codex", "mcp_uninstall", odd);
     engine.record_error(true, "Codex", "mcp_uninstall", "/absent/cod\u{fffd}x");
     engine.failures_report(false);
-    say!(engine, "  mcp: {}", shown(odd));
+    say!(engine, "  mcp: {}", crate::config_text_edit::shown(odd));
     assert_eq!(out, b"  mcp: /absent/cod\xffx\n");
     let has = |needle: &[u8]| err.windows(needle.len()).any(|at| at == needle);
     assert!(err.starts_with(
@@ -230,7 +230,8 @@ fn lines_and_error_reports_print_a_path_byte_for_byte() {
     ));
 }
 
-// The C editors refused a string that is not UTF-8, on add and on remove.
+// Neither JSON nor YAML can hold a string that is not UTF-8: an add is
+// refused, and a removal has nothing to remove.
 #[cfg(unix)]
 #[test]
 fn list_edits_refuse_a_value_that_is_not_utf8() {
@@ -246,9 +247,9 @@ fn list_edits_refuse_a_value_that_is_not_utf8() {
     std::fs::write(&json, "{}\n").unwrap();
     std::fs::write(&yaml, "read: []\n").unwrap();
     assert_eq!(json_like_add_unique_string(&json, "paths", odd), -1);
-    assert_eq!(json_like_remove_string(&json, "paths", odd), -1);
+    assert_eq!(json_like_remove_string(&json, "paths", odd), 0);
     assert_eq!(yaml_upsert_string_list_item(&yaml, "read", odd), -1);
-    assert_eq!(yaml_remove_string_list_item(&yaml, "read", odd), -1);
+    assert_eq!(yaml_remove_string_list_item(&yaml, "read", odd), 0);
     assert_eq!(std::fs::read_to_string(&json).unwrap(), "{}\n");
     assert_eq!(std::fs::read_to_string(&yaml).unwrap(), "read: []\n");
 

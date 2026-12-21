@@ -32,6 +32,19 @@ fn editor_mcp_install() {
     assert!(data.contains(BINARY));
 }
 
+// Removing our entry gives back the file the user had.
+#[test]
+fn editor_mcp_removal_restores_the_file() {
+    let scratch = Scratch::new();
+    let seed = "{\n  \"mcpServers\": {\n    \"keep\": {\"command\": \"x\"}\n  \
+                }\n}\n";
+    let config = scratch.write(".cursor/mcp.json", seed);
+    assert_eq!(install_editor_mcp(BINARY, &config), AgentEdit::Ok);
+    assert!(read(&config).contains(BINARY));
+    assert_eq!(remove_editor_mcp_owned_path(BINARY, &config), AgentEdit::Ok);
+    assert_eq!(read(&config), seed);
+}
+
 // cli_editor_mcp_idempotent
 #[test]
 fn editor_mcp_idempotent() {
@@ -994,7 +1007,8 @@ fn json_client_edit_preserves_non_utf8_path_bytes() {
     assert!(!std::fs::read_to_string(&path).unwrap().contains(BINARY));
 }
 
-// The C editor refused a string that is not UTF-8.
+// JSON cannot hold a string that is not UTF-8: an add is refused, and a
+// removal has nothing to remove.
 #[cfg(unix)]
 #[test]
 fn crush_context_refuses_a_path_that_is_not_utf8() {
@@ -1004,6 +1018,6 @@ fn crush_context_refuses_a_path_that_is_not_utf8() {
     let odd =
         std::path::Path::new(std::ffi::OsStr::from_bytes(b"/h/\xff/notes.md"));
     assert_eq!(upsert_crush_context_path(&config, odd), AgentEdit::Error);
-    assert_eq!(remove_crush_context_path(&config, odd), AgentEdit::Error);
+    assert_eq!(remove_crush_context_path(&config, odd), AgentEdit::Ok);
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "{}\n");
 }

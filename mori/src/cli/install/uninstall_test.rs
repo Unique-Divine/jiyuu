@@ -326,8 +326,10 @@ fn run_bytes(args: &[&[u8]]) -> (i32, Vec<u8>, String) {
     (status, out, String::from_utf8_lossy(&err).into_owned())
 }
 
-// C took HOME as bytes. A home that is not UTF-8 loses its binary like any
-// other, and the installation in the scratch home beside it stays whole.
+// A home that is not UTF-8 loses its binary like any other and the run
+// exits 0, and the installation in the scratch home beside it stays whole.
+// The reference C removed the binary too, then exited 1: its text editors
+// refused every path that is not UTF-8.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_home_that_is_not_utf8_is_uninstalled() {

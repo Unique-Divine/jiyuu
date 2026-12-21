@@ -87,6 +87,27 @@ pub(crate) fn marked_text(bytes: &[u8]) -> String {
     text
 }
 
+/// A path that is not UTF-8 as [`shown`] prints it, from at most `max` of
+/// its bytes. The cut is made before the marks are written, so it never
+/// falls inside one and a mark does not count three times.
+pub(crate) fn shown_within(path: &Path, max: usize) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        marked_text(&bytes[..bytes.len().min(max)])
+    }
+    #[cfg(not(unix))]
+    {
+        let text = path.display().to_string();
+        let mut end = text.len().min(max);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    }
+}
+
 /// The bytes of formatted text, with every [`Shown`] mark turned back into
 /// the path byte it stands for.
 pub(crate) fn marked_bytes(text: &str) -> std::borrow::Cow<'_, [u8]> {
@@ -100,6 +121,7 @@ pub(crate) fn marked_bytes(text: &str) -> std::borrow::Cow<'_, [u8]> {
         let byte = (first == 0)
             .then(|| tail.get(..2))
             .flatten()
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
             .and_then(|hex| std::str::from_utf8(hex).ok())
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         match byte {

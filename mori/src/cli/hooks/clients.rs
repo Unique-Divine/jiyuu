@@ -11,7 +11,6 @@ use super::json::{
     HookRemove, HookUpsert, remove_hooks_json, upsert_hooks_json,
 };
 use super::{BUF_8K, HookResult, fit};
-use crate::config_text_edit::shown;
 
 #[path = "clients_file.rs"]
 mod file;
@@ -643,8 +642,8 @@ pub fn remove_factory_hooks(
 }
 
 /// A script path as the command a settings file holds. JSON cannot hold a
-/// path that is not UTF-8, so the C write failed for one. A removal looks
-/// for the marked text instead, which no file holds.
+/// path that is not UTF-8, so the write fails for one, and a removal has
+/// nothing to look for.
 fn embedded(path: &(impl AsRef<std::path::Path> + ?Sized)) -> HookResult<&str> {
     path.as_ref().to_str().ok_or(super::HookError)
 }
@@ -668,12 +667,12 @@ pub fn remove_augment_session_hook(
     settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
-    remove(
-        settings_path,
-        "SessionStart",
-        None,
-        &shown(script_path).to_string(),
-    )
+    match script_path.as_ref().to_str() {
+        Some(script_path) => {
+            remove(settings_path, "SessionStart", None, script_path)
+        }
+        None => Ok(()),
+    }
 }
 
 /// Augment runs the coverage adapter script after its `view` tool.
@@ -695,12 +694,12 @@ pub fn remove_augment_coverage_hook(
     settings_path: &(impl AsRef<std::ffi::OsStr> + ?Sized),
     script_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> HookResult {
-    remove(
-        settings_path,
-        "PostToolUse",
-        Some("view"),
-        &shown(script_path).to_string(),
-    )
+    match script_path.as_ref().to_str() {
+        Some(script_path) => {
+            remove(settings_path, "PostToolUse", Some("view"), script_path)
+        }
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

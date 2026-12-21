@@ -714,7 +714,7 @@ pub fn upsert_crush_context_path(
     config_path: impl AsRef<OsStr>,
     context_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> AgentEdit {
-    // The editor refuses a string that is not UTF-8, as the C one did.
+    // JSON cannot hold a string that is not UTF-8.
     let Some(context_path) = context_path.as_ref().to_str() else {
         return AgentEdit::Error;
     };
@@ -732,9 +732,9 @@ pub fn remove_crush_context_path(
     config_path: impl AsRef<OsStr>,
     context_path: &(impl AsRef<std::path::Path> + ?Sized),
 ) -> AgentEdit {
-    // The editor refuses a string that is not UTF-8, as the C one did.
+    // No file holds a string that is not UTF-8: nothing to remove.
     let Some(context_path) = context_path.as_ref().to_str() else {
-        return AgentEdit::Error;
+        return AgentEdit::Ok;
     };
     edit_string_list(
         config_path.as_ref(),

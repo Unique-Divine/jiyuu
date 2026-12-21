@@ -1,7 +1,7 @@
 //! The command-line agents: Codex, Gemini CLI, OpenCode, Antigravity and
 //! Aider.
 
-use super::shared::{Before, installed_binary_path};
+use super::shared::{Before, owned_binary_text};
 use super::{
     DIR_MODE, Engine, ProfileSet, file_exists, say, text_remove_managed_block,
 };
@@ -560,7 +560,7 @@ impl Engine<'_> {
         home: &std::path::Path,
         dry_run: bool,
     ) {
-        let installed_binary = installed_binary_path(home);
+        let installed_binary = owned_binary_text(home);
         let cp = append_path(home, ".gemini/settings.json");
         let ip = append_path(home, ".gemini/GEMINI.md");
         let ap = append_path(home, ".gemini/agents/codebase-memory.md");
@@ -652,7 +652,7 @@ impl Engine<'_> {
             dry_run,
             "managed activation pointer",
         );
-        let installed_binary = installed_binary_path(home);
+        let installed_binary = owned_binary_text(home);
         let hook_command = hooks::build_augment_command(&installed_binary).ok();
         let hook_command_windows = hook_command.as_ref().and_then(|_| {
             hooks::build_augment_command_windows(&installed_binary).ok()

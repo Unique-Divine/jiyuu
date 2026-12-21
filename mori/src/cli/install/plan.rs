@@ -52,15 +52,19 @@ impl Plan {
         hooks: bool,
         agent: &str,
         kind: &str,
-        path: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
     ) {
-        if path.is_empty() || (!hooks && kind == "hook") {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() || (!hooks && kind == "hook") {
             return;
         }
         self.entries.push(Entry {
             agent: truncate(agent, 31),
             kind: truncate(kind, 31),
-            path: truncate(path, 1023),
+            path: match path.to_str() {
+                Some(path) => truncate(path, 1023),
+                None => crate::config_text_edit::shown_within(path, 1023),
+            },
         });
     }
 
@@ -161,7 +165,14 @@ mod tests {
     #[test]
     fn a_path_byte_that_is_not_utf8_has_its_own_escape() {
         let mut plan = Plan::default();
-        plan.record(false, "Codex", "mcp_config", "/h/cod\0ffx/config.toml");
+        #[cfg(unix)]
+        let odd = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"/h/cod\xffx/config.toml")
+        };
+        #[cfg(not(unix))]
+        let odd = "/h/cod\0ffx/config.toml";
+        plan.record(false, "Codex", "mcp_config", odd);
         plan.record(false, "Codex", "mcp_config", "/h/cod\u{fffd}x/config.toml");
         let json = plan.json(&[]).unwrap();
         assert!(json.contains(r#""/h/cod\u0000ffx/config.toml""#), "{json}");
@@ -174,5 +185,34 @@ mod tests {
                 "/h/cod\u{fffd}x/config.toml"
             ])
         );
+    }
+
+    // The receipt keeps 1023 bytes of a path. A mark is three bytes of
+    // text for one path byte, and the cut must count the path byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_path_that_is_not_utf8_is_cut_by_its_own_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut bytes = vec![b'/'];
+        bytes.extend(std::iter::repeat_n(0xff, 1021));
+        bytes.extend(b"name.toml");
+        let mut plan = Plan::default();
+        plan.record(
+            false,
+            "Codex",
+            "mcp_config",
+            std::ffi::OsStr::from_bytes(&bytes),
+        );
+        let path = &plan.entries[0].path;
+        assert_eq!(*path, format!("/{}n", "\0ff".repeat(1021)));
+        assert_eq!(
+            &*crate::config_text_edit::marked_bytes(path),
+            &bytes[..1023]
+        );
+
+        // A UTF-8 path is cut as before.
+        let mut plan = Plan::default();
+        plan.record(false, "Codex", "mcp_config", &"p".repeat(2000));
+        assert_eq!(plan.entries[0].path, "p".repeat(1023));
     }
 }

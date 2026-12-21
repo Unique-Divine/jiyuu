@@ -36,6 +36,8 @@ pub(super) use deps::*;
 #[cfg(feature = "native-engine-abi")]
 pub(super) use selection::{CLIENT_TOKENS, CLIENTS};
 #[cfg(feature = "native-engine-abi")]
+pub(super) use shared::UNOWNED_BINARY;
+#[cfg(feature = "native-engine-abi")]
 pub(super) use tiered::ProfileSet;
 
 /// Print one line to the run's stdout, like the C `printf`.
@@ -130,7 +132,7 @@ impl<'a> Engine<'a> {
         path: &(impl AsRef<std::path::Path> + ?Sized),
     ) {
         if let Some(plan) = &mut self.plan {
-            plan.record(self.hooks, agent, kind, &shown(path).to_string());
+            plan.record(self.hooks, agent, kind, path);
         }
     }
 
@@ -189,9 +191,9 @@ impl<'a> Engine<'a> {
         } else {
             self.install_errors += 1;
         }
-        let path = path.as_ref();
-        let detail = describe_target(path);
-        let path = shown(path).to_string();
+        let native = path.as_ref();
+        let detail = describe_target(native);
+        let path = shown(native).to_string();
         let reason = reason.unwrap_or("");
         let shown_reason = if reason.is_empty() {
             String::new()
@@ -209,7 +211,12 @@ impl<'a> Engine<'a> {
             self.failures.push(Failure {
                 agent: cut(agent, 64),
                 operation: cut(operation, 48),
-                path: cut(&path, BUF_1K),
+                path: match native.to_str() {
+                    Some(path) => cut(path, BUF_1K),
+                    None => {
+                        crate::config_text_edit::shown_within(native, BUF_1K - 1)
+                    }
+                },
                 reason: cut(reason, 160),
                 detail,
             });

@@ -3,26 +3,40 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    Engine, append_path, deps::home_path, say, shown, text_remove_owned_document,
+    Engine, append_path, deps::home_path, say, text_remove_owned_document,
 };
 use crate::client_config::{self, AgentEdit, McpEditFn};
 use crate::hooks::{self, ClaudeContext};
 
 /// `cbm_agent_installed_binary_path`: where older installs put the binary.
-///
-/// The editors take it as text, so a byte that is not UTF-8 is marked as
-/// [`shown`] marks it. No config file holds the mark, so such a path owns
-/// no entry. The C editors refused it: JSON, TOML, YAML and the owned text
-/// documents cannot hold a path that is not UTF-8.
+/// `None` when that path is not UTF-8.
 pub(in crate::install) fn installed_binary_path(
     home: &std::path::Path,
-) -> String {
+) -> Option<String> {
     let leaf = if cfg!(windows) {
         "codebase-memory-mcp.exe"
     } else {
         "codebase-memory-mcp"
     };
-    shown(&append_path(home, &format!(".local/bin/{leaf}"))).to_string()
+    append_path(home, &format!(".local/bin/{leaf}"))
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+/// The binary a removal looks for when the real path is not UTF-8. JSON,
+/// TOML, YAML and the owned text documents cannot hold such a path, so no
+/// entry or script on disk is ours and there is nothing to remove. This
+/// text passes the editors' checks and names no binary an install wrote,
+/// so every removal finds nothing and reports no error. The reference C
+/// reported an error for each such step and exited 1.
+pub(in crate::install) const UNOWNED_BINARY: &str =
+    "codebase-memory-mcp at a path that is not UTF-8";
+
+/// The text removals compare with: the installed binary, or the text that
+/// owns nothing.
+pub(in crate::install) fn owned_binary_text(home: &std::path::Path) -> String {
+    installed_binary_path(home).unwrap_or_else(|| UNOWNED_BINARY.to_owned())
 }
 
 /// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR`.
@@ -168,7 +182,7 @@ impl Engine<'_> {
         } else {
             // The C reads the process home here, not the home it was given.
             let binary_path =
-                installed_binary_path(&home_path().unwrap_or_default());
+                owned_binary_text(&home_path().unwrap_or_default());
             remove_mcp(&binary_path, config_path)
         };
         match edit {

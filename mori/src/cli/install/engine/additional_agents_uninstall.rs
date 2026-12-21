@@ -1,6 +1,6 @@
 //! The uninstall block of the same agents.
 
-use super::super::shared::{Before, installed_binary_path, removed_word};
+use super::super::shared::{Before, owned_binary_text, removed_word};
 use super::super::{Engine, file_exists, say};
 use super::{profiles, profiles_path};
 use crate::client_config::{
@@ -36,7 +36,7 @@ impl Engine<'_> {
             &config_dir,
             "agents/codebase-memory.agent.md",
         );
-        let binary_path = installed_binary_path(home);
+        let binary_path = owned_binary_text(home);
         let before = Before::read(self.uninstall_errors, [&hook_path]);
         if !dry_run
             && client_config::remove_copilot_hooks_path(&hook_path, &binary_path)
@@ -77,7 +77,7 @@ impl Engine<'_> {
         home: &std::path::Path,
         dry_run: bool,
     ) {
-        let installed_binary = installed_binary_path(home);
+        let installed_binary = owned_binary_text(home);
         if agents.hermes
             && let Some(hermes_home) =
                 self.addressable(true, "Hermes", hermes_config_path(home))
@@ -86,7 +86,7 @@ impl Engine<'_> {
                 crate::install::engine::append_path(&hermes_home, "config.yaml");
             let skills_dir =
                 crate::install::engine::append_path(&hermes_home, "skills");
-            let binary_path = installed_binary_path(home);
+            let binary_path = owned_binary_text(home);
             let before = Before::read(self.uninstall_errors, [&cp]);
             let hook_result = if dry_run {
                 Ok(hooks::Ownership::Owned)
@@ -169,7 +169,7 @@ impl Engine<'_> {
             );
             // The scripts are matched against a rebuild from the exact path
             // the install embedded.
-            let binary_path = installed_binary_path(home);
+            let binary_path = owned_binary_text(home);
             self.uninstall_agent_mcp_instr(
                 LABEL,
                 &cp,
