@@ -2,14 +2,12 @@
 //! the installer functions the C tests still call.
 
 use std::ffi::{CStr, c_char, c_int};
-use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::io::Write;
 use std::sync::Mutex;
 
 use super::commands::{self, System};
-use super::engine::{CLIENT_TOKENS, CLIENTS, Engine, cache_dir};
-use super::prompt::Prompt;
-use super::{indexes, mori_mcp, uninstall};
+use super::engine::{CLIENT_TOKENS, CLIENTS, Engine};
+use super::{mori_mcp, uninstall};
 use crate::clients::{DetectedAgents, agent_client_by_stable_id};
 
 /// `g_client_selection`, set by the C tests.
@@ -190,43 +188,6 @@ pub unsafe extern "C" fn cbm_install_mori_codex_mcp(
         }
         _ => -1,
     }
-}
-
-/// Returns 0 when the user cancelled, 1 to go on. The home argument is
-/// unused: the cache directory comes from the environment, as in C.
-#[unsafe(no_mangle)]
-pub extern "C" fn cbm_install_handle_existing_indexes(
-    _home: *const c_char,
-    reset: bool,
-    dry_run: bool,
-) -> c_int {
-    on_streams(|mut out, err| {
-        let cache = cache_dir();
-        let cache = cache.as_deref().map(Path::new);
-        let terminal = std::io::stdin().is_terminal();
-        let mut asked_err = Vec::new();
-        let (proceed, delete) = indexes::prepare_install(
-            cache,
-            reset,
-            dry_run,
-            &mut out,
-            |question, mut out| {
-                Prompt::default().ask(
-                    question,
-                    terminal,
-                    &mut std::io::stdin().lock(),
-                    &mut out,
-                    &mut asked_err,
-                )
-            },
-        );
-        let _ = err.write_all(&asked_err);
-        if proceed && delete {
-            let removed = indexes::remove(cache);
-            let _ = writeln!(out, "Removed {removed} index(es).\n");
-        }
-        i32::from(proceed)
-    })
 }
 
 /// # Safety

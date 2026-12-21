@@ -16,9 +16,7 @@ This guard asserts the replacement contract on real native Windows:
 * ``update`` exits 0 and prints the exact install.ps1 command.
 * ``update`` NEVER replaces the running image in-process — the executable's
   bytes are unchanged, and no launcher/payload sibling appears next to it.
-* ``update`` refuses to reach the network first: it hands off before it
-  consults CBM_DOWNLOAD_URL, so it stays fast even when that URL is a black
-  hole.
+* ``update`` hands off without reaching the network.
 * ``update`` does not disturb an already-open MCP/daemon session.
 
 A regression here means the in-process self-update and removed launcher stub
@@ -107,10 +105,6 @@ def assert_update_hands_off_to_install_script(source, env, work):
     binary = copy_binary(source, work / "update-handoff")
     before = sha256_file(binary)
     command_env = dict(env)
-    # If the handoff regresses into a real in-process update, keep its
-    # unintended network path deterministic and fast: a correct implementation
-    # never consults this URL.
-    command_env["CBM_DOWNLOAD_URL"] = "https://127.0.0.1:1"
 
     # Warm the freshly-copied cold binary first: first-touch antivirus scanning
     # of the just-written image inflates process load time, and the handoff
@@ -164,7 +158,6 @@ def assert_update_does_not_drain_active_session(source, env, cache, work):
 
         command = copy_binary(source, work / "update-session-command")
         command_env = dict(env)
-        command_env["CBM_DOWNLOAD_URL"] = "https://127.0.0.1:1"
         result = run([command, "update", "--yes"], command_env, timeout=20)
         require(
             result.returncode == 0,
