@@ -140,28 +140,28 @@ esac
             fs::set_permissions(file, fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
-        for (mode, expected, stopped) in [
-            ("upgrade", 0, true),
-            ("profile", 0, true),
-            ("pin", 0, false),
-            ("dry", 0, false),
-            ("dry-outside", 1, false),
-            ("fail", 1, false),
-            ("quiet-fail", 1, false),
-            ("outside", 1, false),
-            ("where-fail", 1, false),
-            ("where-quiet", 1, false),
-            ("where-relative", 1, false),
-            ("where-empty", 1, false),
-            ("where-missing", 1, false),
-            ("where-spawn", 1, false),
-            ("where-absent", 1, false),
-            ("upgrade-spawn", 1, false),
-            ("bad-after", 1, false),
-            ("after-spawn", 1, false),
-            ("stop-fail", 1, true),
-            ("stop-spawn", 1, false),
-            ("stop-gone", 1, false),
+        for (mode, expected, stopped, expected_calls) in [
+            ("upgrade", 0, true, "where upgrade where daemon"),
+            ("profile", 0, true, "where upgrade where daemon"),
+            ("pin", 0, false, "where upgrade where"),
+            ("dry", 0, false, "where"),
+            ("dry-outside", 1, false, "where"),
+            ("fail", 1, false, "where upgrade"),
+            ("quiet-fail", 1, false, "where upgrade"),
+            ("outside", 1, false, "where"),
+            ("where-fail", 1, false, "where"),
+            ("where-quiet", 1, false, "where"),
+            ("where-relative", 1, false, "where"),
+            ("where-empty", 1, false, "where"),
+            ("where-missing", 1, false, "where"),
+            ("where-spawn", 1, false, "where"),
+            ("where-absent", 1, false, "where"),
+            ("upgrade-spawn", 1, false, "where upgrade"),
+            ("bad-after", 1, false, "where upgrade where"),
+            ("after-spawn", 1, false, "where upgrade where"),
+            ("stop-fail", 1, true, "where upgrade where daemon"),
+            ("stop-spawn", 1, false, "where upgrade where daemon"),
+            ("stop-gone", 1, false, "where upgrade where daemon"),
         ] {
             fs::write(home.join("active"), "1.0\n").unwrap();
             let _ = fs::remove_file(home.join("stopped"));
@@ -178,17 +178,13 @@ esac
                 "profile" => &[b"--profile", b"update"],
                 _ => &[b"update"],
             };
-            let mut where_calls = 0;
+            let mut calls = Vec::new();
             let status = run(
                 args,
                 Some(running),
                 Some(&home),
                 |program, args| {
-                    if args[0] == "where" {
-                        where_calls += 1;
-                    } else {
-                        assert!(!mode.starts_with("dry"), "{mode} ran {args:?}");
-                    }
+                    calls.push(args[0].to_owned());
                     if mode == "where-absent"
                         || (mode == "stop-gone" && args[0] == "daemon")
                     {
@@ -196,7 +192,7 @@ esac
                     }
                     if (mode == "where-spawn" && args[0] == "where")
                         || (mode == "upgrade-spawn" && args[0] == "upgrade")
-                        || (mode == "after-spawn" && where_calls == 2)
+                        || (mode == "after-spawn" && calls.len() == 3)
                         || (mode == "stop-spawn" && args[0] == "daemon")
                     {
                         return Err(io::Error::other("fake spawn failure"));
@@ -221,6 +217,8 @@ esac
                 "{mode}: {}",
                 String::from_utf8_lossy(&err)
             );
+            // Every command the run started, in order, and nothing more.
+            assert_eq!(calls.join(" "), expected_calls, "{mode}");
             assert_eq!(home.join("stopped").exists(), stopped);
             if stopped {
                 assert_eq!(
@@ -315,9 +313,10 @@ esac
                 Ok(())
             }
         }
-        for mode in ["upgrade", "loud"] {
+        for mode in ["upgrade", "loud", "stop-fail"] {
             fs::write(home.join("active"), "1.0\n").unwrap();
             let _ = fs::remove_file(home.join("stopped"));
+            let mut err = Vec::new();
             let result = run(
                 &[b"update"],
                 Some(&exe),
@@ -332,10 +331,17 @@ esac
                         .output()
                 },
                 &mut Broken,
-                &mut Vec::new(),
+                &mut err,
             );
             assert_eq!(result.unwrap_err().to_string(), "closed", "{mode}");
             assert!(home.join("stopped").exists(), "{mode}");
+            // Stderr still names the way to finish a refused stop.
+            let err = String::from_utf8(err).unwrap();
+            assert_eq!(
+                err.contains(&format!("\n  {exe:?} daemon stop\n")),
+                mode == "stop-fail",
+                "{mode}: {err}"
+            );
         }
     }
     fs::remove_dir_all(scratch).unwrap();
