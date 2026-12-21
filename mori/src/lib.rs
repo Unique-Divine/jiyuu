@@ -1274,7 +1274,9 @@ mod r_imports;
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 
-#[cfg(feature = "native-engine-abi")]
+// Its callers need the C program. The pure test build runs its tests alone.
+#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
 #[cfg(any(feature = "native-engine-abi", test))]

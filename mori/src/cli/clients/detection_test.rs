@@ -383,7 +383,8 @@ fn cli_grok_respects_grok_home() {
 
 /// The C used a variable's bytes as they were, so a Unix directory whose name
 /// is not UTF-8 resolves and is detected; the `String` API cannot name it.
-#[cfg(unix)]
+/// APFS refuses to create such a name, so macOS cannot stage the fixture.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
     use crate::clients::path_search::with_test_env_bytes;

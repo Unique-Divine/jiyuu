@@ -5,15 +5,19 @@
 //! environment: `ClaudeContext` carries the two values the C read from
 //! process state.
 
-// Removed when the entry switches to Rust.
-#![allow(dead_code, unused_imports)]
+// A build without the C program compiles out the install engine, the only
+// caller of much of this module, so dead code is checked in builds with
+// feature `native-engine-abi` only.
+#![cfg_attr(
+    not(feature = "native-engine-abi"),
+    allow(dead_code, unused_imports)
+)]
 
 mod claude;
 mod clients;
 mod command;
 mod json;
-mod node;
-pub(crate) use node::Node;
+pub(crate) mod node;
 mod quote;
 mod scripts;
 #[cfg(test)]
@@ -22,7 +26,6 @@ mod test_support;
 pub use claude::*;
 pub use clients::*;
 pub use command::*;
-pub use json::{HookRemove, HookUpsert, remove_hooks_json, upsert_hooks_json};
 pub use quote::{powershell_quote_word, shell_quote_word};
 pub use scripts::*;
 
@@ -53,7 +56,6 @@ pub struct ClaudeContext<'a> {
 /// C buffer sizes. A string must be shorter than its buffer or the C failed.
 pub(crate) const BUF_1K: usize = 1024;
 pub(crate) const BUF_8K: usize = 8192;
-pub(crate) const BUF_32: usize = 32;
 
 /// `snprintf` into a buffer of `size` bytes: empty and overlong results fail.
 pub(crate) fn fit(text: String, size: usize) -> HookResult<String> {

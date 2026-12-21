@@ -87,6 +87,7 @@ fn remove(
 }
 
 /// `cbm_upsert_hermes_mcp`: `mcp_servers.codebase-memory-mcp.command`.
+#[cfg(test)]
 pub fn upsert_hermes_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_hermes_mcp_path(binary_path, Path::new(config_path))
 }
@@ -100,6 +101,7 @@ pub fn upsert_hermes_mcp_path(
 
 /// `cbm_remove_hermes_mcp_owned`: `Foreign` when a modified entry is left in
 /// place.
+#[cfg(test)]
 pub fn remove_hermes_mcp_owned(
     binary_path: &str,
     config_path: &str,

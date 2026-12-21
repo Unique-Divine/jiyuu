@@ -63,6 +63,17 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_System_Threading",
 ] }
 
+# The activation transaction tests run without the C program.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 libc = "0.2"
 sha2 = "0.10"

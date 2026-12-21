@@ -1,5 +1,7 @@
 //! Uninstall steps and path helpers more than one agent block uses.
 
+use std::path::{Path, PathBuf};
+
 use super::{Engine, deps::home_dir, say, text_remove_owned_document};
 use crate::client_config::{self, AgentEdit, McpEditFn};
 use crate::hooks::{self, ClaudeContext};
@@ -37,6 +39,15 @@ impl ClaudeEnv {
     }
 }
 
+/// How a count of removed things reads: a dry run removed none of them.
+pub(in crate::install) fn removed_word(dry_run: bool) -> &'static str {
+    if dry_run {
+        "would be removed"
+    } else {
+        "removed"
+    }
+}
+
 /// `cbm_remove_managed_instructions`: remove our block, then the file when
 /// that left it empty.
 fn remove_managed_instructions(instructions_path: &std::path::Path) -> bool {
@@ -48,6 +59,56 @@ fn remove_managed_instructions(instructions_path: &std::path::Path) -> bool {
     let emptied = std::fs::symlink_metadata(instructions_path)
         .is_ok_and(|state| state.is_file() && state.len() == 0);
     !emptied || std::fs::remove_file(instructions_path).is_ok()
+}
+
+/// Text every file an older install wrote or edited carries: the server
+/// key, the block markers, the hook script names or the hook command.
+const LEGACY_TEXT: [&[u8]; 3] = [b"codebase-memory", b"cbm-", b"hook-augment"];
+
+/// The files one uninstall step may edit, read before the step so its line
+/// says what happened to them.
+pub(in crate::install) struct Before(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Before {
+    pub(in crate::install) fn read<P: AsRef<Path>>(
+        paths: impl IntoIterator<Item = P>,
+    ) -> Self {
+        Self(
+            paths
+                .into_iter()
+                .map(|path| {
+                    let path = path.as_ref().to_owned();
+                    let bytes = std::fs::read(&path).ok();
+                    (path, bytes)
+                })
+                .collect(),
+        )
+    }
+
+    /// "removed {what}" when the step changed a file, and "would remove
+    /// {what}" on a dry run over a file that carries legacy text. Anything
+    /// else left nothing to remove.
+    pub(in crate::install) fn line(&self, dry_run: bool, what: &str) -> String {
+        // shortcut: a dry run matches text anywhere in the file, so it also
+        // reports an entry a real run keeps as foreign; upgrade when the
+        // editors can report ownership without writing.
+        let found = self.0.iter().any(|(path, before)| {
+            if dry_run {
+                before.as_deref().is_some_and(|bytes| {
+                    LEGACY_TEXT.iter().any(|text| {
+                        bytes.windows(text.len()).any(|part| part == *text)
+                    })
+                })
+            } else {
+                std::fs::read(path).ok() != *before
+            }
+        });
+        match (found, dry_run) {
+            (false, _) => format!("no {what} to remove"),
+            (true, true) => format!("would remove {what}"),
+            (true, false) => format!("removed {what}"),
+        }
+    }
 }
 
 impl Engine<'_> {
@@ -79,25 +140,36 @@ impl Engine<'_> {
         dry_run: bool,
         remove_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
     ) {
-        if !dry_run {
+        let before = Before::read([config_path]);
+        let edit = if dry_run {
+            AgentEdit::Ok
+        } else {
             // The C reads the process home here, not the home it was given.
             let binary_path =
                 installed_binary_path(&home_dir().unwrap_or_default());
-            match remove_mcp(&binary_path, config_path) {
-                AgentEdit::Error => self.record_error(
+            remove_mcp(&binary_path, config_path)
+        };
+        match edit {
+            AgentEdit::Error => {
+                self.record_error(
                     true,
                     name,
                     "mcp_uninstall",
                     &config_path.to_string_lossy(),
-                ),
-                AgentEdit::Ok => {}
-                _ => {
-                    say!(self, "{name}: preserved modified or foreign MCP entry")
-                }
+                );
+                say!(self, "{name}: could not remove MCP config entry");
             }
+            AgentEdit::Ok => {
+                say!(
+                    self,
+                    "{name}: {}",
+                    before.line(dry_run, "MCP config entry")
+                )
+            }
+            _ => say!(self, "{name}: preserved modified or foreign MCP entry"),
         }
-        say!(self, "{name}: removed MCP config entry");
         if let Some(instr_path) = instr_path {
+            let before = Before::read([instr_path]);
             if !dry_run
                 && client_config::remove_instructions_path(instr_path)
                     != AgentEdit::Ok
@@ -109,7 +181,7 @@ impl Engine<'_> {
                     &instr_path.to_string_lossy(),
                 );
             }
-            say!(self, "  removed instructions");
+            say!(self, "  {}", before.line(dry_run, "instructions"));
         }
     }
 
@@ -134,7 +206,7 @@ impl Engine<'_> {
         dry_run: bool,
     ) {
         let removed = client_config::remove_skills_path(skills_dir, dry_run);
-        say!(self, "  {label} skill: {removed} removed");
+        say!(self, "  {label} skill: {removed} {}", removed_word(dry_run));
     }
 
     /// `uninstall_managed_agent_instructions`.
@@ -157,6 +229,7 @@ impl Engine<'_> {
         instructions_path: &std::path::Path,
         dry_run: bool,
     ) {
+        let before = Before::read([instructions_path]);
         if !dry_run && !remove_managed_instructions(instructions_path) {
             self.record_error(
                 true,
@@ -165,7 +238,11 @@ impl Engine<'_> {
                 &instructions_path.to_string_lossy(),
             );
         }
-        say!(self, "  instructions: removed managed context");
+        say!(
+            self,
+            "  instructions: {}",
+            before.line(dry_run, "managed context")
+        );
     }
 
     /// `remove_cline_context_hooks`: delete the Cline adapter scripts that
@@ -289,3 +366,7 @@ impl Engine<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shared_test.rs"]
+mod tests;

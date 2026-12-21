@@ -17,6 +17,7 @@ import {
   reapDaemons,
   runParity,
   sideEnv,
+  withoutJsonWhitespace,
   type Invocation,
 } from "./cli-parity"
 
@@ -48,6 +49,7 @@ function fakeBinary(
     extra?: string
     exitCode?: number
     endBeforeResponse?: 1 | 6
+    installHooks?: boolean
   } = {},
 ): string {
   const code = opts.exitCode ?? 0
@@ -74,7 +76,7 @@ if [ "$1" = update ]; then
 fi
 if [ "$1" = config ]; then
   case "$2:$3" in
-    list:) echo 'Configuration: auto_index ui_port' ;;
+    list:) echo 'Configuration: auto_index ui_port'; ${(opts.installHooks ?? name === "codebase-memory-mcp") ? "echo '  install_hooks             = true'" : ":"} ;;
     get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; exit 1 ;;
     set:ui_enabled) echo 'ui_enabled must be true or false' >&2; exit 1 ;;
     set:ui_port) echo 'ui_port must be a port between 1 and 65535' >&2; exit 1 ;;
@@ -220,6 +222,7 @@ describe("invocations", () => {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
     expect(perScope).toEqual({
+      "unknown-command": 1,
       "allow-root": 16,
       "cli-usage": 11,
       daemon: 11,
@@ -323,6 +326,15 @@ describe("runParity with stand-in binaries", () => {
       const opts = await setup(dir, { extra: 'echo "$HOME" > "$HOME/config"' })
       const results = await runParity(opts)
       expect(results.filter((r) => !passed(r))).toEqual([])
+    })
+  })
+
+  test("only the C reference may list the retired install_hooks key", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, {}, { installHooks: true })
+      const failed = (await runParity(opts)).filter((r) => !passed(r))
+      expect(failed.map((r) => r.name)).toEqual(["config list"])
+      expect(failed[0]!.diff).toContain("install_hooks")
     })
   })
 
@@ -455,6 +467,78 @@ describe("runParity with stand-in binaries", () => {
     })
   })
 
+  test("a known difference is checked per side, trees included", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo "removed entry"' },
+        { extra: 'echo "would remove entry"' },
+      )
+      const differs = {
+        reason: "mori does not claim a removal on a dry run",
+        reference: { exit: 0, stdout: ["removed entry"] },
+      }
+      const wanted = { exit: 0, stdout: ["would remove entry"] }
+      const run = async (inv: Partial<Invocation>, mori = opts.mori) =>
+        (await runParity({ ...opts, mori, cases: () => [one(inv)] }))[0]!
+      expect((await run({ expect: wanted })).same).toBe(false)
+      expect(passed(await run({ expect: wanted, differs }))).toBe(true)
+      // Each side still has to print its own output.
+      expect((await run({ expect: wanted, differs }, opts.c)).failures).toEqual(
+        ['rs: stdout lacks "would remove entry"'],
+      )
+      const swapped = { ...differs, reference: wanted }
+      expect(
+        (await run({ expect: wanted, differs: swapped })).failures,
+      ).toEqual(['c: stdout lacks "would remove entry"'])
+    })
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo c > "$HOME/record"' },
+        { extra: 'echo mori > "$HOME/record"' },
+      )
+      const differs = { reason: "wording", reference: { exit: 0 } }
+      const results = await runParity({
+        ...opts,
+        cases: () => [one({ differs })],
+      })
+      expect(results[0]!.diff).toContain('+mori: file 644 record "mori\\n"')
+    })
+  })
+
+  test("a known difference can leave the reference out", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo ran > "$HOME/reference-ran"' },
+        { extra: "echo 'unknown command' >&2" },
+      )
+      const kept: string[] = []
+      const results = await runParity({
+        ...opts,
+        keep: true,
+        log: (line) => kept.push(line),
+        cases: () => [
+          one({
+            differs: { reason: "no such command there", reference: "skip" },
+            expect: { exit: 0, stderr: ["unknown command"] },
+          }),
+        ],
+      })
+      expect(results.filter((r) => !passed(r))).toEqual([])
+      const scratch = kept.at(-1)!.replace(/^kept /, "")
+      try {
+        expect(
+          await Bun.file(join(scratch, "c/home/reference-ran")).exists(),
+        ).toBe(false)
+        expect(kept).toContain("differs on purpose  case")
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
+    })
+  })
+
   test("a tree named by the case is compared", async () => {
     await withDir(async (dir) => {
       const opts = await setup(
@@ -469,6 +553,31 @@ describe("runParity with stand-in binaries", () => {
         '+mori: file 644 record "mori\\n"',
       )
     })
+  })
+
+  test("jsonWhitespace files may differ in whitespace only", async () => {
+    await withDir(async (dir) => {
+      const write = (json: string) => `printf '%s' '${json}' > "$HOME/config"`
+      const run = async (mori: string, jsonWhitespace?: string[]) => {
+        const opts = await setup(
+          dir,
+          { extra: write('{"a": [1,\n  "b c"]}') },
+          { extra: write(mori) },
+        )
+        const cases = () => [one({ jsonWhitespace })]
+        return (await runParity({ ...opts, cases }))[0]!.same
+      }
+      expect(await run('{\n"a":[1,"b c"]}')).toBe(false)
+      expect(await run('{\n"a":[1,"b c"]}', ["config"])).toBe(true)
+      expect(await run('{"a": [1,\n  "b  c"]}', ["config"])).toBe(false)
+    })
+  })
+})
+
+describe("withoutJsonWhitespace", () => {
+  test("leaves text that is not JSON alone", () => {
+    expect(withoutJsonWhitespace('{ "a" : 1 }\n')).toBe('{"a":1}')
+    expect(withoutJsonWhitespace("{ a: 1 }\n")).toBe("{ a: 1 }\n")
   })
 })
 

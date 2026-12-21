@@ -267,6 +267,40 @@ fn agent_clients_detect_installed_client_directories_before_mcp_exists() {
         };
         assert!(agent_client_detect(id, &o));
     }
+    for (id, path, o) in [
+        (
+            Kimi,
+            "/opt/kimi-code-home",
+            ResolveOptions {
+                kimi_code_home: Some("/opt/kimi-code-home".as_ref()),
+                ..options()
+            },
+        ),
+        (
+            GitlabDuo,
+            "/opt/gitlab/duo",
+            ResolveOptions {
+                glab_config_dir: Some("/opt/gitlab".as_ref()),
+                ..options()
+            },
+        ),
+        (
+            Devin,
+            "/home/tester/.config/devin",
+            ResolveOptions {
+                xdg_config_home: Some("/xdg".as_ref()),
+                ..options()
+            },
+        ),
+    ] {
+        assert!(!agent_client_detect(id, &o));
+        let probe = |value: &std::ffi::OsStr| value == path;
+        let o = ResolveOptions {
+            path_exists: Some(&probe),
+            ..o
+        };
+        assert!(agent_client_detect(id, &o));
+    }
 }
 
 #[test]
@@ -549,11 +583,13 @@ fn agent_clients_remove_only_canonical_and_missing_is_noop() {
 #[test]
 fn agent_clients_deep_same_name_json_fails_closed_byte_identically() {
     let fixture = Fixture::new();
-    let deep = format!(
-        "{{\"mcpServers\":{{\"codebase-memory-mcp\":{{\"command\":\"foreign\",\"args\":{}{}}}}}}}\n",
-        "[".repeat(256),
-        "]".repeat(256)
-    );
+    let deep = [
+        "{\"mcpServers\":".repeat(256),
+        r#"{"codebase-memory-mcp":{"command":"foreign","args":[]}}"#.to_owned(),
+        "}".repeat(256),
+        "\n".to_owned(),
+    ]
+    .concat();
     let path = fixture.file(&deep);
     for edit in [agent_client_install_mcp, agent_client_remove_mcp] {
         assert_eq!(edit(Qoder, &path, "/usr/bin/cbm"), AgentEdit::Error);

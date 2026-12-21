@@ -8,18 +8,13 @@
 //!   "command": "..."}]}]}}
 //! ```
 
+use crate::config_json_like::ElementRemoval;
 use std::ffi::OsStr;
 
 use super::node::Node;
 use super::{HookError, HookResult};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "json_file.rs"]
-mod file;
-// Without the C program the editors do not link, so the pure-Rust tests
-// read and write through a stand-in.
-#[cfg(not(feature = "native-engine-abi"))]
-#[path = "json_file_plain.rs"]
 mod file;
 
 /// One hook entry to write. Mirrors the C `hooks_upsert_args_t`.
@@ -110,9 +105,10 @@ impl Identity<'_> {
 
     /// Remove every hook that is ours from an event array. An entry goes
     /// too when that leaves it with no hooks and nothing but the keys an
-    /// installer writes. Returns the number of hooks removed.
-    fn remove_all(&self, event: &mut Vec<Node>) -> usize {
-        let mut removed = 0;
+    /// installer writes. Returns the removals in the order they happened,
+    /// each indexed against the array as the one before left it.
+    fn remove_all(&self, event: &mut Vec<Node>) -> Vec<ElementRemoval<'static>> {
+        let mut removals = Vec::new();
         let mut index = 0;
         while index < event.len() {
             let mut entry_removed = false;
@@ -122,11 +118,18 @@ impl Identity<'_> {
                     .and_then(Node::as_array_mut)
                     .expect("find matched inside this hooks array");
                 hooks.remove(hook);
-                removed += 1;
+                removals.push(ElementRemoval {
+                    index,
+                    nested: Some(("hooks", hook)),
+                });
                 if hooks.is_empty()
                     && outer_is_canonical(&event[index], self.matcher.is_some())
                 {
                     event.remove(index);
+                    removals.push(ElementRemoval {
+                        index,
+                        nested: None,
+                    });
                     entry_removed = true;
                     break;
                 }
@@ -135,7 +138,7 @@ impl Identity<'_> {
                 index += 1;
             }
         }
-        removed
+        removals
     }
 }
 
@@ -249,7 +252,9 @@ pub fn upsert_hooks_json(args: &HookUpsert<'_>) -> HookResult {
 
 /// Remove every entry we own under `hooks.<event>`. A missing file, a
 /// missing `hooks` object and a missing event are all success, and the file
-/// is written only when something was removed.
+/// is written only when something was removed. Entries that stay keep
+/// their bytes, so the file keeps its indentation and comments. The C
+/// printed the whole array again, four spaces from column 0.
 pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
     let Some(document) = file::read(args.settings_path)? else {
         return Ok(());
@@ -257,7 +262,7 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
     let Some(mut event) = event_array(&document, args.hook_event)? else {
         return Ok(());
     };
-    let removed = Identity {
+    let removals = Identity {
         matcher: args.matcher,
         old_matchers: args.old_matchers,
         command: args.match_command,
@@ -265,10 +270,26 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
         old_commands: args.old_commands,
     }
     .remove_all(&mut event);
-    if removed == 0 {
+    if removals.is_empty() {
         return Ok(());
     }
-    write_event(args.settings_path, args.hook_event, event, Some(&document))
+    if event.is_empty() {
+        // Drops the event key.
+        return write_event(
+            args.settings_path,
+            args.hook_event,
+            event,
+            Some(&document),
+        );
+    }
+    #[cfg(test)]
+    prewrite::run(args.settings_path);
+    file::remove_elements(
+        args.settings_path,
+        args.hook_event,
+        &removals,
+        Some(&document),
+    )
 }
 
 /// The C `cbm_set_hook_json_prewrite_hook_for_testing`: run a callback

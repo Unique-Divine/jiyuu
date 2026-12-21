@@ -61,6 +61,55 @@ struct Maintenance {
     cancelled: bool,
 }
 
+// Keep these ABI assertions in sync with main.c.
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+    const PTR: usize = size_of::<Handle>();
+    const ALIGN: usize = align_of::<Handle>();
+    assert!(size_of::<Lease>() == 3 * PTR);
+    assert!(align_of::<Lease>() == ALIGN);
+    assert!(offset_of!(Lease, project) == 0);
+    assert!(offset_of!(Lease, handle) == PTR);
+    assert!(offset_of!(Lease, next) == 2 * PTR);
+
+    assert!(size_of::<Mutation>() == (3 * PTR + 2).next_multiple_of(ALIGN));
+    assert!(align_of::<Mutation>() == ALIGN);
+    assert!(offset_of!(Mutation, manager) == 0);
+    assert!(offset_of!(Mutation, leases) == PTR);
+    assert!(offset_of!(Mutation, feedback) == 2 * PTR);
+    assert!(offset_of!(Mutation, index_worker) == 3 * PTR);
+    assert!(offset_of!(Mutation, waiting_reported) == 3 * PTR + 1);
+
+    const MUTEX_SIZE: usize = size_of::<NativeMutex>();
+    const MUTEX_ALIGN: usize = align_of::<NativeMutex>();
+    const SERVER: usize = MUTEX_SIZE.next_multiple_of(ALIGN);
+    const MAINT_ALIGN: usize = if MUTEX_ALIGN > ALIGN {
+        MUTEX_ALIGN
+    } else {
+        ALIGN
+    };
+    assert!(
+        size_of::<Maintenance>()
+            == (SERVER + PTR + 1).next_multiple_of(MAINT_ALIGN)
+    );
+    assert!(align_of::<Maintenance>() == MAINT_ALIGN);
+    assert!(offset_of!(Maintenance, mutex) == 0);
+    assert!(offset_of!(Maintenance, server) == SERVER);
+    assert!(offset_of!(Maintenance, cancelled) == SERVER + PTR);
+
+    #[cfg(windows)]
+    {
+        assert!(size_of::<NativeMutex>() == 4 * PTR + 8);
+        assert!(align_of::<NativeMutex>() == ALIGN);
+        assert!(offset_of!(NativeMutex, debug_info) == 0);
+        assert!(offset_of!(NativeMutex, lock_count) == PTR);
+        assert!(offset_of!(NativeMutex, recursion_count) == PTR + 4);
+        assert!(offset_of!(NativeMutex, owning_thread) == PTR + 8);
+        assert!(offset_of!(NativeMutex, semaphore) == 2 * PTR + 8);
+        assert!(offset_of!(NativeMutex, spin_count) == 3 * PTR + 8);
+    }
+};
+
 unsafe extern "C" {
     fn cbm_entry_alloc(size: usize) -> Handle;
     fn cbm_entry_free(memory: Handle);

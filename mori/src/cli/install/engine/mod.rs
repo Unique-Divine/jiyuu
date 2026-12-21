@@ -431,6 +431,7 @@ impl<'a> Engine<'a> {
         path: &str,
         dry_run: bool,
     ) {
+        let before = shared::Before::read([path]);
         if !dry_run
             && file_exists(path)
             && text_remove_managed_block(
@@ -442,7 +443,11 @@ impl<'a> Engine<'a> {
             self.record_error(true, label, "extension_uninstall", path);
             return;
         }
-        say!(self, "  extension: removed managed block");
+        say!(
+            self,
+            "  extension: {}",
+            before.line(dry_run, "managed block")
+        );
     }
 }
 

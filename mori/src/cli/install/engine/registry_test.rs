@@ -290,10 +290,10 @@ fn dry_runs_name_the_mcp_config_and_write_nothing() {
                 "Tabnine:\n",
                 "  mcp: {home}/.tabnine/mcp_servers.json\n",
                 "GitLab Duo CLI:\n",
-                "  mcp: removed canonical entry from {home}/.gitlab/duo/mcp.json\n",
-                "  hook: removed canonical SessionStart entry\n",
+                "  mcp: no canonical entry to remove from {home}/.gitlab/duo/mcp.json\n",
+                "  hook: no canonical SessionStart entry to remove\n",
                 "Tabnine:\n",
-                "  mcp: removed canonical entry from {home}/.tabnine/mcp_servers.json\n",
+                "  mcp: no canonical entry to remove from {home}/.tabnine/mcp_servers.json\n",
             ),
             home = home
         )

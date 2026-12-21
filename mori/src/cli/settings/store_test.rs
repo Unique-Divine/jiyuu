@@ -180,7 +180,6 @@ fn every_named_key_is_listed_once() {
         AUTO_WATCH,
         IGNORE_WORKTREES,
         DOC_CANDIDATES,
-        INSTALL_HOOKS,
         UI_LANG,
         WATCHER_ENABLED,
         WATCH_NON_GIT,

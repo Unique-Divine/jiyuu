@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, OsStr};
 
-use crate::config_json_like;
+use crate::config_json_like::{self, ElementRemoval};
 
 use super::{HookError, HookResult};
 
@@ -38,5 +38,22 @@ pub(super) fn edit_event(
             expected,
         ),
     }
+    .map_err(|_| HookError)
+}
+
+/// Delete elements of the `hooks.<event>` array and keep its other bytes.
+pub(super) fn remove_elements(
+    path: &OsStr,
+    hook_event: &str,
+    removals: &[ElementRemoval<'_>],
+    expected: Option<&[u8]>,
+) -> HookResult {
+    config_json_like::remove_array_elements_if_unchanged(
+        &c_path(path)?,
+        &["hooks"],
+        hook_event,
+        removals,
+        expected,
+    )
     .map_err(|_| HookError)
 }

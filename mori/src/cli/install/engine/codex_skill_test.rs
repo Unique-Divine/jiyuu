@@ -188,7 +188,7 @@ fn uninstall_counts_nothing_when_no_skill_is_installed() {
         format!(
             "  Codex CLI skills: 0 removed\n\
              \x20 preserved unsafe Codex skill path: {blocked}/SKILL.md\n\
-             \x20 Codex CLI skills: 0 removed\n\
+             \x20 Codex CLI skills: 0 would be removed\n\
              \x20 Codex CLI skills: 0 removed\n"
         )
     );

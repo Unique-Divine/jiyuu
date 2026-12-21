@@ -81,6 +81,7 @@ pub fn write_owned_hook_script_path(
 }
 
 /// Delete `path` when its bytes are `current` or one of `released`.
+#[cfg(all(test, unix))]
 pub fn remove_owned_hook_script(
     path: &str,
     current: &str,
@@ -107,6 +108,7 @@ pub fn remove_owned_hook_script_path(
 /// or foreign file at the reserved path is kept and is not an error. POSIX
 /// keeps the extensionless name, so there the twin is the script itself and
 /// callers skip this.
+#[cfg(all(test, unix))]
 pub fn remove_owned_legacy_hook_script(
     hooks_dir: &str,
     legacy_name: &str,
@@ -238,6 +240,6 @@ pub fn install_augment_coverage_script(
     )
 }
 
-#[cfg(all(test, unix, feature = "c-backend"))]
+#[cfg(all(test, unix))]
 #[path = "scripts_file_test.rs"]
 mod tests;

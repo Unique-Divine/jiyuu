@@ -4,8 +4,13 @@
 //! `AgentEdit`, the C integer result: `Ok` is `CLI_OK`, `Error` is `CLI_ERR`,
 //! and `Foreign` is the editors' "left a foreign entry alone" code.
 
-// Removed when the entry switches to Rust.
-#![allow(dead_code, unused_imports)]
+// A build without the C program compiles out the install engine, the only
+// caller of much of this module, so dead code is checked in builds with
+// feature `native-engine-abi` only.
+#![cfg_attr(
+    not(feature = "native-engine-abi"),
+    allow(dead_code, unused_imports)
+)]
 
 mod hook_commands;
 mod instructions;
@@ -16,7 +21,7 @@ mod text;
 mod toml_mcp;
 mod yaml_mcp;
 
-#[cfg(all(test, unix, not(feature = "native-engine-abi")))]
+#[cfg(all(test, not(feature = "native-engine-abi")))]
 mod test_shims;
 #[cfg(test)]
 mod test_support;

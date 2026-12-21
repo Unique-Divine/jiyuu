@@ -44,6 +44,7 @@ fn is_real_directory(path: &Path) -> bool {
 /// `cbm_remove_empty_directory`: true when `path` is an empty directory and
 /// was removed, or would be in a dry run. Legacy cleanup never deletes a tree
 /// it cannot prove it owns.
+#[cfg(test)]
 pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
     remove_empty_directory_path(Path::new(path), dry_run)
 }
@@ -60,6 +61,7 @@ pub fn remove_empty_directory_path(path: &Path, dry_run: bool) -> bool {
 
 /// `cbm_install_skills`: the number of skills written, or that a dry run
 /// would write. An existing `SKILL.md` is kept unless `force` is set.
+#[cfg(test)]
 pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
     install_skills_path(Path::new(skills_dir), force, dry_run)
 }
@@ -150,6 +152,7 @@ pub fn remove_skills_path(skills_dir: &Path, dry_run: bool) -> usize {
 
 /// `cbm_remove_old_monolithic_skill`: remove the pre-0.6 skill directory
 /// when it is empty.
+#[cfg(test)]
 pub fn remove_old_monolithic_skill(skills_dir: &str, dry_run: bool) -> bool {
     remove_empty_directory(&format!("{skills_dir}/codebase-memory-mcp"), dry_run)
 }

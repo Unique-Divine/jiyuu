@@ -386,7 +386,9 @@ fn claude_post_hook_matcher_migrates_from_read() {
 
 // C: cli_claude_lifecycle_hooks_delegate_to_augmenter and
 // cli_upgrade_migrates_released_claude_hook_scripts (settings half): script
-// commands of every earlier spelling become one exec-form hook.
+// commands of every earlier spelling become one exec-form hook. The
+// spellings it writes and counts are the POSIX ones.
+#[cfg(unix)]
 #[test]
 fn script_form_hooks_converge_on_exec_form() {
     let scratch = Scratch::new("claude-converge");
@@ -462,7 +464,7 @@ fn claude_hooks_fail_when_a_command_cannot_be_built() {
 fn complete_session_hooks_need_all_four_current_entries() {
     let scratch = Scratch::new("claude-complete");
     let home = scratch.path("");
-    let home = home.trim_end_matches('/');
+    let home = home.trim_end_matches(['/', '\\']);
     let path = scratch.path(".claude/settings.json");
     let binary = "/opt/codebase-memory-mcp";
     assert!(!has_complete_claude_session_hooks(

@@ -329,6 +329,9 @@ impl Transaction {
     }
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(all(test, unix, not(feature = "native-engine-abi")))]
+#[path = "test_shims.rs"]
+mod test_shims;
+#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

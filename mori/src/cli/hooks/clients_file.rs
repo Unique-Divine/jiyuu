@@ -14,6 +14,7 @@ use super::{
 };
 
 /// Kimi: a managed `[[hooks]]` table for UserPromptSubmit.
+#[cfg(test)]
 pub fn upsert_kimi_context_hook(
     config_path: &str,
     binary_path: &str,
@@ -33,6 +34,7 @@ pub fn upsert_kimi_context_hook_path(
 }
 
 /// Remove the managed block. Foreign tables found between the markers stay.
+#[cfg(test)]
 pub fn remove_kimi_context_hook(config_path: &str) -> HookResult {
     remove_kimi_context_hook_path(Path::new(config_path))
 }
@@ -106,6 +108,7 @@ fn hermes_edit(
 
 /// Write the Hermes `hooks.pre_llm_call` item. `Foreign` means an item with
 /// our id exists in a shape we did not write, and it was left alone.
+#[cfg(test)]
 pub fn upsert_hermes_context_hook(
     config_path: &str,
     binary_path: &str,
@@ -122,6 +125,7 @@ pub fn upsert_hermes_context_hook_path(
 
 /// Remove the Hermes item, and the `pre_llm_call` key when the removal
 /// leaves it empty.
+#[cfg(test)]
 pub fn remove_hermes_context_hook(
     config_path: &str,
     binary_path: &str,
@@ -154,6 +158,6 @@ pub fn remove_hermes_context_hook_path(
     Ok(Ownership::Owned)
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 #[path = "clients_file_test.rs"]
 mod tests;

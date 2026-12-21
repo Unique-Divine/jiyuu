@@ -136,6 +136,7 @@ fn copilot_manifests(binary_path: &str) -> Option<(String, String)> {
 /// `cbm_upsert_copilot_hooks`: write our manifest file. The current
 /// manifest and the exact previous one are ours, so an upgrade replaces the
 /// previous one. Any other content at that path is an error.
+#[cfg(test)]
 pub fn upsert_copilot_hooks(
     binary_path: &str,
     manifest_path: &str,
@@ -168,6 +169,7 @@ pub fn upsert_copilot_hooks_path(
 
 /// `cbm_remove_copilot_hooks`: delete the manifest when it is the current
 /// or the previous one. Other content stays and is still `Ok`.
+#[cfg(test)]
 pub fn remove_copilot_hooks(
     manifest_path: &str,
     binary_path: &str,

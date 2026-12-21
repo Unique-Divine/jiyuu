@@ -13,8 +13,9 @@
  *   --tool-profile=analysis|scout  Expose a restricted agent tool surface
  *
  * Long-lived MCP and hook frontends are thin clients of one mandatory
- * per-account daemon. One-shot CLI tool calls run in an isolated local server
- * and never create or retain a daemon generation.
+ * per-account daemon. One-shot CLI tool calls go through the same daemon and
+ * start one for the length of the command when none runs. Only supervised
+ * index workers run a server in-process.
  */
 #ifdef _WIN32
 /* winsock2 must precede every project header that can transitively include
@@ -22,6 +23,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
+#include <stddef.h>
 #include "cbm.h"
 #include "daemon/application.h"
 #include "daemon/bootstrap.h"
@@ -95,6 +97,53 @@ typedef struct {
     cbm_mcp_server_t *server;
     bool maintenance_cancelled;
 } main_local_maintenance_context_t;
+
+/* Keep these ABI assertions in sync with entry/mutation.rs. */
+#define ABI_PTR sizeof(void *)
+#define ABI_ALIGN _Alignof(void *)
+#define ABI_ROUND(n, a) (((n) + (a) - 1) / (a) * (a))
+#define ABI_FIELD(type, field, offset) _Static_assert(offsetof(type, field) == (offset), #field)
+#define ABI_TYPE(type, size, align) \
+    _Static_assert(sizeof(type) == (size), #type " size"); \
+    _Static_assert(_Alignof(type) == (align), #type " alignment")
+ABI_TYPE(main_local_cli_lease_t, 3 * ABI_PTR, ABI_ALIGN);
+ABI_FIELD(main_local_cli_lease_t, project, 0);
+ABI_FIELD(main_local_cli_lease_t, lease, ABI_PTR);
+ABI_FIELD(main_local_cli_lease_t, next, 2 * ABI_PTR);
+ABI_TYPE(main_local_cli_mutation_t, ABI_ROUND(3 * ABI_PTR + 2, ABI_ALIGN), ABI_ALIGN);
+ABI_FIELD(main_local_cli_mutation_t, manager, 0);
+ABI_FIELD(main_local_cli_mutation_t, leases, ABI_PTR);
+ABI_FIELD(main_local_cli_mutation_t, feedback, 2 * ABI_PTR);
+ABI_FIELD(main_local_cli_mutation_t, index_worker, 3 * ABI_PTR);
+ABI_FIELD(main_local_cli_mutation_t, waiting_reported, 3 * ABI_PTR + 1);
+#ifdef _WIN32
+ABI_TYPE(CRITICAL_SECTION, 4 * ABI_PTR + 8, ABI_ALIGN);
+ABI_FIELD(CRITICAL_SECTION, DebugInfo, 0);
+ABI_FIELD(CRITICAL_SECTION, LockCount, ABI_PTR);
+ABI_FIELD(CRITICAL_SECTION, RecursionCount, ABI_PTR + 4);
+ABI_FIELD(CRITICAL_SECTION, OwningThread, ABI_PTR + 8);
+ABI_FIELD(CRITICAL_SECTION, LockSemaphore, 2 * ABI_PTR + 8);
+ABI_FIELD(CRITICAL_SECTION, SpinCount, 3 * ABI_PTR + 8);
+ABI_TYPE(cbm_mutex_t, sizeof(CRITICAL_SECTION), _Alignof(CRITICAL_SECTION));
+ABI_FIELD(cbm_mutex_t, cs, 0);
+#else
+ABI_TYPE(cbm_mutex_t, sizeof(pthread_mutex_t), _Alignof(pthread_mutex_t));
+ABI_FIELD(cbm_mutex_t, mtx, 0);
+#endif
+#define ABI_SERVER ABI_ROUND(sizeof(cbm_mutex_t), ABI_ALIGN)
+#define ABI_MAINT_ALIGN (_Alignof(cbm_mutex_t) > ABI_ALIGN ? _Alignof(cbm_mutex_t) : ABI_ALIGN)
+ABI_TYPE(main_local_maintenance_context_t,
+         ABI_ROUND(ABI_SERVER + ABI_PTR + 1, ABI_MAINT_ALIGN), ABI_MAINT_ALIGN);
+ABI_FIELD(main_local_maintenance_context_t, mutex, 0);
+ABI_FIELD(main_local_maintenance_context_t, server, ABI_SERVER);
+ABI_FIELD(main_local_maintenance_context_t, maintenance_cancelled, ABI_SERVER + ABI_PTR);
+#undef ABI_MAINT_ALIGN
+#undef ABI_SERVER
+#undef ABI_TYPE
+#undef ABI_FIELD
+#undef ABI_ROUND
+#undef ABI_ALIGN
+#undef ABI_PTR
 
 /* Test-only ownership proof consumed by the POSIX worker-lease contract tests.
  * The environment variable is otherwise inert, and only a supervised physical

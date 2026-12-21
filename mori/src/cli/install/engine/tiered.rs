@@ -233,10 +233,15 @@ impl Engine<'_> {
                 TieredAction::PreviewInstall => {
                     say!(self, "  {kind}: {display}")
                 }
-                TieredAction::PreviewUninstall => say!(
-                    self,
-                    "  {label} {kind}: would remove owned profile {display}"
-                ),
+                // An absent profile gets no line.
+                TieredAction::PreviewUninstall => {
+                    if std::fs::metadata(path).is_ok() {
+                        say!(
+                            self,
+                            "  {label} {kind}: would remove owned profile {display}"
+                        );
+                    }
+                }
                 TieredAction::Install | TieredAction::Uninstall => {
                     let Some(current) = render(profiles, prompts, tier, access)
                     else {
@@ -257,6 +262,7 @@ impl Engine<'_> {
                         contents.push(legacy);
                     }
                     if uninstalling {
+                        let existed = std::fs::metadata(path).is_ok();
                         let result = text_remove_owned_document_any_path(
                             path, &current, &contents,
                         );
@@ -272,7 +278,7 @@ impl Engine<'_> {
                                 self,
                                 "  {label} {kind}: preserved modified profile {display}"
                             );
-                        } else {
+                        } else if existed {
                             say!(
                                 self,
                                 "  {label} {kind}: removed owned profile {display}"
@@ -332,3 +338,7 @@ fn prompt_set<'a>(
         force_handoff: false,
     }
 }
+
+#[cfg(test)]
+#[path = "tiered_test.rs"]
+mod tests;

@@ -12,10 +12,8 @@ use super::json::{
 };
 use super::{BUF_8K, HookResult, fit};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "clients_file.rs"]
 mod file;
-#[cfg(feature = "native-engine-abi")]
 pub use file::*;
 
 pub const GEMINI_HOOK_TIMEOUT_MS: i32 = 5000;
@@ -379,6 +377,7 @@ pub fn remove_gemini_session_hooks(settings_path: &str) -> HookResult {
 const PAIRED_SESSION_MATCHER: &str = "startup|resume|clear|compact";
 
 /// SessionStart and SubagentStart with one command. Codex and Qwen use it.
+#[cfg(test)]
 pub fn upsert_paired_lifecycle_hooks_json(
     settings_path: &str,
     command: &str,
@@ -420,6 +419,7 @@ pub fn upsert_paired_lifecycle_hooks_json_path(
     ])
 }
 
+#[cfg(test)]
 pub fn remove_paired_lifecycle_hooks_json(
     settings_path: &str,
     canonical_command: &str,
@@ -460,6 +460,7 @@ fn qwen_commands(
 }
 
 /// Qwen: the paired lifecycle hooks and coverage after ReadFile.
+#[cfg(test)]
 pub fn upsert_qwen_lifecycle_hooks(
     settings_path: &str,
     binary_path: &str,
@@ -500,6 +501,7 @@ pub fn upsert_qwen_lifecycle_hooks_path(
     ])
 }
 
+#[cfg(test)]
 pub fn remove_qwen_lifecycle_hooks(
     settings_path: &str,
     binary_path: &str,
@@ -533,6 +535,7 @@ pub fn remove_qwen_lifecycle_hooks_path(
 /// Codex names its shell tool Bash and passes `{"command": "..."}` as tool
 /// input, the payload hook-augment already handles for Claude Code. Only
 /// the entry whose command is exactly ours is touched.
+#[cfg(test)]
 pub fn upsert_codex_pretool_hooks_json(
     settings_path: &str,
     command: &str,
@@ -561,6 +564,7 @@ pub fn upsert_codex_pretool_hooks_json_path(
     })
 }
 
+#[cfg(test)]
 pub fn remove_codex_pretool_hooks_json(
     settings_path: &str,
     canonical_command: &str,

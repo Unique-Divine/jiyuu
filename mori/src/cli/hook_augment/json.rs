@@ -5,7 +5,7 @@
 
 use std::ffi::CStr;
 
-use crate::hooks::Node;
+use crate::hooks::node::Node;
 
 pub(super) struct Doc(Node);
 

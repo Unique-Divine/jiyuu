@@ -183,7 +183,11 @@ fn uninstall_activate(
         );
     }
     if activation.binary_exists {
-        say!(engine, "Removed {bin_path}");
+        if dry_run {
+            say!(engine, "Would remove {bin_path}");
+        } else {
+            say!(engine, "Removed {bin_path}");
+        }
     }
     report_leftover_installer(engine.out, bin_path, dry_run);
     0

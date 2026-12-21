@@ -126,6 +126,7 @@ fn all<T>(
 
 /// Write the PreToolUse and PostToolUse hooks. With a binary path the hook
 /// runs the binary directly, otherwise the gate script.
+#[cfg(test)]
 pub fn upsert_claude_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
@@ -166,6 +167,7 @@ pub fn upsert_claude_hooks_path(
     })
 }
 
+#[cfg(test)]
 pub fn remove_claude_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
@@ -196,6 +198,7 @@ pub fn remove_claude_hooks_path(
 
 /// Write the four SessionStart hooks, which remind the agent to use the
 /// graph tools on every context reset.
+#[cfg(test)]
 pub fn upsert_session_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
@@ -233,6 +236,7 @@ pub fn upsert_session_hooks_path(
     })
 }
 
+#[cfg(test)]
 pub fn remove_session_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
@@ -266,6 +270,7 @@ pub fn remove_session_hooks_path(
 ///
 /// Matcher `*` is what a user would pick for their own catch-all hook, so
 /// ownership is by command: a foreign `*` entry is never replaced.
+#[cfg(test)]
 pub fn upsert_claude_subagent_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
@@ -305,6 +310,7 @@ pub fn upsert_claude_subagent_hooks_path(
     })
 }
 
+#[cfg(test)]
 pub fn remove_claude_subagent_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,

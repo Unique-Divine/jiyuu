@@ -136,6 +136,7 @@ pub fn previous_managed_mcp_command() -> Option<String> {
 
 /// Run `operation` with `previous` as the previous managed binary on this
 /// thread, then restore the earlier value.
+#[cfg(test)]
 pub fn with_previous_managed_mcp_command<T>(
     previous: Option<&str>,
     operation: impl FnOnce() -> T,
@@ -183,6 +184,7 @@ fn owned_command(
 /// a config may be looked up on disk. Only a drive-letter path on Windows
 /// may: a UNC or device path can start SMB authentication, and a POSIX path
 /// can cross autofs, NFS or FUSE before `stat` returns.
+#[cfg(any(windows, test))]
 pub fn mcp_command_path_probe_safe(command: &str, windows: bool) -> bool {
     let bytes = command.as_bytes();
     windows
@@ -192,6 +194,8 @@ pub fn mcp_command_path_probe_safe(command: &str, windows: bool) -> bool {
         && matches!(bytes[2], b'/' | b'\\')
 }
 
+// Only the Windows probe builds the two stale variants.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Ownership {
     Match,
@@ -462,8 +466,8 @@ fn remove_default(
 // Where a client keeps its servers and the entry shape it expects.
 type Client = (&'static [&'static str], JsonMcpSchema);
 
-// A plain removal accepts the bare command names only. An owned removal also
-// accepts an entry that names `binary_path`.
+// A removal accepts the bare command names and an entry that names
+// `binary_path`.
 const EDITOR: Client = (&["mcpServers"], JsonMcpSchema::Standard);
 const OPENCLAW: Client = (&["mcp", "servers"], JsonMcpSchema::OpenClaw);
 const VSCODE: Client = (&["servers"], JsonMcpSchema::VsCode);
@@ -487,10 +491,6 @@ pub fn install_editor_mcp_path(
     upsert_default(binary_path, config_path, EDITOR.0, EDITOR.1)
 }
 
-pub fn remove_editor_mcp(config_path: &str) -> AgentEdit {
-    remove_default(config_path, EDITOR.0, EDITOR.1, None)
-}
-
 pub fn remove_editor_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -506,6 +506,7 @@ pub fn remove_editor_mcp_owned_path(
 }
 
 /// OpenClaw: nested `mcp.servers`.
+#[cfg(test)]
 pub fn install_openclaw_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     install_openclaw_mcp_path(binary_path, config_path)
 }
@@ -517,10 +518,7 @@ pub fn install_openclaw_mcp_path(
     upsert_default(binary_path, config_path, OPENCLAW.0, OPENCLAW.1)
 }
 
-pub fn remove_openclaw_mcp(config_path: &str) -> AgentEdit {
-    remove_default(config_path, OPENCLAW.0, OPENCLAW.1, None)
-}
-
+#[cfg(test)]
 pub fn remove_openclaw_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -540,10 +538,6 @@ pub fn install_vscode_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_default(binary_path, config_path, VSCODE.0, VSCODE.1)
 }
 
-pub fn remove_vscode_mcp(config_path: &str) -> AgentEdit {
-    remove_default(config_path, VSCODE.0, VSCODE.1, None)
-}
-
 pub fn remove_vscode_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -552,6 +546,7 @@ pub fn remove_vscode_mcp_owned(
 }
 
 /// Zed: `context_servers`.
+#[cfg(test)]
 pub fn install_zed_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     install_zed_mcp_path(binary_path, config_path)
 }
@@ -563,10 +558,7 @@ pub fn install_zed_mcp_path(
     upsert_default(binary_path, config_path, ZED.0, ZED.1)
 }
 
-pub fn remove_zed_mcp(config_path: &str) -> AgentEdit {
-    remove_default(config_path, ZED.0, ZED.1, None)
-}
-
+#[cfg(test)]
 pub fn remove_zed_mcp_owned(binary_path: &str, config_path: &str) -> AgentEdit {
     remove_zed_mcp_owned_path(binary_path, config_path)
 }
@@ -579,6 +571,7 @@ pub fn remove_zed_mcp_owned_path(
 }
 
 /// OpenCode: `mcp` with a command array and `type: local`.
+#[cfg(test)]
 pub fn upsert_opencode_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_opencode_mcp_path(binary_path, config_path)
 }
@@ -588,17 +581,6 @@ pub fn upsert_opencode_mcp_path(
     config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     upsert_default(binary_path, config_path, OPENCODE.0, OPENCODE.1)
-}
-
-pub fn remove_opencode_mcp(config_path: &str) -> AgentEdit {
-    remove_default(config_path, OPENCODE.0, OPENCODE.1, None)
-}
-
-pub fn remove_opencode_mcp_owned(
-    binary_path: &str,
-    config_path: &str,
-) -> AgentEdit {
-    remove_opencode_mcp_owned_path(binary_path, config_path)
 }
 
 pub fn remove_opencode_mcp_owned_path(
@@ -629,6 +611,7 @@ pub fn upsert_cline_mcp_path(
     upsert_default(binary_path, config_path, CLINE.0, CLINE.1)
 }
 
+#[cfg(test)]
 pub fn remove_cline_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -644,6 +627,7 @@ pub fn remove_cline_mcp_owned_path(
 }
 
 /// Copilot CLI: `mcpServers` with `type: local`.
+#[cfg(test)]
 pub fn upsert_copilot_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_copilot_mcp_path(binary_path, config_path)
 }
@@ -655,6 +639,7 @@ pub fn upsert_copilot_mcp_path(
     upsert_default(binary_path, config_path, COPILOT.0, COPILOT.1)
 }
 
+#[cfg(test)]
 pub fn remove_copilot_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -682,6 +667,7 @@ pub fn remove_factory_mcp_owned(
 }
 
 /// Crush: `mcp` with `type: stdio`.
+#[cfg(test)]
 pub fn upsert_crush_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
     upsert_crush_mcp_path(binary_path, config_path)
 }
@@ -693,6 +679,7 @@ pub fn upsert_crush_mcp_path(
     upsert_default(binary_path, config_path, CRUSH.0, CRUSH.1)
 }
 
+#[cfg(test)]
 pub fn remove_crush_mcp_owned(
     binary_path: &str,
     config_path: &str,
@@ -713,10 +700,6 @@ pub fn upsert_antigravity_mcp(
     config_path: &str,
 ) -> AgentEdit {
     install_editor_mcp(binary_path, config_path)
-}
-
-pub fn remove_antigravity_mcp(config_path: &str) -> AgentEdit {
-    remove_editor_mcp(config_path)
 }
 
 pub fn remove_antigravity_mcp_owned(
@@ -980,11 +963,6 @@ fn remove_junie(config_path: &str, expected_binary: Option<&str>) -> AgentEdit {
         }
     }
     result
-}
-
-/// `cbm_remove_junie_mcp`.
-pub fn remove_junie_mcp(config_path: &str) -> AgentEdit {
-    remove_junie(config_path, None)
 }
 
 /// `cbm_remove_junie_mcp_owned`.

@@ -134,6 +134,9 @@ pub(in crate::install) fn isolated(
         .env("PATH", format!("{home}/bin"))
         .env("TMPDIR", std::env::temp_dir())
         .env(CHILD_HOME, home);
+    // Windows takes its temporary directory from TMP, not TMPDIR.
+    #[cfg(windows)]
+    child.env("TMP", std::env::temp_dir());
     for (key, value) in envs {
         child.env(key, not_utf8(value.replace("{home}", home)));
     }

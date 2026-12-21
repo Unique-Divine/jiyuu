@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::shared::ClaudeEnv;
+use super::shared::{Before, ClaudeEnv, removed_word};
 use super::{
     BUF_1K, Engine, ProfileSet, append_path, dir_exists,
     prepare_config_parent_os, say,
@@ -406,7 +406,11 @@ impl Engine<'_> {
             &append_path(&config_dir, "skills"),
             dry_run,
         );
-        say!(self, "Claude Code: removed {removed} skill(s)");
+        say!(
+            self,
+            "Claude Code: {removed} skill(s) {}",
+            removed_word(dry_run)
+        );
         let agent_path = append_path(&config_dir, "agents/codebase-memory.md");
         self.uninstall_tiered_agent_profiles(
             profiles(&agent_path, installed_binary),
@@ -414,6 +418,8 @@ impl Engine<'_> {
         );
 
         let mcp_path = append_path(&config_dir, ".mcp.json");
+        let user_mcp_path = append_path(&user_root, ".claude.json");
+        let before = Before::read([&mcp_path, &user_mcp_path]);
         if !dry_run
             && client_config::remove_editor_mcp_owned_path(
                 installed_binary,
@@ -427,9 +433,8 @@ impl Engine<'_> {
                 &mcp_path.to_string_lossy(),
             );
         }
-        say!(self, "  removed MCP config entry");
 
-        let mcp_path = append_path(&user_root, ".claude.json");
+        let mcp_path = user_mcp_path;
         if !dry_run
             && client_config::remove_editor_mcp_owned_path(
                 installed_binary,
@@ -443,8 +448,14 @@ impl Engine<'_> {
                 &mcp_path.to_string_lossy(),
             );
         }
+        say!(self, "  {}", before.line(dry_run, "MCP config entry"));
 
         let settings_path = append_path(&config_dir, "settings.json");
+        let before = Before::read(std::iter::once(settings_path.clone()).chain(
+            SCRIPTS.map(|script| {
+                append_path(&config_dir, &format!("hooks/{}", script.name()))
+            }),
+        ));
         if !dry_run {
             let env = ClaudeEnv::read();
             let context = env.context();
@@ -493,7 +504,11 @@ impl Engine<'_> {
         }
         say!(
             self,
-            "  removed PreToolUse + SessionStart + SubagentStart hooks"
+            "  {}",
+            before.line(
+                dry_run,
+                "PreToolUse + SessionStart + SubagentStart hooks"
+            )
         );
     }
 }

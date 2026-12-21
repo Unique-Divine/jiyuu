@@ -1477,7 +1477,7 @@ pub(crate) fn load_ui(host: &dyn Host, cache: &Path, config: &mut UiConfig) {
         if setting.key == "ui_enabled" {
             config.enabled = value == "true";
         } else if let Some(port) = strtol(value.as_bytes()) {
-            config.port = port as i32;
+            config.port = port as std::ffi::c_int;
         }
     }
     let _ = db.execute_batch("COMMIT");

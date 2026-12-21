@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::super::test_support::{Scratch, read};
-use super::super::toml_mcp::{remove_codex_mcp, upsert_codex_mcp};
+use super::super::toml_mcp::{remove_codex_mcp_owned, upsert_codex_mcp};
 use super::*;
 
 const BINARY: &str = "/usr/local/bin/codebase-memory-mcp";
@@ -12,6 +12,12 @@ fn parse(path: &str) -> Value {
 }
 
 // An `mcpServers` file whose entry of ours has only a command.
+/// `path` as it reads inside a JSON string, where Windows separators are
+/// escaped.
+fn in_json(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
 fn command_only(command: &str) -> String {
     format!(
         "{{\"mcpServers\":{{\"codebase-memory-mcp\":{{\"command\":\"{command}\"}}}}}}"
@@ -49,7 +55,7 @@ fn editor_mcp_idempotent() {
 fn editor_mcp_repairs_known_previous_managed_entry() {
     let scratch = Scratch::new();
     let stale_command = scratch.path("retired-install/codebase-memory-mcp");
-    let original = command_only(&stale_command);
+    let original = command_only(&in_json(&stale_command));
     let config = scratch.write(".claude.json", &original);
 
     let result = with_previous_managed_mcp_command(Some(&stale_command), || {
@@ -59,7 +65,7 @@ fn editor_mcp_repairs_known_previous_managed_entry() {
 
     let data = read(&config);
     assert!(data.contains(BINARY));
-    assert!(!data.contains(&stale_command));
+    assert!(!data.contains(&in_json(&stale_command)));
 
     scratch.write(".claude.json", &original);
     assert_eq!(remove_editor_mcp_owned(BINARY, &config), AgentEdit::Ok);
@@ -323,12 +329,13 @@ fn junie_mcp_install_issue651() {
 fn junie_mcp_repairs_all_known_previous_aliases_atomically() {
     let scratch = Scratch::new();
     let previous = scratch.path("retired-install/codebase-memory-mcp");
+    let escaped = in_json(&previous);
     let original = format!(
         "{{\"mcpServers\":{{\
-         \"codebase-memory-mcp\":{{\"command\":\"{previous}\"}},\
-         \"codebase-memory-scout\":{{\"command\":\"{previous}\",\
+         \"codebase-memory-mcp\":{{\"command\":\"{escaped}\"}},\
+         \"codebase-memory-scout\":{{\"command\":\"{escaped}\",\
          \"args\":[\"--tool-profile=scout\"]}},\
-         \"codebase-memory-analysis\":{{\"command\":\"{previous}\",\
+         \"codebase-memory-analysis\":{{\"command\":\"{escaped}\",\
          \"args\":[\"--tool-profile=analysis\"]}}}}}}"
     );
     let config = scratch.write("mcp.json", &original);
@@ -339,7 +346,7 @@ fn junie_mcp_repairs_all_known_previous_aliases_atomically() {
 
     let data = read(&config);
     assert_eq!(result, AgentEdit::Ok);
-    assert!(!data.contains(&previous));
+    assert!(!data.contains(&escaped));
     assert!(data.contains(NAME_KEY));
     assert!(data.contains("\"codebase-memory-scout\""));
     assert!(data.contains("\"codebase-memory-analysis\""));
@@ -728,7 +735,10 @@ fn mcp_installers_preserve_foreign_same_name_entries() {
     );
     assert_eq!(read(&json_path), foreign_json);
     scratch.write("settings.json", &foreign_json);
-    assert_eq!(remove_editor_mcp(&json_path), AgentEdit::Ok);
+    assert_eq!(
+        remove_editor_mcp_owned("/opt/codebase-memory-mcp", &json_path),
+        AgentEdit::Ok
+    );
     assert_eq!(read(&json_path), foreign_json);
 
     let toml_path = scratch.write("config.toml", foreign_toml);
@@ -738,7 +748,10 @@ fn mcp_installers_preserve_foreign_same_name_entries() {
     );
     assert_eq!(read(&toml_path), foreign_toml);
     scratch.write("config.toml", foreign_toml);
-    assert_eq!(remove_codex_mcp(&toml_path), AgentEdit::Ok);
+    assert_eq!(
+        remove_codex_mcp_owned("/opt/codebase-memory-mcp", &toml_path),
+        AgentEdit::Ok
+    );
     assert_eq!(read(&toml_path), foreign_toml);
 }
 

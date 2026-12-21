@@ -956,12 +956,23 @@ def main():
                 "Completed list_projects" in local_cli.stderr,
                 "local CLI did not emit completion feedback: " + repr(local_cli.stderr),
             )
-            check(not socket_path.exists(), "standalone CLI created a daemon socket")
-            check(
-                lock_status(lifetime_lock, record_lock=True) == "free",
-                "standalone CLI retained a daemon lifetime reservation",
+            # A CLI command joins the shared daemon and starts one when none
+            # runs. That daemon lasts for the length of the command, so it
+            # has started and stopped by the time the command returns.
+            wait_until(
+                lambda: daemon_lifecycle_sequence(daemon_log)
+                == ["daemon.start", "daemon.stop"],
+                SHUTDOWN_TIMEOUT,
+                "the one-shot CLI's daemon to start and stop",
             )
-            check(not daemon_log.exists(), "standalone CLI started the coordination daemon")
+            wait_until(
+                lambda: not socket_path.exists()
+                and lock_status(lifetime_lock, record_lock=True) == "free",
+                SHUTDOWN_TIMEOUT,
+                "the one-shot CLI's daemon to release its socket and lifetime lock",
+            )
+            # The checks below count the daemons that MCP sessions start.
+            daemon_log.rename(tmpdir / "one-shot-cli-daemon.log")
 
             c1 = McpClient(binary, env, tmpdir / "client-1.err")
             clients.append(c1)

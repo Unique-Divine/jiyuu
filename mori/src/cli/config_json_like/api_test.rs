@@ -1101,3 +1101,108 @@ fn nested_string_lookup_distinguishes_missing_and_fails_closed() {
         assert!(string(&fixture.path).is_err(), "{document}");
     }
 }
+
+fn remove_elements(
+    fixture: &Fixture,
+    removals: &[ElementRemoval<'_>],
+) -> Result<()> {
+    let expected = fixture.read();
+    remove_array_elements_if_unchanged(
+        &fixture.path,
+        &["hooks"],
+        "Event",
+        removals,
+        Some(expected.as_bytes()),
+    )
+}
+
+const fn whole(index: usize) -> ElementRemoval<'static> {
+    ElementRemoval {
+        index,
+        nested: None,
+    }
+}
+
+const fn nested(index: usize, inner: usize) -> ElementRemoval<'static> {
+    ElementRemoval {
+        index,
+        nested: Some(("hooks", inner)),
+    }
+}
+
+// no C unit test
+#[test]
+fn array_element_removal_keeps_every_other_byte() {
+    let fixture = Fixture::new();
+    for (document, removals, expected) in [
+        (
+            "{\n\t\"hooks\": {\n\t\t\"Event\": [\n\t\t\t{\"a\": 1}, // one\n\
+             \t\t\t{\"b\": 2},\n\t\t\t{\"c\": 3}\n\t\t]\n\t}\n}\n",
+            &[whole(2)][..],
+            "{\n\t\"hooks\": {\n\t\t\"Event\": [\n\t\t\t{\"a\": 1}, // one\n\
+             \t\t\t{\"b\": 2}\n\t\t]\n\t}\n}\n",
+        ),
+        // Each removal is indexed against the result of the one before.
+        (
+            "{\"hooks\":{\"Event\":[0, 1, 2, 3,]}}",
+            &[whole(0), whole(0), whole(1)],
+            "{\"hooks\":{\"Event\":[ 2,]}}",
+        ),
+        // The first member named `hooks` is the one edited.
+        (
+            "{\"hooks\":{\"Event\":[\n  {\"hooks\": [\"x\", /* y */ \"y\"], \
+             \"hooks\": [\"z\"]},\n  {\"hooks\": [\"w\"]}\n]}}",
+            &[nested(0, 1), nested(1, 0), whole(1)],
+            "{\"hooks\":{\"Event\":[\n  {\"hooks\": [\"x\" /* y */], \
+             \"hooks\": [\"z\"]}\n]}}",
+        ),
+    ] {
+        fixture.write(document);
+        remove_elements(&fixture, removals).unwrap();
+        assert_eq!(fixture.read(), expected);
+    }
+    assert_eq!(fixture.temps(), 0);
+}
+
+// no C unit test
+#[test]
+fn array_element_removal_fails_closed() {
+    let fixture = Fixture::new();
+    let document = "{\"hooks\":{\"Event\":[{\"hooks\":[1]},2],\"Map\":{}}}";
+    fixture.write(document);
+    for removals in [
+        &[whole(2)][..],
+        &[whole(0), whole(1)],
+        &[nested(0, 1)],
+        // Element 1 is not an object.
+        &[nested(1, 0)],
+    ] {
+        assert!(remove_elements(&fixture, removals).is_err());
+        assert_eq!(fixture.read(), document);
+    }
+    for key in ["Map", "Missing"] {
+        assert!(
+            remove_array_elements_if_unchanged(
+                &fixture.path,
+                &["hooks"],
+                key,
+                &[whole(0)],
+                Some(document.as_bytes()),
+            )
+            .is_err()
+        );
+    }
+    // A changed file is left alone, and no removals means no write.
+    assert!(
+        remove_array_elements_if_unchanged(
+            &fixture.path,
+            &["hooks"],
+            "Event",
+            &[whole(1)],
+            Some(b"{}"),
+        )
+        .is_err()
+    );
+    remove_elements(&fixture, &[]).unwrap();
+    assert_eq!(fixture.read(), document);
+}

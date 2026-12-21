@@ -3676,22 +3676,6 @@ echo "=== Phase 14: update + uninstall E2E ==="
 
 if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   # ── 14a-f: Real update command against the local release fixture ──
-  # The release download below uses the loopback HTTP artifact server.
-  # Native update intentionally accepts only HTTPS, plus an explicit file://
-  # CBM_DOWNLOAD_URL test override, so point it directly at the same fixture.
-  UPDATE_DOWNLOAD_URL="$SMOKE_DOWNLOAD_URL"
-  if [ -n "${SMOKE_UPDATE_FIXTURE_DIR:-}" ]; then
-    UPDATE_FIXTURE_DIR="$SMOKE_UPDATE_FIXTURE_DIR"
-    if command -v cygpath &>/dev/null; then
-      UPDATE_FIXTURE_DIR=$(cygpath -m "$UPDATE_FIXTURE_DIR")
-      UPDATE_DOWNLOAD_URL="file:///$UPDATE_FIXTURE_DIR"
-    elif [[ "$UPDATE_FIXTURE_DIR" == /* ]]; then
-      UPDATE_DOWNLOAD_URL="file://$UPDATE_FIXTURE_DIR"
-    else
-      echo "FAIL 14a: SMOKE_UPDATE_FIXTURE_DIR must be absolute"
-      exit 1
-    fi
-  fi
   UPDATE_HOME=$(smoke_mktemp_dir)
   mkdir -p "$UPDATE_HOME/.claude" "$UPDATE_HOME/.local/bin"
   # This phase stages the binary by hand into a fresh HOME — it does NOT go
@@ -3749,7 +3733,7 @@ if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   # fixture ad-hoc re-signs its copy on macOS, so the two differ before `update`
   # is ever invoked and the assertion fires on a difference the fixture created.
   UPDATE_BIN_SHA_BEFORE=$(smoke_file_sha256 "$UPDATE_DRIVER")
-  HOME="$UPDATE_HOME" CBM_DOWNLOAD_URL="$UPDATE_DOWNLOAD_URL" \
+  HOME="$UPDATE_HOME" \
     "$UPDATE_DRIVER" update -y > "$UPDATE_LOG" 2>&1
   UPDATE_RC=$?
   cat "$UPDATE_LOG"
