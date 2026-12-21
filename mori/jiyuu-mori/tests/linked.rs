@@ -79,7 +79,15 @@ fn command_in(bin: &Path, scratch: &Scratch) -> Command {
 
 fn assert_same(args: &[&str]) {
     let c = run(&c_binary(), "c", args);
-    let rs = run(Path::new(MORI), "rs", args);
+    let mut rs = run(Path::new(MORI), "rs", args);
+    // `mori update` drives mise (jiyuu#1648), so its usage line differs
+    // from the pinned C on purpose. Everything else must still match.
+    let help = String::from_utf8_lossy(&rs.stdout).replace(
+        "mori update [--dry-run]\n                                      \
+         Upgrade Mori through mise",
+        "mori update       Print the upgrade steps (mise and mori/v* releases)",
+    );
+    rs.stdout = help.into_bytes();
     let show = |o: &Output| {
         format!(
             "status {:?}\nstdout {}\nstderr {}",
@@ -137,6 +145,41 @@ fn top_level_command_precedence_matches_c() {
     ] {
         assert_same(args);
     }
+}
+
+/// An argument `update` does not know, on either side of the command name,
+/// prints the manual steps and starts nothing. `--profile` stays accepted.
+#[test]
+fn update_refuses_unsupported_arguments() {
+    for args in [
+        &["--bogus", "update"][..],
+        &["--bogus", "update", "--dry-run"],
+        &["--dry-run", "update"],
+        &["update", "--bogus"],
+        &["--profile", "update", "--dry-run", "--bogus"],
+    ] {
+        // No mise on PATH: a regression here must not reach a real upgrade.
+        let output = command_in(Path::new(MORI), &Scratch::new("update-args"))
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
+        assert!(err.contains("does not support argument"), "{args:?}: {err}");
+        assert!(err.contains("mise install"), "{args:?}: {err}");
+    }
+    let output = command_in(Path::new(MORI), &Scratch::new("update-help"))
+        .env("PATH", "")
+        .args(["--profile", "update", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output
+            .stdout
+            .starts_with(b"Usage: mori update [--dry-run]\n")
+    );
 }
 
 #[cfg(target_os = "linux")]
