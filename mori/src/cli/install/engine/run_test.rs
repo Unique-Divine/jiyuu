@@ -89,11 +89,23 @@ fn vscode_with_an_unaddressable_copilot_home_stays_out_of_the_root() {
             format!("{home}/.config/Code/User")
         };
         std::fs::create_dir_all(&vscode).unwrap();
+        let copilot =
+            std::path::PathBuf::from(std::env::var_os("COPILOT_HOME").unwrap());
+        std::fs::create_dir_all(&copilot).unwrap();
+        std::fs::write(copilot.join("mcp-config.json"), b"{}").unwrap();
+        assert!(crate::clients::detect_agents(home).copilot_cli);
         std::fs::create_dir_all(format!("{home}/.cursor")).unwrap();
         let root_paths = ["/hooks", "/skills", "/agents"];
         let in_root = || root_paths.map(|path| std::fs::metadata(path).is_ok());
         let root_before = in_root();
         let plan = plan_json(home, binary).unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&plan).unwrap();
+        assert!(
+            !receipt["agents_detected"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("copilot-cli"))
+        );
         for path in root_paths {
             assert!(!plan.contains(&format!("\"{path}")), "{plan}");
         }
@@ -145,7 +157,7 @@ fn an_unaddressable_codex_home_is_skipped_and_reported() {
 
     isolated(&[("CODEX_HOME", "{home}/cod\u{fffd}x")], |home| {
         let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
-        let codex = [home.as_bytes(), b"/cod\xe9x"].concat();
+        let codex = [home.as_bytes(), b"/cod\xffx"].concat();
         let codex = std::ffi::OsString::from_vec(codex);
         std::fs::create_dir(&codex).unwrap();
         write(&format!("{home}/.codex/config.toml"), "# mine\n");
@@ -160,6 +172,14 @@ fn an_unaddressable_codex_home_is_skipped_and_reported() {
         let error = "error: agent_config agent=Codex CLI op=resolve_path \
                      path= reason=path_not_utf8\n";
 
+        let plan = plan_json(home, binary).unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&plan).unwrap();
+        assert!(
+            !receipt["agents_detected"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("codex"))
+        );
         let pass = install(home, binary, false, false);
         assert!(!pass.ok);
         assert_eq!(pass.err, error);

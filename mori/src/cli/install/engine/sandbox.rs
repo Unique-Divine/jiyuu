@@ -79,7 +79,7 @@ fn not_utf8(value: String) -> std::ffi::OsString {
     let mut bytes = Vec::new();
     for part in value.split('\u{fffd}') {
         bytes.extend_from_slice(part.as_bytes());
-        bytes.push(0xe9);
+        bytes.push(0xff);
     }
     bytes.pop();
     std::ffi::OsString::from_vec(bytes)

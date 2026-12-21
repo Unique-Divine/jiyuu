@@ -111,6 +111,10 @@ impl Engine<'_> {
         agents: &mut DetectedAgents,
     ) {
         for name in take_unaddressable(home, agents) {
+            if agents.vscode && name == "Copilot CLI" {
+                // The shared Copilot context pass reports this same path.
+                continue;
+            }
             self.addressable::<String>(uninstalling, name, None);
         }
     }
@@ -236,7 +240,9 @@ impl Engine<'_> {
             self.install_agent_configs(home, binary_path, false, true);
             plan = self.plan.take().unwrap_or_default();
         }
-        let mut agents = detected_names(&detect_agents(home), RECEIPT_NAMES);
+        let mut detected = detect_agents(home);
+        take_unaddressable(home, &mut detected);
+        let mut agents = detected_names(&detected, RECEIPT_NAMES);
         let registry = RegistryContext::init(home);
         let options = registry.options();
         agents.extend(
