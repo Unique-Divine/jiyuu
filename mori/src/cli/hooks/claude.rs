@@ -1,15 +1,15 @@
 //! Claude Code hooks: pre-tool search, post-tool read, session, subagent.
 
 use super::command::{
-    claude_config_dir, resolve_hook_command, resolve_previous_hook_command,
-    resolve_released_hook_command,
+    claude_config_dir_path, config_child_path, resolve_hook_command,
+    resolve_previous_hook_command, resolve_released_hook_command,
 };
 use super::json::{
     HookRemove, HookUpsert, remove_hooks_json, upsert_hooks_json,
 };
 use super::node::Node;
 use super::scripts::ClaudeScript;
-use super::{BUF_1K, BUF_8K, ClaudeContext, HookError, HookResult, fit};
+use super::{BUF_8K, ClaudeContext, HookError, HookResult, fit};
 
 /// Search augmentation runs before Grep, Glob and Bash.
 pub const HOOK_SEARCH_MATCHER: &str = "Grep|Glob|Bash";
@@ -78,34 +78,6 @@ fn exec_form<'a>(
     }
 }
 
-/// Remove the exec-form hook of the binary a coordinated activation is
-/// replacing. Nothing happens when there is none or it is the same binary.
-fn remove_previous_exec_hook(
-    context: &ClaudeContext<'_>,
-    settings_path: &str,
-    hook_event: &str,
-    matcher: &str,
-    old_matchers: &[&str],
-    binary_path: Option<&str>,
-) -> HookResult {
-    let Some(previous) = context.previous_binary.filter(|path| !path.is_empty())
-    else {
-        return Ok(());
-    };
-    if binary_path == Some(previous) {
-        return Ok(());
-    }
-    remove_hooks_json(&HookRemove {
-        settings_path,
-        hook_event,
-        matcher: Some(matcher),
-        old_matchers,
-        match_command: previous,
-        match_args: CLAUDE_EXEC_ARGS,
-        ..HookRemove::default()
-    })
-}
-
 const TOOL_HOOKS: [(&str, &str, &[&str]); 2] = [
     ("PreToolUse", HOOK_SEARCH_MATCHER, OLD_SEARCH_MATCHERS),
     ("PostToolUse", HOOK_READ_MATCHER, OLD_READ_MATCHERS),
@@ -126,23 +98,22 @@ fn all<T>(
 
 /// Write the PreToolUse and PostToolUse hooks. With a binary path the hook
 /// runs the binary directly, otherwise the gate script.
+#[cfg(test)]
 pub fn upsert_claude_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
     binary_path: Option<&str>,
 ) -> HookResult {
+    upsert_claude_hooks_path(context, settings_path.as_ref(), binary_path)
+}
+
+pub fn upsert_claude_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
+    binary_path: Option<&str>,
+) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Gate)?;
     let (command, command_args) = exec_form(binary_path, &commands);
-    for (hook_event, matcher, old_matchers) in TOOL_HOOKS {
-        remove_previous_exec_hook(
-            context,
-            settings_path,
-            hook_event,
-            matcher,
-            old_matchers,
-            binary_path,
-        )?;
-    }
     all(TOOL_HOOKS, |(hook_event, matcher, old_matchers)| {
         upsert_hooks_json(&HookUpsert {
             settings_path,
@@ -158,9 +129,18 @@ pub fn upsert_claude_hooks(
     })
 }
 
+#[cfg(test)]
 pub fn remove_claude_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
+    binary_path: Option<&str>,
+) -> HookResult {
+    remove_claude_hooks_path(context, settings_path.as_ref(), binary_path)
+}
+
+pub fn remove_claude_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
     binary_path: Option<&str>,
 ) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Gate)?;
@@ -180,22 +160,23 @@ pub fn remove_claude_hooks(
 
 /// Write the four SessionStart hooks, which remind the agent to use the
 /// graph tools on every context reset.
+#[cfg(test)]
 pub fn upsert_session_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
     binary_path: Option<&str>,
 ) -> HookResult {
+    upsert_session_hooks_path(context, settings_path.as_ref(), binary_path)
+}
+
+pub fn upsert_session_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
+    binary_path: Option<&str>,
+) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Session)?;
     let (command, command_args) = exec_form(binary_path, &commands);
     all(SESSION_MATCHERS, |matcher| {
-        remove_previous_exec_hook(
-            context,
-            settings_path,
-            "SessionStart",
-            matcher,
-            &[],
-            binary_path,
-        )?;
         upsert_hooks_json(&HookUpsert {
             settings_path,
             hook_event: "SessionStart",
@@ -209,9 +190,18 @@ pub fn upsert_session_hooks(
     })
 }
 
+#[cfg(test)]
 pub fn remove_session_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
+    binary_path: Option<&str>,
+) -> HookResult {
+    remove_session_hooks_path(context, settings_path.as_ref(), binary_path)
+}
+
+pub fn remove_session_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
     binary_path: Option<&str>,
 ) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Session)?;
@@ -234,21 +224,26 @@ pub fn remove_session_hooks(
 ///
 /// Matcher `*` is what a user would pick for their own catch-all hook, so
 /// ownership is by command: a foreign `*` entry is never replaced.
+#[cfg(test)]
 pub fn upsert_claude_subagent_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
     binary_path: Option<&str>,
 ) -> HookResult {
+    upsert_claude_subagent_hooks_path(
+        context,
+        settings_path.as_ref(),
+        binary_path,
+    )
+}
+
+pub fn upsert_claude_subagent_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
+    binary_path: Option<&str>,
+) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Subagent)?;
     let (command, command_args) = exec_form(binary_path, &commands);
-    remove_previous_exec_hook(
-        context,
-        settings_path,
-        "SubagentStart",
-        "*",
-        &[],
-        binary_path,
-    )?;
     upsert_hooks_json(&HookUpsert {
         settings_path,
         hook_event: "SubagentStart",
@@ -261,9 +256,22 @@ pub fn upsert_claude_subagent_hooks(
     })
 }
 
+#[cfg(test)]
 pub fn remove_claude_subagent_hooks(
     context: &ClaudeContext<'_>,
     settings_path: &str,
+    binary_path: Option<&str>,
+) -> HookResult {
+    remove_claude_subagent_hooks_path(
+        context,
+        settings_path.as_ref(),
+        binary_path,
+    )
+}
+
+pub fn remove_claude_subagent_hooks_path(
+    context: &ClaudeContext<'_>,
+    settings_path: &std::ffi::OsStr,
     binary_path: Option<&str>,
 ) -> HookResult {
     let commands = Commands::resolve(context, ClaudeScript::Subagent)?;
@@ -334,8 +342,8 @@ pub fn has_complete_claude_session_hooks(
     binary_path: Option<&str>,
 ) -> bool {
     let check = || -> HookResult<bool> {
-        let config_dir = claude_config_dir(context, home);
-        if config_dir.is_empty() {
+        let config_dir = claude_config_dir_path(context, home);
+        if config_dir.as_os_str().is_empty() {
             return Ok(false);
         }
         let binary_path = binary_path.filter(|path| !path.is_empty());
@@ -343,9 +351,9 @@ pub fn has_complete_claude_session_hooks(
             Some(binary_path) => fit(binary_path.to_owned(), BUF_8K)?,
             None => resolve_hook_command(context, ClaudeScript::Session.name())?,
         };
-        let settings_path = fit(format!("{config_dir}/settings.json"), BUF_1K)?;
-        let document =
-            super::json::read_settings(&settings_path)?.ok_or(HookError)?;
+        let settings_path = config_child_path(&config_dir, "settings.json")?;
+        let document = super::json::read_settings(settings_path.as_os_str())?
+            .ok_or(HookError)?;
         Ok(session_hooks_complete(
             &document,
             &command,

@@ -684,10 +684,12 @@ gets the manual upgrade steps and exit 1.
 
 `mori update` takes `--dry-run`, `--help` and `-h` after the command name,
 and only the global `--profile` before it. `--help` or `-h` after `update`
-wins over any option that follows it. Any other argument, on either side,
-prints the usage, starts nothing and exits 1. `--dry-run` runs the
-read-only `mise where` to make the same ownership check, then prints the
-commands an upgrade would run.
+wins over any option that follows it. Any other argument after `update`
+prints the usage, starts nothing and exits 1, and so does an unknown option
+before it. `--version`, `--help`, `-h` or another command word before
+`update` runs that instead, as for every command, and starts no upgrade.
+`--dry-run` runs the read-only `mise where` to make the same ownership
+check, then prints the commands an upgrade would run.
 
 ## Graph UI
 

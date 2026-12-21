@@ -185,6 +185,20 @@ fn process_role<'a>(
     ProcessRole::McpClient
 }
 
+/// The first argument when it is a word that names no command, which would
+/// otherwise start the MCP server by accident. MCP clients start the server
+/// with no arguments or with flags, so a leading flag or an empty argument
+/// still reaches it.
+pub(crate) fn unknown_command<'a>(
+    args: impl Iterator<Item = &'a [u8]> + Clone,
+) -> Option<&'a [u8]> {
+    let first = args.clone().nth(1)?;
+    (!first.is_empty()
+        && !first.starts_with(b"-")
+        && matches!(process_role(args), ProcessRole::McpClient))
+    .then_some(first)
+}
+
 fn select_subcommand<'a>(
     args: impl Iterator<Item = &'a [u8]>,
 ) -> Option<(usize, Subcommand)> {
@@ -244,7 +258,40 @@ unsafe extern "C" fn cbm_rust_main_subcommand(
 #[cfg(test)]
 mod tests {
     use super::InformationalCommand::{Help, Version};
-    use super::informational_command;
+    use super::{informational_command, unknown_command};
+
+    #[test]
+    fn only_a_leading_word_that_would_start_the_server_is_unknown() {
+        type Case<'a> = (&'a [&'a [u8]], Option<&'a [u8]>);
+        let cases: &[Case] = &[
+            (&[b"mori", b"instal"], Some(b"instal")),
+            (&[b"mori", b"serve", b"--ui=true"], Some(b"serve")),
+            (&[b"mori", b"\xff"], Some(b"\xff")),
+            // Every way an MCP client starts the server.
+            (&[b"mori"], None),
+            (&[b"mori", b"--tool-profile=scout"], None),
+            (&[b"mori", b"--tool-profile", b"scout"], None),
+            (&[b"mori", b"--ui=true", b"--port=9749"], None),
+            (&[b"mori", b"--profile"], None),
+            (&[b"mori", b""], None),
+            // A leading flag keeps its handling, whatever follows.
+            (&[b"mori", b"--bogus", b"instal"], None),
+            // Commands, and a later command or help after a stray word.
+            (&[b"mori", b"daemon", b"status"], None),
+            (&[b"mori", b"cli", b"list_projects"], None),
+            (&[b"mori", b"hook-augment"], None),
+            (&[b"mori", b"instal", b"install"], None),
+            (&[b"mori", b"instal", b"--help"], None),
+            (&[b"mori", b"--cbm-daemon-internal"], None),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(
+                &unknown_command(args.iter().copied()),
+                expected,
+                "{args:?}"
+            );
+        }
+    }
 
     #[test]
     fn informational_dispatch_respects_role_and_command_precedence() {

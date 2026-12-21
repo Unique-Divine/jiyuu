@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::config_text_edit::{self as text_edit, Ownership, Write};
 use crate::ffi_output;
 
-use super::c_path;
 use super::text::{OLD_SKILL_NAMES, SKILLS};
 
 /// Mode of the directories the installer creates.
@@ -21,7 +20,11 @@ unsafe extern "C" {
 /// under the user's own configuration, so a symlink the user owns on the way
 /// there is followed.
 pub fn mkdirp(path: &str, mode: u32) -> bool {
-    let Some(path) = c_path(path) else {
+    mkdirp_path(path.as_ref(), mode)
+}
+
+pub fn mkdirp_path(path: &std::ffi::OsStr, mode: u32) -> bool {
+    let Ok(path) = std::ffi::CString::new(path.as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: path is NUL-terminated. Bit 0 is CBM_MKDIR_FOLLOW_OWNED.
@@ -41,8 +44,12 @@ fn is_real_directory(path: &Path) -> bool {
 /// `cbm_remove_empty_directory`: true when `path` is an empty directory and
 /// was removed, or would be in a dry run. Legacy cleanup never deletes a tree
 /// it cannot prove it owns.
+#[cfg(test)]
 pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
-    let path = Path::new(path);
+    remove_empty_directory_path(Path::new(path), dry_run)
+}
+
+pub fn remove_empty_directory_path(path: &Path, dry_run: bool) -> bool {
     if !is_real_directory(path) {
         return false;
     }
@@ -54,17 +61,26 @@ pub fn remove_empty_directory(path: &str, dry_run: bool) -> bool {
 
 /// `cbm_install_skills`: the number of skills written, or that a dry run
 /// would write. An existing `SKILL.md` is kept unless `force` is set.
+#[cfg(test)]
 pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
+    install_skills_path(Path::new(skills_dir), force, dry_run)
+}
+
+pub fn install_skills_path(
+    skills_dir: &Path,
+    force: bool,
+    dry_run: bool,
+) -> usize {
     // Historical files may have been customized, so only empty old
     // directories go.
     for old in OLD_SKILL_NAMES {
-        remove_empty_directory(&format!("{skills_dir}/{old}"), dry_run);
+        remove_empty_directory_path(&skills_dir.join(old), dry_run);
     }
 
     let mut count = 0;
     for skill in &SKILLS {
-        let skill_path = format!("{skills_dir}/{}", skill.name);
-        let file_path = format!("{skill_path}/SKILL.md");
+        let skill_path = skills_dir.join(skill.name);
+        let file_path = skill_path.join("SKILL.md");
         let blocked = {
             #[cfg(not(windows))]
             let state = fs::symlink_metadata(&skill_path);
@@ -79,18 +95,19 @@ pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
             count += 1;
             continue;
         }
-        if !mkdirp(&skill_path, DIR_PERMS) {
+        if !mkdirp_path(skill_path.as_os_str(), DIR_PERMS) {
             continue;
         }
-        let written = text_edit::config_path(file_path.as_bytes())
-            .and_then(|path| {
-                text_edit::write_document(
-                    path,
-                    skill.content.as_bytes(),
-                    Write::Overwrite,
-                )
-            })
-            .is_ok();
+        let written =
+            text_edit::config_path(file_path.as_os_str().as_encoded_bytes())
+                .and_then(|path| {
+                    text_edit::write_document(
+                        path,
+                        skill.content.as_bytes(),
+                        Write::Overwrite,
+                    )
+                })
+                .is_ok();
         count += usize::from(written);
     }
     count
@@ -99,24 +116,31 @@ pub fn install_skills(skills_dir: &str, force: bool, dry_run: bool) -> usize {
 /// `cbm_remove_skills`: the number of skills removed. A `SKILL.md` whose
 /// content differs from the current skill is left in place.
 pub fn remove_skills(skills_dir: &str, dry_run: bool) -> usize {
+    remove_skills_path(Path::new(skills_dir), dry_run)
+}
+
+pub fn remove_skills_path(skills_dir: &Path, dry_run: bool) -> usize {
     let mut count = 0;
     for skill in &SKILLS {
-        let skill_path = format!("{skills_dir}/{}", skill.name);
-        let file_path = format!("{skill_path}/SKILL.md");
-        if !is_real_directory(Path::new(&skill_path))
-            || fs::metadata(&file_path).is_err()
-        {
+        let skill_path = skills_dir.join(skill.name);
+        let file_path = skill_path.join("SKILL.md");
+        if !is_real_directory(&skill_path) || fs::metadata(&file_path).is_err() {
             continue;
         }
         if dry_run {
             count += 1;
             continue;
         }
-        let removed = text_edit::config_path(file_path.as_bytes())
-            .and_then(|path| {
-                text_edit::remove_document(path, skill.content.as_bytes(), &[])
-            })
-            .is_ok_and(|ownership| ownership == Ownership::Owned);
+        let removed =
+            text_edit::config_path(file_path.as_os_str().as_encoded_bytes())
+                .and_then(|path| {
+                    text_edit::remove_document(
+                        path,
+                        skill.content.as_bytes(),
+                        &[],
+                    )
+                })
+                .is_ok_and(|ownership| ownership == Ownership::Owned);
         if removed {
             // Fails, as intended, while user files remain.
             let _ = fs::remove_dir(&skill_path);
@@ -128,6 +152,7 @@ pub fn remove_skills(skills_dir: &str, dry_run: bool) -> usize {
 
 /// `cbm_remove_old_monolithic_skill`: remove the pre-0.6 skill directory
 /// when it is empty.
+#[cfg(test)]
 pub fn remove_old_monolithic_skill(skills_dir: &str, dry_run: bool) -> bool {
     remove_empty_directory(&format!("{skills_dir}/codebase-memory-mcp"), dry_run)
 }

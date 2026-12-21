@@ -1,0 +1,64 @@
+# Pure-Rust checks for crate jiyuu-mori on Windows and macOS: no C program,
+# no grammars. The Linux run of the same recipes is job jiyuu-mori in CI.
+name: Mori Rust cross-OS
+"on":
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # What the two recipes compile: the list of job jiyuu-mori in CI, plus
+    # the files the crate embeds and the checkout rules for their line ends.
+    paths:
+      - .github/workflows/mori-rust-cross-os.yml
+      - mori/jiyuu-mori/**
+      - mori/src/**/*.rs
+      - mori/src/cli/client_config/text/**
+      - mori/src/cli/client_config/testdata/**
+      - mori/src/foundation/constants.h
+      - mori/internal/cbm/**/*.rs
+      - mori/tests/fixtures/**
+      - mori/.gitattributes
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: jiyuu-mori / ${{ matrix.os }}
+    # Drafts and stack members skip these, as they skip the heavy Mori jobs
+    # in CI.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+       !contains(github.event.pull_request.labels.*.name, 'ci:stack-member'))
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-rust
+          cache-bin: false
+      - name: Install just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
+      - name: Lint
+        run: just --justfile mori/jiyuu-mori/justfile lint
+      # A lint failure on one system should not hide its test failures.
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: just --justfile mori/jiyuu-mori/justfile test

@@ -4,10 +4,7 @@ use super::super::test_support::{
 };
 use super::*;
 
-const UNSET: ClaudeContext<'static> = ClaudeContext {
-    config_dir: None,
-    previous_binary: None,
-};
+const UNSET: ClaudeContext<'static> = ClaudeContext { config_dir: None };
 const GATE: &str = "cbm-code-discovery-gate";
 const SUBAGENT: &str = "cbm-subagent-reminder";
 const EXEC: &str = "hook-augment";
@@ -209,11 +206,14 @@ fn claude_hook_mutation_converges_mixed_owned_duplicates() {
     let scratch = Scratch::new("claude-duplicates");
     let config_dir = scratch.path(".claude");
     let context = ClaudeContext {
-        config_dir: Some(&config_dir),
-        previous_binary: None,
+        config_dir: Some(config_dir.as_ref()),
     };
-    let current =
-        build_claude_hook_command(SUBAGENT, context.config_dir, false).unwrap();
+    let current = build_claude_hook_command(
+        SUBAGENT,
+        context.config_dir.and_then(std::ffi::OsStr::to_str),
+        false,
+    )
+    .unwrap();
     let released = format!("{config_dir}/hooks/{SUBAGENT}");
     let original = format!(
         "{{\"hooks\":{{\"SubagentStart\":[\
@@ -291,8 +291,7 @@ fn claude_hooks_use_exec_form_across_shells_issue1733() {
             scratch.path(".claude")
         };
         let context = ClaudeContext {
-            config_dir: custom.then_some(config_dir.as_str()),
-            previous_binary: None,
+            config_dir: custom.then_some(config_dir.as_ref()),
         };
         let path = format!("{config_dir}/settings.json");
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -382,7 +381,9 @@ fn claude_post_hook_matcher_migrates_from_read() {
 
 // C: cli_claude_lifecycle_hooks_delegate_to_augmenter and
 // cli_upgrade_migrates_released_claude_hook_scripts (settings half): script
-// commands of every earlier spelling become one exec-form hook.
+// commands of every earlier spelling become one exec-form hook. The
+// spellings it writes and counts are the POSIX ones.
+#[cfg(unix)]
 #[test]
 fn script_form_hooks_converge_on_exec_form() {
     let scratch = Scratch::new("claude-converge");
@@ -395,7 +396,7 @@ fn script_form_hooks_converge_on_exec_form() {
     // Add the unquoted released spelling next to the current one.
     assert_eq!(
         upsert_hooks_json(&HookUpsert {
-            settings_path: &path,
+            settings_path: path.as_ref(),
             hook_event: "SessionStart",
             matcher: Some("startup"),
             command: "~/.claude/hooks/cbm-session-reminder",
@@ -413,31 +414,14 @@ fn script_form_hooks_converge_on_exec_form() {
 }
 
 #[test]
-fn upsert_removes_the_exec_hooks_of_the_binary_being_replaced() {
+fn exec_hooks_of_another_binary_are_foreign_and_stay() {
     let scratch = Scratch::new("claude-previous");
     let (old, new) = ("/old/bin/mori", "/new/bin/mori");
     let path = scratch.path("settings.json");
     assert_eq!(upsert_all(&UNSET, &path, Some(old)), Ok(()));
 
-    // Without the previous binary the old hooks are foreign and stay.
     assert_eq!(upsert_all(&UNSET, &path, Some(new)), Ok(()));
     assert_eq!(count_owned_exec(&read(&path), old), 7);
-    assert_eq!(count_owned_exec(&read(&path), new), 7);
-
-    let replacing = ClaudeContext {
-        config_dir: None,
-        previous_binary: Some(old),
-    };
-    assert_eq!(upsert_all(&replacing, &path, Some(new)), Ok(()));
-    assert_eq!(count_owned_exec(&read(&path), old), 0);
-    assert_eq!(count_owned_exec(&read(&path), new), 7);
-
-    // Replacing a binary with itself removes nothing first.
-    let same = ClaudeContext {
-        config_dir: None,
-        previous_binary: Some(new),
-    };
-    assert_eq!(upsert_all(&same, &path, Some(new)), Ok(()));
     assert_eq!(count_owned_exec(&read(&path), new), 7);
 }
 
@@ -446,8 +430,7 @@ fn claude_hooks_fail_when_a_command_cannot_be_built() {
     let scratch = Scratch::new("claude-bad-dir");
     let path = scratch.path("settings.json");
     let context = ClaudeContext {
-        config_dir: Some("/bad\ndir"),
-        previous_binary: None,
+        config_dir: Some("/bad\ndir".as_ref()),
     };
     assert_eq!(upsert_claude_hooks(&context, &path, None), Err(HookError));
     assert_eq!(remove_session_hooks(&context, &path, None), Err(HookError));
@@ -458,7 +441,7 @@ fn claude_hooks_fail_when_a_command_cannot_be_built() {
 fn complete_session_hooks_need_all_four_current_entries() {
     let scratch = Scratch::new("claude-complete");
     let home = scratch.path("");
-    let home = home.trim_end_matches('/');
+    let home = home.trim_end_matches(['/', '\\']);
     let path = scratch.path(".claude/settings.json");
     let binary = "/opt/codebase-memory-mcp";
     assert!(!has_complete_claude_session_hooks(
@@ -508,8 +491,7 @@ fn complete_session_hooks_need_all_four_current_entries() {
 
     // A custom config dir moves the settings file.
     let custom = ClaudeContext {
-        config_dir: Some(home),
-        previous_binary: None,
+        config_dir: Some(home.as_ref()),
     };
     assert!(!has_complete_claude_session_hooks(&custom, home, None));
 }

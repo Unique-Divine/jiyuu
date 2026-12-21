@@ -9,10 +9,8 @@ use super::quote::{
 };
 use super::{BUF_1K, BUF_8K, HookError, HookResult, fit};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "scripts_file.rs"]
 mod file;
-#[cfg(feature = "native-engine-abi")]
 pub use file::*;
 
 /// The three Claude Code hook scripts.

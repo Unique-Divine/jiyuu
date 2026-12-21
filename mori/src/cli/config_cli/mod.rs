@@ -88,7 +88,7 @@ impl<N: Native> Settings<N> {
                 );
                 return Err(());
             };
-            ui.port = port as i32;
+            ui.port = port as std::ffi::c_int;
         }
         if !self.native.save_ui(ui) {
             report(

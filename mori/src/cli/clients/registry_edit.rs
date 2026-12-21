@@ -1,8 +1,8 @@
 //! Ownership checks use the same snapshot passed to the conditional editors.
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 
 use crate::config_json_like;
-use crate::config_text_edit::{self as text, Write};
+use crate::config_text_edit as text;
 
 use super::registry::{AgentClientId, AgentEdit, trim_scalar};
 use super::registry_json;
@@ -51,53 +51,60 @@ fn json_edit(
     })
 }
 
-fn indent(line: &str) -> usize {
-    line.len() - line.trim_start_matches(' ').len()
+fn indent(line: &[u8]) -> usize {
+    line.iter().take_while(|&&byte| byte == b' ').count()
 }
 
-fn named_item(line: &str) -> bool {
-    let Some(value) = line.strip_prefix("  - name:") else {
+fn line_text(mut line: &[u8]) -> &[u8] {
+    while matches!(line.last(), Some(b'\r' | b'\n')) {
+        line = &line[..line.len() - 1];
+    }
+    line
+}
+
+fn named_item(line: &[u8]) -> bool {
+    let Some(value) = line.strip_prefix(b"  - name:") else {
         return false;
     };
-    let value = trim_scalar(value.trim_end_matches(['\r', '\n']));
-    let value = value.split_once('#').map_or(value, |(before, _)| {
-        before.trim_end_matches(|c: char| c.is_ascii_whitespace())
-    });
-    value == "codebase-memory-mcp"
+    let value = trim_scalar(line_text(value));
+    let value = value
+        .iter()
+        .position(|&byte| byte == b'#')
+        .map_or(value, |end| value[..end].trim_ascii_end());
+    value == b"codebase-memory-mcp"
 }
 
 fn continue_update(
-    document: &str,
+    document: &[u8],
     binary: &str,
     remove: bool,
-) -> Result<Option<String>, AgentEdit> {
-    if binary.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-        || binary.len() > 64 * 1024
-    {
-        return Err(AgentEdit::Error);
-    }
-    let eol = if document.contains("\r\n") {
+) -> Result<Option<Vec<u8>>, AgentEdit> {
+    let quoted =
+        crate::config_yaml_edit::encode_double_quoted_scalar(binary.as_bytes())
+            .map_err(|_| AgentEdit::Error)?;
+    let quoted = std::str::from_utf8(&quoted).map_err(|_| AgentEdit::Error)?;
+    let eol = if document.windows(2).any(|pair| pair == b"\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let quoted = binary.replace('\\', "\\\\").replace('"', "\\\"");
     let canonical = format!(
-        "  - name: codebase-memory-mcp{eol}    command: \"{quoted}\"{eol}    args: []{eol}"
+        "  - name: codebase-memory-mcp{eol}    command: {quoted}{eol}    args: []{eol}"
     );
     let mut lines = Vec::new();
     let mut offset = 0;
-    for line in document.split_inclusive('\n') {
+    for line in document.split_inclusive(|&byte| byte == b'\n') {
         lines.push((offset, line));
         offset += line.len();
     }
     let mut section = None;
     let mut section_end = lines.len();
     for (index, (_, line)) in lines.iter().enumerate() {
-        let bare = line.trim_end_matches(['\r', '\n']);
-        if let Some(value) = bare.strip_prefix("mcpServers:") {
-            let value = value.trim_start_matches(' ');
-            if section.is_some() || !(value.is_empty() || value.starts_with('#'))
+        let bare = line_text(line);
+        if let Some(value) = bare.strip_prefix(b"mcpServers:") {
+            let value = &value[indent(value)..];
+            if section.is_some()
+                || !(value.is_empty() || value.starts_with(b"#"))
             {
                 return Err(AgentEdit::Error);
             }
@@ -106,7 +113,7 @@ fn continue_update(
             && section_end == lines.len()
             && indent(bare) == 0
             && !bare.is_empty()
-            && !bare.starts_with('#')
+            && !bare.starts_with(b"#")
         {
             section_end = index;
         }
@@ -122,7 +129,7 @@ fn continue_update(
                     .find(|&next| {
                         let line = lines[next].1;
                         indent(line) <= 2
-                            && line.trim_start_matches(' ').starts_with('-')
+                            && line[indent(line)..].starts_with(b"-")
                     })
                     .unwrap_or(section_end);
                 let end =
@@ -132,7 +139,7 @@ fn continue_update(
         }
     }
     if let Some((start, end)) = item {
-        if document.get(start..end) != Some(canonical.as_str()) {
+        if document.get(start..end) != Some(canonical.as_bytes()) {
             return Err(AgentEdit::Foreign);
         }
         return Ok(
@@ -145,7 +152,7 @@ fn continue_update(
     let end = lines
         .get(section_end)
         .map_or(document.len(), |(offset, _)| *offset);
-    let prefix = if end > 0 && document.as_bytes()[end - 1] != b'\n' {
+    let prefix = if end > 0 && document[end - 1] != b'\n' {
         eol
     } else {
         ""
@@ -155,11 +162,16 @@ fn continue_update(
     } else {
         format!("mcpServers:{eol}")
     };
-    Ok(Some(format!(
-        "{}{prefix}{heading}{canonical}{}",
-        &document[..end],
-        &document[end..]
-    )))
+    Ok(Some(
+        [
+            &document[..end],
+            prefix.as_bytes(),
+            heading.as_bytes(),
+            canonical.as_bytes(),
+            &document[end..],
+        ]
+        .concat(),
+    ))
 }
 
 fn continue_edit(
@@ -168,16 +180,11 @@ fn continue_edit(
     remove: bool,
 ) -> Result<AgentEdit, AgentEdit> {
     let old = read(path).ok().flatten().ok_or(AgentEdit::NotApplicable)?;
-    let document = std::str::from_utf8(&old).map_err(|_| AgentEdit::Error)?;
-    let Some(updated) = continue_update(document, binary, remove)? else {
+    let Some(updated) = continue_update(&old, binary, remove)? else {
         return Ok(AgentEdit::Ok);
     };
     let result = text::config_path(path.as_bytes()).and_then(|path| {
-        text::write_document(
-            path,
-            updated.as_bytes(),
-            Write::IfUnchanged(Some(&old)),
-        )
+        text::write_document_bytes_if_unchanged(path, &updated, &old)
     });
     Ok(if result.is_ok() {
         AgentEdit::Ok
@@ -188,14 +195,14 @@ fn continue_edit(
 
 pub(super) fn edit(
     id: AgentClientId,
-    path: &str,
+    path: &OsStr,
     binary: &str,
     remove: bool,
 ) -> AgentEdit {
     if path.is_empty() || binary.is_empty() || binary.contains('\0') {
         return AgentEdit::Error;
     }
-    let Ok(path) = CString::new(path) else {
+    let Ok(path) = CString::new(path.as_encoded_bytes()) else {
         return AgentEdit::Error;
     };
     match id {
@@ -214,13 +221,13 @@ mod tests {
     #[test]
     fn agent_clients_continue_uses_owned_yaml_sequence_item() {
         let doc =
-            "name: local\nmcpServers:\n  - name: other\n    command: other\n";
+            b"name: local\n# comment \xff\nmcpServers:\n  - name: other\n    command: other\n";
         let updated = continue_update(doc, "/bin/mori", false).unwrap().unwrap();
-        assert!(updated.ends_with("  - name: codebase-memory-mcp\n    command: \"/bin/mori\"\n    args: []\n"));
+        assert!(updated.ends_with(b"  - name: codebase-memory-mcp\n    command: \"/bin/mori\"\n    args: []\n"));
         assert_eq!(continue_update(&updated, "/bin/mori", false), Ok(None));
         assert_eq!(
             continue_update(&updated, "/bin/mori", true),
-            Ok(Some(doc.to_string()))
+            Ok(Some(doc.to_vec()))
         );
         assert_eq!(
             continue_update(&updated, "/bin/other", true),

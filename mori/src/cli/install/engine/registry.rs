@@ -1,6 +1,8 @@
 //! The agent client registry: clients installed from their registry profile
 //! (MCP entry by profile, then each client's durable context).
 
+use std::ffi::{OsStr, OsString};
+
 use super::{
     BUF_1K, Engine, ProfileSet, env, file_exists, fit, prepare_config_parent,
     say,
@@ -12,49 +14,53 @@ use crate::client_config::{
 use crate::clients::{
     AgentClientId, AgentClientProfile, CAP_MCP, GraphDialect, ResolveOptions,
     agent_cli_exists, agent_client_at, agent_client_count, agent_client_detect,
-    agent_client_resolve_path, expand_user_path,
+    agent_client_resolve_path_native, expand_user_path_native,
 };
 use crate::hooks;
 
 /// `cbm_safe_getenv`: a variable's value when set and shorter than the size.
-type EnvLookup<'a> = &'a dyn Fn(&str, usize) -> Option<String>;
+type EnvLookup<'a> = &'a dyn Fn(&str, usize) -> Option<OsString>;
 
 /// `cbm_agent_registry_context_t`: the directories and probes the registry
 /// resolves client paths against.
 pub(in crate::install) struct RegistryContext {
     home: String,
-    xdg_config_home: Option<String>,
-    appdata_dir: Option<String>,
-    glab_config_dir: Option<String>,
-    kimi_code_home: Option<String>,
-    continue_config_path: Option<String>,
-    trae_config_path: Option<String>,
-    roo_config_path: Option<String>,
-    cody_config_path: Option<String>,
-    omp_agent_dir: Option<String>,
-    agentty_mcp_config: Option<String>,
+    xdg_config_home: Option<OsString>,
+    appdata_dir: Option<OsString>,
+    glab_config_dir: Option<OsString>,
+    kimi_code_home: Option<OsString>,
+    continue_config_path: Option<OsString>,
+    trae_config_path: Option<OsString>,
+    roo_config_path: Option<OsString>,
+    cody_config_path: Option<OsString>,
+    omp_agent_dir: Option<OsString>,
+    agentty_mcp_config: Option<OsString>,
     is_windows: bool,
     command_exists: Box<dyn Fn(&str) -> bool>,
 }
 
 /// `cbm_omp_agent_dir`.
-fn omp_agent_dir(home: &str, lookup: EnvLookup<'_>) -> Option<String> {
+fn omp_agent_dir(home: &str, lookup: EnvLookup<'_>) -> Option<OsString> {
     if let Some(profile) =
         lookup("OMP_PROFILE", 256).filter(|profile| !profile.is_empty())
     {
-        if !profile.bytes().all(|byte| {
+        if !profile.as_encoded_bytes().iter().copied().all(|byte| {
             byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
         }) {
             return None;
         }
-        return fit(format!("{home}/.omp/profiles/{profile}/agent"), BUF_1K);
+        return fit(
+            format!("{home}/.omp/profiles/{}/agent", profile.to_str()?),
+            BUF_1K,
+        )
+        .map(Into::into);
     }
     if let Some(agent_dir) =
         lookup("PI_CODING_AGENT_DIR", BUF_1K).filter(|dir| !dir.is_empty())
     {
-        return expand_user_path(home, &agent_dir);
+        return expand_user_path_native(home, &agent_dir);
     }
-    fit(format!("{home}/.omp/agent"), BUF_1K)
+    fit(format!("{home}/.omp/agent"), BUF_1K).map(Into::into)
 }
 
 /// `cbm_agent_registry_env_path`.
@@ -62,14 +68,14 @@ fn env_path(
     env_name: &str,
     home: &str,
     lookup: EnvLookup<'_>,
-) -> Option<String> {
+) -> Option<OsString> {
     lookup(env_name, BUF_1K)
         .filter(|configured| !configured.is_empty())
-        .and_then(|configured| expand_user_path(home, &configured))
+        .and_then(|configured| expand_user_path_native(home, &configured))
 }
 
 /// `cbm_agent_registry_path_exists`: a symlink does not count as present.
-fn registry_path_exists(path: &str) -> bool {
+fn registry_path_exists(path: &OsStr) -> bool {
     if path.is_empty() {
         return false;
     }
@@ -145,6 +151,7 @@ impl RegistryContext {
     fn windows_appdata(&self) -> Option<&str> {
         self.appdata_dir
             .as_deref()
+            .and_then(OsStr::to_str)
             .filter(|dir| self.is_windows && !dir.is_empty())
     }
 
@@ -167,20 +174,22 @@ impl RegistryContext {
     }
 
     /// The Kimi home both Kimi blocks start from.
-    fn kimi_home(&self) -> String {
+    fn kimi_home(&self) -> OsString {
         match self.kimi_code_home.as_deref() {
             Some(kimi_home) if !kimi_home.is_empty() => kimi_home.to_owned(),
-            _ => format!("{}/.kimi-code", self.home),
+            _ => format!("{}/.kimi-code", self.home).into(),
         }
     }
 
     /// The Oh My Pi agent directory both omp blocks start from.
-    fn omp_dir(&self) -> Option<String> {
+    fn omp_dir(&self) -> Option<OsString> {
         match self.omp_agent_dir.as_deref() {
             Some(agent_dir) if !agent_dir.is_empty() => {
                 Some(agent_dir.to_owned())
             }
-            _ => fit(format!("{}/.omp/agent", self.home), BUF_1K),
+            _ => {
+                fit(format!("{}/.omp/agent", self.home), BUF_1K).map(Into::into)
+            }
         }
     }
 }
@@ -225,6 +234,16 @@ fn profile_set<'a>(
     legacy: LegacyVerifyAgent,
     dialect: GraphDialect,
 ) -> ProfileSet<'a> {
+    profile_set_path(label, verify_path.as_ref(), binary_path, legacy, dialect)
+}
+
+fn profile_set_path<'a>(
+    label: &'a str,
+    verify_path: &'a OsStr,
+    binary_path: Option<&'a str>,
+    legacy: LegacyVerifyAgent,
+    dialect: GraphDialect,
+) -> ProfileSet<'a> {
     ProfileSet {
         label,
         verify_path,
@@ -240,8 +259,8 @@ fn profile_set<'a>(
 fn resolve_path(
     profile: &AgentClientProfile,
     options: &ResolveOptions<'_>,
-) -> Option<String> {
-    agent_client_resolve_path(profile.id, options)
+) -> Option<OsString> {
+    agent_client_resolve_path_native(profile.id, options)
         .ok()
         .flatten()
         .filter(|path| path.len() < BUF_1K)
@@ -571,24 +590,33 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let kimi_home = registry.kimi_home();
-        let instructions_path = format!("{kimi_home}/AGENTS.md");
-        let skills_dir = format!("{kimi_home}/skills");
-        let config_path = format!("{kimi_home}/config.toml");
-        self.install_managed_agent_instructions(
+        let kimi_home = std::path::PathBuf::from(registry.kimi_home());
+        let instructions_path = super::append_path(&kimi_home, "AGENTS.md");
+        let skills_dir = super::append_path(&kimi_home, "skills");
+        let config_path = super::append_path(&kimi_home, "config.toml");
+        self.install_managed_agent_instructions_path(
             "Kimi Code CLI",
             &instructions_path,
             dry_run,
         );
-        self.install_agent_skill("Kimi Code CLI", &skills_dir, force, dry_run);
+        self.install_agent_skill_path(
+            "Kimi Code CLI",
+            &skills_dir,
+            force,
+            dry_run,
+        );
         if self.planning() {
-            self.plan_record("Kimi Code CLI", "hook", &config_path);
+            self.plan_record(
+                "Kimi Code CLI",
+                "hook",
+                &config_path.to_string_lossy(),
+            );
             return;
         }
         if !self.hooks {
             if !dry_run
-                && file_exists(&config_path)
-                && hooks::remove_kimi_context_hook(&config_path).is_err()
+                && std::fs::metadata(&config_path).is_ok()
+                && hooks::remove_kimi_context_hook_path(&config_path).is_err()
             {
                 self.record_error(
                     false,
@@ -602,9 +630,12 @@ impl Engine<'_> {
         }
         let mut installed = true;
         if !dry_run
-            && (!prepare_config_parent(&config_path)
-                || hooks::upsert_kimi_context_hook(&config_path, binary_path)
-                    .is_err())
+            && (!super::prepare_config_parent_os(config_path.as_os_str())
+                || hooks::upsert_kimi_context_hook_path(
+                    &config_path,
+                    binary_path,
+                )
+                .is_err())
         {
             installed = false;
             self.record_error(
@@ -615,7 +646,7 @@ impl Engine<'_> {
             );
         }
         if installed {
-            say!(self, "  hook: {config_path} (UserPromptSubmit)");
+            say!(self, "  hook: {} (UserPromptSubmit)", config_path.display());
         }
     }
 
@@ -752,17 +783,24 @@ impl Engine<'_> {
         force: bool,
         dry_run: bool,
     ) {
-        let Some(agent_dir) = registry.omp_dir() else {
+        let Some(agent_dir) = registry.omp_dir().map(std::path::PathBuf::from)
+        else {
             self.record_error(false, "Oh My Pi (omp)", "context_resolve", "omp");
             return;
         };
-        let skills_dir = format!("{agent_dir}/skills");
-        let agent_path = format!("{agent_dir}/agents/codebase-memory.md");
-        self.install_agent_skill("Oh My Pi (omp)", &skills_dir, force, dry_run);
+        let skills_dir = super::append_path(&agent_dir, "skills");
+        let agent_path =
+            super::append_path(&agent_dir, "agents/codebase-memory.md");
+        self.install_agent_skill_path(
+            "Oh My Pi (omp)",
+            &skills_dir,
+            force,
+            dry_run,
+        );
         self.install_tiered_agent_profiles(
-            profile_set(
+            profile_set_path(
                 "Oh My Pi (omp)",
-                &agent_path,
+                agent_path.as_os_str(),
                 None,
                 LegacyVerifyAgent::Omp,
                 GraphDialect::Omp,
@@ -816,17 +854,18 @@ impl Engine<'_> {
             if profile.capabilities & CAP_MCP != 0 {
                 match (resolve_path(profile, &options), profile.install_mcp) {
                     (Some(path), Some(install_mcp)) => {
-                        config_resolved = true;
+                        config_resolved = path.to_str().is_some();
+                        let display = path.to_string_lossy();
                         if self.planning() {
                             self.plan_record(
                                 profile.display_name,
                                 "mcp_config",
-                                &path,
+                                &display,
                             );
                         } else {
                             let edit_result = if dry_run {
                                 AgentEdit::Ok
-                            } else if prepare_config_parent(&path) {
+                            } else if super::prepare_config_parent_os(&path) {
                                 install_mcp(profile.id, &path, binary_path)
                             } else {
                                 AgentEdit::Error
@@ -846,10 +885,10 @@ impl Engine<'_> {
                                     &path,
                                 );
                             } else {
-                                say!(self, "  mcp: {path}");
+                                say!(self, "  mcp: {display}");
                             }
                         }
-                        config_path = path;
+                        config_path = path.into_string().unwrap_or_default();
                     }
                     _ => self.record_error(
                         false,

@@ -24,7 +24,7 @@ impl Host for TestHost {
     }
 
     fn canonical_path(&self, path: &Path) -> Option<PathBuf> {
-        fs::canonicalize(path).ok()
+        crate::settings::test_dir::canonical(path).ok()
     }
 
     fn inherited_env(&self, key: &str) -> Option<String> {

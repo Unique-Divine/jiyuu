@@ -8,22 +8,19 @@
 //!   "command": "..."}]}]}}
 //! ```
 
+use crate::config_json_like::ElementRemoval;
+use std::ffi::OsStr;
+
 use super::node::Node;
 use super::{HookError, HookResult};
 
-#[cfg(feature = "native-engine-abi")]
 #[path = "json_file.rs"]
-mod file;
-// Without the C program the editors do not link, so the pure-Rust tests
-// read and write through a stand-in.
-#[cfg(not(feature = "native-engine-abi"))]
-#[path = "json_file_plain.rs"]
 mod file;
 
 /// One hook entry to write. Mirrors the C `hooks_upsert_args_t`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HookUpsert<'a> {
-    pub settings_path: &'a str,
+    pub settings_path: &'a OsStr,
     pub hook_event: &'a str,
     /// `None` writes an entry with no `matcher` key.
     pub matcher: Option<&'a str>,
@@ -46,7 +43,7 @@ pub struct HookUpsert<'a> {
 /// One hook identity to remove. Mirrors the C `hooks_remove_args_t`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HookRemove<'a> {
-    pub settings_path: &'a str,
+    pub settings_path: &'a OsStr,
     pub hook_event: &'a str,
     pub matcher: Option<&'a str>,
     pub old_matchers: &'a [&'a str],
@@ -56,7 +53,7 @@ pub struct HookRemove<'a> {
 }
 
 /// The settings document at `path`, or `None` when the file is missing.
-pub(super) fn read_settings(path: &str) -> HookResult<Option<Vec<u8>>> {
+pub(super) fn read_settings(path: &OsStr) -> HookResult<Option<Vec<u8>>> {
     file::read(path)
 }
 
@@ -108,9 +105,10 @@ impl Identity<'_> {
 
     /// Remove every hook that is ours from an event array. An entry goes
     /// too when that leaves it with no hooks and nothing but the keys an
-    /// installer writes. Returns the number of hooks removed.
-    fn remove_all(&self, event: &mut Vec<Node>) -> usize {
-        let mut removed = 0;
+    /// installer writes. Returns the removals in the order they happened,
+    /// each indexed against the array as the one before left it.
+    fn remove_all(&self, event: &mut Vec<Node>) -> Vec<ElementRemoval<'static>> {
+        let mut removals = Vec::new();
         let mut index = 0;
         while index < event.len() {
             let mut entry_removed = false;
@@ -120,11 +118,18 @@ impl Identity<'_> {
                     .and_then(Node::as_array_mut)
                     .expect("find matched inside this hooks array");
                 hooks.remove(hook);
-                removed += 1;
+                removals.push(ElementRemoval {
+                    index,
+                    nested: Some(("hooks", hook)),
+                });
                 if hooks.is_empty()
                     && outer_is_canonical(&event[index], self.matcher.is_some())
                 {
                     event.remove(index);
+                    removals.push(ElementRemoval {
+                        index,
+                        nested: None,
+                    });
                     entry_removed = true;
                     break;
                 }
@@ -133,7 +138,7 @@ impl Identity<'_> {
                 index += 1;
             }
         }
-        removed
+        removals
     }
 }
 
@@ -203,7 +208,7 @@ fn hook_entry(args: &HookUpsert<'_>) -> Node {
 /// the array is empty. The write fails if the file no longer holds
 /// `expected`, so a concurrent edit is never overwritten.
 fn write_event(
-    settings_path: &str,
+    settings_path: &OsStr,
     hook_event: &str,
     event: Vec<Node>,
     expected: Option<&[u8]>,
@@ -247,7 +252,9 @@ pub fn upsert_hooks_json(args: &HookUpsert<'_>) -> HookResult {
 
 /// Remove every entry we own under `hooks.<event>`. A missing file, a
 /// missing `hooks` object and a missing event are all success, and the file
-/// is written only when something was removed.
+/// is written only when something was removed. Entries that stay keep
+/// their bytes, so the file keeps its indentation and comments. The C
+/// printed the whole array again, four spaces from column 0.
 pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
     let Some(document) = file::read(args.settings_path)? else {
         return Ok(());
@@ -255,7 +262,7 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
     let Some(mut event) = event_array(&document, args.hook_event)? else {
         return Ok(());
     };
-    let removed = Identity {
+    let removals = Identity {
         matcher: args.matcher,
         old_matchers: args.old_matchers,
         command: args.match_command,
@@ -263,10 +270,33 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
         old_commands: args.old_commands,
     }
     .remove_all(&mut event);
-    if removed == 0 {
+    if removals.is_empty() {
         return Ok(());
     }
-    write_event(args.settings_path, args.hook_event, event, Some(&document))
+    if event.is_empty() {
+        // Drops the event key.
+        return write_event(
+            args.settings_path,
+            args.hook_event,
+            event,
+            Some(&document),
+        );
+    }
+    #[cfg(test)]
+    prewrite::run(args.settings_path);
+    // The indexes come from `Node`, the bytes from the editor's own
+    // parser. Where the two read a file differently the edit could delete
+    // or comment out a user's entry, so the result must parse to `event`.
+    file::remove_elements(
+        args.settings_path,
+        args.hook_event,
+        &removals,
+        Some(&document),
+        |edited| {
+            event_array(edited, args.hook_event)
+                .is_ok_and(|edited| edited.as_ref() == Some(&event))
+        },
+    )
 }
 
 /// The C `cbm_set_hook_json_prewrite_hook_for_testing`: run a callback
@@ -274,19 +304,20 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
 #[cfg(test)]
 pub(super) mod prewrite {
     use std::cell::RefCell;
+    use std::ffi::OsStr;
 
-    type Callback = Box<dyn FnOnce(&str)>;
+    type Callback = Box<dyn FnOnce(&OsStr)>;
 
     thread_local! {
         static HOOK: RefCell<Option<Callback>> = const { RefCell::new(None) };
     }
 
     /// Arm `hook` for the next write on this thread.
-    pub(in super::super) fn once(hook: impl FnOnce(&str) + 'static) {
+    pub(in super::super) fn once(hook: impl FnOnce(&OsStr) + 'static) {
         HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
-    pub(super) fn run(settings_path: &str) {
+    pub(super) fn run(settings_path: &OsStr) {
         let hook = HOOK.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
             hook(settings_path);

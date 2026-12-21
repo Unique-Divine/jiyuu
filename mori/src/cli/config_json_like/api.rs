@@ -3,6 +3,7 @@
 
 use std::ffi::CStr;
 
+pub(crate) use super::edit::ElementRemoval;
 use super::edit::{Edit, lookup, update};
 use super::file::{Snapshot, write};
 use super::parser::{decoded_string, scan, validate_document, validate_entry};
@@ -194,6 +195,16 @@ fn location<'a>(
 
 impl Location<'_> {
     fn edit(&self, operation: Edit<'_>, expected: Expected<'_>) -> Result<()> {
+        self.edit_if(operation, expected, |_| true)
+    }
+
+    /// `edit`, writing only when `accept` approves the edited document.
+    fn edit_if(
+        &self,
+        operation: Edit<'_>,
+        expected: Expected<'_>,
+        accept: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<()> {
         let source = Snapshot::read(self.file).map_err(|_| Invalid)?;
         let bytes = source.content();
         if let Expected::Exact(expected) = expected
@@ -204,6 +215,9 @@ impl Location<'_> {
         if let Some(updated) =
             update(bytes.unwrap_or_default(), &self.path, self.key, operation)?
         {
+            if !accept(&updated) {
+                return Err(Invalid);
+            }
             write(self.file, &source, &updated)?;
         }
         Ok(())
@@ -218,15 +232,33 @@ pub(crate) fn read_document(file: &CStr) -> Result<Option<Vec<u8>>> {
 
 /// The decoded string at `key`, or `None` when the file or the key is
 /// missing. Any other value, or a duplicated key on the way, is an error.
+#[cfg(test)]
 pub(crate) fn get_string_at_path(
     file: &CStr,
     path: &[&str],
     key: &str,
 ) -> Result<Option<Vec<u8>>> {
+    get_string_at_path_impl(file, path, key, false)
+}
+
+pub(crate) fn get_path_string_at_path(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+) -> Result<Option<Vec<u8>>> {
+    get_string_at_path_impl(file, path, key, true)
+}
+
+fn get_string_at_path_impl(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+    allow_non_utf8: bool,
+) -> Result<Option<Vec<u8>>> {
     let location = location(file, path, key)?;
     let snapshot = Snapshot::read(file).map_err(|_| Invalid)?;
     let document = snapshot.content().unwrap_or_default();
-    lookup(document, &location.path, location.key)?
+    lookup(document, &location.path, location.key, allow_non_utf8)?
         .map(|range| decoded_string(&document[range]))
         .transpose()
 }
@@ -265,6 +297,26 @@ pub(crate) fn remove_entry_if_unchanged(
     expected: Option<&[u8]>,
 ) -> Result<()> {
     location(file, path, key)?.edit(Edit::Remove, Expected::Exact(expected))
+}
+
+/// Delete elements of the array `key`, each against the result of the
+/// removal before it. Every other byte of the file stays as it is. The
+/// file is written only when `accept` approves the edited document: the
+/// caller picked the indexes with its own parser, and this is where it
+/// confirms that both parsers counted the same elements.
+pub(crate) fn remove_array_elements_if_unchanged(
+    file: &CStr,
+    path: &[&str],
+    key: &str,
+    removals: &[ElementRemoval<'_>],
+    expected: Option<&[u8]>,
+    accept: impl FnOnce(&[u8]) -> bool,
+) -> Result<()> {
+    location(file, path, key)?.edit_if(
+        Edit::RemoveElements(removals),
+        Expected::Exact(expected),
+        accept,
+    )
 }
 
 /// Replace the value of member `field` inside the entry `key`.

@@ -437,8 +437,7 @@ mod unix {
     fn invalid_path_bytes_are_refused_before_any_write() {
         let fixture = Fixture::new();
         for name in [
-            b"config-\xff.md".as_slice(),
-            b"config-\n.md",
+            b"config-\n.md".as_slice(),
             b"config-\xc2\x85.md",
             b"config-\xef\xbb\xbf.md",
         ] {
@@ -447,6 +446,26 @@ mod unix {
             assert!(block_status(&path, block()).is_err());
             assert!(fs::symlink_metadata(&path).is_err());
         }
+    }
+
+    // APFS refuses to create a name that is not UTF-8.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_utf8_file_names_are_accepted() {
+        let fixture = Fixture::new();
+        let path = fixture
+            .dir
+            .join(std::ffi::OsStr::from_bytes(b"config-\xff.md"));
+        upsert_block(&path, b"owned").unwrap();
+        assert_eq!(block_status(&path, block()).unwrap(), Ownership::Owned);
+        assert!(
+            fs::read(&path)
+                .unwrap()
+                .windows(5)
+                .any(|part| part == b"owned")
+        );
+        remove_block(&path, block()).unwrap();
+        assert!(fs::read(&path).unwrap().is_empty());
     }
 
     // C: config_text_rejects_links_privileged_mode_and_preserves_metadata

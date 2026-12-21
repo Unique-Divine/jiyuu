@@ -29152,6 +29152,12 @@ SUITE(mcp) {
     RUN_TEST(tool_manage_adr_not_found_rich_error);
     RUN_TEST(tool_manage_adr_get_accepts_abs_path);
     RUN_TEST(tool_manage_adr_get_accepts_symlink_path);
+    th_git_config_scope_t git_config = {0};
+    if (!th_git_config_isolate(&git_config)) {
+        fprintf(stderr, "FAIL: could not isolate fixture Git configuration\n");
+        tf_fail_count++;
+        return;
+    }
     RUN_TEST(tool_detect_changes_not_found_rich_error);
     RUN_TEST(tool_detect_changes_invalid_base_is_an_error);
     RUN_TEST(detect_changes_default_base_follows_origin_head_issue1357);
@@ -29181,6 +29187,7 @@ SUITE(mcp) {
     RUN_TEST(detect_changes_walk_params_teach_on_misuse);
     RUN_TEST(detect_changes_cursor_bound_to_walk_params);
     RUN_TEST(detect_changes_default_output_is_byte_identical_golden);
+    th_git_config_restore(&git_config);
     RUN_TEST(tool_ingest_traces_basic);
     RUN_TEST(tool_ingest_traces_empty);
 

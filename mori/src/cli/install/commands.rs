@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use super::{args, engine, mori_mcp, self_path};
 use crate::clients;
@@ -18,13 +19,13 @@ const INSTALL_USAGE: &str = concat!(
 );
 
 pub(super) trait Registration {
-    fn home(&self) -> Option<String>;
-    fn self_path(&self, home: &str) -> Option<String>;
-    fn follow_begin(&mut self, home: &str);
+    fn home(&self) -> Option<PathBuf>;
+    fn self_path(&self, home: &Path) -> Option<String>;
+    fn follow_begin(&mut self, home: &Path);
     fn follow_clear(&mut self);
-    fn claude_config(&self, home: &str) -> Option<String>;
-    fn codex_config(&self, home: &str) -> Option<String>;
-    fn register(&mut self, client: Client, config: &str, binary: &str) -> bool;
+    fn claude_config(&self, home: &Path) -> Option<PathBuf>;
+    fn codex_config(&self, home: &Path) -> Option<PathBuf>;
+    fn register(&mut self, client: Client, config: &Path, binary: &str) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -97,7 +98,7 @@ pub(super) fn install(
 
 fn register_clients(
     backend: &mut impl Registration,
-    home: &str,
+    home: &Path,
     binary: &str,
     dry_run: bool,
     out: &mut impl Write,
@@ -114,15 +115,16 @@ fn register_clients(
         };
         let Some(config) = config else { continue };
         any = true;
+        let display = config.display();
         if dry_run {
-            writeln!(out, "  {label}: would register mori-graph in {config}")?;
+            writeln!(out, "  {label}: would register mori-graph in {display}")?;
         } else if backend.register(client, &config, binary) {
-            writeln!(out, "  {label}: registered mori-graph in {config}")?;
+            writeln!(out, "  {label}: registered mori-graph in {display}")?;
         } else {
             ok = false;
             writeln!(
                 err,
-                "error: {label}: could not register mori-graph in {config}"
+                "error: {label}: could not register mori-graph in {display}"
             )?;
             err.write_all(concat!(
                 "If mori-graph is already configured, edit its command in that file and\n",
@@ -156,11 +158,11 @@ pub(super) fn update_fallback(err: &mut impl Write) -> io::Result<i32> {
 pub(super) struct System;
 
 impl Registration for System {
-    fn home(&self) -> Option<String> {
-        engine::home_dir()
+    fn home(&self) -> Option<PathBuf> {
+        engine::home_path()
     }
 
-    fn self_path(&self, home: &str) -> Option<String> {
+    fn self_path(&self, home: &Path) -> Option<String> {
         #[cfg(feature = "native-engine-abi")]
         if let Some(path) = super::ffi::SELF_PATH_OVERRIDE
             .lock()
@@ -170,10 +172,12 @@ impl Registration for System {
             return Some(path);
         }
         let (path, exact) = self_path::detect(home);
-        exact.then_some(path)
+        exact
+            .then_some(path)
+            .and_then(|path| path.into_os_string().into_string().ok())
     }
 
-    fn follow_begin(&mut self, home: &str) {
+    fn follow_begin(&mut self, home: &Path) {
         engine::config_follow_begin(home);
     }
 
@@ -181,26 +185,32 @@ impl Registration for System {
         clients::config_edit_path_follow_clear();
     }
 
-    fn claude_config(&self, home: &str) -> Option<String> {
-        // No root is a config directory this build cannot address.
-        let root = clients::claude_user_root(home)?;
-        clients::claude_code_detected(home)
-            .then(|| format!("{root}/.claude.json"))
+    fn claude_config(&self, home: &Path) -> Option<PathBuf> {
+        let root = clients::claude_user_path(home)?;
+        if !clients::claude_user_detected(home) {
+            return None;
+        }
+        let mut path = root.into_os_string();
+        path.push("/.claude.json");
+        Some(path.into())
     }
 
-    fn codex_config(&self, home: &str) -> Option<String> {
-        let dir = clients::codex_config_dir(home)?;
-        (engine::dir_exists(&dir) || clients::agent_cli_exists("codex", home))
-            .then(|| format!("{dir}/config.toml"))
+    fn codex_config(&self, home: &Path) -> Option<PathBuf> {
+        let dir = clients::codex_user_path(home)?;
+        if !clients::codex_user_detected(home) {
+            return None;
+        }
+        let mut path = dir.into_os_string();
+        path.push("/config.toml");
+        Some(path.into())
     }
 
-    fn register(&mut self, client: Client, config: &str, binary: &str) -> bool {
-        let upsert = match client {
-            Client::Claude => mori_mcp::install_claude,
-            Client::Codex => mori_mcp::install_codex,
-        };
-        engine::prepare_config_parent(config)
-            && upsert(binary, config) == clients::AgentEdit::Ok
+    fn register(&mut self, client: Client, config: &Path, binary: &str) -> bool {
+        engine::prepare_config_parent_os(config.as_os_str())
+            && match client {
+                Client::Claude => mori_mcp::install_claude(binary, config),
+                Client::Codex => mori_mcp::install_codex(binary, config),
+            } == clients::AgentEdit::Ok
     }
 }
 
@@ -215,27 +225,27 @@ mod tests {
     }
 
     impl Registration for Backend {
-        fn home(&self) -> Option<String> {
+        fn home(&self) -> Option<PathBuf> {
             Some("/home/test".into())
         }
-        fn self_path(&self, _: &str) -> Option<String> {
+        fn self_path(&self, _: &Path) -> Option<String> {
             Some("/bin/mori".into())
         }
-        fn follow_begin(&mut self, _: &str) {
+        fn follow_begin(&mut self, _: &Path) {
             self.follow = true;
         }
         fn follow_clear(&mut self) {
             self.follow = false;
         }
-        fn claude_config(&self, home: &str) -> Option<String> {
-            Some(format!("{home}/.claude.json"))
+        fn claude_config(&self, home: &Path) -> Option<PathBuf> {
+            Some(home.join(".claude.json"))
         }
-        fn codex_config(&self, home: &str) -> Option<String> {
-            Some(format!("{home}/.codex/config.toml"))
+        fn codex_config(&self, home: &Path) -> Option<PathBuf> {
+            Some(home.join(".codex/config.toml"))
         }
-        fn register(&mut self, client: Client, config: &str, _: &str) -> bool {
+        fn register(&mut self, client: Client, config: &Path, _: &str) -> bool {
             assert!(self.follow);
-            self.writes.push(config.into());
+            self.writes.push(config.to_string_lossy().into_owned());
             matches!(client, Client::Codex)
         }
     }
@@ -266,9 +276,11 @@ mod tests {
             install(&[], &mut backend, &mut Vec::new(), &mut err).unwrap(),
             1
         );
+        let home = std::path::Path::new("/home/test");
         assert_eq!(
             backend.writes,
-            ["/home/test/.claude.json", "/home/test/.codex/config.toml"]
+            [".claude.json", ".codex/config.toml"]
+                .map(|leaf| home.join(leaf).to_string_lossy().into_owned())
         );
         assert!(!backend.follow);
         assert!(

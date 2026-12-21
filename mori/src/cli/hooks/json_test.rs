@@ -5,7 +5,7 @@ use super::*;
 
 fn upsert<'a>(path: &'a str, command: &'a str) -> HookUpsert<'a> {
     HookUpsert {
-        settings_path: path,
+        settings_path: path.as_ref(),
         hook_event: "PreToolUse",
         matcher: Some("Bash"),
         command,
@@ -15,7 +15,7 @@ fn upsert<'a>(path: &'a str, command: &'a str) -> HookUpsert<'a> {
 
 fn remove<'a>(path: &'a str, command: &'a str) -> HookRemove<'a> {
     HookRemove {
-        settings_path: path,
+        settings_path: path.as_ref(),
         hook_event: "PreToolUse",
         matcher: Some("Bash"),
         match_command: command,
@@ -276,6 +276,121 @@ fn a_matcherless_identity_ignores_the_matcher_key() {
     );
 }
 
+// The C printed the surviving array again, four spaces from column 0,
+// which left a two-space file with mixed indentation and no comments.
+#[test]
+fn remove_keeps_the_indentation_and_comments_of_what_stays() {
+    let scratch = Scratch::new("json-remove-bytes");
+    let ours = "{\"type\": \"command\", \"command\": \"mori hook\"}";
+    let path = scratch.write(
+        "settings.json",
+        &format!(
+            "{{\n  \"model\": \"opus\",\n  \"hooks\": {{\n    \"PreToolUse\": [\n      \
+             // mine\n      {{\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          \
+             {{\"type\": \"command\", \"command\": \"echo guard\"}},\n          \
+             {ours}\n        ]\n      }},\n      {{\n        \"matcher\": \"Bash\",\n        \
+             \"hooks\": [{ours}]\n      }},\n      {{\"hooks\": [{ours}], \"note\": 1.50}}\n    \
+             ]\n  }}\n}}\n"
+        ),
+    );
+    let mut args = remove(&path, "mori hook");
+    args.matcher = None;
+    assert_eq!(remove_hooks_json(&args), Ok(()));
+    assert_eq!(
+        read(&path),
+        "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"PreToolUse\": [\n      \
+         // mine\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          \
+         {\"type\": \"command\", \"command\": \"echo guard\"}\n        ]\n      },\n      \
+         {\n        \"matcher\": \"Bash\",\n        \"hooks\": []\n      },\n      \
+         {\"hooks\": [], \"note\": 1.50}\n    ]\n  }\n}\n"
+    );
+}
+
+const OURS: &str = r#"{"hooks": [{"type": "command", "command": "mori hook"}]}"#;
+const GUARD: &str = r#"{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo guard"}]}"#;
+
+fn remove_ours(document: &str) -> (HookResult, String) {
+    let scratch = Scratch::new("json-remove-comment");
+    let path = scratch.write("settings.json", document);
+    let mut args = remove(&path, "mori hook");
+    args.matcher = None;
+    (remove_hooks_json(&args), read(&path))
+}
+
+// Joining the next line to a `//` line would turn what follows our entry
+// into comment text: the user's hook would stop running.
+#[test]
+fn remove_keeps_the_line_break_after_a_line_comment() {
+    for comment in ["// user hooks,", "// keep {", "// list ["] {
+        let document = |entries: &str| {
+            format!(
+                "{{\"hooks\": {{\"PreToolUse\": [\n  {comment}\n  {entries}\n]}}}}\n"
+            )
+        };
+        // The indent of our entry goes with it. The space after its
+        // comma stays.
+        assert_eq!(
+            remove_ours(&document(&format!("{OURS}, {GUARD}"))),
+            (Ok(()), document(GUARD).replace("\n  {", "\n {")),
+            "{comment}"
+        );
+        assert_eq!(
+            remove_ours(&document(&format!("{GUARD}, {OURS}"))),
+            (Ok(()), document(GUARD)),
+            "{comment}"
+        );
+    }
+}
+
+// A comment may end in a lone CR. `Node` once read on to the LF and took
+// the user's entry for comment text, so the editor deleted that entry and
+// kept ours.
+#[test]
+fn remove_counts_entries_after_a_comment_that_ends_in_a_lone_cr() {
+    let document = |entries: &str| {
+        format!(
+            "{{\"hooks\": {{\"PreToolUse\": [\n  // mine\r  {entries}\n]}}}}\n"
+        )
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{GUARD},\n  {OURS}"))),
+        (Ok(()), document(GUARD))
+    );
+}
+
+// The uninstall case of `scripts/cli-parity.ts`: a legacy gate hook beside
+// the user's own in a file `JSON.stringify(value, null, 2)` wrote.
+#[test]
+fn remove_leaves_a_two_space_file_two_space() {
+    let scratch = Scratch::new("json-remove-indent");
+    let entry = |matcher: &str, command: &str| {
+        format!(
+            "      {{\n        \"matcher\": \"{matcher}\",\n        \"hooks\": [\n          \
+             {{\n            \"type\": \"command\",\n            \"command\": \
+             \"{command}\"\n          }}\n        ]\n      }}"
+        )
+    };
+    let document = |entries: &[String]| {
+        format!(
+            "{{\n  \"model\": \"opus\",\n  \"hooks\": {{\n    \"PreToolUse\": [\n{}\n    \
+             ]\n  }}\n}}\n",
+            entries.join(",\n")
+        )
+    };
+    let mine = entry("Bash", "~/bin/my-own-hook");
+    let gate =
+        entry("Grep|Glob|Bash", "~/.claude/hooks/cbm-code-discovery-gate");
+    let path = scratch.write("settings.json", &document(&[mine.clone(), gate]));
+    assert_eq!(
+        remove_hooks_json(&HookRemove {
+            matcher: Some("Grep|Glob|Bash"),
+            ..remove(&path, "~/.claude/hooks/cbm-code-discovery-gate")
+        }),
+        Ok(())
+    );
+    assert_eq!(read(&path), document(&[mine]));
+}
+
 #[test]
 fn remove_is_a_no_op_without_a_file_hooks_or_event() {
     let scratch = Scratch::new("json-absent");
@@ -348,14 +463,12 @@ fn comments_and_trailing_commas_are_read() {
     let after = read(&path);
     assert_eq!(count_hook_command(&after, "PreToolUse", "echo guard"), 1);
     assert_eq!(count_hook_command(&after, "PreToolUse", "mori hook"), 1);
-    // The linked build splices the event array and keeps the user's bytes.
-    #[cfg(feature = "native-engine-abi")]
+    // The editor splices the event array and keeps the user's bytes.
     assert!(after.contains("// user note"));
 }
 
-// C: cli_hook_upsert_rejects_linked_settings. The stand-in used without the
-// C program does not check links, so this runs in the linked build only.
-#[cfg(all(unix, feature = "c-backend"))]
+// C: cli_hook_upsert_rejects_linked_settings
+#[cfg(unix)]
 #[test]
 fn linked_settings_are_rejected_without_changing_the_target() {
     let scratch = Scratch::new("json-links");
@@ -377,4 +490,39 @@ fn linked_settings_are_rejected_without_changing_the_target() {
         Err(HookError)
     );
     assert_eq!(read(&target), original);
+}
+
+// APFS refuses to create a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn hook_editor_keeps_the_original_bytes_of_its_file_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let scratch = super::super::test_support::Scratch::new("byte-path");
+    let path = Path::new(&scratch.path(""))
+        .join(std::ffi::OsStr::from_bytes(b"settings-\xff.json"));
+    let args = HookUpsert {
+        settings_path: path.as_os_str(),
+        hook_event: "SessionStart",
+        command: "mori hook-augment",
+        ..HookUpsert::default()
+    };
+    upsert_hooks_json(&args).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("mori hook-augment")
+    );
+    remove_hooks_json(&HookRemove {
+        settings_path: path.as_os_str(),
+        hook_event: "SessionStart",
+        match_command: "mori hook-augment",
+        ..HookRemove::default()
+    })
+    .unwrap();
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("mori hook-augment")
+    );
 }

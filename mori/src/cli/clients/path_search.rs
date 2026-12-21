@@ -206,7 +206,7 @@ pub fn find_cli(name: &str, home_dir: &str) -> Option<String> {
     String::from_utf8(find_cli_bytes(name.as_bytes(), home_dir.as_bytes())?).ok()
 }
 
-fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
+pub(super) fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
     // SAFETY: the platform home getter returns TLS storage or NULL.
     let actual = borrowed_bytes(unsafe { cbm_get_home_dir() });
     if actual.as_deref() == Some(home_dir) {
@@ -230,30 +230,6 @@ fn agent_cli_exists_bytes(name: &[u8], home_dir: &[u8]) -> bool {
 
 pub fn agent_cli_exists(name: &str, home_dir: &str) -> bool {
     agent_cli_exists_bytes(name.as_bytes(), home_dir.as_bytes())
-}
-
-/// # Safety
-/// Each non-null input must address a terminated C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_agent_cli_exists(
-    name: *const c_char,
-    home: *const c_char,
-) -> bool {
-    if name.is_null() {
-        return false;
-    }
-    // SAFETY: C supplies a terminated name, and home may be NULL.
-    let (name, home) = unsafe {
-        (
-            CStr::from_ptr(name).to_bytes(),
-            if home.is_null() {
-                &[]
-            } else {
-                CStr::from_ptr(home).to_bytes()
-            },
-        )
-    };
-    agent_cli_exists_bytes(name, home)
 }
 
 thread_local! {
@@ -324,12 +300,15 @@ mod tests {
             in_path(b"fakecli", &long).as_deref(),
             Some(file.as_os_str().as_bytes())
         );
-        let non_utf8 = dir.join(std::ffi::OsStr::from_bytes(b"fake\xff"));
-        std::fs::rename(&file, &non_utf8).unwrap();
-        assert_eq!(
-            in_path(b"fake\xff", path).as_deref(),
-            Some(non_utf8.as_os_str().as_bytes())
-        );
+        // APFS refuses to create a name that is not UTF-8.
+        if cfg!(not(target_os = "macos")) {
+            let non_utf8 = dir.join(std::ffi::OsStr::from_bytes(b"fake\xff"));
+            std::fs::rename(&file, &non_utf8).unwrap();
+            assert_eq!(
+                in_path(b"fake\xff", path).as_deref(),
+                Some(non_utf8.as_os_str().as_bytes())
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

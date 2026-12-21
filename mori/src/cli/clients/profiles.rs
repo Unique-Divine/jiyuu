@@ -172,23 +172,10 @@ fn server_profile(tier: GraphTier) -> &'static str {
 }
 
 fn escape_toml(binary: &str) -> Option<String> {
-    let mut escaped = String::new();
-    for ch in binary.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            '\u{8}' => escaped.push_str("\\b"),
-            '\u{c}' => escaped.push_str("\\f"),
-            c if c.is_ascii_control() => {
-                escaped.push_str(&format!("\\u{:04X}", c as u32))
-            }
-            c => escaped.push(c),
-        }
+    if binary.is_empty() {
+        return None;
     }
-    (!binary.is_empty() && escaped.len() < 8192).then_some(escaped)
+    crate::config_toml_edit::escape_basic_string(binary, 8192).ok()
 }
 
 fn quoted(value: &str) -> String {

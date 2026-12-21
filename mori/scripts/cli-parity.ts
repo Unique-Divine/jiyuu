@@ -31,6 +31,10 @@
 // Matching output alone would pass when both binaries fail the same way, so
 // each invocation also has fixed expectations on its exit code and output,
 // checked on both sides.
+//
+// Where mori differs from the reference on purpose, the case says so in
+// `differs`: the command output is then not compared, and each side has its
+// own expectations. With `stdoutOnly` the exit code and stderr still are.
 import {
   cp,
   lstat,
@@ -63,11 +67,29 @@ export interface Invocation {
   seed?: SeedEntry[]
   // Side directories whose file trees are compared. Default: home.
   trees?: string[]
+  // Files, as paths below a tree, where the Rust build differs from the
+  // reference on purpose in whitespace only. They are compared as parsed
+  // JSON, so every value still has to match.
+  jsonWhitespace?: string[]
   // After this command, every daemon the scope reported must have exited.
   reap?: boolean
+  // Set where mori's output differs from the reference on purpose. The
+  // command output is then not compared and `expect` applies to mori alone.
+  // File trees are still compared.
+  differs?: Difference
   expect: Expectation
   // Deliberate CLI behavior difference from the pinned C reference.
   rustExpect?: Expectation
+}
+
+export interface Difference {
+  reason: string
+  // What the reference must print, so the difference stays the known one.
+  // "skip" leaves the reference out of the case: nothing of it is run.
+  reference: Expectation | "skip"
+  // The wording on stdout is the whole difference: the exit code and
+  // stderr of the two sides are still compared.
+  stdoutOnly?: boolean
 }
 
 // A file, or a directory when `content` is absent. `path` is relative to
@@ -75,6 +97,8 @@ export interface Invocation {
 export interface SeedEntry {
   path: string
   content?: string
+  // Bytes before the UTF-8 content, for fixtures with non-UTF-8 comments.
+  bytePrefix?: number[]
   mode?: number
 }
 
@@ -83,6 +107,9 @@ export interface Expectation {
   // Each string must appear in stdout.
   stdout?: string[]
   stderr?: string[]
+  // Assert exact file bytes even when a deliberate change makes the trees
+  // differ at this path. The file mode and other paths are still compared.
+  files?: SeedEntry[]
 }
 
 export interface McpRequest {
@@ -532,11 +559,13 @@ export function invocations(repo: string, project: string): Invocation[] {
       mcp: mcpReadRequests(project),
       expect: { exit: 0 },
     },
+    ...unknownCommandCases(),
     ...allowRootCases(),
     ...cliUsageCases(),
     ...daemonCases(),
     ...installCases(),
     ...uninstallCases(),
+    ...nonUtf8ConfigCases(),
   ]
 }
 
@@ -552,6 +581,25 @@ function scoped(
 
 const ok = (...stdout: string[]): Expectation => ({ exit: 0, stdout })
 const fails = (...stderr: string[]): Expectation => ({ exit: 1, stderr })
+
+// A leading word that names no command is an error in mori. The reference
+// starts the MCP server for it and waits on stdin, so it is left out.
+function unknownCommandCases(): Invocation[] {
+  return scoped("unknown-command", {}, [
+    {
+      name: "unknown command",
+      args: ["instal"],
+      differs: {
+        reason: "the reference starts the MCP server for an unknown command",
+        reference: "skip",
+      },
+      expect: {
+        exit: 2,
+        stderr: ["mori: unknown command: instal", "Run `mori --help`"],
+      },
+    },
+  ])
+}
 
 // `allow-root` keeps its records in the cache directory, so these cases
 // compare that tree too. /usr is one level below the root, which the policy
@@ -1111,14 +1159,151 @@ export function legacyInstallSeed(): SeedEntry[] {
   return seed
 }
 
+// These documents contain an actual invalid UTF-8 byte in a comment.
+// Rovo's reference resolver scans bytes. The Continue writer and the
+// OpenClaw workspace lookup in the Rust build accept those bytes on purpose.
+function nonUtf8ConfigCases(): Invocation[] {
+  const yamlPrefix = [0x23, 0x20, 0xff, 0x0a]
+  const jsonPrefix = [0x2f, 0x2f, 0x20, 0xff, 0x0a]
+  const rovoPath = "home/.rovodev/custom.json"
+  const rovoEntry = JSON.stringify({
+    mcpServers: {
+      [LEGACY_KEY]: { command: LEGACY_BIN, args: [], transport: "stdio" },
+    },
+  })
+  const continuePath = "home/.continue/config.yaml"
+  const other =
+    "name: local\nmcpServers:\n  - name: other\n    command: other-server\n"
+  const owned = `  - name: ${LEGACY_KEY}\n    command: "${LEGACY_BIN}"\n    args: []\n`
+  const continueBefore = {
+    path: continuePath,
+    bytePrefix: yamlPrefix,
+    content: other + owned,
+  }
+  const continueAfter = { ...continueBefore, content: other }
+  const workspace = "home/workspace/AGENTS.md"
+  const instructions =
+    "keep\n" +
+    `<!-- ${LEGACY_KEY}:start -->\nUse the graph first.\n<!-- ${LEGACY_KEY}:end -->\n` +
+    "\nand this line.\n"
+  const openclawPath = "home/.openclaw/openclaw.json"
+  const openclawConfig = {
+    path: openclawPath,
+    bytePrefix: jsonPrefix,
+    content: '{"agents":{"defaults":{"workspace":"~/workspace"}}}\n',
+  }
+  return [
+    {
+      name: "uninstall Rovo config with non-UTF-8 comment",
+      args: ["uninstall", "-y"],
+      scope: "rovo-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [
+        { path: "bin" },
+        {
+          path: "home/.rovodev/config.yml",
+          bytePrefix: yamlPrefix,
+          content: "mcp:\n  mcpConfigPath: ~/.rovodev/custom.json\n",
+        },
+        { path: rovoPath, content: rovoEntry },
+      ],
+      differs: {
+        reason: "mori says removed only for what it removed",
+        reference: {
+          exit: 0,
+          stdout: ["Rovo Dev CLI:", "Uninstall complete."],
+        },
+      },
+      expect: {
+        exit: 0,
+        stdout: [
+          "Rovo Dev CLI:",
+          "removed canonical entry from <SIDE>/home/.rovodev/custom.json",
+          "Uninstall complete.",
+        ],
+      },
+    },
+    {
+      name: "uninstall Continue config with non-UTF-8 comment",
+      args: ["uninstall", "-y"],
+      scope: "continue-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [{ path: "bin" }, continueBefore],
+      differs: {
+        reason:
+          "the reference refuses non-UTF-8 content when publishing Continue's config",
+        reference: {
+          exit: 1,
+          stdout: ["Uninstall finished with errors"],
+          files: [continueBefore],
+        },
+      },
+      expect: {
+        exit: 0,
+        stdout: [
+          "removed canonical entry from <SIDE>/home/.continue/config.yaml",
+          "Uninstall complete.",
+        ],
+        files: [continueAfter],
+      },
+    },
+    {
+      name: "uninstall OpenClaw workspace with non-UTF-8 config comment",
+      args: ["uninstall", "-y"],
+      scope: "openclaw-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [
+        { path: "bin" },
+        openclawConfig,
+        { path: workspace, content: instructions },
+      ],
+      differs: {
+        reason: "the reference rejects the config at workspace lookup",
+        reference: {
+          exit: 1,
+          stdout: [
+            "workspace instructions unresolved",
+            "Uninstall finished with errors",
+          ],
+          files: [{ path: workspace, content: instructions }],
+        },
+      },
+      expect: {
+        exit: 1,
+        stdout: [
+          "removed workspace instructions",
+          "Uninstall finished with errors",
+        ],
+        files: [{ path: workspace, content: "keep\n\nand this line.\n" }],
+      },
+    },
+  ]
+}
+
 // `uninstall` over the seeded HOME, one scope per flag set because each run
 // changes the files. The cache holds one project index and its ADR sidecar,
 // which only --delete-indexes removes, and the cache tree is compared too.
+//
+// The reference prints "removed" for every client it detects, also on a dry
+// run and when nothing was there. mori says what each step did, so every
+// case that reaches a client gives the reference's output and mori's.
 function uninstallCases(): Invocation[] {
-  const uninstall = (name: string, args: string[], expect: Expectation) => ({
+  const uninstall = (
+    name: string,
+    args: string[],
+    reference: Expectation,
+    mori?: Expectation,
+  ): Invocation => ({
     name: `uninstall ${name}`,
     args: ["uninstall", ...args],
-    expect,
+    expect: mori ?? reference,
+    ...(mori && {
+      differs: {
+        reason: "mori says removed only for what it removed",
+        reference,
+        stdoutOnly: true,
+      },
+    }),
   })
   const seed: SeedEntry[] = [
     { path: "bin" },
@@ -1126,12 +1311,20 @@ function uninstallCases(): Invocation[] {
     { path: "cache/work-project.db", content: "index\n" },
     { path: "cache/work-project.db.adr.db", content: "decisions\n" },
   ]
-  const shared = { ...NO_AGENTS_ON_PATH, trees: ["home", "cache"] }
+  const shared = {
+    ...NO_AGENTS_ON_PATH,
+    trees: ["home", "cache"],
+    // Removing a hook keeps the bytes of the entries that stay. The
+    // reference prints the event array again, four spaces from column 0.
+    jsonWhitespace: [".claude/settings.json"],
+  }
   const done = "Uninstall complete."
   const dryRun = "(dry-run \u2014 no files were modified)"
   const found = "Found 1 index(es):"
   const kept = "Indexes kept in <SIDE>/cache."
   const removedBinary = `Removed ${LEGACY_BIN}`
+  const wouldRemoveBinary = `Would remove ${LEGACY_BIN}`
+  const wouldDeleteIndexes = "(dry-run \u2014 indexes would be deleted)"
   const preserved =
     "  mcp: preserved modified or foreign entry in " +
     "<SIDE>/home/.tabnine/mcp_servers.json"
@@ -1183,6 +1376,46 @@ function uninstallCases(): Invocation[] {
       "agentty",
     ].map((name) => `\n${name}:\n`),
   ]
+  // mori's line for each step: `removed` in a real run and `may remove` in
+  // a dry run. The seed's Cursor entry starts another program, so a real
+  // run keeps it and finds none of ours. Cline IDE has no seeded entry, and
+  // both runs say so.
+  const moriClients = (verb: string) => [
+    `\n  ${verb} PreToolUse + SessionStart + SubagentStart hooks\n`,
+    `Gemini CLI: ${verb} MCP config + hooks + instructions\n`,
+    `Aider: ${verb} instructions + loader reference\n`,
+    `KiloCode: ${verb} MCP config + instruction reference\n`,
+    verb === "removed"
+      ? "Cursor: no MCP config entry to remove\n"
+      : `Cursor: ${verb} MCP config entry\n`,
+    "Cline IDE: no MCP config entry to remove\n",
+    ...[
+      "Codex CLI",
+      "OpenCode",
+      "Antigravity",
+      "Zed",
+      "VS Code",
+      "Windsurf",
+      "OpenClaw",
+      "Kiro",
+      "Junie",
+      "Hermes",
+      "OpenHands",
+      "Augment/Auggie",
+      "Cline",
+      "Qwen Code",
+      "Copilot CLI",
+      "Factory Droid",
+      "Crush",
+      "Goose",
+      "Mistral Vibe",
+      "Grok Build",
+    ].map((name) => `${name}: ${verb} MCP config entry\n`),
+    ...clients.filter((line) => !line.includes("removed")),
+  ]
+  const removedClients = moriClients("removed")
+  const dryClients = moriClients("may remove")
+  const nothingLeft = "Codex CLI: no MCP config entry to remove\n"
   const over = (scope: string, cases: Invocation[]) =>
     scoped(
       scope,
@@ -1216,11 +1449,13 @@ function uninstallCases(): Invocation[] {
         "--dry-run",
         ["--dry-run"],
         ok(...clients, found, kept, done, dryRun),
+        ok(...dryClients, found, kept, wouldRemoveBinary, done, dryRun),
       ),
       uninstall(
         "--dry-run --delete-indexes",
         ["--dry-run", "--delete-indexes"],
-        ok(found, "(dry-run \u2014 indexes would be deleted)", done, dryRun),
+        ok(found, wouldDeleteIndexes, done, dryRun),
+        ok(found, wouldDeleteIndexes, wouldRemoveBinary, done, dryRun),
       ),
     ]),
     ...over("uninstall-yes", [
@@ -1228,17 +1463,35 @@ function uninstallCases(): Invocation[] {
         "-y",
         ["-y"],
         ok(...clients, preserved, found, kept, removedBinary, done),
+        ok(...removedClients, preserved, found, kept, removedBinary, done),
       ),
-      uninstall("-y a second time", ["-y"], ok(found, kept, done)),
+      uninstall(
+        "-y a second time",
+        ["-y"],
+        ok(found, kept, done),
+        ok(nothingLeft, found, kept, done),
+      ),
     ]),
     ...over("uninstall-no", [
-      uninstall("-n", ["-n"], ok(...clients, found, kept, removedBinary, done)),
+      uninstall(
+        "-n",
+        ["-n"],
+        ok(...clients, found, kept, removedBinary, done),
+        ok(...removedClients, found, kept, removedBinary, done),
+      ),
     ]),
     ...over("uninstall-delete-indexes", [
       uninstall(
         "-y --delete-indexes",
         ["-y", "--delete-indexes"],
         ok(...clients, found, "Removed 1 index(es).", removedBinary, done),
+        ok(
+          ...removedClients,
+          found,
+          "Removed 1 index(es).",
+          removedBinary,
+          done,
+        ),
       ),
     ]),
     ...over("uninstall-no-delete-indexes", [
@@ -1246,6 +1499,13 @@ function uninstallCases(): Invocation[] {
         "-n --delete-indexes",
         ["-n", "--delete-indexes"],
         ok(found, "Removed 1 index(es).", removedBinary, done),
+        ok(
+          ...removedClients,
+          found,
+          "Removed 1 index(es).",
+          removedBinary,
+          done,
+        ),
       ),
     ]),
     ...scoped("uninstall-custom-dir", shared, [
@@ -1268,10 +1528,18 @@ function uninstallCases(): Invocation[] {
     ]),
     ...scoped("uninstall-errors", shared, [
       {
-        ...uninstall("-y over a config that does not parse", ["-y"], {
-          exit: 1,
-          stdout: ["Uninstall finished with errors"],
-        }),
+        ...uninstall(
+          "-y over a config that does not parse",
+          ["-y"],
+          { exit: 1, stdout: ["Uninstall finished with errors"] },
+          {
+            exit: 1,
+            stdout: [
+              "Cursor: could not remove MCP config entry\n",
+              "Uninstall finished with errors",
+            ],
+          },
+        ),
         seed: [
           { path: "bin" },
           { path: "home/.cursor/mcp.json", content: '{ "mcpServers": [\n' },
@@ -1449,10 +1717,22 @@ async function runMcp(
   }
 }
 
+// JSON text with its insignificant whitespace removed, or the text itself
+// when it does not parse.
+export function withoutJsonWhitespace(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text))
+  } catch {
+    return text
+  }
+}
+
 // Compare file modes, symlink targets and contents without following symlinks.
 async function homeTree(
   root: string,
   ctx: NormalizeContext,
+  jsonWhitespace: string[] = [],
+  checkedFiles: string[] = [],
   relative = "",
 ): Promise<string[]> {
   const entries: string[] = []
@@ -1464,7 +1744,9 @@ async function homeTree(
     const label = normalize(path, ctx)
     if (stat.isDirectory()) {
       entries.push(`directory ${mode} ${label}`)
-      entries.push(...(await homeTree(root, ctx, path)))
+      entries.push(
+        ...(await homeTree(root, ctx, jsonWhitespace, checkedFiles, path)),
+      )
     } else if (stat.isSymbolicLink()) {
       entries.push(
         `symlink ${mode} ${label} ${normalize(await readlink(file), ctx)}`,
@@ -1472,18 +1754,19 @@ async function homeTree(
     } else if (stat.isFile()) {
       const bytes = await readFile(file)
       let contents: string
-      try {
-        contents = JSON.stringify(
-          normalize(
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-              bytes,
-            ),
-            ctx,
-          ),
-        )
-      } catch {
-        contents = `base64:${bytes.toString("base64")}`
-      }
+      if (checkedFiles.includes(path)) {
+        contents = "expected bytes"
+      } else
+        try {
+          let text = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(bytes)
+          if (jsonWhitespace.includes(path)) text = withoutJsonWhitespace(text)
+          contents = JSON.stringify(normalize(text, ctx))
+        } catch {
+          contents = `base64:${bytes.toString("base64")}`
+        }
       entries.push(`file ${mode} ${label} ${contents}`)
     } else {
       entries.push(`special ${stat.mode.toString(8)} ${label}`)
@@ -1499,15 +1782,22 @@ async function makeSide(label: string, bin: string, root: string) {
   return { label, bin: resolve(bin), root }
 }
 
+function seedBytes(side: Side, entry: SeedEntry): Buffer {
+  return Buffer.concat([
+    Buffer.from(entry.bytePrefix ?? []),
+    Buffer.from((entry.content ?? "").replaceAll(SIDE_TOKEN, side.root)),
+  ])
+}
+
 async function writeSeed(side: Side, seed: SeedEntry[]): Promise<void> {
   for (const entry of seed) {
     const path = join(side.root, entry.path)
-    if (entry.content === undefined) {
+    if (entry.content === undefined && entry.bytePrefix === undefined) {
       await mkdir(path, { recursive: true, mode: entry.mode ?? 0o755 })
       continue
     }
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, entry.content.replaceAll(SIDE_TOKEN, side.root), {
+    await writeFile(path, seedBytes(side, entry), {
       mode: entry.mode ?? 0o644,
     })
   }
@@ -1586,6 +1876,12 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
       const outs: string[] = []
       const failures: string[] = []
       for (const side of scopes.get(scope)!) {
+        const reference =
+          side.label === "c" ? inv.differs?.reference : undefined
+        if (reference === "skip") {
+          outs.push("")
+          continue
+        }
         await writeSeed(side, inv.seed ?? [])
         const env = sideEnv(side, path)
         for (const [key, value] of Object.entries(inv.env ?? {})) {
@@ -1594,15 +1890,26 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const raw = await runOne(side, inv, repo, env)
         const needles = (texts?: string[]) =>
           texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
-        const sideExpect =
-          side.label === "rs" ? (inv.rustExpect ?? inv.expect) : inv.expect
+        const wanted =
+          reference ??
+          (side.label === "rs" ? (inv.rustExpect ?? inv.expect) : inv.expect)
         const expect = {
-          exit: sideExpect.exit,
-          stdout: needles(sideExpect.stdout),
-          stderr: needles(sideExpect.stderr),
+          exit: wanted.exit,
+          stdout: needles(wanted.stdout),
+          stderr: needles(wanted.stderr),
         }
         for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
+        }
+        for (const file of wanted.files ?? []) {
+          const actual = await readFile(join(side.root, file.path)).catch(
+            () => undefined,
+          )
+          if (!actual?.equals(seedBytes(side, file))) {
+            failures.push(
+              `${side.label}: ${file.path} does not contain the expected bytes`,
+            )
+          }
         }
         if (inv.args[0] === "daemon") {
           const known = daemons.get(side.root) ?? new Set()
@@ -1617,19 +1924,62 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         }
         const ctx = { bin: side.bin, scratch, sideRoot: side.root }
         const trees: string[] = []
+        const referenceFiles = inv.differs?.reference
+        // Only omit content when both sides have checked exact expected bytes.
+        const checked =
+          referenceFiles && referenceFiles !== "skip"
+            ? (inv.expect.files ?? [])
+                .filter((file) =>
+                  referenceFiles.files?.some((ref) => ref.path === file.path),
+                )
+                .map((file) => file.path)
+            : []
         for (const tree of inv.trees ?? ["home"]) {
           trees.push(`--- ${tree}`)
-          trees.push(...(await homeTree(join(side.root, tree), ctx)))
+          trees.push(
+            ...(await homeTree(
+              join(side.root, tree),
+              ctx,
+              inv.jsonWhitespace,
+              checked
+                .filter((file) => file.startsWith(tree + "/"))
+                .map((file) => file.slice(tree.length + 1)),
+            )),
+          )
         }
-        const receipt = inv.rustExpect
-          ? trees
-          : [normalize(formatResult(raw), ctx), ...trees]
-        outs.push(receipt.join("\n"))
+        // The C reference still names the retired install_hooks key, in
+        // `config list` and in the known keys of an unknown-key error.
+        const text = inv.args[0] === "config" && side.label === "c"
+          ? formatResult(raw)
+            .replace(/^  install_hooks + = .*\n/m, "")
+            .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
+          : formatResult(raw)
+        const output = inv.rustExpect
+          ? []
+          : inv.differs?.stdoutOnly
+            ? [normalize(formatResult({ ...raw, stdout: "" }), ctx)]
+            : inv.differs
+              ? []
+              : [normalize(text, ctx)]
+        outs.push([...output, ...trees].join("\n"))
       }
-      const cmp = compare(inv.name, outs[0]!, outs[1]!, failures)
+      const skipped = inv.differs?.reference === "skip"
+      const cmp = compare(
+        inv.name,
+        skipped ? outs[1]! : outs[0]!,
+        outs[1]!,
+        failures,
+      )
       results.push(cmp)
-      const status = !cmp.same ? "DIFF" : failures.length ? "FAIL" : "same"
+      const status = !cmp.same
+        ? "DIFF"
+        : failures.length
+          ? "FAIL"
+          : inv.differs
+            ? "differs on purpose"
+            : "same"
       log(`${status}  ${inv.name}`)
+      if (inv.differs) log(`  ${inv.differs.reason}`)
       if (!cmp.same) log(cmp.diff)
       for (const failure of failures) log(`  ${failure}`)
       if (failures.length) log(outs[0]!)

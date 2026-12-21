@@ -17,6 +17,7 @@ import {
   reapDaemons,
   runParity,
   sideEnv,
+  withoutJsonWhitespace,
   type Invocation,
 } from "./cli-parity"
 
@@ -48,6 +49,7 @@ function fakeBinary(
     extra?: string
     exitCode?: number
     endBeforeResponse?: 1 | 6
+    installHooks?: boolean
   } = {},
 ): string {
   const code = opts.exitCode ?? 0
@@ -75,8 +77,8 @@ if [ "$1" = update ]; then
 fi
 if [ "$1" = config ]; then
   case "$2:$3" in
-    list:) echo 'Configuration: auto_index ui_port' ;;
-    get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; exit 1 ;;
+    list:) echo 'Configuration: auto_index ui_port'; ${(opts.installHooks ?? name === "codebase-memory-mcp") ? "echo '  install_hooks             = true'" : ":"} ;;
+    get:unknown_key|set:unknown_key) echo 'error: unknown config key: unknown_key' >&2; echo 'Known keys: auto_index${(opts.installHooks ?? name === "codebase-memory-mcp") ? " install_hooks" : ""} ui_port' >&2; exit 1 ;;
     set:ui_enabled) echo 'ui_enabled must be true or false' >&2; exit 1 ;;
     set:ui_port) echo 'ui_port must be a port between 1 and 65535' >&2; exit 1 ;;
     get:auto_index) cat "$CBM_CACHE_DIR/auto_index" 2>/dev/null || echo false ;;
@@ -221,6 +223,7 @@ describe("invocations", () => {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
     expect(perScope).toEqual({
+      "unknown-command": 1,
       update: 2,
       "allow-root": 16,
       "cli-usage": 11,
@@ -237,6 +240,9 @@ describe("invocations", () => {
       "uninstall-no-delete-indexes": 1,
       "uninstall-custom-dir": 1,
       "uninstall-errors": 1,
+      "rovo-byte-content": 1,
+      "continue-byte-content": 1,
+      "openclaw-byte-content": 1,
     })
     expect(new Set(all.map((i) => i.name)).size).toBe(all.length)
     expect(projectName(repo)).toBe("tmp-mori-bin-x-repo")
@@ -342,6 +348,19 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
       const opts = await setup(dir, { extra: 'echo "$HOME" > "$HOME/config"' })
       const results = await runParity(opts)
       expect(results.filter((r) => !passed(r))).toEqual([])
+    })
+  })
+
+  test("only the C reference may list the retired install_hooks key", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(dir, {}, { installHooks: true })
+      const failed = (await runParity(opts)).filter((r) => !passed(r))
+      expect(failed.map((r) => r.name)).toEqual([
+        "config list",
+        "config get unknown key",
+        "config set unknown key",
+      ])
+      for (const r of failed) expect(r.diff).toContain("install_hooks")
     })
   })
 
@@ -474,6 +493,126 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
     })
   })
 
+  test("a known difference is checked per side, trees included", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo "removed entry"' },
+        { extra: 'echo "would remove entry"' },
+      )
+      const differs = {
+        reason: "mori does not claim a removal on a dry run",
+        reference: { exit: 0, stdout: ["removed entry"] },
+      }
+      const wanted = { exit: 0, stdout: ["would remove entry"] }
+      const run = async (inv: Partial<Invocation>, mori = opts.mori) =>
+        (await runParity({ ...opts, mori, cases: () => [one(inv)] }))[0]!
+      expect((await run({ expect: wanted })).same).toBe(false)
+      expect(passed(await run({ expect: wanted, differs }))).toBe(true)
+      // Each side still has to print its own output.
+      expect((await run({ expect: wanted, differs }, opts.c)).failures).toEqual(
+        ['rs: stdout lacks "would remove entry"'],
+      )
+      const swapped = { ...differs, reference: wanted }
+      expect(
+        (await run({ expect: wanted, differs: swapped })).failures,
+      ).toEqual(['c: stdout lacks "would remove entry"'])
+    })
+    // `stdoutOnly` still compares the exit code and stderr of the sides.
+    for (const [extra, same] of [
+      ["echo warned >&2", false],
+      ["exit 3", false],
+      ["echo quiet", true],
+    ] as const) {
+      await withDir(async (dir) => {
+        const opts = await setup(dir, {}, { extra })
+        const differs = {
+          reason: "wording",
+          reference: { exit: 0 },
+          stdoutOnly: true,
+        }
+        const [result] = await runParity({
+          ...opts,
+          cases: () => [one({ differs, expect: { exit: 0 } })],
+        })
+        expect(result!.same).toBe(same)
+      })
+    }
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo c > "$HOME/record"' },
+        { extra: 'echo mori > "$HOME/record"' },
+      )
+      const differs = { reason: "wording", reference: { exit: 0 } }
+      const results = await runParity({
+        ...opts,
+        cases: () => [one({ differs })],
+      })
+      expect(results[0]!.diff).toContain('+mori: file 644 record "mori\\n"')
+    })
+  })
+
+  test("a known byte-content difference checks both files exactly", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'printf "c" >> "$HOME/record"' },
+        { extra: 'printf "mori" >> "$HOME/record"' },
+      )
+      const seed = [{ path: "home/record", bytePrefix: [0xff] }]
+      const reference = { exit: 0, files: [{ ...seed[0]!, content: "c" }] }
+      const expected = { exit: 0, files: [{ ...seed[0]!, content: "mori" }] }
+      const run = (expect: Invocation["expect"]) =>
+        runParity({
+          ...opts,
+          cases: () => [
+            one({
+              seed,
+              differs: { reason: "different bytes", reference },
+              expect,
+            }),
+          ],
+        })
+      expect(passed((await run(expected))[0]!)).toBe(true)
+      expect((await run(reference))[0]!.failures).toEqual([
+        "rs: home/record does not contain the expected bytes",
+      ])
+    })
+  })
+
+  test("a known difference can leave the reference out", async () => {
+    await withDir(async (dir) => {
+      const opts = await setup(
+        dir,
+        { extra: 'echo ran > "$HOME/reference-ran"' },
+        { extra: "echo 'unknown command' >&2" },
+      )
+      const kept: string[] = []
+      const results = await runParity({
+        ...opts,
+        keep: true,
+        log: (line) => kept.push(line),
+        cases: () => [
+          one({
+            differs: { reason: "no such command there", reference: "skip" },
+            expect: { exit: 0, stderr: ["unknown command"] },
+          }),
+        ],
+      })
+      expect(results.filter((r) => !passed(r))).toEqual([])
+      const scratch = kept.at(-1)!.replace(/^kept /, "")
+      try {
+        expect(
+          await Bun.file(join(scratch, "c/home/reference-ran")).exists(),
+        ).toBe(false)
+        expect(kept).toContain("differs on purpose  case")
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
+    })
+  })
+
   test("a tree named by the case is compared", async () => {
     await withDir(async (dir) => {
       const opts = await setup(
@@ -488,6 +627,31 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
         '+mori: file 644 record "mori\\n"',
       )
     })
+  })
+
+  test("jsonWhitespace files may differ in whitespace only", async () => {
+    await withDir(async (dir) => {
+      const write = (json: string) => `printf '%s' '${json}' > "$HOME/config"`
+      const run = async (mori: string, jsonWhitespace?: string[]) => {
+        const opts = await setup(
+          dir,
+          { extra: write('{"a": [1,\n  "b c"]}') },
+          { extra: write(mori) },
+        )
+        const cases = () => [one({ jsonWhitespace })]
+        return (await runParity({ ...opts, cases }))[0]!.same
+      }
+      expect(await run('{\n"a":[1,"b c"]}')).toBe(false)
+      expect(await run('{\n"a":[1,"b c"]}', ["config"])).toBe(true)
+      expect(await run('{"a": [1,\n  "b  c"]}', ["config"])).toBe(false)
+    })
+  })
+})
+
+describe("withoutJsonWhitespace", () => {
+  test("leaves text that is not JSON alone", () => {
+    expect(withoutJsonWhitespace('{ "a" : 1 }\n')).toBe('{"a":1}')
+    expect(withoutJsonWhitespace("{ a: 1 }\n")).toBe("{ a: 1 }\n")
   })
 })
 

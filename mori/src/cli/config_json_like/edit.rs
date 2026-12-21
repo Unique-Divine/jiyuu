@@ -1,7 +1,16 @@
 use std::ops::Range;
 
-use super::parser::{Member, Scan, scan, validate_document};
+use super::parser::{
+    Member, Scan, members, scan, validate_document, validate_document_bytes,
+};
 use super::{Invalid, MAX_BYTES, Result};
+
+/// One array element to delete: element `index`, or with `nested` the
+/// element `nested.1` of the array member `nested.0` of element `index`.
+pub(crate) struct ElementRemoval<'a> {
+    pub index: usize,
+    pub nested: Option<(&'a str, usize)>,
+}
 
 pub(super) enum Edit<'a> {
     Upsert(&'a [u8]),
@@ -9,6 +18,7 @@ pub(super) enum Edit<'a> {
     Remove,
     AddString(&'a [u8]),
     RemoveString(&'a [u8]),
+    RemoveElements(&'a [ElementRemoval<'a>]),
 }
 
 pub(super) fn unique(scan: Scan) -> Result<Option<Member>> {
@@ -22,11 +32,16 @@ pub(super) fn lookup(
     source: &[u8],
     path: &[&[u8]],
     key: &[u8],
+    allow_non_utf8: bool,
 ) -> Result<Option<Range<usize>>> {
     if source.is_empty() {
         return Ok(None);
     }
-    let mut start = validate_document(source)?;
+    let mut start = if allow_non_utf8 {
+        validate_document_bytes(source)?
+    } else {
+        validate_document(source)?
+    };
     for component in path {
         let Some(hit) = unique(scan(source, start, b'{', Some(component))?)?
         else {
@@ -96,6 +111,28 @@ pub(super) fn update(
             replace(source, field.value, raw)?
         }
         Edit::Remove => remove(source, hit)?,
+        Edit::RemoveElements([]) => return Ok(None),
+        Edit::RemoveElements(removals) => {
+            let mut text = source.to_vec();
+            // Each removal applies to the result of the one before. The
+            // array's `[` never moves: every removed byte is behind it.
+            for removal in removals {
+                let mut member = element(&text, hit.value.start, removal.index)?;
+                if let Some((field, index)) = removal.nested {
+                    let field = scan(
+                        &text,
+                        member.value.start,
+                        b'{',
+                        Some(field.as_bytes()),
+                    )?
+                    .hit
+                    .ok_or(Invalid)?;
+                    member = element(&text, field.value.start, index)?;
+                }
+                text = remove(&text, &member)?;
+            }
+            text
+        }
         Edit::AddString(value) if &source[hit.value.clone()] == b"null" => {
             replace(source, hit.value.clone(), &quoted_array(value)?)?
         }
@@ -128,8 +165,15 @@ fn missing(
         Edit::Upsert(raw) => write(raw).map(Some),
         Edit::AddString(value) => write(&quoted_array(value)?).map(Some),
         Edit::Remove | Edit::RemoveString(_) => Ok(None),
-        Edit::ReplaceField { .. } => Err(Invalid),
+        Edit::ReplaceField { .. } | Edit::RemoveElements(_) => Err(Invalid),
     }
+}
+
+fn element(source: &[u8], array: usize, index: usize) -> Result<Member> {
+    members(source, array, b'[')?
+        .into_iter()
+        .nth(index)
+        .ok_or(Invalid)
 }
 
 fn quoted_array(value: &[u8]) -> Result<Vec<u8>> {
@@ -341,6 +385,17 @@ fn insert(
     }
 }
 
+/// Whether the line that ends at `end` holds `//`. Joining the next line
+/// to it would turn that line into comment text. A `//` inside a string
+/// also counts, which only keeps a newline.
+fn line_has_comment(source: &[u8], end: usize) -> bool {
+    let start = source[..end]
+        .iter()
+        .rposition(|&byte| is_line_end(byte))
+        .map_or(0, |i| i + 1);
+    source[start..end].windows(2).any(|pair| pair == b"//")
+}
+
 fn leading_whitespace(source: &[u8], token: usize) -> usize {
     let mut start = token;
     while start > 0 && is_indent(source[start - 1]) {
@@ -355,6 +410,7 @@ fn leading_whitespace(source: &[u8], token: usize) -> usize {
     if newline < start
         && newline > 0
         && matches!(source[newline - 1], b'{' | b'[' | b',')
+        && !line_has_comment(source, newline)
     {
         return newline;
     }

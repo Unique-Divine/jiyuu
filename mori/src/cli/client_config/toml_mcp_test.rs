@@ -207,12 +207,12 @@ fn codex_mcp_keeps_foreign_tables_in_managed_region_issue2228() {
     assert_eq!(read(&config), installed);
     assert_eq!(upsert_codex_mcp(binary, &config), AgentEdit::Ok);
     assert_eq!(read(&config), installed);
-    assert_eq!(remove_codex_mcp(&config), AgentEdit::Ok);
+    assert_eq!(remove_codex_mcp_owned(binary, &config), AgentEdit::Ok);
     assert_eq!(read(&config), uninstalled);
     // Uninstall straight from the reported state: the foreign tables are
     // still inside the markers there.
     scratch.write("config.toml", &before);
-    assert_eq!(remove_codex_mcp(&config), AgentEdit::Ok);
+    assert_eq!(remove_codex_mcp_owned(binary, &config), AgentEdit::Ok);
     assert_eq!(read(&config), uninstalled);
 }
 

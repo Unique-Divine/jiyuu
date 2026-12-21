@@ -246,11 +246,6 @@ mod deadline {
             libc::setitimer(libc::ITIMER_REAL, &timer, ptr::null_mut());
         }
     }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_hook_augment_deadline_ms_for_testing() -> c_int {
-        super::super::deadline_ms()
-    }
 }
 
 #[cfg(windows)]

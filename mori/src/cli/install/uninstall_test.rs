@@ -315,3 +315,84 @@ fn a_config_that_cannot_be_cleaned_does_not_keep_binary_and_index() {
         assert!(run.err.contains(&config), "{}", run.err);
     });
 }
+
+// The engine takes home as text. A home it cannot hold must stop the
+// command by name, before the guard, and leave the installation whole.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_home_that_is_not_utf8_is_refused_and_nothing_is_removed() {
+    use std::os::unix::ffi::OsStrExt;
+    isolated(CACHE, |home| {
+        let odd =
+            Path::new(home).join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+        let installed = odd.join(".local/bin/codebase-memory-mcp");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "binary").unwrap();
+        // SAFETY: the sandbox child runs this one test on one thread.
+        unsafe { std::env::set_var("HOME", &odd) };
+
+        fake::install(0);
+        let run = run(&[b"--yes", b"--delete-indexes"]);
+        let guard = fake::take();
+
+        assert_eq!(run.status, 1, "{}{}", run.out, run.err);
+        assert_eq!(
+            run.err,
+            "error: HOME is not valid UTF-8; mori uninstall cannot use it\n"
+        );
+        assert!(guard.actions.is_empty());
+        assert!(installed.is_file());
+    });
+}
+
+#[test]
+fn a_dir_that_is_not_utf8_is_refused_and_nothing_is_removed() {
+    isolated(CACHE, |home| {
+        let indexes = Indexes::new(home, "dir");
+        fake::install(0);
+        let run = run(&[b"--yes", b"--delete-indexes", b"--dir=/bin-\xff"]);
+        let guard = fake::take();
+        assert_eq!(run.status, 1, "{}{}", run.out, run.err);
+        assert!(
+            run.err.ends_with("error: --dir is not valid UTF-8\n"),
+            "{}",
+            run.err
+        );
+        assert!(guard.actions.is_empty());
+        assert!(indexes.intact());
+        assert!(indexes.binary_kept());
+    });
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn delete_indexes_reaches_a_cache_directory_that_is_not_utf8() {
+    isolated(&[("CBM_CACHE_DIR", "{home}/cache-\u{fffd}")], |home| {
+        let cache =
+            std::path::PathBuf::from(std::env::var_os("CBM_CACHE_DIR").unwrap());
+        assert!(cache.as_os_str().as_encoded_bytes().contains(&0xff));
+        std::fs::create_dir(&cache).unwrap();
+        let index = cache.join("project.db");
+        std::fs::write(&index, "index").unwrap();
+        std::fs::write(cache.join("_config.db"), "internal").unwrap();
+        write(&binary(home), "binary");
+
+        // The listing prints the cache path as bytes, so `run` cannot
+        // hold this output as text.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        fake::install(0);
+        let status = uninstall(
+            &[b"--yes", b"--delete-indexes"],
+            &mut &b""[..],
+            &mut out,
+            &mut err,
+        );
+        fake::take();
+
+        let out = String::from_utf8_lossy(&out);
+        assert_eq!(status, 0, "{out}{}", String::from_utf8_lossy(&err));
+        assert!(!index.exists());
+        assert!(cache.join("_config.db").is_file());
+        assert!(out.contains("Removed 1 index(es)."), "{out}");
+    });
+}

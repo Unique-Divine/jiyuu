@@ -2,8 +2,10 @@
 //! plan, error and output state. Same steps as `cbm_rust_tiered_profiles`,
 //! which the C installer still calls until the entry switches to Rust.
 
-use super::{Engine, prepare_config_parent, say};
-use super::{text_migrate_owned_document, text_remove_owned_document_any};
+use super::{Engine, prepare_config_parent_os, say};
+use super::{
+    text_migrate_owned_document_path, text_remove_owned_document_any_path,
+};
 use crate::clients::{
     GraphAccess, GraphDialect, GraphTier, graph_dialect_direct_capable,
     graph_tier_slug, render_graph_profile, render_graph_profile_codex_rc1,
@@ -16,7 +18,7 @@ use crate::tiered_profiles::{PATH_CAPACITY, sibling_path};
 #[derive(Clone, Copy)]
 pub(in crate::install) struct ProfileSet<'a> {
     pub label: &'a str,
-    pub verify_path: &'a str,
+    pub verify_path: &'a std::ffi::OsStr,
     pub binary_path: Option<&'a str>,
     pub legacy_verify_content: Option<&'a str>,
     pub dialect: GraphDialect,
@@ -125,9 +127,30 @@ impl Engine<'_> {
         legacy_verify_content: Option<&str>,
         dry_run: bool,
     ) {
+        self.install_tiered_profile_prompts_path(
+            label,
+            std::path::Path::new(verify_path),
+            dialect,
+            legacy_verify_content,
+            dry_run,
+        );
+    }
+
+    pub(in crate::install) fn install_tiered_profile_prompts_path(
+        &mut self,
+        label: &str,
+        verify_path: &std::path::Path,
+        dialect: GraphDialect,
+        legacy_verify_content: Option<&str>,
+        dry_run: bool,
+    ) {
         let action = self.tiered_install_action(dry_run);
-        let profiles =
-            prompt_set(label, verify_path, dialect, legacy_verify_content);
+        let profiles = prompt_set(
+            label,
+            verify_path.as_os_str(),
+            dialect,
+            legacy_verify_content,
+        );
         self.tiered_profiles(&profiles, action, true);
     }
 
@@ -140,8 +163,29 @@ impl Engine<'_> {
         legacy_verify_content: Option<&str>,
         dry_run: bool,
     ) {
-        let profiles =
-            prompt_set(label, verify_path, dialect, legacy_verify_content);
+        self.uninstall_tiered_profile_prompts_path(
+            label,
+            std::path::Path::new(verify_path),
+            dialect,
+            legacy_verify_content,
+            dry_run,
+        );
+    }
+
+    pub(in crate::install) fn uninstall_tiered_profile_prompts_path(
+        &mut self,
+        label: &str,
+        verify_path: &std::path::Path,
+        dialect: GraphDialect,
+        legacy_verify_content: Option<&str>,
+        dry_run: bool,
+    ) {
+        let profiles = prompt_set(
+            label,
+            verify_path.as_os_str(),
+            dialect,
+            legacy_verify_content,
+        );
         self.tiered_profiles(&profiles, uninstall_action(dry_run), true);
     }
 
@@ -167,27 +211,37 @@ impl Engine<'_> {
         for tier in TIERS {
             let mut buffer = [0; PATH_CAPACITY];
             let path = sibling_path(
-                profiles.verify_path.as_bytes(),
+                profiles.verify_path.as_encoded_bytes(),
                 graph_tier_slug(tier).as_bytes(),
                 &mut buffer,
             )
-            .and_then(|path| path.to_str().ok());
+            .and_then(|path| {
+                crate::config_text_edit::config_path(path.to_bytes()).ok()
+            });
             let Some(path) = path else {
                 self.record_error(
                     uninstalling,
                     label,
                     &format!("{kind}_path"),
-                    profiles.verify_path,
+                    &profiles.verify_path,
                 );
                 continue;
             };
+            let display = path.to_string_lossy();
             match action {
-                TieredAction::Plan => self.plan_record(label, kind, path),
-                TieredAction::PreviewInstall => say!(self, "  {kind}: {path}"),
-                TieredAction::PreviewUninstall => say!(
-                    self,
-                    "  {label} {kind}: would remove owned profile {path}"
-                ),
+                TieredAction::Plan => self.plan_record(label, kind, &display),
+                TieredAction::PreviewInstall => {
+                    say!(self, "  {kind}: {display}")
+                }
+                // An absent profile gets no line.
+                TieredAction::PreviewUninstall => {
+                    if std::fs::metadata(path).is_ok() {
+                        say!(
+                            self,
+                            "  {label} {kind}: would remove owned profile {display}"
+                        );
+                    }
+                }
                 TieredAction::Install | TieredAction::Uninstall => {
                     let Some(current) = render(profiles, prompts, tier, access)
                     else {
@@ -208,7 +262,8 @@ impl Engine<'_> {
                         contents.push(legacy);
                     }
                     if uninstalling {
-                        let result = text_remove_owned_document_any(
+                        let existed = std::fs::metadata(path).is_ok();
+                        let result = text_remove_owned_document_any_path(
                             path, &current, &contents,
                         );
                         if result < 0 {
@@ -221,28 +276,30 @@ impl Engine<'_> {
                         } else if result > 0 {
                             say!(
                                 self,
-                                "  {label} {kind}: preserved modified profile {path}"
+                                "  {label} {kind}: preserved modified profile {display}"
                             );
-                        } else {
+                        } else if existed {
                             say!(
                                 self,
-                                "  {label} {kind}: removed owned profile {path}"
+                                "  {label} {kind}: removed owned profile {display}"
                             );
                         }
                         continue;
                     }
-                    let result = if prepare_config_parent(path) {
-                        text_migrate_owned_document(path, &current, &contents)
+                    let result = if prepare_config_parent_os(path.as_os_str()) {
+                        text_migrate_owned_document_path(
+                            path, &current, &contents,
+                        )
                     } else {
                         -1
                     };
                     if result > 0 {
                         say!(
                             self,
-                            "  {kind}: preserved modified profile {path}"
+                            "  {kind}: preserved modified profile {display}"
                         );
                     } else if result == 0 {
-                        say!(self, "  {kind}: {path}");
+                        say!(self, "  {kind}: {display}");
                     }
                     if result != 0 {
                         self.record_error(
@@ -268,7 +325,7 @@ fn uninstall_action(dry_run: bool) -> TieredAction {
 
 fn prompt_set<'a>(
     label: &'a str,
-    verify_path: &'a str,
+    verify_path: &'a std::ffi::OsStr,
     dialect: GraphDialect,
     legacy_verify_content: Option<&'a str>,
 ) -> ProfileSet<'a> {
@@ -281,3 +338,7 @@ fn prompt_set<'a>(
         force_handoff: false,
     }
 }
+
+#[cfg(test)]
+#[path = "tiered_test.rs"]
+mod tests;

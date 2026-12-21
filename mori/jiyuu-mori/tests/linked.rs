@@ -77,6 +77,27 @@ fn command_in(bin: &Path, scratch: &Scratch) -> Command {
     command
 }
 
+/// C still names the retired `install_hooks` key in its key listings and in
+/// the known-keys hint. This returns C config output without it.
+fn without_install_hooks(c: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(c)
+        .expect("config output is UTF-8")
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("  install_hooks "))
+        .map(|line| match line.starts_with("Known keys:") {
+            true => line.replace(" install_hooks", ""),
+            false => line.to_owned(),
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn names_install_hooks(output: &Output) -> bool {
+    [&output.stdout, &output.stderr]
+        .iter()
+        .any(|bytes| bytes.windows(13).any(|w| w == b"install_hooks"))
+}
+
 fn assert_same(args: &[&str]) {
     let c = run(&c_binary(), "c", args);
     let mut rs = run(Path::new(MORI), "rs", args);
@@ -90,20 +111,28 @@ fn assert_same(args: &[&str]) {
     if let Some(at) = rs.stdout.windows(RUST.len()).position(|w| w == RUST) {
         rs.stdout.splice(at..at + RUST.len(), C.iter().copied());
     }
-    let show = |o: &Output| {
+    assert_same_output(args, (c.status.code(), &c.stdout, &c.stderr), &rs);
+}
+
+fn assert_same_output(
+    args: &[&str],
+    c: (Option<i32>, &[u8], &[u8]),
+    rs: &Output,
+) {
+    let show = |(status, stdout, stderr): (Option<i32>, &[u8], &[u8])| {
         format!(
-            "status {:?}\nstdout {}\nstderr {}",
-            o.status.code(),
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
+            "status {status:?}\nstdout {}\nstderr {}",
+            String::from_utf8_lossy(stdout),
+            String::from_utf8_lossy(stderr)
         )
     };
+    let rs = (rs.status.code(), &rs.stdout[..], &rs.stderr[..]);
     assert_eq!(
-        (c.status.code(), &c.stdout, &c.stderr),
-        (rs.status.code(), &rs.stdout, &rs.stderr),
+        c,
+        rs,
         "{args:?} differs\n--- C\n{}\n--- mori\n{}",
-        show(&c),
-        show(&rs)
+        show(c),
+        show(rs)
     );
 }
 
@@ -139,7 +168,6 @@ fn top_level_command_precedence_matches_c() {
         &["cli", "list_projects", "--help"],
         &["daemon", "--help"],
         &["daemon", "cli", "--help"],
-        &["config", "--help"],
         &["allow-root", "--help"],
         &["cli", "--version"],
         &["hook-augment", "--event", "invalid"],
@@ -147,6 +175,12 @@ fn top_level_command_precedence_matches_c() {
     ] {
         assert_same(args);
     }
+    let args = &["config", "--help"];
+    let c = run(&c_binary(), "c", args);
+    let rs = run(Path::new(MORI), "rs", args);
+    assert!(names_install_hooks(&c) && !names_install_hooks(&rs));
+    let listed = without_install_hooks(&c.stdout);
+    assert_same_output(args, (c.status.code(), &listed, &c.stderr), &rs);
 }
 
 /// An argument `update` does not know, on either side of the command name,
@@ -251,8 +285,25 @@ fn config_cli_matches_c_with_isolated_settings() {
             Some(status),
             "{args:?}: {candidate:?}"
         );
-        assert_eq!(reference.stdout, candidate.stdout, "stdout for {args:?}");
-        assert_eq!(reference.stderr, candidate.stderr, "stderr for {args:?}");
+        // Only C names the retired key, and only where it lists every key.
+        let lists_keys = matches!(
+            args,
+            ["config"]
+                | ["config", "ls" | "list"]
+                | ["config", "get", "missing"]
+        );
+        assert_eq!(names_install_hooks(&reference), lists_keys, "{args:?}");
+        assert!(!names_install_hooks(&candidate), "{args:?}: {candidate:?}");
+        assert_eq!(
+            without_install_hooks(&reference.stdout),
+            candidate.stdout,
+            "stdout for {args:?}"
+        );
+        assert_eq!(
+            without_install_hooks(&reference.stderr),
+            candidate.stderr,
+            "stderr for {args:?}"
+        );
     }
 }
 

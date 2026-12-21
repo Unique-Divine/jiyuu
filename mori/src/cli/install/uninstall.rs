@@ -2,11 +2,10 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::io::{IsTerminal, Read, Write};
-use std::path::Path;
 
 use super::activation::activate;
 use super::args::{self, Uninstall};
-use super::engine::{Engine, cache_dir, home_dir, normalize_path_sep, say};
+use super::engine::{Engine, cache_dir, home_path, normalize_path_sep, say};
 use super::indexes;
 use super::prompt::Prompt;
 use super::transaction::native::{Removal, fail_stop, log_deferred};
@@ -142,7 +141,7 @@ fn uninstall_activate(
 
     if activation.delete_indexes && !dry_run {
         let cache = cache_dir();
-        let cache = cache.as_deref().map(Path::new);
+        let cache = cache.as_deref();
         let expected = indexes::count(cache);
         let removed = indexes::remove(cache);
         say!(engine, "Removed {removed} index(es).");
@@ -183,7 +182,11 @@ fn uninstall_activate(
         );
     }
     if activation.binary_exists {
-        say!(engine, "Removed {bin_path}");
+        if dry_run {
+            say!(engine, "Would remove {bin_path}");
+        } else {
+            say!(engine, "Removed {bin_path}");
+        }
     }
     report_leftover_installer(engine.out, bin_path, dry_run);
     0
@@ -221,9 +224,18 @@ pub(super) fn uninstall(
     let mut prompt = Prompt::default();
     prompt.parse(args);
 
-    let Some(home) = home_dir() else {
+    let Some(home) = home_path() else {
         let _ =
             writeln!(err, "error: HOME not set (use USERPROFILE on Windows)");
+        return 1;
+    };
+    // shortcut: the engine builds every client path from home as text, so
+    // a home that is not UTF-8 stops here. Upgrade when Engine takes a Path.
+    let Ok(home) = home.into_os_string().into_string() else {
+        let _ = writeln!(
+            err,
+            "error: HOME is not valid UTF-8; mori uninstall cannot use it"
+        );
         return 1;
     };
     let _ = writeln!(out, "mori uninstall\n");
@@ -234,7 +246,7 @@ pub(super) fn uninstall(
     let delete_indexes = {
         let mut asked_err = Vec::new();
         let decided = indexes::decide_uninstall(
-            cache.as_deref().map(Path::new),
+            cache.as_deref(),
             delete_requested,
             dry_run,
             prompt.interactive() && terminal,
@@ -253,9 +265,13 @@ pub(super) fn uninstall(
         "codebase-memory-mcp"
     };
     let bin_path = match requested_bin_dir {
-        Some(dir) => {
-            format!("{}/{leaf}", String::from_utf8_lossy(dir))
-        }
+        Some(dir) => match std::str::from_utf8(dir) {
+            Ok(dir) => format!("{dir}/{leaf}"),
+            Err(_) => {
+                let _ = writeln!(err, "error: --dir is not valid UTF-8");
+                return 1;
+            }
+        },
         None => format!("{home}/.local/bin/{leaf}"),
     };
     if bin_path.len() >= 1024 {

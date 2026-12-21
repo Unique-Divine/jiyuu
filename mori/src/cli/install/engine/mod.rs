@@ -163,7 +163,7 @@ impl<'a> Engine<'a> {
         uninstalling: bool,
         agent: &str,
         operation: &str,
-        path: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
         reason: Option<&str>,
     ) {
         if uninstalling {
@@ -171,7 +171,9 @@ impl<'a> Engine<'a> {
         } else {
             self.install_errors += 1;
         }
+        let path = path.as_ref();
         let detail = describe_target(path);
+        let path = path.to_string_lossy();
         let _ = write!(
             self.err,
             "error: agent_config agent={agent} op={operation} path={path}"
@@ -185,7 +187,7 @@ impl<'a> Engine<'a> {
             self.failures.push(Failure {
                 agent: cut(agent, 64),
                 operation: cut(operation, 48),
-                path: cut(path, BUF_1K),
+                path: cut(&path, BUF_1K),
                 reason: cut(reason, 160),
                 detail,
             });
@@ -198,7 +200,7 @@ impl<'a> Engine<'a> {
         uninstalling: bool,
         agent: &str,
         operation: &str,
-        path: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
     ) {
         self.record_error_with_reason(
             uninstalling,
@@ -220,27 +222,51 @@ impl<'a> Engine<'a> {
         dry_run: bool,
         install_mcp: McpEditFn,
     ) -> bool {
+        self.install_generic_agent_config_path(
+            label,
+            binary_path,
+            std::path::Path::new(config_path),
+            instr_path.map(std::path::Path::new),
+            dry_run,
+            |binary, _| install_mcp(binary, config_path),
+        )
+    }
+
+    pub(super) fn install_generic_agent_config_path(
+        &mut self,
+        label: &str,
+        binary_path: &str,
+        config_path: &std::path::Path,
+        instr_path: Option<&std::path::Path>,
+        dry_run: bool,
+        install_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
+    ) -> bool {
+        let display = config_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "mcp_config", config_path);
+            self.plan_record(label, "mcp_config", &display);
             if let Some(instr_path) = instr_path {
-                self.plan_record(label, "instructions", instr_path);
+                self.plan_record(
+                    label,
+                    "instructions",
+                    &instr_path.to_string_lossy(),
+                );
             }
             return true;
         }
         say!(self, "{label}:");
         let mut mcp_installed = true;
         if !dry_run
-            && (!prepare_config_parent(config_path)
+            && (!prepare_config_parent_os(config_path.as_os_str())
                 || install_mcp(binary_path, config_path) != AgentEdit::Ok)
         {
             mcp_installed = false;
             self.record_error(false, label, "mcp_install", config_path);
         }
-        say!(self, "  mcp: {config_path}");
+        say!(self, "  mcp: {display}");
         if let Some(instr_path) = instr_path {
             if !dry_run
-                && (!prepare_config_parent(instr_path)
-                    || client_config::upsert_instructions(
+                && (!prepare_config_parent_os(instr_path.as_os_str())
+                    || client_config::upsert_instructions_path(
                         instr_path,
                         client_config::AGENT_INSTRUCTIONS,
                     ) != AgentEdit::Ok)
@@ -249,10 +275,10 @@ impl<'a> Engine<'a> {
                     false,
                     label,
                     "instructions_install",
-                    instr_path,
+                    &instr_path,
                 );
             }
-            say!(self, "  instructions: {instr_path}");
+            say!(self, "  instructions: {}", instr_path.display());
         }
         mcp_installed
     }
@@ -264,14 +290,28 @@ impl<'a> Engine<'a> {
         instructions_path: &str,
         dry_run: bool,
     ) {
+        self.install_managed_agent_instructions_path(
+            label,
+            std::path::Path::new(instructions_path),
+            dry_run,
+        )
+    }
+
+    pub(super) fn install_managed_agent_instructions_path(
+        &mut self,
+        label: &str,
+        instructions_path: &std::path::Path,
+        dry_run: bool,
+    ) {
+        let display = instructions_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "instructions", instructions_path);
+            self.plan_record(label, "instructions", &display);
             return;
         }
         let mut installed = true;
         if !dry_run
-            && (!prepare_config_parent(instructions_path)
-                || client_config::upsert_instructions(
+            && (!prepare_config_parent_os(instructions_path.as_os_str())
+                || client_config::upsert_instructions_path(
                     instructions_path,
                     client_config::AGENT_INSTRUCTIONS,
                 ) != AgentEdit::Ok)
@@ -285,7 +325,7 @@ impl<'a> Engine<'a> {
             );
         }
         if installed {
-            say!(self, "  instructions: {instructions_path}");
+            say!(self, "  instructions: {display}");
         }
     }
 
@@ -297,18 +337,34 @@ impl<'a> Engine<'a> {
         force: bool,
         dry_run: bool,
     ) {
-        let Some(skill_path) =
-            fit(format!("{skills_dir}/codebase-memory/SKILL.md"), BUF_1K)
-        else {
+        self.install_agent_skill_path(
+            label,
+            std::path::Path::new(skills_dir),
+            force,
+            dry_run,
+        )
+    }
+
+    pub(super) fn install_agent_skill_path(
+        &mut self,
+        label: &str,
+        skills_dir: &std::path::Path,
+        force: bool,
+        dry_run: bool,
+    ) {
+        let mut skill_path = skills_dir.as_os_str().to_owned();
+        skill_path.push("/codebase-memory/SKILL.md");
+        if skill_path.len() >= BUF_1K {
             return;
-        };
+        }
+        let display = skill_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "skill", &skill_path);
+            self.plan_record(label, "skill", &display);
             return;
         }
         let installed =
-            client_config::install_skills(skills_dir, force, dry_run);
-        say!(self, "  skill: {skill_path} ({installed} installed)");
+            client_config::install_skills_path(skills_dir, force, dry_run);
+        say!(self, "  skill: {display} ({installed} installed)");
     }
 
     /// `install_generated_client_extension`: write a generated extension
@@ -382,6 +438,7 @@ impl<'a> Engine<'a> {
         path: &str,
         dry_run: bool,
     ) {
+        let before = shared::Before::read(self.uninstall_errors, [path]);
         if !dry_run
             && file_exists(path)
             && text_remove_managed_block(
@@ -393,14 +450,18 @@ impl<'a> Engine<'a> {
             self.record_error(true, label, "extension_uninstall", path);
             return;
         }
-        say!(self, "  extension: removed managed block");
+        say!(
+            self,
+            "  extension: {}",
+            before.line(self.uninstall_errors, dry_run, "managed block")
+        );
     }
 }
 
 /// `describe_agent_config_target`: what the target is, from observed facts
 /// only, so a refusal can be triaged. Never reports an OS error code.
-fn describe_target(path: &str) -> String {
-    if path.is_empty() {
+fn describe_target(path: &std::path::Path) -> String {
+    if path.as_os_str().is_empty() {
         return String::new();
     }
     let Ok(info) = std::fs::symlink_metadata(path) else {
@@ -416,8 +477,7 @@ fn describe_target(path: &str) -> String {
         "special file"
     };
     let text = if info.file_type().is_symlink()
-        && let Some(refusal) =
-            crate::clients::config_edit_path_refusal(std::path::Path::new(path))
+        && let Some(refusal) = crate::clients::config_edit_path_refusal(path)
     {
         format!(
             " (target: symlink, {} bytes; not followed: {})",
@@ -430,27 +490,47 @@ fn describe_target(path: &str) -> String {
     cut(&text, 160)
 }
 
+pub(super) fn append_path(
+    base: &std::path::Path,
+    suffix: &str,
+) -> std::path::PathBuf {
+    let mut path = base.as_os_str().to_owned();
+    path.push("/");
+    path.push(suffix);
+    path.into()
+}
+
 /// `prepare_config_parent`: create the parent directory of a config file,
 /// following symlinks the user owns on the way.
 pub(super) fn prepare_config_parent(path: &str) -> bool {
-    if path.is_empty() || path.len() >= BUF_1K {
+    prepare_config_parent_os(std::ffi::OsStr::new(path))
+}
+
+pub(super) fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {
+    let bytes = path.as_encoded_bytes();
+    if bytes.is_empty() || bytes.len() >= BUF_1K {
         return false;
     }
-    match path.rfind(['/', '\\']) {
+    match bytes.iter().rposition(|&byte| matches!(byte, b'/' | b'\\')) {
         None => false,
         Some(0) => true,
-        Some(slash) => client_config::mkdirp(&path[..slash], DIR_MODE),
+        Some(slash) => {
+            // SAFETY: An ASCII separator is always at an encoded character boundary.
+            let parent = unsafe {
+                std::ffi::OsStr::from_encoded_bytes_unchecked(&bytes[..slash])
+            };
+            client_config::mkdirp_path(parent, DIR_MODE)
+        }
     }
 }
 
 /// `cli_config_follow_begin`: let the config writers follow user-owned
 /// symlinked config files under the user's configuration roots.
-pub(super) fn config_follow_begin(home: &str) {
+pub(super) fn config_follow_begin(home: impl AsRef<std::path::Path>) {
+    let home = home.as_ref();
     crate::clients::config_edit_path_follow_clear();
-    if !home.is_empty() {
-        let _ = crate::clients::config_edit_path_follow_add_root(
-            std::path::Path::new(home),
-        );
+    if !home.as_os_str().is_empty() {
+        let _ = crate::clients::config_edit_path_follow_add_root(home);
     }
     if let Some(xdg_config) = env("XDG_CONFIG_HOME", usize::MAX)
         && !xdg_config.is_empty()

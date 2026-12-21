@@ -243,25 +243,23 @@ fn get_prints_defaults_and_unknown_keys_are_errors() {
     // Unset key: its real default.
     assert_eq!(stdout(&[c"get", c"auto_watch"]), b"true\n");
     assert_eq!(stdout(&[c"get", c"auto_index_limit"]), b"50000\n");
-    assert_eq!(stdout(&[c"get", c"install_hooks"]), b"true\n");
     let list = String::from_utf8(stdout(&[c"list"])).unwrap();
-    assert!(list.contains("install_hooks"));
+    assert!(!list.contains("install_hooks"));
 
     // A stored value round-trips.
     stdout(&[c"set", c"auto_watch", c"false"]);
     assert_eq!(stdout(&[c"get", c"auto_watch"]), b"false\n");
-    stdout(&[c"set", c"install_hooks", c"false"]);
-    assert_eq!(stdout(&[c"get", c"install_hooks"]), b"false\n");
 
     // Reset returns the key to its default.
     stdout(&[c"reset", c"auto_watch"]);
     assert_eq!(stdout(&[c"get", c"auto_watch"]), b"true\n");
-    stdout(&[c"reset", c"install_hooks"]);
-    assert_eq!(stdout(&[c"get", c"install_hooks"]), b"true\n");
 
     // Unknown keys are errors on every subcommand, with clean stdout.
     for args in [
         &[c"get", c"totally_bogus_key"][..],
+        &[c"get", c"install_hooks"],
+        &[c"set", c"install_hooks", c"true"],
+        &[c"reset", c"install_hooks"],
         &[c"set", c"totally_bogus_key", c"x"],
         &[c"reset", c"totally_bogus_key"],
     ] {

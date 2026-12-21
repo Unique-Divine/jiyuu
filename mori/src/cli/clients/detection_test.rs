@@ -383,11 +383,14 @@ fn cli_grok_respects_grok_home() {
 
 /// The C used a variable's bytes as they were, so a Unix directory whose name
 /// is not UTF-8 resolves and is detected; the `String` API cannot name it.
-#[cfg(unix)]
+/// APFS refuses to create such a name, so macOS cannot stage the fixture.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
     use crate::clients::path_search::with_test_env_bytes;
     use std::os::unix::ffi::OsStrExt;
+
+    use std::path::Path;
 
     let fixture = Fixture::new();
     let home = fixture.home();
@@ -411,15 +414,22 @@ fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
             assert_eq!(raw::codex_config_dir(home.as_bytes()), codex);
             assert_eq!(raw::claude_config_dir(home.as_bytes()), claude);
             assert_eq!(raw::claude_user_root(home.as_bytes()), claude);
-            let mut agents = detect_agents(home);
+            let agents = detect_agents(home);
             assert!(agents.codex && agents.claude_code);
-
-            assert_eq!(codex_config_dir(home), None);
             assert_eq!(
-                take_unaddressable(home, &mut agents),
-                ["Claude Code", "Codex CLI"]
+                codex_user_path(Path::new(home))
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+                codex
             );
-            assert!(!agents.codex && !agents.claude_code);
+            assert_eq!(
+                claude_config_path(Path::new(home))
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+                claude
+            );
         },
     );
 }
@@ -447,20 +457,22 @@ fn cli_openclaw_stays_addressable_when_only_unused_paths_are_not_utf8() {
         let mut envs = valid.to_vec();
         envs.push((name, &bad));
         with_test_env_bytes(&envs, || {
-            let mut agents = detect_agents(home);
-            assert!(agents.openclaw);
-            assert!(take_unaddressable(home, &mut agents).is_empty());
+            let agents = detect_agents(home);
             assert!(agents.openclaw, "{name:?}");
+            assert_eq!(
+                openclaw_config_file(home).unwrap(),
+                std::path::Path::new(&config)
+            );
         });
     }
     with_test_env_bytes(
         &[(c"OPENCLAW_CONFIG_PATH", &bad), (c"PATH", b"/nonexistent")],
         || {
-            let mut agents = DetectedAgents {
-                openclaw: true,
-                ..Default::default()
-            };
-            assert_eq!(take_unaddressable(home, &mut agents), ["OpenClaw"]);
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                openclaw_config_file(home).unwrap().as_os_str().as_bytes(),
+                bad
+            );
         },
     );
 }
@@ -493,4 +505,28 @@ fn cli_detect_client_non_install_control_issue1167_1180() {
     fixture.directory("AppData/Local/hermes-other");
     let clients = fixture.scan();
     assert!(!clients.claude_code && !clients.opencode && !clients.hermes);
+}
+
+#[cfg(unix)]
+#[test]
+fn openclaw_workspace_lookup_reads_raw_config_bytes() {
+    use crate::clients::path_search::with_test_env_bytes;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let config = fixture.0.join("openclaw.json");
+    fs::write(&config, b"{// comment \xff\n agents: {defaults: {workspace: '~/workspace-\xff'}}}").unwrap();
+    with_test_env_bytes(&[], || {
+        let workspace = openclaw_workspace_dir(home, &config).unwrap();
+        assert_eq!(
+            workspace.as_os_str().as_bytes(),
+            [home.as_bytes(), b"/workspace-\xff"].concat()
+        );
+    });
+    // Configuration mutation still requires a valid UTF-8 JSON document.
+    assert_eq!(
+        crate::client_config::install_openclaw_mcp_path("/bin/mori", &config),
+        crate::clients::AgentEdit::Error
+    );
 }

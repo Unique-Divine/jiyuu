@@ -2,6 +2,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::path::Path;
 
 use crate::{config_toml_edit, config_yaml_edit};
 
@@ -13,8 +14,16 @@ use super::{
 };
 
 /// Kimi: a managed `[[hooks]]` table for UserPromptSubmit.
+#[cfg(test)]
 pub fn upsert_kimi_context_hook(
     config_path: &str,
+    binary_path: &str,
+) -> HookResult {
+    upsert_kimi_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn upsert_kimi_context_hook_path(
+    config_path: &Path,
     binary_path: &str,
 ) -> HookResult {
     let command = build_augment_dialect_command(binary_path, "kimi")?;
@@ -25,16 +34,26 @@ pub fn upsert_kimi_context_hook(
 }
 
 /// Remove the managed block. Foreign tables found between the markers stay.
+#[cfg(test)]
 pub fn remove_kimi_context_hook(config_path: &str) -> HookResult {
+    remove_kimi_context_hook_path(Path::new(config_path))
+}
+
+pub fn remove_kimi_context_hook_path(config_path: &Path) -> HookResult {
     managed_block(config_path, "[[hooks]]\n", false)
 }
 
-fn managed_block(config_path: &str, body: &str, install: bool) -> HookResult {
+fn managed_block(config_path: &Path, body: &str, install: bool) -> HookResult {
     let (begin, end) = (KIMI_HOOK_BEGIN, KIMI_HOOK_END);
     if install {
-        config_toml_edit::upsert_managed_block(config_path, begin, end, body)
+        config_toml_edit::upsert_managed_block_path(
+            config_path,
+            begin,
+            end,
+            body,
+        )
     } else {
-        config_toml_edit::remove_managed_block_owned(
+        config_toml_edit::remove_managed_block_owned_path(
             config_path,
             begin,
             end,
@@ -48,7 +67,7 @@ fn managed_block(config_path: &str, body: &str, install: bool) -> HookResult {
 /// shortcut: the C opened in text mode, which on Windows turns CRLF into LF
 /// before the comparison. This reads bytes. Revisit if a Windows build shows
 /// a difference.
-fn read_capped(path: &str) -> Option<Vec<u8>> {
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
     (bytes.len() <= 10 * 1024 * 1024).then_some(bytes)
 }
@@ -64,12 +83,13 @@ fn hermes_item(binary_path: &str) -> HookResult<String> {
 }
 
 fn hermes_edit(
-    config_path: &str,
+    config_path: &Path,
     binary_path: &str,
     remove: bool,
 ) -> HookResult<Ownership> {
     let item = hermes_item(binary_path)?;
-    let path = CString::new(config_path).map_err(|_| HookError)?;
+    let path = CString::new(config_path.as_os_str().as_encoded_bytes())
+        .map_err(|_| HookError)?;
     let identity = format!("\"{HERMES_HOOK_ID}\"");
     let status = config_yaml_edit::mapping_sequence_item(
         &path,
@@ -88,8 +108,16 @@ fn hermes_edit(
 
 /// Write the Hermes `hooks.pre_llm_call` item. `Foreign` means an item with
 /// our id exists in a shape we did not write, and it was left alone.
+#[cfg(test)]
 pub fn upsert_hermes_context_hook(
     config_path: &str,
+    binary_path: &str,
+) -> HookResult<Ownership> {
+    upsert_hermes_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn upsert_hermes_context_hook_path(
+    config_path: &Path,
     binary_path: &str,
 ) -> HookResult<Ownership> {
     hermes_edit(config_path, binary_path, false)
@@ -97,8 +125,16 @@ pub fn upsert_hermes_context_hook(
 
 /// Remove the Hermes item, and the `pre_llm_call` key when the removal
 /// leaves it empty.
+#[cfg(test)]
 pub fn remove_hermes_context_hook(
     config_path: &str,
+    binary_path: &str,
+) -> HookResult<Ownership> {
+    remove_hermes_context_hook_path(Path::new(config_path), binary_path)
+}
+
+pub fn remove_hermes_context_hook_path(
+    config_path: &Path,
     binary_path: &str,
 ) -> HookResult<Ownership> {
     let before = read_capped(config_path);
@@ -108,7 +144,8 @@ pub fn remove_hermes_context_hook(
     };
     let after = read_capped(config_path).ok_or(HookError)?;
     if before != after && hermes_pre_llm_sequence_is_empty(&after) {
-        let path = CString::new(config_path).map_err(|_| HookError)?;
+        let path = CString::new(config_path.as_os_str().as_encoded_bytes())
+            .map_err(|_| HookError)?;
         match config_yaml_edit::remove_mapping_entry(
             &path,
             b"hooks",
@@ -121,6 +158,6 @@ pub fn remove_hermes_context_hook(
     Ok(Ownership::Owned)
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 #[path = "clients_file_test.rs"]
 mod tests;

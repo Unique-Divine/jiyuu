@@ -1,4 +1,4 @@
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_void};
 use std::fs::File;
@@ -73,7 +73,7 @@ const MUTATION_RIGHTS: u32 = GENERIC_ALL
     | WRITE_OWNER;
 const PREFIX: [u16; 4] = [92, 92, 63, 92];
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 thread_local! {
     static RENAME_FAILURES: Cell<u32> = const { Cell::new(0) };
 }
@@ -212,13 +212,13 @@ impl Directory {
                 0
             };
         for attempt in 0..10 {
-            #[cfg(all(test, feature = "c-backend"))]
+            #[cfg(test)]
             let failure = RENAME_FAILURES.with(|remaining| {
                 let count = remaining.get();
                 remaining.set(count.saturating_sub(1));
                 count > 0
             });
-            #[cfg(not(all(test, feature = "c-backend")))]
+            #[cfg(not(test))]
             let failure = false;
             let moved = if failure {
                 Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32))
@@ -306,7 +306,7 @@ fn os_detail(error: &io::Error) -> String {
     format!("os {}", error.raw_os_error().unwrap_or(0))
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 pub(super) fn rename_failures(count: u32) {
     RENAME_FAILURES.with(|remaining| remaining.set(count));
 }
@@ -512,10 +512,10 @@ impl Drop for Local {
 }
 
 // Windows SIDs are variable-length and require DWORD alignment.
-struct Sid(Vec<u32>);
+pub(super) struct Sid(Vec<u32>);
 
 impl Sid {
-    fn as_ptr(&self) -> PSID {
+    pub(super) fn as_ptr(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
     }
 
@@ -536,7 +536,7 @@ impl Sid {
         Some(Self(copy))
     }
 
-    fn from_token(kind: TOKEN_INFORMATION_CLASS) -> io::Result<Self> {
+    pub(super) fn from_token(kind: TOKEN_INFORMATION_CLASS) -> io::Result<Self> {
         let mut token = null_mut();
         // SAFETY: GetCurrentProcess returns the process pseudo-handle, and token is writable.
         check(unsafe {
