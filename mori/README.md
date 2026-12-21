@@ -660,12 +660,24 @@ mori update --dry-run       # print the commands without running them
 mori --version
 ```
 
-When mise manages the running binary, `mori update` runs `mise upgrade
-github:Unique-Divine/jiyuu` and leaves the mise config alone. Mise updates
-its lockfile when enabled. If the version changes, Mori stops the daemon
-using the old executable. If the pin holds the version, the command prints
-the config line to edit and exits successfully. Other binaries print the
-manual upgrade steps and exit 1.
+When mise manages the running binary, `mori update` runs
+`mise upgrade --no-prune github:Unique-Divine/jiyuu` and leaves the mise
+config alone. Mise updates its lockfile when enabled. `--no-prune` keeps the
+old version on disk, because Mori stops the daemon through the old
+executable once the version changes. The next call starts a daemon from the
+new binary.
+
+A daemon with committed clients refuses to stop. The upgrade is still
+complete, so the command prints the `daemon stop` command with the old
+executable's path and exits 1. Close those sessions and run that command.
+Running `mori update` again does not finish the stop, because it finds
+nothing left to upgrade.
+
+If the pin holds the version, the command prints the config line to edit
+and exits 0. Any failed step names itself and its exit status, and the
+command exits 1. A binary that mise does not manage, and any argument other
+than `--dry-run` or `--help`, print the manual upgrade steps and exit 1.
+`--dry-run` makes the same check before it prints the commands.
 
 ## Graph UI
 
