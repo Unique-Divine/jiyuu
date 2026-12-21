@@ -14,6 +14,7 @@ const MCP_END: &str = "# <<< codebase-memory-mcp MCP <<<";
 // replaces the old SessionStart-only block.
 const CODEX_HOOK_BEGIN: &str = "# >>> codebase-memory-mcp SessionStart >>>";
 const CODEX_HOOK_END: &str = "# <<< codebase-memory-mcp SessionStart <<<";
+#[cfg(test)]
 const BARE_AUGMENT_COMMAND: &str = "codebase-memory-mcp hook-augment";
 
 // `text` as the C code would hold it in an 8 KiB buffer.
@@ -83,11 +84,6 @@ pub fn upsert_codex_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
         config_path,
         "env_vars = [\"CBM_CACHE_DIR\", \"CBM_RUNTIME_DIR\"]\n",
     )
-}
-
-/// `cbm_remove_codex_mcp`.
-pub fn remove_codex_mcp(config_path: &str) -> AgentEdit {
-    remove_managed_mcp(config_path)
 }
 
 /// `cbm_remove_codex_mcp_owned`. The binary path is not consulted.
@@ -211,32 +207,21 @@ pub fn reconcile_codex_hooks_command(
     ))
 }
 
-/// `cbm_upsert_codex_hooks_command`.
-pub fn upsert_codex_hooks_command(
-    config_path: &str,
-    command: &str,
-    command_windows: &str,
-) -> AgentEdit {
+/// `cbm_upsert_codex_hooks`: the hooks with the bare command name, for
+/// config-level tests.
+#[cfg(test)]
+pub fn upsert_codex_hooks(config_path: &str) -> AgentEdit {
     reconcile_codex_hooks_command(
         config_path,
-        command,
-        command_windows,
+        BARE_AUGMENT_COMMAND,
+        BARE_AUGMENT_COMMAND,
         CodexHookAction::Upsert,
         false,
     )
 }
 
-/// `cbm_upsert_codex_hooks`: the hooks with the bare command name, for
-/// config-level tests and manual callers.
-pub fn upsert_codex_hooks(config_path: &str) -> AgentEdit {
-    upsert_codex_hooks_command(
-        config_path,
-        BARE_AUGMENT_COMMAND,
-        BARE_AUGMENT_COMMAND,
-    )
-}
-
 /// `cbm_remove_codex_hooks`.
+#[cfg(test)]
 pub fn remove_codex_hooks(config_path: &str) -> AgentEdit {
     reconcile_codex_hooks_command(
         config_path,
