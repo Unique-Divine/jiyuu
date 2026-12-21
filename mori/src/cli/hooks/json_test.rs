@@ -306,6 +306,56 @@ fn remove_keeps_the_indentation_and_comments_of_what_stays() {
     );
 }
 
+const OURS: &str = r#"{"hooks": [{"type": "command", "command": "mori hook"}]}"#;
+const GUARD: &str = r#"{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo guard"}]}"#;
+
+fn remove_ours(document: &str) -> (HookResult, String) {
+    let scratch = Scratch::new("json-remove-comment");
+    let path = scratch.write("settings.json", document);
+    let mut args = remove(&path, "mori hook");
+    args.matcher = None;
+    (remove_hooks_json(&args), read(&path))
+}
+
+// Joining the next line to a `//` line would turn what follows our entry
+// into comment text: the user's hook would stop running.
+#[test]
+fn remove_keeps_the_line_break_after_a_line_comment() {
+    for comment in ["// user hooks,", "// keep {", "// list ["] {
+        let document = |entries: &str| {
+            format!(
+                "{{\"hooks\": {{\"PreToolUse\": [\n  {comment}\n  {entries}\n]}}}}\n"
+            )
+        };
+        // The indent of our entry goes with it. The space after its
+        // comma stays.
+        assert_eq!(
+            remove_ours(&document(&format!("{OURS}, {GUARD}"))),
+            (Ok(()), document(GUARD).replace("\n  {", "\n {")),
+            "{comment}"
+        );
+        assert_eq!(
+            remove_ours(&document(&format!("{GUARD}, {OURS}"))),
+            (Ok(()), document(GUARD)),
+            "{comment}"
+        );
+    }
+}
+
+// A comment may end in a lone CR. `Node` once read on to the LF and took
+// the user's entry for comment text, so the editor deleted that entry and
+// kept ours.
+#[test]
+fn remove_counts_entries_after_a_comment_that_ends_in_a_lone_cr() {
+    let document = |entries: &str| {
+        format!("{{\"hooks\": {{\"PreToolUse\": [\n  // mine\r  {entries}\n]}}}}\n")
+    };
+    assert_eq!(
+        remove_ours(&document(&format!("{GUARD},\n  {OURS}"))),
+        (Ok(()), document(GUARD))
+    );
+}
+
 // The uninstall case of `scripts/cli-parity.ts`: a legacy gate hook beside
 // the user's own in a file `JSON.stringify(value, null, 2)` wrote.
 #[test]

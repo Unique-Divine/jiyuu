@@ -42,11 +42,13 @@ pub(super) fn edit_event(
 }
 
 /// Delete elements of the `hooks.<event>` array and keep its other bytes.
+/// Nothing is written unless `accept` approves the edited document.
 pub(super) fn remove_elements(
     path: &OsStr,
     hook_event: &str,
     removals: &[ElementRemoval<'_>],
     expected: Option<&[u8]>,
+    accept: impl FnOnce(&[u8]) -> bool,
 ) -> HookResult {
     config_json_like::remove_array_elements_if_unchanged(
         &c_path(path)?,
@@ -54,6 +56,7 @@ pub(super) fn remove_elements(
         hook_event,
         removals,
         expected,
+        accept,
     )
     .map_err(|_| HookError)
 }

@@ -284,11 +284,18 @@ pub fn remove_hooks_json(args: &HookRemove<'_>) -> HookResult {
     }
     #[cfg(test)]
     prewrite::run(args.settings_path);
+    // The indexes come from `Node`, the bytes from the editor's own
+    // parser. Where the two read a file differently the edit could delete
+    // or comment out a user's entry, so the result must parse to `event`.
     file::remove_elements(
         args.settings_path,
         args.hook_event,
         &removals,
         Some(&document),
+        |edited| {
+            event_array(edited, args.hook_event)
+                .is_ok_and(|edited| edited.as_ref() == Some(&event))
+        },
     )
 }
 

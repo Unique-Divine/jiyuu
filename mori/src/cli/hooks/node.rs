@@ -125,10 +125,16 @@ fn strip_jsonc(document: &[u8]) -> HookResult<Vec<u8>> {
                 }
             }
             b'/' if document.get(at + 1) == Some(&b'/') => {
-                let end = document[at..]
-                    .iter()
-                    .position(|&byte| byte == b'\n')
-                    .map_or(document.len(), |offset| at + offset);
+                // The same line ends as `trivia` of `config_json_like`,
+                // which makes the byte edits `Node` indexes pick.
+                let end = (at..document.len())
+                    .find(|&end| {
+                        matches!(
+                            document[end..],
+                            [b'\n' | b'\r', ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..]
+                        )
+                    })
+                    .unwrap_or(document.len());
                 out[at..end].fill(b' ');
                 at = end;
                 continue;
@@ -398,6 +404,22 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+
+    // The editor in `config_json_like` ends a `//` comment at these
+    // bytes, so `Node` must count the same elements.
+    #[test]
+    fn a_line_comment_ends_at_a_lone_cr() {
+        assert_eq!(
+            Node::parse(b"[1, // c\r2,\n3]"),
+            Ok(Node::Array(vec![
+                Node::Unsigned(1),
+                Node::Unsigned(2),
+                Node::Unsigned(3)
+            ]))
+        );
+        // Strict JSON has no U+2028 line end, so this file is refused.
+        assert!(Node::parse("[1, // c\u{2028}2,\n3]".as_bytes()).is_err());
     }
 
     #[test]
