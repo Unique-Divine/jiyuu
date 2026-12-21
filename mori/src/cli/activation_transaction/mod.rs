@@ -329,6 +329,6 @@ impl Transaction {
     }
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

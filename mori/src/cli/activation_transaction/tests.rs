@@ -125,7 +125,8 @@ fn permission_refusal_names_directory_and_mode() {
     assert!(note.contains(fixture.0.to_str().unwrap()), "{note}");
 }
 
-#[cfg(unix)]
+// The warning goes through the C logger.
+#[cfg(all(unix, feature = "c-backend"))]
 mod log {
     use std::ffi::{CStr, c_char, c_int};
     use std::sync::Mutex;
@@ -178,7 +179,7 @@ mod log {
 }
 
 // C: activation_transaction_admits_group_writable_ancestor
-#[cfg(unix)]
+#[cfg(all(unix, feature = "c-backend"))]
 #[test]
 fn admits_group_writable_ancestor() {
     let parent = Fixture::new();
@@ -413,4 +414,244 @@ fn removal_survives_transient_rename_locks() {
     assert_eq!(committed, Err(Status::Io));
     assert!(target.exists());
     assert_eq!(transaction.close(), Ok(()));
+}
+
+// Mode bits do not show an extended ACL. The checks must read it themselves.
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::path::Path;
+    use std::process::Command;
+
+    fn chmod(arguments: &[&str], path: &Path) {
+        let status = Command::new("/bin/chmod")
+            .args(arguments)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "chmod {arguments:?} {path:?}");
+    }
+
+    /// Let a group the test account does not run as write to `path`. On a
+    /// directory the same two bits allow adding files and subdirectories.
+    pub(super) fn allow_foreign_group(path: &Path) {
+        // SAFETY: getegid takes no arguments.
+        let group = if unsafe { libc::getegid() } == 0 {
+            "daemon"
+        } else {
+            "wheel"
+        };
+        chmod(&["+a", &format!("group:{group} allow write,append")], path);
+    }
+
+    pub(super) fn clear(path: &Path) {
+        chmod(&["-N"], path);
+    }
+}
+
+// C: activation_transaction_rejects_macos_mutating_extended_acl
+#[cfg(target_os = "macos")]
+#[test]
+fn rejects_macos_mutating_extended_acl() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let target = fixture.path("cbm");
+    acl::allow_foreign_group(&fixture.0);
+    let mode = fs::metadata(&fixture.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    refused(&target);
+    let note = refusal_note();
+    assert!(
+        note.contains("install_dir_carries_extra_acl_entries"),
+        "{note}"
+    );
+    acl::clear(&fixture.0);
+    assert_eq!(stage(&target).unwrap().close(), Ok(()));
+}
+
+// C: activation_transaction_rejects_macos_existing_target_mutating_acl
+// A removal reads the target while staging, so the refusal comes there.
+#[cfg(target_os = "macos")]
+#[test]
+fn rejects_macos_existing_target_mutating_acl() {
+    let fixture = Fixture::new();
+    let target = fixture.path("cbm");
+    fs::write(&target, "old").unwrap();
+    acl::allow_foreign_group(&target);
+
+    refused(&target);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    assert_eq!(names(&fixture.0), ["cbm"]);
+    acl::clear(&target);
+    assert_eq!(stage(&target).unwrap().close(), Ok(()));
+    assert_eq!(names(&fixture.0), ["cbm"]);
+}
+
+// C: activation_transaction_revalidates_macos_directory_acl_before_commit
+#[cfg(target_os = "macos")]
+#[test]
+fn revalidates_macos_directory_acl_before_commit() {
+    let fixture = Fixture::new();
+    let target = fixture.path("cbm");
+    fs::write(&target, "old").unwrap();
+
+    let mut transaction = stage(&target).unwrap();
+    acl::allow_foreign_group(&fixture.0);
+    assert_eq!(transaction.commit(), Err(Status::Io));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    acl::clear(&fixture.0);
+    assert_eq!(transaction.close(), Ok(()));
+    assert_eq!(names(&fixture.0), ["cbm"]);
+}
+
+// C: activation_transaction_revalidates_macos_target_file_acl_before_commit
+#[cfg(target_os = "macos")]
+#[test]
+fn revalidates_macos_target_file_acl_before_commit() {
+    let fixture = Fixture::new();
+    let target = fixture.path("cbm");
+    fs::write(&target, "old").unwrap();
+
+    let mut transaction = stage(&target).unwrap();
+    acl::allow_foreign_group(&target);
+    assert_eq!(transaction.commit(), Err(Status::Io));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    acl::clear(&target);
+    assert_eq!(transaction.close(), Ok(()));
+    assert_eq!(names(&fixture.0), ["cbm"]);
+}
+
+#[cfg(windows)]
+mod dacl {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL};
+    use windows_sys::Win32::Security::Authorization::{
+        SE_FILE_OBJECT, SetSecurityInfo,
+    };
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION,
+        AddAccessAllowedAceEx, AddAce, CreateWellKnownSid,
+        DACL_SECURITY_INFORMATION, GetLengthSid, InitializeAcl,
+        PROTECTED_DACL_SECURITY_INFORMATION, TokenUser, WinWorldSid,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
+    };
+
+    use super::platform::Sid;
+
+    const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 0x9;
+    const ACL_BYTES: u32 = 512;
+
+    /// Replace the directory's access list with full control for the test
+    /// account alone. `callback` adds an entry that lets everyone add and
+    /// delete files when a condition holds.
+    pub(super) fn set(directory: &Path, callback: bool) {
+        let user = Sid::from_token(TokenUser).unwrap();
+        // DWORD storage keeps the list, the entry and the SID aligned.
+        let mut acl = [0u32; ACL_BYTES as usize / 4];
+        let acl = acl.as_mut_ptr().cast::<ACL>();
+        let mut world = [0u32; 17];
+        let mut world_bytes = size_of_val(&world) as u32;
+        let mut ace = [0u32; 19];
+        // SAFETY: every buffer is writable for the size passed with it, and
+        // the SIDs are valid for the calls that read them.
+        unsafe {
+            assert_ne!(InitializeAcl(acl, ACL_BYTES, ACL_REVISION), 0);
+            assert_ne!(
+                AddAccessAllowedAceEx(
+                    acl,
+                    ACL_REVISION,
+                    0,
+                    GENERIC_ALL,
+                    user.as_ptr()
+                ),
+                0
+            );
+            if callback {
+                let world_sid = world.as_mut_ptr().cast();
+                assert_ne!(
+                    CreateWellKnownSid(
+                        WinWorldSid,
+                        null_mut(),
+                        world_sid,
+                        &mut world_bytes
+                    ),
+                    0
+                );
+                let sid_bytes = GetLengthSid(world_sid) as usize;
+                let sid_start =
+                    std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+                let ace_bytes = sid_start + sid_bytes;
+                assert!(ace_bytes <= size_of_val(&ace));
+                let entry = ace.as_mut_ptr().cast::<ACCESS_ALLOWED_ACE>();
+                (*entry).Header = ACE_HEADER {
+                    AceType: ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
+                    AceFlags: 0,
+                    AceSize: ace_bytes as u16,
+                };
+                (*entry).Mask = FILE_ADD_FILE | FILE_DELETE_CHILD;
+                std::ptr::copy_nonoverlapping(
+                    world_sid.cast::<u8>(),
+                    entry.cast::<u8>().add(sid_start),
+                    sid_bytes,
+                );
+                assert_ne!(
+                    AddAce(
+                        acl,
+                        ACL_REVISION,
+                        u32::MAX,
+                        entry.cast(),
+                        ace_bytes as u32
+                    ),
+                    0
+                );
+            }
+        }
+        let handle = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .custom_flags(
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+            .open(directory)
+            .unwrap();
+        // SAFETY: the handle and the access list are live through the call.
+        let result = unsafe {
+            SetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                acl,
+                null_mut(),
+            )
+        };
+        assert_eq!(result, ERROR_SUCCESS);
+    }
+}
+
+// C: activation_transaction_rejects_windows_callback_allow_directory_ace
+// The check cannot evaluate the condition of a callback entry, so it must
+// refuse the entry whatever rights it names.
+#[cfg(windows)]
+#[test]
+fn rejects_windows_callback_allow_directory_ace() {
+    let fixture = Fixture::new();
+    let target = fixture.path("cbm");
+    dacl::set(&fixture.0, false);
+    assert_eq!(stage(&target).unwrap().close(), Ok(()));
+
+    dacl::set(&fixture.0, true);
+    refused(&target);
+    let note = refusal_note();
+    dacl::set(&fixture.0, false);
+    assert!(note.contains("acl-unreadable-or-malformed"), "{note}");
+    assert!(names(&fixture.0).is_empty());
 }
