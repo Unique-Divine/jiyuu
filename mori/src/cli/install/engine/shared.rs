@@ -151,12 +151,7 @@ impl Engine<'_> {
         };
         match edit {
             AgentEdit::Error => {
-                self.record_error(
-                    true,
-                    name,
-                    "mcp_uninstall",
-                    &config_path.to_string_lossy(),
-                );
+                self.record_error(true, name, "mcp_uninstall", &config_path);
                 say!(self, "{name}: could not remove MCP config entry");
             }
             AgentEdit::Ok => {
@@ -178,7 +173,7 @@ impl Engine<'_> {
                     true,
                     name,
                     "instructions_uninstall",
-                    &instr_path.to_string_lossy(),
+                    &instr_path,
                 );
             }
             say!(self, "  {}", before.line(dry_run, "instructions"));
@@ -235,7 +230,7 @@ impl Engine<'_> {
                 true,
                 label,
                 "instructions_uninstall",
-                &instructions_path.to_string_lossy(),
+                &instructions_path,
             );
         }
         say!(

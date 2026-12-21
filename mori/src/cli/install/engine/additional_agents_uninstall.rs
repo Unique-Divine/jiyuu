@@ -45,7 +45,7 @@ impl Engine<'_> {
                 true,
                 "Copilot",
                 "lifecycle_hook_uninstall",
-                &hook_path.to_string_lossy(),
+                &hook_path,
             );
         }
         self.uninstall_agent_skill_path("Copilot", &skills_dir, dry_run);
@@ -97,7 +97,7 @@ impl Engine<'_> {
                     true,
                     "Hermes",
                     "pre_llm_hook_uninstall",
-                    &cp.to_string_lossy(),
+                    &cp,
                 ),
                 Ok(hooks::Ownership::Owned) => say!(
                     self,
@@ -280,7 +280,7 @@ impl Engine<'_> {
                     true,
                     "Qwen Code",
                     "lifecycle_hook_uninstall",
-                    &cp.to_string_lossy(),
+                    &cp,
                 );
             }
             self.uninstall_agent_skill_path("Qwen Code", &skills_dir, dry_run);
@@ -374,7 +374,7 @@ impl Engine<'_> {
                     true,
                     "Crush",
                     "context_reference_uninstall",
-                    &cp.to_string_lossy(),
+                    &cp,
                 );
             }
             self.uninstall_agent_mcp_instr_path(

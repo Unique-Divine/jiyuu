@@ -163,7 +163,7 @@ impl<'a> Engine<'a> {
         uninstalling: bool,
         agent: &str,
         operation: &str,
-        path: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
         reason: Option<&str>,
     ) {
         if uninstalling {
@@ -171,7 +171,9 @@ impl<'a> Engine<'a> {
         } else {
             self.install_errors += 1;
         }
+        let path = path.as_ref();
         let detail = describe_target(path);
+        let path = path.to_string_lossy();
         let _ = write!(
             self.err,
             "error: agent_config agent={agent} op={operation} path={path}"
@@ -185,7 +187,7 @@ impl<'a> Engine<'a> {
             self.failures.push(Failure {
                 agent: cut(agent, 64),
                 operation: cut(operation, 48),
-                path: cut(path, BUF_1K),
+                path: cut(&path, BUF_1K),
                 reason: cut(reason, 160),
                 detail,
             });
@@ -198,7 +200,7 @@ impl<'a> Engine<'a> {
         uninstalling: bool,
         agent: &str,
         operation: &str,
-        path: &str,
+        path: &(impl AsRef<std::path::Path> + ?Sized),
     ) {
         self.record_error_with_reason(
             uninstalling,
@@ -258,7 +260,7 @@ impl<'a> Engine<'a> {
                 || install_mcp(binary_path, config_path) != AgentEdit::Ok)
         {
             mcp_installed = false;
-            self.record_error(false, label, "mcp_install", &display);
+            self.record_error(false, label, "mcp_install", config_path);
         }
         say!(self, "  mcp: {display}");
         if let Some(instr_path) = instr_path {
@@ -273,7 +275,7 @@ impl<'a> Engine<'a> {
                     false,
                     label,
                     "instructions_install",
-                    &instr_path.to_string_lossy(),
+                    &instr_path,
                 );
             }
             say!(self, "  instructions: {}", instr_path.display());
@@ -315,7 +317,12 @@ impl<'a> Engine<'a> {
                 ) != AgentEdit::Ok)
         {
             installed = false;
-            self.record_error(false, label, "instructions_install", &display);
+            self.record_error(
+                false,
+                label,
+                "instructions_install",
+                instructions_path,
+            );
         }
         if installed {
             say!(self, "  instructions: {display}");
@@ -453,8 +460,8 @@ impl<'a> Engine<'a> {
 
 /// `describe_agent_config_target`: what the target is, from observed facts
 /// only, so a refusal can be triaged. Never reports an OS error code.
-fn describe_target(path: &str) -> String {
-    if path.is_empty() {
+fn describe_target(path: &std::path::Path) -> String {
+    if path.as_os_str().is_empty() {
         return String::new();
     }
     let Ok(info) = std::fs::symlink_metadata(path) else {
@@ -470,8 +477,7 @@ fn describe_target(path: &str) -> String {
         "special file"
     };
     let text = if info.file_type().is_symlink()
-        && let Some(refusal) =
-            crate::clients::config_edit_path_refusal(std::path::Path::new(path))
+        && let Some(refusal) = crate::clients::config_edit_path_refusal(path)
     {
         format!(
             " (target: symlink, {} bytes; not followed: {})",

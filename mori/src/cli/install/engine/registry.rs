@@ -622,7 +622,7 @@ impl Engine<'_> {
                     false,
                     "Kimi Code CLI",
                     "hook_disable",
-                    &config_path.to_string_lossy(),
+                    &config_path,
                 );
             }
             self.print_hooks_skipped();
@@ -642,7 +642,7 @@ impl Engine<'_> {
                 false,
                 "Kimi Code CLI",
                 "prompt_hook_install",
-                &config_path.to_string_lossy(),
+                &config_path,
             );
         }
         if installed {
@@ -875,14 +875,14 @@ impl Engine<'_> {
                                     false,
                                     profile.display_name,
                                     "mcp_foreign",
-                                    &display,
+                                    &path,
                                 );
                             } else if edit_result != AgentEdit::Ok {
                                 self.record_error(
                                     false,
                                     profile.display_name,
                                     "mcp_install",
-                                    &display,
+                                    &path,
                                 );
                             } else {
                                 say!(self, "  mcp: {display}");

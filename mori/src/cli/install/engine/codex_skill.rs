@@ -144,7 +144,7 @@ impl Engine<'_> {
             false,
             "Codex CLI",
             "skill_install",
-            &paths.canonical_file.to_string_lossy(),
+            &paths.canonical_file,
         );
         false
     }
@@ -173,7 +173,7 @@ impl Engine<'_> {
                     uninstalling,
                     "Codex CLI",
                     operation,
-                    &display,
+                    skill_file,
                 );
             }
             return state == SkillState::Unowned;
@@ -195,7 +195,7 @@ impl Engine<'_> {
             }
             return true;
         }
-        self.record_error(uninstalling, "Codex CLI", operation, &display);
+        self.record_error(uninstalling, "Codex CLI", operation, skill_file);
         false
     }
 
@@ -209,12 +209,7 @@ impl Engine<'_> {
     ) {
         let Some(paths) = skill_paths_init(home, config_dir) else {
             if !self.planning() {
-                self.record_error(
-                    false,
-                    "Codex CLI",
-                    "skill_path",
-                    &config_dir.as_ref().to_string_lossy(),
-                );
+                self.record_error(false, "Codex CLI", "skill_path", config_dir);
             }
             return;
         };
@@ -258,7 +253,7 @@ impl Engine<'_> {
                     false,
                     "Codex CLI",
                     "skill_install",
-                    &paths.canonical_file.to_string_lossy(),
+                    &paths.canonical_file,
                 );
                 return;
             }
@@ -287,7 +282,7 @@ impl Engine<'_> {
                     false,
                     "Codex CLI",
                     "skill_install",
-                    &paths.canonical_file.to_string_lossy(),
+                    &paths.canonical_file,
                 );
             }
             return;
@@ -304,7 +299,7 @@ impl Engine<'_> {
                     false,
                     "Codex CLI",
                     "skill_install",
-                    &paths.canonical_file.to_string_lossy(),
+                    &paths.canonical_file,
                 );
             }
             return;
@@ -315,7 +310,7 @@ impl Engine<'_> {
                     false,
                     "Codex CLI",
                     "legacy_skill_migration",
-                    &paths.legacy_file.to_string_lossy(),
+                    &paths.legacy_file,
                 );
             } else {
                 self.warn_codex_skill_conflict(
@@ -376,7 +371,7 @@ impl Engine<'_> {
                         false,
                         "Codex CLI",
                         "legacy_skill_migration",
-                        &paths.legacy_file.to_string_lossy(),
+                        &paths.legacy_file,
                     );
                     return;
                 }
@@ -418,7 +413,7 @@ impl Engine<'_> {
                 false,
                 "Codex CLI",
                 "skill_install",
-                &paths.canonical_file.to_string_lossy(),
+                &paths.canonical_file,
             );
             return;
         }
@@ -448,12 +443,7 @@ impl Engine<'_> {
     ) {
         let Some(paths) = skill_paths_init(home, config_dir) else {
             if !dry_run {
-                self.record_error(
-                    true,
-                    "Codex CLI",
-                    "skill_path",
-                    &config_dir.as_ref().to_string_lossy(),
-                );
+                self.record_error(true, "Codex CLI", "skill_path", config_dir);
             }
             return;
         };

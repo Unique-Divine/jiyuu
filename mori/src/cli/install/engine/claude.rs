@@ -82,10 +82,7 @@ impl Engine<'_> {
                     uninstall,
                     "Claude Code",
                     op,
-                    &script_path
-                        .as_deref()
-                        .unwrap_or(Path::new(name))
-                        .to_string_lossy(),
+                    script_path.as_deref().unwrap_or(Path::new(name)),
                 );
                 ok = false;
             }
@@ -199,7 +196,7 @@ impl Engine<'_> {
                 false,
                 "Claude Code",
                 "legacy_mcp_cleanup",
-                &legacy_mcp_path.to_string_lossy(),
+                &legacy_mcp_path,
             );
         }
 
@@ -211,12 +208,7 @@ impl Engine<'_> {
                     &mcp_path,
                 ) != AgentEdit::Ok)
         {
-            self.record_error(
-                false,
-                "Claude Code",
-                "mcp_install",
-                &mcp_path.to_string_lossy(),
-            );
+            self.record_error(false, "Claude Code", "mcp_install", &mcp_path);
         }
         say!(self, "  mcp: {}", mcp_path.display());
 
@@ -280,7 +272,7 @@ impl Engine<'_> {
                             false,
                             "Claude Code",
                             "hook_disable",
-                            &settings_path.to_string_lossy(),
+                            &settings_path,
                         );
                     }
                 }
@@ -332,8 +324,7 @@ impl Engine<'_> {
                         &append_path(
                             config_dir,
                             &format!("hooks/{}", script.name()),
-                        )
-                        .to_string_lossy(),
+                        ),
                     );
                 } else if register[index](
                     &context,
@@ -347,7 +338,7 @@ impl Engine<'_> {
                         false,
                         "Claude Code",
                         "hook_register",
-                        &settings_path.to_string_lossy(),
+                        &settings_path,
                     );
                 }
             }
@@ -430,7 +421,7 @@ impl Engine<'_> {
                 true,
                 "Claude Code",
                 "legacy_mcp_uninstall",
-                &mcp_path.to_string_lossy(),
+                &mcp_path,
             );
         }
 
@@ -441,12 +432,7 @@ impl Engine<'_> {
                 &mcp_path,
             ) != AgentEdit::Ok
         {
-            self.record_error(
-                true,
-                "Claude Code",
-                "mcp_uninstall",
-                &mcp_path.to_string_lossy(),
-            );
+            self.record_error(true, "Claude Code", "mcp_uninstall", &mcp_path);
         }
         say!(self, "  {}", before.line(dry_run, "MCP config entry"));
 
@@ -492,7 +478,7 @@ impl Engine<'_> {
                         true,
                         "Claude Code",
                         operation,
-                        &settings_path.to_string_lossy(),
+                        &settings_path,
                     );
                 }
             }

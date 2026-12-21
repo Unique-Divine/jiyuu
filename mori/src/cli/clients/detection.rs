@@ -321,10 +321,7 @@ mod raw {
     }
 }
 
-// shortcut: the install engine and the config editors build and print paths
-// as `String`, so a path that is not UTF-8 reaches them as `None` and each
-// caller has to skip the block that needs it. Carry bytes through the engine
-// to honor such a path.
+// Text callers require UTF-8. Filesystem callers use os_path instead.
 fn text(path: Vec<u8>) -> Option<String> {
     String::from_utf8(path).ok()
 }

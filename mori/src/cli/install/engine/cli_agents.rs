@@ -85,12 +85,7 @@ impl Engine<'_> {
             path.display()
         );
         if !installed {
-            self.record_error(
-                false,
-                "Codex CLI",
-                "instructions_install",
-                &path.to_string_lossy(),
-            );
+            self.record_error(false, "Codex CLI", "instructions_install", &path);
         }
     }
 
@@ -107,7 +102,7 @@ impl Engine<'_> {
                 true,
                 "Codex CLI",
                 "instructions_uninstall",
-                &path.to_string_lossy(),
+                &path,
             );
         }
     }
@@ -269,7 +264,7 @@ impl Engine<'_> {
                     } else {
                         "hook_command_build"
                     },
-                    &cp.to_string_lossy(),
+                    &cp,
                     reason,
                 );
                 if !self.planning() {
@@ -378,12 +373,7 @@ impl Engine<'_> {
             } else {
                 "hook_disable"
             };
-            self.record_error(
-                false,
-                "Codex CLI",
-                operation,
-                &hook_target.to_string_lossy(),
-            );
+            self.record_error(false, "Codex CLI", operation, &hook_target);
         } else if !self.hooks {
             self.print_hooks_skipped();
         } else {
@@ -687,12 +677,7 @@ impl Engine<'_> {
                         false,
                     ) != AgentEdit::Ok
                 {
-                    self.record_error(
-                        true,
-                        "Codex CLI",
-                        "hook_uninstall",
-                        &cp.to_string_lossy(),
-                    );
+                    self.record_error(true, "Codex CLI", "hook_uninstall", &cp);
                 }
             }
             _ => {
@@ -704,7 +689,7 @@ impl Engine<'_> {
                     true,
                     "Codex CLI",
                     "hook_preflight",
-                    &cp.to_string_lossy(),
+                    &cp,
                     reason,
                 );
                 self.report_codex_activation_pointer_uninstall(
@@ -746,7 +731,7 @@ impl Engine<'_> {
                     true,
                     "Codex CLI",
                     "json_hook_uninstall",
-                    &hooks_json.to_string_lossy(),
+                    &hooks_json,
                 );
             }
         }

@@ -100,12 +100,7 @@ impl Engine<'_> {
                     binary_path,
                 ) != AgentEdit::Ok
             {
-                self.record_error(
-                    false,
-                    "Copilot",
-                    "hook_disable",
-                    &hook_path.to_string_lossy(),
-                );
+                self.record_error(false, "Copilot", "hook_disable", &hook_path);
             }
             self.print_hooks_skipped();
             return;
@@ -123,7 +118,7 @@ impl Engine<'_> {
                 false,
                 "Copilot",
                 "lifecycle_hook_install",
-                &hook_path.to_string_lossy(),
+                &hook_path,
             );
         }
         if hook_ok {
@@ -324,7 +319,7 @@ impl Engine<'_> {
                             false,
                             "Crush",
                             "context_reference_install",
-                            &cp.to_string_lossy(),
+                            &cp,
                         );
                     }
                 }
@@ -488,19 +483,16 @@ impl Engine<'_> {
             };
         }
         match hook_result {
-            Ok(hooks::Ownership::Foreign) => self.record_error(
-                false,
-                "Hermes",
-                "pre_llm_hook_foreign",
-                &cp.to_string_lossy(),
-            ),
+            Ok(hooks::Ownership::Foreign) => {
+                self.record_error(false, "Hermes", "pre_llm_hook_foreign", &cp)
+            }
             Err(_) => {
                 let op = if self.hooks {
                     "pre_llm_hook_install"
                 } else {
                     "hook_disable"
                 };
-                self.record_error(false, "Hermes", op, &cp.to_string_lossy());
+                self.record_error(false, "Hermes", op, &cp);
             }
             Ok(hooks::Ownership::Owned) if !self.hooks => {
                 self.print_hooks_skipped()
@@ -716,7 +708,7 @@ impl Engine<'_> {
                 } else {
                     "hook_disable"
                 };
-                self.record_error(false, "Qwen Code", op, &cp.to_string_lossy());
+                self.record_error(false, "Qwen Code", op, &cp);
             } else if !self.hooks {
                 self.print_hooks_skipped();
             } else {

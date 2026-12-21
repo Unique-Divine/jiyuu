@@ -345,12 +345,7 @@ impl Engine<'_> {
             let legacy_agent_content =
                 client_config::legacy_kiro_verify_agent_content(binary_path);
             if legacy_agent_content.is_none() {
-                self.record_error(
-                    false,
-                    "Kiro",
-                    "legacy_agent_build",
-                    &ap.to_string_lossy(),
-                );
+                self.record_error(false, "Kiro", "legacy_agent_build", &ap);
             }
             self.install_tiered_agent_profiles(
                 ProfileSet {
@@ -434,12 +429,7 @@ impl Engine<'_> {
                 && client_config::remove_openclaw_compaction(&cp)
                     != AgentEdit::Ok
             {
-                self.record_error(
-                    false,
-                    "OpenClaw",
-                    "hook_disable",
-                    &cp.to_string_lossy(),
-                );
+                self.record_error(false, "OpenClaw", "hook_disable", &cp);
             }
             self.print_hooks_skipped();
         }
@@ -482,7 +472,7 @@ impl Engine<'_> {
                     false,
                     "OpenClaw",
                     "instructions_install",
-                    &agents_path.to_string_lossy(),
+                    &agents_path,
                 );
             }
             if client_config::upsert_instructions_path(
@@ -494,7 +484,7 @@ impl Engine<'_> {
                     false,
                     "OpenClaw",
                     "tools_context_install",
-                    &tools_path.to_string_lossy(),
+                    &tools_path,
                 );
             }
             if self.hooks
@@ -502,12 +492,7 @@ impl Engine<'_> {
                     != AgentEdit::Ok
             {
                 compaction_installed = false;
-                self.record_error(
-                    false,
-                    "OpenClaw",
-                    "compaction_install",
-                    &cp.to_string_lossy(),
-                );
+                self.record_error(false, "OpenClaw", "compaction_install", &cp);
             }
         }
         say!(self, "  instructions: {}", agents_path.display());
@@ -695,12 +680,7 @@ impl Engine<'_> {
                 && client_config::remove_openclaw_compaction(&cp)
                     != AgentEdit::Ok
             {
-                self.record_error(
-                    true,
-                    "OpenClaw",
-                    "compaction_uninstall",
-                    &cp.to_string_lossy(),
-                );
+                self.record_error(true, "OpenClaw", "compaction_uninstall", &cp);
             }
             let compaction = before.line(dry_run, "compaction augmentation");
             if let Some(workspace) = workspace {
@@ -717,7 +697,7 @@ impl Engine<'_> {
                             true,
                             "OpenClaw",
                             "instructions_uninstall",
-                            &agents_path.to_string_lossy(),
+                            &agents_path,
                         );
                     }
                     if client_config::remove_instructions_path(&tools_path)
@@ -727,7 +707,7 @@ impl Engine<'_> {
                             true,
                             "OpenClaw",
                             "tools_context_uninstall",
-                            &tools_path.to_string_lossy(),
+                            &tools_path,
                         );
                     }
                 }
@@ -774,12 +754,7 @@ impl Engine<'_> {
                     &installed_binary,
                 );
             if legacy_agent_content.is_none() {
-                self.record_error(
-                    true,
-                    "Kiro",
-                    "legacy_agent_build",
-                    &ap.to_string_lossy(),
-                );
+                self.record_error(true, "Kiro", "legacy_agent_build", &ap);
             }
             self.uninstall_tiered_agent_profiles(
                 ProfileSet {

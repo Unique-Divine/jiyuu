@@ -187,7 +187,7 @@ impl Engine<'_> {
                 true,
                 "Kimi Code CLI",
                 "prompt_hook_uninstall",
-                &config_path.to_string_lossy(),
+                &config_path,
             );
         }
         say!(
@@ -384,7 +384,7 @@ impl Engine<'_> {
                                 true,
                                 profile.display_name,
                                 "mcp_uninstall",
-                                &display,
+                                &path,
                             );
                         } else {
                             say!(

@@ -223,7 +223,7 @@ impl Engine<'_> {
                     uninstalling,
                     label,
                     &format!("{kind}_path"),
-                    &profiles.verify_path.to_string_lossy(),
+                    &profiles.verify_path,
                 );
                 continue;
             };
@@ -249,7 +249,7 @@ impl Engine<'_> {
                             uninstalling,
                             label,
                             &format!("{kind}_render"),
-                            &display,
+                            path,
                         );
                         continue;
                     };
@@ -271,7 +271,7 @@ impl Engine<'_> {
                                 true,
                                 label,
                                 &format!("{kind}_uninstall"),
-                                &display,
+                                path,
                             );
                         } else if result > 0 {
                             say!(
@@ -306,7 +306,7 @@ impl Engine<'_> {
                             false,
                             label,
                             &format!("{kind}_install"),
-                            &display,
+                            path,
                         );
                     }
                 }
