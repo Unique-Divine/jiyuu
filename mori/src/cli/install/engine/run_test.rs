@@ -198,3 +198,62 @@ fn an_unaddressable_codex_home_is_skipped_and_reported() {
         assert!(untouched());
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_config_overrides_do_not_skip_client_files() {
+    use std::path::PathBuf;
+
+    isolated(
+        &[
+            ("CLINE_DATA_DIR", "{home}/cline-\u{fffd}"),
+            ("OPENCODE_CONFIG", "{home}/open-\u{fffd}.json"),
+            ("CRUSH_GLOBAL_CONFIG", "{home}/crush-\u{fffd}.json"),
+        ],
+        |home| {
+            let cline =
+                PathBuf::from(std::env::var_os("CLINE_DATA_DIR").unwrap());
+            let opencode =
+                PathBuf::from(std::env::var_os("OPENCODE_CONFIG").unwrap());
+            let crush =
+                PathBuf::from(std::env::var_os("CRUSH_GLOBAL_CONFIG").unwrap());
+            std::fs::create_dir_all(&cline).unwrap();
+            std::fs::write(&opencode, b"{}").unwrap();
+            std::fs::write(&crush, b"{}").unwrap();
+            std::fs::create_dir_all(format!("{home}/.config/crush")).unwrap();
+            let binary = &format!("{home}/.local/bin/codebase-memory-mcp");
+            let files = [
+                cline.join("settings/cline_mcp_settings.json"),
+                opencode,
+                crush,
+                PathBuf::from(format!("{home}/.cline/mcp.json")),
+            ];
+            let pass = install(home, binary, false, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for path in &files {
+                assert!(
+                    std::fs::read_to_string(path).unwrap().contains(binary),
+                    "{path:?}"
+                );
+            }
+            for path in [
+                ".cline/rules/codebase-memory-mcp.md",
+                ".config/opencode/AGENTS.md",
+                ".config/crush/codebase-memory.md",
+            ] {
+                assert!(
+                    std::path::Path::new(home).join(path).is_file(),
+                    "{path}"
+                );
+            }
+            let pass = uninstall(home, binary, false);
+            assert!(pass.ok, "{}{}", pass.out, pass.err);
+            for path in &files {
+                assert!(
+                    !std::fs::read_to_string(path).unwrap().contains(binary),
+                    "{path:?}"
+                );
+            }
+        },
+    );
+}

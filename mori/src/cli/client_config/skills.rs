@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::config_text_edit::{self as text_edit, Ownership, Write};
 use crate::ffi_output;
 
-use super::c_path;
 use super::text::{OLD_SKILL_NAMES, SKILLS};
 
 /// Mode of the directories the installer creates.
@@ -21,7 +20,11 @@ unsafe extern "C" {
 /// under the user's own configuration, so a symlink the user owns on the way
 /// there is followed.
 pub fn mkdirp(path: &str, mode: u32) -> bool {
-    let Some(path) = c_path(path) else {
+    mkdirp_path(path.as_ref(), mode)
+}
+
+pub fn mkdirp_path(path: &std::ffi::OsStr, mode: u32) -> bool {
+    let Ok(path) = std::ffi::CString::new(path.as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: path is NUL-terminated. Bit 0 is CBM_MKDIR_FOLLOW_OWNED.

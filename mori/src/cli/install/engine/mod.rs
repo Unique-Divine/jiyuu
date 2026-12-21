@@ -220,8 +220,28 @@ impl<'a> Engine<'a> {
         dry_run: bool,
         install_mcp: McpEditFn,
     ) -> bool {
+        self.install_generic_agent_config_path(
+            label,
+            binary_path,
+            std::path::Path::new(config_path),
+            instr_path,
+            dry_run,
+            |binary, _| install_mcp(binary, config_path),
+        )
+    }
+
+    pub(super) fn install_generic_agent_config_path(
+        &mut self,
+        label: &str,
+        binary_path: &str,
+        config_path: &std::path::Path,
+        instr_path: Option<&str>,
+        dry_run: bool,
+        install_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
+    ) -> bool {
+        let display = config_path.to_string_lossy();
         if self.planning() {
-            self.plan_record(label, "mcp_config", config_path);
+            self.plan_record(label, "mcp_config", &display);
             if let Some(instr_path) = instr_path {
                 self.plan_record(label, "instructions", instr_path);
             }
@@ -230,13 +250,13 @@ impl<'a> Engine<'a> {
         say!(self, "{label}:");
         let mut mcp_installed = true;
         if !dry_run
-            && (!prepare_config_parent(config_path)
+            && (!prepare_config_parent_os(config_path.as_os_str())
                 || install_mcp(binary_path, config_path) != AgentEdit::Ok)
         {
             mcp_installed = false;
-            self.record_error(false, label, "mcp_install", config_path);
+            self.record_error(false, label, "mcp_install", &display);
         }
-        say!(self, "  mcp: {config_path}");
+        say!(self, "  mcp: {display}");
         if let Some(instr_path) = instr_path {
             if !dry_run
                 && (!prepare_config_parent(instr_path)
@@ -433,13 +453,24 @@ fn describe_target(path: &str) -> String {
 /// `prepare_config_parent`: create the parent directory of a config file,
 /// following symlinks the user owns on the way.
 pub(super) fn prepare_config_parent(path: &str) -> bool {
-    if path.is_empty() || path.len() >= BUF_1K {
+    prepare_config_parent_os(std::ffi::OsStr::new(path))
+}
+
+fn prepare_config_parent_os(path: &std::ffi::OsStr) -> bool {
+    let bytes = path.as_encoded_bytes();
+    if bytes.is_empty() || bytes.len() >= BUF_1K {
         return false;
     }
-    match path.rfind(['/', '\\']) {
+    match bytes.iter().rposition(|&byte| matches!(byte, b'/' | b'\\')) {
         None => false,
         Some(0) => true,
-        Some(slash) => client_config::mkdirp(&path[..slash], DIR_MODE),
+        Some(slash) => {
+            // SAFETY: An ASCII separator is always at an encoded character boundary.
+            let parent = unsafe {
+                std::ffi::OsStr::from_encoded_bytes_unchecked(&bytes[..slash])
+            };
+            client_config::mkdirp_path(parent, DIR_MODE)
+        }
     }
 }
 

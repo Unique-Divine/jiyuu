@@ -400,6 +400,30 @@ pub fn cline_root_dir(home_dir: &str) -> String {
     bounded(format!("{home_dir}/.cline")).unwrap_or_default()
 }
 
+fn os_path(bytes: Vec<u8>) -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(bytes).into())
+    }
+    #[cfg(windows)]
+    {
+        String::from_utf8(bytes).ok().map(Into::into)
+    }
+}
+
+pub fn cline_data_path(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::cline_data_dir(home_dir.as_bytes()))
+}
+
+pub fn opencode_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::opencode_config_path(home_dir.as_bytes()))
+}
+
+pub fn crush_config_file(home_dir: &str) -> Option<std::path::PathBuf> {
+    os_path(raw::crush_config_path(home_dir.as_bytes()))
+}
+
 pub fn cline_data_dir(home_dir: &str) -> Option<String> {
     text(raw::cline_data_dir(home_dir.as_bytes()))
 }
@@ -579,11 +603,6 @@ pub fn take_unaddressable(
     );
     check(&mut agents.zed, "Zed", &[raw::zed_config_dir(home)]);
     check(
-        &mut agents.opencode,
-        "OpenCode",
-        &[raw::opencode_config_path(home)],
-    );
-    check(
         &mut agents.openclaw,
         "OpenClaw",
         &[
@@ -597,14 +616,12 @@ pub fn take_unaddressable(
         "Hermes",
         &[raw::hermes_home_dir_for(home, cfg!(windows))],
     );
-    check(&mut agents.cline, "Cline", &[raw::cline_data_dir(home)]);
     check(&mut agents.qwen, "Qwen", &[raw::qwen_home_dir(home)]);
     check(
         &mut agents.copilot_cli,
         "Copilot CLI",
         &[raw::copilot_config_dir(home)],
     );
-    check(&mut agents.crush, "Crush", &[raw::crush_config_path(home)]);
     check(
         &mut agents.mistral_vibe,
         "Mistral Vibe",

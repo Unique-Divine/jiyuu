@@ -1055,3 +1055,17 @@ fn openhands_settings_mcp_leaves_other_shape() {
     assert_eq!(remove_openhands_settings_mcp(&config), AgentEdit::Ok);
     assert_eq!(read(&config), original);
 }
+
+#[cfg(unix)]
+#[test]
+fn json_client_edit_preserves_non_utf8_path_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let scratch = Scratch::new();
+    let path = Path::new(&scratch.path(""))
+        .join(std::ffi::OsStr::from_bytes(b"config-\xff.json"));
+    assert_eq!(upsert_opencode_mcp_path(BINARY, &path), AgentEdit::Ok);
+    assert!(std::fs::read_to_string(&path).unwrap().contains(BINARY));
+    assert_eq!(remove_opencode_mcp_owned_path(BINARY, &path), AgentEdit::Ok);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains(BINARY));
+}

@@ -7,8 +7,8 @@ use crate::client_config::{
     self, AgentEdit, LegacyVerifyAgent, legacy_verify_agent_content,
 };
 use crate::clients::{
-    DetectedAgents, GraphDialect, cline_data_dir, cline_root_dir,
-    copilot_config_dir, crush_config_path, goose_config_dir, grok_config_dir,
+    DetectedAgents, GraphDialect, cline_data_path, cline_root_dir,
+    copilot_config_dir, crush_config_file, goose_config_dir, grok_config_dir,
     hermes_home_dir, qwen_home_dir, vibe_config_dir,
 };
 use crate::hooks::{self, AUGMENT_COVERAGE_SCRIPT, AUGMENT_SESSION_SCRIPT};
@@ -187,12 +187,13 @@ impl Engine<'_> {
         }
         if agents.cline
             && let Some(cline_data) =
-                self.addressable(true, "Cline", cline_data_dir(home))
+                self.addressable(true, "Cline", cline_data_path(home))
         {
             let cline_root = cline_root_dir(home);
             let cli_cp = format!("{cline_root}/mcp.json");
-            let ide_cp =
-                format!("{cline_data}/settings/cline_mcp_settings.json");
+            let mut ide_cp = cline_data.into_os_string();
+            ide_cp.push("/settings/cline_mcp_settings.json");
+            let ide_cp = std::path::PathBuf::from(ide_cp);
             let ip = format!("{cline_root}/rules/codebase-memory-mcp.md");
             let skills_dir = format!("{cline_root}/skills");
             self.uninstall_agent_mcp_instr(
@@ -200,14 +201,18 @@ impl Engine<'_> {
                 &cli_cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_cline_mcp_owned,
+                |binary, path| {
+                    client_config::remove_cline_mcp_owned_path(binary, path)
+                },
             );
-            self.uninstall_agent_mcp_instr(
+            self.uninstall_agent_mcp_instr_path(
                 "Cline IDE",
                 &ide_cp,
                 None,
                 dry_run,
-                client_config::remove_cline_mcp_owned,
+                |binary, path| {
+                    client_config::remove_cline_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill("Cline", &skills_dir, dry_run);
             self.remove_cline_context_hooks(
@@ -318,7 +323,7 @@ impl Engine<'_> {
         }
         if agents.crush
             && let Some(cp) =
-                self.addressable(true, "Crush", crush_config_path(home))
+                self.addressable(true, "Crush", crush_config_file(home))
         {
             let ip = format!("{home}/.config/crush/codebase-memory.md");
             if !dry_run
@@ -329,15 +334,17 @@ impl Engine<'_> {
                     true,
                     "Crush",
                     "context_reference_uninstall",
-                    &cp,
+                    &cp.to_string_lossy(),
                 );
             }
-            self.uninstall_agent_mcp_instr(
+            self.uninstall_agent_mcp_instr_path(
                 "Crush",
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_crush_mcp_owned,
+                |binary, path| {
+                    client_config::remove_crush_mcp_owned_path(binary, path)
+                },
             );
             let legacy_ip = format!("{home}/.config/crush/CRUSH.md");
             if !dry_run

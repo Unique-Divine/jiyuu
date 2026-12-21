@@ -2,7 +2,7 @@
 //! replaces one entry and keeps every other byte of the file.
 
 use std::cell::RefCell;
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 
 use crate::config_json_like::{
     self as json_like, ObjectField, ObjectMatch, ValueShape,
@@ -293,10 +293,10 @@ fn repair_command(
 
 fn upsert_entry(
     binary_path: &str,
-    config_path: &str,
+    config_path: &OsStr,
     entry: &Entry<'_>,
 ) -> AgentEdit {
-    let Some(file) = c_path(config_path) else {
+    let Ok(file) = std::ffi::CString::new(config_path.as_encoded_bytes()) else {
         return AgentEdit::Error;
     };
     if entry.name.is_empty() {
@@ -350,11 +350,11 @@ fn upsert_entry(
 }
 
 fn remove_entry(
-    config_path: &str,
+    config_path: &OsStr,
     entry: &Entry<'_>,
     expected_binary: Option<&str>,
 ) -> AgentEdit {
-    let Some(file) = c_path(config_path) else {
+    let Ok(file) = std::ffi::CString::new(config_path.as_encoded_bytes()) else {
         return AgentEdit::Error;
     };
     if entry.name.is_empty() {
@@ -386,7 +386,7 @@ fn remove_entry(
 /// alone and reported as an error.
 pub fn upsert_json_named_mcp(
     binary_path: &str,
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     object_path: &[&str],
     schema: JsonMcpSchema,
     entry_name: &str,
@@ -394,7 +394,7 @@ pub fn upsert_json_named_mcp(
 ) -> AgentEdit {
     upsert_entry(
         binary_path,
-        config_path,
+        config_path.as_ref(),
         &Entry {
             object_path,
             schema,
@@ -408,7 +408,7 @@ pub fn upsert_json_named_mcp(
 /// missing file, a missing entry and a foreign entry are all `Ok`. An entry
 /// of ours with keys the client added stays and is an error.
 pub fn remove_json_named_mcp(
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     object_path: &[&str],
     schema: JsonMcpSchema,
     entry_name: &str,
@@ -416,7 +416,7 @@ pub fn remove_json_named_mcp(
     expected_binary: Option<&str>,
 ) -> AgentEdit {
     remove_entry(
-        config_path,
+        config_path.as_ref(),
         &Entry {
             object_path,
             schema,
@@ -429,7 +429,7 @@ pub fn remove_json_named_mcp(
 
 fn upsert_default(
     binary_path: &str,
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     object_path: &[&str],
     schema: JsonMcpSchema,
 ) -> AgentEdit {
@@ -444,7 +444,7 @@ fn upsert_default(
 }
 
 fn remove_default(
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     object_path: &[&str],
     schema: JsonMcpSchema,
     expected_binary: Option<&str>,
@@ -538,6 +538,13 @@ pub fn remove_zed_mcp_owned(binary_path: &str, config_path: &str) -> AgentEdit {
 
 /// OpenCode: `mcp` with a command array and `type: local`.
 pub fn upsert_opencode_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    upsert_opencode_mcp_path(binary_path, config_path)
+}
+
+pub fn upsert_opencode_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, OPENCODE.0, OPENCODE.1)
 }
 
@@ -548,6 +555,13 @@ pub fn remove_opencode_mcp(config_path: &str) -> AgentEdit {
 pub fn remove_opencode_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_opencode_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_opencode_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     remove_default(config_path, OPENCODE.0, OPENCODE.1, Some(binary_path))
 }
@@ -563,12 +577,26 @@ pub fn remove_kilo_mcp_owned(binary_path: &str, config_path: &str) -> AgentEdit 
 
 /// Cline: `mcpServers`.
 pub fn upsert_cline_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    upsert_cline_mcp_path(binary_path, config_path)
+}
+
+pub fn upsert_cline_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, CLINE.0, CLINE.1)
 }
 
 pub fn remove_cline_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_cline_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_cline_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     remove_default(config_path, CLINE.0, CLINE.1, Some(binary_path))
 }
@@ -599,12 +627,26 @@ pub fn remove_factory_mcp_owned(
 
 /// Crush: `mcp` with `type: stdio`.
 pub fn upsert_crush_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
+    upsert_crush_mcp_path(binary_path, config_path)
+}
+
+pub fn upsert_crush_mcp_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
+) -> AgentEdit {
     upsert_default(binary_path, config_path, CRUSH.0, CRUSH.1)
 }
 
 pub fn remove_crush_mcp_owned(
     binary_path: &str,
     config_path: &str,
+) -> AgentEdit {
+    remove_crush_mcp_owned_path(binary_path, config_path)
+}
+
+pub fn remove_crush_mcp_owned_path(
+    binary_path: &str,
+    config_path: impl AsRef<OsStr>,
 ) -> AgentEdit {
     remove_default(config_path, CRUSH.0, CRUSH.1, Some(binary_path))
 }
@@ -633,13 +675,13 @@ const OPENCLAW_COMPACTION_SECTION: &str =
     "Codebase Knowledge Graph (codebase-memory-mcp)";
 
 fn edit_string_list(
-    config_path: &str,
+    config_path: &OsStr,
     object_path: &[&str],
     key: &str,
     value: &str,
     add: bool,
 ) -> AgentEdit {
-    let Some(file) = c_path(config_path) else {
+    let Ok(file) = std::ffi::CString::new(config_path.as_encoded_bytes()) else {
         return AgentEdit::Error;
     };
     status(if add {
@@ -653,7 +695,7 @@ fn edit_string_list(
 /// `agents.defaults.compaction.postCompactionSections`.
 pub fn upsert_openclaw_compaction(config_path: &str) -> AgentEdit {
     edit_string_list(
-        config_path,
+        config_path.as_ref(),
         &OPENCLAW_COMPACTION_PATH,
         "postCompactionSections",
         OPENCLAW_COMPACTION_SECTION,
@@ -664,7 +706,7 @@ pub fn upsert_openclaw_compaction(config_path: &str) -> AgentEdit {
 /// `cbm_remove_openclaw_compaction`.
 pub fn remove_openclaw_compaction(config_path: &str) -> AgentEdit {
     edit_string_list(
-        config_path,
+        config_path.as_ref(),
         &OPENCLAW_COMPACTION_PATH,
         "postCompactionSections",
         OPENCLAW_COMPACTION_SECTION,
@@ -675,11 +717,11 @@ pub fn remove_openclaw_compaction(config_path: &str) -> AgentEdit {
 /// `cbm_upsert_crush_context_path`: add `context_path` to
 /// `options.context_paths`.
 pub fn upsert_crush_context_path(
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     context_path: &str,
 ) -> AgentEdit {
     edit_string_list(
-        config_path,
+        config_path.as_ref(),
         &["options"],
         "context_paths",
         context_path,
@@ -689,11 +731,11 @@ pub fn upsert_crush_context_path(
 
 /// `cbm_remove_crush_context_path`.
 pub fn remove_crush_context_path(
-    config_path: &str,
+    config_path: impl AsRef<OsStr>,
     context_path: &str,
 ) -> AgentEdit {
     edit_string_list(
-        config_path,
+        config_path.as_ref(),
         &["options"],
         "context_paths",
         context_path,
@@ -855,8 +897,11 @@ pub fn upsert_junie_mcp(binary_path: &str, config_path: &str) -> AgentEdit {
         return AgentEdit::Error;
     }
     let installed = JUNIE_ENTRIES.iter().all(|&(name, argument)| {
-        upsert_entry(binary_path, config_path, &junie_entry(name, argument))
-            == AgentEdit::Ok
+        upsert_entry(
+            binary_path,
+            config_path.as_ref(),
+            &junie_entry(name, argument),
+        ) == AgentEdit::Ok
     });
     if installed {
         AgentEdit::Ok
@@ -870,7 +915,7 @@ fn remove_junie(config_path: &str, expected_binary: Option<&str>) -> AgentEdit {
     let mut result = AgentEdit::Ok;
     for (name, argument) in JUNIE_ENTRIES {
         if remove_entry(
-            config_path,
+            config_path.as_ref(),
             &junie_entry(name, argument),
             expected_binary,
         ) != AgentEdit::Ok

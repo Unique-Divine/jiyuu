@@ -12,7 +12,7 @@ use crate::client_config::{
 };
 use crate::clients::{
     ADAPTER_MARKER_END, ADAPTER_MARKER_START, DetectedAgents, GraphDialect,
-    client_adapter_opencode, codex_config_dir, opencode_config_path,
+    client_adapter_opencode, codex_config_dir, opencode_config_file,
 };
 use crate::hooks;
 
@@ -373,19 +373,21 @@ impl Engine<'_> {
         }
         if agents.opencode
             && let Some(cp) =
-                self.addressable(false, "OpenCode", opencode_config_path(home))
+                self.addressable(false, "OpenCode", opencode_config_file(home))
         {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =
                 format!("{home}/.config/opencode/agents/codebase-memory.md");
-            self.install_generic_agent_config(
+            self.install_generic_agent_config_path(
                 "OpenCode",
                 binary_path,
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::upsert_opencode_mcp,
+                |binary, path| {
+                    client_config::upsert_opencode_mcp_path(binary, path)
+                },
             );
             self.install_agent_skill("OpenCode", &skills_dir, force, dry_run);
             self.install_tiered_agent_profiles(
@@ -698,18 +700,20 @@ impl Engine<'_> {
         }
         if agents.opencode
             && let Some(cp) =
-                self.addressable(true, "OpenCode", opencode_config_path(home))
+                self.addressable(true, "OpenCode", opencode_config_file(home))
         {
             let ip = format!("{home}/.config/opencode/AGENTS.md");
             let skills_dir = format!("{home}/.config/opencode/skills");
             let ap =
                 format!("{home}/.config/opencode/agents/codebase-memory.md");
-            self.uninstall_agent_mcp_instr(
+            self.uninstall_agent_mcp_instr_path(
                 "OpenCode",
                 &cp,
                 Some(&ip),
                 dry_run,
-                client_config::remove_opencode_mcp_owned,
+                |binary, path| {
+                    client_config::remove_opencode_mcp_owned_path(binary, path)
+                },
             );
             self.uninstall_agent_skill("OpenCode", &skills_dir, dry_run);
             self.uninstall_tiered_agent_profiles(

@@ -60,14 +60,34 @@ impl Engine<'_> {
         dry_run: bool,
         remove_mcp: McpEditFn,
     ) {
+        self.uninstall_agent_mcp_instr_path(
+            name,
+            std::path::Path::new(config_path),
+            instr_path,
+            dry_run,
+            |binary, _| remove_mcp(binary, config_path),
+        );
+    }
+
+    pub(super) fn uninstall_agent_mcp_instr_path(
+        &mut self,
+        name: &str,
+        config_path: &std::path::Path,
+        instr_path: Option<&str>,
+        dry_run: bool,
+        remove_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
+    ) {
         if !dry_run {
             // The C reads the process home here, not the home it was given.
             let binary_path =
                 installed_binary_path(&home_dir().unwrap_or_default());
             match remove_mcp(&binary_path, config_path) {
-                AgentEdit::Error => {
-                    self.record_error(true, name, "mcp_uninstall", config_path)
-                }
+                AgentEdit::Error => self.record_error(
+                    true,
+                    name,
+                    "mcp_uninstall",
+                    &config_path.to_string_lossy(),
+                ),
                 AgentEdit::Ok => {}
                 _ => {
                     say!(self, "{name}: preserved modified or foreign MCP entry")
