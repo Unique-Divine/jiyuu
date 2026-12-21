@@ -92,6 +92,8 @@ export interface Difference {
 export interface SeedEntry {
   path: string
   content?: string
+  // Bytes before the UTF-8 content, for fixtures with non-UTF-8 comments.
+  bytePrefix?: number[]
   mode?: number
 }
 
@@ -100,6 +102,9 @@ export interface Expectation {
   // Each string must appear in stdout.
   stdout?: string[]
   stderr?: string[]
+  // Assert exact file bytes even when a deliberate change makes the trees
+  // differ at this path. The file mode and other paths are still compared.
+  files?: SeedEntry[]
 }
 
 export interface McpRequest {
@@ -527,6 +532,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     ...daemonCases(),
     ...installCases(),
     ...uninstallCases(),
+    ...nonUtf8ConfigCases(),
   ]
 }
 
@@ -1120,6 +1126,127 @@ export function legacyInstallSeed(): SeedEntry[] {
   return seed
 }
 
+// These documents contain an actual invalid UTF-8 byte in a comment.
+// Rovo's reference resolver scans bytes. The Continue writer and the
+// OpenClaw workspace lookup in the Rust build accept those bytes on purpose.
+function nonUtf8ConfigCases(): Invocation[] {
+  const yamlPrefix = [0x23, 0x20, 0xff, 0x0a]
+  const jsonPrefix = [0x2f, 0x2f, 0x20, 0xff, 0x0a]
+  const rovoPath = "home/.rovodev/custom.json"
+  const rovoEntry = JSON.stringify({
+    mcpServers: {
+      [LEGACY_KEY]: { command: LEGACY_BIN, args: [], transport: "stdio" },
+    },
+  })
+  const continuePath = "home/.continue/config.yaml"
+  const other =
+    "name: local\nmcpServers:\n  - name: other\n    command: other-server\n"
+  const owned = `  - name: ${LEGACY_KEY}\n    command: "${LEGACY_BIN}"\n    args: []\n`
+  const continueBefore = {
+    path: continuePath,
+    bytePrefix: yamlPrefix,
+    content: other + owned,
+  }
+  const continueAfter = { ...continueBefore, content: other }
+  const workspace = "home/workspace/AGENTS.md"
+  const instructions =
+    "keep\n" +
+    `<!-- ${LEGACY_KEY}:start -->\nUse the graph first.\n<!-- ${LEGACY_KEY}:end -->\n` +
+    "\nand this line.\n"
+  const openclawPath = "home/.openclaw/openclaw.json"
+  const openclawConfig = {
+    path: openclawPath,
+    bytePrefix: jsonPrefix,
+    content: '{"agents":{"defaults":{"workspace":"~/workspace"}}}\n',
+  }
+  return [
+    {
+      name: "uninstall Rovo config with non-UTF-8 comment",
+      args: ["uninstall", "-y"],
+      scope: "rovo-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [
+        { path: "bin" },
+        {
+          path: "home/.rovodev/config.yml",
+          bytePrefix: yamlPrefix,
+          content: "mcp:\n  mcpConfigPath: ~/.rovodev/custom.json\n",
+        },
+        { path: rovoPath, content: rovoEntry },
+      ],
+      differs: {
+        reason: "mori says removed only for what it removed",
+        reference: {
+          exit: 0,
+          stdout: ["Rovo Dev CLI:", "Uninstall complete."],
+        },
+      },
+      expect: {
+        exit: 0,
+        stdout: [
+          "Rovo Dev CLI:",
+          "removed canonical entry from <SIDE>/home/.rovodev/custom.json",
+          "Uninstall complete.",
+        ],
+      },
+    },
+    {
+      name: "uninstall Continue config with non-UTF-8 comment",
+      args: ["uninstall", "-y"],
+      scope: "continue-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [{ path: "bin" }, continueBefore],
+      differs: {
+        reason:
+          "the reference refuses non-UTF-8 content when publishing Continue's config",
+        reference: {
+          exit: 1,
+          stdout: ["Uninstall finished with errors"],
+          files: [continueBefore],
+        },
+      },
+      expect: {
+        exit: 0,
+        stdout: [
+          "removed canonical entry from <SIDE>/home/.continue/config.yaml",
+          "Uninstall complete.",
+        ],
+        files: [continueAfter],
+      },
+    },
+    {
+      name: "uninstall OpenClaw workspace with non-UTF-8 config comment",
+      args: ["uninstall", "-y"],
+      scope: "openclaw-byte-content",
+      ...NO_AGENTS_ON_PATH,
+      seed: [
+        { path: "bin" },
+        openclawConfig,
+        { path: workspace, content: instructions },
+      ],
+      differs: {
+        reason: "the reference rejects the config at workspace lookup",
+        reference: {
+          exit: 1,
+          stdout: [
+            "workspace instructions unresolved",
+            "Uninstall finished with errors",
+          ],
+          files: [{ path: workspace, content: instructions }],
+        },
+      },
+      expect: {
+        exit: 1,
+        stdout: [
+          "removed workspace instructions",
+          "Uninstall finished with errors",
+        ],
+        files: [{ path: workspace, content: "keep\n\nand this line.\n" }],
+      },
+    },
+  ]
+}
+
 // `uninstall` over the seeded HOME, one scope per flag set because each run
 // changes the files. The cache holds one project index and its ADR sidecar,
 // which only --delete-indexes removes, and the cache tree is compared too.
@@ -1571,6 +1698,7 @@ async function homeTree(
   root: string,
   ctx: NormalizeContext,
   jsonWhitespace: string[] = [],
+  checkedFiles: string[] = [],
   relative = "",
 ): Promise<string[]> {
   const entries: string[] = []
@@ -1582,7 +1710,9 @@ async function homeTree(
     const label = normalize(path, ctx)
     if (stat.isDirectory()) {
       entries.push(`directory ${mode} ${label}`)
-      entries.push(...(await homeTree(root, ctx, jsonWhitespace, path)))
+      entries.push(
+        ...(await homeTree(root, ctx, jsonWhitespace, checkedFiles, path)),
+      )
     } else if (stat.isSymbolicLink()) {
       entries.push(
         `symlink ${mode} ${label} ${normalize(await readlink(file), ctx)}`,
@@ -1590,16 +1720,19 @@ async function homeTree(
     } else if (stat.isFile()) {
       const bytes = await readFile(file)
       let contents: string
-      try {
-        let text = new TextDecoder("utf-8", {
-          fatal: true,
-          ignoreBOM: true,
-        }).decode(bytes)
-        if (jsonWhitespace.includes(path)) text = withoutJsonWhitespace(text)
-        contents = JSON.stringify(normalize(text, ctx))
-      } catch {
-        contents = `base64:${bytes.toString("base64")}`
-      }
+      if (checkedFiles.includes(path)) {
+        contents = "expected bytes"
+      } else
+        try {
+          let text = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(bytes)
+          if (jsonWhitespace.includes(path)) text = withoutJsonWhitespace(text)
+          contents = JSON.stringify(normalize(text, ctx))
+        } catch {
+          contents = `base64:${bytes.toString("base64")}`
+        }
       entries.push(`file ${mode} ${label} ${contents}`)
     } else {
       entries.push(`special ${stat.mode.toString(8)} ${label}`)
@@ -1615,15 +1748,22 @@ async function makeSide(label: string, bin: string, root: string) {
   return { label, bin: resolve(bin), root }
 }
 
+function seedBytes(side: Side, entry: SeedEntry): Buffer {
+  return Buffer.concat([
+    Buffer.from(entry.bytePrefix ?? []),
+    Buffer.from((entry.content ?? "").replaceAll(SIDE_TOKEN, side.root)),
+  ])
+}
+
 async function writeSeed(side: Side, seed: SeedEntry[]): Promise<void> {
   for (const entry of seed) {
     const path = join(side.root, entry.path)
-    if (entry.content === undefined) {
+    if (entry.content === undefined && entry.bytePrefix === undefined) {
       await mkdir(path, { recursive: true, mode: entry.mode ?? 0o755 })
       continue
     }
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, entry.content.replaceAll(SIDE_TOKEN, side.root), {
+    await writeFile(path, seedBytes(side, entry), {
       mode: entry.mode ?? 0o644,
     })
   }
@@ -1725,6 +1865,16 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         for (const reason of checkExpectation(raw, expect)) {
           failures.push(`${side.label}: ${reason}`)
         }
+        for (const file of wanted.files ?? []) {
+          const actual = await readFile(join(side.root, file.path)).catch(
+            () => undefined,
+          )
+          if (!actual?.equals(seedBytes(side, file))) {
+            failures.push(
+              `${side.label}: ${file.path} does not contain the expected bytes`,
+            )
+          }
+        }
         if (inv.args[0] === "daemon") {
           const known = daemons.get(side.root) ?? new Set()
           for (const pid of daemonPids(raw.stdout)) known.add(pid)
@@ -1738,16 +1888,34 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         }
         const ctx = { bin: side.bin, scratch, sideRoot: side.root }
         const trees: string[] = []
+        const referenceFiles = inv.differs?.reference
+        // Only omit content when both sides have checked exact expected bytes.
+        const checked =
+          referenceFiles && referenceFiles !== "skip"
+            ? (inv.expect.files ?? [])
+                .filter((file) =>
+                  referenceFiles.files?.some((ref) => ref.path === file.path),
+                )
+                .map((file) => file.path)
+            : []
         for (const tree of inv.trees ?? ["home"]) {
           trees.push(`--- ${tree}`)
           trees.push(
-            ...(await homeTree(join(side.root, tree), ctx, inv.jsonWhitespace)),
+            ...(await homeTree(
+              join(side.root, tree),
+              ctx,
+              inv.jsonWhitespace,
+              checked
+                .filter((file) => file.startsWith(tree + "/"))
+                .map((file) => file.slice(tree.length + 1)),
+            )),
           )
         }
         // The C reference still lists the unused install_hooks preference.
-        const text = inv.name === "config list" && side.label === "c"
-          ? formatResult(raw).replace(/^  install_hooks + = .*\n/m, "")
-          : formatResult(raw)
+        const text =
+          inv.name === "config list" && side.label === "c"
+            ? formatResult(raw).replace(/^  install_hooks + = .*\n/m, "")
+            : formatResult(raw)
         const output = inv.differs ? [] : [normalize(text, ctx)]
         outs.push([...output, ...trees].join("\n"))
       }
