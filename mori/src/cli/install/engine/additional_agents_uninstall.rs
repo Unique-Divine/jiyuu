@@ -1,6 +1,6 @@
 //! The uninstall block of the same agents.
 
-use super::super::shared::installed_binary_path;
+use super::super::shared::{Before, installed_binary_path, removed_word};
 use super::super::{Engine, file_exists, say};
 use super::profiles;
 use crate::client_config::{
@@ -29,6 +29,7 @@ impl Engine<'_> {
         let skills_dir = format!("{config_dir}/skills");
         let agent_path = format!("{config_dir}/agents/codebase-memory.agent.md");
         let binary_path = installed_binary_path(home);
+        let before = Before::read([&hook_path]);
         if !dry_run
             && client_config::remove_copilot_hooks(&hook_path, &binary_path)
                 != AgentEdit::Ok
@@ -51,7 +52,11 @@ impl Engine<'_> {
             ),
             dry_run,
         );
-        say!(self, "  removed SessionStart + SubagentStart hooks");
+        say!(
+            self,
+            "  {}",
+            before.line(dry_run, "SessionStart + SubagentStart hooks")
+        );
     }
 
     /// `uninstall_additional_agents`.
@@ -69,6 +74,7 @@ impl Engine<'_> {
             let cp = format!("{hermes_home}/config.yaml");
             let skills_dir = format!("{hermes_home}/skills");
             let binary_path = installed_binary_path(home);
+            let before = Before::read([&cp]);
             let hook_result = if dry_run {
                 Ok(hooks::Ownership::Owned)
             } else {
@@ -84,9 +90,11 @@ impl Engine<'_> {
                     "pre_llm_hook_uninstall",
                     &cp,
                 ),
-                Ok(hooks::Ownership::Owned) => {
-                    say!(self, "  hook: removed canonical pre_llm_call entry")
-                }
+                Ok(hooks::Ownership::Owned) => say!(
+                    self,
+                    "  hook: {}",
+                    before.line(dry_run, "canonical pre_llm_call entry")
+                ),
             }
             self.uninstall_agent_mcp_instr(
                 "Hermes",
@@ -110,7 +118,7 @@ impl Engine<'_> {
                 client_config::remove_editor_mcp_owned,
             );
             let removed = client_config::remove_skills(&skills_dir, dry_run);
-            say!(self, "  removed {removed} skill(s)");
+            say!(self, "  {removed} skill(s) {}", removed_word(dry_run));
             if !dry_run
                 && client_config::remove_openhands_settings_mcp(&settings_path)
                     != AgentEdit::Ok
@@ -153,6 +161,7 @@ impl Engine<'_> {
                 ),
                 dry_run,
             );
+            let before = Before::read([&cp, &session_hp, &coverage_hp]);
             if !dry_run {
                 if hooks::remove_augment_session_hook(&cp, &session_hp).is_err()
                 {
@@ -182,7 +191,8 @@ impl Engine<'_> {
             }
             say!(
                 self,
-                "  removed SessionStart + PostToolUse hooks + dedicated subagent"
+                "  {}",
+                before.line(dry_run, "SessionStart + PostToolUse hooks")
             );
         }
         if agents.cline
@@ -293,6 +303,7 @@ impl Engine<'_> {
                 dry_run,
                 client_config::remove_factory_mcp_owned,
             );
+            let before = Before::read([&hp]);
             if !dry_run
                 && hooks::remove_factory_hooks(&hp, &installed_binary).is_err()
             {
@@ -314,7 +325,11 @@ impl Engine<'_> {
                 ),
                 dry_run,
             );
-            say!(self, "  removed SessionStart + PostToolUse hooks");
+            say!(
+                self,
+                "  {}",
+                before.line(dry_run, "SessionStart + PostToolUse hooks")
+            );
         }
         if agents.crush
             && let Some(cp) =

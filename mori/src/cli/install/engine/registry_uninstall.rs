@@ -8,7 +8,7 @@ use crate::clients::{
     agent_client_cleanup_candidate, agent_client_count,
 };
 use crate::hooks;
-use crate::install::engine::shared::installed_binary_path;
+use crate::install::engine::shared::{Before, installed_binary_path};
 use crate::install::engine::{Engine, say};
 
 impl Engine<'_> {
@@ -76,6 +76,7 @@ impl Engine<'_> {
             );
             return;
         };
+        let before = Before::read([&hooks_path]);
         if !dry_run
             && hooks::remove_gitlab_session_hook(&hooks_path, binary_path)
                 .is_err()
@@ -87,7 +88,11 @@ impl Engine<'_> {
                 &hooks_path,
             );
         }
-        say!(self, "  hook: removed canonical SessionStart entry");
+        say!(
+            self,
+            "  hook: {}",
+            before.line(dry_run, "canonical SessionStart entry")
+        );
     }
 
     /// `uninstall_devin_durable_context`.
@@ -171,6 +176,7 @@ impl Engine<'_> {
         let instructions_path = format!("{kimi_home}/AGENTS.md");
         let skills_dir = format!("{kimi_home}/skills");
         let config_path = format!("{kimi_home}/config.toml");
+        let before = Before::read([&config_path]);
         if !dry_run && hooks::remove_kimi_context_hook(&config_path).is_err() {
             self.record_error(
                 true,
@@ -179,7 +185,11 @@ impl Engine<'_> {
                 &config_path,
             );
         }
-        say!(self, "  hook: removed managed UserPromptSubmit entry");
+        say!(
+            self,
+            "  hook: {}",
+            before.line(dry_run, "managed UserPromptSubmit entry")
+        );
         self.uninstall_managed_agent_instructions(
             "Kimi Code CLI",
             &instructions_path,
@@ -347,6 +357,7 @@ impl Engine<'_> {
                 match (resolve_path(profile, &options), profile.remove_mcp) {
                     (Some(path), Some(remove_mcp)) => {
                         config_resolved = true;
+                        let before = Before::read([&path]);
                         let edit_result = if dry_run {
                             AgentEdit::Ok
                         } else {
@@ -367,7 +378,8 @@ impl Engine<'_> {
                         } else {
                             say!(
                                 self,
-                                "  mcp: removed canonical entry from {path}"
+                                "  mcp: {} from {path}",
+                                before.line(dry_run, "canonical entry")
                             );
                         }
                         config_path = path;
