@@ -617,30 +617,33 @@ fn rovo_override(
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(ResolveError);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| ResolveError)?;
     let mut in_mcp = false;
     let mut found = None;
-    for line in text.split('\0').next().unwrap_or("").lines() {
-        let body = line.trim_start_matches(' ');
-        let indented = body.len() != line.len();
-        if body.starts_with('\t') {
+    let text = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+    for line in text.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let indent = line.iter().take_while(|&&byte| byte == b' ').count();
+        let body = &line[indent..];
+        if body.starts_with(b"\t") {
             return Err(ResolveError);
         }
-        if line == "mcp:" {
+        if line == b"mcp:" {
             in_mcp = true;
-        } else if !indented && !line.is_empty() && !line.starts_with('#') {
+        } else if indent == 0 && !line.is_empty() && !line.starts_with(b"#") {
             in_mcp = false;
         } else if in_mcp
-            && indented
-            && let Some(value) = body.strip_prefix("mcpConfigPath:")
+            && indent > 0
+            && let Some(value) = body.strip_prefix(b"mcpConfigPath:")
         {
             if found.is_some()
                 || value.is_empty()
-                || value.starts_with(['|', '>'])
+                || matches!(value.first(), Some(b'|' | b'>'))
             {
                 return Err(ResolveError);
             }
-            let value = trim_scalar(value);
+            let value = trim_scalar(
+                std::str::from_utf8(value).map_err(|_| ResolveError)?,
+            );
             if value.is_empty() {
                 return Err(ResolveError);
             }

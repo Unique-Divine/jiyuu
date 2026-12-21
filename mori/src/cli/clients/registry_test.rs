@@ -150,6 +150,12 @@ fn agent_clients_resolve_rovo_override_and_conditional_paths() {
         ..Default::default()
     };
     assert_eq!(resolve(RovoDev, &o), safe);
+    let mut raw = b"# comment: \xff\n".to_vec();
+    raw.extend_from_slice(
+        format!("mcp:\n  mcpConfigPath: \"{safe}\"\n").as_bytes(),
+    );
+    fs::write(&config, raw).unwrap();
+    assert_eq!(resolve(RovoDev, &o), safe);
     assert_eq!(agent_client_resolve_path(Continue, &o), Ok(None));
     o.continue_config_path = Some(&config);
     assert_eq!(resolve(Continue, &o), config);
