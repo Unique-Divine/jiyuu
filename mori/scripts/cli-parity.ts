@@ -356,6 +356,7 @@ export function invocations(repo: string, project: string): Invocation[] {
     {
       name: "update",
       args: ["update"],
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
     },
     {
@@ -367,9 +368,15 @@ export function invocations(repo: string, project: string): Invocation[] {
         exit: 0,
         stdout: [
           "mise upgrade --no-prune github:Unique-Divine/jiyuu",
-          "mori daemon stop",
+          "daemon stop",
         ],
       },
+    },
+    {
+      name: "update --help",
+      scope: "update",
+      args: ["update", "--help"],
+      expect: { exit: 1, stderr: ["does not download or replace binaries"] },
     },
     {
       name: "config list",

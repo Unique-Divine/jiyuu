@@ -54,14 +54,20 @@ fn run(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
-    if args.iter().any(|arg| *arg == b"--dry-run") {
+    // Previously ignored options only printed the manual upgrade steps.
+    // Do not let an unsupported option trigger an upgrade.
+    if args.iter().any(|arg| *arg != b"--dry-run") {
+        return update_fallback(err);
+    }
+    if !args.is_empty() {
         writeln!(
             out,
             "mise where {TOOL}\nmise upgrade --no-prune {TOOL}\nmise where {TOOL}"
         )?;
         writeln!(
             out,
-            "If the version changes, run the old executable: mori daemon stop"
+            "If the version changes, run the old executable: {:?} daemon stop",
+            exe.unwrap_or_else(|| Path::new("mori"))
         )?;
         return Ok(0);
     }

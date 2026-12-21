@@ -220,7 +220,7 @@ describe("invocations", () => {
       if (inv.scope) perScope[inv.scope] = (perScope[inv.scope] ?? 0) + 1
     }
     expect(perScope).toEqual({
-      update: 1,
+      update: 2,
       "allow-root": 16,
       "cli-usage": 11,
       daemon: 11,

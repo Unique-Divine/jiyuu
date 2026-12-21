@@ -6,7 +6,7 @@ fn dry_run_never_invokes_a_command() {
     assert_eq!(
         run(
             &[b"--dry-run"],
-            None,
+            Some(Path::new("/old/mori")),
             None,
             |_, _| panic!("command ran"),
             &mut out,
@@ -15,11 +15,9 @@ fn dry_run_never_invokes_a_command() {
         .unwrap(),
         0
     );
-    assert!(
-        String::from_utf8(out)
-            .unwrap()
-            .contains("mise upgrade --no-prune")
-    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("mise upgrade --no-prune"));
+    assert!(out.contains(r#""/old/mori" daemon stop"#));
 }
 
 #[test]
@@ -29,6 +27,24 @@ fn unidentified_executable_gets_manual_steps() {
         run(
             &[],
             None,
+            None,
+            |_, _| panic!("command ran"),
+            &mut Vec::new(),
+            &mut err
+        )
+        .unwrap(),
+        1
+    );
+    assert!(String::from_utf8(err).unwrap().contains("mise install"));
+}
+
+#[test]
+fn unsupported_option_keeps_the_manual_steps() {
+    let mut err = Vec::new();
+    assert_eq!(
+        run(
+            &[b"--help"],
+            Some(Path::new("/old/mori")),
             None,
             |_, _| panic!("command ran"),
             &mut Vec::new(),
@@ -63,7 +79,7 @@ fn mise_upgrade_and_handoff() {
         let mise = home.join("bin/mise");
         fs::write(
             &exe,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/stopped\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/stopped\"\n[ \"$MODE\" != stop-fail ]\n",
         )
         .unwrap();
         fs::write(
@@ -71,10 +87,12 @@ fn mise_upgrade_and_handoff() {
             r#"#!/bin/sh
 case "$1" in
 where) read -r version < "$HOME/active"
+       [ "$MODE" != where-fail ] || { echo 'where failed' >&2; exit 7; }
        printf '%s/installs/jiyuu/%s\n' "$HOME" "$version";;
 upgrade) [ "$2" = --no-prune ] && [ "$3" = github:Unique-Divine/jiyuu ] || exit 9
          case "$MODE" in
-         upgrade) printf '1.1\n' > "$HOME/active";;
+         upgrade|stop-fail|stop-spawn) printf '1.1\n' > "$HOME/active";;
+         bad-after) printf 'missing\n' > "$HOME/active";;
          fail) echo 'mise failed' >&2; exit 7;;
          esac;;
 *) exit 9;;
@@ -91,6 +109,13 @@ esac
             ("pin", 0, false),
             ("fail", 1, false),
             ("outside", 1, false),
+            ("where-fail", 1, false),
+            ("where-spawn", 1, false),
+            ("upgrade-spawn", 1, false),
+            ("bad-after", 1, false),
+            ("after-spawn", 1, false),
+            ("stop-fail", 1, true),
+            ("stop-spawn", 1, false),
         ] {
             fs::write(home.join("active"), "1.0\n").unwrap();
             let _ = fs::remove_file(home.join("stopped"));
@@ -98,11 +123,22 @@ esac
             let mut err = Vec::new();
             let outside = home.join("manual/mori");
             let running = if mode == "outside" { &outside } else { &exe };
+            let mut where_calls = 0;
             let status = run(
                 &[],
                 Some(running),
                 Some(&home),
                 |program, args| {
+                    if args[0] == "where" {
+                        where_calls += 1;
+                    }
+                    if (mode == "where-spawn" && args[0] == "where")
+                        || (mode == "upgrade-spawn" && args[0] == "upgrade")
+                        || (mode == "after-spawn" && where_calls == 2)
+                        || (mode == "stop-spawn" && args[0] == "daemon")
+                    {
+                        return Err(io::Error::other("fake spawn failure"));
+                    }
                     Command::new(program)
                         .args(args)
                         .env_clear()
@@ -138,6 +174,14 @@ esac
             }
             if mode == "fail" {
                 assert!(String::from_utf8_lossy(&err).contains("mise failed"));
+            }
+            if mode.contains("spawn") {
+                assert!(
+                    String::from_utf8_lossy(&err).contains("fake spawn failure")
+                );
+            }
+            if mode == "where-fail" {
+                assert!(String::from_utf8_lossy(&err).contains("where failed"));
             }
             if mode == "outside" {
                 assert!(String::from_utf8_lossy(&err).contains("mise install"));
