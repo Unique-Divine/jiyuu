@@ -25,25 +25,21 @@ pub(in crate::install) fn installed_binary_path(
     shown(&append_path(home, &format!(".local/bin/{leaf}"))).to_string()
 }
 
-/// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR` and
-/// the binary a coordinated activation is replacing.
+/// The process state Claude Code hook edits read: `$CLAUDE_CONFIG_DIR`.
 pub(in crate::install) struct ClaudeEnv {
     config_dir: Option<std::ffi::OsString>,
-    previous_binary: Option<String>,
 }
 
 impl ClaudeEnv {
     pub(in crate::install) fn read() -> Self {
         Self {
             config_dir: super::env("CLAUDE_CONFIG_DIR", super::BUF_1K),
-            previous_binary: client_config::previous_managed_mcp_command(),
         }
     }
 
     pub(in crate::install) fn context(&self) -> ClaudeContext<'_> {
         ClaudeContext {
             config_dir: self.config_dir.as_deref(),
-            previous_binary: self.previous_binary.as_deref(),
         }
     }
 }
@@ -76,32 +72,49 @@ const LEGACY_TEXT: [&[u8]; 3] = [b"codebase-memory", b"cbm-", b"hook-augment"];
 
 /// The files one uninstall step may edit, read before the step so its line
 /// says what happened to them.
-pub(in crate::install) struct Before(Vec<(PathBuf, Option<Vec<u8>>)>);
+pub(in crate::install) struct Before {
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// `Engine::uninstall_errors` when the step began.
+    errors: u32,
+}
 
 impl Before {
     pub(in crate::install) fn read<P: AsRef<Path>>(
+        errors: u32,
         paths: impl IntoIterator<Item = P>,
     ) -> Self {
-        Self(
-            paths
-                .into_iter()
-                .map(|path| {
-                    let path = path.as_ref().to_owned();
-                    let bytes = std::fs::read(&path).ok();
-                    (path, bytes)
-                })
-                .collect(),
-        )
+        let files = paths
+            .into_iter()
+            .map(|path| {
+                let path = path.as_ref().to_owned();
+                let bytes = std::fs::read(&path).ok();
+                (path, bytes)
+            })
+            .collect();
+        Self { files, errors }
     }
 
-    /// "removed {what}" when the step changed a file, and "would remove
-    /// {what}" on a dry run over a file that carries legacy text. Anything
-    /// else left nothing to remove.
-    pub(in crate::install) fn line(&self, dry_run: bool, what: &str) -> String {
-        // shortcut: a dry run matches text anywhere in the file, so it also
-        // reports an entry a real run keeps as foreign; upgrade when the
-        // editors can report ownership without writing.
-        let found = self.0.iter().any(|(path, before)| {
+    /// The step's line. `errors` is `Engine::uninstall_errors` after the
+    /// step: one that recorded an error "could not remove {what}", even
+    /// when it changed some of its files. Otherwise "removed {what}" when
+    /// a file changed and "no {what} to remove" when none did.
+    ///
+    /// A dry run writes nothing, so it cannot know what a real run would
+    /// keep as foreign or modified. It says "may remove {what}" when a
+    /// file carries legacy text and "no {what} to remove" when none does.
+    pub(in crate::install) fn line(
+        &self,
+        errors: u32,
+        dry_run: bool,
+        what: &str,
+    ) -> String {
+        if errors > self.errors {
+            return format!("could not remove {what}");
+        }
+        // shortcut: a dry run matches text anywhere in the file, hence
+        // "may"; say "would remove" once the editors can report ownership
+        // without writing.
+        let found = self.files.iter().any(|(path, before)| {
             if dry_run {
                 before.as_deref().is_some_and(|bytes| {
                     LEGACY_TEXT.iter().any(|text| {
@@ -114,7 +127,7 @@ impl Before {
         });
         match (found, dry_run) {
             (false, _) => format!("no {what} to remove"),
-            (true, true) => format!("would remove {what}"),
+            (true, true) => format!("may remove {what}"),
             (true, false) => format!("removed {what}"),
         }
     }
@@ -149,7 +162,7 @@ impl Engine<'_> {
         dry_run: bool,
         remove_mcp: impl FnOnce(&str, &std::path::Path) -> AgentEdit,
     ) {
-        let before = Before::read([config_path]);
+        let before = Before::read(self.uninstall_errors, [config_path]);
         let edit = if dry_run {
             AgentEdit::Ok
         } else {
@@ -167,13 +180,17 @@ impl Engine<'_> {
                 say!(
                     self,
                     "{name}: {}",
-                    before.line(dry_run, "MCP config entry")
+                    before.line(
+                        self.uninstall_errors,
+                        dry_run,
+                        "MCP config entry"
+                    )
                 )
             }
             _ => say!(self, "{name}: preserved modified or foreign MCP entry"),
         }
         if let Some(instr_path) = instr_path {
-            let before = Before::read([instr_path]);
+            let before = Before::read(self.uninstall_errors, [instr_path]);
             if !dry_run
                 && client_config::remove_instructions_path(instr_path)
                     != AgentEdit::Ok
@@ -185,7 +202,11 @@ impl Engine<'_> {
                     &instr_path,
                 );
             }
-            say!(self, "  {}", before.line(dry_run, "instructions"));
+            say!(
+                self,
+                "  {}",
+                before.line(self.uninstall_errors, dry_run, "instructions")
+            );
         }
     }
 
@@ -229,7 +250,7 @@ impl Engine<'_> {
         instructions_path: &std::path::Path,
         dry_run: bool,
     ) {
-        let before = Before::read([instructions_path]);
+        let before = Before::read(self.uninstall_errors, [instructions_path]);
         if !dry_run && !remove_managed_instructions(instructions_path) {
             self.record_error(
                 true,
@@ -241,7 +262,7 @@ impl Engine<'_> {
         say!(
             self,
             "  instructions: {}",
-            before.line(dry_run, "managed context")
+            before.line(self.uninstall_errors, dry_run, "managed context")
         );
     }
 

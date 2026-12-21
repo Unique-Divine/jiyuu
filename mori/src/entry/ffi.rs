@@ -448,7 +448,15 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
         }
         Subcommand::Install => cbm_cmd_install,
         Subcommand::Uninstall => cbm_cmd_uninstall,
-        Subcommand::Update => cbm_cmd_update,
+        Subcommand::Update => {
+            // Everything after the program name: an unsupported argument
+            // before `update` must stop the upgrade like one after it.
+            // SAFETY: `offset` is at least 2 for a selected command, and
+            // the original argv stays live.
+            return unsafe {
+                cbm_cmd_update(argc + offset - 1, argv.sub(offset as usize - 1))
+            };
+        }
         Subcommand::Config => cbm_cmd_config,
         Subcommand::None => return -1,
     };

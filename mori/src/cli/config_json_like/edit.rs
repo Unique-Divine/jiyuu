@@ -385,6 +385,17 @@ fn insert(
     }
 }
 
+/// Whether the line that ends at `end` holds `//`. Joining the next line
+/// to it would turn that line into comment text. A `//` inside a string
+/// also counts, which only keeps a newline.
+fn line_has_comment(source: &[u8], end: usize) -> bool {
+    let start = source[..end]
+        .iter()
+        .rposition(|&byte| is_line_end(byte))
+        .map_or(0, |i| i + 1);
+    source[start..end].windows(2).any(|pair| pair == b"//")
+}
+
 fn leading_whitespace(source: &[u8], token: usize) -> usize {
     let mut start = token;
     while start > 0 && is_indent(source[start - 1]) {
@@ -399,6 +410,7 @@ fn leading_whitespace(source: &[u8], token: usize) -> usize {
     if newline < start
         && newline > 0
         && matches!(source[newline - 1], b'{' | b'[' | b',')
+        && !line_has_comment(source, newline)
     {
         return newline;
     }

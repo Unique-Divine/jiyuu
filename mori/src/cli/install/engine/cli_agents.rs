@@ -564,7 +564,7 @@ impl Engine<'_> {
         let cp = append_path(home, ".gemini/settings.json");
         let ip = append_path(home, ".gemini/GEMINI.md");
         let ap = append_path(home, ".gemini/agents/codebase-memory.md");
-        let before = Before::read([&cp, &ip]);
+        let before = Before::read(self.uninstall_errors, [&cp, &ip]);
         if !dry_run {
             if client_config::remove_editor_mcp_owned_path(
                 &installed_binary,
@@ -622,7 +622,11 @@ impl Engine<'_> {
         say!(
             self,
             "Gemini CLI: {}",
-            before.line(dry_run, "MCP config + hooks + instructions")
+            before.line(
+                self.uninstall_errors,
+                dry_run,
+                "MCP config + hooks + instructions"
+            )
         );
     }
 
@@ -641,9 +645,14 @@ impl Engine<'_> {
             &config_dir,
             "agents/codebase-memory.toml",
         );
-        let before = Before::read([&ip]);
+        let before = Before::read(self.uninstall_errors, [&ip]);
         let pointer_removed = uninstall_codex_activation_pointer(&ip, dry_run);
-        let pointer_line = before.line(dry_run, "managed activation pointer");
+        // The pointer's error is recorded later, with its line.
+        let pointer_line = before.line(
+            self.uninstall_errors + u32::from(!pointer_removed),
+            dry_run,
+            "managed activation pointer",
+        );
         let installed_binary = installed_binary_path(home);
         let hook_command = hooks::build_augment_command(&installed_binary).ok();
         let hook_command_windows = hook_command.as_ref().and_then(|_| {
@@ -838,7 +847,7 @@ impl Engine<'_> {
     fn uninstall_aider_config(&mut self, home: &std::path::Path, dry_run: bool) {
         let cp = append_path(home, ".aider.conf.yml");
         let ip = append_path(home, "CONVENTIONS.md");
-        let before = Before::read([&cp, &ip]);
+        let before = Before::read(self.uninstall_errors, [&cp, &ip]);
         if !dry_run {
             if yaml_remove_string_list_item(&cp, "read", &ip) != 0 {
                 self.record_error(true, "Aider", "loader_uninstall", &cp);
@@ -850,7 +859,11 @@ impl Engine<'_> {
         say!(
             self,
             "Aider: {}",
-            before.line(dry_run, "instructions + loader reference")
+            before.line(
+                self.uninstall_errors,
+                dry_run,
+                "instructions + loader reference"
+            )
         );
     }
 }

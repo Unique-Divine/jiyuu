@@ -655,9 +655,41 @@ mori daemon status
 mori daemon stop
 mori install --dry-run      # list the Claude Code and Codex registrations
 mori uninstall --dry-run    # list what older installs wrote
-mori update                 # print the mise upgrade steps
+mori update                 # upgrade within the configured mise pin
+mori update --dry-run       # check ownership, print the upgrade commands
 mori --version
 ```
+
+When mise manages the running binary, `mori update` runs
+`mise upgrade --no-prune github:Unique-Divine/jiyuu` and leaves the mise
+config alone. Mise updates its lockfile when enabled. `--no-prune` keeps the
+old version on disk, because Mori stops the daemon through the old
+executable once the version changes. The next call starts a daemon from the
+new binary.
+
+A daemon with committed clients refuses to stop. The upgrade is still
+complete, so the command prints the `daemon stop` command with the old
+executable's path and exits 1. Close those sessions and run that command.
+Running `mori update` again does not finish the stop, because it finds
+nothing left to upgrade. If the old executable is gone, the command says so.
+`mori daemon stop` from the new version then stops the old daemon once no
+session uses it.
+
+If the pin holds the version, the command prints the config line to edit
+and exits 0. Any failed step names itself and its exit status, and the
+command exits 1. If mise cannot report the selected version after a
+successful upgrade, the command says the version is unverified and prints
+the stop command to run if it changed. A binary that mise does not manage
+gets the manual upgrade steps and exit 1.
+
+`mori update` takes `--dry-run`, `--help` and `-h` after the command name,
+and only the global `--profile` before it. `--help` or `-h` after `update`
+wins over any option that follows it. Any other argument after `update`
+prints the usage, starts nothing and exits 1, and so does an unknown option
+before it. `--version`, `--help`, `-h` or another command word before
+`update` runs that instead, as for every command, and starts no upgrade.
+`--dry-run` runs the read-only `mise where` to make the same ownership
+check, then prints the commands an upgrade would run.
 
 ## Graph UI
 

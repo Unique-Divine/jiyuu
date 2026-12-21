@@ -448,6 +448,8 @@ mod unix {
         }
     }
 
+    // APFS refuses to create a name that is not UTF-8.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn non_utf8_file_names_are_accepted() {
         let fixture = Fixture::new();

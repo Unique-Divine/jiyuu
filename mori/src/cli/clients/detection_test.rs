@@ -1,7 +1,7 @@
 use super::*;
 use crate::clients::path_search::with_test_env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Fixture(PathBuf);
@@ -392,6 +392,8 @@ fn cli_grok_respects_grok_home() {
 fn cli_non_utf8_env_directories_resolve_byte_for_byte() {
     use crate::clients::path_search::with_test_env_bytes;
     use std::os::unix::ffi::OsStrExt;
+
+    use std::path::Path;
 
     let fixture = Fixture::new();
     let home = fixture.home();

@@ -48,9 +48,6 @@ pub enum Ownership {
 pub struct ClaudeContext<'a> {
     /// `$CLAUDE_CONFIG_DIR`. `None` or empty means unset.
     pub config_dir: Option<&'a std::ffi::OsStr>,
-    /// The C `g_previous_managed_mcp_command`: the binary a coordinated
-    /// activation is replacing, whose exec-form hooks are removed on upsert.
-    pub previous_binary: Option<&'a str>,
 }
 
 /// C buffer sizes. A string must be shorter than its buffer or the C failed.

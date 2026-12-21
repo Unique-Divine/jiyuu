@@ -410,7 +410,8 @@ impl Engine<'_> {
 
         let mcp_path = append_path(&config_dir, ".mcp.json");
         let user_mcp_path = append_path(&user_root, ".claude.json");
-        let before = Before::read([&mcp_path, &user_mcp_path]);
+        let before =
+            Before::read(self.uninstall_errors, [&mcp_path, &user_mcp_path]);
         if !dry_run
             && client_config::remove_editor_mcp_owned_path(
                 installed_binary,
@@ -434,14 +435,21 @@ impl Engine<'_> {
         {
             self.record_error(true, "Claude Code", "mcp_uninstall", &mcp_path);
         }
-        say!(self, "  {}", before.line(dry_run, "MCP config entry"));
+        say!(
+            self,
+            "  {}",
+            before.line(self.uninstall_errors, dry_run, "MCP config entry")
+        );
 
         let settings_path = append_path(&config_dir, "settings.json");
-        let before = Before::read(std::iter::once(settings_path.clone()).chain(
-            SCRIPTS.map(|script| {
-                append_path(&config_dir, &format!("hooks/{}", script.name()))
-            }),
-        ));
+        let before = Before::read(
+            self.uninstall_errors,
+            std::iter::once(settings_path.clone()).chain(SCRIPTS.map(
+                |script| {
+                    append_path(&config_dir, &format!("hooks/{}", script.name()))
+                },
+            )),
+        );
         if !dry_run {
             let env = ClaudeEnv::read();
             let context = env.context();
@@ -492,6 +500,7 @@ impl Engine<'_> {
             self,
             "  {}",
             before.line(
+                self.uninstall_errors,
                 dry_run,
                 "PreToolUse + SessionStart + SubagentStart hooks"
             )

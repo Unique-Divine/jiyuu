@@ -55,7 +55,8 @@ fn errors_count_per_direction_and_uninstall_lists_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(unix)]
+// APFS refuses to create a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn error_details_inspect_the_native_target_path() {
     use std::os::unix::ffi::OsStrExt;

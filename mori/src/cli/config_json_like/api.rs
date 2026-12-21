@@ -195,6 +195,16 @@ fn location<'a>(
 
 impl Location<'_> {
     fn edit(&self, operation: Edit<'_>, expected: Expected<'_>) -> Result<()> {
+        self.edit_if(operation, expected, |_| true)
+    }
+
+    /// `edit`, writing only when `accept` approves the edited document.
+    fn edit_if(
+        &self,
+        operation: Edit<'_>,
+        expected: Expected<'_>,
+        accept: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<()> {
         let source = Snapshot::read(self.file).map_err(|_| Invalid)?;
         let bytes = source.content();
         if let Expected::Exact(expected) = expected
@@ -205,6 +215,9 @@ impl Location<'_> {
         if let Some(updated) =
             update(bytes.unwrap_or_default(), &self.path, self.key, operation)?
         {
+            if !accept(&updated) {
+                return Err(Invalid);
+            }
             write(self.file, &source, &updated)?;
         }
         Ok(())
@@ -287,16 +300,23 @@ pub(crate) fn remove_entry_if_unchanged(
 }
 
 /// Delete elements of the array `key`, each against the result of the
-/// removal before it. Every other byte of the file stays as it is.
+/// removal before it. Every other byte of the file stays as it is. The
+/// file is written only when `accept` approves the edited document: the
+/// caller picked the indexes with its own parser, and this is where it
+/// confirms that both parsers counted the same elements.
 pub(crate) fn remove_array_elements_if_unchanged(
     file: &CStr,
     path: &[&str],
     key: &str,
     removals: &[ElementRemoval<'_>],
     expected: Option<&[u8]>,
+    accept: impl FnOnce(&[u8]) -> bool,
 ) -> Result<()> {
-    location(file, path, key)?
-        .edit(Edit::RemoveElements(removals), Expected::Exact(expected))
+    location(file, path, key)?.edit_if(
+        Edit::RemoveElements(removals),
+        Expected::Exact(expected),
+        accept,
+    )
 }
 
 /// Replace the value of member `field` inside the entry `key`.

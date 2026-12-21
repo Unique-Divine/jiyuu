@@ -34,7 +34,7 @@
 //
 // Where mori differs from the reference on purpose, the case says so in
 // `differs`: the command output is then not compared, and each side has its
-// own expectations.
+// own expectations. With `stdoutOnly` the exit code and stderr still are.
 import {
   cp,
   lstat,
@@ -78,6 +78,8 @@ export interface Invocation {
   // File trees are still compared.
   differs?: Difference
   expect: Expectation
+  // Deliberate CLI behavior difference from the pinned C reference.
+  rustExpect?: Expectation
 }
 
 export interface Difference {
@@ -85,6 +87,9 @@ export interface Difference {
   // What the reference must print, so the difference stays the known one.
   // "skip" leaves the reference out of the case: nothing of it is run.
   reference: Expectation | "skip"
+  // The wording on stdout is the whole difference: the exit code and
+  // stderr of the two sides are still compared.
+  stdoutOnly?: boolean
 }
 
 // A file, or a directory when `content` is absent. `path` is relative to
@@ -195,6 +200,15 @@ export function normalize(text: string, ctx: NormalizeContext): string {
   out = out.replace(EVENT_PID, "$1<PID>")
   out = out.replace(EVENT_TIME, "$1<TIME>")
   out = out.replace(EVENT_BUILD, "$1<FINGERPRINT>")
+  // The Rust update command now drives mise (jiyuu#1648).
+  out = out.replace(
+    "mori update [--dry-run]\n                                      Upgrade Mori through mise",
+    "mori update       Print the upgrade steps (mise and mori/v* releases)",
+  )
+  out = out.replace(
+    "mise does not manage this Mori binary, so `mori update` cannot upgrade it.",
+    "mori update does not download or replace binaries.",
+  )
   return out
 }
 
@@ -373,7 +387,26 @@ export function invocations(repo: string, project: string): Invocation[] {
     {
       name: "update",
       args: ["update"],
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
+      expect: { exit: 1, stderr: ["mise install"] },
+    },
+    {
+      // No mise on PATH: the dry run makes the same ownership decision.
+      name: "update --dry-run",
+      scope: "update",
+      args: ["update", "--dry-run"],
+      env: { PATH: `${SIDE_TOKEN}/home/bin` },
+      expect: { exit: 1, stderr: ["mise install"] },
+    },
+    {
+      name: "update --help",
+      scope: "update",
+      args: ["update", "--help"],
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
+      rustExpect: {
+        exit: 0,
+        stdout: ["Usage: mori update [--dry-run]", "mise upgrade --no-prune"],
+      },
     },
     {
       name: "config list",
@@ -1268,6 +1301,7 @@ function uninstallCases(): Invocation[] {
       differs: {
         reason: "mori says removed only for what it removed",
         reference,
+        stdoutOnly: true,
       },
     }),
   })
@@ -1342,20 +1376,19 @@ function uninstallCases(): Invocation[] {
       "agentty",
     ].map((name) => `\n${name}:\n`),
   ]
-  // mori's line for each client's MCP entry: `removed` in a real run and
-  // `would remove` in a dry run. The seed's Cursor entry starts another
-  // program, so a real run keeps it and finds no entry of ours to remove.
-  // The phrases without a verb belong to steps whose seeded files this list
-  // does not vouch for.
+  // mori's line for each step: `removed` in a real run and `may remove` in
+  // a dry run. The seed's Cursor entry starts another program, so a real
+  // run keeps it and finds none of ours. Cline IDE has no seeded entry, and
+  // both runs say so.
   const moriClients = (verb: string) => [
-    "PreToolUse + SessionStart + SubagentStart hooks",
+    `\n  ${verb} PreToolUse + SessionStart + SubagentStart hooks\n`,
     `Gemini CLI: ${verb} MCP config + hooks + instructions\n`,
     `Aider: ${verb} instructions + loader reference\n`,
     `KiloCode: ${verb} MCP config + instruction reference\n`,
     verb === "removed"
       ? "Cursor: no MCP config entry to remove\n"
       : `Cursor: ${verb} MCP config entry\n`,
-    "Cline IDE: ",
+    "Cline IDE: no MCP config entry to remove\n",
     ...[
       "Codex CLI",
       "OpenCode",
@@ -1381,7 +1414,7 @@ function uninstallCases(): Invocation[] {
     ...clients.filter((line) => !line.includes("removed")),
   ]
   const removedClients = moriClients("removed")
-  const dryClients = moriClients("would remove")
+  const dryClients = moriClients("may remove")
   const nothingLeft = "Codex CLI: no MCP config entry to remove\n"
   const over = (scope: string, cases: Invocation[]) =>
     scoped(
@@ -1857,7 +1890,9 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         const raw = await runOne(side, inv, repo, env)
         const needles = (texts?: string[]) =>
           texts?.map((text) => text.replaceAll(SIDE_TOKEN, side.root))
-        const wanted = reference ?? inv.expect
+        const wanted =
+          reference ??
+          (side.label === "rs" ? (inv.rustExpect ?? inv.expect) : inv.expect)
         const expect = {
           exit: wanted.exit,
           stdout: needles(wanted.stdout),
@@ -1919,7 +1954,13 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
             .replace(/^  install_hooks + = .*\n/m, "")
             .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
           : formatResult(raw)
-        const output = inv.differs ? [] : [normalize(text, ctx)]
+        const output = inv.rustExpect
+          ? []
+          : inv.differs?.stdoutOnly
+            ? [normalize(formatResult({ ...raw, stdout: "" }), ctx)]
+            : inv.differs
+              ? []
+              : [normalize(text, ctx)]
         outs.push([...output, ...trees].join("\n"))
       }
       const skipped = inv.differs?.reference === "skip"

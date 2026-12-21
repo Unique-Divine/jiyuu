@@ -4,10 +4,7 @@ use super::super::test_support::{
 };
 use super::*;
 
-const UNSET: ClaudeContext<'static> = ClaudeContext {
-    config_dir: None,
-    previous_binary: None,
-};
+const UNSET: ClaudeContext<'static> = ClaudeContext { config_dir: None };
 const GATE: &str = "cbm-code-discovery-gate";
 const SUBAGENT: &str = "cbm-subagent-reminder";
 const EXEC: &str = "hook-augment";
@@ -210,7 +207,6 @@ fn claude_hook_mutation_converges_mixed_owned_duplicates() {
     let config_dir = scratch.path(".claude");
     let context = ClaudeContext {
         config_dir: Some(config_dir.as_ref()),
-        previous_binary: None,
     };
     let current = build_claude_hook_command(
         SUBAGENT,
@@ -296,7 +292,6 @@ fn claude_hooks_use_exec_form_across_shells_issue1733() {
         };
         let context = ClaudeContext {
             config_dir: custom.then_some(config_dir.as_ref()),
-            previous_binary: None,
         };
         let path = format!("{config_dir}/settings.json");
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -419,31 +414,14 @@ fn script_form_hooks_converge_on_exec_form() {
 }
 
 #[test]
-fn upsert_removes_the_exec_hooks_of_the_binary_being_replaced() {
+fn exec_hooks_of_another_binary_are_foreign_and_stay() {
     let scratch = Scratch::new("claude-previous");
     let (old, new) = ("/old/bin/mori", "/new/bin/mori");
     let path = scratch.path("settings.json");
     assert_eq!(upsert_all(&UNSET, &path, Some(old)), Ok(()));
 
-    // Without the previous binary the old hooks are foreign and stay.
     assert_eq!(upsert_all(&UNSET, &path, Some(new)), Ok(()));
     assert_eq!(count_owned_exec(&read(&path), old), 7);
-    assert_eq!(count_owned_exec(&read(&path), new), 7);
-
-    let replacing = ClaudeContext {
-        config_dir: None,
-        previous_binary: Some(old),
-    };
-    assert_eq!(upsert_all(&replacing, &path, Some(new)), Ok(()));
-    assert_eq!(count_owned_exec(&read(&path), old), 0);
-    assert_eq!(count_owned_exec(&read(&path), new), 7);
-
-    // Replacing a binary with itself removes nothing first.
-    let same = ClaudeContext {
-        config_dir: None,
-        previous_binary: Some(new),
-    };
-    assert_eq!(upsert_all(&same, &path, Some(new)), Ok(()));
     assert_eq!(count_owned_exec(&read(&path), new), 7);
 }
 
@@ -453,7 +431,6 @@ fn claude_hooks_fail_when_a_command_cannot_be_built() {
     let path = scratch.path("settings.json");
     let context = ClaudeContext {
         config_dir: Some("/bad\ndir".as_ref()),
-        previous_binary: None,
     };
     assert_eq!(upsert_claude_hooks(&context, &path, None), Err(HookError));
     assert_eq!(remove_session_hooks(&context, &path, None), Err(HookError));
@@ -515,7 +492,6 @@ fn complete_session_hooks_need_all_four_current_entries() {
     // A custom config dir moves the settings file.
     let custom = ClaudeContext {
         config_dir: Some(home.as_ref()),
-        previous_binary: None,
     };
     assert!(!has_complete_claude_session_hooks(&custom, home, None));
 }
