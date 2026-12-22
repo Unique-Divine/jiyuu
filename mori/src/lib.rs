@@ -282,6 +282,22 @@ mod ui_http_host;
 mod ui_http_transport;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout.rs"]
+mod ui_layout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_ffi.rs"]
+mod ui_layout_ffi;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_handler.rs"]
+mod ui_layout_handler;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_regions.rs"]
+mod ui_layout_regions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/logs.rs"]
 mod ui_logs;
 
@@ -305,6 +321,15 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/bootstrap/mod.rs"]
+mod daemon_bootstrap;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/host/mod.rs"]
+mod daemon_host;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/host/named_watch.rs"]
+mod daemon_host_named_watch;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
@@ -314,6 +339,9 @@ mod job_recovery;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "watcher/named_watch.rs"]
 mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/native_thread.rs"]
+mod native_thread;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;

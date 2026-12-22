@@ -60,3 +60,17 @@ pub(crate) fn c_str(value: &CStr) -> *const c_char {
 pub(crate) fn bytes(value: &[u8]) {
     rows(value);
 }
+
+/// Lend one initialized value to instrumented C.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn lend<T>(value: &T) -> *const T {
+    rows(std::slice::from_ref(value));
+    value
+}
+
+/// Lend one initialized value that instrumented C reads and changes.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn lend_mut<T>(value: &mut T) -> *mut T {
+    rows(std::slice::from_ref(value));
+    value
+}

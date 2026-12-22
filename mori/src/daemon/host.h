@@ -25,4 +25,7 @@ typedef struct {
  * watcher, UI, and runtime in that order. */
 int cbm_daemon_host_run(const cbm_daemon_host_config_t *config);
 
+/* daemon/host/mod.rs declares the same layout in Rust. */
+_Static_assert(sizeof(cbm_daemon_host_config_t) == 72, "host config layout");
+
 #endif /* CBM_DAEMON_HOST_H */

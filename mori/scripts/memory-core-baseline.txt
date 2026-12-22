@@ -13,9 +13,7 @@ internal/cbm/macro_table.c	1
 internal/cbm/sqlite_writer.c	74
 src/cypher/cypher.c	125
 src/daemon/application.c	107
-src/daemon/bootstrap.c	13
 src/daemon/daemon.c	31
-src/daemon/frontend.c	12
 src/daemon/ipc.c	146
 src/daemon/runtime.c	2
 src/daemon/service.c	6
@@ -59,7 +57,5 @@ src/pipeline/pipeline_incremental.c	130
 src/pipeline/registry.c	17
 src/pipeline/worker_pool.c	2
 src/store/store.c	354
-src/ui/http_handlers_layout.c	8
 src/ui/http_server.c	18
-src/ui/layout3d.c	61
 src/watcher/watcher.c	33

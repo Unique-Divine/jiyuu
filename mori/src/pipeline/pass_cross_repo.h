@@ -88,6 +88,10 @@ struct yyjson_mut_val;
 bool cbm_cross_repo_add_status_json(struct yyjson_mut_doc *doc, struct yyjson_mut_val *parent,
                                     cbm_store_t *store, const char *project);
 
+/* The same object on its own, for the layout route in Rust. NULL on failure.
+ * Release with cbm_free(CBM_MEM_CLASS_OTHER, ...). */
+char *cbm_cross_repo_status_json(cbm_store_t *store, const char *project);
+
 /* Restore the last successful selection into a private staging graph. Only
  * the staged store is writable; peer graphs are used as matching inputs. */
 int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, const char *project,

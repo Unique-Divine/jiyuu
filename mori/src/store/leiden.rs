@@ -10,9 +10,9 @@ const UNASSIGNED: usize = usize::MAX;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Edge {
-    source: i64,
-    target: i64,
+pub(crate) struct Edge {
+    pub(crate) source: i64,
+    pub(crate) target: i64,
 }
 
 #[repr(C)]
@@ -363,7 +363,7 @@ fn aggregate(
     ))
 }
 
-fn partition(
+pub(crate) fn partition(
     nodes: &[i64],
     edges: &[Edge],
     resolution: f64,
