@@ -520,15 +520,12 @@ C comparison build retains its own retry loop.
 
 The linked daemon uses Rust to reconcile named watch snapshots. It validates
 the full snapshot before applying it and rolls back additions if registration
-fails. Set `MORI_IMPL_NAMED_WATCH=c` at startup to use the C reconciler.
-The debug log event `daemon.named_watch.reconcile` identifies the backend.
+fails.
 
 ### Provider Repair Recovery
 
 On a permanent daemon, `MORI_PROVIDER_REPAIR=1` enables automatic provider
-repair. The linked daemon schedules recovery in Rust. Set
-`MORI_IMPL_REPAIR_RECOVERY=c` at startup to use the C scheduler.
-The log event `cross_repo.recovery_driver` identifies the backend.
+repair. The daemon schedules recovery in Rust.
 
 ### GraphQL SDL Extraction
 

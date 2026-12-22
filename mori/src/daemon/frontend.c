@@ -24,9 +24,7 @@ enum {
     FRONTEND_WAIT_US = 1000,
     FRONTEND_MAINTENANCE_POLL_MS = 10,
     /* Cadence for the quiet no-maintenance steady state. Every presence probe
-     * try-acquires the maintenance marker lock, and on Windows that
-     * revalidates the whole ancestor directory chain (a CreateFileW +
-     * identity check per path component). At the old 10 ms cadence this
+     * try-acquires the maintenance marker lock. At the old 10 ms cadence this
      * burned ~20% of a core for the life of every MCP session — 7762
      * CPU-seconds on one 9.5 h session in the 2026-08-29 incident. The
      * budget: an activation drains participants within
@@ -334,8 +332,7 @@ void mori_frontend_free(void *buffer) {
     free(buffer);
 }
 
-/* Read and write through the CRT that owns the borrowed FILE, including
- * Windows builds that link a Rust archive into the native executable. */
+/* Read and write through the C stdio buffers that own the borrowed FILE. */
 ptrdiff_t mori_frontend_read_bytes(FILE *in, uint8_t *bytes, size_t size) {
     size_t count = 0;
     if (size == 1) {

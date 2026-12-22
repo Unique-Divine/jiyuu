@@ -16,17 +16,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 enum { VERSION_COHORT_TEST_PATH_CAP = 1024 };
 
@@ -410,17 +403,20 @@ TEST(version_cohort_exclusive_activation_blocks_and_is_blocked_by_participants) 
     cbm_daemon_build_identity_t build_a = version_cohort_identity("2.4.0", VERSION_COHORT_BUILD_A);
     cbm_version_cohort_lease_t *participant = NULL;
     cbm_version_cohort_lease_t *activation = NULL;
+    cbm_version_cohort_quiesce_result_t quiesce;
     cbm_daemon_conflict_t conflict;
 
     ASSERT_EQ(cbm_version_cohort_acquire(participant_manager, &build_a, UINT64_MAX, &participant,
                                          &conflict),
               CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(activation_manager, cbm_now_ms(), &activation),
+    ASSERT_EQ(cbm_version_cohort_reserve_for_mutation(activation_manager, cbm_now_ms(), NULL, NULL,
+                                                      &quiesce, &activation),
               CBM_VERSION_COHORT_BUSY);
     ASSERT_NULL(activation);
     version_cohort_release(&participant);
 
-    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(activation_manager, UINT64_MAX, &activation),
+    ASSERT_EQ(cbm_version_cohort_reserve_for_mutation(activation_manager, cbm_now_ms() + 5000, NULL,
+                                                      NULL, &quiesce, &activation),
               CBM_VERSION_COHORT_OK);
     ASSERT_NOT_NULL(activation);
     ASSERT_EQ(cbm_version_cohort_acquire(participant_manager, &build_a, cbm_now_ms(), &participant,
@@ -460,7 +456,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
                                          &conflict),
               CBM_VERSION_COHORT_OK);
     cbm_version_cohort_maintenance_presence_t before =
-        cbm_version_cohort_maintenance_presence(contender_manager);
+        cbm_version_cohort_maintenance_presence_terminal(contender_manager);
 
     version_cohort_mutation_wait_t wait;
     version_cohort_mutation_wait_init(&wait, mutation_manager, cbm_now_ms() + 5000U);
@@ -469,7 +465,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     bool callback_seen =
         started && version_cohort_wait_for_atomic(&wait.callback_seen, cbm_now_ms() + 2000U);
     cbm_version_cohort_maintenance_presence_t during =
-        callback_seen ? cbm_version_cohort_maintenance_presence(contender_manager)
+        callback_seen ? cbm_version_cohort_maintenance_presence_terminal(contender_manager)
                       : CBM_VERSION_COHORT_MAINTENANCE_IO;
     cbm_version_cohort_status_t racing_status =
         callback_seen ? cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX,
@@ -484,7 +480,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     bool finished = started && version_cohort_wait_for_atomic(&wait.finished, cbm_now_ms() + 5500U);
     bool joined = started && cbm_thread_join(&thread) == 0;
     cbm_version_cohort_maintenance_presence_t retained =
-        finished && wait.lease ? cbm_version_cohort_maintenance_presence(contender_manager)
+        finished && wait.lease ? cbm_version_cohort_maintenance_presence_terminal(contender_manager)
                                : CBM_VERSION_COHORT_MAINTENANCE_IO;
     cbm_version_cohort_status_t retained_admission_status =
         finished && wait.lease ? cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX,
@@ -494,7 +490,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     version_cohort_release(&contender);
     version_cohort_release(&wait.lease);
     cbm_version_cohort_maintenance_presence_t after =
-        cbm_version_cohort_maintenance_presence(contender_manager);
+        cbm_version_cohort_maintenance_presence_terminal(contender_manager);
     cbm_version_cohort_status_t post_status =
         cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX, &contender, &conflict);
 
@@ -603,7 +599,7 @@ TEST(version_cohort_mutation_timeout_releases_all_guards) {
         &quiesce_result, &mutation);
     bool no_mutation_authority = mutation == NULL;
     cbm_version_cohort_maintenance_presence_t after_timeout =
-        cbm_version_cohort_maintenance_presence(probe_manager);
+        cbm_version_cohort_maintenance_presence_terminal(probe_manager);
     cbm_version_cohort_status_t admission_status =
         cbm_version_cohort_acquire(probe_manager, &build_a, UINT64_MAX, &probe, &conflict);
 
@@ -619,14 +615,14 @@ TEST(version_cohort_mutation_timeout_releases_all_guards) {
         mutation_manager, cbm_now_ms() + 250U, version_cohort_test_request_quiesce, &callback,
         &retry_result, &mutation);
     cbm_version_cohort_maintenance_presence_t during_retry =
-        mutation ? cbm_version_cohort_maintenance_presence(probe_manager)
+        mutation ? cbm_version_cohort_maintenance_presence_terminal(probe_manager)
                  : CBM_VERSION_COHORT_MAINTENANCE_IO;
     int callback_count_after_retry =
         atomic_load_explicit(&callback.callback_count, memory_order_relaxed);
 
     version_cohort_release(&mutation);
     cbm_version_cohort_maintenance_presence_t after_retry =
-        cbm_version_cohort_maintenance_presence(probe_manager);
+        cbm_version_cohort_maintenance_presence_terminal(probe_manager);
     version_cohort_manager_close(&probe_manager);
     version_cohort_manager_close(&mutation_manager);
     version_cohort_manager_close(&participant_manager);
@@ -676,9 +672,6 @@ TEST(version_cohort_does_not_repurpose_daemon_startup_lock_for_lifetime) {
  * Touch must report both intact, then name each as lost once an age-based
  * temp cleaner unlinks it, independently of the other. */
 TEST(version_cohort_touch_reports_each_lost_file) {
-#ifdef _WIN32
-    SKIP_PLATFORM("unlinking a held lock file is POSIX behavior");
-#else
     version_cohort_fixture_t fixture;
     ASSERT_TRUE(version_cohort_fixture_start(&fixture, "touch"));
     cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
@@ -723,63 +716,6 @@ TEST(version_cohort_touch_reports_each_lost_file) {
 
     ASSERT_EQ(cbm_version_cohort_daemon_claim_release(&claim), CBM_PRIVATE_FILE_LOCK_OK);
     version_cohort_release(&lease);
-    version_cohort_manager_close(&manager);
-    version_cohort_fixture_finish(&fixture);
-    PASS();
-#endif
-}
-
-TEST(version_cohort_distinguishes_coordinated_daemon_without_connecting) {
-    version_cohort_fixture_t fixture;
-    ASSERT_TRUE(version_cohort_fixture_start(&fixture, "daemon-marker"));
-    cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
-    cbm_version_cohort_daemon_claim_t *claim = NULL;
-    cbm_daemon_ipc_lifetime_reservation_t *lifetime = NULL;
-    cbm_daemon_ipc_startup_lock_t *startup = NULL;
-    ASSERT_NOT_NULL(manager);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
-    /* Startup is also part of the migration boundary: on POSIX the legacy and
-     * current startup locks are the same; on Windows current startup retains
-     * the security-validated legacy mutex as an interlock. */
-    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(fixture.endpoint, &startup), 1);
-    ASSERT_NOT_NULL(startup);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_UNCOORDINATED);
-    cbm_daemon_ipc_startup_lock_release(&startup);
-    startup = NULL;
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
-    /* A pre-cohort daemon owns the stable daemon lifetime reservation but
-     * cannot own the new crash-released coordination marker. The local CLI
-     * must fail closed without opening a protocol connection. */
-    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(fixture.endpoint, &lifetime), 1);
-    ASSERT_NOT_NULL(lifetime);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_UNCOORDINATED);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_claim_acquire(manager, &claim), CBM_VERSION_COHORT_OK);
-    ASSERT_NOT_NULL(claim);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_COORDINATED);
-
-    /* RED for daemon turnover: listener/lifetime teardown precedes final
-     * application/log cleanup. The still-held exact-generation marker is
-     * authoritative during that window, so a new bootstrap waits instead of
-     * starting a replacement against the old daemon's live state. */
-    cbm_daemon_ipc_lifetime_reservation_release(lifetime);
-    lifetime = NULL;
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_COORDINATED);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_claim_release(&claim), CBM_PRIVATE_FILE_LOCK_OK);
-    ASSERT_NULL(claim);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
     version_cohort_manager_close(&manager);
     version_cohort_fixture_finish(&fixture);
     PASS();
@@ -868,9 +804,6 @@ TEST(version_cohort_transition_shutdown_order_has_no_false_conflict) {
 }
 
 TEST(version_cohort_presence_recovers_current_posix_listener_crash) {
-#ifdef _WIN32
-    PASS();
-#else
     version_cohort_fixture_t fixture;
     ASSERT_TRUE(version_cohort_fixture_start(&fixture, "daemon-crash"));
     int ready_pipe[2] = {-1, -1};
@@ -897,7 +830,8 @@ TEST(version_cohort_presence_recovers_current_posix_listener_crash) {
     ASSERT_TRUE(WIFEXITED(child_status));
     ASSERT_EQ(WEXITSTATUS(child_status), 0);
     ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(fixture.endpoint), 0);
-    ASSERT_EQ(cbm_daemon_ipc_endpoint_probe(fixture.endpoint, 1), 1);
+    struct stat socket_status;
+    ASSERT_EQ(lstat(cbm_daemon_ipc_endpoint_address(fixture.endpoint), &socket_status), 0);
 
     cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
     cbm_daemon_ipc_local_transition_t *transition = NULL;
@@ -908,117 +842,16 @@ TEST(version_cohort_presence_recovers_current_posix_listener_crash) {
     ASSERT_EQ(
         cbm_version_cohort_daemon_presence_under_transition(manager, fixture.endpoint, transition),
         CBM_VERSION_COHORT_DAEMON_ABSENT);
-    ASSERT_EQ(cbm_daemon_ipc_endpoint_probe(fixture.endpoint, 1), 0);
+    ASSERT_EQ(lstat(cbm_daemon_ipc_endpoint_address(fixture.endpoint), &socket_status), -1);
 
     ASSERT_TRUE(cbm_daemon_ipc_local_transition_release(&transition));
     ASSERT_NULL(transition);
     version_cohort_manager_close(&manager);
     version_cohort_fixture_finish(&fixture);
     PASS();
-#endif
 }
 
 TEST(version_cohort_crash_releases_process_lifetime_lease) {
-#ifdef _WIN32
-    version_cohort_fixture_t fixture;
-    ASSERT_TRUE(version_cohort_fixture_start(&fixture, "crash-win"));
-    char ready_path[VERSION_COHORT_TEST_PATH_CAP];
-    char self[MAX_PATH];
-    DWORD self_length = GetModuleFileNameA(NULL, self, sizeof(self));
-    int ready_length = snprintf(ready_path, sizeof(ready_path), "%s/ready", fixture.parent);
-    bool launch_ready = self_length > 0 && self_length < sizeof(self) && ready_length > 0 &&
-                        ready_length < (int)sizeof(ready_path);
-    const char *const argv[] = {
-        self, "__cbm_version_cohort_crash_holder", "0123456789abcdef", fixture.parent, ready_path,
-        NULL,
-    };
-    cbm_proc_opts_t options = {
-        .bin = self,
-        .argv = argv,
-        .quiet_timeout_ms = 2000,
-        .cancel_grace_ms = 1,
-    };
-    cbm_subprocess_t *child = NULL;
-    int spawn_status = launch_ready ? cbm_subprocess_spawn(&options, &child) : -1;
-    bool ready = false;
-    bool terminal = false;
-    cbm_proc_result_t process_result = {0};
-    uint64_t ready_deadline = cbm_now_ms() + 5000U;
-    while (child && cbm_now_ms() < ready_deadline) {
-        cbm_proc_poll_t poll = cbm_subprocess_poll(child, &process_result);
-        if (poll == CBM_PROC_POLL_TERMINAL) {
-            terminal = true;
-            break;
-        }
-        if (poll == CBM_PROC_POLL_ERROR) {
-            break;
-        }
-        FILE *marker = cbm_fopen(ready_path, "rb");
-        if (marker) {
-            ready = fgetc(marker) == 'R';
-            (void)fclose(marker);
-        }
-        if (ready) {
-            break;
-        }
-        cbm_usleep(1000);
-    }
-
-    cbm_version_cohort_manager_t *manager =
-        ready ? cbm_version_cohort_manager_new(fixture.endpoint) : NULL;
-    cbm_daemon_build_identity_t build_b = version_cohort_identity("2.5.0", VERSION_COHORT_BUILD_B);
-    cbm_version_cohort_lease_t *lease = NULL;
-    cbm_daemon_conflict_t conflict;
-    cbm_version_cohort_status_t conflict_status =
-        manager ? cbm_version_cohort_acquire(manager, &build_b, cbm_now_ms(), &lease, &conflict)
-                : CBM_VERSION_COHORT_IO;
-    bool conflict_lease_absent = lease == NULL;
-    version_cohort_release(&lease);
-    bool cancel_requested = child && !terminal && cbm_subprocess_request_cancel(child);
-    uint64_t terminal_deadline = cbm_now_ms() + 5000U;
-    while (child && !terminal && cbm_now_ms() < terminal_deadline) {
-        cbm_proc_poll_t poll = cbm_subprocess_poll(child, &process_result);
-        if (poll == CBM_PROC_POLL_TERMINAL) {
-            terminal = true;
-            break;
-        }
-        if (poll == CBM_PROC_POLL_ERROR) {
-            break;
-        }
-        cbm_usleep(1000);
-    }
-    /* The turnover acquire gets its own conflict record: acquire zeroes its
-     * conflict_out on entry, so reusing `conflict` here would erase the
-     * probe's VERSION_CONFLICT detail before the assertions read it. */
-    cbm_daemon_conflict_t turnover_conflict;
-    cbm_version_cohort_status_t turnover_status =
-        manager && terminal
-            ? cbm_version_cohort_acquire(manager, &build_b, UINT64_MAX, &lease, &turnover_conflict)
-            : CBM_VERSION_COHORT_IO;
-
-    version_cohort_release(&lease);
-    version_cohort_manager_close(&manager);
-    if (child && terminal) {
-        cbm_subprocess_destroy(child);
-        child = NULL;
-    }
-    (void)cbm_unlink(ready_path);
-    version_cohort_fixture_finish(&fixture);
-
-    ASSERT_TRUE(launch_ready);
-    ASSERT_EQ(spawn_status, 0);
-    ASSERT_TRUE(ready);
-    ASSERT_EQ(conflict_status, CBM_VERSION_COHORT_CONFLICT);
-    ASSERT_TRUE(conflict_lease_absent);
-    ASSERT_EQ(conflict.status, CBM_DAEMON_HELLO_VERSION_CONFLICT);
-    ASSERT_TRUE(cancel_requested);
-    ASSERT_TRUE(terminal);
-    ASSERT_TRUE(process_result.tree_quiesced);
-    ASSERT_FALSE(process_result.supervision_failed);
-    ASSERT_EQ(process_result.outcome, CBM_PROC_KILLED);
-    ASSERT_EQ(turnover_status, CBM_VERSION_COHORT_OK);
-    PASS();
-#else
     version_cohort_fixture_t fixture;
     ASSERT_TRUE(version_cohort_fixture_start(&fixture, "crash"));
     int ready_pipe[2] = {-1, -1};
@@ -1079,7 +912,6 @@ TEST(version_cohort_crash_releases_process_lifetime_lease) {
     version_cohort_manager_close(&manager);
     version_cohort_fixture_finish(&fixture);
     PASS();
-#endif
 }
 
 SUITE(version_cohort) {
@@ -1095,7 +927,6 @@ SUITE(version_cohort) {
     RUN_TEST(version_cohort_mutation_timeout_releases_all_guards);
     RUN_TEST(version_cohort_does_not_repurpose_daemon_startup_lock_for_lifetime);
     RUN_TEST(version_cohort_touch_reports_each_lost_file);
-    RUN_TEST(version_cohort_distinguishes_coordinated_daemon_without_connecting);
     RUN_TEST(version_cohort_transition_presence_is_authoritative_and_marker_checked);
     RUN_TEST(version_cohort_transition_shutdown_order_has_no_false_conflict);
     RUN_TEST(version_cohort_presence_recovers_current_posix_listener_crash);
