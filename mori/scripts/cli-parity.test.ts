@@ -338,7 +338,7 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
     await withDir(async (dir) => {
       const opts = await setup(dir, {}, { extra: 'echo "only in mori" >&2' })
       const failed = (await runParity(opts)).filter((r) => !r.same)
-      expect(failed.length).toBe(13)
+      expect(failed.length).toBe(12)
       expect(failed[0]!.diff).toContain("+mori: only in mori")
     })
   })
