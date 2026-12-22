@@ -135,7 +135,9 @@ pub(crate) fn reserved_role<'a>(
             ProcessRole::Invalid
         });
     }
-    (args.next() == Some(b"hook-augment")).then_some(ProcessRole::HookClient)
+    // A hand-edited hook may put `--profile` first.
+    (args.find(|arg| *arg != b"--profile") == Some(b"hook-augment"))
+        .then_some(ProcessRole::HookClient)
 }
 
 /// The role that runs a parsed command. Help anywhere in a `cli` call is
@@ -221,6 +223,7 @@ mod tests {
             (&[b"mori", b"daemon", b"--help"], Stateless),
             (&[b"mori", b"hook-augment"], HookClient),
             (&[b"mori", b"hook-augment", b"--help"], HookClient),
+            (&[b"mori", b"--profile", b"hook-augment"], HookClient),
             (&[b"mori", b"--cbm-daemon-internal"], Daemon),
             (&[b"mori", b"--cbm-daemon-internal", b"cli"], Invalid),
             (&[b"mori", b"--help", b"--index-worker"], Invalid),

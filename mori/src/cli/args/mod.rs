@@ -1,7 +1,7 @@
 //! The `mori` command line: one clap tree, and the plain values that entry
 //! code matches on. Internal roles and `hook-augment` never reach it.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -355,23 +355,33 @@ The command then prints the stop command to run later and exits 1.
 A binary that mise does not manage gets the manual upgrade steps and
 exit status 1.";
 
-/// Drop the options the server does not know and return them. MCP clients
-/// start the server with flags only, and an option from a newer or older
-/// Mori must not stop it. A command word leaves every argument to clap.
+fn bare_word(arg: &OsStr) -> bool {
+    !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-")
+}
+
+/// Drop what the server does not know and return it. MCP clients start
+/// the server with flags only, and an option from a newer or older Mori
+/// must not stop it, nor may the value after one. `--ui true` is rewritten
+/// as `--ui=true`. A leading word, or a word that names a command, leaves
+/// every argument to clap.
 fn drop_unknown_server_options(
     command: &Command,
     args: &mut Vec<OsString>,
 ) -> Vec<OsString> {
+    let names_command = |arg: &OsString| {
+        arg.to_str()
+            .is_some_and(|word| command.find_subcommand(word).is_some())
+    };
+    if args.get(1).is_some_and(|arg| bare_word(arg))
+        || args.iter().skip(1).any(names_command)
+    {
+        return Vec::new();
+    }
+    let mut kept: Vec<OsString> = args.drain(..1).collect();
     let mut unknown = Vec::new();
-    let mut value_follows = false;
-    for (index, arg) in args.iter().enumerate().skip(1) {
-        if std::mem::take(&mut value_follows) {
-            continue;
-        }
-        let text = arg.to_string_lossy();
-        if !text.is_empty() && !text.starts_with('-') {
-            return Vec::new();
-        }
+    let mut rest = std::mem::take(args).into_iter().peekable();
+    while let Some(mut arg) = rest.next() {
+        let text = arg.to_string_lossy().into_owned();
         let (name, inline_value) = match text.split_once('=') {
             Some((name, _)) => (name, true),
             None => (&*text, false),
@@ -381,23 +391,24 @@ fn drop_unknown_server_options(
                 .get_long()
                 .is_some_and(|long| name.strip_prefix("--") == Some(long))
         });
-        match known {
-            Some(option) => {
-                value_follows = !inline_value
-                    && option.get_action().takes_values()
-                    && !option.is_require_equals_set();
-            }
-            None if matches!(name, "-h" | "--help" | "-V" | "--version") => {}
-            None => unknown.push(index),
+        let takes_value =
+            known.is_some_and(|option| option.get_action().takes_values());
+        let builtin = matches!(&*text, "-h" | "--help" | "-V" | "--version");
+        if !builtin && (known.is_none() || (inline_value && !takes_value)) {
+            unknown.push(arg);
+            continue;
         }
+        if takes_value
+            && !inline_value
+            && let Some(value) = rest.next_if(|next| bare_word(next))
+        {
+            arg.push("=");
+            arg.push(value);
+        }
+        kept.push(arg);
     }
-    let mut dropped: Vec<OsString> = unknown
-        .into_iter()
-        .rev()
-        .map(|index| args.remove(index))
-        .collect();
-    dropped.reverse();
-    dropped
+    *args = kept;
+    unknown
 }
 
 fn strings(matches: &ArgMatches, name: &str) -> Vec<OsString> {

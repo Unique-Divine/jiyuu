@@ -666,9 +666,11 @@ mori help daemon            # the same as `mori daemon --help`
 an unknown option or a misspelled command, prints the problem on stderr and
 exits 2. `mori instal` suggests `install` and does not start the server.
 
-Without a command, `mori` runs the MCP server on stdio. It takes `--ui=`,
-`--port=` and `--tool-profile`. An option the server does not know gets a
-one-line warning on stderr, and the server still starts.
+Without a command, `mori` runs the MCP server on stdio. It takes `--ui`,
+`--port` and `--tool-profile`, each with its value after `=` or a space. An
+option the server does not know, and a value that follows it, gets a
+one-line warning on stderr, and the server still starts. An unknown option
+before a command is a usage error.
 
 When mise manages the running binary, `mori update` runs
 `mise upgrade --no-prune github:Unique-Divine/jiyuu` and leaves the mise

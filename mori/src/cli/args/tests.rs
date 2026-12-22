@@ -51,6 +51,31 @@ fn the_server_starts_from_flags_alone() {
             &["--future=1", "-x"],
         ),
         (&[b""], Ok(serve(&[], &[])), &[""]),
+        // Neither does the value after one, or after `--ui` and `--port`.
+        (
+            &[b"--future", b"value"],
+            Ok(serve(&[], &[])),
+            &["--future", "value"],
+        ),
+        (
+            &[b"--transport", b"stdio"],
+            Ok(serve(&[], &[])),
+            &["--transport", "stdio"],
+        ),
+        (&[b"--port", b"9749"], Ok(serve(&[], &["9749"])), &[]),
+        (
+            &[b"--ui=true", b"--port", b"9749"],
+            Ok(serve(&["true"], &["9749"])),
+            &[],
+        ),
+        (&[b"--ui", b"true"], Ok(serve(&["true"], &[])), &[]),
+        (&[b"--ui", b"--port", b"1"], Ok(serve(&[], &["1"])), &[]),
+        (&[b"--profile=1"], Ok(serve(&[], &[])), &["--profile=1"]),
+        (
+            &[b"--bogus", b"instal"],
+            Ok(serve(&[], &[])),
+            &["--bogus", "instal"],
+        ),
         // A leading word that names no command.
         (&[b"instal"], Err(ErrorKind::InvalidSubcommand), &[]),
         (
@@ -69,7 +94,7 @@ fn the_server_starts_from_flags_alone() {
             Err(ErrorKind::InvalidSubcommand),
             &[],
         ),
-        // An unknown option before a word is never dropped.
+        // An unknown option before a command is never dropped.
         (
             &[b"--bogus", b"install"],
             Err(ErrorKind::UnknownArgument),
@@ -83,6 +108,16 @@ fn the_server_starts_from_flags_alone() {
         (
             &[b"--ui=true", b"update"],
             Err(ErrorKind::ArgumentConflict),
+            &[],
+        ),
+        (
+            &[b"--ui", b"true", b"update"],
+            Err(ErrorKind::InvalidSubcommand),
+            &[],
+        ),
+        (
+            &[b"--future", b"value", b"uninstall"],
+            Err(ErrorKind::UnknownArgument),
             &[],
         ),
     ];
