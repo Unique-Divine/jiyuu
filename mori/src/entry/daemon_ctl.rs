@@ -7,6 +7,7 @@ use std::ptr;
 use super::ffi::{Stream, c_bytes};
 use super::identity::BuildIdentity;
 use crate::startup::ProcessRole;
+use crate::ui_config;
 
 type Handle = *mut c_void;
 /// `CBM_DAEMON_HELLO_CACHE_CONFLICT`. Another daemon would not help.
@@ -85,12 +86,6 @@ pub(super) struct BootstrapResult {
     pub(super) remedy: [u8; 640],
 }
 
-#[repr(C)]
-struct UiConfig {
-    enabled: bool,
-    port: c_int,
-}
-
 unsafe extern "C" {
     static CBM_EMBEDDED_FILE_COUNT: c_int;
     fn cbm_daemon_runtime_request_status(
@@ -112,13 +107,6 @@ unsafe extern "C" {
         result: *mut ConnectResult,
     ) -> Handle;
     fn cbm_daemon_runtime_client_close(client: Handle, timeout: u32) -> bool;
-    fn cbm_ui_config_load(config: *mut UiConfig);
-    fn cbm_ui_config_daemon_start_ui(
-        config: *const UiConfig,
-        requested_port: c_int,
-        browser: bool,
-        port: *mut c_int,
-    ) -> bool;
     fn cbm_rust_set_client_context(
         client: Handle,
         preferred: *const c_char,
@@ -135,7 +123,6 @@ unsafe extern "C" {
         port: c_int,
         timeout: u32,
     ) -> c_int;
-
 }
 
 fn print_clients(out: &mut Stream, pids: &[u32; 8], count: u8, committed: u16) {
@@ -157,21 +144,11 @@ fn ui_supported() -> bool {
     unsafe { CBM_EMBEDDED_FILE_COUNT > 0 }
 }
 
-fn ui_config() -> UiConfig {
-    let mut config = UiConfig {
-        enabled: false,
-        port: 0,
-    };
-    // SAFETY: the loader receives its writable native-layout configuration.
-    unsafe { cbm_ui_config_load(&mut config) };
-    config
-}
-
 fn print_ui_config(out: &mut Stream) {
     if !ui_supported() {
         return;
     }
-    let config = ui_config();
+    let config = ui_config::load();
     if config.enabled {
         let _ = writeln!(
             out,
@@ -356,7 +333,7 @@ impl Control {
             }
             return 0;
         }
-        let config = ui_config();
+        let config = ui_config::load();
         if !config.enabled {
             print_ui_config(&mut self.out);
             if browser {
@@ -428,13 +405,11 @@ impl Control {
             let _ = self.err.write_all(b"\n");
             return 1;
         }
-        let mut ui_port = 0;
         let mut ui_configured = false;
-        let config = ui_config();
-        // SAFETY: the saved config and writable output remain live during the native decision.
-        let ui_requested = unsafe {
-            cbm_ui_config_daemon_start_ui(&config, port, browser, &mut ui_port)
-        };
+        let config = ui_config::load();
+        let ui_start = ui_config::daemon_start_port(&config, port, browser);
+        let ui_requested = ui_start.is_some();
+        let ui_port = ui_start.unwrap_or(0);
         if ui_supported() && ui_requested {
             // SAFETY: the client is live, the native context/config APIs are synchronous.
             ui_configured = unsafe {
