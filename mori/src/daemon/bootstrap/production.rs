@@ -12,7 +12,7 @@ const DAEMON_COORDINATED: c_int = 1;
 
 unsafe extern "C" {
     pub(crate) fn cbm_version_cohort_manager_new(
-        endpoint: *const c_void,
+        endpoint: *mut c_void,
     ) -> Native;
     pub(crate) fn cbm_version_cohort_acquire(
         manager: Native,
@@ -33,7 +33,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_daemon_runtime_client_connect(
         endpoint: *const c_void,
-        identity: *const BuildIdentity,
+        identity: *const c_void,
         timeout_ms: u32,
         result: *mut ConnectResult,
     ) -> Native;
@@ -117,7 +117,7 @@ unsafe extern "C" fn cohort_acquire(
 ) -> c_int {
     // SAFETY: The state machine supplies live arguments and output slots.
     unsafe {
-        let manager = cbm_version_cohort_manager_new(endpoint);
+        let manager = cbm_version_cohort_manager_new(endpoint.cast_mut());
         if manager.is_null() {
             return COHORT_IO;
         }
@@ -191,7 +191,10 @@ unsafe extern "C" fn probe(
             _ => return PROBE_ERROR,
         }
         let client = cbm_daemon_runtime_client_connect(
-            endpoint, identity, timeout_ms, result_out,
+            endpoint,
+            identity.cast(),
+            timeout_ms,
+            result_out,
         );
         client_out.write(client);
         if !client.is_null() {

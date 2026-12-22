@@ -287,15 +287,14 @@ fn read(
         .read_to_end(&mut content)
         .map_err(|_| ())?;
     // The log is text, so a NUL ends it. A line without a newline is still
-    // being written. Later lines are newer.
+    // being written. The last match is the newest.
     let content = content.split(|byte| *byte == 0).next().unwrap_or_default();
     Ok(content
         .split_inclusive(|byte| *byte == b'\n')
         .filter_map(|line| StartFailure::parse(line.strip_suffix(b"\n")?))
-        .filter(|(directory, failure)| {
+        .rfind(|(directory, failure)| {
             *directory == endpoint_dir && failure.recorded_at_s >= not_before_s
         })
-        .last()
         .map(|(_, failure)| failure))
 }
 

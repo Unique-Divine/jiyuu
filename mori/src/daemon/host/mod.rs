@@ -158,7 +158,7 @@ unsafe extern "C" {
     fn cbm_watcher_set_poll_non_git(watcher: Native, enabled: bool);
     fn cbm_watcher_run(watcher: Native, interval_ms: c_int) -> c_int;
     fn cbm_watcher_stop(watcher: Native);
-    fn cbm_project_lock_manager_new(endpoint: *const c_void) -> Native;
+    fn cbm_project_lock_manager_new(endpoint: *mut c_void) -> Native;
     fn cbm_project_lock_manager_free(manager: *mut Native) -> c_int;
 
     static CBM_EMBEDDED_FILE_COUNT: c_int;
@@ -752,7 +752,8 @@ impl State {
             if self.runtime_config.is_null() {
                 return config_failed(c"config_db_unavailable");
             }
-            self.project_locks = cbm_project_lock_manager_new(endpoint);
+            self.project_locks =
+                cbm_project_lock_manager_new(endpoint.cast_mut());
 
             // The settings are read once, so a change applies to the next
             // daemon. Without the watcher everything else still runs (#335).
@@ -1167,7 +1168,7 @@ unsafe fn coordinate(config: &HostConfig) -> Option<Coordination> {
     unsafe {
         let mut held = Coordination {
             endpoint: config.endpoint,
-            manager: cbm_version_cohort_manager_new(config.endpoint),
+            manager: cbm_version_cohort_manager_new(config.endpoint.cast_mut()),
             lease: null_mut(),
             guard: null_mut(),
             claim: null_mut(),

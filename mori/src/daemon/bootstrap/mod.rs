@@ -11,6 +11,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use crate::ffi_output::{lend, lend_mut, written};
+use crate::project_lock::Endpoint;
 use crate::startup::ProcessRole;
 
 pub(crate) use production::{
@@ -83,7 +84,12 @@ pub(crate) struct BuildIdentity {
 #[derive(Clone, Copy)]
 pub(crate) struct Conflict {
     status: c_int,
-    texts: [c_char; 388],
+    active_version: [u8; 64],
+    active_build: [u8; 65],
+    requested_version: [u8; 64],
+    requested_build: [u8; 65],
+    active_cache: [u8; 65],
+    requested_cache: [u8; 65],
 }
 
 #[repr(C)]
@@ -95,7 +101,8 @@ struct ConnectResult {
     authenticated_process_id: u64,
     muted_holder_pid: u64,
     conflict: Conflict,
-    message: [u8; MESSAGE_SIZE],
+    // A literal, so the lint for repeated declarations can compare it.
+    message: [u8; 512],
 }
 
 #[repr(C)]
@@ -198,7 +205,7 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_endpoint_new(
         key: *const c_char,
         runtime_parent: *const c_char,
-    ) -> Native;
+    ) -> *mut Endpoint;
     pub(crate) fn cbm_daemon_conflict_format(
         conflict: *const Conflict,
         out: *mut c_char,
@@ -346,7 +353,7 @@ unsafe extern "C" fn cbm_daemon_bootstrap_endpoint_new(
         );
         return null_mut();
     }
-    unsafe { cbm_daemon_ipc_endpoint_new(key.as_ptr(), parent) }
+    unsafe { cbm_daemon_ipc_endpoint_new(key.as_ptr(), parent) }.cast()
 }
 
 /// The child runs the executable directly with one or two hidden arguments,
