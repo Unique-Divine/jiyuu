@@ -482,7 +482,6 @@ DAEMON_SRCS = \
     src/daemon/version_cohort.c \
     src/daemon/service.c \
     src/daemon/runtime.c \
-    src/daemon/application.c \
     src/daemon/frontend.c \
     src/daemon/host.c \
     src/daemon/bootstrap.c \
