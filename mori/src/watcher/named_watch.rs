@@ -1,7 +1,5 @@
 //! Reconcile a complete named watch snapshot under the daemon application mutex.
 
-#[cfg(not(test))]
-use std::ffi::OsStr;
 use std::ffi::c_void;
 
 #[repr(C)]
@@ -33,7 +31,8 @@ struct NamedWatchOps {
     commit: unsafe extern "C" fn(*mut NamedWatchRun, *const NamedWatchStage),
 }
 
-unsafe extern "C" fn reconcile(
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn mori_daemon_named_watch_reconcile(
     run: *mut NamedWatchRun,
     ops: *const NamedWatchOps,
     stage: *mut NamedWatchStage,
@@ -67,35 +66,6 @@ unsafe extern "C" fn reconcile(
         }
         (ops.commit)(run, stage.as_ptr());
         true
-    }
-}
-
-#[cfg(not(test))]
-type WatchDriver = unsafe extern "C" fn(
-    *mut NamedWatchRun,
-    *const NamedWatchOps,
-    *mut NamedWatchStage,
-    usize,
-) -> bool;
-
-#[cfg(not(test))]
-unsafe extern "C" {
-    fn cbm_daemon_application_set_named_watch_driver(driver: WatchDriver);
-}
-
-/// Select the Rust reconciler at process startup.
-///
-/// # Safety
-///
-/// Register before any daemon thread can use the callback.
-#[cfg(not(test))]
-pub unsafe fn register() {
-    if std::env::var_os("MORI_IMPL_NAMED_WATCH")
-        .as_deref()
-        .is_none_or(|value| value == OsStr::new("rust"))
-    {
-        // SAFETY: the caller guarantees startup registration.
-        unsafe { cbm_daemon_application_set_named_watch_driver(reconcile) };
     }
 }
 
@@ -178,7 +148,7 @@ mod tests {
         };
         // SAFETY: All operations receive a valid harness and the stage has four slots.
         let accepted = unsafe {
-            reconcile(
+            mori_daemon_named_watch_reconcile(
                 (&mut harness as *mut Harness).cast(),
                 &ops,
                 stage.as_mut_ptr(),

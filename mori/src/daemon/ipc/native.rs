@@ -1,4 +1,4 @@
-//! Adapters for the C socket and named-pipe transports.
+//! Adapters for the C socket transport.
 
 use std::ffi::c_int;
 use std::slice;
