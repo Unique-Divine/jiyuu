@@ -174,6 +174,9 @@ echo "--- B. HTTP server binding check ---"
 # Require both source files so a path change cannot silently skip the audit.
 HTTP_TRANSPORT="$ROOT/src/ui/http_transport.rs"
 HTTP_SERVER="$ROOT/src/ui/http_server.c"
+shopt -s nullglob
+HTTP_HANDLERS=("$ROOT"/src/ui/http_handlers_*.c)
+shopt -u nullglob
 for f in "$HTTP_TRANSPORT" "$HTTP_SERVER"; do
     if [[ ! -f "$f" ]]; then
         echo "BLOCKED: expected UI server source missing: $f"
@@ -203,7 +206,7 @@ echo "--- C. RPC proxy scope check ---"
 if [[ -f "$HTTP_SERVER" ]]; then
     # The HTTP handler should not directly call system()/popen()
     # (fork/execl for indexing is allowed as it's tracked)
-    if cat "$HTTP_TRANSPORT" "$HTTP_SERVER" 2>/dev/null | grep -n 'system(' | grep -v '^\s*//' | grep -v '^\s*\*' > /dev/null 2>&1; then
+    if cat "$HTTP_TRANSPORT" "$HTTP_SERVER" ${HTTP_HANDLERS[@]+"${HTTP_HANDLERS[@]}"} 2>/dev/null | grep -n 'system(' | grep -v '^\s*//' | grep -v '^\s*\*' > /dev/null 2>&1; then
         echo "BLOCKED: system() call found in HTTP server (use subprocess instead)"
         FAIL=1
     else
@@ -217,7 +220,7 @@ echo ""
 echo "--- D. CORS check ---"
 
 if [[ -f "$HTTP_SERVER" ]]; then
-    if cat "$HTTP_TRANSPORT" "$HTTP_SERVER" 2>/dev/null | grep -E 'Allow-Origin:\s*\*' | grep -v '^\s*//' | grep -v '^\s*\*' > /dev/null 2>&1; then
+    if cat "$HTTP_TRANSPORT" "$HTTP_SERVER" ${HTTP_HANDLERS[@]+"${HTTP_HANDLERS[@]}"} 2>/dev/null | grep -E 'Allow-Origin:\s*\*' | grep -v '^\s*//' | grep -v '^\s*\*' > /dev/null 2>&1; then
         echo "BLOCKED: CORS wildcard (Access-Control-Allow-Origin: *) found"
         echo "  This allows any website to access the local server."
         FAIL=1
