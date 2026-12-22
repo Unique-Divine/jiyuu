@@ -233,7 +233,6 @@ pub(crate) unsafe fn run_cli(
     mut argc: c_int,
     argv: *mut *mut c_char,
     project_locks: *mut c_void,
-    maintenance: *mut c_void,
 ) -> c_int {
     let (mut out, mut err) = (stdout_stream(), stderr_stream());
     let mut flags = OutputFlags::default();
@@ -376,17 +375,11 @@ pub(crate) unsafe fn run_cli(
         worker,
     );
     let mut scope_refused = None;
-    let mut binding_failed = false;
-    let mut cancelled = false;
     // SAFETY: the coordination functions borrow process-owned contexts, live
     // tool arguments and the mutation for the duration of server execution.
     let result = OwnedC(unsafe {
         if !worker {
-            local_cli_daemon_execute(
-                tool.as_ptr(),
-                args_ptr,
-                flags.quiet_requested,
-            )
+            local_cli_daemon_execute(tool.as_ptr(), args_ptr)
         } else {
             server = cbm_mcp_server_new(ptr::null());
             if !server.is_null() {
@@ -398,17 +391,7 @@ pub(crate) unsafe fn run_cli(
                     ffi_output::written(&mutation, 1);
                     mutation::guard(server, &mut mutation);
                 }
-                binding_failed = maintenance.is_null();
-                if !binding_failed {
-                    mutation::maintenance_bind(maintenance, server);
-                    let result =
-                        cbm_mcp_handle_tool(server, tool.as_ptr(), args_ptr);
-                    mutation::maintenance_bind(maintenance, ptr::null_mut());
-                    cancelled = mutation::maintenance_cancelled(maintenance);
-                    result
-                } else {
-                    ptr::null_mut()
-                }
+                cbm_mcp_handle_tool(server, tool.as_ptr(), args_ptr)
             } else {
                 ptr::null_mut()
             }
@@ -418,8 +401,6 @@ pub(crate) unsafe fn run_cli(
     if result.0.is_null() {
         if let Some(reason) = scope_refused {
             error(&mut err, &[b"request workspace scope invalid: ", reason]);
-        } else if binding_failed {
-            error(&mut err,&[b"local worker maintenance cancellation could not bind safely"]);
         } else if worker {
             error(&mut err, &[b"failed to run local worker server"]);
         }
@@ -448,7 +429,6 @@ pub(crate) unsafe fn run_cli(
                     exit,
                 );
             }
-            exit = exit_status::after_maintenance(exit, cancelled);
             if cbm_index_worker_active() {
                 cbm_log(
                     1,

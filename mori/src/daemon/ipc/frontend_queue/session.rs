@@ -1,18 +1,25 @@
-//! Lifetime of a daemon-backed MCP stdio session. C retains the platform
-//! streams, thread handles, and authenticated IPC client implementation.
+//! Lifetime of a daemon-backed MCP stdio session. C retains the authenticated
+//! IPC client implementation.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::mem::MaybeUninit;
+use std::mem::{MaybeUninit, size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::slice;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use super::message::{
+    Request, cancelled_response, cbm_mcp_cancel_request_matches,
+};
 use super::{
     CancellationRoute, Item, Queue, mori_frontend_queue_cancel,
     mori_frontend_queue_finish, mori_frontend_queue_is_empty,
     mori_frontend_queue_pop, mori_frontend_queue_push,
 };
+use crate::daemon_bootstrap::{
+    BootstrapConfig, CONNECTED, cbm_daemon_bootstrap_execute,
+};
+use crate::native_thread::NativeThread;
 use crate::stdio::{
     c_transport::{FileStream, write_frame},
     frontend_receive::{FrontendState, ReceiveOps, receive_loop},
@@ -28,53 +35,40 @@ const TRANSPORT_ERROR: c_int = 0;
 const APPLICATION_OK: c_int = 1;
 const APPLICATION_CANCELLED: c_int = 6;
 const CANCEL_ERROR: c_int = -1;
-const CANCEL_ACCEPTED: c_int = 1;
 
 type Native = *mut c_void;
-type ThreadFn = unsafe extern "C" fn(Native) -> Native;
-type CancelFn = unsafe extern "C" fn(Native) -> bool;
+
+/// cbm_daemon_frontend_session_config_t
+#[repr(C)]
+struct SessionConfig {
+    bootstrap: BootstrapConfig,
+    session_root: *const c_char,
+    allowed_root: *const c_char,
+    tool_profile: c_int,
+    ui_update_mask: u8,
+    ui_enabled: bool,
+    ui_port: c_int,
+}
+
+const _: () = assert!(size_of::<SessionConfig>() == 80);
 
 unsafe extern "C" {
-    fn mori_frontend_thread_start(run: ThreadFn, context: Native) -> Native;
-    fn mori_frontend_thread_join(thread: Native) -> bool;
-    fn mori_frontend_fail_stop() -> !;
-    fn mori_frontend_monitor_start(
-        manager: Native,
-        cancel: CancelFn,
-        context: Native,
-        exit_code: c_int,
-        participant: *const c_char,
-        exit_when_cancel_not_needed: bool,
-    ) -> Native;
-    fn cbm_daemon_maintenance_monitor_stop(monitor: *mut Native) -> bool;
-
-    fn mori_frontend_note_idle();
-    fn mori_frontend_note_cancellation();
-    fn mori_frontend_alloc(size: usize) -> Native;
-    fn mori_frontend_free(buffer: Native);
-    fn mori_frontend_read_id(
-        message: *const c_char,
-        has_id: *mut bool,
-        id: *mut i64,
-        id_str: *mut *mut c_char,
-    ) -> bool;
-    fn mori_frontend_cancel_params(
-        message: *const c_char,
-        params: *mut *const c_char,
-    ) -> bool;
-    fn cbm_mcp_cancel_request_matches(
-        params: *const c_char,
-        id: i64,
-        id_str: *const c_char,
-    ) -> bool;
-    fn mori_frontend_cancelled_response(
-        message: *const c_char,
-        id: i64,
-        id_str: *const c_char,
-    ) -> *mut c_char;
-
-    fn mori_frontend_bootstrap(config: *const c_void) -> Native;
-    fn mori_frontend_configure(client: Native, config: *const c_void) -> bool;
+    fn cbm_daemon_application_client_set_context(
+        client: Native,
+        session_root: *const c_char,
+        allowed_root: *const c_char,
+        tool_profile: c_int,
+        hook_event: *const c_char,
+        hook_dialect: *const c_char,
+        timeout_ms: u32,
+    ) -> c_int;
+    fn cbm_daemon_application_client_set_ui_config(
+        client: Native,
+        update_mask: u8,
+        enabled: bool,
+        port: c_int,
+        timeout_ms: u32,
+    ) -> c_int;
     fn cbm_daemon_runtime_client_application_token_reserve(
         client: Native,
         token: *mut u64,
@@ -105,7 +99,7 @@ struct NativeBuffer(*mut u8);
 impl Drop for NativeBuffer {
     fn drop(&mut self) {
         // Native responses and parsed params use the native allocator.
-        unsafe { mori_frontend_free(self.0.cast()) };
+        unsafe { libc::free(self.0.cast()) };
     }
 }
 
@@ -158,18 +152,18 @@ impl State {
 // client's exchange, cancel, and close-begin APIs allow concurrent calls.
 unsafe impl Send for State {}
 
-struct Session {
+struct Session<'a> {
     state: Mutex<State>,
     changed: Condvar,
-    config: *const c_void,
+    config: &'a SessionConfig,
     output: Native,
 }
 
 // C lends immutable config and exclusive access to the output stream. Only
 // the worker uses output. All callbacks join before these borrows end.
-unsafe impl Sync for Session {}
+unsafe impl Sync for Session<'_> {}
 
-impl Session {
+impl Session<'_> {
     fn context(&self) -> Native {
         (self as *const Self).cast_mut().cast()
     }
@@ -199,7 +193,6 @@ impl Session {
                     return Some((item, client));
                 }
                 0 => {
-                    unsafe { mori_frontend_note_idle() };
                     state = self.changed.wait(state).unwrap();
                 }
                 _ => {
@@ -224,12 +217,9 @@ impl Session {
             std::mem::replace(&mut state.client, null_mut())
         };
         unsafe { cbm_daemon_runtime_client_close(previous, CLOSE_TIMEOUT_MS) };
-        let replacement = unsafe { mori_frontend_bootstrap(self.config) };
-        if replacement.is_null() {
-            return None;
-        }
+        let replacement = self.config.connect()?;
 
-        if unsafe { mori_frontend_configure(replacement, self.config) } {
+        if self.config.replay(replacement) {
             let mut state = self.state.lock().unwrap();
             if !state.stopping && !state.failed {
                 let active = state.active.as_mut().unwrap();
@@ -258,14 +248,8 @@ impl Session {
 
     fn write_cancelled(&self, item: &Item) -> bool {
         let reply = NativeBuffer(
-            unsafe {
-                mori_frontend_cancelled_response(
-                    item.message,
-                    item.id,
-                    item.id_str,
-                )
-            }
-            .cast(),
+            unsafe { cancelled_response(item.message, item.id, item.id_str) }
+                .cast(),
         );
         if reply.0.is_null() {
             return false;
@@ -317,8 +301,8 @@ impl Session {
             mori_frontend_queue_finish(&mut state.queue);
             state.active = None;
             unsafe {
-                mori_frontend_free(item.message.cast());
-                mori_frontend_free(item.id_str.cast());
+                libc::free(item.message.cast());
+                libc::free(item.id_str.cast());
             }
             state.completed += 1;
             self.changed.notify_all();
@@ -361,27 +345,13 @@ impl Session {
             || unsafe { cbm_daemon_runtime_client_close_begin(state.client) }
     }
 
-    fn run(&self, manager: Native, input: Native) -> c_int {
-        let mut monitor = unsafe {
-            mori_frontend_monitor_start(
-                manager,
-                cancel_maintenance,
-                self.context(),
-                0,
-                c"MCP frontend".as_ptr(),
-                true,
-            )
+    fn run(&self, input: Native) -> c_int {
+        // SAFETY: This session outlives the thread.
+        let Ok(worker) = (unsafe { NativeThread::start(work, self.context()) })
+        else {
+            self.close_before_work();
+            return -1;
         };
-        if monitor.is_null() {
-            self.close_before_work();
-            return -1;
-        }
-        let worker = unsafe { mori_frontend_thread_start(work, self.context()) };
-        if worker.is_null() {
-            stop_monitor(&mut monitor);
-            self.close_before_work();
-            return -1;
-        }
 
         let mut stop_begun = false;
         let mut status = unsafe {
@@ -399,7 +369,6 @@ impl Session {
             stop_begun = self.stop_begin();
         }
         self.join_worker(worker);
-        stop_monitor(&mut monitor);
 
         let state = self.state.lock().unwrap();
         if stop_begun && !state.client.is_null() {
@@ -416,7 +385,7 @@ impl Session {
         status
     }
 
-    fn join_worker(&self, worker: Native) {
+    fn join_worker(&self, worker: NativeThread) {
         if self.state.lock().unwrap().worker_done {
             join(worker);
             return;
@@ -426,10 +395,10 @@ impl Session {
         // while holding the session mutex.
         let watchdog = JoinWatchdog::default();
         let context = (&raw const watchdog).cast_mut().cast();
-        let thread = unsafe { mori_frontend_thread_start(watch_join, context) };
-        if thread.is_null() {
+        let Ok(thread) = (unsafe { NativeThread::start(watch_join, context) })
+        else {
             fail_stop();
-        }
+        };
         join(worker);
         *watchdog.joined.lock().unwrap() = true;
         watchdog.changed.notify_one();
@@ -483,17 +452,11 @@ impl Reply {
 fn fail_stop() -> ! {
     // The reader or worker can be blocked inside FILE. Native immediate exit
     // interrupts the exact IPC session without flushing agent-owned streams.
-    unsafe { mori_frontend_fail_stop() }
+    unsafe { libc::_exit(libc::EXIT_FAILURE) }
 }
 
-fn join(thread: Native) {
-    if !unsafe { mori_frontend_thread_join(thread) } {
-        fail_stop();
-    }
-}
-
-fn stop_monitor(monitor: &mut Native) {
-    if !unsafe { cbm_daemon_maintenance_monitor_stop(monitor) } {
+fn join(mut thread: NativeThread) {
+    if !thread.join() {
         fail_stop();
     }
 }
@@ -523,17 +486,6 @@ unsafe extern "C" fn watch_join(context: Native) -> Native {
     null_mut()
 }
 
-unsafe extern "C" fn cancel_maintenance(context: Native) -> bool {
-    let session = unsafe { &*context.cast::<Session>() };
-    let mut state = session.state.lock().unwrap();
-    state.stopping = true;
-    session.changed.notify_all();
-    if let Some(active) = &mut state.active {
-        active.cancelled = true;
-    }
-    state.cancel_active() == Some(CANCEL_ACCEPTED)
-}
-
 unsafe extern "C" fn stop_begin(context: *mut FrontendState) -> bool {
     unsafe { &*context.cast::<Session>() }.stop_begin()
 }
@@ -543,17 +495,15 @@ unsafe extern "C" fn route_cancellation(
     message: *const c_char,
     active: *mut bool,
 ) -> bool {
-    let mut params = null();
-    if !unsafe { mori_frontend_cancel_params(message, &mut params) } {
+    let Some(request) = (unsafe { Request::cancellation(message) }) else {
         return false;
-    }
-    let params = NativeBuffer(params.cast_mut().cast());
+    };
     let session = unsafe { &*context.cast::<Session>() };
     let mut state = session.state.lock().unwrap();
     let route = unsafe {
         mori_frontend_queue_cancel(
             &mut state.queue,
-            params.0.cast(),
+            request.params(),
             cbm_mcp_cancel_request_matches,
         )
     };
@@ -562,7 +512,8 @@ unsafe extern "C" fn route_cancellation(
         state.active.as_mut().unwrap().cancelled = true;
     }
     if targets_active || route == CancellationRoute::Queued as c_int {
-        unsafe { mori_frontend_note_cancellation() };
+        #[cfg(feature = "native-engine-test-seams")]
+        super::test_seams::note_cancellation();
     }
     unsafe { active.write(targets_active) };
     true
@@ -591,15 +542,16 @@ unsafe extern "C" fn enqueue(
         request_token: INVALID_TOKEN,
         cancelled: false,
     };
-    if !unsafe {
-        mori_frontend_read_id(
-            message,
-            &mut item.has_id,
-            &mut item.id,
-            &mut item.id_str,
-        )
-    } {
-        return false;
+    // Forward malformed JSON, so that the daemon replies to it.
+    if let Some(request) = unsafe { Request::parse(message) } {
+        item.has_id = request.has_id();
+        item.id = request.id();
+        if !request.id_str().is_null() {
+            item.id_str = unsafe { libc::strdup(request.id_str()) };
+            if item.id_str.is_null() {
+                return false;
+            }
+        }
     }
 
     let mut state = session.state.lock().unwrap();
@@ -618,32 +570,88 @@ unsafe extern "C" fn enqueue(
         }
     }
     // The reader loop still owns the message on rejected admission.
-    unsafe { mori_frontend_free(item.id_str.cast()) };
+    unsafe { libc::free(item.id_str.cast()) };
     false
 }
 
 static RECEIVE_OPS: ReceiveOps = ReceiveOps {
-    alloc_message: mori_frontend_alloc,
-    free_message: mori_frontend_free,
+    alloc_message: libc::malloc,
+    free_message: libc::free,
     route_cancellation,
     cancel_active,
     enqueue,
     stop_begin,
 };
 
+impl SessionConfig {
+    fn connect(&self) -> Option<Native> {
+        // SAFETY: Every field is valid when zeroed, and C lends the config.
+        let mut result = unsafe { zeroed() };
+        let status = unsafe {
+            cbm_daemon_bootstrap_execute(&self.bootstrap, &mut result)
+        };
+        (status == CONNECTED).then_some(result.client)
+    }
+
+    /// Restore on a replacement daemon what startup set on the first one. It
+    /// gets the startup time limit too. The connect limit is for one probe,
+    /// and a slow save of the UI settings would end a good recovery.
+    fn replay(&self, client: Native) -> bool {
+        let timeout_ms = self.bootstrap.startup_timeout_ms;
+        #[cfg(feature = "native-engine-test-seams")]
+        super::test_seams::note_replay(timeout_ms);
+        // SAFETY: The worker owns the client, and C lends both roots.
+        unsafe {
+            cbm_daemon_application_client_set_context(
+                client,
+                self.session_root,
+                self.allowed_root,
+                self.tool_profile,
+                null(),
+                null(),
+                timeout_ms,
+            ) == APPLICATION_OK
+                && (self.ui_update_mask == 0
+                    || cbm_daemon_application_client_set_ui_config(
+                        client,
+                        self.ui_update_mask,
+                        self.ui_enabled,
+                        self.ui_port,
+                        timeout_ms,
+                    ) == APPLICATION_OK)
+        }
+    }
+}
+
+/// Serve one agent session over stdio. This owns `client` once the arguments
+/// are valid.
 #[unsafe(no_mangle)]
-extern "C" fn mori_frontend_session_run(
+unsafe extern "C" fn cbm_daemon_frontend_mcp_run(
     client: Native,
-    manager: Native,
-    config: *const c_void,
+    config: *const SessionConfig,
     input: Native,
     output: Native,
 ) -> c_int {
-    // The C entry validates all arguments and transfers client ownership.
+    // SAFETY: C lends the config, and all it points to, for the call.
+    let config = unsafe { config.as_ref() }.filter(|config| {
+        !config.bootstrap.endpoint.is_null()
+            && !config.bootstrap.identity.is_null()
+            && !config.session_root.is_null()
+            && unsafe { *config.session_root } != 0
+    });
+    let Some(config) = config else {
+        return -1;
+    };
+    if [client, input, output]
+        .iter()
+        .any(|pointer| pointer.is_null())
+    {
+        return -1;
+    }
     Session {
         state: Mutex::new(State {
             client,
-            queue: Queue::new(mori_frontend_free),
+            queue: Queue::new(libc::free),
             active: None,
             input_closed: false,
             stopping: false,
@@ -655,5 +663,5 @@ extern "C" fn mori_frontend_session_run(
         config,
         output,
     }
-    .run(manager, input)
+    .run(input)
 }

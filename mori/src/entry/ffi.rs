@@ -196,20 +196,6 @@ extern "C" fn cbm_rust_startup_timeout_ms() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_semver_newer(
-    candidate: *const c_char,
-    active: *const c_char,
-) -> bool {
-    if candidate.is_null() || active.is_null() {
-        return false;
-    }
-    // SAFETY: caller supplies two readable NUL-terminated strings.
-    let (candidate, active) =
-        unsafe { (CStr::from_ptr(candidate), CStr::from_ptr(active)) };
-    super::options::semver_newer(candidate.to_bytes(), active.to_bytes())
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn cbm_rust_main_deadline_after(timeout_ms: u32) -> u64 {
     // SAFETY: native monotonic clock is available without setup.
     unsafe { cbm_now_ms() }.saturating_add(u64::from(timeout_ms))
@@ -271,7 +257,6 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
     argc: libc::c_int,
     argv: *mut *mut c_char,
     project_locks: *mut libc::c_void,
-    maintenance: *mut libc::c_void,
     out: *mut libc::FILE,
     err: *mut libc::FILE,
 ) -> libc::c_int {
@@ -287,7 +272,7 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
             cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
             cbm_index_worker_memory_budget_bytes(),
         );
-        crate::tool_cli::run::run_cli(argc, argv, project_locks, maintenance)
+        crate::tool_cli::run::run_cli(argc, argv, project_locks)
     };
     let Some(invocation) = super::process::current() else {
         // The index worker: `mori cli --index-worker ...`, which the role
@@ -340,6 +325,7 @@ unsafe extern "C" {
     ) -> bool;
 }
 
+/// `err` is NULL when the failure is already on stderr.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_report_client_failure(
     role: crate::startup::ProcessRole,
@@ -347,10 +333,10 @@ unsafe extern "C" fn cbm_rust_report_client_failure(
     out: *mut libc::FILE,
     err: *mut libc::FILE,
 ) {
-    if detail.is_null() || out.is_null() || err.is_null() {
+    if detail.is_null() || out.is_null() {
         return;
     }
-    // SAFETY: C passes an initialized failure string and open streams.
+    // SAFETY: the caller passes an initialized failure string and open streams.
     let detail = unsafe { CStr::from_ptr(detail) }.to_bytes();
     // SAFETY: the role comes from the native process role classifier.
     if unsafe { cbm_daemon_process_role_requires_client(role) } {
@@ -360,7 +346,9 @@ unsafe extern "C" fn cbm_rust_report_client_failure(
         let _ = out.write_all(b"\"}}\n");
         let _ = out.flush();
     }
-    path_message(Stream(err), b"mori: ", detail);
+    if !err.is_null() {
+        path_message(Stream(err), b"mori: ", detail);
+    }
 }
 
 #[unsafe(no_mangle)]

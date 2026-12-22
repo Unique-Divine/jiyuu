@@ -143,6 +143,11 @@ impl QueryStore {
             .map(Self)
     }
 
+    /// The open store, for C calls. It stays owned by this guard.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
     /// Open `<cache>/<project>.db` with the replies of `atlas_open_project`.
     pub(super) fn open_project(
         cache: &Path,

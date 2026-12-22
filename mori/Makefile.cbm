@@ -478,14 +478,8 @@ MCP_SRCS = src/mcp/mcp.c src/mcp/index_supervisor.c src/mcp/compact_out.c src/mc
 # daemon/ipc.h stops every target that needs the daemon with an #error.
 ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
-    src/daemon/daemon.c \
-    src/daemon/version_cohort.c \
-    src/daemon/service.c \
     src/daemon/runtime.c \
-    src/daemon/application.c \
-    src/daemon/frontend.c \
-    src/daemon/host.c \
-    src/daemon/bootstrap.c
+    src/daemon/application.c
 endif
 
 # Discover module (new)
@@ -581,12 +575,9 @@ GIT_SRCS = src/git/git_context.c
 # UI module (graph visualization)
 UI_SRCS = \
     src/ui/http_server.c \
-    src/ui/http_handlers_layout.c \
     src/ui/http_handlers_atlas.c \
     src/ui/http_handlers_source.c \
     src/ui/atlas_repository.c \
-    src/ui/layout3d.c \
-    src/ui/layout_regions.c \
     src/ui/atlas_api.c \
     src/ui/atlas_flows.c \
     src/ui/atlas_handout.c \
@@ -819,7 +810,6 @@ TEST_MCP_SRCS = \
 TEST_DAEMON_SRCS = \
     tests/test_daemon.c \
     tests/test_project_lock.c \
-    tests/test_version_cohort.c \
     tests/test_daemon_version.c \
     tests/test_daemon_runtime.c \
     tests/test_daemon_application.c \

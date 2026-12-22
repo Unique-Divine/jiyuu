@@ -601,6 +601,7 @@ static int tf_maybe_run_runtime_hello_client(int argc, char **argv) {
     cbm_daemon_build_identity_t identity = {
         .semantic_version = argv[4],
         .build_fingerprint = argv[5],
+        .protocol_abi = 3, /* the daemon_runtime fixtures' */
     };
     cbm_daemon_runtime_connect_result_t result;
     memset(&result, 0, sizeof(result));
@@ -619,9 +620,8 @@ static int tf_maybe_run_runtime_hello_client(int argc, char **argv) {
     return closed ? 0 : 27;
 }
 
-/* Real copied-image activation probe. The request identity is supplied by the
- * executing copy so the daemon must authenticate that peer image rather than
- * require the active generation's build fingerprint. */
+/* Real copied-image activation probe. The daemon must accept it although
+ * the executing copy is another build. */
 static int tf_maybe_run_runtime_activation_client(int argc, char **argv) {
     if (argc != 7 || strcmp(argv[1], "__cbm_runtime_activation_client") != 0) {
         return -1;
@@ -636,6 +636,7 @@ static int tf_maybe_run_runtime_activation_client(int argc, char **argv) {
     cbm_daemon_build_identity_t identity = {
         .semantic_version = argv[4],
         .build_fingerprint = argv[5],
+        .protocol_abi = 3, /* the daemon_runtime fixtures' */
     };
     cbm_daemon_runtime_activation_result_t result;
     memset(&result, 0, sizeof(result));
@@ -645,42 +646,6 @@ static int tf_maybe_run_runtime_activation_client(int argc, char **argv) {
                         TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS, &result);
     cbm_daemon_ipc_endpoint_free(endpoint);
     return exchanged && result.accepted ? 0 : 29;
-}
-
-/* macOS adversarial HELLO probe: execute this mode from a foreign process
- * image while mapping the genuine runner RX. The daemon must authenticate the
- * main image, not merely find its own vnode in an arbitrary executable map. */
-static int tf_maybe_run_runtime_mapped_hello_client(int argc, char **argv) {
-#ifdef __APPLE__
-    if (argc != 7 || strcmp(argv[1], "__cbm_runtime_mapped_hello_client") != 0) {
-        return -1;
-    }
-    int image_fd = open(argv[2], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    void *mapping =
-        image_fd >= 0 ? mmap(NULL, 1, PROT_READ | PROT_EXEC, MAP_PRIVATE, image_fd, 0) : MAP_FAILED;
-    bool mapped = mapping != MAP_FAILED;
-    if (image_fd >= 0 && close(image_fd) != 0) {
-        mapped = false;
-    }
-    if (!mapped) {
-        if (mapping != MAP_FAILED) {
-            (void)munmap(mapping, 1);
-        }
-        return 28;
-    }
-
-    char *hello_argv[] = {argv[0], "__cbm_runtime_hello_client", argv[3], argv[4], argv[5],
-                          argv[6]};
-    int result = tf_maybe_run_runtime_hello_client(6, hello_argv);
-    if (munmap(mapping, 1) != 0) {
-        return 28;
-    }
-    return result >= 0 ? result : 28;
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
 }
 
 static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
@@ -1661,7 +1626,6 @@ extern void suite_mcp_mutation_guard(void);
 extern void suite_index_supervisor(void);
 extern void suite_daemon(void);
 extern void suite_project_lock(void);
-extern void suite_version_cohort(void);
 extern void suite_daemon_version(void);
 extern void suite_daemon_runtime(void);
 extern void suite_daemon_application(void);
@@ -2072,7 +2036,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_activation_client", tf_maybe_run_runtime_activation_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_mapped_hello_client", tf_maybe_run_runtime_mapped_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
     /* The supervised index worker (`<self> cli --index-worker ...`): production
@@ -2361,7 +2324,6 @@ int main(int argc, char **argv) {
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon);
     RUN_SELECTED_SUITE(project_lock);
-    RUN_SELECTED_SUITE(version_cohort);
     RUN_SELECTED_SUITE(daemon_version);
     RUN_SELECTED_SUITE(daemon_runtime);
     RUN_SELECTED_SUITE(daemon_application);

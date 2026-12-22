@@ -1,4 +1,4 @@
-//! Native project mutation leases and maintenance cancellation callbacks.
+//! Native project mutation leases.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
@@ -41,34 +41,13 @@ impl Mutation {
     }
 }
 
-#[cfg(unix)]
-type NativeMutex = libc::pthread_mutex_t;
-#[cfg(windows)]
-#[repr(C)]
-struct NativeMutex {
-    debug_info: *mut c_void,
-    lock_count: i32,
-    recursion_count: i32,
-    owning_thread: Handle,
-    semaphore: Handle,
-    spin_count: usize,
-}
-
-#[repr(C)]
-struct Maintenance {
-    mutex: NativeMutex,
-    server: Handle,
-    cancelled: bool,
-}
-
 // Keep these ABI assertions in sync with main.c: both files state the same
 // offsets, ends and sizes. Each compiler checks only its own struct. A size
 // rounds up to the alignment, so a `bool` added after the last field of
-// `Mutation` or `Maintenance` changes no number here. The two patterns
-// below name every field, which stops the build until that field is added
+// `Mutation` changes no number here. The pattern
+// below names every field, which stops the build until that field is added
 // to this block and to main.c. C has no such check: there the `ABI_END`
-// line names the last field and whoever adds one must move it. On Unix the
-// mutex size is each side's own `pthread_mutex_t`, with no number stated.
+// line names the last field and whoever adds one must move it.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
     const fn _mutation_fields(mutation: &Mutation) {
@@ -79,13 +58,6 @@ const _: () = {
             index_worker: _,
             waiting_reported: _,
         } = mutation;
-    }
-    const fn _maintenance_fields(maintenance: &Maintenance) {
-        let Maintenance {
-            mutex: _,
-            server: _,
-            cancelled: _,
-        } = maintenance;
     }
     const PTR: usize = size_of::<Handle>();
     const ALIGN: usize = align_of::<Handle>();
@@ -102,35 +74,6 @@ const _: () = {
     assert!(offset_of!(Mutation, feedback) == 2 * PTR);
     assert!(offset_of!(Mutation, index_worker) == 3 * PTR);
     assert!(offset_of!(Mutation, waiting_reported) == 3 * PTR + 1);
-
-    const MUTEX_SIZE: usize = size_of::<NativeMutex>();
-    const MUTEX_ALIGN: usize = align_of::<NativeMutex>();
-    const SERVER: usize = MUTEX_SIZE.next_multiple_of(ALIGN);
-    const MAINT_ALIGN: usize = if MUTEX_ALIGN > ALIGN {
-        MUTEX_ALIGN
-    } else {
-        ALIGN
-    };
-    assert!(
-        size_of::<Maintenance>()
-            == (SERVER + PTR + 1).next_multiple_of(MAINT_ALIGN)
-    );
-    assert!(align_of::<Maintenance>() == MAINT_ALIGN);
-    assert!(offset_of!(Maintenance, mutex) == 0);
-    assert!(offset_of!(Maintenance, server) == SERVER);
-    assert!(offset_of!(Maintenance, cancelled) == SERVER + PTR);
-
-    #[cfg(windows)]
-    {
-        assert!(size_of::<NativeMutex>() == 4 * PTR + 8);
-        assert!(align_of::<NativeMutex>() == ALIGN);
-        assert!(offset_of!(NativeMutex, debug_info) == 0);
-        assert!(offset_of!(NativeMutex, lock_count) == PTR);
-        assert!(offset_of!(NativeMutex, recursion_count) == PTR + 4);
-        assert!(offset_of!(NativeMutex, owning_thread) == PTR + 8);
-        assert!(offset_of!(NativeMutex, semaphore) == 2 * PTR + 8);
-        assert!(offset_of!(NativeMutex, spin_count) == 3 * PTR + 8);
-    }
 };
 
 unsafe extern "C" {
@@ -152,11 +95,6 @@ unsafe extern "C" {
     fn cbm_rust_main_deadline_after(timeout: u32) -> u64;
     fn cbm_entry_worker_project_lock_marker(mutation: *const Mutation) -> bool;
     fn cbm_log(level: c_int, message: *const c_char, ...);
-    fn cbm_mutex_init(mutex: *mut NativeMutex);
-    fn cbm_mutex_lock(mutex: *mut NativeMutex);
-    fn cbm_mutex_unlock(mutex: *mut NativeMutex);
-    fn cbm_mutex_destroy(mutex: *mut NativeMutex);
-    fn cbm_mcp_server_cancel_active(server: Handle) -> bool;
     fn cbm_mcp_server_set_project_mutation_guard(
         server: Handle,
         begin: unsafe extern "C" fn(Handle, *const c_char) -> bool,
@@ -167,7 +105,6 @@ unsafe extern "C" {
         server: Handle,
         try_begin: unsafe extern "C" fn(Handle, *const c_char) -> bool,
     );
-    fn cbm_daemon_maintenance_monitor_stop(monitor: *mut Handle) -> bool;
 }
 
 unsafe fn mutation_begin(
@@ -344,100 +281,6 @@ pub(crate) unsafe fn release_all(mutation: *mut Mutation) {
         unsafe {
             mutation.leases = (*held).next;
             release(held);
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_entry_local_maintenance_context_init(
-    context: *mut Maintenance,
-) {
-    // SAFETY: native caller supplies writable uninitialized context storage.
-    unsafe {
-        ptr::write_bytes(context, 0, 1);
-        crate::ffi_output::written(context, 1);
-        cbm_mutex_init(ptr::addr_of_mut!((*context).mutex));
-    }
-}
-
-pub(crate) unsafe fn maintenance_bind(context: Handle, server: Handle) {
-    let context = context.cast::<Maintenance>();
-    if context.is_null() {
-        return;
-    }
-    // SAFETY: the context is initialized and remains live until its monitor joins.
-    unsafe {
-        let mutex = ptr::addr_of_mut!((*context).mutex);
-        cbm_mutex_lock(mutex);
-        (*context).server = server;
-        cbm_mutex_unlock(mutex);
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_entry_local_command_cancel(context: Handle) -> bool {
-    let context = context.cast::<Maintenance>();
-    if context.is_null() {
-        return false;
-    }
-    // SAFETY: mutex serializes server access with command teardown.
-    unsafe {
-        let mutex = ptr::addr_of_mut!((*context).mutex);
-        cbm_mutex_lock(mutex);
-        let server = (*context).server;
-        let cancelled =
-            !server.is_null() && cbm_mcp_server_cancel_active(server);
-        (*context).cancelled |= cancelled;
-        cbm_mutex_unlock(mutex);
-        cancelled
-    }
-}
-
-pub(crate) unsafe fn maintenance_cancelled(context: Handle) -> bool {
-    let context = context.cast::<Maintenance>();
-    if context.is_null() {
-        return false;
-    }
-    // SAFETY: the native context is live and mutex serializes observer state.
-    unsafe {
-        let mutex = ptr::addr_of_mut!((*context).mutex);
-        cbm_mutex_lock(mutex);
-        let cancelled = (*context).cancelled;
-        cbm_mutex_unlock(mutex);
-        cancelled
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_entry_local_maintenance_finish(
-    monitor: *mut Handle,
-    context: *mut Maintenance,
-    initialized: bool,
-    participant: *const c_char,
-) {
-    // SAFETY: native caller supplies its owned monitor slot and maintenance context.
-    unsafe {
-        if !monitor.is_null()
-            && !(*monitor).is_null()
-            && !cbm_daemon_maintenance_monitor_stop(monitor)
-        {
-            cbm_log(
-                3,
-                c"participant.maintenance_join_failed".as_ptr(),
-                c"participant".as_ptr(),
-                participant,
-                c"action".as_ptr(),
-                c"process_exit".as_ptr(),
-                ptr::null::<c_char>(),
-            );
-            crate::config_cli::c_stdio_flush(false);
-            crate::config_cli::c_stdio_flush(true);
-            libc::_exit(1);
-        }
-        if initialized {
-            cbm_mutex_destroy(ptr::addr_of_mut!((*context).mutex));
-            ptr::write_bytes(context, 0, 1);
-            crate::ffi_output::written(context, 1);
         }
     }
 }

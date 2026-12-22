@@ -39,9 +39,14 @@ static cbm_daemon_build_identity_t version_test_identity(const char *version, co
         .semantic_version = version,
         .build_fingerprint = build,
         .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
     };
+    return identity;
+}
+
+/* A client that speaks the next protocol. */
+static cbm_daemon_build_identity_t version_test_future(const char *version, const char *build) {
+    cbm_daemon_build_identity_t identity = version_test_identity(version, build);
+    identity.protocol_abi++;
     return identity;
 }
 
@@ -208,6 +213,9 @@ TEST(daemon_rendezvous_key_is_stable_and_version_independent) {
     ASSERT_TRUE(cbm_daemon_rendezvous_key(after_upgrade));
 
     ASSERT_STR_EQ(first, after_upgrade);
+    /* Installed builds meet at this name, so it may never change. */
+    ASSERT_STR_EQ(first, "c888acc3ae367a1e");
+    ASSERT_FALSE(cbm_daemon_rendezvous_key(NULL));
     PASS();
 }
 
@@ -235,42 +243,64 @@ TEST(daemon_build_fingerprint_hashes_exact_executable_bytes) {
     ASSERT_TRUE(version_test_is_sha256(second));
     ASSERT_STR_EQ(first, repeated);
     ASSERT_STR_NEQ(first, second);
+    ASSERT_STR_EQ(first, "d991bef01d00b711a1616d0cb2cfddbd85a979f809be05db7ea6ba3d16585f7f");
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file(dir, repeated));
+    ASSERT_STR_EQ(repeated, "");
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file("", repeated));
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file(NULL, repeated));
 
     version_test_cleanup(dir, first_path, second_path, NULL);
     PASS();
 }
 
-TEST(daemon_hello_accepts_only_the_exact_active_build_identity) {
+TEST(daemon_hello_accepts_every_build_of_the_protocol) {
     cbm_daemon_build_identity_t active = version_test_identity("2.4.0", BUILD_A);
-    cbm_daemon_build_identity_t exact = version_test_identity("2.4.0", BUILD_A);
+    cbm_daemon_build_identity_t other = version_test_identity("2.5.0", BUILD_B);
     cbm_daemon_conflict_t conflict;
 
-    ASSERT_EQ(version_test_compare(&active, &exact, &conflict), CBM_DAEMON_HELLO_COMPATIBLE);
-
-    cbm_daemon_build_identity_t rebuilt = version_test_identity("2.4.0", BUILD_B);
-    ASSERT_EQ(version_test_compare(&active, &rebuilt, &conflict), CBM_DAEMON_HELLO_BUILD_CONFLICT);
-    ASSERT_TRUE(
-        version_test_conflict_identity_matches(&conflict, "2.4.0", BUILD_A, "2.4.0", BUILD_B));
+    ASSERT_EQ(version_test_compare(&active, &active, &conflict), CBM_DAEMON_HELLO_COMPATIBLE);
+    ASSERT_EQ(version_test_compare(&active, &other, &conflict), CBM_DAEMON_HELLO_COMPATIBLE);
     PASS();
 }
 
-TEST(daemon_hello_version_conflict_exposes_active_and_requested_builds) {
+TEST(daemon_hello_protocol_conflict_names_both_versions_and_the_fix) {
     cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t requested = version_test_identity("2.4.0", BUILD_B);
+    cbm_daemon_build_identity_t requested = version_test_future("2.4.0", BUILD_B);
     cbm_daemon_conflict_t conflict;
     char visible[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
 
     ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_VERSION_CONFLICT);
+              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
     ASSERT_TRUE(
         version_test_conflict_identity_matches(&conflict, "2.3.1", BUILD_A, "2.4.0", BUILD_B));
+    ASSERT_EQ(conflict.active_protocol, 3);
+    ASSERT_EQ(conflict.requested_protocol, 4);
     ASSERT_TRUE(cbm_daemon_conflict_format(&conflict, visible, sizeof(visible)));
-    ASSERT_NOT_NULL(strstr(visible, "could not start"));
-    ASSERT_NOT_NULL(strstr(visible, "conflicting"));
-    ASSERT_NOT_NULL(strstr(visible, "2.3.1"));
-    ASSERT_NOT_NULL(strstr(visible, BUILD_A));
-    ASSERT_NOT_NULL(strstr(visible, "2.4.0"));
-    ASSERT_NOT_NULL(strstr(visible, BUILD_B));
+    ASSERT_STR_EQ(visible, "this client (Mori 2.4.0, daemon protocol 4) cannot use the running "
+                           "daemon (Mori 2.3.1, daemon protocol 3). Run `mori daemon stop`, then "
+                           "retry.");
+
+    /* A daemon that predates the protocol version refuses by build. */
+    conflict.status = CBM_DAEMON_HELLO_BUILD_CONFLICT;
+    ASSERT_TRUE(cbm_daemon_conflict_format(&conflict, visible, sizeof(visible)));
+    ASSERT_STR_EQ(visible, "this client (Mori 2.4.0, build bbbbbbbbbbbb) cannot use the running "
+                           "daemon (Mori 2.3.1, build aaaaaaaaaaaa), which only accepts clients "
+                           "of its own build. Run `mori daemon stop`, then retry.");
+    PASS();
+}
+
+TEST(daemon_hello_refuses_another_known_cache) {
+    cbm_daemon_build_identity_t active = version_test_identity("2.4.0", BUILD_A);
+    cbm_daemon_build_identity_t requested = active;
+    cbm_daemon_conflict_t conflict;
+
+    requested.cache_fingerprint = BUILD_B;
+    ASSERT_EQ(version_test_compare(&active, &requested, &conflict), CBM_DAEMON_HELLO_COMPATIBLE);
+    active.cache_fingerprint = BUILD_C;
+    ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
+              CBM_DAEMON_HELLO_CACHE_CONFLICT);
+    active.cache_fingerprint = BUILD_B;
+    ASSERT_EQ(version_test_compare(&active, &requested, &conflict), CBM_DAEMON_HELLO_COMPATIBLE);
     PASS();
 }
 
@@ -355,33 +385,6 @@ TEST(daemon_conflict_remedy_fails_closed_when_truncated) {
     PASS();
 }
 
-TEST(daemon_hello_rejects_each_abi_mismatch) {
-    cbm_daemon_build_identity_t active = version_test_identity("2.4.0", BUILD_A);
-    cbm_daemon_build_identity_t requested = active;
-    cbm_daemon_conflict_t conflict;
-
-    requested.protocol_abi++;
-    ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
-    ASSERT_TRUE(
-        version_test_conflict_identity_matches(&conflict, "2.4.0", BUILD_A, "2.4.0", BUILD_A));
-
-    requested = active;
-    requested.store_abi++;
-    ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_STORE_ABI_CONFLICT);
-    ASSERT_TRUE(
-        version_test_conflict_identity_matches(&conflict, "2.4.0", BUILD_A, "2.4.0", BUILD_A));
-
-    requested = active;
-    requested.feature_abi++;
-    ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_FEATURE_ABI_CONFLICT);
-    ASSERT_TRUE(
-        version_test_conflict_identity_matches(&conflict, "2.4.0", BUILD_A, "2.4.0", BUILD_A));
-    PASS();
-}
-
 TEST(daemon_hello_fails_closed_without_an_exact_build_fingerprint) {
     cbm_daemon_build_identity_t active = version_test_identity("2.4.0", BUILD_A);
     cbm_daemon_build_identity_t missing = version_test_identity("2.4.0", NULL);
@@ -401,8 +404,8 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     char current_data[VERSION_TEST_FILE_CAP];
     char rotated_data[VERSION_TEST_FILE_CAP];
     cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t first_requested = version_test_identity("2.4.0", BUILD_B);
-    cbm_daemon_build_identity_t second_requested = version_test_identity("2.5.0", BUILD_C);
+    cbm_daemon_build_identity_t first_requested = version_test_future("2.4.0", BUILD_B);
+    cbm_daemon_build_identity_t second_requested = version_test_future("2.5.0", BUILD_C);
     cbm_daemon_conflict_t first_conflict;
     cbm_daemon_conflict_t second_conflict;
     bool setup_ok = version_test_temp_dir(dir, "log") &&
@@ -415,7 +418,7 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     }
 
     ASSERT_EQ(version_test_compare(&active, &first_requested, &first_conflict),
-              CBM_DAEMON_HELLO_VERSION_CONFLICT);
+              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
     ASSERT_TRUE(cbm_daemon_conflict_log_append(path, &first_conflict, 4096));
     long first_size = version_test_file_size(path);
     ASSERT_GT(first_size, 0);
@@ -432,7 +435,7 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     /* The second complete record would cross this cap, so the old complete
      * generation moves to .1 and the new record becomes the active log. */
     ASSERT_EQ(version_test_compare(&active, &second_requested, &second_conflict),
-              CBM_DAEMON_HELLO_VERSION_CONFLICT);
+              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
     ASSERT_TRUE(cbm_daemon_conflict_log_append(path, &second_conflict, (size_t)first_size + 1));
     ASSERT_TRUE(version_test_read_file(path, current_data));
     ASSERT_TRUE(version_test_read_file(rotated, rotated_data));
@@ -449,6 +452,77 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     PASS();
 }
 
+/* Append one conflict to a fresh log and compare the whole record, with the
+ * timestamp digits cut out. */
+static bool version_test_record_is(const char *path, const cbm_daemon_conflict_t *conflict,
+                                   const char *expected) {
+    char data[VERSION_TEST_FILE_CAP];
+    char actual[VERSION_TEST_FILE_CAP];
+    (void)cbm_unlink(path);
+    if (!cbm_daemon_conflict_log_append(path, conflict, 4096) ||
+        !version_test_read_file(path, data)) {
+        return false;
+    }
+    char *digits = strstr(data, "\"timestamp_unix_s\":");
+    if (!digits) {
+        return false;
+    }
+    digits += strlen("\"timestamp_unix_s\":");
+    size_t count = strspn(digits, "0123456789");
+    if (count < 10) {
+        return false;
+    }
+    (void)snprintf(actual, sizeof(actual), "%.*s%s", (int)(digits - data), data, digits + count);
+    return strcmp(actual, expected) == 0;
+}
+
+TEST(daemon_conflict_log_record_is_byte_exact) {
+    char dir[VERSION_TEST_PATH_CAP] = {0};
+    char path[VERSION_TEST_PATH_CAP] = {0};
+    if (!version_test_temp_dir(dir, "record") ||
+        !version_test_child_path(path, dir, "daemon.log")) {
+        version_test_cleanup(dir, path, NULL, NULL);
+        FAIL("could not create isolated daemon-log directory");
+    }
+    cbm_daemon_conflict_t conflict = {.status = CBM_DAEMON_HELLO_CACHE_CONFLICT};
+    (void)snprintf(conflict.active_version, sizeof(conflict.active_version), "2.3.1");
+    (void)snprintf(conflict.requested_version, sizeof(conflict.requested_version), "2 \"q\" \\");
+    memcpy(conflict.active_build_fingerprint, BUILD_A, sizeof(BUILD_A));
+    memcpy(conflict.requested_build_fingerprint, BUILD_B, sizeof(BUILD_B));
+    memcpy(conflict.active_cache_fingerprint, BUILD_C, sizeof(BUILD_C));
+    memcpy(conflict.requested_cache_fingerprint, BUILD_A, sizeof(BUILD_A));
+    char expected[VERSION_TEST_FILE_CAP];
+    (void)snprintf(expected, sizeof(expected),
+                   "{\"event\":\"daemon.version_conflict\",\"timestamp_unix_s\":,"
+                   "\"reason\":\"cache_root\",\"active_cache\":\"%s\",\"requested_cache\":\"%s\","
+                   "\"active_version\":\"2.3.1\",\"active_build\":\"%s\","
+                   "\"requested_version\":\"2 \\\"q\\\" \\\\\",\"requested_build\":\"%s\"}\n",
+                   BUILD_C, BUILD_A, BUILD_A, BUILD_B);
+    ASSERT_TRUE(version_test_record_is(path, &conflict, expected));
+
+    conflict.status = CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT;
+    (void)snprintf(expected, sizeof(expected),
+                   "{\"event\":\"daemon.version_conflict\",\"timestamp_unix_s\":,"
+                   "\"reason\":\"protocol_abi\","
+                   "\"active_version\":\"2.3.1\",\"active_build\":\"%s\","
+                   "\"requested_version\":\"2 \\\"q\\\" \\\\\",\"requested_build\":\"%s\"}\n",
+                   BUILD_A, BUILD_B);
+    ASSERT_TRUE(version_test_record_is(path, &conflict, expected));
+
+    /* Unprintable text, a zero cap and a torn last line are all refused. */
+    long complete = version_test_file_size(path);
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 0));
+    conflict.active_version[0] = '\n';
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
+    conflict.active_version[0] = '2';
+    ASSERT_EQ(version_test_file_size(path), complete);
+    ASSERT_TRUE(version_test_write_file(path, "{\"torn\":"));
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
+
+    version_test_cleanup(dir, path, NULL, NULL);
+    PASS();
+}
+
 TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar) {
     enum { ROTATION_CAP = 4096, PADDED_LOG_SIZE = 4000 };
     char dir[VERSION_TEST_PATH_CAP] = {0};
@@ -457,9 +531,9 @@ TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar) {
     char padded[PADDED_LOG_SIZE + 1];
     char current_data[VERSION_TEST_FILE_CAP] = {0};
     cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t seed_requested = version_test_identity("2.4.0", BUILD_B);
-    cbm_daemon_build_identity_t first_requested = version_test_identity("2.5.0", BUILD_B);
-    cbm_daemon_build_identity_t second_requested = version_test_identity("2.6.0", BUILD_C);
+    cbm_daemon_build_identity_t seed_requested = version_test_future("2.4.0", BUILD_B);
+    cbm_daemon_build_identity_t first_requested = version_test_future("2.5.0", BUILD_B);
+    cbm_daemon_build_identity_t second_requested = version_test_future("2.6.0", BUILD_C);
     cbm_daemon_conflict_t seed_conflict;
     cbm_daemon_conflict_t first_conflict;
     cbm_daemon_conflict_t second_conflict;
@@ -475,11 +549,11 @@ TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar) {
                     version_test_child_path(path, dir, "daemon.log") &&
                     version_test_child_path(rotated, dir, "daemon.log.1") &&
                     version_test_compare(&active, &seed_requested, &seed_conflict) ==
-                        CBM_DAEMON_HELLO_VERSION_CONFLICT &&
+                        CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT &&
                     version_test_compare(&active, &first_requested, &first_conflict) ==
-                        CBM_DAEMON_HELLO_VERSION_CONFLICT &&
+                        CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT &&
                     version_test_compare(&active, &second_requested, &second_conflict) ==
-                        CBM_DAEMON_HELLO_VERSION_CONFLICT &&
+                        CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT &&
                     cbm_daemon_conflict_log_append(path, &seed_conflict, 8192);
     memset(padded, 'x', PADDED_LOG_SIZE);
     padded[PADDED_LOG_SIZE - 1] = '\n';
@@ -535,7 +609,7 @@ TEST(daemon_conflict_log_rejects_symlink_destination) {
     char victim[VERSION_TEST_PATH_CAP] = {0};
     char victim_data[VERSION_TEST_FILE_CAP];
     cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t requested = version_test_identity("2.4.0", BUILD_B);
+    cbm_daemon_build_identity_t requested = version_test_future("2.4.0", BUILD_B);
     cbm_daemon_conflict_t conflict;
     bool setup_ok = version_test_temp_dir(dir, "log-link") &&
                     version_test_child_path(path, dir, "daemon.log") &&
@@ -564,7 +638,7 @@ TEST(daemon_conflict_log_rejects_symlink_destination) {
     }
 
     ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_VERSION_CONFLICT);
+              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
     ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
     ASSERT_TRUE(version_test_read_file(victim, victim_data));
     ASSERT_STR_EQ(victim_data, "must-remain-unchanged");
@@ -580,7 +654,7 @@ TEST(daemon_conflict_log_rejects_symlink_sidecar) {
     char victim[VERSION_TEST_PATH_CAP] = {0};
     char victim_data[VERSION_TEST_FILE_CAP];
     cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t requested = version_test_identity("2.4.0", BUILD_B);
+    cbm_daemon_build_identity_t requested = version_test_future("2.4.0", BUILD_B);
     cbm_daemon_conflict_t conflict;
     bool setup_ok = version_test_temp_dir(dir, "log-lock-link") &&
                     version_test_child_path(path, dir, "daemon.log") &&
@@ -594,7 +668,7 @@ TEST(daemon_conflict_log_rejects_symlink_sidecar) {
     }
 
     ASSERT_EQ(version_test_compare(&active, &requested, &conflict),
-              CBM_DAEMON_HELLO_VERSION_CONFLICT);
+              CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT);
     ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
     ASSERT_TRUE(version_test_read_file(victim, victim_data));
     ASSERT_STR_EQ(victim_data, "must-remain-unchanged");
@@ -606,16 +680,17 @@ TEST(daemon_conflict_log_rejects_symlink_sidecar) {
 SUITE(daemon_version) {
     RUN_TEST(daemon_rendezvous_key_is_stable_and_version_independent);
     RUN_TEST(daemon_build_fingerprint_hashes_exact_executable_bytes);
-    RUN_TEST(daemon_hello_accepts_only_the_exact_active_build_identity);
-    RUN_TEST(daemon_hello_version_conflict_exposes_active_and_requested_builds);
+    RUN_TEST(daemon_hello_accepts_every_build_of_the_protocol);
+    RUN_TEST(daemon_hello_protocol_conflict_names_both_versions_and_the_fix);
+    RUN_TEST(daemon_hello_refuses_another_known_cache);
     RUN_TEST(daemon_conflict_remedy_names_session_managed_daemon_and_its_sessions);
     RUN_TEST(daemon_conflict_remedy_names_permanent_daemon_and_truncated_session_list);
     RUN_TEST(daemon_conflict_remedy_reports_a_stopping_daemon);
     RUN_TEST(daemon_conflict_remedy_without_status_points_at_daemon_status);
     RUN_TEST(daemon_conflict_remedy_fails_closed_when_truncated);
-    RUN_TEST(daemon_hello_rejects_each_abi_mismatch);
     RUN_TEST(daemon_hello_fails_closed_without_an_exact_build_fingerprint);
     RUN_TEST(daemon_conflict_log_is_durable_private_and_rotates);
+    RUN_TEST(daemon_conflict_log_record_is_byte_exact);
     RUN_TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar);
     RUN_TEST(daemon_conflict_log_rejects_symlink_destination);
     RUN_TEST(daemon_conflict_log_rejects_symlink_sidecar);
