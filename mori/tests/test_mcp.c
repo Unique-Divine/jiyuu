@@ -1787,7 +1787,7 @@ TEST(mcp_ingest_traces_items_disallow_additional_properties_issue731) {
 
 /* Guard for PR #560 (schema enum): the get_architecture aspects items schema
  * must carry an enum of the valid tokens — including the new "overview" —
- * mirroring VALID_ASPECTS in mcp.c. Parsed structurally like
+ * mirroring VALID_ASPECTS in architecture/mod.rs. Parsed structurally like
  * mcp_ingest_traces_items_disallow_additional_properties_issue731. */
 TEST(mcp_get_architecture_aspects_schema_enum_pr560) {
     char *json = cbm_mcp_tools_list();
@@ -11880,7 +11880,7 @@ TEST(tool_get_architecture_behavior_evidence_cache_isolation) {
     PASS();
 }
 
-/* Regression for #281: handle_get_architecture must actually call
+/* Regression for #281: get_architecture must actually call
  * cbm_store_get_architecture and surface its sections. Before the fix
  * only label/edge histograms were emitted regardless of which aspects
  * were requested. The store-side arch_entry_points query reads

@@ -18,7 +18,7 @@ bool mori_ipc_frame_header_decode(const uint8_t header[CBM_DAEMON_FRAME_HEADER_S
 
 /* Transfer callbacks borrow the connection through the synchronous call.
  * io_once returns bytes moved, 0 for timeout, -1 for EOF/error or -2 to
- * retry. Frame limits keep each length and byte count within int and DWORD.
+ * retry. Frame limits keep each length and byte count within int.
  * The native allocator owns payloads that cross the ABI back to C. */
 typedef struct {
     int (*io_once)(cbm_daemon_ipc_connection_t *, void *, size_t, uint64_t, bool writing);
@@ -43,7 +43,6 @@ int mori_ipc_receive(cbm_daemon_ipc_connection_t *connection, const mori_ipc_tra
                     uint64_t deadline, uint32_t max_length, bool after_failed_send,
                     mori_ipc_received_frame_t *out);
 
-#ifndef _WIN32
 typedef struct {
     uint64_t device;
     uint64_t inode;
@@ -56,5 +55,4 @@ bool mori_ipc_socket_record_encode(const uint8_t magic[8],
                                    const uint8_t *anchor, size_t anchor_length, uint8_t *out);
 bool mori_ipc_socket_record_decode(const uint8_t magic[8], const uint8_t *bytes,
                                    mori_ipc_socket_identity_t *identity_out, char *anchor_out);
-#endif
 #endif

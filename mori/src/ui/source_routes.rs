@@ -71,7 +71,7 @@ impl Route {
         let store = QueryStore::open_project(cache, &project)?;
         // SAFETY: the guard keeps the store open through this function.
         let source =
-            unsafe { Store::borrow(store.raw()) }.ok_or(self.failure())?;
+            unsafe { Store::borrow(store.as_ptr()) }.ok_or(self.failure())?;
         let name = project.to_bytes();
         let text = |key, max| query.lossy_text(key, max);
         let number = |text: &CStr| {

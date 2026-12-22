@@ -30,6 +30,14 @@ pub(super) const PROJECT_NOT_FOUND: HttpError =
 pub(super) const CANNOT_OPEN_STORE: HttpError =
     HttpError(500, "cannot open store");
 
+/// A status and the body that goes with it.
+pub(super) type Answer = (c_int, Vec<u8>);
+
+/// `message` as `{"error":"..."}`. It must need no JSON escaping.
+pub(super) fn error_answer(status: c_int, message: &str) -> Answer {
+    (status, format!(r#"{{"error":"{message}"}}"#).into_bytes())
+}
+
 /// The raw query string of a request, without the `?`.
 #[derive(Clone, Copy)]
 pub(super) struct Query<'a>(pub(super) &'a [u8]);
@@ -135,6 +143,11 @@ impl QueryStore {
             .map(Self)
     }
 
+    /// The open store, for C calls. It stays owned by this guard.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
     /// Open `<cache>/<project>.db` with the replies of `atlas_open_project`.
     pub(super) fn open_project(
         cache: &Path,
@@ -146,11 +159,6 @@ impl QueryStore {
             return Err(PROJECT_NOT_FOUND);
         }
         Self::open(&path).ok_or(CANNOT_OPEN_STORE)
-    }
-
-    /// The open store, for a producer that takes the C handle.
-    pub(super) fn raw(&self) -> *mut c_void {
-        self.0.as_ptr()
     }
 
     /// Run `read` in one transaction on the store's connection.
@@ -223,11 +231,20 @@ impl Responder {
         on_panic: HttpError,
         handler: impl FnOnce() -> Result<Vec<u8>, HttpError> + UnwindSafe,
     ) {
-        match panic::catch_unwind(handler).unwrap_or(Err(on_panic)) {
-            Ok(body) => self.send(200, &body),
-            Err(HttpError(status, message)) => self
-                .send(status, format!(r#"{{"error":"{message}"}}"#).as_bytes()),
-        }
+        let error = |HttpError(status, message)| error_answer(status, message);
+        self.answer(error(on_panic), || {
+            handler().map_or_else(error, |body| (200, body))
+        });
+    }
+
+    /// Send the status and body the handler picks, or `on_panic`.
+    pub(super) fn answer(
+        &self,
+        on_panic: Answer,
+        handler: impl FnOnce() -> Answer + UnwindSafe,
+    ) {
+        let (status, body) = panic::catch_unwind(handler).unwrap_or(on_panic);
+        self.send(status, &body);
     }
 
     fn send(&self, status: c_int, body: &[u8]) {

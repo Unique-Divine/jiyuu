@@ -1,5 +1,6 @@
 //! Rust implementations and registration for the C graph engine.
 
+#[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;
 
@@ -255,6 +256,20 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity.rs"]
+mod ui_activity;
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity_ffi.rs"]
+mod ui_activity_ffi;
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/activity_replies_test.rs"]
+mod ui_activity_replies_test;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/config.rs"]
+mod ui_config;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/atlas.rs"]
 mod ui_atlas;
 
@@ -287,6 +302,26 @@ mod ui_http_host;
 mod ui_http_transport;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout.rs"]
+mod ui_layout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_ffi.rs"]
+mod ui_layout_ffi;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_handler.rs"]
+mod ui_layout_handler;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_regions.rs"]
+mod ui_layout_regions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/logs.rs"]
+mod ui_logs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/source_routes.rs"]
 mod ui_source_routes;
 
@@ -314,15 +349,21 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/job_recovery/mod.rs"]
 mod job_recovery;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/named_watch.rs"]
+mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/repair_recovery.rs"]
+mod repair_recovery;
 #[cfg(any(feature = "native-engine-abi", test))]
 mod watcher;
 
@@ -1349,11 +1390,20 @@ mod entry;
 #[cfg(feature = "c-backend")]
 pub use entry::process::invocation;
 #[cfg(feature = "native-engine-abi")]
+#[path = "mcp/architecture/mod.rs"]
+mod architecture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/compare_graphs.rs"]
+mod compare_graphs;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/graph_tools_recorded_test.rs"]
+mod graph_tools_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
@@ -1363,6 +1413,9 @@ mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/request.rs"]
+mod request;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/settings/mod.rs"]
 mod settings;

@@ -2,7 +2,9 @@
 default_suites := (
     "extraction_imports edge_imports grammar_imports" +
     " edge_types_probe lang_contract cross_repo extraction graph_buffer pipeline yaml language" +
-    " doclinks doc_links_pdf watcher daemon_ipc" +
+    " doclinks doc_links_pdf watcher" +
+    " daemon daemon_application daemon_runtime daemon_frontend daemon_bootstrap" +
+    " daemon_ipc daemon_version version_cohort project_lock" +
     " store_graph_digest pipeline_frozen httpd ui ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +
     " configlink config_passes" +

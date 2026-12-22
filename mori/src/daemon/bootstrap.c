@@ -18,15 +18,6 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include "foundation/subprocess.h"
-#include "foundation/win_utf8.h"
-#include <windows.h>
-#else
-#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -37,7 +28,6 @@
 #include <pthread.h>
 #include <spawn.h>
 extern char **environ;
-#endif
 #endif
 
 enum {
@@ -58,14 +48,11 @@ bool cbm_daemon_process_role_requires_client(cbm_daemon_process_role_t role) {
     return role == CBM_DAEMON_PROCESS_MCP_CLIENT || role == CBM_DAEMON_PROCESS_HOOK_CLIENT;
 }
 
-/* #1574/#1621: the rendezvous directory is created under %LOCALAPPDATA%
- * (Windows) or /tmp — /private/tmp on macOS — and that ancestry is not always
- * acceptable to the private-directory walk. A profile that carries a
- * mutation-granting ACE for an untrusted identity (an AppContainer capability
- * SID, for instance) fails it, and the binary then cannot start at all: every
- * command needs this endpoint, `config list` included, so the operator cannot
- * even reconfigure their way out. The only relocation hook was
- * CBM_TEST_DAEMON_RUNTIME_PARENT, compiled out unless CBM_ENABLE_TEST_SEAMS is
+/* #1574/#1621: the rendezvous directory is created under /tmp — /private/tmp on macOS — and that
+ * ancestry is not always acceptable to the private-directory walk. An ancestor another user can
+ * change fails it, and the binary then cannot start at all: every command needs this endpoint,
+ * `config list` included, so the operator cannot even reconfigure their way out. The only
+ * relocation hook was CBM_TEST_DAEMON_RUNTIME_PARENT, compiled out unless CBM_ENABLE_TEST_SEAMS is
  * defined, so a test build started while the shipped build did not. CBM_CACHE_DIR
  * does not help either — it moves the cache, never the rendezvous.
  *
@@ -162,12 +149,7 @@ static _Noreturn void bootstrap_cleanup_fail_stop(const char *component) {
                   "terminating so the OS releases retained claims\n",
                   component ? component : "unknown");
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
 static const char BOOTSTRAP_START_FAILURE_LOG_NAME[] = "cbm-daemon.start-failures.log";
@@ -201,11 +183,7 @@ static void bootstrap_record_field(char *out, size_t capacity, const char *value
 }
 
 static uint64_t bootstrap_current_pid(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 bool cbm_daemon_bootstrap_start_failure_record(const char *log_directory,
@@ -284,7 +262,6 @@ static FILE *bootstrap_start_failure_open(const char *log_directory, int *status
         *status_out = -1;
         return NULL;
     }
-#ifndef _WIN32
     struct stat status;
     if (lstat(path, &status) != 0) {
         *status_out = errno == ENOENT ? 0 : -1;
@@ -294,7 +271,6 @@ static FILE *bootstrap_start_failure_open(const char *log_directory, int *status
         *status_out = -1;
         return NULL;
     }
-#endif
     /* The directory is the trust boundary (owner-only, no symlinked
      * ancestry); the same validation guards cbm-daemon.log itself. */
     if (!cbm_daemon_ipc_private_directory_secure(log_directory)) {
@@ -680,7 +656,7 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
         result_out->daemon_spawned = true;
 
         /* Keep startup ownership only until the child becomes observable.
-         * Windows participant teardown reacquires the startup transition;
+         * Participant teardown reacquires the startup transition;
          * retaining it while probing an observable generation can deadlock the
          * bootstrap against a daemon that is trying to cleanly stand down. */
         do {
@@ -794,9 +770,7 @@ typedef struct bootstrap_production_cohort {
 
 typedef struct {
     bootstrap_production_cohort_t *cohort;
-#ifdef _WIN32
-    DWORD spawn_error;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     int spawn_error;
 #endif
 } bootstrap_production_context_t;
@@ -958,73 +932,7 @@ static bool bootstrap_production_handoff(void *context, cbm_daemon_bootstrap_loc
     return cbm_daemon_ipc_startup_lock_prepare_handoff((cbm_daemon_ipc_startup_lock_t *)lock);
 }
 
-#ifdef _WIN32
-static bool bootstrap_production_spawn(void *context,
-                                       const cbm_daemon_bootstrap_launch_spec_t *spec) {
-    bootstrap_production_context_t *production = context;
-    if (production) {
-        production->spawn_error = ERROR_SUCCESS;
-    }
-    if (!spec || !spec->detached || spec->inherit_standard_handles || spec->use_shell) {
-        if (production) {
-            production->spawn_error = ERROR_INVALID_PARAMETER;
-        }
-        return false;
-    }
-    char command_line[BOOTSTRAP_PATH_CAP * 2];
-    if (!cbm_build_win_cmdline(command_line, sizeof(command_line), spec->argv)) {
-        if (production) {
-            production->spawn_error = ERROR_INVALID_PARAMETER;
-        }
-        return false;
-    }
-    wchar_t *application = cbm_utf8_to_wide(spec->executable_path);
-    wchar_t *command = cbm_utf8_to_wide(command_line);
-    if (!application || !command) {
-        if (production) {
-            production->spawn_error = ERROR_NOT_ENOUGH_MEMORY;
-        }
-        free(application);
-        free(command);
-        return false;
-    }
-    STARTUPINFOW startup;
-    PROCESS_INFORMATION child;
-    ZeroMemory(&startup, sizeof(startup));
-    ZeroMemory(&child, sizeof(child));
-    startup.cb = sizeof(startup);
-    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
-    /* A managed frontend payload is intentionally contained in the permanent
-     * launcher's kill-on-close job. The account daemon outlives that one
-     * frontend and therefore uses breakaway when the containing job explicitly
-     * permits it. Do not request breakaway from an unrelated restrictive job:
-     * CreateProcess would fail and regress portable/package-manager payloads. */
-    BOOL in_job = FALSE;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_limits;
-    memset(&job_limits, 0, sizeof(job_limits));
-    if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job &&
-        QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &job_limits,
-                                  sizeof(job_limits), NULL) &&
-        (job_limits.BasicLimitInformation.LimitFlags &
-         (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) != 0) {
-        flags |= CREATE_BREAKAWAY_FROM_JOB;
-    }
-    BOOL created = CreateProcessW(application, command, NULL, NULL, FALSE, flags, NULL, NULL,
-                                  &startup, &child);
-    DWORD spawn_error = created ? ERROR_SUCCESS : GetLastError();
-    free(application);
-    free(command);
-    if (production) {
-        production->spawn_error = spawn_error;
-    }
-    if (!created) {
-        return false;
-    }
-    (void)CloseHandle(child.hThread);
-    (void)CloseHandle(child.hProcess);
-    return true;
-}
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 static bool bootstrap_darwin_spawn_state_init(posix_spawn_file_actions_t *actions,
                                               posix_spawnattr_t *attributes) {
     if (posix_spawn_file_actions_init(actions) != 0) {
@@ -1198,15 +1106,7 @@ static bool bootstrap_production_spawn(void *context,
 
 static void bootstrap_production_diagnostic(void *context, const char *message) {
     bootstrap_production_context_t *production = context;
-#ifdef _WIN32
-    if (production && production->spawn_error != ERROR_SUCCESS) {
-        (void)fprintf(stderr, "mori: %s (daemon launch error %lu)\n",
-                      message ? message : "daemon startup failed",
-                      (unsigned long)production->spawn_error);
-        (void)fflush(stderr);
-        return;
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (production && production->spawn_error != 0) {
         (void)fprintf(stderr, "mori: %s (daemon launch: %s)\n",
                       message ? message : "daemon startup failed",

@@ -20,11 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#ifndef _WIN32
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 enum {
     BOOTSTRAP_TEST_PATH_CAP = 1024,
@@ -896,7 +894,6 @@ TEST(daemon_bootstrap_darwin_launch_failure_is_synchronous) {
 }
 #endif
 
-#ifndef _WIN32
 enum { BOOTSTRAP_ENOSPC_MAX_CHILDREN = 16, BOOTSTRAP_ENOSPC_LOG_CAP = 65536 };
 
 typedef struct {
@@ -1164,7 +1161,6 @@ TEST(daemon_bootstrap_fails_fast_when_daemon_dies_at_publication) {
     bootstrap_endpoint_fixture_finish(&fixture);
     PASS();
 }
-#endif
 
 SUITE(daemon_bootstrap) {
     RUN_TEST(daemon_bootstrap_classifies_default_and_ui_as_mcp_clients);
@@ -1195,8 +1191,6 @@ SUITE(daemon_bootstrap) {
 #ifdef __APPLE__
     RUN_TEST(daemon_bootstrap_darwin_launch_failure_is_synchronous);
 #endif
-#ifndef _WIN32
     RUN_TEST(daemon_bootstrap_start_failure_record_round_trip);
     RUN_TEST(daemon_bootstrap_fails_fast_when_daemon_dies_at_publication);
-#endif
 }

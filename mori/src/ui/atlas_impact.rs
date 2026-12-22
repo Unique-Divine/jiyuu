@@ -1100,7 +1100,7 @@ impl Request {
     fn analyze(&self) -> Option<OtherText> {
         let store = QueryStore::open(cache_path(&self.db_path)?)?;
         // SAFETY: the guard keeps the store open through the analysis.
-        let borrowed = unsafe { Store::borrow(store.raw()) }?;
+        let borrowed = unsafe { Store::borrow(store.as_ptr()) }?;
         let selection = Selection {
             node_id: self.node_id,
             qualified_name: &self.qualified_name,

@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{mem, panic, ptr, slice};
 
-mod request;
+pub(crate) mod request;
 
 use rusqlite::ffi::{sqlite3, sqlite3_free, sqlite3_malloc64};
 use rusqlite::types::{ToSqlOutput, ValueRef};

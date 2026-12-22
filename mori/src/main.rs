@@ -39,14 +39,6 @@ mod path_verdict;
 mod trace_predecessor;
 
 #[cfg(any(feature = "c-backend", test))]
-#[path = "watcher/repair_recovery.rs"]
-mod repair_recovery;
-
-#[cfg(any(feature = "c-backend", test))]
-#[path = "watcher/named_watch.rs"]
-mod named_watch;
-
-#[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/initialize.rs"]
 mod initialize;
 

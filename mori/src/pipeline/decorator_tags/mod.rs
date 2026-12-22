@@ -11,7 +11,7 @@ use std::{
     ffi::{CStr, CString},
 };
 
-mod json;
+pub(crate) mod json;
 
 // Buffer and array limits of the C pass, kept for identical output.
 const DECORATOR_MAX: usize = 255;
