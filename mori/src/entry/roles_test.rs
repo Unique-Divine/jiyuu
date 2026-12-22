@@ -4,6 +4,19 @@ use std::time::{Duration, Instant};
 
 const CHILD: &str = "MORI_TEST_OLD_DAEMON";
 
+/// Reads back and closes a temporary file.
+unsafe fn written(file: *mut libc::FILE) -> String {
+    let mut bytes = vec![0; 4096];
+    // SAFETY: the caller passes an open stream and gives it up.
+    unsafe {
+        libc::rewind(file);
+        let count = libc::fread(bytes.as_mut_ptr().cast(), 1, bytes.len(), file);
+        libc::fclose(file);
+        bytes.truncate(count);
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
 /// Run by the test below in a process of its own, because a daemon owns
 /// process-wide state. The daemon is older and speaks another protocol.
 fn newer_client_meets_an_older_permanent_daemon() {
@@ -60,6 +73,17 @@ fn newer_client_meets_an_older_permanent_daemon() {
             };
             let mut result: BootstrapResult = std::mem::zeroed();
             let status = client_bootstrap(&config, &mut result);
+            let (out, err) = (libc::tmpfile(), libc::tmpfile());
+            assert!(!out.is_null() && !err.is_null());
+            let hook = Frontend {
+                endpoint: cbm_entry_daemon_endpoint_new(),
+                identity: client,
+                input: ptr::null_mut(),
+                out: Stream(out),
+                err: Stream(err),
+            }
+            .hook(ptr::null(), ptr::null());
+            let notice = [written(out), written(err)];
             let survived = daemon_accepts();
             STOP.store(1, Ordering::SeqCst);
             assert_eq!(running.join().unwrap(), 0);
@@ -67,9 +91,12 @@ fn newer_client_meets_an_older_permanent_daemon() {
             assert!(survived, "the daemon was stopped by a newer client");
             assert_eq!(status, 3);
             assert!(result.client.is_null());
+            assert_eq!(hook, 0);
+            assert!(notice[0].contains("systemMessage"), "{notice:?}");
             let message = String::from_utf8_lossy(c_bytes(&result.message));
             for part in ["0.14.8", "0.14.6", "`mori daemon stop`"] {
                 assert!(message.contains(part), "{part} not in {message}");
+                assert!(notice[1].contains(part), "{part} not in {notice:?}");
             }
         });
         cbm_entry_daemon_endpoint_free(endpoint);

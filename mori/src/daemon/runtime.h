@@ -77,7 +77,7 @@ typedef enum {
      * is sent: the client's receive path is already interrupted. */
     CBM_DAEMON_RUNTIME_OP_CLOSE_INTENT = 9,
     /* `daemon status` observability probe. Like ACTIVATION_SHUTDOWN this is a
-     * one-shot authenticated first frame — no cohort, no HELLO, no admission —
+     * one-shot authenticated first frame — no HELLO, no admission —
      * so it works across build skew, which is exactly when status matters. */
     CBM_DAEMON_RUNTIME_OP_STATUS = 10,
     /* `daemon stop`. Same authentication shape as STATUS. Refuses while
@@ -272,7 +272,7 @@ typedef struct {
     uint32_t client_pids[CBM_DAEMON_CONTROL_CLIENT_CAP];
 } cbm_daemon_runtime_stop_result_t;
 
-/* One-shot authenticated status probe (no cohort, no HELLO, no admission).
+/* One-shot authenticated status probe (no HELLO, no admission).
  * Works across build skew. A true return means a valid response arrived. */
 bool cbm_daemon_runtime_request_status(const cbm_daemon_ipc_endpoint_t *endpoint,
                                        const cbm_daemon_build_identity_t *identity,
@@ -433,7 +433,7 @@ void cbm_daemon_runtime_set_abandoned_request_join_timeout_for_testing(uint32_t 
 void cbm_daemon_runtime_set_containment_hook_for_testing(
     cbm_daemon_runtime_containment_hook_t hook);
 /* Cold-storm ephemeral-linger seam (2026-09). Overrides the bounded linger
- * window the last-committed-client retirement grants while cohort participants
+ * window the last-committed-client retirement grants while other clients
  * are mid-bootstrap, so a test drives both the linger and its expiry backstop
  * in test time. UINT32_MAX restores the production constant; any other value
  * (0 = expire immediately) overrides. Process-global; reset it after use. */
