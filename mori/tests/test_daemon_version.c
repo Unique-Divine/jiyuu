@@ -208,6 +208,9 @@ TEST(daemon_rendezvous_key_is_stable_and_version_independent) {
     ASSERT_TRUE(cbm_daemon_rendezvous_key(after_upgrade));
 
     ASSERT_STR_EQ(first, after_upgrade);
+    /* Installed builds meet at this name, so it may never change. */
+    ASSERT_STR_EQ(first, "c888acc3ae367a1e");
+    ASSERT_FALSE(cbm_daemon_rendezvous_key(NULL));
     PASS();
 }
 
@@ -235,6 +238,11 @@ TEST(daemon_build_fingerprint_hashes_exact_executable_bytes) {
     ASSERT_TRUE(version_test_is_sha256(second));
     ASSERT_STR_EQ(first, repeated);
     ASSERT_STR_NEQ(first, second);
+    ASSERT_STR_EQ(first, "d991bef01d00b711a1616d0cb2cfddbd85a979f809be05db7ea6ba3d16585f7f");
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file(dir, repeated));
+    ASSERT_STR_EQ(repeated, "");
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file("", repeated));
+    ASSERT_FALSE(cbm_daemon_build_fingerprint_file(NULL, repeated));
 
     version_test_cleanup(dir, first_path, second_path, NULL);
     PASS();
@@ -449,6 +457,77 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     PASS();
 }
 
+/* Append one conflict to a fresh log and compare the whole record, with the
+ * timestamp digits cut out. */
+static bool version_test_record_is(const char *path, const cbm_daemon_conflict_t *conflict,
+                                   const char *expected) {
+    char data[VERSION_TEST_FILE_CAP];
+    char actual[VERSION_TEST_FILE_CAP];
+    (void)cbm_unlink(path);
+    if (!cbm_daemon_conflict_log_append(path, conflict, 4096) ||
+        !version_test_read_file(path, data)) {
+        return false;
+    }
+    char *digits = strstr(data, "\"timestamp_unix_s\":");
+    if (!digits) {
+        return false;
+    }
+    digits += strlen("\"timestamp_unix_s\":");
+    size_t count = strspn(digits, "0123456789");
+    if (count < 10) {
+        return false;
+    }
+    (void)snprintf(actual, sizeof(actual), "%.*s%s", (int)(digits - data), data, digits + count);
+    return strcmp(actual, expected) == 0;
+}
+
+TEST(daemon_conflict_log_record_is_byte_exact) {
+    char dir[VERSION_TEST_PATH_CAP] = {0};
+    char path[VERSION_TEST_PATH_CAP] = {0};
+    if (!version_test_temp_dir(dir, "record") ||
+        !version_test_child_path(path, dir, "daemon.log")) {
+        version_test_cleanup(dir, path, NULL, NULL);
+        FAIL("could not create isolated daemon-log directory");
+    }
+    cbm_daemon_conflict_t conflict = {.status = CBM_DAEMON_HELLO_CACHE_CONFLICT};
+    (void)snprintf(conflict.active_version, sizeof(conflict.active_version), "2.3.1");
+    (void)snprintf(conflict.requested_version, sizeof(conflict.requested_version), "2 \"q\" \\");
+    memcpy(conflict.active_build_fingerprint, BUILD_A, sizeof(BUILD_A));
+    memcpy(conflict.requested_build_fingerprint, BUILD_B, sizeof(BUILD_B));
+    memcpy(conflict.active_cache_fingerprint, BUILD_C, sizeof(BUILD_C));
+    memcpy(conflict.requested_cache_fingerprint, BUILD_A, sizeof(BUILD_A));
+    char expected[VERSION_TEST_FILE_CAP];
+    (void)snprintf(expected, sizeof(expected),
+                   "{\"event\":\"daemon.version_conflict\",\"timestamp_unix_s\":,"
+                   "\"reason\":\"cache_root\",\"active_cache\":\"%s\",\"requested_cache\":\"%s\","
+                   "\"active_version\":\"2.3.1\",\"active_build\":\"%s\","
+                   "\"requested_version\":\"2 \\\"q\\\" \\\\\",\"requested_build\":\"%s\"}\n",
+                   BUILD_C, BUILD_A, BUILD_A, BUILD_B);
+    ASSERT_TRUE(version_test_record_is(path, &conflict, expected));
+
+    conflict.status = CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT;
+    (void)snprintf(expected, sizeof(expected),
+                   "{\"event\":\"daemon.version_conflict\",\"timestamp_unix_s\":,"
+                   "\"reason\":\"protocol_abi\","
+                   "\"active_version\":\"2.3.1\",\"active_build\":\"%s\","
+                   "\"requested_version\":\"2 \\\"q\\\" \\\\\",\"requested_build\":\"%s\"}\n",
+                   BUILD_A, BUILD_B);
+    ASSERT_TRUE(version_test_record_is(path, &conflict, expected));
+
+    /* Unprintable text, a zero cap and a torn last line are all refused. */
+    long complete = version_test_file_size(path);
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 0));
+    conflict.active_version[0] = '\n';
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
+    conflict.active_version[0] = '2';
+    ASSERT_EQ(version_test_file_size(path), complete);
+    ASSERT_TRUE(version_test_write_file(path, "{\"torn\":"));
+    ASSERT_FALSE(cbm_daemon_conflict_log_append(path, &conflict, 4096));
+
+    version_test_cleanup(dir, path, NULL, NULL);
+    PASS();
+}
+
 TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar) {
     enum { ROTATION_CAP = 4096, PADDED_LOG_SIZE = 4000 };
     char dir[VERSION_TEST_PATH_CAP] = {0};
@@ -616,6 +695,7 @@ SUITE(daemon_version) {
     RUN_TEST(daemon_hello_rejects_each_abi_mismatch);
     RUN_TEST(daemon_hello_fails_closed_without_an_exact_build_fingerprint);
     RUN_TEST(daemon_conflict_log_is_durable_private_and_rotates);
+    RUN_TEST(daemon_conflict_log_record_is_byte_exact);
     RUN_TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar);
     RUN_TEST(daemon_conflict_log_rejects_symlink_destination);
     RUN_TEST(daemon_conflict_log_rejects_symlink_sidecar);
