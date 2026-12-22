@@ -1,0 +1,556 @@
+GET /api/metrics?project=demo
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":24,"dead":14,"tested_symbols":1,"similar_edges":1,"missed_files":2,"exported":2,"documented_exported":1,"avg_complexity":6.083333333333333,"files":17},"certainty":{"calls":17,"call_reference":1,"usage":1},"complexity_hist":[5,14,2,2,0,1],"lines_hist":[20,1,1,1,1],"top_complex":[{"qn":"demo.run","name":"run","file":"src/core.c","value":60},{"qn":"demo.main","name":"main","file":"src/app.py","value":12},{"qn":"demo.slow","name":"slow","file":"src/core.c","value":11},{"qn":"demo.render","name":"render","file":"web/ui.ts","value":10},{"qn":"demo.fast","name":"fast","file":"src/core.c","value":6},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen31","name":"gen31","file":"gen/file31.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":4},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":4}],"top_cognitive":[{"qn":"demo.main","name":"main","file":"src/app.py","value":21},{"qn":"demo.gen20","name":"gen20","file":"gen/file20.txt","value":5},{"qn":"demo.gen21","name":"gen21","file":"gen/file21.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":5},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen24","name":"gen24","file":"gen/file24.txt","value":5},{"qn":"demo.gen25","name":"gen25","file":"gen/file25.txt","value":5},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen28","name":"gen28","file":"gen/file28.txt","value":5}],"top_long":[{"qn":"demo.run","name":"run","file":"src/core.c","value":130},{"qn":"demo.dead<&\">","name":"dead<&\">","file":"src/util.py","value":61},{"qn":"demo.paint","name":"paint","file":"web/ui.ts","value":31},{"qn":"demo.main","name":"main","file":"src/app.py","value":16},{"qn":"demo.start","name":"start","file":"src/app.py","value":2},{"qn":"demo.stop","name":"stop","file":"src/app.py","value":2}],"top_churn":[{"file":"src/crowd.py","value":11},{"file":"src/app.py","value":4},{"file":"src/util.py","value":3},{"file":"web/ui.ts","value":2},{"file":"src/core.c","value":1},{"file":"src/side.py","value":1},{"file":"gen/file00.txt","value":1},{"file":"gen/file01.txt","value":1},{"file":"gen/file02.txt","value":1},{"file":"gen/file03.txt","value":1}],"top_churn_complex":[{"file":"src/core.c","value":60,"commits":1},{"file":"src/app.py","value":48,"commits":4},{"file":"web/ui.ts","value":20,"commits":2}],"churn_available":true,"churn_total_commits":60,"churn_total_files":44,"history":[]}
+
+GET /api/metrics?project=demo
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":24,"dead":14,"tested_symbols":1,"similar_edges":1,"missed_files":2,"exported":2,"documented_exported":1,"avg_complexity":6.083333333333333,"files":17},"certainty":{"calls":17,"call_reference":1,"usage":1},"complexity_hist":[5,14,2,2,0,1],"lines_hist":[20,1,1,1,1],"top_complex":[{"qn":"demo.run","name":"run","file":"src/core.c","value":60},{"qn":"demo.main","name":"main","file":"src/app.py","value":12},{"qn":"demo.slow","name":"slow","file":"src/core.c","value":11},{"qn":"demo.render","name":"render","file":"web/ui.ts","value":10},{"qn":"demo.fast","name":"fast","file":"src/core.c","value":6},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen31","name":"gen31","file":"gen/file31.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":4},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":4}],"top_cognitive":[{"qn":"demo.main","name":"main","file":"src/app.py","value":21},{"qn":"demo.gen20","name":"gen20","file":"gen/file20.txt","value":5},{"qn":"demo.gen21","name":"gen21","file":"gen/file21.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":5},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen24","name":"gen24","file":"gen/file24.txt","value":5},{"qn":"demo.gen25","name":"gen25","file":"gen/file25.txt","value":5},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen28","name":"gen28","file":"gen/file28.txt","value":5}],"top_long":[{"qn":"demo.run","name":"run","file":"src/core.c","value":130},{"qn":"demo.dead<&\">","name":"dead<&\">","file":"src/util.py","value":61},{"qn":"demo.paint","name":"paint","file":"web/ui.ts","value":31},{"qn":"demo.main","name":"main","file":"src/app.py","value":16},{"qn":"demo.start","name":"start","file":"src/app.py","value":2},{"qn":"demo.stop","name":"stop","file":"src/app.py","value":2}],"top_churn":[{"file":"src/crowd.py","value":11},{"file":"src/app.py","value":4},{"file":"src/util.py","value":3},{"file":"web/ui.ts","value":2},{"file":"src/core.c","value":1},{"file":"src/side.py","value":1},{"file":"gen/file00.txt","value":1},{"file":"gen/file01.txt","value":1},{"file":"gen/file02.txt","value":1},{"file":"gen/file03.txt","value":1}],"top_churn_complex":[{"file":"src/core.c","value":60,"commits":1},{"file":"src/app.py","value":48,"commits":4},{"file":"web/ui.ts","value":20,"commits":2}],"churn_available":true,"churn_total_commits":60,"churn_total_files":44,"history":[]}
+
+GET /api/metrics/alias?x=1&project=demo
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":24,"dead":14,"tested_symbols":1,"similar_edges":1,"missed_files":2,"exported":2,"documented_exported":1,"avg_complexity":6.083333333333333,"files":17},"certainty":{"calls":17,"call_reference":1,"usage":1},"complexity_hist":[5,14,2,2,0,1],"lines_hist":[20,1,1,1,1],"top_complex":[{"qn":"demo.run","name":"run","file":"src/core.c","value":60},{"qn":"demo.main","name":"main","file":"src/app.py","value":12},{"qn":"demo.slow","name":"slow","file":"src/core.c","value":11},{"qn":"demo.render","name":"render","file":"web/ui.ts","value":10},{"qn":"demo.fast","name":"fast","file":"src/core.c","value":6},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen31","name":"gen31","file":"gen/file31.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":4},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":4}],"top_cognitive":[{"qn":"demo.main","name":"main","file":"src/app.py","value":21},{"qn":"demo.gen20","name":"gen20","file":"gen/file20.txt","value":5},{"qn":"demo.gen21","name":"gen21","file":"gen/file21.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":5},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen24","name":"gen24","file":"gen/file24.txt","value":5},{"qn":"demo.gen25","name":"gen25","file":"gen/file25.txt","value":5},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen28","name":"gen28","file":"gen/file28.txt","value":5}],"top_long":[{"qn":"demo.run","name":"run","file":"src/core.c","value":130},{"qn":"demo.dead<&\">","name":"dead<&\">","file":"src/util.py","value":61},{"qn":"demo.paint","name":"paint","file":"web/ui.ts","value":31},{"qn":"demo.main","name":"main","file":"src/app.py","value":16},{"qn":"demo.start","name":"start","file":"src/app.py","value":2},{"qn":"demo.stop","name":"stop","file":"src/app.py","value":2}],"top_churn":[{"file":"src/crowd.py","value":11},{"file":"src/app.py","value":4},{"file":"src/util.py","value":3},{"file":"web/ui.ts","value":2},{"file":"src/core.c","value":1},{"file":"src/side.py","value":1},{"file":"gen/file00.txt","value":1},{"file":"gen/file01.txt","value":1},{"file":"gen/file02.txt","value":1},{"file":"gen/file03.txt","value":1}],"top_churn_complex":[{"file":"src/core.c","value":60,"commits":1},{"file":"src/app.py","value":48,"commits":4},{"file":"web/ui.ts","value":20,"commits":2}],"churn_available":true,"churn_total_commits":60,"churn_total_files":44,"history":[]}
+
+GET /api/metrics?project=nogit
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":2,"dead":0,"tested_symbols":0,"similar_edges":0,"missed_files":0,"exported":0,"documented_exported":0,"avg_complexity":2.0,"files":2},"certainty":{"calls":1,"call_reference":0,"usage":0},"complexity_hist":[1,1,0,0,0,0],"lines_hist":[2,0,0,0,0],"top_complex":[{"qn":"b","name":"b","value":3}],"top_cognitive":[],"top_long":[],"top_churn":[],"top_churn_complex":[],"churn_available":false,"churn_total_commits":0,"churn_total_files":0,"history":[{"indexed_at":"old2"},{"indexed_at":"old3"},{"indexed_at":"old4"},{"indexed_at":"old5"},{"indexed_at":"old6"},{"indexed_at":"old7"},{"indexed_at":"old8"},{"indexed_at":"old9"},{"indexed_at":"old10"},{"indexed_at":"old11"},{"indexed_at":"old12"},{"indexed_at":"old13"},{"indexed_at":"old14"},{"indexed_at":"old15"},{"indexed_at":"old16"},{"indexed_at":"old17"},{"indexed_at":"old18"},{"indexed_at":"old19"},{"indexed_at":"old20"},{"indexed_at":"old21"},{"indexed_at":"old22"},{"indexed_at":"old23"},{"indexed_at":"old24"},{"indexed_at":"old25"},{"indexed_at":"old26"},{"indexed_at":"old27"},{"indexed_at":"old28"},{"indexed_at":"old29"},{"indexed_at":"old30"},{"indexed_at":"old31"},{"indexed_at":"old32"},{"indexed_at":"old33"},{"indexed_at":"old34"},{"indexed_at":"old35"},{"indexed_at":"old36"},{"indexed_at":"old37"},{"indexed_at":"old38"},{"indexed_at":"old39"},{"indexed_at":"old40"},{"indexed_at":"old41"},{"indexed_at":"old42"},{"indexed_at":"old43"},{"indexed_at":"old44"},{"indexed_at":"old45"},{"indexed_at":"old46"},{"indexed_at":"old47"},{"indexed_at":"old48"},{"indexed_at":"old49"},{"indexed_at":"old50"},{"indexed_at":"old51"},{"indexed_at":"old52"},{"indexed_at":"old53"},{"indexed_at":"old54"},{"indexed_at":"old55"},{"indexed_at":"old56"},{"indexed_at":"old57"},{"z":2.5,"a":[1,-2,null,true,"\u001B/"],"a":{"b":1000.0}},[0.1,12345678901234567890]]}
+
+GET /api/metrics?project=demo
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":24,"dead":14,"tested_symbols":1,"similar_edges":1,"missed_files":2,"exported":2,"documented_exported":1,"avg_complexity":6.083333333333333,"files":17},"certainty":{"calls":17,"call_reference":1,"usage":1},"complexity_hist":[5,14,2,2,0,1],"lines_hist":[20,1,1,1,1],"top_complex":[{"qn":"demo.run","name":"run","file":"src/core.c","value":60},{"qn":"demo.main","name":"main","file":"src/app.py","value":12},{"qn":"demo.slow","name":"slow","file":"src/core.c","value":11},{"qn":"demo.render","name":"render","file":"web/ui.ts","value":10},{"qn":"demo.fast","name":"fast","file":"src/core.c","value":6},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen31","name":"gen31","file":"gen/file31.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":4},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":4}],"top_cognitive":[{"qn":"demo.main","name":"main","file":"src/app.py","value":21},{"qn":"demo.gen20","name":"gen20","file":"gen/file20.txt","value":5},{"qn":"demo.gen21","name":"gen21","file":"gen/file21.txt","value":5},{"qn":"demo.gen22","name":"gen22","file":"gen/file22.txt","value":5},{"qn":"demo.gen23","name":"gen23","file":"gen/file23.txt","value":5},{"qn":"demo.gen24","name":"gen24","file":"gen/file24.txt","value":5},{"qn":"demo.gen25","name":"gen25","file":"gen/file25.txt","value":5},{"qn":"demo.gen26","name":"gen26","file":"gen/file26.txt","value":5},{"qn":"demo.gen27","name":"gen27","file":"gen/file27.txt","value":5},{"qn":"demo.gen28","name":"gen28","file":"gen/file28.txt","value":5}],"top_long":[{"qn":"demo.run","name":"run","file":"src/core.c","value":130},{"qn":"demo.dead<&\">","name":"dead<&\">","file":"src/util.py","value":61},{"qn":"demo.paint","name":"paint","file":"web/ui.ts","value":31},{"qn":"demo.main","name":"main","file":"src/app.py","value":16},{"qn":"demo.start","name":"start","file":"src/app.py","value":2},{"qn":"demo.stop","name":"stop","file":"src/app.py","value":2}],"top_churn":[{"file":"src/crowd.py","value":11},{"file":"src/app.py","value":4},{"file":"src/util.py","value":3},{"file":"web/ui.ts","value":2},{"file":"src/core.c","value":1},{"file":"src/side.py","value":1},{"file":"gen/file00.txt","value":1},{"file":"gen/file01.txt","value":1},{"file":"gen/file02.txt","value":1},{"file":"gen/file03.txt","value":1}],"top_churn_complex":[{"file":"src/core.c","value":60,"commits":1},{"file":"src/app.py","value":48,"commits":4},{"file":"web/ui.ts","value":20,"commits":2}],"churn_available":true,"churn_total_commits":60,"churn_total_files":44,"history":[{"indexed_at":"2026-01-02T03:04:05Z","callables":24,"dead":14,"avg_complexity":6.08,"tested":1,"usage_share":0.0526}]}
+
+GET /api/metrics?project=empty
+200 json
+{"generated_from":"2026-01-02T03:04:05Z","totals":{"callables":0,"dead":0,"tested_symbols":0,"similar_edges":0,"missed_files":0,"exported":0,"documented_exported":0,"avg_complexity":0.0,"files":0},"certainty":{"calls":0,"call_reference":0,"usage":0},"complexity_hist":[0,0,0,0,0,0],"lines_hist":[0,0,0,0,0],"top_complex":[],"top_cognitive":[],"top_long":[],"top_churn":[],"top_churn_complex":[],"churn_available":false,"churn_total_commits":0,"churn_total_files":0,"history":[]}
+
+GET /api/metrics
+400 json
+{"error":"missing project parameter"}
+
+GET /api/metrics?project
+400 json
+{"error":"missing project parameter"}
+
+GET /api/metrics?project=
+400 json
+{"error":"missing project parameter"}
+
+GET /api/metrics?project=demo%zz
+400 json
+{"error":"missing project parameter"}
+
+GET /api/metrics?project=absent
+404 json
+{"error":"project not found"}
+
+GET /api/metrics?project=..%2Fdemo
+404 json
+{"error":"project not found"}
+
+GET /api/metrics?project=notadb
+200 json
+{"generated_from":"","totals":{"callables":0,"dead":0,"tested_symbols":0,"similar_edges":0,"missed_files":0,"exported":0,"documented_exported":0,"avg_complexity":0.0,"files":0},"certainty":{"calls":0,"call_reference":0,"usage":0},"complexity_hist":[0,0,0,0,0,0],"lines_hist":[0,0,0,0,0],"top_complex":[],"top_cognitive":[],"top_long":[],"top_churn":[],"top_churn_complex":[],"churn_available":false,"churn_total_commits":0,"churn_total_files":0,"history":[]}
+
+GET /api/who?project=demo&file=src/app.py
+200 json
+{"window":"1y","available":true,"commits_1y":4,"people":[{"name":"Alice","commits_here":2,"files_repo_wide":6,"last_seen":<time-50>},{"name":"Bot","commits_here":1,"files_repo_wide":36,"last_seen":<time-70>},{"name":"Bob","commits_here":1,"files_repo_wide":3,"last_seen":<time-200>}],"people_total":3}
+
+GET /api/who?project=demo&file=src/crowd.py
+200 json
+{"window":"1y","available":true,"commits_1y":11,"people":[{"name":"Judy","commits_here":2,"files_repo_wide":1,"last_seen":<time-120>},{"name":"Erin","commits_here":1,"files_repo_wide":1},{"name":"Frank","commits_here":1,"files_repo_wide":1},{"name":"Dave","commits_here":1,"files_repo_wide":1},{"name":"Grace","commits_here":1,"files_repo_wide":1},{"name":"Ivan","commits_here":1,"files_repo_wide":1},{"name":"Mallory","commits_here":1,"files_repo_wide":1,"last_seen":<time-142>},{"name":"Carol","commits_here":1,"files_repo_wide":1}],"people_total":10}
+
+GET /api/who?project=demo&file=src/util.py
+200 json
+{"window":"1y","available":true,"commits_1y":3,"people":[{"name":"Alice","commits_here":2,"files_repo_wide":6,"last_seen":<time-100>},{"name":"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL","commits_here":1,"files_repo_wide":2,"last_seen":<time-90>}],"people_total":2}
+
+GET /api/who?project=demo&file=src/never.py
+200 json
+{"window":"1y","available":true,"commits_1y":0,"people":[],"people_total":0}
+
+GET /api/who?project=demo&file=src/app.py%zz
+200 json
+{"window":"1y","available":true,"commits_1y":4,"people":[{"name":"Alice","commits_here":2,"files_repo_wide":6,"last_seen":<time-50>},{"name":"Bot","commits_here":1,"files_repo_wide":36,"last_seen":<time-70>},{"name":"Bob","commits_here":1,"files_repo_wide":3,"last_seen":<time-200>}],"people_total":3}
+
+GET /api/who?project=demo&file=src/app.py%
+200 json
+{"window":"1y","available":true,"commits_1y":4,"people":[{"name":"Alice","commits_here":2,"files_repo_wide":6,"last_seen":<time-50>},{"name":"Bot","commits_here":1,"files_repo_wide":36,"last_seen":<time-70>},{"name":"Bob","commits_here":1,"files_repo_wide":3,"last_seen":<time-200>}],"people_total":3}
+
+GET /api/who?project=demo&file=src/app.py%00x
+400 json
+(rejected by the HTTP parser)
+
+GET /api/who?project=demo&file=%ff
+200 json
+{"window":"1y","available":true,"commits_1y":0,"people":[],"people_total":0}
+
+GET /api/who?project=demo
+400 json
+{"error":"missing file parameter"}
+
+GET /api/who?project=demo&file=
+400 json
+{"error":"missing file parameter"}
+
+GET /api/who?project=demo&file&file=src/app.py
+400 json
+{"error":"missing file parameter"}
+
+GET /api/who?project=demo&file={long}
+400 json
+{"error":"missing file parameter"}
+
+GET /api/who?project=nogit&file=src/app.py
+200 json
+{"window":"1y","available":false}
+
+GET /api/who?file=src/app.py
+400 json
+{"error":"missing project parameter"}
+
+GET /api/who?project=absent&file=src/app.py
+404 json
+{"error":"project not found"}
+
+GET /api/symbol-history?project=demo&file=src/app.py&start=1&end=4
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":true,"commits":[{"hash":"<short-700>","time":<time-700>,"author":"Old Hand","subject":"older than both windows"}],"truncated":false}
+
+GET /api/symbol-history?project=demo&file=src/util.py&start=1x&end=2%zz
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":true,"commits":[{"hash":"<short-300>","time":<time-300>,"author":"Alice","subject":"Add util for #42: \"quoted\" \\ back/slash"}],"truncated":false}
+
+GET /api/symbol-history?project=demo&file=src/crowd.py&start=1&end=40
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":true,"commits":[{"hash":"<short-120>","time":<time-120>,"author":"Judy","subject":"crowd again"},{"hash":"<short-141>","time":<time-141>,"author":"Zoë","subject":"crowd"},{"hash":"<short-142>","time":<time-142>,"author":"Mallory","subject":"crowd"},{"hash":"<short-143>","time":<time-143>,"author":"Judy","subject":"crowd"},{"hash":"<short-144>","time":<time-144>,"author":"Ivan","subject":"crowd"},{"hash":"<short-145>","time":<time-145>,"author":"Heidi","subject":"crowd"},{"hash":"<short-146>","time":<time-146>,"author":"Grace","subject":"crowd"},{"hash":"<short-147>","time":<time-147>,"author":"Frank","subject":"crowd"},{"hash":"<short-148>","time":<time-148>,"author":"Erin","subject":"crowd"},{"hash":"<short-149>","time":<time-149>,"author":"Dave","subject":"crowd"},{"hash":"<short-150>","time":<time-150>,"author":"Carol","subject":"crowd"}],"truncated":false}
+
+GET /api/symbol-history?project=demo&file=src/wide.py&start=1&end=2
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":true,"commits":[{"hash":"<short-80>","time":<time-80>,"author":"Alice","subject":"xéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"}],"truncated":false}
+
+GET /api/symbol-history?project=demo&file=src/app.py&start=0&end=4
+400 json
+{"error":"missing or invalid file/start/end"}
+
+GET /api/symbol-history?project=demo&file=src/app.py&start=5&end=4
+400 json
+{"error":"missing or invalid file/start/end"}
+
+GET /api/symbol-history?project=demo&file=src/app.py&start=1&end=10000001
+500 json
+{"error":"symbol history failed"}
+
+GET /api/symbol-history?project=demo&file=src/app.py&start=90000&end=90001
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":false,"commits":[],"truncated":false}
+
+GET /api/symbol-history?project=demo&file=src/app.py
+400 json
+{"error":"missing or invalid file/start/end"}
+
+GET /api/symbol-history?project=demo&start=1&end=2
+400 json
+{"error":"missing or invalid file/start/end"}
+
+GET /api/symbol-history?project=demo&file=../x&start=1&end=2
+200 json
+{"max_commits":12,"available":false}
+
+GET /api/symbol-history?project=demo&file=a%22b&start=1&end=2
+200 json
+{"max_commits":12,"available":false}
+
+GET /api/symbol-history?project=demo&file=gone.py&start=1&end=2
+200 json
+{"max_commits":12,"remote_url":"https://github.com/acme/demo","available":false,"commits":[],"truncated":false}
+
+GET /api/symbol-history?project=nogit&file=src/app.py&start=1&end=2
+200 json
+{"max_commits":12,"available":false,"commits":[],"truncated":false}
+
+GET /api/symbol-history?project=empty&file=src/app.py&start=1&end=2
+200 json
+{"max_commits":12,"available":false}
+
+GET /api/symbol-history
+400 json
+{"error":"missing project parameter"}
+
+GET /api/why?project=demo&id=3
+200 json
+{"symbol":{"id":3,"name":"start","file_path":"src/app.py"},"direction":"up","total":3,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":3,"guards":[]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":22,"guards":[]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","more":2,"line":20,"guards":[]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=2
+200 json
+{"symbol":{"id":2,"name":"main","file_path":"src/app.py"},"direction":"up","total":1,"entries":[{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","more":0,"guards":[],"guards_unavailable":true}],"guards_unavailable":1,"sources_readable":true}
+
+GET /api/why?project=demo&id=2&dir=down
+200 json
+{"symbol":{"id":2,"name":"main","file_path":"src/app.py"},"direction":"down","total":3,"entries":[{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","more":0,"line":3,"guards":[]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":6,"candidates":3,"guards":[{"kind":"if","cond":"mode > 2","negated":true}]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","more":2,"line":10,"guards":[{"kind":"if","cond":"mode > 2"}]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=4&dir=down%zz
+200 json
+{"symbol":{"id":4,"name":"stop","file_path":"src/app.py"},"direction":"down","total":2,"entries":[{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","more":0,"line":22,"guards":[]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":18,"guards":[{"kind":"loop"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=5&dir=downstream
+200 json
+{"symbol":{"id":5,"name":"step","file_path":"src/app.py"},"direction":"up","total":2,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":10,"guards":[{"kind":"if","cond":"mode > 2"}]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","more":2,"line":14,"guards":[{"kind":"loop"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=5&dir=up
+200 json
+{"symbol":{"id":5,"name":"step","file_path":"src/app.py"},"direction":"up","total":2,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":10,"guards":[{"kind":"if","cond":"mode > 2"}]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","more":2,"line":14,"guards":[{"kind":"loop"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=6&dir=down
+200 json
+{"symbol":{"id":6,"name":"run","file_path":"src/core.c"},"direction":"down","total":3,"entries":[{"id":7,"name":"fast","qualified_name":"demo.fast","file_path":"src/core.c","more":1,"line":5,"guards":[{"kind":"switch","cond":"mode"}]},{"id":8,"name":"slow","qualified_name":"demo.slow","file_path":"src/core.c","more":1,"line":12,"guards":[{"kind":"if","cond":"(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &…"}]},{"id":14,"name":"accent","qualified_name":"demo.accent","file_path":"src/core.c","more":0,"line":20,"guards":[{"kind":"if","cond":"(strcmp(s, \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"}]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=7&dir=up
+200 json
+{"symbol":{"id":7,"name":"fast","file_path":"src/core.c"},"direction":"up","total":2,"entries":[{"id":6,"name":"run","qualified_name":"demo.run","file_path":"src/core.c","more":0,"line":5,"guards":[{"kind":"switch","cond":"mode"}]},{"id":8,"name":"slow","qualified_name":"demo.slow","file_path":"src/core.c","more":2,"line":25,"guards":[]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=8&dir=down
+200 json
+{"symbol":{"id":8,"name":"slow","file_path":"src/core.c"},"direction":"down","total":1,"entries":[{"id":7,"name":"fast","qualified_name":"demo.fast","file_path":"src/core.c","more":1,"line":25,"guards":[]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=9
+200 json
+{"symbol":{"id":9,"name":"render","file_path":"web/ui.ts"},"direction":"up","total":2,"entries":[{"id":10,"name":"paint","qualified_name":"demo.paint","file_path":"web/ui.ts","more":2,"line":3,"guards":[]},{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","more":0,"line":999,"guards":[]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=9&dir=down
+200 json
+{"symbol":{"id":9,"name":"render","file_path":"web/ui.ts"},"direction":"down","total":1,"entries":[{"id":10,"name":"paint","qualified_name":"demo.paint","file_path":"web/ui.ts","more":2,"line":8,"guards":[{"kind":"loop"},{"kind":"if","cond":"row"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=10&dir=down
+200 json
+{"symbol":{"id":10,"name":"paint","file_path":"web/ui.ts"},"direction":"down","total":2,"entries":[{"id":9,"name":"render","qualified_name":"demo.render","file_path":"web/ui.ts","more":1,"line":3,"guards":[]},{"id":10,"name":"paint","qualified_name":"demo.paint","file_path":"web/ui.ts","more":2,"line":16,"guards":[{"kind":"catch"}]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=10&dir=up
+200 json
+{"symbol":{"id":10,"name":"paint","file_path":"web/ui.ts"},"direction":"up","total":2,"entries":[{"id":9,"name":"render","qualified_name":"demo.render","file_path":"web/ui.ts","more":2,"line":8,"guards":[{"kind":"loop"},{"kind":"if","cond":"row"}],"loop":true},{"id":10,"name":"paint","qualified_name":"demo.paint","file_path":"web/ui.ts","more":2,"line":16,"guards":[{"kind":"catch"}]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=14&dir=up
+200 json
+{"symbol":{"id":14,"name":"accent","file_path":"src/core.c"},"direction":"up","total":1,"entries":[{"id":6,"name":"run","qualified_name":"demo.run","file_path":"src/core.c","more":0,"line":20,"guards":[{"kind":"if","cond":"(strcmp(s, \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"}]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=1
+200 json
+{"symbol":{"id":1,"name":"app_file","file_path":"src/app.py"},"direction":"up","total":0,"entries":[],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&qn=demo.stop
+200 json
+{"symbol":{"id":4,"name":"stop","file_path":"src/app.py"},"direction":"up","total":2,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":6,"candidates":3,"guards":[{"kind":"if","cond":"mode > 2","negated":true}]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":18,"guards":[{"kind":"loop"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=-1&qn=demo.stop
+200 json
+{"symbol":{"id":4,"name":"stop","file_path":"src/app.py"},"direction":"up","total":2,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":6,"candidates":3,"guards":[{"kind":"if","cond":"mode > 2","negated":true}]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":18,"guards":[{"kind":"loop"}],"loop":true}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&id=3&qn=demo.stop
+200 json
+{"symbol":{"id":3,"name":"start","file_path":"src/app.py"},"direction":"up","total":3,"entries":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","more":1,"line":3,"guards":[]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","more":2,"line":22,"guards":[]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","more":2,"line":20,"guards":[]}],"guards_unavailable":0,"sources_readable":true}
+
+GET /api/why?project=demo&qn=demo.none
+404 json
+{"error":"symbol not found"}
+
+GET /api/why?project=demo&id=-1
+404 json
+{"error":"symbol not found"}
+
+GET /api/why?project=demo&id=abc
+404 json
+{"error":"symbol not found"}
+
+GET /api/why?project=demo&id=999
+404 json
+{"error":"symbol not found"}
+
+GET /api/why?project=demo&id=%zz
+400 json
+{"error":"missing id or qn parameter"}
+
+GET /api/why?project=demo
+400 json
+{"error":"missing id or qn parameter"}
+
+GET /api/why?project=nogit&id=2&dir=down
+200 json
+{"symbol":{"id":2,"name":"b"},"direction":"down","total":1,"entries":[{"id":1,"name":"a","qualified_name":"a","file_path":"src/app.py","more":0,"line":2,"guards":[],"guards_unavailable":true}],"guards_unavailable":1,"sources_readable":true}
+
+GET /api/why?project=empty&id=1
+404 json
+{"error":"symbol not found"}
+
+GET /api/why?project=absent&id=1
+404 json
+{"error":"project not found"}
+
+GET /api/handout?project=demo
+200 html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>demo — codebase handout</title>
+<style>
+body{margin:0;background:#FBFCFD;color:#1A2128;font:15px/1.55 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}
+main{max-width:860px;margin:0 auto;padding:40px 24px 80px;}
+h1{font-size:26px;line-height:1.15;margin:0 0 6px;}
+h2{font-size:18px;margin:36px 0 10px;border-bottom:1px solid #D7DEE4;padding-bottom:5px;}
+p{margin:0 0 12px;}
+.muted{color:#5C6870;font-size:13px;}
+.accent{color:#1E7FB8;}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0 4px;}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:#5C6870;text-align:left;padding:6px 10px;border-bottom:1px solid #C9D1D8;}
+td{padding:5px 10px;border-bottom:1px solid #E4E9EE;vertical-align:top;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:#EEF2F5;padding:1px 4px;border-radius:3px;}
+.why{color:#5C6870;font-size:13px;margin-top:2px;}
+</style>
+</head>
+<body>
+<main>
+<h1>demo</h1>
+<p class="muted">A handout for newcomers, generated from the code graph. Every number below is computed from indexed structure — no summaries were written by a model. Verify anything with the <code>mori-graph</code> tools.</p>
+<p class="muted">26 symbols in 3 regions.</p>
+<h2>The map — regions of related code</h2>
+<p class="why">Regions are call communities: code that talks to itself far more than to the rest. Names come from the dominant folder; the hub is the most-connected symbol inside.</p>
+<table>
+<tr><th>Region</th><th>Hub</th><th>Symbols</th><th>Files</th><th>Cohesion</th></tr>
+<tr><td>web</td><td><code>render</code></td><td class="num">3</td><td class="num">2</td><td>moderately connected (0.67)</td></tr>
+<tr><td>gen</td><td><code>gen20</code></td><td class="num">12</td><td class="num">12</td><td>loosely connected (0.00)</td></tr>
+<tr><td>src</td><td><code>main</code></td><td class="num">11</td><td class="num">3</td><td>tightly connected (0.89)</td></tr>
+</table>
+<h2>Main journeys — entry to effect</h2>
+<p class="why">Ranked walks from an entry point to a terminal effect over resolved calls. Read one before touching the code it crosses.</p>
+<table>
+<tr><th>Journey</th><th>Steps</th><th>Scope</th></tr>
+<tr><td><code>main → start</code></td><td class="num">4</td><td>one region</td></tr>
+<tr><td><code>core.run → slow</code></td><td class="num">4</td><td>one region</td></tr>
+</table>
+<p class="muted">2 of 2 detected journeys shown, walked from 24 callables.</p>
+<h2>Where change concentrates — churn × complexity</h2>
+<p class="why">Files that are both complicated and edited often: the head of this list is where refactoring pays first.</p>
+<table>
+<tr><th>File</th><th>Complexity</th><th>Commits (1y)</th></tr>
+<tr><td>src/core.c</td><td class="num">60</td><td class="num">1</td></tr>
+<tr><td>src/app.py</td><td class="num">48</td><td class="num">4</td></tr>
+<tr><td>web/ui.ts</td><td class="num">20</td><td class="num">2</td></tr>
+</table>
+<p class="muted" style="margin-top:40px">Generated <run>UTC by CBM Atlas from the indexed graph. Regenerate after re-indexing; do not edit by hand.</p>
+</main>
+</body>
+</html>
+
+
+GET /api/handout?project=nogit
+200 html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nogit — codebase handout</title>
+<style>
+body{margin:0;background:#FBFCFD;color:#1A2128;font:15px/1.55 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}
+main{max-width:860px;margin:0 auto;padding:40px 24px 80px;}
+h1{font-size:26px;line-height:1.15;margin:0 0 6px;}
+h2{font-size:18px;margin:36px 0 10px;border-bottom:1px solid #D7DEE4;padding-bottom:5px;}
+p{margin:0 0 12px;}
+.muted{color:#5C6870;font-size:13px;}
+.accent{color:#1E7FB8;}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0 4px;}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:#5C6870;text-align:left;padding:6px 10px;border-bottom:1px solid #C9D1D8;}
+td{padding:5px 10px;border-bottom:1px solid #E4E9EE;vertical-align:top;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:#EEF2F5;padding:1px 4px;border-radius:3px;}
+.why{color:#5C6870;font-size:13px;margin-top:2px;}
+</style>
+</head>
+<body>
+<main>
+<h1>nogit</h1>
+<p class="muted">A handout for newcomers, generated from the code graph. Every number below is computed from indexed structure — no summaries were written by a model. Verify anything with the <code>mori-graph</code> tools.</p>
+<p class="muted">3 symbols in 1 regions (1 outside any region).</p>
+<h2>The map — regions of related code</h2>
+<p class="why">Regions are call communities: code that talks to itself far more than to the rest. Names come from the dominant folder; the hub is the most-connected symbol inside.</p>
+<table>
+<tr><th>Region</th><th>Hub</th><th>Symbols</th><th>Files</th><th>Cohesion</th></tr>
+<tr><td>misc</td><td><code>a</code></td><td class="num">2</td><td class="num">2</td><td>loosely connected (0.00)</td></tr>
+</table>
+<h2>Where change concentrates</h2>
+<p class="muted">No readable git history at the indexed root, so churn cannot be computed — this section would be guesswork and is omitted.</p>
+<p class="muted" style="margin-top:40px">Generated <run>UTC by CBM Atlas from the indexed graph. Regenerate after re-indexing; do not edit by hand.</p>
+</main>
+</body>
+</html>
+
+
+GET /api/handout?project=empty
+200 html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>empty — codebase handout</title>
+<style>
+body{margin:0;background:#FBFCFD;color:#1A2128;font:15px/1.55 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}
+main{max-width:860px;margin:0 auto;padding:40px 24px 80px;}
+h1{font-size:26px;line-height:1.15;margin:0 0 6px;}
+h2{font-size:18px;margin:36px 0 10px;border-bottom:1px solid #D7DEE4;padding-bottom:5px;}
+p{margin:0 0 12px;}
+.muted{color:#5C6870;font-size:13px;}
+.accent{color:#1E7FB8;}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0 4px;}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:#5C6870;text-align:left;padding:6px 10px;border-bottom:1px solid #C9D1D8;}
+td{padding:5px 10px;border-bottom:1px solid #E4E9EE;vertical-align:top;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:#EEF2F5;padding:1px 4px;border-radius:3px;}
+.why{color:#5C6870;font-size:13px;margin-top:2px;}
+</style>
+</head>
+<body>
+<main>
+<h1>empty</h1>
+<p class="muted">A handout for newcomers, generated from the code graph. Every number below is computed from indexed structure — no summaries were written by a model. Verify anything with the <code>mori-graph</code> tools.</p>
+<p class="muted">0 symbols in 0 regions.</p>
+<h2>Where change concentrates</h2>
+<p class="muted">No readable git history at the indexed root, so churn cannot be computed — this section would be guesswork and is omitted.</p>
+<p class="muted" style="margin-top:40px">Generated <run>UTC by CBM Atlas from the indexed graph. Regenerate after re-indexing; do not edit by hand.</p>
+</main>
+</body>
+</html>
+
+
+GET /api/handout
+400 json
+{"error":"missing project parameter"}
+
+GET /api/handout?project=absent
+404 json
+{"error":"project not found"}
+
+GET /api/impact-analysis?project=demo&file=src/app.py
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/app.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[{"id":13,"name":"Widget","qualified_name":"demo.Widget","file_path":"src/util.py","line":9,"distance":1,"test_candidate":false,"path":[{"edge_id":19,"type":"IMPORTS","from":{"id":13,"name":"Widget","qualified_name":"demo.Widget","file_path":"src/util.py","line":9},"to":{"id":1,"name":"app_file","qualified_name":"demo.app_file","file_path":"src/app.py","line":0}}]},{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1,"distance":1,"test_candidate":true,"path":[{"edge_id":16,"type":"CALLS","from":{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1},"to":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1}}]}],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":5,"reachable":2,"direct":2,"test_candidates":1,"truncated":false},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2},{"hash":"<commit-200>","subject":"colon: in author","time":<time-200>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3},{"hash":"<commit-400>","subject":"older than one year","time":<time-400>,"files":1}],"cochanges":[{"file_path":"src/core.c","shared_commits":1,"commit_refs":["<commit-50>"]},{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-200>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":4,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/app.py&node=%23999
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/app.py","scope":"symbol","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2},{"hash":"<commit-200>","subject":"colon: in author","time":<time-200>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3},{"hash":"<commit-400>","subject":"older than one year","time":<time-400>,"files":1}],"cochanges":[{"file_path":"src/core.c","shared_commits":1,"commit_refs":["<commit-50>"]},{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-200>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":4,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/app.py&node=%233
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/app.py","scope":"symbol","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1,"distance":1,"test_candidate":false,"path":[{"edge_id":1,"type":"CALLS","from":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1},"to":{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","line":18}}]},{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","line":26,"distance":1,"test_candidate":false,"path":[{"edge_id":4,"type":"CALLS","from":{"id":5,"name":"step","qualified_name":"demo.step","file_path":"src/app.py","line":26},"to":{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","line":18}}]},{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","line":22,"distance":1,"test_candidate":false,"path":[{"edge_id":7,"type":"CALLS","from":{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","line":22},"to":{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","line":18}}]},{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1,"distance":2,"test_candidate":true,"path":[{"edge_id":16,"type":"CALLS","from":{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1},"to":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1}},{"edge_id":1,"type":"CALLS","from":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1},"to":{"id":3,"name":"start","qualified_name":"demo.start","file_path":"src/app.py","line":18}}]}],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":1,"reachable":4,"direct":3,"test_candidates":1,"truncated":false},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2},{"hash":"<commit-200>","subject":"colon: in author","time":<time-200>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3},{"hash":"<commit-400>","subject":"older than one year","time":<time-400>,"files":1}],"cochanges":[{"file_path":"src/core.c","shared_commits":1,"commit_refs":["<commit-50>"]},{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-200>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":4,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/app.py&node=demo.stop
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/app.py","scope":"symbol","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1,"distance":1,"test_candidate":false,"path":[{"edge_id":2,"type":"CALLS","from":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1},"to":{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","line":22}}]},{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1,"distance":2,"test_candidate":true,"path":[{"edge_id":16,"type":"CALLS","from":{"id":11,"name":"test_main","qualified_name":"demo.test_main","file_path":"tests/test_app.py","line":1},"to":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1}},{"edge_id":2,"type":"CALLS","from":{"id":2,"name":"main","qualified_name":"demo.main","file_path":"src/app.py","line":1},"to":{"id":4,"name":"stop","qualified_name":"demo.stop","file_path":"src/app.py","line":22}}]}],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":1,"reachable":2,"direct":1,"test_candidates":1,"truncated":false},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2},{"hash":"<commit-200>","subject":"colon: in author","time":<time-200>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3},{"hash":"<commit-400>","subject":"older than one year","time":<time-400>,"files":1}],"cochanges":[{"file_path":"src/core.c","shared_commits":1,"commit_refs":["<commit-50>"]},{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-200>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":4,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/app.py&node=%23x&refresh=1
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/app.py","scope":"symbol","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2},{"hash":"<commit-200>","subject":"colon: in author","time":<time-200>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3},{"hash":"<commit-400>","subject":"older than one year","time":<time-400>,"files":1}],"cochanges":[{"file_path":"src/core.c","shared_commits":1,"commit_refs":["<commit-50>"]},{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-200>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":4,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/core.c&refresh=10
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/core.c","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":4,"reachable":0,"direct":0,"test_candidates":0,"truncated":false},"history":{"commits":[{"hash":"<commit-50>","subject":"main work","time":<time-50>,"files":2}],"cochanges":[{"file_path":"src/app.py","shared_commits":1,"commit_refs":["<commit-50>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":1,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/util.py%zz
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/util.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":2,"reachable":0,"direct":0,"test_candidates":0,"truncated":false},"history":{"commits":[{"hash":"<commit-90>","subject":"long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long subject long s","time":<time-90>,"files":2},{"hash":"<commit-100>","subject":"control \u001B[1m and \ttab","time":<time-100>,"files":2},{"hash":"<commit-300>","subject":"Add util for #42: \"quoted\" \\ back/slash","time":<time-300>,"files":3}],"cochanges":[{"file_path":"src/app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"src/naïve.py","shared_commits":1,"commit_refs":["<commit-100>"]},{"file_path":"tests/test_app.py","shared_commits":1,"commit_refs":["<commit-300>"]},{"file_path":"web/ui.ts","shared_commits":1,"commit_refs":["<commit-90>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":true,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":3,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/na%C3%AFve.py
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"src/naïve.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[{"hash":"<commit-100>","subject":"control \u001B[1m and \ttab","time":<time-100>,"files":2}],"cochanges":[{"file_path":"src/util.py","shared_commits":1,"commit_refs":["<commit-100>"]}],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":1,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=src/wide.py
+200 json
+(pending)
+200 json
+{"status":"failed","error":"Impact snapshot could not be read."}
+
+GET /api/impact-analysis?project=demo&file=gen/file03.txt
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"gen/file03.txt","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[],"cochanges":[],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":0,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=%ff.py
+200 json
+(pending)
+200 json
+{"status":"failed","error":"Impact snapshot could not be read."}
+
+GET /api/impact-analysis?project=demo&file=..
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo&file=a/../b
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo&file=a..b
+200 json
+(pending)
+200 json
+{"status":"ready","project":"demo","file_path":"a..b","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"complete","coverage":[{"kind":"oversized","count":1},{"kind":"parse_partial","count":2}]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[],"cochanges":[],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"<commit-40>","shallow":false,"worktree_status_known":true,"selection_uncommitted":false,"available":true,"truncated":false,"commits_scanned":21,"commits_considered":19,"selection_commits":0,"merges_excluded":1,"mass_changes_excluded":1,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=demo&file=/etc/passwd
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo&file=c:x
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo&file=a%0Ab
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo&file={long}
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=demo
+200 json
+{"status":"failed","error":"A relative indexed file path is required."}
+
+GET /api/impact-analysis?project=nogit&file=src/app.py
+200 json
+(pending)
+200 json
+{"status":"ready","project":"nogit","file_path":"src/app.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"unavailable","coverage":[]},"structural":{"findings":[{"id":2,"name":"b","qualified_name":"b","file_path":"","line":0,"distance":1,"test_candidate":false,"path":[{"edge_id":1,"type":"CALLS","from":{"id":2,"name":"b","qualified_name":"b","file_path":"","line":0},"to":{"id":1,"name":"a","qualified_name":"a","file_path":"src/app.py","line":0}}]}],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":true,"seed_count":1,"reachable":1,"direct":1,"test_candidates":0,"truncated":false},"history":{"commits":[],"cochanges":[],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","error":"No readable committed Git HEAD is available locally.","available":false,"truncated":false,"commits_scanned":0,"commits_considered":0,"selection_commits":0,"merges_excluded":0,"mass_changes_excluded":0,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=empty&file=src/app.py
+200 json
+(pending)
+200 json
+{"status":"ready","project":"empty","file_path":"src/app.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"unavailable","coverage":[]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[],"cochanges":[],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","head":"758f34b03f3560da3a3e9fb69d0235c167149bf7","shallow":false,"worktree_status_known":true,"selection_uncommitted":true,"available":true,"truncated":true,"commits_scanned":200,"commits_considered":150,"selection_commits":0,"merges_excluded":50,"mass_changes_excluded":0,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis
+400 json
+{"error":"missing project parameter"}
+
+atlas-metrics-demo.jsonl: 1 lines, last
+{"indexed_at":"2026-01-02T03:04:05Z","callables":24,"dead":14,"avg_complexity":6.08,"tested":1,"usage_share":0.0526}
+
+atlas-metrics-nogit.jsonl: 63 lines, last
+{"indexed_at":"2026-01-02T03:04:05Z","callables":2,"dead":0,"avg_complexity":2.00,"tested":0,"usage_share":0.0000}
+
+atlas-metrics-empty.jsonl: 1 lines, last
+{"indexed_at":"2026-01-02T03:04:05Z","callables":0,"dead":0,"avg_complexity":0.00,"tested":0,"usage_share":0.0000}
+

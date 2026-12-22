@@ -266,6 +266,10 @@ mod ui_http_host;
 #[path = "ui/http_transport.rs"]
 mod ui_http_transport;
 
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "ui/source_routes_test.rs"]
+mod ui_source_routes_test;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
 mod ui_xrepo;
