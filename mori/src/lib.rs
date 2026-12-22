@@ -256,6 +256,10 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/handler.rs"]
+mod ui_handler;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_host.rs"]
 mod ui_http_host;
 
