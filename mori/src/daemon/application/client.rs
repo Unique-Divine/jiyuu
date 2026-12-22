@@ -260,27 +260,6 @@ unsafe extern "C" fn cbm_daemon_application_client_ui_readiness_proof(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_client_mcp(
-    client: *mut Client,
-    message: *const c_char,
-    response: *mut *mut u8,
-    length: *mut u32,
-    timeout_ms: u32,
-) -> c_int {
-    let outputs = Outputs {
-        response,
-        length,
-        sent: ptr::null_mut(),
-    };
-    // SAFETY: C lends its client, the message and the outputs for this call.
-    unsafe {
-        let request =
-            borrow(message).and_then(|text| wire::encode_text(wire::MCP, text));
-        ask(client, NO_TOKEN, request, outputs, timeout_ms)
-    }
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_daemon_application_client_mcp_tagged(
     client: *mut Client,
     token: u64,
