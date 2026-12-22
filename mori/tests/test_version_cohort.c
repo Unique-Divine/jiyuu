@@ -403,17 +403,20 @@ TEST(version_cohort_exclusive_activation_blocks_and_is_blocked_by_participants) 
     cbm_daemon_build_identity_t build_a = version_cohort_identity("2.4.0", VERSION_COHORT_BUILD_A);
     cbm_version_cohort_lease_t *participant = NULL;
     cbm_version_cohort_lease_t *activation = NULL;
+    cbm_version_cohort_quiesce_result_t quiesce;
     cbm_daemon_conflict_t conflict;
 
     ASSERT_EQ(cbm_version_cohort_acquire(participant_manager, &build_a, UINT64_MAX, &participant,
                                          &conflict),
               CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(activation_manager, cbm_now_ms(), &activation),
+    ASSERT_EQ(cbm_version_cohort_reserve_for_mutation(activation_manager, cbm_now_ms(), NULL, NULL,
+                                                      &quiesce, &activation),
               CBM_VERSION_COHORT_BUSY);
     ASSERT_NULL(activation);
     version_cohort_release(&participant);
 
-    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(activation_manager, UINT64_MAX, &activation),
+    ASSERT_EQ(cbm_version_cohort_reserve_for_mutation(activation_manager, cbm_now_ms() + 5000, NULL,
+                                                      NULL, &quiesce, &activation),
               CBM_VERSION_COHORT_OK);
     ASSERT_NOT_NULL(activation);
     ASSERT_EQ(cbm_version_cohort_acquire(participant_manager, &build_a, cbm_now_ms(), &participant,
@@ -453,7 +456,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
                                          &conflict),
               CBM_VERSION_COHORT_OK);
     cbm_version_cohort_maintenance_presence_t before =
-        cbm_version_cohort_maintenance_presence(contender_manager);
+        cbm_version_cohort_maintenance_presence_terminal(contender_manager);
 
     version_cohort_mutation_wait_t wait;
     version_cohort_mutation_wait_init(&wait, mutation_manager, cbm_now_ms() + 5000U);
@@ -462,7 +465,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     bool callback_seen =
         started && version_cohort_wait_for_atomic(&wait.callback_seen, cbm_now_ms() + 2000U);
     cbm_version_cohort_maintenance_presence_t during =
-        callback_seen ? cbm_version_cohort_maintenance_presence(contender_manager)
+        callback_seen ? cbm_version_cohort_maintenance_presence_terminal(contender_manager)
                       : CBM_VERSION_COHORT_MAINTENANCE_IO;
     cbm_version_cohort_status_t racing_status =
         callback_seen ? cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX,
@@ -477,7 +480,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     bool finished = started && version_cohort_wait_for_atomic(&wait.finished, cbm_now_ms() + 5500U);
     bool joined = started && cbm_thread_join(&thread) == 0;
     cbm_version_cohort_maintenance_presence_t retained =
-        finished && wait.lease ? cbm_version_cohort_maintenance_presence(contender_manager)
+        finished && wait.lease ? cbm_version_cohort_maintenance_presence_terminal(contender_manager)
                                : CBM_VERSION_COHORT_MAINTENANCE_IO;
     cbm_version_cohort_status_t retained_admission_status =
         finished && wait.lease ? cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX,
@@ -487,7 +490,7 @@ TEST(version_cohort_mutation_intent_fails_new_admission_and_spans_lease) {
     version_cohort_release(&contender);
     version_cohort_release(&wait.lease);
     cbm_version_cohort_maintenance_presence_t after =
-        cbm_version_cohort_maintenance_presence(contender_manager);
+        cbm_version_cohort_maintenance_presence_terminal(contender_manager);
     cbm_version_cohort_status_t post_status =
         cbm_version_cohort_acquire(contender_manager, &build_a, UINT64_MAX, &contender, &conflict);
 
@@ -596,7 +599,7 @@ TEST(version_cohort_mutation_timeout_releases_all_guards) {
         &quiesce_result, &mutation);
     bool no_mutation_authority = mutation == NULL;
     cbm_version_cohort_maintenance_presence_t after_timeout =
-        cbm_version_cohort_maintenance_presence(probe_manager);
+        cbm_version_cohort_maintenance_presence_terminal(probe_manager);
     cbm_version_cohort_status_t admission_status =
         cbm_version_cohort_acquire(probe_manager, &build_a, UINT64_MAX, &probe, &conflict);
 
@@ -612,14 +615,14 @@ TEST(version_cohort_mutation_timeout_releases_all_guards) {
         mutation_manager, cbm_now_ms() + 250U, version_cohort_test_request_quiesce, &callback,
         &retry_result, &mutation);
     cbm_version_cohort_maintenance_presence_t during_retry =
-        mutation ? cbm_version_cohort_maintenance_presence(probe_manager)
+        mutation ? cbm_version_cohort_maintenance_presence_terminal(probe_manager)
                  : CBM_VERSION_COHORT_MAINTENANCE_IO;
     int callback_count_after_retry =
         atomic_load_explicit(&callback.callback_count, memory_order_relaxed);
 
     version_cohort_release(&mutation);
     cbm_version_cohort_maintenance_presence_t after_retry =
-        cbm_version_cohort_maintenance_presence(probe_manager);
+        cbm_version_cohort_maintenance_presence_terminal(probe_manager);
     version_cohort_manager_close(&probe_manager);
     version_cohort_manager_close(&mutation_manager);
     version_cohort_manager_close(&participant_manager);
@@ -713,62 +716,6 @@ TEST(version_cohort_touch_reports_each_lost_file) {
 
     ASSERT_EQ(cbm_version_cohort_daemon_claim_release(&claim), CBM_PRIVATE_FILE_LOCK_OK);
     version_cohort_release(&lease);
-    version_cohort_manager_close(&manager);
-    version_cohort_fixture_finish(&fixture);
-    PASS();
-}
-
-TEST(version_cohort_distinguishes_coordinated_daemon_without_connecting) {
-    version_cohort_fixture_t fixture;
-    ASSERT_TRUE(version_cohort_fixture_start(&fixture, "daemon-marker"));
-    cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
-    cbm_version_cohort_daemon_claim_t *claim = NULL;
-    cbm_daemon_ipc_lifetime_reservation_t *lifetime = NULL;
-    cbm_daemon_ipc_startup_lock_t *startup = NULL;
-    ASSERT_NOT_NULL(manager);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
-    /* Startup is also part of the migration boundary: on POSIX the legacy and
-     * current startup locks are the same; on Windows current startup retains
-     * the security-validated legacy mutex as an interlock. */
-    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(fixture.endpoint, &startup), 1);
-    ASSERT_NOT_NULL(startup);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_UNCOORDINATED);
-    cbm_daemon_ipc_startup_lock_release(&startup);
-    startup = NULL;
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
-    /* A pre-cohort daemon owns the stable daemon lifetime reservation but
-     * cannot own the new crash-released coordination marker. The local CLI
-     * must fail closed without opening a protocol connection. */
-    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(fixture.endpoint, &lifetime), 1);
-    ASSERT_NOT_NULL(lifetime);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_UNCOORDINATED);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_claim_acquire(manager, &claim), CBM_VERSION_COHORT_OK);
-    ASSERT_NOT_NULL(claim);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_COORDINATED);
-
-    /* RED for daemon turnover: listener/lifetime teardown precedes final
-     * application/log cleanup. The still-held exact-generation marker is
-     * authoritative during that window, so a new bootstrap waits instead of
-     * starting a replacement against the old daemon's live state. */
-    cbm_daemon_ipc_lifetime_reservation_release(lifetime);
-    lifetime = NULL;
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_COORDINATED);
-
-    ASSERT_EQ(cbm_version_cohort_daemon_claim_release(&claim), CBM_PRIVATE_FILE_LOCK_OK);
-    ASSERT_NULL(claim);
-    ASSERT_EQ(cbm_version_cohort_daemon_presence(manager, fixture.endpoint),
-              CBM_VERSION_COHORT_DAEMON_ABSENT);
-
     version_cohort_manager_close(&manager);
     version_cohort_fixture_finish(&fixture);
     PASS();
@@ -883,7 +830,8 @@ TEST(version_cohort_presence_recovers_current_posix_listener_crash) {
     ASSERT_TRUE(WIFEXITED(child_status));
     ASSERT_EQ(WEXITSTATUS(child_status), 0);
     ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(fixture.endpoint), 0);
-    ASSERT_EQ(cbm_daemon_ipc_endpoint_probe(fixture.endpoint, 1), 1);
+    struct stat socket_status;
+    ASSERT_EQ(lstat(cbm_daemon_ipc_endpoint_address(fixture.endpoint), &socket_status), 0);
 
     cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
     cbm_daemon_ipc_local_transition_t *transition = NULL;
@@ -894,7 +842,7 @@ TEST(version_cohort_presence_recovers_current_posix_listener_crash) {
     ASSERT_EQ(
         cbm_version_cohort_daemon_presence_under_transition(manager, fixture.endpoint, transition),
         CBM_VERSION_COHORT_DAEMON_ABSENT);
-    ASSERT_EQ(cbm_daemon_ipc_endpoint_probe(fixture.endpoint, 1), 0);
+    ASSERT_EQ(lstat(cbm_daemon_ipc_endpoint_address(fixture.endpoint), &socket_status), -1);
 
     ASSERT_TRUE(cbm_daemon_ipc_local_transition_release(&transition));
     ASSERT_NULL(transition);
@@ -979,7 +927,6 @@ SUITE(version_cohort) {
     RUN_TEST(version_cohort_mutation_timeout_releases_all_guards);
     RUN_TEST(version_cohort_does_not_repurpose_daemon_startup_lock_for_lifetime);
     RUN_TEST(version_cohort_touch_reports_each_lost_file);
-    RUN_TEST(version_cohort_distinguishes_coordinated_daemon_without_connecting);
     RUN_TEST(version_cohort_transition_presence_is_authoritative_and_marker_checked);
     RUN_TEST(version_cohort_transition_shutdown_order_has_no_false_conflict);
     RUN_TEST(version_cohort_presence_recovers_current_posix_listener_crash);

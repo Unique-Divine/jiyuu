@@ -1138,6 +1138,18 @@ static bool runtime_test_fixture_start_configured(
     return true;
 }
 
+/* The service answers every application request it receives, even without an
+ * application, so only a dead connection reports a transport error. */
+static bool runtime_test_client_answers(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms) {
+    static const uint8_t probe[] = {'?'};
+    uint8_t *response = NULL;
+    uint32_t response_length = 0;
+    cbm_daemon_runtime_application_status_t status = cbm_daemon_runtime_client_application_request(
+        client, probe, (uint32_t)sizeof(probe), &response, &response_length, timeout_ms);
+    free(response);
+    return status != CBM_DAEMON_RUNTIME_APPLICATION_TRANSPORT_ERROR;
+}
+
 static bool runtime_test_fixture_start_limited(runtime_test_fixture_t *fixture, const char *tag,
                                                const cbm_daemon_build_identity_t *identity,
                                                uint32_t max_clients) {
@@ -1898,7 +1910,7 @@ TEST(daemon_runtime_unexpected_frame_payload_is_freed_once) {
     }
     if (raw) {
         unexpected_sent = cbm_daemon_ipc_send_frame(
-            raw, CBM_DAEMON_FRAME_RESPONSE, CBM_DAEMON_RUNTIME_OP_HEARTBEAT, unexpected_payload,
+            raw, CBM_DAEMON_FRAME_RESPONSE, CBM_DAEMON_RUNTIME_OP_APPLICATION_REQUEST, unexpected_payload,
             (uint32_t)sizeof(unexpected_payload));
     }
     if (unexpected_sent) {
@@ -1911,7 +1923,7 @@ TEST(daemon_runtime_unexpected_frame_payload_is_freed_once) {
         int received = cbm_daemon_ipc_receive_frame(raw, RUNTIME_TEST_TIMEOUT_MS, &frame, &payload);
         bad_peer_closed = received != 1;
         free(payload);
-        owner_survived = cbm_daemon_runtime_client_heartbeat(owner, RUNTIME_TEST_TIMEOUT_MS);
+        owner_survived = runtime_test_client_answers(owner, RUNTIME_TEST_TIMEOUT_MS);
     }
     cbm_daemon_ipc_connection_close(raw);
     raw = NULL;
@@ -1959,7 +1971,7 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
     bool abi_rejected = false;
     bool forged_rejected = false;
     bool unchanged = false;
-    bool heartbeat = false;
+    bool owner_answers = false;
     bool closed = false;
     bool exited = false;
 
@@ -1993,7 +2005,7 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
                     cbm_daemon_runtime_service_active_clients(fixture.service) == 1 &&
                     cbm_daemon_runtime_service_wait_for_connections(fixture.service, 1,
                                                                     RUNTIME_TEST_TIMEOUT_MS);
-        heartbeat = cbm_daemon_runtime_client_heartbeat(owner, RUNTIME_TEST_TIMEOUT_MS);
+        owner_answers = runtime_test_client_answers(owner, RUNTIME_TEST_TIMEOUT_MS);
     }
     if (owner) {
         closed = cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
@@ -2012,7 +2024,7 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
     ASSERT_TRUE(abi_rejected);
     ASSERT_TRUE(forged_rejected);
     ASSERT_TRUE(unchanged);
-    ASSERT_TRUE(heartbeat);
+    ASSERT_TRUE(owner_answers);
     ASSERT_TRUE(closed);
     ASSERT_TRUE(exited);
     PASS();
@@ -2047,8 +2059,8 @@ TEST(daemon_runtime_activation_ack_snapshots_then_interrupts_all_clients) {
         requested = cbm_daemon_runtime_request_activation_shutdown(
             fixture.endpoint, &identity, CBM_DAEMON_RUNTIME_ACTIVATION_UPDATE,
             RUNTIME_TEST_TIMEOUT_MS, &activation);
-        first_interrupted = !cbm_daemon_runtime_client_heartbeat(first, RUNTIME_TEST_TIMEOUT_MS);
-        second_interrupted = !cbm_daemon_runtime_client_heartbeat(second, RUNTIME_TEST_TIMEOUT_MS);
+        first_interrupted = !runtime_test_client_answers(first, RUNTIME_TEST_TIMEOUT_MS);
+        second_interrupted = !runtime_test_client_answers(second, RUNTIME_TEST_TIMEOUT_MS);
     }
     cbm_log_set_sink(NULL);
     cbm_log_set_level(previous_log_level);
@@ -2132,7 +2144,7 @@ TEST(daemon_runtime_activation_accepts_authenticated_different_build) {
         runtime_test_run_activation_image(foreign_image, &fixture, &foreign_identity,
                                           CBM_DAEMON_RUNTIME_ACTIVATION_INSTALL, &foreign_exit);
     bool owner_interrupted = owner && foreign_ran &&
-                             !cbm_daemon_runtime_client_heartbeat(owner, RUNTIME_TEST_TIMEOUT_MS);
+                             !runtime_test_client_answers(owner, RUNTIME_TEST_TIMEOUT_MS);
     if (owner) {
         (void)cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
         owner = NULL;
@@ -2470,72 +2482,6 @@ TEST(daemon_runtime_conflict_log_failure_uses_operation_log_fallback) {
     PASS();
 }
 
-TEST(daemon_runtime_disconnect_releases_only_connection_subscriptions) {
-    static const char project[] = "runtime-shared-project";
-    cbm_daemon_build_identity_t identity =
-        runtime_test_identity("2.4.0", runtime_test_self_build());
-    runtime_test_fixture_t fixture;
-    bool started = runtime_test_fixture_start(&fixture, "owned-subscriptions", &identity);
-    cbm_daemon_runtime_client_t *first = NULL;
-    cbm_daemon_runtime_client_t *second = NULL;
-    cbm_daemon_runtime_connect_result_t first_result = {0};
-    cbm_daemon_runtime_connect_result_t second_result = {0};
-    cbm_daemon_subscription_id_t first_subscription = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    cbm_daemon_subscription_id_t second_subscription = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    bool subscribed = false;
-    bool second_survived = false;
-    bool reaped = false;
-    bool exited = false;
-
-    if (started) {
-        first = cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
-                                                  RUNTIME_TEST_TIMEOUT_MS, &first_result);
-        second = cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
-                                                   RUNTIME_TEST_TIMEOUT_MS, &second_result);
-    }
-    if (first && second) {
-        cbm_daemon_subscription_result_t first_status = cbm_daemon_runtime_client_job_subscribe(
-            first, project, &first_subscription, RUNTIME_TEST_TIMEOUT_MS);
-        cbm_daemon_subscription_result_t second_status = cbm_daemon_runtime_client_job_subscribe(
-            second, project, &second_subscription, RUNTIME_TEST_TIMEOUT_MS);
-        subscribed = first_status == CBM_DAEMON_SUBSCRIPTION_STARTED &&
-                     second_status == CBM_DAEMON_SUBSCRIPTION_JOINED &&
-                     first_subscription != CBM_DAEMON_SUBSCRIPTION_ID_INVALID &&
-                     second_subscription != CBM_DAEMON_SUBSCRIPTION_ID_INVALID &&
-                     first_subscription != second_subscription &&
-                     cbm_daemon_runtime_service_job_subscribers(fixture.service, project) == 2;
-
-        (void)cbm_daemon_runtime_client_close(first, RUNTIME_TEST_TIMEOUT_MS);
-        first = NULL;
-        second_survived =
-            cbm_daemon_runtime_service_wait_for_clients(fixture.service, 1,
-                                                        RUNTIME_TEST_TIMEOUT_MS) &&
-            cbm_daemon_runtime_service_job_subscribers(fixture.service, project) == 1 &&
-            cbm_daemon_runtime_client_job_unsubscribe(second, second_subscription,
-                                                      RUNTIME_TEST_TIMEOUT_MS) &&
-            cbm_daemon_runtime_service_job_subscribers(fixture.service, project) == 0;
-        reaped = cbm_daemon_runtime_service_job_reaped(fixture.service, project);
-        (void)cbm_daemon_runtime_client_close(second, RUNTIME_TEST_TIMEOUT_MS);
-        second = NULL;
-        exited = cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
-    }
-
-    if (second) {
-        (void)cbm_daemon_runtime_client_close(second, RUNTIME_TEST_TIMEOUT_MS);
-    }
-    if (first) {
-        (void)cbm_daemon_runtime_client_close(first, RUNTIME_TEST_TIMEOUT_MS);
-    }
-    runtime_test_fixture_finish(&fixture);
-
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(subscribed);
-    ASSERT_TRUE(second_survived);
-    ASSERT_TRUE(reaped);
-    ASSERT_TRUE(exited);
-    PASS();
-}
-
 TEST(daemon_runtime_final_disconnect_automatically_exits_within_bound) {
     cbm_daemon_build_identity_t identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
@@ -2710,7 +2656,7 @@ TEST(daemon_runtime_authenticated_idle_connection_outlives_lease_interval) {
         struct timespec beyond_lease = {.tv_sec = 0, .tv_nsec = 60000000};
         (void)cbm_nanosleep(&beyond_lease, NULL);
         remained_connected = cbm_daemon_runtime_service_active_clients(fixture.service) == 1 &&
-                             cbm_daemon_runtime_client_heartbeat(client, RUNTIME_TEST_TIMEOUT_MS);
+                             runtime_test_client_answers(client, RUNTIME_TEST_TIMEOUT_MS);
         (void)cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS);
         client = NULL;
         exited = cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
@@ -3186,7 +3132,6 @@ TEST(daemon_runtime_request_cancel_is_exact_and_session_remains_usable) {
     cbm_daemon_runtime_application_status_t next_status =
         CBM_DAEMON_RUNTIME_APPLICATION_TRANSPORT_ERROR;
     bool next_exact = false;
-    bool heartbeat = false;
     bool closed = false;
     bool exited = false;
 
@@ -3242,7 +3187,6 @@ TEST(daemon_runtime_request_cancel_is_exact_and_session_remains_usable) {
         next_exact = next_status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
                      next_response_length == sizeof(next_request) && next_response &&
                      memcmp(next_response, next_request, sizeof(next_request)) == 0;
-        heartbeat = cbm_daemon_runtime_client_heartbeat(client, RUNTIME_TEST_TIMEOUT_MS);
     }
     free(next_response);
     if (request_thread_started) {
@@ -3293,7 +3237,6 @@ TEST(daemon_runtime_request_cancel_is_exact_and_session_remains_usable) {
     ASSERT_EQ(late_duplicate_cancel, CBM_DAEMON_RUNTIME_CANCEL_STALE);
     ASSERT_EQ(cancels_after_duplicate, 1);
     ASSERT_TRUE(next_exact);
-    ASSERT_TRUE(heartbeat);
     ASSERT_TRUE(closed);
     ASSERT_TRUE(exited);
     ASSERT_EQ(atomic_load(&context.opened), 1);
@@ -3848,8 +3791,7 @@ TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_oth
                                                   NULL, NULL, RUNTIME_TEST_TIMEOUT_MS) ==
             CBM_DAEMON_RUNTIME_APPLICATION_OK;
     bool second_usable_before =
-        contexts_set && runtime_real_application_ingest_probe(second, project) &&
-        cbm_daemon_runtime_client_heartbeat(second, RUNTIME_TEST_TIMEOUT_MS);
+        contexts_set && runtime_real_application_ingest_probe(second, project);
 
     runtime_real_application_call_t call = {
         .client = first,
@@ -3923,8 +3865,7 @@ TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_oth
     }
 
     bool second_usable_after = second && child_cleanup_complete &&
-                               runtime_real_application_ingest_probe(second, project) &&
-                               cbm_daemon_runtime_client_heartbeat(second, RUNTIME_TEST_TIMEOUT_MS);
+                               runtime_real_application_ingest_probe(second, project);
     bool second_closed = false;
     if (second) {
         second_closed = cbm_daemon_runtime_client_close(second, RUNTIME_TEST_TIMEOUT_MS);
@@ -4413,8 +4354,7 @@ TEST(daemon_runtime_application_busy_cap_and_malformed_are_isolated) {
                          oversize_response == NULL && oversize_response_length == 0 &&
                          valid_status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
                          valid_response_length == sizeof(valid_request) && valid_response &&
-                         memcmp(valid_response, valid_request, sizeof(valid_request)) == 0 &&
-                         cbm_daemon_runtime_client_heartbeat(owner, RUNTIME_TEST_TIMEOUT_MS);
+                         memcmp(valid_response, valid_request, sizeof(valid_request)) == 0;
         free(valid_response);
         valid_response = NULL;
         (void)cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
@@ -4531,8 +4471,7 @@ TEST(daemon_runtime_malformed_and_zero_cancel_close_only_offending_connections) 
             &valid_response_length, RUNTIME_TEST_TIMEOUT_MS);
         owner_survived = valid_status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
                          valid_response_length == sizeof(valid_request) && valid_response &&
-                         memcmp(valid_response, valid_request, sizeof(valid_request)) == 0 &&
-                         cbm_daemon_runtime_client_heartbeat(owner, RUNTIME_TEST_TIMEOUT_MS);
+                         memcmp(valid_response, valid_request, sizeof(valid_request)) == 0;
     }
     free(valid_response);
     if (owner) {
@@ -5182,7 +5121,6 @@ SUITE(daemon_runtime) {
     RUN_TEST(daemon_runtime_matching_clients_share_one_service_endpoint);
     RUN_TEST(daemon_runtime_same_version_different_build_is_visible_and_logged);
     RUN_TEST(daemon_runtime_conflict_log_failure_uses_operation_log_fallback);
-    RUN_TEST(daemon_runtime_disconnect_releases_only_connection_subscriptions);
     RUN_TEST(daemon_runtime_final_disconnect_automatically_exits_within_bound);
 #if defined(CBM_ENABLE_TEST_SEAMS)
     RUN_TEST(daemon_runtime_ephemeral_lingers_while_peer_mid_hello);

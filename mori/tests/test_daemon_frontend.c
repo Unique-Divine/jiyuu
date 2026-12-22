@@ -1346,8 +1346,7 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
         frontend_test_read_byte(ready_pipe[0], &checkpoint_marker, cbm_now_ms() + 4000U);
     bool target_cancelled_exactly_once = checkpoint_read && checkpoint_marker == 'T';
     bool sentinel_usable =
-        cancelled && target_cancelled_exactly_once && sentinel_ready &&
-        cbm_daemon_runtime_client_heartbeat(sentinel, FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS);
+        cancelled && target_cancelled_exactly_once && sentinel_ready;
     bool sentinel_closed =
         sentinel && cbm_daemon_runtime_client_close(sentinel, FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS);
     sentinel = NULL;

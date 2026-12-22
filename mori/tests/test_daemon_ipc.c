@@ -384,57 +384,6 @@ TEST(daemon_ipc_rejects_uppercase_instance_key) {
     PASS();
 }
 
-TEST(daemon_ipc_no_spawn_probe_distinguishes_absent_active_and_busy) {
-    static const char key[] = "2468ace02468ace0";
-    enum { PROBE_CLIENT_CAP = 64 };
-    char parent[TEST_PATH_CAP] = {0};
-    char runtime_dir[TEST_PATH_CAP] = {0};
-    cbm_daemon_ipc_endpoint_t *endpoint = NULL;
-    cbm_daemon_ipc_listener_t *listener = NULL;
-    cbm_daemon_ipc_connection_t *clients[PROBE_CLIENT_CAP] = {0};
-    size_t client_count = 0;
-    int absent_before = -1;
-    int active_or_busy = -1;
-    int absent_after = -1;
-
-    if (ipc_test_parent_new(parent, "no-spawn-probe")) {
-        endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
-    }
-    if (endpoint) {
-        ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
-        absent_before = cbm_daemon_ipc_endpoint_probe(endpoint, 1);
-        listener = cbm_daemon_ipc_listen(endpoint);
-    }
-    /* Do not accept: on Windows the sole pipe instance becomes BUSY; on
-     * POSIX this fills the listen backlog. Probe must still report ACTIVE. */
-    while (listener && client_count < PROBE_CLIENT_CAP) {
-        cbm_daemon_ipc_connection_t *client = cbm_daemon_ipc_connect(endpoint, 1);
-        if (!client) {
-            break;
-        }
-        clients[client_count++] = client;
-    }
-    if (listener) {
-        active_or_busy = cbm_daemon_ipc_endpoint_probe(endpoint, 1);
-    }
-    for (size_t i = 0; i < client_count; i++) {
-        cbm_daemon_ipc_connection_close(clients[i]);
-    }
-    cbm_daemon_ipc_listener_close(listener);
-    listener = NULL;
-    if (endpoint) {
-        absent_after = cbm_daemon_ipc_endpoint_probe(endpoint, 1);
-    }
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    ipc_test_remove_tree(runtime_dir, parent);
-
-    ASSERT_EQ(absent_before, 0);
-    ASSERT(client_count > 0);
-    ASSERT_EQ(active_or_busy, 1);
-    ASSERT_EQ(absent_after, 0);
-    PASS();
-}
-
 TEST(daemon_ipc_lifetime_reservation_survives_saturated_second_listen) {
     static const char key[] = "13579bdf13579bdf";
     enum { PROBE_CLIENT_CAP = 64 };
@@ -451,7 +400,6 @@ TEST(daemon_ipc_lifetime_reservation_survives_saturated_second_listen) {
     int free_before = -1;
     int held_while_listening = -1;
     int held_after_second_attempt = -1;
-    int endpoint_after_second_attempt = -1;
     int free_after_close = -1;
 
     if (ipc_test_parent_new(parent, "lifetime-reservation")) {
@@ -479,7 +427,6 @@ TEST(daemon_ipc_lifetime_reservation_survives_saturated_second_listen) {
     if (first) {
         second = cbm_daemon_ipc_listen(endpoint);
         held_after_second_attempt = cbm_daemon_ipc_lifetime_reservation_probe(endpoint);
-        endpoint_after_second_attempt = cbm_daemon_ipc_endpoint_probe(endpoint, 1);
     }
     for (size_t i = 0; i < client_count; i++) {
         cbm_daemon_ipc_connection_close(clients[i]);
@@ -502,7 +449,6 @@ TEST(daemon_ipc_lifetime_reservation_survives_saturated_second_listen) {
     ASSERT_EQ(held_while_listening, 1);
     ASSERT_TRUE(second == NULL);
     ASSERT_EQ(held_after_second_attempt, 1);
-    ASSERT_EQ(endpoint_after_second_attempt, 1);
     ASSERT_EQ(free_after_close, 0);
     ASSERT_TRUE(after_close_started);
     PASS();
@@ -2665,7 +2611,6 @@ TEST(daemon_ipc_posix_markerless_linked_socket_recovers_under_startup_lock) {
     bool orphan_created = false;
     int startup_result = -1;
     int cleanup_result = -1;
-    int endpoint_after_cleanup = -1;
     bool names_removed = false;
 
     if (ipc_test_parent_new(parent, "markerless-linked-socket")) {
@@ -2697,7 +2642,6 @@ TEST(daemon_ipc_posix_markerless_linked_socket_recovers_under_startup_lock) {
     }
     if (startup) {
         cleanup_result = cbm_daemon_ipc_stale_generation_cleanup(endpoint, startup);
-        endpoint_after_cleanup = cbm_daemon_ipc_endpoint_probe(endpoint, 0);
         errno = 0;
         bool socket_removed = lstat(socket_path, &absent_status) != 0 && errno == ENOENT;
         errno = 0;
@@ -2718,7 +2662,6 @@ TEST(daemon_ipc_posix_markerless_linked_socket_recovers_under_startup_lock) {
     ASSERT_TRUE(orphan_created);
     ASSERT_EQ(startup_result, 1);
     ASSERT_EQ(cleanup_result, 1);
-    ASSERT_EQ(endpoint_after_cleanup, 0);
     ASSERT_TRUE(names_removed);
     PASS();
 }
@@ -2835,7 +2778,6 @@ TEST(daemon_ipc_posix_active_listener_is_never_cleaned_under_queue_pressure) {
     int startup_result = -1;
     int cleanup_result = -1;
     bool artifacts_unchanged = false;
-    int endpoint_after_cleanup = -1;
 
     if (ipc_test_parent_new(parent, "active-cleanup")) {
         endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
@@ -2879,7 +2821,6 @@ TEST(daemon_ipc_posix_active_listener_is_never_cleaned_under_queue_pressure) {
             lstat(identity_path, &identity_after) == 0 && S_ISREG(identity_after.st_mode) &&
             identity_after.st_dev == identity_before.st_dev &&
             identity_after.st_ino == identity_before.st_ino;
-        endpoint_after_cleanup = cbm_daemon_ipc_endpoint_probe(endpoint, 1);
     }
 
     cbm_daemon_ipc_startup_lock_release(&startup);
@@ -2896,7 +2837,6 @@ TEST(daemon_ipc_posix_active_listener_is_never_cleaned_under_queue_pressure) {
     ASSERT_EQ(startup_result, 1);
     ASSERT_EQ(cleanup_result, 0);
     ASSERT_TRUE(artifacts_unchanged);
-    ASSERT_EQ(endpoint_after_cleanup, 1);
     PASS();
 }
 
@@ -4229,7 +4169,6 @@ SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_endpoint_is_namespaced_by_instance_key);
     RUN_TEST(daemon_ipc_relative_runtime_parent_is_canonical_and_stable);
     RUN_TEST(daemon_ipc_rejects_uppercase_instance_key);
-    RUN_TEST(daemon_ipc_no_spawn_probe_distinguishes_absent_active_and_busy);
     RUN_TEST(daemon_ipc_lifetime_reservation_survives_saturated_second_listen);
     RUN_TEST(daemon_ipc_listener_touch_detects_lost_runtime_files);
     RUN_TEST(daemon_ipc_lifetime_reservation_transfers_without_unlock_window);

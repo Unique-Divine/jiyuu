@@ -56,7 +56,6 @@
 #define CBM_DAEMON_CONTROL_CLIENT_CAP 8U
 #define CBM_DAEMON_STATUS_RESPONSE_SIZE 121U
 #define CBM_DAEMON_STOP_RESPONSE_SIZE 40U
-#define CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX 4096U
 #define CBM_DAEMON_RUNTIME_APPLICATION_PAYLOAD_MAX (CBM_DAEMON_MAX_FRAME_SIZE - 16U)
 
 /* Frame flags are operation codes. Every operation has one exact payload
@@ -65,9 +64,7 @@
  * Multi-byte integers are encoded in network byte order. */
 typedef enum {
     CBM_DAEMON_RUNTIME_OP_HELLO = 1,
-    CBM_DAEMON_RUNTIME_OP_HEARTBEAT = 2,
-    CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE = 3,
-    CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE = 4,
+    /* 2 to 4 are retired. Do not reuse them. */
     CBM_DAEMON_RUNTIME_OP_DISCONNECT = 5,
     CBM_DAEMON_RUNTIME_OP_APPLICATION_REQUEST = 6,
     CBM_DAEMON_RUNTIME_OP_APPLICATION_CANCEL = 7,
@@ -308,13 +305,15 @@ bool cbm_daemon_runtime_request_stop(const cbm_daemon_ipc_endpoint_t *endpoint,
 bool cbm_daemon_conflict_remedy_format(const cbm_daemon_runtime_status_t *active, char *out,
                                        size_t out_size);
 
-/* Performs the complete guarded first-participant handoff, starts listening
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Test fixture. Performs the complete guarded first-participant handoff, starts listening
  * synchronously, then owns both that participant claim and its
  * accept/connection threads. All config scalar/text data is copied. endpoint
  * is borrowed only for this synchronous call and may be freed after a
  * successful return. Only one service may listen at an endpoint. */
 cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     const cbm_daemon_runtime_service_config_t *config);
+#endif
 
 /* Host-start variant for preparing inert application resources before the
  * listener. The caller must acquire the endpoint lifetime reservation first;
@@ -349,8 +348,6 @@ void cbm_daemon_runtime_service_reconcile_lifetime(cbm_daemon_runtime_service_t 
  * thread that stops and frees the service, which is the only thread that
  * closes the listener. */
 int cbm_daemon_runtime_service_touch_listener(cbm_daemon_runtime_service_t *service);
-size_t cbm_daemon_runtime_service_job_subscribers(cbm_daemon_runtime_service_t *service,
-                                                  const char *project_key);
 uint64_t cbm_daemon_runtime_service_client_process_id(cbm_daemon_runtime_service_t *service,
                                                       cbm_daemon_client_id_t client_id);
 
@@ -361,11 +358,6 @@ bool cbm_daemon_runtime_service_wait_for_connections(cbm_daemon_runtime_service_
                                                      size_t expected, uint32_t timeout_ms);
 bool cbm_daemon_runtime_service_wait_exited(cbm_daemon_runtime_service_t *service,
                                             uint32_t timeout_ms);
-
-/* Worker supervisors report the end of two-phase cancellation through this
- * API. The service cannot exit while a cancelled job remains unreaped. */
-bool cbm_daemon_runtime_service_job_reaped(cbm_daemon_runtime_service_t *service,
-                                           const char *project_key);
 
 /* Emergency/test teardown only. Normal lifetime is connection-owned: the
  * final disconnect makes STOPPING terminal, drains/reaps within the configured
@@ -387,14 +379,6 @@ cbm_daemon_runtime_client_t *cbm_daemon_runtime_client_connect(
 
 cbm_daemon_client_id_t cbm_daemon_runtime_client_id(const cbm_daemon_runtime_client_t *client);
 uint64_t cbm_daemon_runtime_client_process_id(const cbm_daemon_runtime_client_t *client);
-
-cbm_daemon_subscription_result_t cbm_daemon_runtime_client_job_subscribe(
-    cbm_daemon_runtime_client_t *client, const char *project_key,
-    cbm_daemon_subscription_id_t *subscription_id_out, uint32_t timeout_ms);
-bool cbm_daemon_runtime_client_job_unsubscribe(cbm_daemon_runtime_client_t *client,
-                                               cbm_daemon_subscription_id_t subscription_id,
-                                               uint32_t timeout_ms);
-bool cbm_daemon_runtime_client_heartbeat(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms);
 
 /* Reserve a monotonically increasing token for the next application request.
  * Only one unstarted reservation may exist per client. It must be consumed by

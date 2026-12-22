@@ -52,7 +52,12 @@ cbm_private_file_lock_status_t cbm_daemon_ipc_private_lock_directory_new(
     const cbm_daemon_ipc_endpoint_t *endpoint, cbm_private_lock_directory_t **directory_out);
 
 /* Listener and connection handles are non-inheritable. */
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Test fixture: takes every startup guard itself, then listens. Production
+ * hosts use cbm_daemon_ipc_listen_reserved. */
 cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t *endpoint);
+#endif
 
 /* A daemon host may reserve endpoint ownership before constructing any
  * stateful subsystem, then transfer that exact reservation into its listener.
@@ -176,15 +181,6 @@ FILE *cbm_daemon_ipc_private_log_open(const char *directory_path, const char *ba
  * receive_frame also accepts CBM_DAEMON_IPC_WAIT_FOREVER. */
 int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_ms,
                           cbm_daemon_ipc_connection_t **connection_out);
-
-/* No-spawn endpoint liveness probe for binary activation safety. Returns
- * 1 when a secure daemon endpoint is connected, pending, or busy; 0 only when
- * it is absent; -1 when endpoint ownership or safety cannot be proven. A
- * secure but refused Unix socket also fails closed as active because BSD may
- * use ECONNREFUSED for a full listen queue.
- * It never sends a protocol frame, so exact and conflicting builds are both
- * reported as active. */
-int cbm_daemon_ipc_endpoint_probe(const cbm_daemon_ipc_endpoint_t *endpoint, uint32_t timeout_ms);
 
 /* Observe the daemon-generation lifetime reservation without spawning a
  * daemon or retaining the reservation. Returns 1 while a host is constructing,

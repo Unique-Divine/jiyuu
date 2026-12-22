@@ -498,6 +498,7 @@ static _Noreturn void ipc_coordination_cleanup_fail_stop(const char *component) 
     _exit(EXIT_FAILURE);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void ipc_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lock_io) {
     uint64_t deadline = ipc_deadline_after(CBM_DAEMON_IPC_COORDINATION_CLEANUP_MS);
     while (lock_io && *lock_io) {
@@ -511,6 +512,7 @@ static void ipc_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lo
         cbm_usleep(1000);
     }
 }
+#endif
 
 static void ipc_participant_guard_release_complete(cbm_daemon_ipc_participant_guard_t **guard_io) {
     uint64_t deadline = ipc_deadline_after(CBM_DAEMON_IPC_COORDINATION_CLEANUP_MS);
@@ -3073,6 +3075,7 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen_reserved(
     return listener;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t *endpoint) {
     cbm_daemon_ipc_startup_lock_t *startup_lock = NULL;
     if (cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup_lock) != 1) {
@@ -3097,6 +3100,7 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t
     ipc_startup_lock_release_complete(&startup_lock);
     return listener;
 }
+#endif
 
 static void posix_listener_artifacts_remove_if_matches(cbm_daemon_ipc_listener_t *listener) {
     if (!listener || listener->dir_fd < 0 || !listener->socket_name ||
@@ -3326,89 +3330,6 @@ int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_
         *connection_out = connection;
         return 1;
     }
-}
-
-int cbm_daemon_ipc_endpoint_probe(const cbm_daemon_ipc_endpoint_t *endpoint, uint32_t timeout_ms) {
-    if (!endpoint_runtime_still_valid(endpoint)) {
-        return -1;
-    }
-    struct stat status;
-    if (fstatat(endpoint->dir_fd, endpoint->socket_name, &status, AT_SYMLINK_NOFOLLOW) != 0) {
-        return errno == ENOENT ? 0 : -1;
-    }
-    if (!posix_socket_status_secure_transport(&status)) {
-        return -1;
-    }
-
-    int fd = local_socket_new();
-    if (fd < 0) {
-        return -1;
-    }
-    struct sockaddr_un address;
-    socklen_t address_length;
-    if (!unix_address_set(&address, endpoint->address, &address_length)) {
-        (void)close(fd);
-        return -1;
-    }
-
-    int connected = local_socket_connect(fd, &address, address_length);
-    int connect_error = connected == 0 ? 0 : errno;
-    if (connected == 0) {
-        bool authenticated = socket_peer_is_current_user(fd);
-        (void)close(fd);
-        return authenticated ? 1 : -1;
-    }
-    if (connect_error == ENOENT) {
-        (void)close(fd);
-        return 0;
-    }
-    if (connect_error == ECONNREFUSED) {
-        /* BSD-derived kernels may report ECONNREFUSED when the listen queue
-         * is full. A validated owner-only socket path therefore fails closed
-         * as active; treating it as stale could permit an in-place update of
-         * a running daemon. */
-        (void)close(fd);
-        return 1;
-    }
-    if (connect_error == EAGAIN || connect_error == EWOULDBLOCK) {
-        /* A secure listening socket whose accept queue is full is active. */
-        (void)close(fd);
-        return 1;
-    }
-    if (connect_error != EINPROGRESS) {
-        (void)close(fd);
-        return -1;
-    }
-
-    int ready = poll_until(fd, POLLOUT, ipc_deadline_after(timeout_ms));
-    int socket_error = 0;
-    socklen_t error_length = sizeof(socket_error);
-    if (ready == 0) {
-        /* Still pending against a validated local socket: conservatively
-         * active, most commonly a saturated accept queue. */
-        (void)close(fd);
-        return 1;
-    }
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &error_length) != 0) {
-        (void)close(fd);
-        return -1;
-    }
-    if (socket_error == 0) {
-        bool authenticated = socket_peer_is_current_user(fd);
-        (void)close(fd);
-        return authenticated ? 1 : -1;
-    }
-    (void)close(fd);
-    if (socket_error == ENOENT) {
-        return 0;
-    }
-    if (socket_error == ECONNREFUSED) {
-        return 1;
-    }
-    if (socket_error == EAGAIN || socket_error == EWOULDBLOCK || socket_error == EINPROGRESS) {
-        return 1;
-    }
-    return -1;
 }
 
 cbm_daemon_ipc_connection_t *cbm_daemon_ipc_connect(const cbm_daemon_ipc_endpoint_t *endpoint,

@@ -179,9 +179,6 @@ enum {
     ACTIVATION_RESPONSE_CONNECTIONS_OFFSET = 16,
 
     STATUS_RESPONSE_SIZE = 4,
-    SUBSCRIBE_REQUEST_PREFIX_SIZE = 4,
-    SUBSCRIBE_RESPONSE_SIZE = 12,
-    UNSUBSCRIBE_REQUEST_SIZE = 8,
     APPLICATION_CANCEL_REQUEST_SIZE = 8,
     APPLICATION_REQUEST_PREFIX_SIZE = 12,
     APPLICATION_RESPONSE_PREFIX_SIZE = 16,
@@ -1610,45 +1607,6 @@ static bool runtime_worker_commit_admission(cbm_daemon_runtime_worker_t *worker)
     return committed;
 }
 
-static bool runtime_worker_handle_subscribe(cbm_daemon_runtime_worker_t *worker,
-                                            const uint8_t *payload, uint32_t length) {
-    if (!runtime_worker_service_running(worker) || !payload ||
-        length < SUBSCRIBE_REQUEST_PREFIX_SIZE) {
-        return false;
-    }
-    uint32_t key_length = runtime_get_u32(payload);
-    if (key_length == 0 || key_length > CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX ||
-        length != SUBSCRIBE_REQUEST_PREFIX_SIZE + key_length) {
-        return false;
-    }
-    char project_key[CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX + 1];
-    memcpy(project_key, payload + SUBSCRIBE_REQUEST_PREFIX_SIZE, key_length);
-    project_key[key_length] = '\0';
-    if (memchr(project_key, '\0', key_length) != NULL) {
-        return false;
-    }
-    cbm_daemon_subscription_id_t subscription_id = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    cbm_daemon_subscription_result_t result = cbm_daemon_job_subscribe(
-        worker->service->coordinator, worker->client_id, project_key, &subscription_id);
-    uint8_t response[SUBSCRIBE_RESPONSE_SIZE];
-    runtime_put_u32(response, (uint32_t)result);
-    runtime_put_u64(response + 4, subscription_id);
-    return runtime_worker_send_frame(worker, CBM_DAEMON_FRAME_RESPONSE,
-                                     CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE, response,
-                                     (uint32_t)sizeof(response));
-}
-
-static bool runtime_worker_handle_unsubscribe(cbm_daemon_runtime_worker_t *worker,
-                                              const uint8_t *payload, uint32_t length) {
-    if (!runtime_worker_service_running(worker) || !payload || length != UNSUBSCRIBE_REQUEST_SIZE) {
-        return false;
-    }
-    cbm_daemon_subscription_id_t subscription_id = runtime_get_u64(payload);
-    bool removed = cbm_daemon_job_unsubscribe(worker->service->coordinator, worker->client_id,
-                                              subscription_id);
-    return runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE, removed);
-}
-
 static void *runtime_application_worker(void *opaque) {
     cbm_daemon_runtime_worker_t *worker = opaque;
     cbm_daemon_runtime_service_t *service = worker->service;
@@ -2351,19 +2309,6 @@ static void *runtime_connection_worker(void *opaque) {
             break;
         }
         switch (frame.flags) {
-        case CBM_DAEMON_RUNTIME_OP_HEARTBEAT: {
-            bool valid = frame.length == 0 &&
-                         cbm_daemon_client_heartbeat(service->coordinator, client_id, cbm_now_ms());
-            keep_running =
-                valid && runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_HEARTBEAT, true);
-            break;
-        }
-        case CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE:
-            keep_running = runtime_worker_handle_subscribe(worker, payload, frame.length);
-            break;
-        case CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE:
-            keep_running = runtime_worker_handle_unsubscribe(worker, payload, frame.length);
-            break;
         case CBM_DAEMON_RUNTIME_OP_APPLICATION_REQUEST:
             keep_running = runtime_worker_handle_application(worker, payload, frame.length);
             break;
@@ -2521,9 +2466,7 @@ static bool runtime_service_can_exit(cbm_daemon_runtime_service_t *service, uint
              * coordinator client, so no final disconnect exists to flip the
              * coordinator's terminal bit. Resource emptiness is equivalent
              * once the runtime has atomically stopped all new admission. */
-            drained = cbm_daemon_active_clients(service->coordinator) == 0 &&
-                      cbm_daemon_active_jobs(service->coordinator) == 0 &&
-                      cbm_daemon_active_watches(service->coordinator) == 0;
+            drained = cbm_daemon_active_clients(service->coordinator) == 0;
         }
         bool deadline_reached =
             service->stop_deadline_ms != 0 && now_ms >= service->stop_deadline_ms;
@@ -2625,6 +2568,7 @@ static _Noreturn void runtime_cleanup_fail_stop(const char *component) {
     _Exit(EXIT_FAILURE);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void runtime_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lock_io,
                                                   uint32_t timeout_ms) {
     uint64_t deadline = runtime_deadline_after(timeout_ms);
@@ -2639,6 +2583,7 @@ static void runtime_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t 
         cbm_usleep(1000);
     }
 }
+#endif
 
 static void runtime_service_destroy_unstarted(cbm_daemon_runtime_service_t *service) {
     if (!service) {
@@ -2762,6 +2707,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     return service;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     const cbm_daemon_runtime_service_config_t *config) {
     if (!config || !config->endpoint) {
@@ -2806,6 +2752,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     runtime_startup_lock_release_complete(&startup_lock, config->shutdown_timeout_ms);
     return service;
 }
+#endif
 
 cbm_daemon_runtime_service_state_t cbm_daemon_runtime_service_state(
     cbm_daemon_runtime_service_t *service) {
@@ -2884,11 +2831,6 @@ void cbm_daemon_runtime_service_reconcile_lifetime(cbm_daemon_runtime_service_t 
     }
 }
 
-size_t cbm_daemon_runtime_service_job_subscribers(cbm_daemon_runtime_service_t *service,
-                                                  const char *project_key) {
-    return service ? cbm_daemon_job_subscribers(service->coordinator, project_key) : 0;
-}
-
 uint64_t cbm_daemon_runtime_service_client_process_id(cbm_daemon_runtime_service_t *service,
                                                       cbm_daemon_client_id_t client_id) {
     if (!service || client_id == CBM_DAEMON_CLIENT_ID_INVALID) {
@@ -2953,11 +2895,6 @@ bool cbm_daemon_runtime_service_wait_exited(cbm_daemon_runtime_service_t *servic
         }
         runtime_wait_tick(deadline);
     }
-}
-
-bool cbm_daemon_runtime_service_job_reaped(cbm_daemon_runtime_service_t *service,
-                                           const char *project_key) {
-    return service && cbm_daemon_job_reaped(service->coordinator, project_key, cbm_now_ms());
 }
 
 bool cbm_daemon_runtime_service_stop(cbm_daemon_runtime_service_t *service, uint32_t timeout_ms) {
@@ -3306,116 +3243,6 @@ cbm_daemon_client_id_t cbm_daemon_runtime_client_id(const cbm_daemon_runtime_cli
 
 uint64_t cbm_daemon_runtime_client_process_id(const cbm_daemon_runtime_client_t *client) {
     return client ? client->authenticated_process_id : 0;
-}
-
-static bool runtime_client_exchange(cbm_daemon_runtime_client_t *client,
-                                    cbm_daemon_runtime_operation_t operation, const void *request,
-                                    uint32_t request_length, uint32_t timeout_ms,
-                                    uint8_t **response_out, uint32_t expected_response_length) {
-    *response_out = NULL;
-    if (timeout_ms == CBM_DAEMON_IPC_WAIT_FOREVER) {
-        return false;
-    }
-    cbm_mutex_lock(&client->exchange_mutex);
-    cbm_mutex_lock(&client->state_mutex);
-    if (!client->usable || client->closing || !client->connection) {
-        cbm_mutex_unlock(&client->state_mutex);
-        cbm_mutex_unlock(&client->exchange_mutex);
-        return false;
-    }
-    cbm_daemon_ipc_connection_t *connection = client->connection;
-    client->exchange_active = true;
-    cbm_mutex_unlock(&client->state_mutex);
-
-    cbm_mutex_lock(&client->send_mutex);
-    bool sent = cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_REQUEST, (uint16_t)operation,
-                                          request, request_length);
-    cbm_mutex_unlock(&client->send_mutex);
-    cbm_daemon_frame_t frame = {0};
-    uint8_t *payload = NULL;
-    int received =
-        sent ? cbm_daemon_ipc_receive_frame(connection, timeout_ms, &frame, &payload) : -1;
-    bool valid = sent && received == 1 && frame.type == CBM_DAEMON_FRAME_RESPONSE &&
-                 frame.flags == (uint16_t)operation && frame.length == expected_response_length;
-    cbm_mutex_lock(&client->state_mutex);
-    client->exchange_active = false;
-    if (!valid) {
-        client->usable = false;
-    }
-    cbm_mutex_unlock(&client->state_mutex);
-    if (!valid) {
-        free(payload);
-    } else {
-        *response_out = payload;
-    }
-    cbm_mutex_unlock(&client->exchange_mutex);
-    return valid;
-}
-
-cbm_daemon_subscription_result_t cbm_daemon_runtime_client_job_subscribe(
-    cbm_daemon_runtime_client_t *client, const char *project_key,
-    cbm_daemon_subscription_id_t *subscription_id_out, uint32_t timeout_ms) {
-    if (subscription_id_out) {
-        *subscription_id_out = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    }
-    size_t key_length = 0;
-    if (!client || !subscription_id_out ||
-        !runtime_bounded_length(project_key, CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX + 1, &key_length) ||
-        key_length == 0 || key_length > CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    uint8_t request[SUBSCRIBE_REQUEST_PREFIX_SIZE + CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX];
-    runtime_put_u32(request, (uint32_t)key_length);
-    memcpy(request + SUBSCRIBE_REQUEST_PREFIX_SIZE, project_key, key_length);
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE, request,
-                                 (uint32_t)(SUBSCRIBE_REQUEST_PREFIX_SIZE + key_length), timeout_ms,
-                                 &response, SUBSCRIBE_RESPONSE_SIZE)) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    cbm_daemon_subscription_result_t result =
-        (cbm_daemon_subscription_result_t)runtime_get_u32(response);
-    cbm_daemon_subscription_id_t subscription_id = runtime_get_u64(response + 4);
-    free(response);
-    if ((result != CBM_DAEMON_SUBSCRIPTION_STARTED && result != CBM_DAEMON_SUBSCRIPTION_JOINED) ||
-        subscription_id == CBM_DAEMON_SUBSCRIPTION_ID_INVALID) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    *subscription_id_out = subscription_id;
-    return result;
-}
-
-bool cbm_daemon_runtime_client_job_unsubscribe(cbm_daemon_runtime_client_t *client,
-                                               cbm_daemon_subscription_id_t subscription_id,
-                                               uint32_t timeout_ms) {
-    if (!client || subscription_id == CBM_DAEMON_SUBSCRIPTION_ID_INVALID) {
-        return false;
-    }
-    uint8_t request[UNSUBSCRIBE_REQUEST_SIZE];
-    runtime_put_u64(request, subscription_id);
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE, request,
-                                 (uint32_t)sizeof(request), timeout_ms, &response,
-                                 STATUS_RESPONSE_SIZE)) {
-        return false;
-    }
-    bool removed = runtime_get_u32(response) == 1;
-    free(response);
-    return removed;
-}
-
-bool cbm_daemon_runtime_client_heartbeat(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms) {
-    if (!client) {
-        return false;
-    }
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_HEARTBEAT, NULL, 0, timeout_ms,
-                                 &response, STATUS_RESPONSE_SIZE)) {
-        return false;
-    }
-    bool valid = runtime_get_u32(response) == 1;
-    free(response);
-    return valid;
 }
 
 bool cbm_daemon_runtime_client_application_token_reserve(
