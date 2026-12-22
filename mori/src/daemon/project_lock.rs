@@ -48,10 +48,6 @@ unsafe extern "C" {
     fn cbm_private_lock_directory_close(directory: *mut Directory);
     fn cbm_lock_registry_new(directory: *mut Directory) -> *mut Registry;
     fn cbm_lock_registry_free(registry: *mut *mut Registry) -> c_int;
-    fn cbm_lock_registry_request_cancel(
-        registry: *mut Registry,
-        token: *mut CancelToken,
-    ) -> c_int;
     fn cbm_lock_registry_acquire(
         registry: *mut Registry,
         key: *const c_char,
@@ -300,17 +296,6 @@ unsafe extern "C" fn cbm_project_lock_try_acquire(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_project_lock_request_cancel(
-    manager: *mut Manager,
-    token: *mut CancelToken,
-) -> c_int {
-    if manager.is_null() {
-        return IO;
-    }
-    unsafe { cbm_lock_registry_request_cancel((*manager).registry, token) }
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_project_lock_manager_free(
     manager_io: *mut *mut Manager,
 ) -> c_int {
@@ -335,7 +320,7 @@ unsafe extern "C" fn cbm_project_lock_manager_free(
     status
 }
 
-#[cfg(all(test, feature = "c-backend", unix))]
+#[cfg(all(test, feature = "c-backend"))]
 mod tests {
     use super::*;
     use std::{ffi::CString, os::unix::ffi::OsStrExt};

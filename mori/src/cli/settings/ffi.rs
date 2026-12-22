@@ -1,5 +1,5 @@
-//! Entry points declared by cli/cli.h (the config store) and
-//! cli/runtime_settings.h, and the C helpers the settings read.
+//! Entry points declared by cli/cli.h (the config store), the settings of
+//! this process, and the C helpers the settings read.
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
@@ -10,12 +10,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use super::runtime::{self, Host, Process, Runtime, UiConfig};
 use super::store::{self, ConfigStore};
+use crate::ui_config;
 
 const CLI_ERR: c_int = -1;
 /// `DIR_PERMS` in cli.c.
 const DIR_PERMS: c_int = 0o750;
 const MKDIR_FOLLOW_OWNED: c_uint = 1;
-const MEM_CLASS_OTHER: c_int = 0;
 const VALUE_CAP: usize = 256;
 const PATH_CAP: usize = 4096;
 /// The size of `cbm_config_get`'s per-thread result buffer.
@@ -26,7 +26,6 @@ type EnvironmentResolver =
     unsafe extern "C" fn(name: *const c_char, value: *mut *const c_char) -> bool;
 
 unsafe extern "C" {
-    fn cbm_alloc(class: c_int, bytes: usize) -> *mut c_void;
     fn cbm_mkdir_p(path: *const c_char, mode: c_int) -> bool;
     fn cbm_mkdir_p_ex(path: *const c_char, mode: c_int, policy: c_uint) -> bool;
     fn cbm_canonical_path(
@@ -47,9 +46,6 @@ unsafe extern "C" {
     fn cbm_resolve_cache_dir() -> *const c_char;
     fn cbm_log_get_level() -> c_int;
     fn cbm_log_get_format() -> c_int;
-    fn cbm_ui_config_load(config: *mut UiConfig);
-    fn cbm_ui_config_load_legacy(config: *mut UiConfig);
-    fn cbm_ui_config_save(config: *const UiConfig) -> bool;
     fn cbm_index_policy_init(policy: *mut c_void);
     fn cbm_index_policy_key_count() -> usize;
     fn cbm_index_policy_key_at(index: usize) -> *const c_char;
@@ -148,13 +144,7 @@ impl Host for Native {
     }
 
     fn legacy_ui(&self) -> UiConfig {
-        let mut config = UiConfig {
-            enabled: false,
-            port: 0,
-        };
-        // SAFETY: UiConfig mirrors cbm_ui_config_t, which C fills.
-        unsafe { cbm_ui_config_load_legacy(&mut config) };
-        config
+        ui_config::load_legacy()
     }
 
     fn log_level(&self) -> u32 {
@@ -171,18 +161,11 @@ impl Host for Native {
 /// The UI settings as `mori config` shows them: the legacy file, then saved
 /// overrides.
 pub(crate) fn ui_config() -> UiConfig {
-    let mut config = UiConfig {
-        enabled: false,
-        port: 0,
-    };
-    // SAFETY: UiConfig mirrors cbm_ui_config_t, which C fills.
-    unsafe { cbm_ui_config_load(&mut config) };
-    config
+    ui_config::load()
 }
 
 pub(crate) fn save_ui_config(config: UiConfig) -> bool {
-    // SAFETY: UiConfig mirrors cbm_ui_config_t, which C only reads.
-    unsafe { cbm_ui_config_save(&config) }
+    ui_config::save(config)
 }
 
 /// ABI mirror of `cbm_index_resource_policy_t` (four limits).
@@ -584,109 +567,42 @@ pub unsafe extern "C" fn cbm_runtime_settings_init(
     true
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn cbm_runtime_settings_initialized() -> bool {
+pub(crate) fn initialized() -> bool {
     process().is_some()
 }
 
 /// The HTTP handler supplies its bound port for truthful listener state.
-#[unsafe(no_mangle)]
-pub extern "C" fn cbm_runtime_settings_note_http_port(port: c_int) {
+pub(crate) fn note_http_port(port: c_int) {
     HTTP_PORT.store(port, Ordering::Relaxed);
 }
 
-/// Copies JSON into memory the caller releases with
-/// `cbm_free(CBM_MEM_CLASS_OTHER, json)`.
-fn json_result(json: Option<String>) -> *mut c_char {
-    let Some(json) = json else {
-        return ptr::null_mut();
-    };
-    // SAFETY: cbm_alloc returns NULL or `json.len() + 1` writable bytes.
-    unsafe {
-        let out = cbm_alloc(MEM_CLASS_OTHER, json.len() + 1).cast::<c_char>();
-        if !out.is_null() {
-            ptr::copy_nonoverlapping(json.as_ptr().cast(), out, json.len());
-            out.add(json.len()).write(0);
-        }
-        out
-    }
+pub(crate) fn get_json(cache_dir: Option<&CStr>) -> Option<String> {
+    runtime::get_json(&runtime(), cache_dir.and_then(path)?)
 }
 
-/// # Safety
-/// `cache_dir` is NULL or a C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_runtime_settings_get_json(
-    cache_dir: *const c_char,
-) -> *mut c_char {
-    // SAFETY: the caller supplies a C string or NULL.
-    let cache = unsafe { arg(cache_dir) }.and_then(path);
-    json_result(cache.and_then(|cache| runtime::get_json(&runtime(), cache)))
-}
-
-/// # Safety
-/// `cache_dir` is NULL or a C string; `body` is NULL or has `length`
-/// readable bytes; `status` is NULL or writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_runtime_settings_apply_json(
-    cache_dir: *const c_char,
-    body: *const c_char,
-    length: usize,
-    status: *mut c_int,
-) -> *mut c_char {
-    // SAFETY: the caller supplies `length` readable bytes or NULL, and a C
-    // string or NULL.
-    let (body, cache) = unsafe {
-        (
-            (!body.is_null())
-                .then(|| std::slice::from_raw_parts(body.cast::<u8>(), length)),
-            arg(cache_dir).and_then(path),
-        )
-    };
+/// The HTTP status and the reply, which is missing on a storage failure.
+pub(crate) fn apply_json(
+    cache_dir: Option<&CStr>,
+    body: Option<&[u8]>,
+) -> (u16, Option<String>) {
     // The request checks run before storage opens, as in C.
-    let (code, json) =
-        runtime::apply_json(&runtime(), cache.unwrap_or(Path::new("")), body);
-    if !status.is_null() {
-        // SAFETY: the caller supplies a writable int.
-        unsafe { status.write(c_int::from(code)) };
-    }
-    json_result(json)
+    let cache = cache_dir.and_then(path).unwrap_or(Path::new(""));
+    runtime::apply_json(&runtime(), cache, body)
 }
 
-/// Replaces `*enabled` and `*port` with their saved overrides, if any.
-///
-/// # Safety
-/// `enabled` and `port` are valid for reads and writes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_runtime_settings_load_ui(
-    enabled: *mut bool,
-    port: *mut c_int,
-) {
-    // SAFETY: the cache directory is NULL or a static C string, and the
-    // caller's pointers are valid.
-    unsafe {
-        let Some(cache) = arg(cbm_resolve_cache_dir()).and_then(path) else {
-            return;
-        };
-        let mut config = UiConfig {
-            enabled: enabled.read(),
-            port: port.read(),
-        };
-        runtime::load_ui(&Native, cache, &mut config);
-        enabled.write(config.enabled);
-        port.write(config.port);
+/// Replaces the fields of `config` that have a saved override.
+pub(crate) fn load_ui(config: &mut UiConfig) {
+    // SAFETY: the result is NULL or a static C string.
+    if let Some(cache) = unsafe { arg(cbm_resolve_cache_dir()) }.and_then(path) {
+        runtime::load_ui(&Native, cache, config);
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn cbm_runtime_settings_save_ui(
-    enabled: bool,
-    port: c_int,
-) -> bool {
-    // SAFETY: the cache directory is NULL or a static C string.
-    let cache = unsafe { arg(cbm_resolve_cache_dir()) }.and_then(path);
-    cache.is_some_and(|cache| {
-        runtime::save_ui(&Native, cache, UiConfig { enabled, port })
-    })
+pub(crate) fn save_ui(config: UiConfig) -> bool {
+    // SAFETY: the result is NULL or a static C string.
+    unsafe { arg(cbm_resolve_cache_dir()) }
+        .and_then(path)
+        .is_some_and(|cache| runtime::save_ui(&Native, cache, config))
 }
 
 /// Single-threaded test teardown.

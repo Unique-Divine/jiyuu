@@ -474,7 +474,9 @@ MCP_SRCS = src/mcp/mcp.c src/mcp/index_supervisor.c src/mcp/compact_out.c src/mc
 	src/mcp/test_impact.c src/mcp/test_impact_diff.c src/mcp/test_impact_classify.c src/mcp/test_impact_source.c src/mcp/test_impact_seed.c src/mcp/test_impact_engine.c src/mcp/test_impact_engine_snapshot.c src/mcp/test_impact_engine_artifact.c src/mcp/test_impact_artifact.c src/mcp/test_impact_changes.c src/mcp/test_impact_origins.c src/mcp/test_impact_coverage.c src/mcp/test_impact_config.c src/mcp/test_impact_select.c src/mcp/test_impact_policy.c src/mcp/test_impact_git_io.c src/mcp/test_impact_inventory.c src/mcp/test_impact_inventory_input.c src/mcp/test_impact_tree.c src/mcp/test_impact_tree_audit.c src/mcp/test_impact_tree_read.c src/mcp/test_impact_tree_batch.c src/mcp/test_impact_tree_digest.c src/mcp/test_impact_tree_names.c src/mcp/test_impact_tree_plan.c src/mcp/test_impact_tree_posix.c src/mcp/test_impact_tree_posix_acl.c src/mcp/test_impact_tree_posix_io.c src/mcp/test_impact_tree_util.c src/mcp/test_impact_tree_windows.c src/mcp/test_impact_tree_windows_acl.c src/mcp/test_impact_tree_windows_io.c \
 	src/mcp/test_impact_result.c src/mcp/test_impact_result_json.c src/mcp/test_impact_result_project.c src/mcp/test_impact_result_receipt.c src/mcp/test_impact_result_rows.c src/mcp/test_impact_result_util.c src/mcp/test_impact_result_validate.c src/mcp/test_impact_result_wire.c
 
-# Shared MCP daemon coordination and local transport
+# Shared MCP daemon coordination and local transport. Unix only: on Windows
+# daemon/ipc.h stops every target that needs the daemon with an #error.
+ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
     src/daemon/daemon.c \
     src/daemon/version_cohort.c \
@@ -485,6 +487,7 @@ DAEMON_SRCS = \
     src/daemon/host.c \
     src/daemon/bootstrap.c \
     src/daemon/ipc.c
+endif
 
 # Discover module (new)
 DISCOVER_SRCS = \
@@ -578,12 +581,9 @@ GIT_SRCS = src/git/git_context.c
 
 # UI module (graph visualization)
 UI_SRCS = \
-    src/ui/config.c \
     src/ui/http_server.c \
-    src/ui/http_handlers_logs.c \
     src/ui/http_handlers_layout.c \
     src/ui/http_handlers_source.c \
-    src/ui/activity.c \
     src/ui/layout3d.c \
     src/ui/layout_regions.c \
     src/ui/atlas_handout.c \

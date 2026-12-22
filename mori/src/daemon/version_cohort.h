@@ -72,13 +72,6 @@ cbm_version_cohort_status_t cbm_version_cohort_acquire(cbm_version_cohort_manage
                                                        cbm_version_cohort_lease_t **lease_out,
                                                        cbm_daemon_conflict_t *conflict_out);
 
-/* Binary activation takes the lifetime file EX. It therefore refuses while
- * any CLI/bootstrap/daemon participant is active and blocks new admissions
- * for the complete install/update/uninstall mutation window. */
-cbm_version_cohort_status_t cbm_version_cohort_reserve_exclusive(
-    cbm_version_cohort_manager_t *manager, uint64_t deadline_ms,
-    cbm_version_cohort_lease_t **lease_out);
-
 /* Coordinated install/update/uninstall barrier for modern CBM participants.
  * It first publishes maintenance intent EX, then retains admission EX so no
  * new participant can enter, and finally probes lifetime EX. If lifetime is
@@ -97,13 +90,10 @@ cbm_version_cohort_status_t cbm_version_cohort_reserve_for_mutation(
 
 /* Cheap, non-blocking observation of the crash-released maintenance intent.
  * Participants use the same native gate before admission, so REQUESTED is an
- * authoritative fail-fast signal rather than a filesystem-presence guess. */
-cbm_version_cohort_maintenance_presence_t cbm_version_cohort_maintenance_presence(
-    cbm_version_cohort_manager_t *manager);
-
-/* Terminal-observer variant for threads whose only safe response to an
- * observation error is immediate process exit. Unlike the general observer,
- * this never logs, flushes stdio, or fail-stops internally when native lock
+ * authoritative fail-fast signal rather than a filesystem-presence guess.
+ *
+ * For threads whose only safe response to an observation error is immediate
+ * process exit: this never logs, flushes stdio, or fail-stops internally when native lock
  * cleanup cannot be completed. It returns MAINTENANCE_IO instead; callers must
  * then terminate immediately without touching borrowed manager state. A
  * REQUESTED result owns no observer lock and may first use a bounded
@@ -127,12 +117,6 @@ cbm_private_file_lock_status_t cbm_version_cohort_daemon_claim_release(
  * the marker was acquired and released safely; UNSAFE/IO fail closed. */
 cbm_version_cohort_daemon_presence_t cbm_version_cohort_daemon_claim_presence(
     cbm_version_cohort_manager_t *manager);
-
-/* Native marker ownership, never file existence, establishes a coordinated
- * daemon. A retained marker remains authoritative during final cleanup even
- * after listener/lifetime teardown. */
-cbm_version_cohort_daemon_presence_t cbm_version_cohort_daemon_presence(
-    cbm_version_cohort_manager_t *manager, const cbm_daemon_ipc_endpoint_t *endpoint);
 
 /* Standalone CLI presence check under its successfully sealed and retained
  * startup transition. An absent daemon lifetime is authoritative because no

@@ -56,7 +56,6 @@
 #define CBM_DAEMON_CONTROL_CLIENT_CAP 8U
 #define CBM_DAEMON_STATUS_RESPONSE_SIZE 121U
 #define CBM_DAEMON_STOP_RESPONSE_SIZE 40U
-#define CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX 4096U
 #define CBM_DAEMON_RUNTIME_APPLICATION_PAYLOAD_MAX (CBM_DAEMON_MAX_FRAME_SIZE - 16U)
 
 /* Frame flags are operation codes. Every operation has one exact payload
@@ -65,17 +64,14 @@
  * Multi-byte integers are encoded in network byte order. */
 typedef enum {
     CBM_DAEMON_RUNTIME_OP_HELLO = 1,
-    CBM_DAEMON_RUNTIME_OP_HEARTBEAT = 2,
-    CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE = 3,
-    CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE = 4,
+    /* 2 to 4 are retired. Do not reuse them. */
     CBM_DAEMON_RUNTIME_OP_DISCONNECT = 5,
     CBM_DAEMON_RUNTIME_OP_APPLICATION_REQUEST = 6,
     CBM_DAEMON_RUNTIME_OP_APPLICATION_CANCEL = 7,
     CBM_DAEMON_RUNTIME_OP_ACTIVATION_SHUTDOWN = 8,
     /* Fire-and-forget departure notice sent by close_begin when it interrupts
-     * an in-flight exchange. POSIX peers additionally signal departure via
-     * shutdown()/EOF; Windows named pipes have no client half-close, so this
-     * frame is what releases admission before the handle closes. No response
+     * an in-flight exchange. Peers additionally signal departure via
+     * shutdown()/EOF. No response
      * is sent: the client's receive path is already interrupted. */
     CBM_DAEMON_RUNTIME_OP_CLOSE_INTENT = 9,
     /* `daemon status` observability probe. Like ACTIVATION_SHUTDOWN this is a
@@ -236,10 +232,7 @@ bool cbm_daemon_runtime_hello_request_encode(uint8_t out[CBM_DAEMON_RENDEZVOUS_R
  * executable image rather than reopening an unbound pathname. Linux hashes an
  * open /proc/<pid>/exe handle anchored to one process instance; macOS accepts
  * an opened path only while its vnode is present in that process's executable
- * mappings before and after hashing. Windows holds one process instance and a
- * stable, non-share-write image-file handle across the hash, with path and
- * creation-time snapshots around it (the Windows loader's image-section
- * replacement restriction supplies the final path-to-mapping binding).
+ * mappings before and after hashing.
  * Unsupported, inaccessible, replaced, or otherwise raced images fail closed.
  * The daemon hashes and retains its stable native image object at startup;
  * HELLO first compares a bracketed peer's mapped-image file identity with that
@@ -312,13 +305,15 @@ bool cbm_daemon_runtime_request_stop(const cbm_daemon_ipc_endpoint_t *endpoint,
 bool cbm_daemon_conflict_remedy_format(const cbm_daemon_runtime_status_t *active, char *out,
                                        size_t out_size);
 
-/* Performs the complete guarded first-participant handoff, starts listening
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* Test fixture. Performs the complete guarded first-participant handoff, starts listening
  * synchronously, then owns both that participant claim and its
  * accept/connection threads. All config scalar/text data is copied. endpoint
  * is borrowed only for this synchronous call and may be freed after a
  * successful return. Only one service may listen at an endpoint. */
 cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     const cbm_daemon_runtime_service_config_t *config);
+#endif
 
 /* Host-start variant for preparing inert application resources before the
  * listener. The caller must acquire the endpoint lifetime reservation first;
@@ -353,8 +348,6 @@ void cbm_daemon_runtime_service_reconcile_lifetime(cbm_daemon_runtime_service_t 
  * thread that stops and frees the service, which is the only thread that
  * closes the listener. */
 int cbm_daemon_runtime_service_touch_listener(cbm_daemon_runtime_service_t *service);
-size_t cbm_daemon_runtime_service_job_subscribers(cbm_daemon_runtime_service_t *service,
-                                                  const char *project_key);
 uint64_t cbm_daemon_runtime_service_client_process_id(cbm_daemon_runtime_service_t *service,
                                                       cbm_daemon_client_id_t client_id);
 
@@ -365,11 +358,6 @@ bool cbm_daemon_runtime_service_wait_for_connections(cbm_daemon_runtime_service_
                                                      size_t expected, uint32_t timeout_ms);
 bool cbm_daemon_runtime_service_wait_exited(cbm_daemon_runtime_service_t *service,
                                             uint32_t timeout_ms);
-
-/* Worker supervisors report the end of two-phase cancellation through this
- * API. The service cannot exit while a cancelled job remains unreaped. */
-bool cbm_daemon_runtime_service_job_reaped(cbm_daemon_runtime_service_t *service,
-                                           const char *project_key);
 
 /* Emergency/test teardown only. Normal lifetime is connection-owned: the
  * final disconnect makes STOPPING terminal, drains/reaps within the configured
@@ -391,14 +379,6 @@ cbm_daemon_runtime_client_t *cbm_daemon_runtime_client_connect(
 
 cbm_daemon_client_id_t cbm_daemon_runtime_client_id(const cbm_daemon_runtime_client_t *client);
 uint64_t cbm_daemon_runtime_client_process_id(const cbm_daemon_runtime_client_t *client);
-
-cbm_daemon_subscription_result_t cbm_daemon_runtime_client_job_subscribe(
-    cbm_daemon_runtime_client_t *client, const char *project_key,
-    cbm_daemon_subscription_id_t *subscription_id_out, uint32_t timeout_ms);
-bool cbm_daemon_runtime_client_job_unsubscribe(cbm_daemon_runtime_client_t *client,
-                                               cbm_daemon_subscription_id_t subscription_id,
-                                               uint32_t timeout_ms);
-bool cbm_daemon_runtime_client_heartbeat(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms);
 
 /* Reserve a monotonically increasing token for the next application request.
  * Only one unstarted reservation may exist per client. It must be consumed by
@@ -482,7 +462,7 @@ void cbm_daemon_runtime_service_set_ephemeral_linger_timeout_for_testing(uint32_
  * waits on a peer in the connection-cap path end only on that peer: a
  * connection that has not sent its first frame keeps its worker slot until it
  * closes (or the service stops) instead of until the request deadline, and an
- * inline rejection's drain (Windows; a no-op on POSIX) lasts until the peer
+ * inline rejection's drain (a no-op on stream sockets) lasts until the peer
  * closes instead of 250 ms. A "slow hello" becomes a state the test releases,
  * not a window it races. Process-global; reset it after use. */
 void cbm_daemon_runtime_hold_peer_waits_for_testing(bool hold);
