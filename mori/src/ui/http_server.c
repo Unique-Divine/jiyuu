@@ -1566,6 +1566,8 @@ static bool request_passes_http_security(cbm_http_server_t *srv, ui_response_t *
 /* A NULL query selects the summary. An empty query still selects links. */
 extern void mori_ui_xrepo_reply(const char *cache, const char *query, cbm_ui_http_reply_fn reply,
                                 void *context, const char *headers, int deadline_ms);
+extern void mori_ui_layout_reply(const char *cache, const char *query, cbm_ui_http_reply_fn reply,
+                                 void *context, const char *headers, int deadline_ms);
 
 void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
                               cbm_ui_http_reply_fn reply, void *context) {
@@ -1592,9 +1594,12 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
     case UI_ROUTE_RPC:
         handle_rpc(srv, c, req);
         return;
-    case UI_ROUTE_LAYOUT:
-        handle_layout(c, req);
+    case UI_ROUTE_LAYOUT: {
+        const char *cache = cbm_resolve_cache_dir();
+        mori_ui_layout_reply(cache ? cache : cbm_tmpdir(), req->query, c->send, c->context,
+                             c->cors_json, c->send_deadline_ms);
         return;
+    }
     case UI_ROUTE_XREPO_SUMMARY:
     case UI_ROUTE_XREPO_LINKS: {
         const char *cache = cbm_resolve_cache_dir();

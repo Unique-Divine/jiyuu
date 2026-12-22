@@ -1027,7 +1027,7 @@ TEST(layout_dead_code_classification) {
  * cell around them shrinks but never separates them, so one octree cell is
  * calloc'd per level until the process dies (stack overflow) or freezes the
  * machine allocating (the 34GB-swap reports). Fixed by the depth/half-size
- * floor in src/ui/layout3d.c (OCTREE_MAX_DEPTH / OCTREE_MIN_HALF).
+ * floor in src/ui/layout.rs (OCTREE_MAX_DEPTH / OCTREE_MIN_HALF).
  *
  * Coincident positions are reachable through the public layout API: layout3d
  * anchors each node by fnv1a(file cluster key) and jitters it with a PRNG

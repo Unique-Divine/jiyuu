@@ -101,10 +101,6 @@ void handle_ui_log_get(ui_response_t *c, const cbm_http_req_t *req);
 void handle_runtime_config(cbm_http_server_t *srv, ui_response_t *c, const cbm_http_req_t *req,
                            bool is_post);
 
-/* ── http_handlers_layout.c ───────────────────────────────────── */
-
-void handle_layout(ui_response_t *c, const cbm_http_req_t *req);
-
 /* ── http_handlers_atlas.c ────────────────────────────────────── */
 
 void handle_atlas_tree(ui_response_t *c, const cbm_http_req_t *req);

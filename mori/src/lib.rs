@@ -267,6 +267,22 @@ mod ui_http_host;
 mod ui_http_transport;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout.rs"]
+mod ui_layout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_ffi.rs"]
+mod ui_layout_ffi;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_handler.rs"]
+mod ui_layout_handler;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_regions.rs"]
+mod ui_layout_regions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
 mod ui_xrepo;
 

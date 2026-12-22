@@ -581,13 +581,10 @@ UI_SRCS = \
     src/ui/config.c \
     src/ui/http_server.c \
     src/ui/http_handlers_logs.c \
-    src/ui/http_handlers_layout.c \
     src/ui/http_handlers_atlas.c \
     src/ui/http_handlers_source.c \
     src/ui/activity.c \
     src/ui/atlas_repository.c \
-    src/ui/layout3d.c \
-    src/ui/layout_regions.c \
     src/ui/atlas_api.c \
     src/ui/atlas_flows.c \
     src/ui/atlas_handout.c \
