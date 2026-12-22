@@ -1,11 +1,7 @@
 /*
- * layout3d.h — 3D force-directed layout with Barnes-Hut octree + LOD.
+ * layout3d.h — C view of the graph layout in layout.rs and layout_regions.rs.
  *
- * Computes node positions server-side. Provides hierarchical levels:
- *   - Overview: cluster centroids (packages/folders), ~1K-10K nodes
- *   - Detail: individual nodes within a region, up to max_nodes
- *
- * Layout positions are cached in the project's SQLite database.
+ * layout_ffi.rs mirrors the structs below; change both together.
  */
 #ifndef CBM_UI_LAYOUT3D_H
 #define CBM_UI_LAYOUT3D_H
@@ -28,7 +24,7 @@ typedef struct {
     uint32_t color; /* 0xRRGGBB */
     int in_calls;   /* incoming CALLS-family degree (full graph, not sampled) */
     int out_calls;  /* outgoing CALLS degree (full graph) */
-    /* Dead-code classification (string literal, NOT freed):
+    /* Dead-code classification:
      * "dead"|"single"|"entry"|"test"|"exported"|"normal"|"structural". */
     const char *status;
 } cbm_layout_node_t;
@@ -66,7 +62,7 @@ cbm_layout_result_t *cbm_layout_compute(cbm_store_t *store, const char *project,
                                         cbm_layout_level_t level, const char *center_node,
                                         int radius, int max_nodes);
 
-/* Release a computed layout result and its fields through their matching allocators. */
+/* Release a result of cbm_layout_compute or cbm_layout_compute_region. */
 void cbm_layout_free(cbm_layout_result_t *result);
 
 /* Serialize layout result to JSON string. Release with cbm_layout_free_json(). */

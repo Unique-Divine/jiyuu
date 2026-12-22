@@ -30,6 +30,14 @@ pub(super) const PROJECT_NOT_FOUND: HttpError =
 pub(super) const CANNOT_OPEN_STORE: HttpError =
     HttpError(500, "cannot open store");
 
+/// A status and the body that goes with it.
+pub(super) type Answer = (c_int, Vec<u8>);
+
+/// `message` as `{"error":"..."}`. It must need no JSON escaping.
+pub(super) fn error_answer(status: c_int, message: &str) -> Answer {
+    (status, format!(r#"{{"error":"{message}"}}"#).into_bytes())
+}
+
 /// The raw query string of a request, without the `?`.
 #[derive(Clone, Copy)]
 pub(super) struct Query<'a>(pub(super) &'a [u8]);
@@ -61,6 +69,16 @@ impl<'a> Query<'a> {
             .and_then(|value| decode(value, max))
     }
 
+    /// The first `key` for a C handler that ignores the reader's result: the
+    /// bytes decoded before a malformed `%`, and empty text when the value is
+    /// missing or longer than `max`.
+    pub(super) fn lossy_text(self, key: &[u8], max: usize) -> CString {
+        self.raw_values(key)
+            .next()
+            .and_then(|value| CString::new(decode_prefix(value, max).0).ok())
+            .unwrap_or_default()
+    }
+
     /// `text` read with `strtoll`, which accepts a decimal prefix and gives
     /// 0 when there is none. Cast to `i32` where the C handler used `atoi`.
     pub(super) fn number(self, key: &[u8], max: usize) -> Option<i64> {
@@ -76,27 +94,36 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// Decode `+` and `%XX`. Rejects an empty result, a NUL byte and a value
 /// over `max` bytes.
-pub(super) fn decode(mut value: &[u8], max: usize) -> Option<CString> {
+pub(super) fn decode(value: &[u8], max: usize) -> Option<CString> {
+    let (decoded, complete) = decode_prefix(value, max);
+    (complete && !decoded.is_empty())
+        .then(|| CString::new(decoded).ok())
+        .flatten()
+}
+
+/// The bytes before a malformed `%` or an encoded NUL, and whether they are
+/// the whole value. Nothing of a value over `max` bytes is kept.
+fn decode_prefix(mut value: &[u8], max: usize) -> (Vec<u8>, bool) {
     let mut decoded = Vec::new();
     while let [byte, rest @ ..] = value {
-        if decoded.len() == max {
-            return None;
-        }
-        let (decoded_byte, tail) = match (byte, rest) {
-            (b'%', [high, low, tail @ ..]) => {
-                (hex(*high)? * 16 + hex(*low)?, tail)
-            }
-            (b'%', _) => return None,
+        let (byte, tail) = match (byte, rest) {
+            (b'%', [high, low, tail @ ..]) => match (hex(*high), hex(*low)) {
+                (Some(high), Some(low)) if (high, low) != (0, 0) => {
+                    (high * 16 + low, tail)
+                }
+                _ => return (decoded, false),
+            },
+            (b'%', _) => return (decoded, false),
             (b'+', _) => (b' ', rest),
             _ => (*byte, rest),
         };
-        decoded.push(decoded_byte);
+        if decoded.len() == max {
+            return (Vec::new(), false);
+        }
+        decoded.push(byte);
         value = tail;
     }
-    if decoded.is_empty() {
-        return None;
-    }
-    CString::new(decoded).ok()
+    (decoded, true)
 }
 
 pub(super) fn valid_project(name: &CStr) -> bool {
@@ -114,6 +141,11 @@ impl QueryStore {
         // SAFETY: the path is NUL terminated. The guard owns the store.
         NonNull::new(unsafe { cbm_store_open_path_query(path.as_ptr()) })
             .map(Self)
+    }
+
+    /// The open store, for C calls. It stays owned by this guard.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
     }
 
     /// Open `<cache>/<project>.db` with the replies of `atlas_open_project`.
@@ -199,11 +231,20 @@ impl Responder {
         on_panic: HttpError,
         handler: impl FnOnce() -> Result<Vec<u8>, HttpError> + UnwindSafe,
     ) {
-        match panic::catch_unwind(handler).unwrap_or(Err(on_panic)) {
-            Ok(body) => self.send(200, &body),
-            Err(HttpError(status, message)) => self
-                .send(status, format!(r#"{{"error":"{message}"}}"#).as_bytes()),
-        }
+        let error = |HttpError(status, message)| error_answer(status, message);
+        self.answer(error(on_panic), || {
+            handler().map_or_else(error, |body| (200, body))
+        });
+    }
+
+    /// Send the status and body the handler picks, or `on_panic`.
+    pub(super) fn answer(
+        &self,
+        on_panic: Answer,
+        handler: impl FnOnce() -> Answer + UnwindSafe,
+    ) {
+        let (status, body) = panic::catch_unwind(handler).unwrap_or(on_panic);
+        self.send(status, &body);
     }
 
     fn send(&self, status: c_int, body: &[u8]) {
@@ -255,6 +296,25 @@ mod tests {
         assert_eq!(text("key=1234", 4).as_deref(), Some("1234"));
         assert_eq!(text("key=12345", 4), None);
         assert_eq!(text("key=%31%32%33%34", 4).as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn lossy_text_keeps_what_the_c_reader_left_in_the_buffer() {
+        for (query, expected) in [
+            ("key=src%zz", "src"),
+            ("key=src%2", "src"),
+            ("key=src%00x", "src"),
+            ("key=%zz&key=y", ""),
+            ("key=12345678", "12345678"),
+            ("key=123456789", ""),
+            // A bad escape right after a full buffer comes before the length.
+            ("key=12345678%zz", "12345678"),
+            ("key&key=y", ""),
+            ("", ""),
+        ] {
+            let text = Query(query.as_bytes()).lossy_text(b"key", 8);
+            assert_eq!(text.to_str().unwrap(), expected, "{query}");
+        }
     }
 
     #[test]

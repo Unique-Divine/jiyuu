@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <sqlite3/sqlite3.h>
 
+/* Implemented in Rust: src/ui/activity.rs. Only the C test suites call these. */
+
 /* Local daemon-owned activity journal, separate from replaceable graph indexes.
  * Callers serialize a connection; independent processes use SQLite WAL/timeout. */
 sqlite3 *cbm_activity_open(const char *path);
