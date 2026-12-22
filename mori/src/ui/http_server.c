@@ -1276,38 +1276,6 @@ static void handle_project_health(ui_response_t *c, const cbm_http_req_t *req,
     }
 }
 
-/* ── CBM Atlas data services (tree, symbol, flows) ────────────── */
-
-/* Open the query store for ?project=... or reply with the right error.
- * Returns NULL after replying. */
-cbm_store_t *atlas_open_project(ui_response_t *c, const cbm_http_req_t *req, char *project,
-                                size_t project_cap) {
-    if (!cbm_ui_http_query_param(req->query, "project", project, (int)project_cap) ||
-        project[0] == '\0') {
-        replyf(c, 400, c->cors_json, "{\"error\":\"missing project parameter\"}");
-        return NULL;
-    }
-    char db_path[1024];
-    db_path_for_project(project, db_path, sizeof(db_path));
-    if (!cbm_file_exists(db_path)) {
-        replyf(c, 404, c->cors_json, "{\"error\":\"project not found\"}");
-        return NULL;
-    }
-    cbm_store_t *store = cbm_store_open_path_query(db_path);
-    if (!store)
-        replyf(c, 500, c->cors_json, "{\"error\":\"cannot open store\"}");
-    return store;
-}
-
-void atlas_reply_json(ui_response_t *c, char *json, int missing_status, const char *missing_body) {
-    if (!json) {
-        replyf(c, missing_status, c->cors_json, "%s", missing_body);
-        return;
-    }
-    replyf(c, 200, c->cors_json, "%s", json);
-    cbm_free(CBM_MEM_CLASS_OTHER, json);
-}
-
 /* ── Handle JSON-RPC request ──────────────────────────────────── */
 
 static yyjson_val *json_unique_member(yyjson_val *object, const char *name) {
