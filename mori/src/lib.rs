@@ -254,6 +254,10 @@ pub mod args;
 #[path = "cli/startup.rs"]
 pub mod startup;
 
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/activity_replies_test.rs"]
+mod ui_activity_replies_test;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
 mod ui_handler;
