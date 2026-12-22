@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn param_leaves_what_the_c_reader_left() {
         for (query, ok, value) in [
-            ("path=src%2Fa", true, "src/a"),
+            ("path=a%2Fb", true, "a/b"),
             ("path=src%zz", false, "src"),
             ("path=a+b%2", false, "a b"),
             ("path=ab%00c", false, "ab"),
