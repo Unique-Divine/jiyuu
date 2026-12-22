@@ -287,6 +287,9 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/bootstrap/mod.rs"]
+mod daemon_bootstrap;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;

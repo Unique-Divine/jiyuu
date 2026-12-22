@@ -1203,6 +1203,8 @@ TEST(daemon_bootstrap_start_failure_reader_skips_malformed_lines) {
     (void)fprintf(file, "v1\t200\t7\t/other\truntime\tforeign\t0\t\n");
     (void)fprintf(file, "v1\t150\t8\t%s\truntime\tsecond\t0x\t/a\tb\n", dir);
     (void)fprintf(file, "v1\t300\t9\t%s\truntime\tpartial\t0\t/c", dir);
+    ASSERT_EQ(fputc('\0', file), 0);
+    (void)fprintf(file, "\nv1\t400\t9\t%s\truntime\tafter-nul\t0\t/d\n", dir);
     ASSERT_EQ(fclose(file), 0);
     ASSERT_EQ(chmod(path, 0600), 0);
     int found = cbm_daemon_bootstrap_start_failure_read(logs, fixture.endpoint, 100, &failure);
