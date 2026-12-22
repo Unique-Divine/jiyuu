@@ -1540,6 +1540,7 @@ dependencies = [
 name = "jiyuu-mori"
 version = "0.14.5"
 dependencies = [
+ "clap",
  "libc",
  "mori-native-sys",
  "rusqlite",

@@ -1,4 +1,27 @@
 use super::*;
+use crate::args::{Parsed, parse_bytes};
+
+/// `mori <args>` as the process runs it: the command line parser first,
+/// which answers help and usage errors itself.
+fn run(
+    args: &[&[u8]],
+    exe: Option<&Path>,
+    data: Option<&Path>,
+    command: impl FnMut(&Path, &[&str]) -> io::Result<Output>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<i32> {
+    match parse_bytes(args) {
+        Ok(Parsed::Update { dry_run }) => {
+            super::run(dry_run, exe, data, command, out, err)
+        }
+        Ok(other) => panic!("{other:?}"),
+        Err(error) if error.use_stderr() => {
+            write!(err, "{error}").map(|()| error.exit_code())
+        }
+        Err(error) => write!(out, "{error}").map(|()| error.exit_code()),
+    }
+}
 
 fn without_commands(args: &[&[u8]]) -> (i32, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -38,35 +61,22 @@ fn unidentified_executable_gets_manual_steps() {
     assert!(err.contains("mise install"));
 }
 
+// An argument this command does not know must never start an upgrade.
 #[test]
 fn unsupported_argument_on_either_side_starts_nothing() {
-    let cases: &[(&[&[u8]], &str)] = &[
-        (&[b"--bogus", b"update"], "--bogus"),
-        (&[b"--bogus", b"update", b"--dry-run"], "--bogus"),
-        (&[b"--dry-run", b"update"], "--dry-run"),
-        (&[b"--profile", b"--ui=true", b"update"], "--ui=true"),
-        (&[b"update", b"--dry-run", b"--bogus"], "--bogus"),
-        (&[b"update", b"--profile"], "--profile"),
-        (&[b"update", b"update"], "update"),
-        (&[], ""),
+    let cases: &[&[&[u8]]] = &[
+        &[b"--bogus", b"update"],
+        &[b"--bogus", b"update", b"--dry-run"],
+        &[b"--dry-run", b"update"],
+        &[b"--profile", b"--ui=true", b"update"],
+        &[b"update", b"--dry-run", b"--bogus"],
+        &[b"update", b"update"],
+        &[b"update", b"-n"],
     ];
-    for (args, named) in cases {
+    for args in cases {
         let (status, out, err) = without_commands(args);
-        assert_eq!(status, 1, "{args:?}");
-        assert_eq!(out, "", "{args:?}");
-        let first = if args.first() == Some(&b"--dry-run".as_slice()) {
-            "error: put \"--dry-run\" after `update`; nothing".to_owned()
-        } else {
-            format!("error: `mori update` does not support argument {named:?};")
-        };
-        assert!(err.starts_with(&first), "{args:?}: {err}");
-        assert!(
-            err.ends_with(
-                "nothing was upgraded.\n\nUsage: mori update [--dry-run]\n\
-                 Run `mori update --help` for details.\n"
-            ),
-            "{args:?}: {err}"
-        );
+        assert_eq!((status, out.as_str()), (2, ""), "{args:?}");
+        assert!(err.starts_with("error: "), "{args:?}: {err}");
     }
 }
 
@@ -79,8 +89,12 @@ fn help_prints_usage_and_starts_nothing() {
     ] {
         let (status, out, err) = without_commands(args);
         assert_eq!((status, err.as_str()), (0, ""), "{args:?}");
-        assert!(out.starts_with("Usage: mori update [--dry-run]\n"));
-        assert!(out.contains("mise upgrade --no-prune"));
+        assert!(out.contains("Usage: mori update [OPTIONS]"), "{out}");
+        // `-h` prints the summary and `--help` the whole text.
+        assert_eq!(
+            out.contains("mise upgrade --no-prune"),
+            args.contains(&b"--help".as_slice())
+        );
     }
 }
 

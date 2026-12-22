@@ -197,11 +197,11 @@ fn exec_hooks(
         .count()
 }
 
-/// `cbm_cmd_install` with the C tests' self-path override.
-fn install_command(binary: &str, args: &[&[u8]]) -> i32 {
+/// `mori install` with the C tests' self-path override.
+fn install_command(binary: &str, dry_run: bool) -> i32 {
     *SELF_PATH_OVERRIDE.lock().unwrap() = Some(binary.to_owned());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    commands::install(args, &mut System, &mut out, &mut err).unwrap()
+    commands::install(dry_run, &mut System, &mut out, &mut err).unwrap()
 }
 
 // C: cli_activation_guard_is_bypassed_for_dry_run_and_plan
@@ -211,15 +211,14 @@ fn install_command(binary: &str, args: &[&[u8]]) -> i32 {
 fn dry_run_commands_finish_without_the_activation_guard() {
     isolated(&[("CBM_CACHE_DIR", "{home}/cache")], |_home| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let installed = commands::install(
-            &[b"--dry-run", b"--yes"],
-            &mut System,
-            &mut out,
-            &mut err,
-        );
+        let installed = commands::install(true, &mut System, &mut out, &mut err);
         assert_eq!(installed.unwrap(), 0);
         let uninstalled = crate::install::uninstall::uninstall(
-            &[b"--dry-run", b"--yes"],
+            &crate::args::Uninstall {
+                dry_run: true,
+                answer: Some(true),
+                ..Default::default()
+            },
             &mut std::io::empty(),
             &mut out,
             &mut err,
@@ -237,7 +236,7 @@ fn install_command_registers_mori_graph_and_writes_no_extras() {
         let claude_json = format!("{home}/.claude.json");
         let codex_toml = format!("{home}/.codex/config.toml");
 
-        assert_eq!(install_command("/opt/mori/bin/mori", &[]), 0);
+        assert_eq!(install_command("/opt/mori/bin/mori", false), 0);
         let (claude, codex) = (read(&claude_json), read(&codex_toml));
         assert!(claude.contains("\"mori-graph\""), "{claude}");
         assert!(claude.contains("\"/opt/mori/bin/mori\""), "{claude}");
@@ -250,12 +249,12 @@ fn install_command_registers_mori_graph_and_writes_no_extras() {
         assert!(codex.contains("CBM_CACHE_DIR"), "{codex}");
         assert!(!codex.contains("codebase-memory-mcp"), "{codex}");
 
-        assert_eq!(install_command("/opt/mori/bin/mori", &[b"--yes"]), 0);
+        assert_eq!(install_command("/opt/mori/bin/mori", false), 0);
         assert_eq!(read(&claude_json), claude);
         assert_eq!(read(&codex_toml), codex);
 
         // An entry that names another binary is the user's to edit.
-        assert_eq!(install_command("/opt/mori/next/bin/mori", &[]), 1);
+        assert_eq!(install_command("/opt/mori/next/bin/mori", false), 1);
         assert_eq!(read(&claude_json), claude);
 
         for extra in ["skills", "agents", "hooks"] {
@@ -269,7 +268,7 @@ fn install_command_registers_mori_graph_and_writes_no_extras() {
 fn install_command_dry_run_writes_nothing() {
     isolated(&[], |home| {
         mkdirs(home, &[".codex"]);
-        assert_eq!(install_command("/opt/mori/bin/mori", &[b"--dry-run"]), 0);
+        assert_eq!(install_command("/opt/mori/bin/mori", true), 0);
         assert!(!exists(&format!("{home}/.codex/config.toml")));
         assert!(!exists(&format!("{home}/.claude.json")));
     });
@@ -290,7 +289,7 @@ fn install_command_writes_through_config_symlinks() {
         std::os::unix::fs::symlink(&claude_target, &claude_link).unwrap();
         std::os::unix::fs::symlink(&codex_target, &codex_link).unwrap();
 
-        assert_eq!(install_command("/opt/mori/bin/mori", &[]), 0);
+        assert_eq!(install_command("/opt/mori/bin/mori", false), 0);
 
         for link in [&claude_link, &codex_link] {
             let state = std::fs::symlink_metadata(link).unwrap();

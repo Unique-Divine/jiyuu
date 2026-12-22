@@ -1,9 +1,8 @@
 //! `mori uninstall` end to end over a scratch home, under the fake
 //! activation guard.
 
-use super::uninstall;
+use crate::args::{Parsed, parse_bytes};
 use crate::install::activation::{Diagnostic, fake};
-use crate::install::commands::{self, System};
 use crate::install::engine::sandbox::{isolated, read, write};
 use std::path::Path;
 
@@ -28,6 +27,34 @@ fn binary(home: &str) -> String {
 
 fn absent(path: &str) -> bool {
     std::fs::symlink_metadata(path).is_err()
+}
+
+/// `mori uninstall <args>` as the process runs it: the command line parser
+/// first, which answers help and usage errors itself.
+fn uninstall(
+    args: &[&[u8]],
+    input: &mut impl std::io::Read,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> i32 {
+    let args: Vec<&[u8]> = [b"uninstall".as_slice()]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    match parse_bytes(&args) {
+        Ok(Parsed::Uninstall(options)) => {
+            super::uninstall(&options, input, out, err)
+        }
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => {
+            let _ = if error.use_stderr() {
+                write!(err, "{error}")
+            } else {
+                write!(out, "{error}")
+            };
+            error.exit_code()
+        }
+    }
 }
 
 /// What one uninstall returned and printed.
@@ -115,13 +142,10 @@ fn a_command_without_a_fake_cohort_cannot_reach_a_guard() {
 fn malformed_and_unknown_flags_fail_before_the_guard() {
     isolated(CACHE, |_home| {
         fake::install(0);
-        for args in [&[b"--dir=/tmp/x".as_slice()], &[b"--skip-config=value"]] {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let status =
-                commands::install(args, &mut System, &mut out, &mut err);
-            assert_eq!(status.unwrap(), 1);
+        for option in [b"--dir=/tmp/x".as_slice(), b"--skip-config=value"] {
+            assert!(parse_bytes(&[b"install", option]).is_err());
         }
-        assert_eq!(run(&[b"--not-an-uninstall-option"]).status, 1);
+        assert_eq!(run(&[b"--not-an-uninstall-option"]).status, 2);
         assert!(fake::take().actions.is_empty());
     });
 }
@@ -264,11 +288,12 @@ fn affirmative_input_without_a_terminal_keeps_indexes() {
 #[test]
 fn help_and_invalid_options_change_nothing() {
     isolated(CACHE, |home| {
-        let cases: [(&[&[u8]], i32); 4] = [
+        let cases: [(&[&[u8]], i32); 5] = [
             (&[b"--yes", b"--delete-indexes", b"--help"], 0),
-            (&[b"--delete-indexes", b"--unknown"], 1),
+            (&[b"--delete-indexes", b"--unknown"], 2),
             (&[b"--delete-indexes", b"--dir="], 1),
-            (&[b"--delete-indexes", b"--dir"], 1),
+            (&[b"--delete-indexes", b"--dir"], 2),
+            (&[b"--delete-indexes", b"--dir", b"-y"], 2),
         ];
         for (args, status) in cases {
             let indexes = Indexes::new(home, "early");

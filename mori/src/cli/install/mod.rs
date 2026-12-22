@@ -4,12 +4,13 @@
 #![allow(dead_code)]
 
 mod activation;
-mod args;
 mod commands;
 mod engine;
 pub(crate) mod exit_status;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
+#[cfg(feature = "native-engine-abi")]
+pub(crate) use ffi::{install, uninstall, update};
 mod indexes;
 mod mori_mcp;
 mod plan;
@@ -19,7 +20,4 @@ mod transaction;
 #[cfg(feature = "native-engine-abi")]
 mod uninstall;
 mod update;
-// Beside uninstall.rs; it runs only `--help`, which returns before any guard.
-#[cfg(all(test, feature = "native-engine-abi"))]
-mod uninstall_help_test;
 mod windows_path;

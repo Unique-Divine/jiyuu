@@ -8,7 +8,7 @@ const TOOL: &str = "github:Unique-Divine/jiyuu";
 const UPGRADE: &[&str] = &["upgrade", "--no-prune", TOOL];
 
 pub(super) fn system(
-    args: &[&[u8]],
+    dry_run: bool,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
@@ -23,63 +23,13 @@ pub(super) fn system(
             super::engine::home_path().map(|p| p.join(".local/share/mise"))
         });
     run(
-        args,
+        dry_run,
         exe.as_deref().ok(),
         data.as_deref(),
         |program, args| Command::new(program).args(args).output(),
         out,
         err,
     )
-}
-
-const HELP: &str = concat!(
-    "Usage: mori update [--dry-run]\n\n",
-    "Upgrades Mori through mise when mise manages the running binary. It runs\n",
-    "`mise upgrade --no-prune github:Unique-Divine/jiyuu`, which installs the\n",
-    "newest version the pin in your mise config allows and leaves that config\n",
-    "alone. `--no-prune` keeps the old version on disk, so the old executable\n",
-    "can stop its daemon afterwards. The next call starts a daemon from the\n",
-    "new binary. A daemon that still has committed clients refuses to stop.\n",
-    "The command then prints the stop command to run later and exits 1.\n\n",
-    "A binary that mise does not manage gets the manual upgrade steps and\n",
-    "exit status 1.\n\n",
-    "Options:\n",
-    "  --dry-run     Run only the read-only `mise where` check, then print\n",
-    "                the commands an upgrade would run\n",
-    "  -h, --help    Show this help and exit\n",
-);
-
-enum Request<'a> {
-    Help,
-    Run {
-        dry_run: bool,
-    },
-    Unsupported(&'a [u8]),
-    /// An option of this command, given before the command name.
-    Misplaced(&'a [u8]),
-}
-
-/// `args` is the command line after the program name. `--profile` is the
-/// only global option the other commands accept before their name.
-fn request<'a>(args: &[&'a [u8]]) -> Request<'a> {
-    let mut args = args.iter().copied();
-    loop {
-        match args.next() {
-            Some(b"update") => break,
-            Some(b"--profile") => {}
-            Some(arg @ b"--dry-run") => return Request::Misplaced(arg),
-            other => return Request::Unsupported(other.unwrap_or_default()),
-        }
-    }
-    let mut dry_run = false;
-    for arg in args {
-        match arg {
-            b"--dry-run" => dry_run = true,
-            b"--help" | b"-h" => return Request::Help,
-            _ => return Request::Unsupported(arg),
-        }
-    }
-    Request::Run { dry_run }
 }
 
 /// The install directory `mise where` printed, or why there is none.
@@ -149,43 +99,13 @@ fn succeeded(result: &io::Result<Output>) -> bool {
 }
 
 fn run(
-    args: &[&[u8]],
+    dry_run: bool,
     exe: Option<&Path>,
     data: Option<&Path>,
     mut command: impl FnMut(&Path, &[&str]) -> io::Result<Output>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
-    // An argument this command does not know must never start an upgrade.
-    let dry_run = match request(args) {
-        Request::Help => {
-            out.write_all(HELP.as_bytes())?;
-            return Ok(0);
-        }
-        Request::Run { dry_run } => dry_run,
-        refused => {
-            match refused {
-                Request::Misplaced(arg) => writeln!(
-                    err,
-                    "error: put {:?} after `update`; nothing was upgraded.",
-                    String::from_utf8_lossy(arg)
-                )?,
-                Request::Unsupported(arg) => writeln!(
-                    err,
-                    "error: `mori update` does not support argument {:?}; \
-                     nothing was upgraded.",
-                    String::from_utf8_lossy(arg)
-                )?,
-                _ => {}
-            }
-            writeln!(
-                err,
-                "\nUsage: mori update [--dry-run]\n\
-                 Run `mori update --help` for details."
-            )?;
-            return Ok(1);
-        }
-    };
     let Some(exe) = exe else {
         return update_fallback(err);
     };

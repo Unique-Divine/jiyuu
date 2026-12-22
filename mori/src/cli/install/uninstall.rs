@@ -5,7 +5,6 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 
 use super::activation::activate;
-use super::args::{self, Uninstall};
 use super::engine::{
     Engine, UNOWNED_BINARY, append_path, cache_dir, emit, home_path,
     normalize_path, say, shown,
@@ -23,22 +22,6 @@ use crate::clients::{DetectedAgents, detect_agents};
 const ACTIVATION_UNINSTALL: i32 = 3;
 /// `CLI_ACTIVATION_PARTIAL`.
 const PARTIAL: i32 = 2;
-
-const HELP: &str = "Usage: mori uninstall [options]\n\n\
-Removes what older codebase-memory-mcp installs wrote: the binary in\n\
-~/.local/bin and its agent configurations. The mori-graph entries that\n\
-`mori install` writes stay; remove them with `claude mcp remove mori-graph`\n\
-and `codex mcp remove mori-graph`.\n\
-THIS IS DESTRUCTIVE. Project indexes are kept by default. An interactive\n\
-terminal is asked separately; the default answer is to keep them.\n\n\
-Options:\n\
-\x20 --dry-run          Show what would be removed, change nothing\n\
-\x20 --dir=PATH         Uninstall from a custom install directory\n\
-\x20 --delete-indexes   Also delete every project index (overrides --no)\n\
-\x20 -y, --yes          Do not prompt; indexes are kept unless explicitly deleted\n\
-\x20 -n, --no           Decline prompts; --delete-indexes still takes precedence\n\
-\x20 -h, --help         Show this help and exit\n\n\
-Run with --dry-run first if you are unsure.\n";
 
 unsafe extern "C" {
     fn cbm_cli_get_version() -> *const c_char;
@@ -218,37 +201,22 @@ fn uninstall_activate(
     0
 }
 
-/// `cbm_cmd_uninstall`.
+/// `mori uninstall`.
 pub(super) fn uninstall(
-    args: &[&[u8]],
+    options: &crate::args::Uninstall,
     input: &mut impl Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let (dry_run, delete_requested, requested_bin_dir) =
-        match args::uninstall(args) {
-            Uninstall::Help => {
-                let _ = out.write_all(HELP.as_bytes());
-                return 0;
-            }
-            Uninstall::MissingDirectory => {
-                let _ = writeln!(err, "error: --dir requires a non-empty path");
-                return 1;
-            }
-            Uninstall::Unknown(arg) => {
-                let _ = err.write_all(b"error: unknown uninstall option: ");
-                let _ = err.write_all(arg);
-                let _ = err.write_all(b"\n");
-                return 1;
-            }
-            Uninstall::Run {
-                dry_run,
-                delete_indexes,
-                bin_dir,
-            } => (dry_run, delete_indexes, bin_dir),
-        };
-    let mut prompt = Prompt::default();
-    prompt.parse(args);
+    let (dry_run, delete_requested) = (options.dry_run, options.delete_indexes);
+    let requested_bin_dir = options.dir.as_deref();
+    if requested_bin_dir.is_some_and(std::ffi::OsStr::is_empty) {
+        let _ = writeln!(err, "error: --dir requires a non-empty path");
+        return 1;
+    }
+    let prompt = Prompt {
+        answer: options.answer,
+    };
 
     let Some(home) = home_path() else {
         let _ =
@@ -282,14 +250,7 @@ pub(super) fn uninstall(
         "codebase-memory-mcp"
     };
     let bin_path = match requested_bin_dir {
-        // Only Windows, where a path is text, can refuse the bytes.
-        Some(dir) => match crate::clients::os_path(dir.to_vec()) {
-            Some(dir) => append_path(&dir, leaf),
-            None => {
-                let _ = writeln!(err, "error: --dir is not valid UTF-8");
-                return 1;
-            }
-        },
+        Some(dir) => append_path(Path::new(dir), leaf),
         None => append_path(&home, &format!(".local/bin/{leaf}")),
     };
     if bin_path.as_os_str().len() >= 1024 {

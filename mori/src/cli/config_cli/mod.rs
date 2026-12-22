@@ -1,7 +1,9 @@
 //! The config command uses the same settings storage as the daemon.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::io::{self, Write};
+
+use crate::args::Config as Command;
 
 use crate::settings::runtime::UiConfig;
 use crate::settings::store::{ConfigStore, Key, UI_ENABLED, UI_PORT, strtol};
@@ -154,48 +156,33 @@ fn field(out: &mut impl Write, bytes: &[u8], width: usize) -> io::Result<()> {
     out.write_all(&SPACES[..width.saturating_sub(bytes.len())])
 }
 
-fn help(out: &mut impl Write, keys: &[Key]) -> io::Result<()> {
-    out.write_all(
-        concat!(
-            "Usage: mori config <command> [args]\n\n",
-            "Commands:\n",
-            "  list             Show all config values\n",
-            "  get <key>        Get a config value\n",
-            "  set <key> <val>  Set a config value\n",
-            "  reset <key>      Reset a key to default\n\n",
-            "Config keys:\n",
-        )
-        .as_bytes(),
-    )?;
+/// The key table that `mori config --help` ends with.
+fn key_table(keys: &[Key]) -> String {
+    let mut table = String::from("Config keys:\n");
     for key in keys {
-        out.write_all(b"  ")?;
-        field(out, key.name.to_bytes(), 25)?;
-        out.write_all(b"  default=")?;
-        field(out, key.default.to_bytes(), 10)?;
-        out.write_all(b"  ")?;
-        out.write_all(key.help.to_bytes())?;
-        out.write_all(b"\n")?;
+        table += &format!(
+            "  {:<25}  default={:<10}  {}\n",
+            key.name.to_string_lossy(),
+            key.default.to_string_lossy(),
+            key.help.to_string_lossy(),
+        );
     }
-    Ok(())
+    table.truncate(table.trim_end().len());
+    table
+}
+
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn key_help() -> String {
+    key_table(&crate::settings::store::KEYS)
 }
 
 fn run<B: Config>(
-    args: &[&CStr],
+    command: &Command,
     keys: &[Key],
     open: impl FnOnce() -> Result<B, OpenError>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
-    let [command, rest @ ..] = args else {
-        help(out, keys)?;
-        return Ok(0);
-    };
-    let command = command.to_bytes();
-    if matches!(command, b"--help" | b"-h") {
-        help(out, keys)?;
-        return Ok(0);
-    }
-
     // Keep the standalone command's error ordering and database side effects.
     let mut cfg = match open() {
         Ok(cfg) => cfg,
@@ -210,8 +197,8 @@ fn run<B: Config>(
         }
     };
 
-    let usage: &[u8] = match command {
-        b"list" | b"ls" => {
+    let (name, value) = match command {
+        Command::List => {
             out.write_all(b"Configuration:\n")?;
             for key in keys {
                 out.write_all(b"  ")?;
@@ -222,29 +209,13 @@ fn run<B: Config>(
             }
             return Ok(0);
         }
-        b"get" => b"Usage: config get <key>\n",
-        b"set" => b"Usage: config set <key> <value>\n",
-        b"reset" => b"Usage: config reset <key>\n",
-        _ => {
-            err.write_all(b"Unknown config command: ")?;
-            err.write_all(command)?;
-            err.write_all(b"\n")?;
-            return Ok(1);
-        }
+        Command::Get { key } | Command::Reset { key } => (key, None),
+        Command::Set { key, value } => (key, Some(value)),
     };
-
-    let [name, values @ ..] = rest else {
-        err.write_all(usage)?;
-        return Ok(1);
-    };
-    let value = values.first().copied();
-    if command == b"set" && value.is_none() {
-        err.write_all(usage)?;
-        return Ok(1);
-    }
-    let Some(key) = keys.iter().find(|key| key.name == *name) else {
+    let name = name.as_encoded_bytes();
+    let Some(key) = keys.iter().find(|key| key.name.to_bytes() == name) else {
         err.write_all(b"error: unknown config key: ")?;
-        err.write_all(name.to_bytes())?;
+        err.write_all(name)?;
         err.write_all(b"\nKnown keys:")?;
         for key in keys {
             err.write_all(b" ")?;
@@ -254,17 +225,20 @@ fn run<B: Config>(
         return Ok(1);
     };
 
-    match command {
-        b"get" => {
+    match (command, value) {
+        (Command::Get { .. }, _) => {
             out.write_all(&cfg.read(key))?;
             out.write_all(b"\n")?;
         }
-        b"set" => {
-            let value = value.expect("set requires a value");
-            let Ok(restart) = cfg.write(key, Some(value), err) else {
+        (_, Some(value)) => {
+            // An argument cannot hold a NUL byte.
+            let Ok(value) = CString::new(value.as_encoded_bytes()) else {
                 return Ok(1);
             };
-            out.write_all(name.to_bytes())?;
+            let Ok(restart) = cfg.write(key, Some(&value), err) else {
+                return Ok(1);
+            };
+            out.write_all(name)?;
             out.write_all(b" = ")?;
             out.write_all(value.to_bytes())?;
             out.write_all(b"\n")?;
@@ -278,7 +252,7 @@ fn run<B: Config>(
             if cfg.write(key, None, err).is_err() {
                 return Ok(1);
             }
-            out.write_all(name.to_bytes())?;
+            out.write_all(name)?;
             out.write_all(b" reset to default\n")?;
         }
     }
@@ -286,7 +260,7 @@ fn run<B: Config>(
 }
 
 #[cfg(feature = "native-engine-abi")]
-pub(crate) use native::{c_stdio_flush, c_stdio_write};
+pub(crate) use native::{c_stdio_flush, c_stdio_write, command};
 
 #[cfg(feature = "native-engine-abi")]
 mod native {
@@ -407,31 +381,47 @@ mod native {
         })
     }
 
+    pub(crate) fn command(command: &Command) -> c_int {
+        let mut output = NativeStream {
+            error_stream: false,
+        };
+        let mut error = NativeStream { error_stream: true };
+        let status =
+            run(command, &KEYS, open, &mut output, &mut error).unwrap_or(1);
+        let _ = output.flush();
+        let _ = error.flush();
+        status
+    }
+
+    /// `mori config <args>` for the C tests.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_cmd_config(
         argc: c_int,
         argv: *const *const c_char,
     ) -> c_int {
-        // SAFETY: C main passes its live argument suffix.
+        // SAFETY: the caller passes `argc` live NUL-terminated strings.
         let args = unsafe {
             let argv = if argc > 0 && !argv.is_null() {
                 slice::from_raw_parts(argv, argc as usize)
             } else {
                 &[]
             };
-            argv.iter()
-                .map(|&arg| CStr::from_ptr(arg))
-                .collect::<Vec<_>>()
+            argv.iter().map(|&arg| CStr::from_ptr(arg).to_bytes())
         };
-        let mut output = NativeStream {
-            error_stream: false,
-        };
-        let mut error = NativeStream { error_stream: true };
-        let status =
-            run(&args, &KEYS, open, &mut output, &mut error).unwrap_or(1);
-        let _ = output.flush();
-        let _ = error.flush();
-        status
+        let args = crate::startup::os_args(
+            [b"mori".as_slice(), b"config"].into_iter().chain(args),
+        );
+        match crate::args::parse(crate::args::command("", None, None), args) {
+            Ok(crate::args::Invocation {
+                command: crate::args::Parsed::Config(config),
+                ..
+            }) => command(&config),
+            Ok(_) => 2,
+            Err(error) => {
+                let _ = error.print();
+                error.exit_code()
+            }
+        }
     }
 }
 

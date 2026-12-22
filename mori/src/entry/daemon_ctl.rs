@@ -492,15 +492,20 @@ impl Control {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_run_daemon_ctl(
-    argc: c_int,
-    argv: *const *mut c_char,
     endpoint: *const c_void,
     identity: *const c_void,
     executable: *const c_char,
     out: *mut libc::FILE,
     err: *mut libc::FILE,
 ) -> c_int {
-    if argc < 1 || argv.is_null() || out.is_null() || err.is_null() {
+    use crate::args::{DaemonAction, Parsed};
+
+    let Some(&Parsed::Daemon { action, open, port }) =
+        super::process::current().map(|invocation| &invocation.command)
+    else {
+        return 1;
+    };
+    if out.is_null() || err.is_null() {
         return 1;
     }
     let mut control = Control {
@@ -509,52 +514,13 @@ unsafe extern "C" fn cbm_rust_run_daemon_ctl(
         out: Stream(out),
         err: Stream(err),
     };
-    let mut command = None;
-    let mut browser = false;
-    let mut port = 0;
-    // SAFETY: native entry supplies argc readable argv slots.
-    let args = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
-    for &arg in args.iter().skip(1) {
-        if arg.is_null() {
-            return 1;
-        }
-        // SAFETY: every argument is a live NUL-terminated native string.
-        let value = unsafe { CStr::from_ptr(arg) }.to_bytes();
-        match value {
-            b"daemon" => {}
-            b"start" | b"stop" | b"status" => command = Some(value),
-            b"--open" => browser = true,
-            _ if value.starts_with(b"--port=") => {
-                // SAFETY: the prefix establishes the offset within this C string.
-                port = unsafe { libc::atoi(arg.add(7)) };
-                if !(1..65536).contains(&port) {
-                    let _ = control.err.write_all(
-                        b"error: --port requires a value between 1 and 65535\n",
-                    );
-                    return 1;
-                }
-            }
-            _ => {
-                let _ = control.err.write_all(b"error: unknown daemon option: ");
-                let _ = control.err.write_all(value);
-                let _ = control.err.write_all(b"\n");
-                command = None;
-                break;
-            }
-        }
-    }
-    let Some(command) = command else {
-        let _ = control.err.write_all(
-            b"usage: mori daemon <start|stop|status> [--open] [--port=N]\n",
-        );
-        return 1;
-    };
+    let port = c_int::from(port.unwrap_or(0));
     let (status, active) = control.status();
-    match command {
-        b"status" => print_status(&mut control.out, &status, active),
-        b"stop" => control.stop(&status, active),
-        _ if active => control.existing(&status, port, browser),
-        _ => control.start(executable, port, browser),
+    match action {
+        DaemonAction::Status => print_status(&mut control.out, &status, active),
+        DaemonAction::Stop => control.stop(&status, active),
+        DaemonAction::Start if active => control.existing(&status, port, open),
+        DaemonAction::Start => control.start(executable, port, open),
     }
 }
 
