@@ -468,7 +468,7 @@ unsafe extern "C" {
 
     pub(super) fn cbm_mcp_server_new(store: *const c_char) -> *mut McpServer;
     pub(super) fn cbm_mcp_server_free(server: *mut McpServer);
-    pub(super) fn cbm_mcp_server_store(server: *mut McpServer) -> *mut Store;
+    pub(super) fn cbm_mcp_server_store(server: *mut McpServer) -> *mut c_void;
     pub(super) fn cbm_mcp_server_release_pristine_memory_store(
         server: *mut McpServer,
     ) -> bool;
@@ -609,7 +609,9 @@ pub(super) unsafe fn borrow<'a>(text: *const c_char) -> Option<&'a CStr> {
 /// The string in a C character array.
 pub(super) fn array_text(chars: &[c_char]) -> &[u8] {
     // SAFETY: c_char and u8 have the same layout.
-    let bytes = unsafe { &*(ptr::from_ref(chars) as *const [u8]) };
+    let bytes = unsafe {
+        std::slice::from_raw_parts(chars.as_ptr().cast::<u8>(), chars.len())
+    };
     bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
