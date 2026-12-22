@@ -12,8 +12,6 @@ pub(super) struct BuildIdentity {
     pub(super) build_fingerprint: *const c_char,
     cache_fingerprint: *const c_char,
     protocol_abi: u32,
-    store_abi: u32,
-    feature_abi: u32,
 }
 
 #[repr(C)]
@@ -135,7 +133,8 @@ unsafe extern "C" fn cbm_rust_build_identity(
             return Status::CachePrivate;
         }
         cbm_daemon_ipc_warn_if_network_cache_root(path);
-        // Every cache consumer must see the canonical path used for cohort admission.
+        // Every cache consumer must see the canonical path whose fingerprint is
+        // compared with the daemon's.
         if setenv(c"CBM_CACHE_DIR".as_ptr(), path, 1) != 0 {
             return Status::CacheEnvironment;
         }
@@ -149,8 +148,6 @@ unsafe extern "C" fn cbm_rust_build_identity(
                 build_fingerprint: fingerprint,
                 cache_fingerprint,
                 protocol_abi,
-                store_abi: 1,
-                feature_abi: 1,
             },
         );
         Status::Ok

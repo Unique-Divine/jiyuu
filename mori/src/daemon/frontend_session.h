@@ -8,17 +8,12 @@
 typedef cbm_thread_t mori_frontend_thread_t;
 
 int mori_frontend_session_run(cbm_daemon_runtime_client_t *client,
-                              cbm_version_cohort_manager_t *manager,
                               const cbm_daemon_frontend_session_config_t *session, FILE *in,
                               FILE *out);
 
 mori_frontend_thread_t *mori_frontend_thread_start(void *(*run)(void *), void *context);
 bool mori_frontend_thread_join(mori_frontend_thread_t *thread);
 _Noreturn void mori_frontend_fail_stop(void);
-cbm_daemon_maintenance_monitor_t *mori_frontend_monitor_start(
-    cbm_version_cohort_manager_t *manager, cbm_daemon_maintenance_cancel_fn cancel, void *context,
-    int exit_code, const char *participant, bool exit_when_cancel_not_needed);
-void mori_frontend_note_idle(void);
 void mori_frontend_note_cancellation(void);
 
 void *mori_frontend_alloc(size_t size);

@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::daemon_ctl::{
-    BootstrapConfig, BootstrapResult, Conflict, ConnectResult, Status,
+    BootstrapConfig, BootstrapResult, CACHE_CONFLICT, Conflict, ConnectResult,
 };
 use super::ffi::{Stream, c_bytes};
 use super::identity::BuildIdentity;
@@ -56,12 +56,10 @@ unsafe extern "C" {
         argc: c_int,
         argv: *mut *mut c_char,
         project_locks: Handle,
-        maintenance: Handle,
     ) -> c_int;
     fn cbm_rust_run_local_cli(
         argc: c_int,
         argv: *mut *mut c_char,
-        maintenance: Handle,
         err: *mut libc::FILE,
     ) -> c_int;
     fn cbm_rust_resolve_executable(
@@ -89,43 +87,15 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_rust_setup_signal_handlers();
     fn cbm_daemon_host_run(config: *const HostConfig) -> c_int;
-    fn cbm_entry_hook_build_seam(
-        role: ProcessRole,
-        identity: *mut BuildIdentity,
-    );
-    fn cbm_version_cohort_manager_new(endpoint: Handle) -> Handle;
-    fn cbm_version_cohort_acquire(
-        manager: Handle,
-        identity: *const BuildIdentity,
-        deadline: u64,
-        lease: *mut Handle,
-        conflict: *mut Conflict,
-    ) -> c_int;
-    fn cbm_rust_main_deadline_after(timeout: u32) -> u64;
+    fn cbm_entry_client_protocol_seam(identity: *mut BuildIdentity);
     fn cbm_rust_startup_timeout_ms() -> u32;
-    fn cbm_daemon_conflict_format(
-        conflict: *const Conflict,
-        out: *mut c_char,
-        size: usize,
-    ) -> bool;
-    fn cbm_version_cohort_log_conflict(conflict: *const Conflict) -> bool;
-    fn cbm_rust_conflict_remedy_probe(
-        endpoint: Handle,
-        identity: *const BuildIdentity,
-        known: *const Status,
-        out: *mut c_char,
-        size: usize,
-    );
+    fn cbm_daemon_conflict_log(conflict: *const Conflict) -> bool;
     fn cbm_rust_hook_report_daemon(
         reason: c_int,
         dialect: *const c_char,
         out: *mut libc::FILE,
         err: *mut libc::FILE,
     );
-    fn cbm_rust_version_cohort_close(
-        lease: *mut Handle,
-        manager: *mut Handle,
-    ) -> bool;
     fn cbm_daemon_runtime_client_connect(
         endpoint: *const c_void,
         identity: *const c_void,
@@ -169,7 +139,6 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_daemon_frontend_mcp_run(
         client: Handle,
-        manager: Handle,
         config: *const FrontendConfig,
         input: *mut libc::FILE,
         output: *mut libc::FILE,
@@ -177,9 +146,7 @@ unsafe extern "C" {
     fn cbm_rust_run_worker(
         argc: c_int,
         argv: *mut *mut c_char,
-        identity: *const BuildIdentity,
         parent: u32,
-        maintenance: Handle,
         err: *mut libc::FILE,
         stack: usize,
     ) -> c_int;
@@ -209,102 +176,16 @@ fn nonnegative(result: c_int) -> c_int {
 struct Frontend {
     endpoint: Handle,
     identity: BuildIdentity,
-    cohort_manager: Handle,
-    cohort_lease: Handle,
     input: *mut libc::FILE,
     out: Stream,
     err: Stream,
 }
 
 impl Frontend {
-    fn cleanup(&mut self) -> bool {
-        // SAFETY: these native handles are owned by this frontend.
-        unsafe {
-            cbm_entry_daemon_endpoint_free(self.endpoint);
-            self.endpoint = ptr::null_mut();
-            cbm_rust_version_cohort_close(
-                &mut self.cohort_lease,
-                &mut self.cohort_manager,
-            )
-        }
-    }
-
-    fn admit(&mut self, hook: bool, dialect: *const c_char) -> bool {
-        // SAFETY: native cohort acquisition initializes the conflict and lease outputs.
-        let (status, conflict) = unsafe {
-            crate::ffi_output::rows(std::slice::from_ref(&self.identity));
-            self.cohort_manager = cbm_version_cohort_manager_new(self.endpoint);
-            let mut conflict = std::mem::zeroed();
-            let status = if self.cohort_manager.is_null() {
-                4
-            } else {
-                cbm_version_cohort_acquire(
-                    self.cohort_manager,
-                    &self.identity,
-                    cbm_rust_main_deadline_after(if hook {
-                        1500
-                    } else {
-                        cbm_rust_startup_timeout_ms()
-                    }),
-                    &mut self.cohort_lease,
-                    &mut conflict,
-                )
-            };
-            (status, conflict)
-        };
-        if status == 0 {
-            return true;
-        }
-        let mut message = [0u8; 512];
-        let mut remedy = [0u8; 640];
-        // SAFETY: the conflict was initialized by native acquisition when status is conflict.
-        let formatted = unsafe {
-            let formatted = status == 1
-                && cbm_daemon_conflict_format(
-                    &conflict,
-                    message.as_mut_ptr().cast(),
-                    message.len(),
-                );
-            if status == 1 {
-                cbm_version_cohort_log_conflict(&conflict);
-                if !hook {
-                    cbm_rust_conflict_remedy_probe(
-                        self.endpoint,
-                        &self.identity,
-                        ptr::null(),
-                        remedy.as_mut_ptr().cast(),
-                        remedy.len(),
-                    );
-                }
-            }
-            formatted
-        };
-        let _ = self.err.write_all(b"mori: ");
-        let _ = self.err.write_all(if formatted {
-            c_bytes(&message)
-        } else {
-            b"client exact-build admission failed"
-        });
-        if remedy[0] != 0 {
-            let _ = self.err.write_all(b" ");
-            let _ = self.err.write_all(c_bytes(&remedy));
-        }
-        let _ = self.err.write_all(b"\n");
-        if hook && status == 1 {
-            // SAFETY: dialect is a borrowed original argv value, and streams remain open.
-            unsafe {
-                cbm_rust_hook_report_daemon(1, dialect, self.out.0, self.err.0)
-            };
-        }
-        // SAFETY: the native cohort owns its slots and endpoint remains live until release.
-        unsafe {
-            cbm_rust_version_cohort_close(
-                &mut self.cohort_lease,
-                &mut self.cohort_manager,
-            );
-            cbm_entry_daemon_endpoint_free(self.endpoint);
-        }
-        false
+    fn cleanup(&mut self) {
+        // SAFETY: this frontend owns the endpoint and frees it once.
+        unsafe { cbm_entry_daemon_endpoint_free(self.endpoint) };
+        self.endpoint = ptr::null_mut();
     }
 
     fn hook(&mut self, event: *const c_char, dialect: *const c_char) -> c_int {
@@ -323,18 +204,12 @@ impl Frontend {
         };
         if client.is_null() {
             if connection.status == 2 {
-                let mut detail = [0u8; 512];
-                // SAFETY: native connect initialized the conflict and the buffer is writable.
-                if unsafe {
-                    cbm_daemon_conflict_format(
-                        &connection.conflict,
-                        detail.as_mut_ptr().cast(),
-                        detail.len(),
-                    )
-                } {
-                    let _ = self.err.write_all(b"mori: ");
-                    let _ = self.err.write_all(c_bytes(&detail));
-                    let _ = self.err.write_all(b"\n");
+                let _ = self.err.write_all(b"mori: ");
+                let _ = self.err.write_all(c_bytes(&connection.message));
+                let _ = self.err.write_all(b"\n");
+                if connection.hello_status == CACHE_CONFLICT {
+                    // SAFETY: native connect initialized the conflict.
+                    unsafe { cbm_daemon_conflict_log(&connection.conflict) };
                 }
                 // SAFETY: the original dialect and streams remain live.
                 unsafe {
@@ -359,13 +234,6 @@ impl Frontend {
                 cbm_daemon_runtime_client_close(client, 250);
             }
         }
-        // SAFETY: the cohort slot remains live until native release completes.
-        unsafe {
-            cbm_rust_version_cohort_close(
-                &mut self.cohort_lease,
-                &mut self.cohort_manager,
-            )
-        };
         0
     }
 
@@ -531,17 +399,11 @@ impl Frontend {
         let result = unsafe {
             crate::ffi_output::rows(std::slice::from_ref(&config));
             cbm_rust_setup_signal_handlers();
-            cbm_daemon_frontend_mcp_run(
-                client,
-                self.cohort_manager,
-                &config,
-                self.input,
-                self.out.0,
-            )
+            cbm_daemon_frontend_mcp_run(client, &config, self.input, self.out.0)
         };
-        let cleanup_ok = self.cleanup();
+        self.cleanup();
         SHUTDOWN.store(1, Ordering::SeqCst);
-        if cleanup_ok { nonnegative(result) } else { 1 }
+        nonnegative(result)
     }
 }
 
@@ -551,7 +413,6 @@ unsafe extern "C" fn cbm_rust_run_role(
     argv: *mut *mut c_char,
     role: ProcessRole,
     parent: u32,
-    maintenance: Handle,
     input: *mut libc::FILE,
     out: *mut libc::FILE,
     err: *mut libc::FILE,
@@ -590,17 +451,12 @@ unsafe extern "C" fn cbm_rust_run_role(
     if matches!(role, ProcessRole::Stateless) {
         // SAFETY: stateless commands need no native coordination handles.
         return nonnegative(unsafe {
-            cbm_entry_handle_subcommand(
-                argc,
-                argv,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
+            cbm_entry_handle_subcommand(argc, argv, ptr::null_mut())
         });
     }
     if matches!(role, ProcessRole::LocalCli) {
-        // SAFETY: the caller provides native maintenance storage for this role.
-        return unsafe { cbm_rust_run_local_cli(argc, argv, maintenance, err) };
+        // SAFETY: the original argv and stream outlive the command.
+        return unsafe { cbm_rust_run_local_cli(argc, argv, err) };
     }
     let mut executable = [0u8; 4096];
     // SAFETY: native entry argv[0] and PATH_CAP output remain live during resolution.
@@ -636,18 +492,8 @@ unsafe extern "C" fn cbm_rust_run_role(
     // SAFETY: native HTTP path setter borrows this initialized executable string.
     unsafe { cbm_http_server_set_binary_path(executable.as_ptr().cast()) };
     if matches!(role, ProcessRole::Worker) {
-        // SAFETY: the role worker receives its original arguments and live identity.
-        return unsafe {
-            cbm_rust_run_worker(
-                argc,
-                argv,
-                &identity,
-                parent,
-                maintenance,
-                err,
-                stack,
-            )
-        };
+        // SAFETY: the role worker receives its original arguments.
+        return unsafe { cbm_rust_run_worker(argc, argv, parent, err, stack) };
     }
     // SAFETY: native endpoint creation transfers ownership or returns NULL.
     let endpoint = unsafe { cbm_entry_daemon_endpoint_new() };
@@ -707,19 +553,14 @@ unsafe extern "C" fn cbm_rust_run_role(
         };
     }
     // SAFETY: the test-seam C adapter is inert in ordinary builds.
-    unsafe { cbm_entry_hook_build_seam(role, &mut identity) };
+    unsafe { cbm_entry_client_protocol_seam(&mut identity) };
     let mut frontend = Frontend {
         endpoint,
         identity,
-        cohort_manager: ptr::null_mut(),
-        cohort_lease: ptr::null_mut(),
         input,
         out: Stream(out),
         err: Stream(err),
     };
-    if !frontend.admit(hook, dialect) {
-        return c_int::from(!hook);
-    }
     if hook {
         frontend.hook(event, dialect)
     } else {

@@ -4,7 +4,7 @@
 use super::guard_scoped;
 use super::{
     Coordination, DaemonResult, Diagnostic, LogRecord, Scope, deadline_after,
-    remaining_timeout, scope,
+    remaining_timeout,
 };
 use libc::{FILE, c_char, c_int, c_void};
 use sha2::{Digest, Sha256};
@@ -15,6 +15,9 @@ use std::time::Duration;
 
 type Handle = *mut c_void;
 const CONTROL_MS: u32 = 2000;
+const DRAIN_MS: u32 = 15000;
+/// `CBM_DAEMON_HELLO_CACHE_CONFLICT`.
+const CACHE_CONFLICT: c_int = 7;
 
 #[repr(C)]
 struct Identity {
@@ -22,8 +25,6 @@ struct Identity {
     build: *const c_char,
     cache: *const c_char,
     protocol: u32,
-    store: u32,
-    feature: u32,
 }
 
 #[repr(C)]
@@ -35,6 +36,19 @@ struct Conflict {
     requested_build: [c_char; 65],
     active_cache: [c_char; 65],
     requested_cache: [c_char; 65],
+    active_protocol: u32,
+    requested_protocol: u32,
+}
+
+#[repr(C)]
+struct Connect {
+    status: c_int,
+    hello_status: c_int,
+    client_id: u64,
+    process_id: u64,
+    muted_pid: u64,
+    conflict: Conflict,
+    message: [c_char; 512],
 }
 
 #[repr(C)]
@@ -43,19 +57,6 @@ struct Shutdown {
     accepted: bool,
     clients: u64,
     connections: u64,
-}
-
-#[repr(C)]
-struct Status {
-    permanent: bool,
-    stopping: bool,
-    committed_clients: u16,
-    pid: u32,
-    client_count: u8,
-    client_pids: [u32; 8],
-    build: [c_char; 65],
-    version: [c_char; 12],
-    muted_pid: u64,
 }
 
 // Other modules declare some of these with their own names for the same
@@ -82,24 +83,6 @@ unsafe extern "C" {
     fn cbm_daemon_bootstrap_endpoint_new(parent: *const c_char) -> Handle;
     fn cbm_daemon_ipc_endpoint_free(endpoint: Handle);
     fn cbm_daemon_ipc_endpoint_runtime_dir(endpoint: Handle) -> *const c_char;
-    fn cbm_version_cohort_manager_new(endpoint: Handle) -> Handle;
-    fn cbm_version_cohort_manager_free(manager: *mut Handle) -> c_int;
-    fn cbm_version_cohort_acquire(
-        manager: Handle,
-        identity: *const Identity,
-        deadline: u64,
-        lease: *mut Handle,
-        conflict: *mut Conflict,
-    ) -> c_int;
-    fn cbm_version_cohort_lease_release(lease: *mut Handle) -> c_int;
-    fn cbm_version_cohort_reserve_for_mutation(
-        manager: Handle,
-        deadline: u64,
-        callback: extern "C" fn(Handle) -> c_int,
-        context: Handle,
-        result: *mut c_int,
-        lease: *mut Handle,
-    ) -> c_int;
     fn cbm_daemon_ipc_startup_lock_try_acquire(
         endpoint: Handle,
         lock: *mut Handle,
@@ -116,12 +99,14 @@ unsafe extern "C" {
         timeout: u32,
         result: *mut Shutdown,
     ) -> bool;
-    fn cbm_daemon_runtime_request_status(
+    fn cbm_daemon_ipc_lifetime_reservation_probe(endpoint: Handle) -> c_int;
+    fn cbm_daemon_runtime_client_connect(
         endpoint: Handle,
         identity: *const Identity,
         timeout: u32,
-        status: *mut Status,
-    ) -> bool;
+        result: *mut Connect,
+    ) -> Handle;
+    fn cbm_daemon_runtime_client_close(client: Handle, timeout: u32) -> bool;
     fn cbm_index_supervisor_build_fingerprint() -> *const c_char;
     fn cbm_daemon_runtime_process_build_fingerprint(
         pid: u64,
@@ -218,18 +203,14 @@ struct Backend<'a> {
     target_version: &'a str,
     target_build: &'a str,
     required: bool,
-    unreadable: bool,
     original_cache: Option<CString>,
     overridden: bool,
     build: CString,
     cache: CString,
     endpoint: Handle,
-    manager: Handle,
     startup: Handle,
-    retained: Handle,
     log: *mut FILE,
     deadline: u64,
-    control: u64,
     result: DaemonResult,
     shutdown: bool,
     cleanup_ok: bool,
@@ -244,8 +225,6 @@ impl Backend<'_> {
             build: self.build.as_ptr(),
             cache: self.cache.as_ptr(),
             protocol: 1,
-            store: 1,
-            feature: 1,
         }
     }
 
@@ -312,7 +291,6 @@ impl Backend<'_> {
             if self.endpoint.is_null() {
                 return false;
             }
-            self.manager = cbm_version_cohort_manager_new(self.endpoint);
             let captured = cbm_index_supervisor_build_fingerprint();
             if !captured.is_null() && *captured != 0 {
                 let bytes = CStr::from_ptr(captured).to_bytes();
@@ -326,9 +304,6 @@ impl Backend<'_> {
             } else {
                 return false;
             }
-            if self.manager.is_null() {
-                return false;
-            }
             let mut dir = canonical.to_bytes().to_vec();
             dir.extend_from_slice(b"/logs");
             let Ok(dir) = CString::new(dir) else {
@@ -340,27 +315,6 @@ impl Backend<'_> {
                 1024 * 1024,
             );
             !self.log.is_null()
-        }
-    }
-
-    fn request_shutdown(&mut self) {
-        let mut result = Shutdown::default();
-        // SAFETY: endpoint and identity are live; result is writable for the call.
-        if unsafe {
-            cbm_daemon_runtime_request_activation_shutdown(
-                self.endpoint,
-                &self.identity(),
-                self.action,
-                remaining_timeout(now(), self.control),
-                &mut result,
-            )
-        } {
-            self.result.merge(&DaemonResult {
-                accepted: result.accepted,
-                active_clients: result.clients,
-                active_connections: result.connections,
-            });
-            self.shutdown |= result.accepted;
         }
     }
 
@@ -391,53 +345,36 @@ impl Backend<'_> {
     }
 }
 
-extern "C" fn quiesce(context: Handle) -> c_int {
-    if context.is_null() {
-        return 3;
-    }
-    // SAFETY: reserve_cohort passes an exclusive Backend reference for the synchronous callback.
-    let backend = unsafe { &mut *context.cast::<Backend<'_>>() };
-    backend.control = deadline_after(now(), CONTROL_MS).min(backend.deadline);
-    backend.request_shutdown();
-    backend.shutdown = true;
-    1
-}
-
 impl Coordination for Backend<'_> {
-    type Lease = Handle;
-
     fn resolve_scope(&mut self) -> Scope {
         if !self.required {
             return Scope::NothingToReplace;
         }
-        let mut lease = null_mut();
-        // SAFETY: Conflict is a C integer and fixed-size character arrays; zero initializes them.
-        let mut conflict: Conflict = unsafe { std::mem::zeroed() };
-        // SAFETY: manager and identity are live and the outputs are writable.
-        let status = unsafe {
-            cbm_version_cohort_acquire(
-                self.manager,
+        // SAFETY: the endpoint and identity are live, and zero is valid for
+        // every field of the result.
+        let conflict = unsafe {
+            if cbm_daemon_ipc_lifetime_reservation_probe(self.endpoint) == 0 {
+                return Scope::Active;
+            }
+            let mut result: Connect = std::mem::zeroed();
+            let client = cbm_daemon_runtime_client_connect(
+                self.endpoint,
                 &self.identity(),
-                now(),
-                &mut lease,
-                &mut conflict,
-            )
+                CONTROL_MS,
+                &mut result,
+            );
+            if !client.is_null() {
+                cbm_daemon_runtime_client_close(client, CONTROL_MS);
+            }
+            (result.hello_status == CACHE_CONFLICT).then_some(result.conflict)
         };
-        self.release_cohort(lease);
-        if !self.retained.is_null() {
-            return Scope::Error;
-        }
-        self.active_cache = if self.unreadable {
-            String::new()
-        } else {
-            owned_text(conflict.active_cache.as_ptr())
+        // A daemon that does not name its cache is older than this command.
+        // Leaving it up would strand it on the binary it was started from.
+        let Some(conflict) = conflict else {
+            return Scope::Active;
         };
-        scope(
-            true,
-            status,
-            &self.active_cache,
-            self.cache.to_str().unwrap_or(""),
-        )
+        self.active_cache = owned_text(conflict.active_cache.as_ptr());
+        Scope::Foreign
     }
 
     fn report_scope(&mut self, scope: &Scope) {
@@ -462,45 +399,14 @@ impl Coordination for Backend<'_> {
                 let cache: String =
                     self.cache.to_string_lossy().chars().take(12).collect();
                 self.detail = format!(
-                    "active cohort serves another cache namespace ({active}), this {action} targets {cache}; scope={runtime}; nothing stopped"
+                    "active daemon serves another cache namespace ({active}), this {action} targets {cache}; scope={runtime}; nothing stopped"
                 );
-                self.guard_decision("foreign_cohort");
+                self.guard_decision("foreign_daemon");
                 println!(
-                    "Leaving active CBM sessions untouched: they serve another cache namespace than this {action} targets."
+                    "Leaving the running CBM daemon and its sessions untouched: it serves another CBM_CACHE_DIR than this {action} targets. It keeps running its current binary until `mori daemon stop`."
                 );
             }
-            Scope::Unconfirmed(reason) => {
-                self.detail = format!(
-                    "active cohort ownership unconfirmed ({reason}); scope={runtime}; nothing stopped"
-                );
-                self.active_cache.clear();
-                self.guard_decision("unconfirmed_cohort");
-                // SAFETY: all fields of the C status structure accept zero initialization.
-                let mut status: Status = unsafe { std::mem::zeroed() };
-                // SAFETY: endpoint, identity and output remain live for this read-only status request.
-                if unsafe {
-                    cbm_daemon_runtime_request_status(
-                        self.endpoint,
-                        &self.identity(),
-                        CONTROL_MS,
-                        &mut status,
-                    )
-                } {
-                    let version = owned_text(status.version.as_ptr());
-                    println!(
-                        "Leaving the running CBM daemon untouched (pid {}, version {version}): this {action} could not confirm that it serves the cache this {action} targets ({reason}).",
-                        status.pid
-                    );
-                } else {
-                    println!(
-                        "Leaving active CBM sessions untouched: this {action} could not confirm that they serve the cache it targets ({reason})."
-                    );
-                }
-                println!(
-                    "If it is yours, close its CBM sessions and run `mori daemon stop` to stop it yourself."
-                );
-            }
-            Scope::Active | Scope::Error => return,
+            Scope::Active => return,
         }
         let _ = std::io::stdout().flush();
     }
@@ -563,45 +469,7 @@ impl Coordination for Backend<'_> {
         let _ = std::io::stdout().flush();
     }
 
-    fn eager_shutdown(&mut self) {
-        self.control = deadline_after(now(), CONTROL_MS);
-        self.request_shutdown();
-    }
-
-    fn reserve_cohort(&mut self) -> (i32, Option<Handle>) {
-        let mut lease = null_mut();
-        let mut result = 0;
-        // SAFETY: the native callback is synchronous and receives the exclusive context.
-        let status = unsafe {
-            cbm_version_cohort_reserve_for_mutation(
-                self.manager,
-                self.deadline,
-                quiesce,
-                (self as *mut Self).cast(),
-                &mut result,
-                &mut lease,
-            )
-        };
-        (status, (!lease.is_null()).then_some(lease))
-    }
-
-    fn release_cohort(&mut self, mut lease: Handle) {
-        let deadline = deadline_after(now(), CONTROL_MS);
-        while !lease.is_null() && now() < deadline {
-            // SAFETY: this claim belongs to the context; C clears it when release completes.
-            if unsafe { cbm_version_cohort_lease_release(&mut lease) } == 0 {
-                break;
-            }
-            pause();
-        }
-        self.retained = lease;
-        if !lease.is_null() {
-            self.cleanup_ok = false;
-        }
-    }
-
-    fn acquire_startup(&mut self) -> bool {
-        self.control = deadline_after(now(), CONTROL_MS);
+    fn acquire_startup(&mut self) -> i32 {
         loop {
             // SAFETY: live endpoint, writable lock output.
             let status = unsafe {
@@ -610,17 +478,39 @@ impl Coordination for Backend<'_> {
                     &mut self.startup,
                 )
             };
-            if status == 1 && !self.startup.is_null() {
-                return true;
+            if status != 0 {
+                return if self.startup.is_null() { -1 } else { status };
             }
-            if status < 0 {
-                return false;
-            }
-            pause();
-            if now() >= self.control {
-                return false;
+            if !self.retry() {
+                return 0;
             }
         }
+    }
+
+    fn request_shutdown(&mut self) {
+        let mut result = Shutdown::default();
+        // SAFETY: endpoint and identity are live; result is writable for the call.
+        if unsafe {
+            cbm_daemon_runtime_request_activation_shutdown(
+                self.endpoint,
+                &self.identity(),
+                self.action,
+                remaining_timeout(now(), self.deadline).min(CONTROL_MS),
+                &mut result,
+            )
+        } {
+            self.result.merge(&DaemonResult {
+                accepted: result.accepted,
+                active_clients: result.clients,
+                active_connections: result.connections,
+            });
+        }
+        self.shutdown = true;
+    }
+
+    fn retry(&mut self) -> bool {
+        pause();
+        now() < self.deadline
     }
 
     fn release_startup(&mut self) {
@@ -665,9 +555,9 @@ impl Coordination for Backend<'_> {
         if generation == 0 {
             self.active_cache.clear();
             self.guard_decision(if self.shutdown {
-                "cohort_drained"
+                "daemon_drained"
             } else {
-                "no_active_cohort"
+                "no_active_daemon"
             });
         }
         generation
@@ -683,19 +573,6 @@ impl Coordination for Backend<'_> {
 
     fn close(&mut self) -> bool {
         self.release_startup();
-        self.release_cohort(self.retained);
-        let deadline = deadline_after(now(), CONTROL_MS);
-        while !self.manager.is_null() && now() < deadline {
-            // SAFETY: the manager is owned by this context.
-            if unsafe { cbm_version_cohort_manager_free(&mut self.manager) } == 0
-            {
-                break;
-            }
-            pause();
-        }
-        if !self.manager.is_null() {
-            self.cleanup_ok = false;
-        }
         // SAFETY: each non-null handle is owned by this context and closed once.
         unsafe {
             if !self.log.is_null() {
@@ -729,7 +606,6 @@ pub(in crate::install) fn activate(
     target: (&str, &str),
     required: bool,
     runtime_parent: Option<&CStr>,
-    unreadable: bool,
     mutate: impl FnOnce() -> i32,
 ) -> i32 {
     let mut backend = Backend {
@@ -738,18 +614,14 @@ pub(in crate::install) fn activate(
         target_version: target.0,
         target_build: target.1,
         required,
-        unreadable,
         original_cache: None,
         overridden: false,
         build: CString::default(),
         cache: CString::default(),
         endpoint: null_mut(),
-        manager: null_mut(),
         startup: null_mut(),
-        retained: null_mut(),
         log: null_mut(),
-        deadline: deadline_after(now(), 15000),
-        control: deadline_after(now(), CONTROL_MS),
+        deadline: deadline_after(now(), DRAIN_MS),
         result: DaemonResult::default(),
         shutdown: false,
         cleanup_ok: true,

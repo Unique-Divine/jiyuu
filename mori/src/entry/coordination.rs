@@ -20,8 +20,6 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_local_transition_try_release(
         transition: *mut Handle,
     ) -> c_int;
-    fn cbm_version_cohort_lease_release(lease: *mut Handle) -> c_int;
-    fn cbm_version_cohort_manager_free(manager: *mut Handle) -> c_int;
     fn cbm_project_lock_lease_release(lease: *mut Handle) -> c_int;
     fn cbm_project_lock_manager_free(manager: *mut Handle) -> c_int;
     fn cbm_canonical_path(
@@ -118,27 +116,6 @@ unsafe fn close(
         }
     }
     ok
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_version_cohort_close(
-    lease: *mut Handle,
-    manager: *mut Handle,
-) -> bool {
-    // SAFETY: both native slots remain live. Attempt both releases even if the first reports failure.
-    unsafe {
-        let lease_ok = close(
-            lease,
-            cbm_version_cohort_lease_release,
-            c"cohort_lease_cleanup",
-        );
-        let manager_ok = close(
-            manager,
-            cbm_version_cohort_manager_free,
-            c"cohort_manager_cleanup",
-        );
-        lease_ok && manager_ok
-    }
 }
 
 #[unsafe(no_mangle)]

@@ -31,7 +31,6 @@
 #include "daemon/host.h"
 #include "daemon/ipc.h"
 #include "daemon/project_lock.h"
-#include "daemon/version_cohort.h"
 #include "mcp/mcp.h"
 #include "foundation/constants.h"
 
@@ -92,16 +91,10 @@ typedef struct {
     bool waiting_reported;
 } main_local_cli_mutation_t;
 
-typedef struct {
-    cbm_mutex_t mutex;
-    cbm_mcp_server_t *server;
-    bool maintenance_cancelled;
-} main_local_maintenance_context_t;
-
 /* Keep these ABI assertions in sync with entry/mutation.rs: both files state
  * the same offsets, ends and sizes. Each compiler checks only its own struct.
  * A size rounds up to the alignment, so a bool added after the last field of
- * the mutation or maintenance struct changes no number here. ABI_END names
+ * the mutation struct changes no number here. ABI_END names
  * the last field: move it when you add one, and add the field to mutation.rs,
  * where the build stops until its assertions name every field. */
 #define ABI_PTR sizeof(void *)
@@ -124,30 +117,6 @@ ABI_FIELD(main_local_cli_mutation_t, feedback, 2 * ABI_PTR);
 ABI_FIELD(main_local_cli_mutation_t, index_worker, 3 * ABI_PTR);
 ABI_FIELD(main_local_cli_mutation_t, waiting_reported, 3 * ABI_PTR + 1);
 ABI_END(main_local_cli_mutation_t, waiting_reported, 3 * ABI_PTR + 2);
-#ifdef _WIN32
-ABI_TYPE(CRITICAL_SECTION, 4 * ABI_PTR + 8, ABI_ALIGN);
-ABI_FIELD(CRITICAL_SECTION, DebugInfo, 0);
-ABI_FIELD(CRITICAL_SECTION, LockCount, ABI_PTR);
-ABI_FIELD(CRITICAL_SECTION, RecursionCount, ABI_PTR + 4);
-ABI_FIELD(CRITICAL_SECTION, OwningThread, ABI_PTR + 8);
-ABI_FIELD(CRITICAL_SECTION, LockSemaphore, 2 * ABI_PTR + 8);
-ABI_FIELD(CRITICAL_SECTION, SpinCount, 3 * ABI_PTR + 8);
-ABI_TYPE(cbm_mutex_t, sizeof(CRITICAL_SECTION), _Alignof(CRITICAL_SECTION));
-ABI_FIELD(cbm_mutex_t, cs, 0);
-#else
-ABI_TYPE(cbm_mutex_t, sizeof(pthread_mutex_t), _Alignof(pthread_mutex_t));
-ABI_FIELD(cbm_mutex_t, mtx, 0);
-#endif
-#define ABI_SERVER ABI_ROUND(sizeof(cbm_mutex_t), ABI_ALIGN)
-#define ABI_MAINT_ALIGN (_Alignof(cbm_mutex_t) > ABI_ALIGN ? _Alignof(cbm_mutex_t) : ABI_ALIGN)
-ABI_TYPE(main_local_maintenance_context_t,
-         ABI_ROUND(ABI_SERVER + ABI_PTR + 1, ABI_MAINT_ALIGN), ABI_MAINT_ALIGN);
-ABI_FIELD(main_local_maintenance_context_t, mutex, 0);
-ABI_FIELD(main_local_maintenance_context_t, server, ABI_SERVER);
-ABI_FIELD(main_local_maintenance_context_t, maintenance_cancelled, ABI_SERVER + ABI_PTR);
-ABI_END(main_local_maintenance_context_t, maintenance_cancelled, ABI_SERVER + ABI_PTR + 1);
-#undef ABI_MAINT_ALIGN
-#undef ABI_SERVER
 #undef ABI_TYPE
 #undef ABI_END
 #undef ABI_FIELD
@@ -286,13 +255,10 @@ FILE *cbm_entry_stderr(void) {
 
 extern int cbm_rust_handle_subcommand(int argc, char **argv,
                                       cbm_project_lock_manager_t *project_locks,
-                                      main_local_maintenance_context_t *maintenance_context,
                                       FILE *out, FILE *err);
 
-int cbm_entry_handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
-                             main_local_maintenance_context_t *maintenance_context) {
-    return cbm_rust_handle_subcommand(argc, argv, project_locks, maintenance_context, stdout,
-                                      stderr);
+int cbm_entry_handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks) {
+    return cbm_rust_handle_subcommand(argc, argv, project_locks, stdout, stderr);
 }
 
 typedef enum {
@@ -311,7 +277,7 @@ extern main_build_identity_status_t cbm_rust_build_identity(
 
 main_build_identity_status_t cbm_entry_build_identity(cbm_daemon_build_identity_t *identity) {
     static char cache_fingerprint[CBM_SHA256_HEX_LEN + 1];
-    return cbm_rust_build_identity(identity, CBM_VERSION, CBM_DAEMON_RUNTIME_WIRE_ABI,
+    return cbm_rust_build_identity(identity, CBM_VERSION, CBM_DAEMON_PROTOCOL_VERSION,
                                    cache_fingerprint, cbm_setenv);
 }
 
@@ -420,26 +386,23 @@ int main(int argc, char **argv) {
 }
 
 int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent);
-extern int cbm_rust_run_role(int argc, char **argv, cbm_daemon_process_role_t role,
-                             uint32_t parent, main_local_maintenance_context_t *maintenance,
+extern int cbm_rust_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent,
                              FILE *in, FILE *out, FILE *err, size_t watchdog_stack);
 int cbm_entry_run_role(int argc, char **argv, cbm_daemon_process_role_t role, uint32_t parent) {
-    main_local_maintenance_context_t maintenance;
-    return cbm_rust_run_role(argc, argv, role, parent, &maintenance, stdin, stdout, stderr,
+    return cbm_rust_run_role(argc, argv, role, parent, stdin, stdout, stderr,
                              PARENT_WATCHDOG_STACK_SIZE);
 }
 
-void cbm_entry_hook_build_seam(cbm_daemon_process_role_t role, cbm_daemon_build_identity_t *identity);
-void cbm_entry_hook_build_seam(cbm_daemon_process_role_t role, cbm_daemon_build_identity_t *identity) {
+/* Lets a product-level guard play a hook or MCP client of another protocol. */
+void cbm_entry_client_protocol_seam(cbm_daemon_build_identity_t *identity);
+void cbm_entry_client_protocol_seam(cbm_daemon_build_identity_t *identity) {
 #ifdef CBM_ENABLE_TEST_SEAMS
-    static char seam_hook_build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    const char *seam_forced_build = cbm_safe_getenv("CBM_TEST_HOOK_CLIENT_BUILD", seam_hook_build,
-                                                    sizeof(seam_hook_build), NULL);
-    if (role == CBM_DAEMON_PROCESS_HOOK_CLIENT && seam_forced_build && seam_forced_build[0]) {
-        identity->build_fingerprint = seam_hook_build;
+    char text[16];
+    const char *forced = cbm_safe_getenv("CBM_TEST_CLIENT_PROTOCOL", text, sizeof(text), NULL);
+    if (forced && forced[0]) {
+        identity->protocol_abi = (uint32_t)strtoul(forced, NULL, 10);
     }
 #else
-    (void)role;
     (void)identity;
 #endif
 }

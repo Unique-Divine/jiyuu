@@ -15,7 +15,6 @@
 #include "daemon/ipc.h"
 #include "daemon/runtime.h"
 #include "daemon/service.h"
-#include "daemon/version_cohort.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
 #include "foundation/compat_thread.h"
@@ -173,8 +172,6 @@ static cbm_daemon_build_identity_t runtime_test_identity(const char *version, co
         .semantic_version = version,
         .build_fingerprint = build,
         .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
     };
     return identity;
 }
@@ -582,37 +579,6 @@ static bool runtime_test_run_activation_image(const char *image_path,
 #endif
 }
 
-#ifdef __APPLE__
-static bool runtime_test_run_mapped_hello_image(const char *image_path,
-                                                const char *mapped_image_path,
-                                                const runtime_test_fixture_t *fixture,
-                                                const cbm_daemon_build_identity_t *identity,
-                                                int *exit_code_out) {
-    if (!image_path || !mapped_image_path || !fixture || !identity || !identity->semantic_version ||
-        !identity->build_fingerprint || !exit_code_out) {
-        return false;
-    }
-    *exit_code_out = -1;
-    pid_t child = fork();
-    if (child == 0) {
-        execl(image_path, image_path, "__cbm_runtime_mapped_hello_client", mapped_image_path,
-              fixture->parent, fixture->key, identity->semantic_version,
-              identity->build_fingerprint, (char *)NULL);
-        _exit(127);
-    }
-    int status = 0;
-    pid_t waited;
-    do {
-        waited = child > 0 ? waitpid(child, &status, 0) : -1;
-    } while (waited < 0 && errno == EINTR);
-    if (waited != child || !WIFEXITED(status)) {
-        return false;
-    }
-    *exit_code_out = WEXITSTATUS(status);
-    return true;
-}
-#endif
-
 static cbm_daemon_runtime_application_session_t *runtime_application_session_open(
     void *opaque, cbm_daemon_client_id_t client_id, uint64_t authenticated_process_id) {
     runtime_application_context_t *context = opaque;
@@ -902,10 +868,12 @@ static bool runtime_test_activation_request_encode(
     if (!out || !identity) {
         return false;
     }
+    cbm_daemon_build_identity_t stable = *identity;
+    stable.protocol_abi = RUNTIME_TEST_RENDEZVOUS_ABI;
     memset(out, 0, RUNTIME_TEST_ACTIVATION_REQUEST_SIZE);
     runtime_test_put_u32(out, (uint32_t)action);
     return cbm_daemon_runtime_hello_request_encode(out + RUNTIME_TEST_ACTIVATION_IDENTITY_OFFSET,
-                                                   identity);
+                                                   &stable);
 }
 
 static bool runtime_test_fixed_string_equals(const uint8_t *wire, size_t capacity,
@@ -1044,20 +1012,6 @@ static bool runtime_test_fixture_start_failed(const char *tag, const char *stage
 
 static bool runtime_test_fixture_permanent = false;
 
-typedef struct {
-    cbm_version_cohort_manager_t *manager;
-    cbm_version_cohort_lease_t *lease;
-    cbm_daemon_ipc_participant_guard_t *guard;
-    cbm_version_cohort_daemon_claim_t *claim;
-    bool held;
-} runtime_test_coordination_t;
-
-/* When set, the fixture takes the host's coordination handles in the host's
- * order before starting the service: cohort admission refuses once a
- * generation is already serving. Unlike the host's start_reserved, the
- * fixture's convenience start also joins a service-owned participant guard. */
-static runtime_test_coordination_t *runtime_test_fixture_coordination = NULL;
-
 static bool runtime_test_fixture_start_configured(
     runtime_test_fixture_t *fixture, const char *tag, const cbm_daemon_build_identity_t *identity,
     uint32_t max_clients, uint64_t lease_timeout_ms,
@@ -1112,19 +1066,6 @@ static bool runtime_test_fixture_start_configured(
     };
     if (application) {
         config.application = *application;
-    }
-    runtime_test_coordination_t *coordination = runtime_test_fixture_coordination;
-    if (coordination) {
-        cbm_daemon_conflict_t conflict;
-        coordination->manager = cbm_version_cohort_manager_new(fixture->endpoint);
-        coordination->held =
-            coordination->manager &&
-            cbm_version_cohort_acquire(coordination->manager, identity, cbm_now_ms() + 5000,
-                                       &coordination->lease, &conflict) == CBM_VERSION_COHORT_OK &&
-            cbm_daemon_ipc_participant_guard_try_join(fixture->endpoint, &coordination->guard) ==
-                1 &&
-            cbm_version_cohort_daemon_claim_acquire(coordination->manager, &coordination->claim) ==
-                CBM_VERSION_COHORT_OK;
     }
     fixture->service = cbm_daemon_runtime_service_start(&config);
     if (!fixture->service) {
@@ -1199,7 +1140,7 @@ static atomic_bool runtime_test_window_expired_logged;
 static void runtime_test_lifetime_log_sink(const char *line) {
     /* Substrings, not key=value spelling, so text and JSON formats both match. */
     if (line && strstr(line, "daemon.lifetime_end") && strstr(line, "coordination_file_lost") &&
-        strstr(line, "cohort_lease")) {
+        strstr(line, "participant_guard")) {
         atomic_store(&runtime_test_coordination_lost_logged, true);
     }
     if (line && strstr(line, "initial_window_expired")) {
@@ -1208,32 +1149,21 @@ static void runtime_test_lifetime_log_sink(const char *line) {
 }
 
 /* #2178: the host lifetime loop must refresh every held coordination file on
- * its tick and stop the generation once one is lost. The claim marker is aged
- * and the cohort lifetime lock unlinked: the tick must refresh the marker
- * through its held handle, name the lease (touched after the claim) as lost,
- * and stop the runtime. */
+ * its tick and stop the generation once one is lost. The participant lock is
+ * unlinked: the tick must name it as lost and stop the runtime. */
 TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss) {
     cbm_daemon_build_identity_t identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
-    identity.cache_fingerprint = RUNTIME_CACHE_A; /* cohort admission requires one */
     runtime_test_fixture_t fixture;
-    runtime_test_coordination_t coordination = {0};
-    runtime_test_fixture_coordination = &coordination;
     bool started = runtime_test_fixture_start(&fixture, "coordination-loss", &identity);
-    runtime_test_fixture_coordination = NULL;
-    bool held = coordination.held;
+    cbm_daemon_ipc_participant_guard_t *guard = NULL;
+    bool held = started && cbm_daemon_ipc_participant_guard_try_join(fixture.endpoint, &guard) == 1;
 
-    char marker[RUNTIME_TEST_PATH_CAP];
-    char lifetime[RUNTIME_TEST_PATH_CAP];
-    int marker_written = snprintf(marker, sizeof(marker), "%s/cbm-version-cohort-daemon-v1.lock",
-                                  fixture.runtime_dir);
-    int lifetime_written = snprintf(lifetime, sizeof(lifetime),
-                                    "%s/cbm-version-cohort-lifetime-v1.lock", fixture.runtime_dir);
-    const time_t stale = 1000000000;
-    struct timespec stale_times[2] = {{.tv_sec = stale}, {.tv_sec = stale}};
-    bool staged = held && marker_written > 0 && marker_written < (int)sizeof(marker) &&
-                  lifetime_written > 0 && lifetime_written < (int)sizeof(lifetime) &&
-                  utimensat(AT_FDCWD, marker, stale_times, 0) == 0 && unlink(lifetime) == 0;
+    char participants[RUNTIME_TEST_PATH_CAP];
+    int written = snprintf(participants, sizeof(participants), "%s/cbm-%s.lock",
+                           fixture.runtime_dir, fixture.key);
+    bool staged =
+        held && written > 0 && written < (int)sizeof(participants) && unlink(participants) == 0;
 
     bool loop_ok = false;
     if (staged) {
@@ -1242,40 +1172,21 @@ TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss) {
         CBMLogLevel previous_log_level = cbm_log_get_level();
         cbm_log_set_level(CBM_LOG_INFO);
         cbm_log_set_sink(runtime_test_lifetime_log_sink);
-        loop_ok = cbm_daemon_host_wait_for_lifetime_for_test(fixture.service, fixture.endpoint,
-                                                             coordination.lease, coordination.claim,
-                                                             coordination.guard);
+        loop_ok =
+            cbm_daemon_host_wait_for_lifetime_for_test(fixture.service, fixture.endpoint, guard);
         cbm_log_set_sink(NULL);
         cbm_log_set_level(previous_log_level);
     }
     cbm_daemon_runtime_service_state_t state =
         started ? cbm_daemon_runtime_service_state(fixture.service)
                 : CBM_DAEMON_RUNTIME_SERVICE_RUNNING;
-    struct stat marker_status = {0};
-    bool marker_refreshed = staged && stat(marker, &marker_status) == 0 &&
-                            marker_status.st_mtime > stale && marker_status.st_atime > stale;
-
-    /* Host teardown order: service first, then guard, claim and lease. Every
-     * handle references the endpoint, which the fixture frees. */
     if (started && state != CBM_DAEMON_RUNTIME_SERVICE_EXITED) {
         (void)cbm_daemon_runtime_service_stop(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
     }
     if (fixture.service && cbm_daemon_runtime_service_free(fixture.service)) {
         fixture.service = NULL;
     }
-    (void)cbm_daemon_ipc_participant_guard_release(&coordination.guard);
-    while (coordination.claim && cbm_version_cohort_daemon_claim_release(&coordination.claim) !=
-                                     CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    while (coordination.lease &&
-           cbm_version_cohort_lease_release(&coordination.lease) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    while (coordination.manager &&
-           cbm_version_cohort_manager_free(&coordination.manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
+    (void)cbm_daemon_ipc_participant_guard_release(&guard);
     runtime_test_fixture_finish(&fixture);
 
     ASSERT_TRUE(started);
@@ -1283,7 +1194,6 @@ TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss) {
     ASSERT_TRUE(staged);
     ASSERT_TRUE(loop_ok);
     ASSERT_EQ(state, CBM_DAEMON_RUNTIME_SERVICE_EXITED);
-    ASSERT_TRUE(marker_refreshed);
     ASSERT_TRUE(atomic_load(&runtime_test_coordination_lost_logged));
     ASSERT_FALSE(atomic_load(&runtime_test_window_expired_logged));
     PASS();
@@ -1340,10 +1250,8 @@ static bool runtime_test_read_log(const char *path, char out[RUNTIME_TEST_LOG_CA
 
 /* A detached daemon loses its inherited stderr by design. Failures before the
  * runtime listener exists must therefore reach the owner-private operation log
- * or users and smoke tests see only a generic bootstrap timeout. An existing
- * daemon claim deterministically fails before runtime startup on POSIX. The
- * Windows same-process participant guard rejects the nested host one stage
- * earlier, and that platform-correct refusal must be equally durable. */
+ * or users and smoke tests see only a generic bootstrap timeout. A held
+ * lifetime reservation is the first refusal a second daemon meets. */
 TEST(daemon_host_early_coordination_failure_is_durable) {
     const char *old_cache = getenv("CBM_CACHE_DIR");
     bool had_cache = old_cache != NULL;
@@ -1363,49 +1271,26 @@ TEST(daemon_host_early_coordination_failure_is_durable) {
                              cbm_mkdir_p(cache, 0700) && cbm_setenv("CBM_CACHE_DIR", cache, 1) == 0;
     cbm_daemon_ipc_endpoint_t *endpoint =
         environment_ready ? cbm_daemon_ipc_endpoint_new("0123456789abcdef", parent) : NULL;
-    cbm_version_cohort_manager_t *active_manager =
-        endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-    cbm_version_cohort_lease_t *active_lease = NULL;
-    cbm_version_cohort_daemon_claim_t *active_claim = NULL;
-    cbm_daemon_conflict_t active_conflict;
-    cbm_daemon_build_identity_t active_identity =
-        runtime_test_identity("active-host", runtime_test_self_build());
-    active_identity.cache_fingerprint = RUNTIME_BUILD_B;
-    cbm_version_cohort_status_t active_status =
-        active_manager ? cbm_version_cohort_acquire(active_manager, &active_identity, UINT64_MAX,
-                                                    &active_lease, &active_conflict)
-                       : CBM_VERSION_COHORT_IO;
-    cbm_version_cohort_status_t claim_status =
-        active_status == CBM_VERSION_COHORT_OK
-            ? cbm_version_cohort_daemon_claim_acquire(active_manager, &active_claim)
-            : CBM_VERSION_COHORT_IO;
-    atomic_int stop_requested = ATOMIC_VAR_INIT(0);
+    cbm_daemon_ipc_lifetime_reservation_t *active = NULL;
+    int reserved =
+        endpoint ? cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, &active) : -1;
+    cbm_daemon_build_identity_t identity =
+        runtime_test_identity("second-host", runtime_test_self_build());
+    atomic_int stop_requested = ATOMIC_VAR_INIT(1);
     cbm_daemon_host_config_t config = {
         .endpoint = endpoint,
-        .identity = active_identity,
+        .identity = identity,
         .executable_path = "/host-early-log-test",
         .stop_requested = &stop_requested,
     };
-    int run_result = claim_status == CBM_VERSION_COHORT_OK ? cbm_daemon_host_run(&config) : 0;
+    int run_result = reserved == 1 ? cbm_daemon_host_run(&config) : 0;
 
     char log[RUNTIME_TEST_LOG_CAP] = {0};
     bool log_read = runtime_test_read_log(log_path, log);
-    bool durable_component = false;
-    durable_component = strstr(log, "claim") != NULL;
-    bool durable = log_read && strstr(log, "daemon.start_failed") != NULL && durable_component;
+    bool durable =
+        log_read && strstr(log, "daemon.start_failed") != NULL && strstr(log, "lifetime") != NULL;
     bool endpoint_created = endpoint != NULL;
-    while (active_claim &&
-           cbm_version_cohort_daemon_claim_release(&active_claim) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    while (active_lease &&
-           cbm_version_cohort_lease_release(&active_lease) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    while (active_manager &&
-           cbm_version_cohort_manager_free(&active_manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
+    cbm_daemon_ipc_lifetime_reservation_release(active);
     cbm_daemon_ipc_endpoint_free(endpoint);
     runtime_test_restore_environment("CBM_CACHE_DIR", saved_cache, had_cache);
     free(saved_cache);
@@ -1415,8 +1300,7 @@ TEST(daemon_host_early_coordination_failure_is_durable) {
     ASSERT_TRUE(parent_created);
     ASSERT_TRUE(environment_ready);
     ASSERT_TRUE(endpoint_created);
-    ASSERT_EQ(active_status, CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(claim_status, CBM_VERSION_COHORT_OK);
+    ASSERT_EQ(reserved, 1);
     ASSERT_EQ(run_result, -1);
     ASSERT_TRUE(durable);
     ASSERT_TRUE(cleaned);
@@ -1762,127 +1646,6 @@ TEST(daemon_runtime_exact_hello_issues_connection_bound_identity) {
     PASS();
 }
 
-/* Regression for #1383: an image-verification rejection must be ANSWERED, not
- * silently dropped. The old path logged daemon.client_image_rejected and
- * finished the worker without sending a hello response, so the client sat on
- * "pending" indefinitely - indistinguishable from a slow cold start - with the
- * reason visible only in the daemon log.
- *
- * The rejection is now scoped to fingerprint_mismatch (see #1539 below), so
- * this drives the seam that keeps a peer image readable but DIFFERENT. */
-TEST(daemon_runtime_image_rejection_reaches_client_issue1383) {
-    cbm_daemon_build_identity_t identity =
-        runtime_test_identity("2.4.0", runtime_test_self_build());
-    runtime_test_fixture_t fixture;
-    bool started = runtime_test_fixture_start(&fixture, "image-reject", &identity);
-    cbm_daemon_runtime_connect_result_t result = {0};
-    cbm_daemon_runtime_client_t *client = NULL;
-
-    cbm_daemon_runtime_force_peer_image_mismatch_for_testing(true);
-    if (started) {
-        client = cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
-                                                   RUNTIME_TEST_TIMEOUT_MS, &result);
-    }
-    cbm_daemon_runtime_force_peer_image_mismatch_for_testing(false);
-
-    bool rejected_with_reason = client == NULL &&
-                                result.status == CBM_DAEMON_RUNTIME_CONNECT_REJECTED &&
-                                strstr(result.message, "fingerprint_mismatch") != NULL;
-    if (client) {
-        (void)cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS);
-    }
-    runtime_test_fixture_finish(&fixture);
-
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(rejected_with_reason);
-    PASS();
-}
-
-/* #1539: a peer whose image cannot be EXAMINED is not a peer that failed a
- * check — it is a peer we could not look at. Every `npx codebase-memory-mcp`
- * invocation lands here (ephemeral cache path, unfingerprintable), and the old
- * gate rejected all of them: the MCP client saw a 30 s wait and zero bytes.
- * The HELLO exchange that already succeeded proves version, build fingerprint
- * and ABI compatibility, so admission is the honest outcome. */
-TEST(daemon_runtime_unverifiable_image_is_admitted_issue1539) {
-    cbm_daemon_build_identity_t identity =
-        runtime_test_identity("2.4.0", runtime_test_self_build());
-    runtime_test_fixture_t fixture;
-    bool started = runtime_test_fixture_start(&fixture, "image-unverifiable", &identity);
-    cbm_daemon_runtime_connect_result_t result = {0};
-    cbm_daemon_runtime_client_t *client = NULL;
-
-    cbm_daemon_runtime_force_peer_image_unverified_for_testing(true);
-    if (started) {
-        client = cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
-                                                   RUNTIME_TEST_TIMEOUT_MS, &result);
-    }
-    cbm_daemon_runtime_force_peer_image_unverified_for_testing(false);
-
-    bool admitted = client != NULL && result.status == CBM_DAEMON_RUNTIME_CONNECT_ACCEPTED;
-    if (client) {
-        admitted = cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS) && admitted;
-    }
-    runtime_test_fixture_finish(&fixture);
-
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(admitted);
-    PASS();
-}
-
-/* #1955: a client whose binary is a DIFFERENT file with identical bytes (a
- * second install path, a package-manager copy) misses the active-image
- * comparison, so the daemon proves it by hashing the peer's whole image. With
- * a ~300 MB release binary that hash costs more than the client's 1000 ms
- * HELLO budget: the client gave up, re-probed, and every re-probe started the
- * same hash again on a fresh worker, so such a client waited out the full
- * 30 s startup deadline against a healthy daemon (worse under indexing load).
- * A verified image must be remembered: repeated admissions of the same copy
- * hash it once. Asserted on the hash count, never on time. */
-TEST(daemon_runtime_verified_peer_copy_is_hashed_once_issue1955) {
-    /* The first admission really hashes the test binary (hundreds of MB,
-     * slower still under sanitizers), so its HELLO gets a hang-guard ceiling,
-     * not a budget: the verdict is the hash count below. */
-    enum { ADMISSIONS = 3, HASHED_HELLO_CEILING_MS = 120000 };
-    cbm_daemon_build_identity_t identity =
-        runtime_test_identity("2.4.0", runtime_test_self_build());
-    runtime_test_fixture_t fixture;
-    bool started = runtime_test_fixture_start(&fixture, "image-copy-cache", &identity);
-    int admitted = 0;
-    /* An owner session keeps the ephemeral generation alive across the
-     * sequential admissions below (the last committed client leaving retires
-     * it). It connects before the seam, through the active-image fast path. */
-    cbm_daemon_runtime_connect_result_t owner_result = {0};
-    cbm_daemon_runtime_client_t *owner =
-        started ? cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
-                                                    RUNTIME_TEST_TIMEOUT_MS, &owner_result)
-                : NULL;
-    uint64_t hashes_before = cbm_daemon_runtime_peer_image_hashes_for_testing();
-
-    cbm_daemon_runtime_force_peer_image_distinct_copy_for_testing(true);
-    for (int i = 0; owner && i < ADMISSIONS; i++) {
-        cbm_daemon_runtime_connect_result_t result = {0};
-        cbm_daemon_runtime_client_t *client = cbm_daemon_runtime_client_connect(
-            fixture.endpoint, &identity, HASHED_HELLO_CEILING_MS, &result);
-        if (client && result.status == CBM_DAEMON_RUNTIME_CONNECT_ACCEPTED &&
-            cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS)) {
-            admitted++;
-        } else if (client) {
-            (void)cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS);
-        }
-    }
-    cbm_daemon_runtime_force_peer_image_distinct_copy_for_testing(false);
-    uint64_t hashes = cbm_daemon_runtime_peer_image_hashes_for_testing() - hashes_before;
-    bool owner_closed = owner && cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
-    runtime_test_fixture_finish(&fixture);
-
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(owner_closed);
-    ASSERT_EQ(admitted, ADMISSIONS);
-    ASSERT_EQ(hashes, 1);
-    PASS();
-}
-
 TEST(daemon_runtime_unexpected_frame_payload_is_freed_once) {
     static const uint8_t unexpected_payload[] = {0xde, 0xad, 0xbe, 0xef};
     cbm_daemon_build_identity_t identity =
@@ -1951,10 +1714,9 @@ TEST(daemon_runtime_unexpected_frame_payload_is_freed_once) {
     PASS();
 }
 
-TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
+TEST(daemon_runtime_activation_rejects_malformed_without_stop) {
     cbm_daemon_build_identity_t identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
-    cbm_daemon_build_identity_t forged = runtime_test_identity("9.9.9", RUNTIME_BUILD_B);
     runtime_test_fixture_t fixture;
     bool started = runtime_test_fixture_start(&fixture, "activation-reject", &identity);
     cbm_daemon_runtime_connect_result_t owner_result = {0};
@@ -1965,11 +1727,9 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
     cbm_daemon_runtime_activation_result_t short_result = {0};
     cbm_daemon_runtime_activation_result_t action_result = {0};
     cbm_daemon_runtime_activation_result_t abi_result = {0};
-    cbm_daemon_runtime_activation_result_t forged_result = {0};
     bool short_rejected = false;
     bool action_rejected = false;
     bool abi_rejected = false;
-    bool forged_rejected = false;
     bool unchanged = false;
     bool owner_answers = false;
     bool closed = false;
@@ -1996,10 +1756,6 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
                                                             RUNTIME_TEST_ACTIVATION_REQUEST_SIZE,
                                                             &abi_result) &&
                        !abi_result.accepted;
-        forged_rejected = cbm_daemon_runtime_request_activation_shutdown(
-                              fixture.endpoint, &forged, CBM_DAEMON_RUNTIME_ACTIVATION_UNINSTALL,
-                              RUNTIME_TEST_TIMEOUT_MS, &forged_result) &&
-                          !forged_result.accepted;
         unchanged = cbm_daemon_runtime_service_state(fixture.service) ==
                         CBM_DAEMON_RUNTIME_SERVICE_RUNNING &&
                     cbm_daemon_runtime_service_active_clients(fixture.service) == 1 &&
@@ -2022,7 +1778,6 @@ TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop) {
     ASSERT_TRUE(short_rejected);
     ASSERT_TRUE(action_rejected);
     ASSERT_TRUE(abi_rejected);
-    ASSERT_TRUE(forged_rejected);
     ASSERT_TRUE(unchanged);
     ASSERT_TRUE(owner_answers);
     ASSERT_TRUE(closed);
@@ -2175,12 +1930,10 @@ TEST(daemon_runtime_activation_accepts_authenticated_different_build) {
 }
 #endif
 
-TEST(daemon_runtime_rendezvous_layout_is_frozen_and_detailed_abi_independent) {
+TEST(daemon_runtime_rendezvous_layout_is_frozen) {
     cbm_daemon_build_identity_t first = runtime_test_identity("2.4.0", runtime_test_self_build());
     cbm_daemon_build_identity_t different_detail = first;
-    different_detail.protocol_abi = 0;
-    different_detail.store_abi = 0;
-    different_detail.feature_abi = 0;
+    different_detail.cache_fingerprint = RUNTIME_CACHE_A;
 
     uint8_t first_wire[CBM_DAEMON_RENDEZVOUS_REQUEST_SIZE];
     uint8_t second_wire[CBM_DAEMON_RENDEZVOUS_REQUEST_SIZE];
@@ -2194,7 +1947,7 @@ TEST(daemon_runtime_rendezvous_layout_is_frozen_and_detailed_abi_independent) {
     ASSERT_EQ(CBM_DAEMON_RENDEZVOUS_VERSION_TEXT_CAP, CBM_DAEMON_VERSION_TEXT_SIZE);
     ASSERT_EQ(CBM_DAEMON_RENDEZVOUS_BUILD_FINGERPRINT_CAP, CBM_DAEMON_BUILD_FINGERPRINT_SIZE);
     ASSERT_EQ(CBM_DAEMON_RENDEZVOUS_MESSAGE_CAP, CBM_DAEMON_CONFLICT_MESSAGE_SIZE);
-    ASSERT_EQ(runtime_test_get_u32(first_wire), RUNTIME_TEST_RENDEZVOUS_ABI);
+    ASSERT_EQ(runtime_test_get_u32(first_wire), first.protocol_abi);
     ASSERT_TRUE(
         runtime_test_fixed_string_equals(first_wire + RUNTIME_TEST_RENDEZVOUS_VERSION_OFFSET,
                                          CBM_DAEMON_VERSION_TEXT_SIZE, first.semantic_version));
@@ -2211,8 +1964,6 @@ TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict) {
     cbm_daemon_build_identity_t future =
         runtime_test_identity("9.0.0-future-wire-v2", RUNTIME_BUILD_B);
     future.protocol_abi = active.protocol_abi + 1000;
-    future.store_abi = active.store_abi + 2000;
-    future.feature_abi = active.feature_abi + 3000;
 
     runtime_test_fixture_t fixture;
     bool started = runtime_test_fixture_start(&fixture, "future-generation", &active);
@@ -2231,10 +1982,9 @@ TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict) {
     char expected_message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE] = {0};
     int expected_length = snprintf(
         expected_message, sizeof(expected_message),
-        "CBM could not start because a conflicting CBM process is active "
-        "(version; active version %s, build %s; requested version %s, build %s). "
-        "Close all CBM sessions and commands, then retry.",
-        active.semantic_version, active_build, future.semantic_version, future.build_fingerprint);
+        "this client (Mori %s, daemon protocol 1003) cannot use the running daemon (Mori %s, "
+        "daemon protocol 3). Run `mori daemon stop`, then retry.",
+        future.semantic_version, active.semantic_version);
     bool expected_message_valid =
         expected_length > 0 && (size_t)expected_length < sizeof(expected_message);
 
@@ -2248,8 +1998,7 @@ TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict) {
     }
     if (future_connection && encoded) {
         /* A future generation sends only the permanent identity envelope here;
-         * its detailed runtime layout is negotiated by exact executable build,
-         * never added to this stable endpoint message. */
+         * the protocol number in it says how to read everything after it. */
         sent = cbm_daemon_ipc_send_frame(future_connection, CBM_DAEMON_FRAME_REQUEST,
                                          CBM_DAEMON_RUNTIME_OP_HELLO, future_wire,
                                          RUNTIME_TEST_RENDEZVOUS_REQUEST_SIZE);
@@ -2261,7 +2010,7 @@ TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict) {
             response_frame.flags == CBM_DAEMON_RUNTIME_OP_HELLO &&
             response_frame.length == RUNTIME_TEST_RENDEZVOUS_RESPONSE_SIZE &&
             runtime_test_get_u32(response_payload) == CBM_DAEMON_RUNTIME_CONNECT_CONFLICT &&
-            runtime_test_get_u32(response_payload + 4) == CBM_DAEMON_HELLO_VERSION_CONFLICT &&
+            runtime_test_get_u32(response_payload + 4) == CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT &&
             runtime_test_fixed_string_equals(
                 response_payload + RUNTIME_TEST_RENDEZVOUS_ACTIVE_VERSION_OFFSET,
                 CBM_DAEMON_VERSION_TEXT_SIZE, active.semantic_version) &&
@@ -2285,7 +2034,7 @@ TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict) {
 
     if (owner) {
         logged = runtime_test_read_log(fixture.log_path, log) &&
-                 strstr(log, "\"reason\":\"version\"") != NULL &&
+                 strstr(log, "\"reason\":\"protocol_abi\"") != NULL &&
                  strstr(log, active_build) != NULL && strstr(log, RUNTIME_BUILD_B) != NULL;
         (void)cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
         owner = NULL;
@@ -2364,12 +2113,56 @@ TEST(daemon_runtime_matching_clients_share_one_service_endpoint) {
     PASS();
 }
 
-TEST(daemon_runtime_same_version_different_build_is_visible_and_logged) {
+/* Builds of one protocol share the daemon, whatever their version. A client of
+ * another cache does not: its projects are not in this daemon. */
+TEST(daemon_runtime_other_build_shares_and_other_cache_is_refused) {
+    cbm_daemon_build_identity_t active = runtime_test_identity("2.4.0", runtime_test_self_build());
+    active.cache_fingerprint = RUNTIME_CACHE_A;
+    cbm_daemon_build_identity_t other_build = runtime_test_identity("2.5.0", RUNTIME_BUILD_B);
+    other_build.cache_fingerprint = RUNTIME_CACHE_A;
+    cbm_daemon_build_identity_t other_cache = active;
+    other_cache.cache_fingerprint = RUNTIME_BUILD_B;
+    runtime_test_fixture_t fixture;
+    bool started = runtime_test_fixture_start(&fixture, "other-build", &active);
+    cbm_daemon_runtime_connect_result_t shared_result = {0};
+    cbm_daemon_runtime_connect_result_t refused_result = {0};
+    cbm_daemon_runtime_client_t *shared = NULL;
+    cbm_daemon_runtime_client_t *refused = NULL;
+    if (started) {
+        shared = cbm_daemon_runtime_client_connect(fixture.endpoint, &other_build,
+                                                   RUNTIME_TEST_TIMEOUT_MS, &shared_result);
+        refused = cbm_daemon_runtime_client_connect(fixture.endpoint, &other_cache,
+                                                    RUNTIME_TEST_TIMEOUT_MS, &refused_result);
+    }
+    bool answers = shared && runtime_test_client_answers(shared, RUNTIME_TEST_TIMEOUT_MS);
+    bool was_shared = shared != NULL;
+    bool was_refused = refused == NULL;
+    if (shared) {
+        (void)cbm_daemon_runtime_client_close(shared, RUNTIME_TEST_TIMEOUT_MS);
+    }
+    if (refused) {
+        (void)cbm_daemon_runtime_client_close(refused, RUNTIME_TEST_TIMEOUT_MS);
+    }
+    runtime_test_fixture_finish(&fixture);
+
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(was_shared);
+    ASSERT_TRUE(answers);
+    ASSERT_STR_EQ(shared_result.message, "");
+    ASSERT_TRUE(was_refused);
+    ASSERT_EQ(refused_result.status, CBM_DAEMON_RUNTIME_CONNECT_CONFLICT);
+    ASSERT_EQ(refused_result.hello_status, CBM_DAEMON_HELLO_CACHE_CONFLICT);
+    ASSERT_NOT_NULL(strstr(refused_result.message, "different cache directory"));
+    PASS();
+}
+
+TEST(daemon_runtime_other_protocol_is_refused_and_logged) {
     const char *active_build = runtime_test_self_build();
     cbm_daemon_build_identity_t active = runtime_test_identity("2.4.0", active_build);
-    cbm_daemon_build_identity_t rebuilt = runtime_test_identity("2.4.0", RUNTIME_BUILD_B);
+    cbm_daemon_build_identity_t rebuilt = runtime_test_identity("2.5.0", RUNTIME_BUILD_B);
+    rebuilt.protocol_abi = active.protocol_abi + 1;
     runtime_test_fixture_t fixture;
-    bool started = runtime_test_fixture_start(&fixture, "build-conflict", &active);
+    bool started = runtime_test_fixture_start(&fixture, "protocol-conflict", &active);
     cbm_daemon_runtime_connect_result_t owner_result = {0};
     cbm_daemon_runtime_connect_result_t conflict_result = {0};
     cbm_daemon_runtime_client_t *owner = NULL;
@@ -2387,17 +2180,18 @@ TEST(daemon_runtime_same_version_different_build_is_visible_and_logged) {
     if (owner) {
         rejected = cbm_daemon_runtime_client_connect(fixture.endpoint, &rebuilt,
                                                      RUNTIME_TEST_TIMEOUT_MS, &conflict_result);
-        explicit_conflict = rejected == NULL &&
-                            conflict_result.status == CBM_DAEMON_RUNTIME_CONNECT_CONFLICT &&
-                            conflict_result.hello_status == CBM_DAEMON_HELLO_BUILD_CONFLICT &&
-                            strstr(conflict_result.message, "could not start") != NULL &&
-                            strstr(conflict_result.message, active_build) != NULL &&
-                            strstr(conflict_result.message, RUNTIME_BUILD_B) != NULL;
+        explicit_conflict =
+            rejected == NULL && conflict_result.status == CBM_DAEMON_RUNTIME_CONNECT_CONFLICT &&
+            conflict_result.hello_status == CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT &&
+            strcmp(conflict_result.message,
+                   "this client (Mori 2.5.0, daemon protocol 4) cannot use the "
+                   "running daemon (Mori 2.4.0, daemon protocol 3). Run `mori "
+                   "daemon stop`, then retry.") == 0;
         owner_unchanged = cbm_daemon_runtime_service_active_clients(fixture.service) == 1;
         logged = runtime_test_read_log(fixture.log_path, log) &&
                  strstr(log, "daemon.version_conflict") != NULL &&
-                 strstr(log, "\"reason\":\"build\"") != NULL && strstr(log, active_build) != NULL &&
-                 strstr(log, RUNTIME_BUILD_B) != NULL;
+                 strstr(log, "\"reason\":\"protocol_abi\"") != NULL &&
+                 strstr(log, active_build) != NULL && strstr(log, RUNTIME_BUILD_B) != NULL;
         (void)cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
         owner = NULL;
         exited = cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
@@ -2423,6 +2217,7 @@ TEST(daemon_runtime_conflict_log_failure_uses_operation_log_fallback) {
     const char *active_build = runtime_test_self_build();
     cbm_daemon_build_identity_t active = runtime_test_identity("2.4.0", active_build);
     cbm_daemon_build_identity_t rebuilt = runtime_test_identity("2.4.0", RUNTIME_BUILD_B);
+    rebuilt.protocol_abi = active.protocol_abi + 1;
     runtime_test_fixture_t fixture;
     bool started = runtime_test_fixture_start(&fixture, "conflict-log-fallback", &active);
     bool obstruction_created = started && cbm_mkdir_p(fixture.log_path, 0700);
@@ -2446,7 +2241,7 @@ TEST(daemon_runtime_conflict_log_failure_uses_operation_log_fallback) {
                                                      RUNTIME_TEST_TIMEOUT_MS, &conflict_result);
         explicit_conflict = rejected == NULL &&
                             conflict_result.status == CBM_DAEMON_RUNTIME_CONNECT_CONFLICT &&
-                            conflict_result.hello_status == CBM_DAEMON_HELLO_BUILD_CONFLICT;
+                            conflict_result.hello_status == CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT;
         if (!explicit_conflict) {
             printf("  conflict fallback diagnostic: owner=%d rejected=%d owner_status=%d "
                    "conflict_status=%d hello_status=%d message=%s\n",
@@ -4522,138 +4317,36 @@ TEST(daemon_runtime_kernel_process_fingerprint_is_stable_and_fail_closed) {
     PASS();
 }
 
-#ifdef __APPLE__
-/* RED: the former macOS fast path accepted the daemon vnode in any RX mapping,
- * even when a differently fingerprinted main executable owned the connection.
- * Re-signing the changed copy keeps the probe runnable on arm64 while ensuring
- * that only the deliberately injected mapping has the active identity. */
-TEST(daemon_runtime_mac_fast_path_rejects_foreign_main_image_mapping_active) {
+TEST(daemon_runtime_accepts_client_process_of_another_image) {
+#ifndef __linux__
+    SKIP_PLATFORM("changes an executable without signing it again");
+#else
     cbm_daemon_build_identity_t identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
-    char directory[RUNTIME_TEST_PATH_CAP] = {0};
-    char active_image[RUNTIME_TEST_PATH_CAP] = {0};
-    char foreign_image[RUNTIME_TEST_PATH_CAP] = {0};
-    char foreign_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    int directory_written =
-        snprintf(directory, sizeof(directory), "%s/cbm-runtime-mapped-image-XXXXXX", cbm_tmpdir());
-    bool directory_created = directory_written > 0 && directory_written < (int)sizeof(directory) &&
-                             cbm_mkdtemp(directory) != NULL;
-    int foreign_written = directory_created ? snprintf(foreign_image, sizeof(foreign_image),
-                                                       "%s/foreign-client", directory)
-                                            : -1;
-    bool active_resolved = runtime_test_self_image_path(active_image);
-    bool foreign_copied = active_resolved && foreign_written > 0 &&
-                          foreign_written < (int)sizeof(foreign_image) &&
-                          runtime_test_copy_executable(active_image, foreign_image);
-    /* A distinct signing identifier changes the Mach-O signature bytes while
-     * keeping the copied executable valid under macOS strict validation. */
-    bool foreign_changed = foreign_copied;
-    bool foreign_signed = foreign_changed && runtime_test_mac_ad_hoc_sign(foreign_image);
-    bool foreign_fingerprinted =
-        foreign_signed && cbm_daemon_build_fingerprint_file(foreign_image, foreign_fingerprint);
-    bool fingerprint_differs =
-        foreign_fingerprinted && strcmp(foreign_fingerprint, identity.build_fingerprint) != 0;
-
     runtime_test_fixture_t fixture;
-    memset(&fixture, 0, sizeof(fixture));
-    bool fixture_attempted = directory_created && active_resolved && fingerprint_differs;
-    bool started =
-        fixture_attempted && runtime_test_fixture_start(&fixture, "mapped-foreign", &identity);
-    int foreign_exit = -1;
-    bool foreign_ran =
-        started && runtime_test_run_mapped_hello_image(foreign_image, active_image, &fixture,
-                                                       &identity, &foreign_exit);
+    bool started = runtime_test_fixture_start(&fixture, "other-image", &identity);
+    char path[RUNTIME_TEST_PATH_CAP] = {0};
+    int written = started ? snprintf(path, sizeof(path), "%s/client-copy", fixture.parent) : -1;
+    bool copied = written > 0 && written < (int)sizeof(path) &&
+                  runtime_test_copy_self_image(path) && runtime_test_append_image_marker(path);
+    char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
+    bool differs = copied && cbm_daemon_build_fingerprint_file(path, fingerprint) &&
+                   strcmp(fingerprint, identity.build_fingerprint) != 0;
+    cbm_daemon_build_identity_t other = runtime_test_identity("2.5.0", fingerprint);
+    int exit_code = -1;
+    bool ran = differs && runtime_test_run_hello_image(path, &fixture, &other, &exit_code);
+    bool exited = ran && exit_code == 0 &&
+                  cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
+    (void)cbm_unlink(path);
+    runtime_test_fixture_finish(&fixture);
 
-    if (fixture_attempted) {
-        runtime_test_fixture_finish(&fixture);
-    }
-    if (foreign_written > 0 && foreign_written < (int)sizeof(foreign_image)) {
-        (void)cbm_unlink(foreign_image);
-    }
-    if (directory_created) {
-        (void)cbm_rmdir(directory);
-    }
-
-    ASSERT_TRUE(directory_created);
-    ASSERT_TRUE(active_resolved);
-    ASSERT_TRUE(foreign_copied);
-    ASSERT_TRUE(foreign_changed);
-    ASSERT_TRUE(foreign_signed);
-    ASSERT_TRUE(foreign_fingerprinted);
-    ASSERT_TRUE(fingerprint_differs);
     ASSERT_TRUE(started);
-    ASSERT_TRUE(foreign_ran);
-    ASSERT_EQ(foreign_exit, 26);
+    ASSERT_TRUE(differs);
+    ASSERT_TRUE(ran);
+    ASSERT_EQ(exit_code, 0);
+    ASSERT_TRUE(exited);
     PASS();
-}
 #endif
-
-TEST(daemon_runtime_copied_image_fallback_accepts_identical_and_rejects_changed) {
-    cbm_daemon_build_identity_t identity =
-        runtime_test_identity("2.4.0", runtime_test_self_build());
-    runtime_test_fixture_t identical_fixture;
-    bool identical_started =
-        runtime_test_fixture_start(&identical_fixture, "copied-identical", &identity);
-    char identical_path[RUNTIME_TEST_PATH_CAP] = {0};
-    int identical_path_written = identical_started
-                                     ? snprintf(identical_path, sizeof(identical_path),
-                                                "%s/client-copy", identical_fixture.parent)
-                                     : -1;
-    bool identical_copied = identical_path_written > 0 &&
-                            identical_path_written < (int)sizeof(identical_path) &&
-                            runtime_test_copy_self_image(identical_path);
-    char identical_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    bool identical_bytes =
-        identical_copied &&
-        cbm_daemon_build_fingerprint_file(identical_path, identical_fingerprint) &&
-        strcmp(identical_fingerprint, identity.build_fingerprint) == 0;
-    int identical_exit = -1;
-    bool identical_ran =
-        identical_bytes && runtime_test_run_hello_image(identical_path, &identical_fixture,
-                                                        &identity, &identical_exit);
-    bool identical_exited =
-        identical_ran && identical_exit == 0 &&
-        cbm_daemon_runtime_service_wait_exited(identical_fixture.service, RUNTIME_TEST_TIMEOUT_MS);
-    (void)cbm_unlink(identical_path);
-    runtime_test_fixture_finish(&identical_fixture);
-
-#ifdef __linux__
-    runtime_test_fixture_t changed_fixture;
-    bool changed_started =
-        runtime_test_fixture_start(&changed_fixture, "copied-changed", &identity);
-    char changed_path[RUNTIME_TEST_PATH_CAP] = {0};
-    int changed_path_written = changed_started ? snprintf(changed_path, sizeof(changed_path),
-                                                          "%s/client-copy", changed_fixture.parent)
-                                               : -1;
-    bool changed_copied = changed_path_written > 0 &&
-                          changed_path_written < (int)sizeof(changed_path) &&
-                          runtime_test_copy_self_image(changed_path) &&
-                          runtime_test_append_image_marker(changed_path);
-    char changed_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    bool changed_bytes = changed_copied &&
-                         cbm_daemon_build_fingerprint_file(changed_path, changed_fingerprint) &&
-                         strcmp(changed_fingerprint, identity.build_fingerprint) != 0;
-    int changed_exit = -1;
-    bool changed_ran = changed_bytes && runtime_test_run_hello_image(changed_path, &changed_fixture,
-                                                                     &identity, &changed_exit);
-    (void)cbm_unlink(changed_path);
-    runtime_test_fixture_finish(&changed_fixture);
-#endif
-
-    ASSERT_TRUE(identical_started);
-    ASSERT_TRUE(identical_copied);
-    ASSERT_TRUE(identical_bytes);
-    ASSERT_TRUE(identical_ran);
-    ASSERT_EQ(identical_exit, 0);
-    ASSERT_TRUE(identical_exited);
-#ifdef __linux__
-    ASSERT_TRUE(changed_started);
-    ASSERT_TRUE(changed_copied);
-    ASSERT_TRUE(changed_bytes);
-    ASSERT_TRUE(changed_ran);
-    ASSERT_EQ(changed_exit, 26);
-#endif
-    PASS();
 }
 
 #if defined(__APPLE__) || defined(__linux__)
@@ -5091,10 +4784,7 @@ SUITE(daemon_runtime) {
     RUN_TEST(daemon_host_persistent_cleanup_release_failure_is_process_bounded);
     RUN_TEST(daemon_host_forced_shutdown_is_logged_flushed_and_process_bounded);
     RUN_TEST(daemon_runtime_kernel_process_fingerprint_is_stable_and_fail_closed);
-#ifdef __APPLE__
-    RUN_TEST(daemon_runtime_mac_fast_path_rejects_foreign_main_image_mapping_active);
-#endif
-    RUN_TEST(daemon_runtime_copied_image_fallback_accepts_identical_and_rejects_changed);
+    RUN_TEST(daemon_runtime_accepts_client_process_of_another_image);
 #if defined(__APPLE__) || defined(__linux__)
     RUN_TEST(daemon_runtime_process_fingerprint_never_hashes_replacement_path);
 #endif
@@ -5106,20 +4796,18 @@ SUITE(daemon_runtime) {
 #endif
     RUN_TEST(daemon_runtime_convenience_service_owns_participant_guard);
     RUN_TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss);
-    RUN_TEST(daemon_runtime_rendezvous_layout_is_frozen_and_detailed_abi_independent);
+    RUN_TEST(daemon_runtime_rendezvous_layout_is_frozen);
     RUN_TEST(daemon_runtime_exact_hello_issues_connection_bound_identity);
-    RUN_TEST(daemon_runtime_image_rejection_reaches_client_issue1383);
-    RUN_TEST(daemon_runtime_unverifiable_image_is_admitted_issue1539);
-    RUN_TEST(daemon_runtime_verified_peer_copy_is_hashed_once_issue1955);
     RUN_TEST(daemon_runtime_unexpected_frame_payload_is_freed_once);
-    RUN_TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop);
+    RUN_TEST(daemon_runtime_activation_rejects_malformed_without_stop);
     RUN_TEST(daemon_runtime_activation_ack_snapshots_then_interrupts_all_clients);
 #if defined(__APPLE__) || defined(__linux__)
     RUN_TEST(daemon_runtime_activation_accepts_authenticated_different_build);
 #endif
     RUN_TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict);
     RUN_TEST(daemon_runtime_matching_clients_share_one_service_endpoint);
-    RUN_TEST(daemon_runtime_same_version_different_build_is_visible_and_logged);
+    RUN_TEST(daemon_runtime_other_build_shares_and_other_cache_is_refused);
+    RUN_TEST(daemon_runtime_other_protocol_is_refused_and_logged);
     RUN_TEST(daemon_runtime_conflict_log_failure_uses_operation_log_fallback);
     RUN_TEST(daemon_runtime_final_disconnect_automatically_exits_within_bound);
 #if defined(CBM_ENABLE_TEST_SEAMS)

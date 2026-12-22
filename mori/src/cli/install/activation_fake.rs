@@ -2,17 +2,18 @@
 //!
 //! The native guard stops the daemon of the account that runs it. A test
 //! build has no path to it: `activate` here is the only one compiled, and it
-//! panics unless the test installed a fake cohort first.
+//! panics unless the test installed a fake daemon first.
 
 use super::{Coordination, Diagnostic, Scope, guard_scoped};
 use std::cell::RefCell;
 use std::ffi::{CStr, c_int};
 
-/// A scripted cohort and the record of what the guard did with it.
+/// A scripted daemon and the record of what the guard did with it.
 #[derive(Default)]
 pub(in crate::install) struct Fake {
-    /// What the generation probe answers: 0 drained, 1 still busy.
-    pub generation: i32,
+    /// Whether the daemon outlives every shutdown request.
+    pub stuck: bool,
+    running: bool,
     pub actions: Vec<c_int>,
     pub events: Vec<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
@@ -22,10 +23,11 @@ thread_local! {
     static FAKE: RefCell<Option<Fake>> = const { RefCell::new(None) };
 }
 
-/// Makes the guard on this thread reserve the fake cohort.
-pub(in crate::install) fn install(generation: i32) {
+/// Gives the guard on this thread a running daemon.
+pub(in crate::install) fn install(stuck: bool) {
     FAKE.set(Some(Fake {
-        generation,
+        stuck,
+        running: true,
         ..Fake::default()
     }));
 }
@@ -39,17 +41,15 @@ fn fake<T>(edit: impl FnOnce(&mut Fake) -> T) -> T {
     FAKE.with_borrow_mut(|fake| {
         edit(
             fake.as_mut().expect(
-                "a test reached the activation guard without a fake cohort",
+                "a test reached the activation guard without a fake daemon",
             ),
         )
     })
 }
 
-struct Cohort;
+struct Daemon;
 
-impl Coordination for Cohort {
-    type Lease = ();
-
+impl Coordination for Daemon {
     fn resolve_scope(&mut self) -> Scope {
         Scope::Active
     }
@@ -73,22 +73,24 @@ impl Coordination for Cohort {
         String::new()
     }
     fn stop_message(&mut self) {}
-    fn eager_shutdown(&mut self) {
-        fake(|fake| fake.events.push("shutdown"));
+    fn acquire_startup(&mut self) -> i32 {
+        fake(|fake| fake.events.push("lock"));
+        1
     }
-    fn reserve_cohort(&mut self) -> (i32, Option<()>) {
-        fake(|fake| fake.events.push("reserve"));
-        (0, Some(()))
+    fn release_startup(&mut self) {
+        fake(|fake| fake.events.push("unlock"));
     }
-    fn release_cohort(&mut self, _: ()) {
-        fake(|fake| fake.events.push("release"));
-    }
-    fn acquire_startup(&mut self) -> bool {
-        true
-    }
-    fn release_startup(&mut self) {}
     fn probe_generation(&mut self) -> i32 {
-        fake(|fake| fake.generation)
+        fake(|fake| fake.running.into())
+    }
+    fn request_shutdown(&mut self) {
+        fake(|fake| {
+            fake.events.push("shutdown");
+            fake.running = fake.stuck;
+        });
+    }
+    fn retry(&mut self) -> bool {
+        fake(|fake| !fake.stuck)
     }
     fn shutdown_requested(&self) -> bool {
         true
@@ -108,11 +110,10 @@ pub(in crate::install) fn activate(
     _target: (&str, &str),
     _required: bool,
     _runtime_parent: Option<&CStr>,
-    _unreadable: bool,
     mutate: impl FnOnce() -> i32,
 ) -> i32 {
     fake(|fake| fake.actions.push(action));
-    guard_scoped(Cohort, || {
+    guard_scoped(Daemon, || {
         fake(|fake| fake.events.push("mutation"));
         mutate()
     })

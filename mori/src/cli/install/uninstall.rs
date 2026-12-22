@@ -289,15 +289,9 @@ pub(super) fn uninstall(
     } else {
         // SAFETY: the getter returns the static version string main set.
         let version = unsafe { CStr::from_ptr(cbm_cli_get_version()) };
-        activate(
-            ACTIVATION_UNINSTALL,
-            version,
-            ("", ""),
-            true,
-            None,
-            false,
-            || uninstall_activate(&mut engine, &activation, &mut transaction),
-        )
+        activate(ACTIVATION_UNINSTALL, version, ("", ""), true, None, || {
+            uninstall_activate(&mut engine, &activation, &mut transaction)
+        })
     };
     let _ = abort(&mut transaction);
     if status != 0 {

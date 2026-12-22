@@ -28,27 +28,14 @@ const TRANSPORT_ERROR: c_int = 0;
 const APPLICATION_OK: c_int = 1;
 const APPLICATION_CANCELLED: c_int = 6;
 const CANCEL_ERROR: c_int = -1;
-const CANCEL_ACCEPTED: c_int = 1;
 
 type Native = *mut c_void;
 type ThreadFn = unsafe extern "C" fn(Native) -> Native;
-type CancelFn = unsafe extern "C" fn(Native) -> bool;
 
 unsafe extern "C" {
     fn mori_frontend_thread_start(run: ThreadFn, context: Native) -> Native;
     fn mori_frontend_thread_join(thread: Native) -> bool;
     fn mori_frontend_fail_stop() -> !;
-    fn mori_frontend_monitor_start(
-        manager: Native,
-        cancel: CancelFn,
-        context: Native,
-        exit_code: c_int,
-        participant: *const c_char,
-        exit_when_cancel_not_needed: bool,
-    ) -> Native;
-    fn cbm_daemon_maintenance_monitor_stop(monitor: *mut Native) -> bool;
-
-    fn mori_frontend_note_idle();
     fn mori_frontend_note_cancellation();
     fn mori_frontend_alloc(size: usize) -> Native;
     fn mori_frontend_free(buffer: Native);
@@ -199,7 +186,6 @@ impl Session {
                     return Some((item, client));
                 }
                 0 => {
-                    unsafe { mori_frontend_note_idle() };
                     state = self.changed.wait(state).unwrap();
                 }
                 _ => {
@@ -361,24 +347,9 @@ impl Session {
             || unsafe { cbm_daemon_runtime_client_close_begin(state.client) }
     }
 
-    fn run(&self, manager: Native, input: Native) -> c_int {
-        let mut monitor = unsafe {
-            mori_frontend_monitor_start(
-                manager,
-                cancel_maintenance,
-                self.context(),
-                0,
-                c"MCP frontend".as_ptr(),
-                true,
-            )
-        };
-        if monitor.is_null() {
-            self.close_before_work();
-            return -1;
-        }
+    fn run(&self, input: Native) -> c_int {
         let worker = unsafe { mori_frontend_thread_start(work, self.context()) };
         if worker.is_null() {
-            stop_monitor(&mut monitor);
             self.close_before_work();
             return -1;
         }
@@ -399,7 +370,6 @@ impl Session {
             stop_begun = self.stop_begin();
         }
         self.join_worker(worker);
-        stop_monitor(&mut monitor);
 
         let state = self.state.lock().unwrap();
         if stop_begun && !state.client.is_null() {
@@ -492,12 +462,6 @@ fn join(thread: Native) {
     }
 }
 
-fn stop_monitor(monitor: &mut Native) {
-    if !unsafe { cbm_daemon_maintenance_monitor_stop(monitor) } {
-        fail_stop();
-    }
-}
-
 unsafe extern "C" fn work(context: Native) -> Native {
     // Session stays live until the caller joins this native thread.
     unsafe { &*context.cast::<Session>() }.work();
@@ -521,17 +485,6 @@ unsafe extern "C" fn watch_join(context: Native) -> Native {
         fail_stop();
     }
     null_mut()
-}
-
-unsafe extern "C" fn cancel_maintenance(context: Native) -> bool {
-    let session = unsafe { &*context.cast::<Session>() };
-    let mut state = session.state.lock().unwrap();
-    state.stopping = true;
-    session.changed.notify_all();
-    if let Some(active) = &mut state.active {
-        active.cancelled = true;
-    }
-    state.cancel_active() == Some(CANCEL_ACCEPTED)
 }
 
 unsafe extern "C" fn stop_begin(context: *mut FrontendState) -> bool {
@@ -634,7 +587,6 @@ static RECEIVE_OPS: ReceiveOps = ReceiveOps {
 #[unsafe(no_mangle)]
 extern "C" fn mori_frontend_session_run(
     client: Native,
-    manager: Native,
     config: *const c_void,
     input: Native,
     output: Native,
@@ -655,5 +607,5 @@ extern "C" fn mori_frontend_session_run(
         config,
         output,
     }
-    .run(manager, input)
+    .run(input)
 }

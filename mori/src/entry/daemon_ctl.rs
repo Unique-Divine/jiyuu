@@ -9,6 +9,8 @@ use super::identity::BuildIdentity;
 use crate::startup::ProcessRole;
 
 type Handle = *mut c_void;
+/// `CBM_DAEMON_HELLO_CACHE_CONFLICT`. Another daemon would not help.
+pub(super) const CACHE_CONFLICT: c_int = 7;
 const PROBE_MS: u32 = 3000;
 const START_MS: u32 = 30000;
 const STOP_MS: u32 = 10000;
@@ -47,6 +49,8 @@ pub(super) struct Conflict {
     requested_build: [u8; 65],
     active_cache: [u8; 65],
     requested_cache: [u8; 65],
+    active_protocol: u32,
+    requested_protocol: u32,
 }
 
 #[repr(C)]
@@ -422,9 +426,6 @@ impl Control {
                 message
             });
             let _ = self.err.write_all(b"\n");
-            if status == 3 {
-                let _ = self.err.write_all(b"hint: a daemon of a different build is active; `mori daemon stop` retires it.\n");
-            }
             return 1;
         }
         let mut ui_port = 0;
@@ -601,7 +602,10 @@ unsafe extern "C" fn cbm_entry_client_bootstrap_with_upgrade(
     }
     // SAFETY: the native caller supplies these live records; bootstrap initializes result.
     let mut status = unsafe { cbm_daemon_bootstrap_execute(config, result) };
-    if status != 3 {
+    // SAFETY: bootstrap initialized the result.
+    if status != 3
+        || unsafe { (*result).connect_result.hello_status } == CACHE_CONFLICT
+    {
         return status;
     }
     // SAFETY: the checked config pointer is live and contains the C entry's identity.

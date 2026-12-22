@@ -9,7 +9,6 @@
 #include "daemon/bootstrap.h"
 #include "daemon/runtime.h"
 #include "daemon/project_lock.h"
-#include "daemon/version_cohort.h"
 #include "cli/cli.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
@@ -43,12 +42,11 @@ enum {
     HOST_APPLICATION_SHUTDOWN_MS = 10000,
     HOST_COORDINATION_CLEANUP_MS = 500,
     HOST_INITIAL_CLIENT_TIMEOUT_MS = 10000,
-    /* A just-superseded daemon generation can still hold the cohort claim for
-     * the brief window between going client-terminal (which lets the next
-     * generation start) and releasing its cohort locks. Wait out that handoff
-     * rather than failing startup on a transient BUSY. Bounded well under the
-     * client's 30 s daemon-start budget. */
-    HOST_DAEMON_CLAIM_TIMEOUT_MS = 12000,
+    /* A just-superseded daemon generation still holds the lifetime reservation
+     * between refusing clients and releasing it. Wait out that handoff rather
+     * than failing startup. Bounded well under the client's 30 s daemon-start
+     * budget. */
+    HOST_LIFETIME_RESERVATION_TIMEOUT_MS = 12000,
     HOST_WAIT_TICK_MS = 100,
     HOST_WATCH_INTERVAL_MS = 5000,
     HOST_NAMED_WATCH_CONFIG_POLL_MS = 1000,
@@ -206,46 +204,6 @@ static void host_cleanup_release_until_complete(cbm_daemon_host_cleanup_release_
 void cbm_daemon_host_cleanup_release_until_complete_for_test(
     cbm_daemon_host_cleanup_release_for_test_fn release, void *context) {
     host_cleanup_release_until_complete(release, context, "coordination_cleanup");
-}
-
-static bool host_cohort_lease_release_once(void *context) {
-    cbm_version_cohort_lease_t **lease = context;
-    if (!lease || !*lease) {
-        return true;
-    }
-    (void)cbm_version_cohort_lease_release(lease);
-    return *lease == NULL;
-}
-
-static bool host_cohort_manager_free_once(void *context) {
-    cbm_version_cohort_manager_t **manager = context;
-    if (!manager || !*manager) {
-        return true;
-    }
-    (void)cbm_version_cohort_manager_free(manager);
-    return *manager == NULL;
-}
-
-static void host_cohort_close(cbm_version_cohort_lease_t **lease,
-                              cbm_version_cohort_manager_t **manager) {
-    host_cleanup_release_until_complete(host_cohort_lease_release_once, lease,
-                                        "cohort_lease_cleanup");
-    host_cleanup_release_until_complete(host_cohort_manager_free_once, manager,
-                                        "cohort_manager_cleanup");
-}
-
-static bool host_daemon_claim_release_once(void *context) {
-    cbm_version_cohort_daemon_claim_t **claim = context;
-    if (!claim || !*claim) {
-        return true;
-    }
-    (void)cbm_version_cohort_daemon_claim_release(claim);
-    return *claim == NULL;
-}
-
-static void host_daemon_claim_close(cbm_version_cohort_daemon_claim_t **claim) {
-    host_cleanup_release_until_complete(host_daemon_claim_release_once, claim,
-                                        "daemon_claim_cleanup");
 }
 
 static bool host_participant_guard_release_once(void *context) {
@@ -926,8 +884,6 @@ static bool host_background_start(host_state_t *host) {
 /* Coordination handles the host retains for the generation's whole lifetime. */
 typedef struct {
     const cbm_daemon_ipc_endpoint_t *endpoint;
-    cbm_version_cohort_lease_t *cohort_lease;
-    cbm_version_cohort_daemon_claim_t *daemon_claim;
     cbm_daemon_ipc_participant_guard_t *participant_guard;
 } host_coordination_t;
 
@@ -944,23 +900,13 @@ static void host_touch_note(host_touch_result_t *result, const char *file, int s
     }
 }
 
-static int host_cohort_touch_status(cbm_version_cohort_status_t status) {
-    return status == CBM_VERSION_COHORT_OK ? 1 : (status == CBM_VERSION_COHORT_IO ? -1 : 0);
-}
-
 /* Refresh every long-held runtime file. A held lock whose path now names
- * another inode coordinates nothing: forked index workers read the daemon as
- * uncoordinated and a peer can start a second generation (#2178). Every file
- * is visited even after one fails so the rest keep being refreshed. */
+ * another inode coordinates nothing: a peer can start a second generation
+ * (#2178). Every file is visited even after one fails so the rest keep being
+ * refreshed. */
 static host_touch_result_t host_coordination_touch(const host_coordination_t *coordination,
                                                    cbm_daemon_runtime_service_t *service) {
     host_touch_result_t result = {0};
-    host_touch_note(&result, "cohort_daemon_claim",
-                    host_cohort_touch_status(
-                        cbm_version_cohort_daemon_claim_touch(coordination->daemon_claim)));
-    host_touch_note(
-        &result, "cohort_lease",
-        host_cohort_touch_status(cbm_version_cohort_lease_touch(coordination->cohort_lease)));
     host_touch_note(&result, "participant_guard",
                     cbm_daemon_ipc_participant_guard_touch(coordination->endpoint,
                                                            coordination->participant_guard));
@@ -1041,15 +987,11 @@ static bool host_wait_for_lifetime(cbm_daemon_runtime_service_t *service,
 
 bool cbm_daemon_host_wait_for_lifetime_for_test(cbm_daemon_runtime_service_t *service,
                                                 const cbm_daemon_ipc_endpoint_t *endpoint,
-                                                cbm_version_cohort_lease_t *cohort_lease,
-                                                cbm_version_cohort_daemon_claim_t *daemon_claim,
                                                 cbm_daemon_ipc_participant_guard_t *guard) {
     host_state_t host = {0};
     atomic_int stop_requested = 0;
     host_coordination_t coordination = {
         .endpoint = endpoint,
-        .cohort_lease = cohort_lease,
-        .daemon_claim = daemon_claim,
         .participant_guard = guard,
     };
     return host_wait_for_lifetime(service, &stop_requested, &host, false, &coordination);
@@ -1106,66 +1048,26 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
         (void)fprintf(stderr, "mori: daemon log path is not private or safe\n");
         return -1;
     }
-    cbm_version_cohort_manager_t *cohort_manager = cbm_version_cohort_manager_new(config->endpoint);
-    cbm_version_cohort_lease_t *cohort_lease = NULL;
-    cbm_daemon_conflict_t cohort_conflict;
-    uint64_t now_ms = cbm_now_ms();
-    uint64_t cohort_deadline = now_ms > UINT64_MAX - HOST_INITIAL_CLIENT_TIMEOUT_MS
-                                   ? UINT64_MAX
-                                   : now_ms + HOST_INITIAL_CLIENT_TIMEOUT_MS;
-    cbm_version_cohort_status_t cohort_status =
-        cohort_manager
-            ? cbm_version_cohort_acquire(cohort_manager, &config->identity, cohort_deadline,
-                                         &cohort_lease, &cohort_conflict)
-            : CBM_VERSION_COHORT_IO;
-    if (cohort_status != CBM_VERSION_COHORT_OK) {
-        cbm_log_error("daemon.start_failed", "component", "cohort");
-        char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
-        bool formatted = cohort_status == CBM_VERSION_COHORT_CONFLICT &&
-                         cbm_daemon_conflict_format(&cohort_conflict, message, sizeof(message));
-        if (cohort_status == CBM_VERSION_COHORT_CONFLICT) {
-            (void)cbm_version_cohort_log_conflict(&cohort_conflict);
-        }
-        (void)fprintf(stderr, "mori: %s\n",
-                      formatted ? message : "daemon exact-build admission failed");
-        host_cohort_close(&cohort_lease, &cohort_manager);
-        host_log_close();
-        return -1;
-    }
     cbm_daemon_ipc_participant_guard_t *participant_guard = NULL;
     if (cbm_daemon_ipc_participant_guard_try_join(config->endpoint, &participant_guard) != 1) {
         cbm_log_error("daemon.start_failed", "component", "participant");
         (void)fprintf(stderr, "mori: daemon participant admission failed\n");
         host_participant_guard_close(&participant_guard);
-        host_cohort_close(&cohort_lease, &cohort_manager);
-        host_log_close();
-        return -1;
-    }
-    cbm_version_cohort_daemon_claim_t *daemon_claim = NULL;
-    uint64_t claim_deadline = host_deadline_after(HOST_DAEMON_CLAIM_TIMEOUT_MS);
-    cbm_version_cohort_status_t claim_status =
-        cbm_version_cohort_daemon_claim_acquire(cohort_manager, &daemon_claim);
-    while (claim_status == CBM_VERSION_COHORT_BUSY && cbm_now_ms() < claim_deadline) {
-        /* The previous generation is releasing; retry until the claim is free
-         * or the handoff window elapses (a persistent BUSY = a real conflict). */
-        cbm_usleep(HOST_WAIT_TICK_MS * 1000);
-        claim_status = cbm_version_cohort_daemon_claim_acquire(cohort_manager, &daemon_claim);
-    }
-    if (claim_status != CBM_VERSION_COHORT_OK) {
-        cbm_log_error("daemon.start_failed", "component", "claim");
-        host_participant_guard_close(&participant_guard);
-        host_daemon_claim_close(&daemon_claim);
-        host_cohort_close(&cohort_lease, &cohort_manager);
         host_log_close();
         return -1;
     }
     cbm_daemon_ipc_lifetime_reservation_t *lifetime_reservation = NULL;
-    if (host_lifetime_reservation_acquire(config->endpoint, &lifetime_reservation) != 1) {
+    uint64_t reservation_deadline = host_deadline_after(HOST_LIFETIME_RESERVATION_TIMEOUT_MS);
+    int reserved = host_lifetime_reservation_acquire(config->endpoint, &lifetime_reservation);
+    while (reserved == 0 && cbm_now_ms() < reservation_deadline &&
+           !(config->stop_requested && atomic_load(config->stop_requested))) {
+        cbm_usleep(HOST_WAIT_TICK_MS * 1000);
+        reserved = host_lifetime_reservation_acquire(config->endpoint, &lifetime_reservation);
+    }
+    if (reserved != 1) {
         cbm_log_error("daemon.start_failed", "component", "lifetime");
         cbm_daemon_ipc_lifetime_reservation_release(lifetime_reservation);
         host_participant_guard_close(&participant_guard);
-        host_daemon_claim_close(&daemon_claim);
-        host_cohort_close(&cohort_lease, &cohort_manager);
         host_log_close();
         return -1;
     }
@@ -1181,8 +1083,6 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
         host_log_close();
         cbm_daemon_ipc_lifetime_reservation_release(lifetime_reservation);
         host_participant_guard_close(&participant_guard);
-        host_daemon_claim_close(&daemon_claim);
-        host_cohort_close(&cohort_lease, &cohort_manager);
         return -1;
     }
     cbm_daemon_runtime_application_callbacks_t callbacks =
@@ -1214,8 +1114,6 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
         host_state_free(&host);
         host_log_close();
         host_participant_guard_close(&participant_guard);
-        host_daemon_claim_close(&daemon_claim);
-        host_cohort_close(&cohort_lease, &cohort_manager);
         return -1;
     }
     if (!host_background_start(&host)) {
@@ -1233,8 +1131,6 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
         host_state_free(&host);
         host_log_close();
         host_participant_guard_close(&participant_guard);
-        host_daemon_claim_close(&daemon_claim);
-        host_cohort_close(&cohort_lease, &cohort_manager);
         return -1;
     }
     cbm_diag_start();
@@ -1258,8 +1154,6 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
                  "worker_memory_budget_bytes", worker_memory_budget);
     host_coordination_t coordination = {
         .endpoint = config->endpoint,
-        .cohort_lease = cohort_lease,
-        .daemon_claim = daemon_claim,
         .participant_guard = participant_guard,
     };
     if (!host_wait_for_lifetime(service, config->stop_requested, &host, config->permanent,
@@ -1283,13 +1177,6 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
     cbm_diag_stop();
     cbm_log_info("daemon.stop");
     host_log_close();
-    /* Keep the exact-build lifetime lease through listener/lifetime teardown,
-     * application destruction, diagnostics shutdown, the durable stop record,
-     * participant release, and daemon-claim release. An activation transaction
-     * may treat exclusive acquisition as proof that coordinated cleanup for
-     * this generation has completed. */
     host_participant_guard_close(&participant_guard);
-    host_daemon_claim_close(&daemon_claim);
-    host_cohort_close(&cohort_lease, &cohort_manager);
     return 0;
 }

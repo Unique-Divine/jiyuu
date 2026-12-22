@@ -18,22 +18,23 @@
 
 #define CBM_DAEMON_SEMVER_SIZE 12U
 
-/* Detailed post-admission operation ABI. It is deliberately absent from the
- * stable endpoint HELLO: an exact executable fingerprint already selects this
- * layout, while conflicting generations must remain able to diagnose each
- * other even when this value and every detailed payload have changed. */
-#define CBM_DAEMON_RUNTIME_WIRE_ABI 1U
-
 /* Permanent account-wide rendezvous envelope, generation zero. These numeric
  * capacities and byte sizes are frozen independently of service/runtime data
  * structures. A future generation must preserve both request and response
  * layouts exactly at the stable endpoint.
  *
- * Request:  u32 ABI @0, version[64] @4, build[65] @68.
+ * Request:  u32 protocol version @0, version[64] @4, build[65] @68.
  * Response: u32 connect @0, u32 hello @4, u64 client @8, u64 PID @16,
  *           u32 conflict @24, active version[64] @28, active build[65] @92,
  *           requested version[64] @157, requested build[65] @221,
- *           message[512] @286. All integers use network byte order. */
+ *           message[512] @286. All integers use network byte order.
+ *
+ * On acceptance the message holds the daemon's cache fingerprint. Daemons
+ * older than the protocol version leave it empty, answer protocol 1 only, and
+ * close without a response on any other number.
+ *
+ * CBM_DAEMON_RENDEZVOUS_ABI is the constant in that first field of an
+ * activation-shutdown request, which must reach a daemon of any protocol. */
 #define CBM_DAEMON_RENDEZVOUS_ABI 1U
 #define CBM_DAEMON_RENDEZVOUS_VERSION_TEXT_CAP 64U
 #define CBM_DAEMON_RENDEZVOUS_BUILD_FINGERPRINT_CAP 65U
@@ -50,7 +51,7 @@
 #define CBM_DAEMON_ACTIVATION_SHUTDOWN_RESPONSE_SIZE 24U
 
 /* STATUS/STOP wire sizes. Requests carry only the requester's claimed build
- * fingerprint (kernel-peer-verified, cross-build by design). Responses are
+ * fingerprint (for the log, cross-build by design). Responses are
  * fixed-size with a capped committed-client pid table. */
 #define CBM_DAEMON_CONTROL_REQUEST_SIZE 65U
 #define CBM_DAEMON_CONTROL_CLIENT_CAP 8U
@@ -220,11 +221,10 @@ typedef struct {
     char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
 } cbm_daemon_runtime_connect_result_t;
 
-/* The fixed HELLO request contains only rendezvous ABI, semantic version, and
- * exact executable SHA-256. It has no detailed ABI, client-ID, PID, user, or
- * endpoint fields. Strings are NUL-terminated and zero padded. Encoding and
- * validation depend only on these stable fields; detailed identity fields may
- * be zero or unknown without changing the bytes. */
+/* The fixed HELLO request carries the protocol version, the semantic version
+ * and the executable SHA-256. Only the first decides admission; the others
+ * name the client in a conflict. Strings are NUL-terminated and zero padded.
+ * False for an identity cbm_daemon_hello_compare would call INVALID. */
 bool cbm_daemon_runtime_hello_request_encode(uint8_t out[CBM_DAEMON_RENDEZVOUS_REQUEST_SIZE],
                                              const cbm_daemon_build_identity_t *identity);
 
@@ -233,21 +233,13 @@ bool cbm_daemon_runtime_hello_request_encode(uint8_t out[CBM_DAEMON_RENDEZVOUS_R
  * open /proc/<pid>/exe handle anchored to one process instance; macOS accepts
  * an opened path only while its vnode is present in that process's executable
  * mappings before and after hashing.
- * Unsupported, inaccessible, replaced, or otherwise raced images fail closed.
- * The daemon hashes and retains its stable native image object at startup;
- * HELLO first compares a bracketed peer's mapped-image file identity with that
- * retained object. A provable identity match avoids re-hashing. Different or
- * unverifiable identities fall back to this full process-image fingerprint so
- * byte-identical copies remain compatible while changed copies are rejected.
- * Stateful HELLO admission requires the proven or computed fingerprint to
- * match both the claimed and active build fingerprints. */
+ * Unsupported, inaccessible, replaced, or otherwise raced images fail closed. */
 bool cbm_daemon_runtime_process_build_fingerprint(uint64_t process_id,
                                                   char out[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]);
 
 /* Ask any current daemon generation to drain before install/update/uninstall.
  * This is not a normal HELLO and never creates an application session. The
- * kernel-authenticated peer image must match identity->build_fingerprint, but
- * that build is deliberately allowed to differ from the active daemon. A true
+ * daemon serves it to any process of its own account, whatever the build. A true
  * return means a fixed response was received; inspect result_out->accepted.
  * timeout_ms must be finite. */
 bool cbm_daemon_runtime_request_activation_shutdown(
@@ -430,19 +422,6 @@ bool cbm_daemon_runtime_client_close_finish(cbm_daemon_runtime_client_t *client,
 bool cbm_daemon_runtime_client_close(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-/* #1383 test seam: force peer-image verification to fail so tests can exercise
- * the rejection-response path from the in-process harness. */
-void cbm_daemon_runtime_force_peer_image_unverified_for_testing(bool force);
-/* #1539 test seam: force the peer image to be FINGERPRINTABLE but different,
- * i.e. the tamper case that must still be rejected after unverifiable images
- * became admissible. */
-void cbm_daemon_runtime_force_peer_image_mismatch_for_testing(bool force);
-/* #1955 test seam: make the peer look like a different file with identical
- * bytes (second install path, package-manager copy) so the fingerprint
- * fallback runs; the counter reports how many full-image fingerprints the
- * HELLO path has computed in this process. */
-void cbm_daemon_runtime_force_peer_image_distinct_copy_for_testing(bool force);
-uint64_t cbm_daemon_runtime_peer_image_hashes_for_testing(void);
 /* Abandoned-request containment seams (2026-08-29 zombie incident). The
  * timeout override shrinks the join ceiling to test scale; zero restores the
  * production constant. The hook replaces the terminal containment stop with a

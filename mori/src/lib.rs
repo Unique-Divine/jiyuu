@@ -291,6 +291,9 @@ mod route_writer;
 #[path = "daemon/coordinator.rs"]
 mod coordinator;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/service/mod.rs"]
+mod daemon_service;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]

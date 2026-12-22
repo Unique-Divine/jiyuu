@@ -10,7 +10,6 @@
 #define CBM_DAEMON_BOOTSTRAP_H
 
 #include "daemon/runtime.h"
-#include "daemon/version_cohort.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -131,7 +130,6 @@ cbm_daemon_bootstrap_probe_status_t cbm_daemon_bootstrap_classify_failed_connect
     const cbm_daemon_runtime_connect_result_t *connect_result, int lifetime_status);
 
 typedef void *cbm_daemon_bootstrap_lock_t;
-typedef void *cbm_daemon_bootstrap_cohort_t;
 
 /* Durable daemon start-failure record (#1828). A detached daemon has no
  * stderr and no channel back to the client that launched it; when its
@@ -181,13 +179,6 @@ void cbm_daemon_bootstrap_start_failure_format(const cbm_daemon_bootstrap_start_
  * 0 held by another starter, -1 error. */
 typedef struct {
     void *context;
-    cbm_version_cohort_status_t (*cohort_acquire)(void *context,
-                                                  const cbm_daemon_ipc_endpoint_t *endpoint,
-                                                  const cbm_daemon_build_identity_t *identity,
-                                                  uint64_t deadline_ms,
-                                                  cbm_daemon_bootstrap_cohort_t *cohort_out,
-                                                  cbm_daemon_conflict_t *conflict_out);
-    void (*cohort_release)(void *context, cbm_daemon_bootstrap_cohort_t cohort);
     cbm_daemon_bootstrap_probe_status_t (*probe)(void *context,
                                                  const cbm_daemon_ipc_endpoint_t *endpoint,
                                                  const cbm_daemon_build_identity_t *identity,
@@ -219,7 +210,7 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute(
  * borrowed for the duration of the call. */
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Replace ONLY the production spawn while every other production operation
- * (cohort, probe, startup lock, handoff) stays real. A test forks a real
+ * (probe, startup lock, handoff) stays real. A test forks a real
  * daemon host in place of exec'ing the product binary, so the complete
  * client/daemon rendezvous runs in one deterministic process tree (#1828). */
 typedef bool (*cbm_daemon_bootstrap_spawn_fn)(void *context,

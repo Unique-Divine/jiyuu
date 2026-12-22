@@ -20,75 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-    FRONTEND_WAIT_US = 1000,
-    FRONTEND_MAINTENANCE_POLL_MS = 10,
-    /* Cadence for the quiet no-maintenance steady state. Every presence probe
-     * try-acquires the maintenance marker lock. At the old 10 ms cadence this
-     * burned ~20% of a core for the life of every MCP session — 7762
-     * CPU-seconds on one 9.5 h session in the 2026-08-29 incident. The
-     * budget: an activation drains participants within
-     * CLI_ACTIVATION_DRAIN_TIMEOUT_MS (15 s) and the monitor's own exit grace
-     * is FRONTEND_MAINTENANCE_GRACE_MS (3 s), so a 250 ms detection latency
-     * spends under 2% of that window while cutting the probe cost 25-fold.
-     * The 10 ms cadence still paces the monitor's post-detection grace loop,
-     * which does no lock probing. */
-    FRONTEND_MAINTENANCE_IDLE_POLL_MS = 250,
-    /* The owner thread may be draining a supervised process tree. Preserve the
-     * supervisor's complete graceful + forced-settle window before the monitor
-     * fail-stops the process, plus scheduling/teardown margin. */
-    FRONTEND_MAINTENANCE_GRACE_MS =
-        CBM_SUBPROCESS_MAX_CANCEL_GRACE_MS + CBM_SUBPROCESS_FORCE_SETTLE_MS + 1000,
-    FRONTEND_PARTICIPANT_NAME_CAP = 64,
-};
-
-struct cbm_daemon_maintenance_monitor {
-    cbm_thread_t thread;
-    cbm_version_cohort_manager_t *manager;
-    cbm_daemon_maintenance_cancel_fn cancel;
-    void *cancel_context;
-    atomic_bool stopping;
-    bool exit_when_cancel_not_needed;
-    int exit_code;
-    char participant[FRONTEND_PARTICIPANT_NAME_CAP];
-};
-
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool frontend_test_hold_monitor = ATOMIC_VAR_INIT(false);
-static atomic_bool frontend_test_monitor_is_waiting = ATOMIC_VAR_INIT(false);
-static atomic_uint_fast64_t frontend_test_monitor_observation_count = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t frontend_test_worker_idle_count = ATOMIC_VAR_INIT(0);
 static atomic_uint_fast64_t frontend_test_routed_cancellation_count = ATOMIC_VAR_INIT(0);
 static atomic_uint_fast32_t frontend_test_replay_budget_ms = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast32_t frontend_test_monitor_idle_sleep = ATOMIC_VAR_INIT(0);
-
-void cbm_daemon_frontend_test_observer_reset(bool hold_monitor) {
-    atomic_store_explicit(&frontend_test_monitor_observation_count, 0, memory_order_release);
-    atomic_store_explicit(&frontend_test_monitor_idle_sleep, 0, memory_order_release);
-    atomic_store_explicit(&frontend_test_worker_idle_count, 0, memory_order_release);
-    atomic_store_explicit(&frontend_test_monitor_is_waiting, false, memory_order_release);
-    atomic_store_explicit(&frontend_test_hold_monitor, hold_monitor, memory_order_release);
-}
-
-void cbm_daemon_frontend_test_observer_release(void) {
-    atomic_store_explicit(&frontend_test_hold_monitor, false, memory_order_release);
-}
-
-bool cbm_daemon_frontend_test_monitor_waiting(void) {
-    return atomic_load_explicit(&frontend_test_monitor_is_waiting, memory_order_acquire);
-}
-
-uint64_t cbm_daemon_frontend_test_monitor_observations(void) {
-    return atomic_load_explicit(&frontend_test_monitor_observation_count, memory_order_acquire);
-}
-
-uint64_t cbm_daemon_frontend_test_worker_observations(void) {
-    return 0;
-}
-
-uint64_t cbm_daemon_frontend_test_worker_idle_cycles(void) {
-    return atomic_load_explicit(&frontend_test_worker_idle_count, memory_order_acquire);
-}
 
 uint64_t cbm_daemon_frontend_test_routed_cancellations(void) {
     return atomic_load_explicit(&frontend_test_routed_cancellation_count, memory_order_acquire);
@@ -97,123 +31,7 @@ uint64_t cbm_daemon_frontend_test_routed_cancellations(void) {
 uint32_t cbm_daemon_frontend_test_replay_timeout_ms(void) {
     return (uint32_t)atomic_load_explicit(&frontend_test_replay_budget_ms, memory_order_acquire);
 }
-
-uint32_t cbm_daemon_frontend_test_monitor_idle_sleep_ms(void) {
-    return (uint32_t)atomic_load_explicit(&frontend_test_monitor_idle_sleep, memory_order_acquire);
-}
 #endif
-
-static cbm_version_cohort_maintenance_presence_t frontend_observe_maintenance(
-    cbm_version_cohort_manager_t *manager) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    atomic_fetch_add_explicit(&frontend_test_monitor_observation_count, 1, memory_order_release);
-    if (atomic_load_explicit(&frontend_test_hold_monitor, memory_order_acquire)) {
-        atomic_store_explicit(&frontend_test_monitor_is_waiting, true, memory_order_release);
-        while (atomic_load_explicit(&frontend_test_hold_monitor, memory_order_acquire)) {
-            cbm_usleep(FRONTEND_WAIT_US);
-        }
-        atomic_store_explicit(&frontend_test_monitor_is_waiting, false, memory_order_release);
-    }
-#endif
-    return cbm_version_cohort_maintenance_presence_terminal(manager);
-}
-
-static void *frontend_maintenance_monitor_worker(void *opaque) {
-    cbm_daemon_maintenance_monitor_t *monitor = opaque;
-    while (!atomic_load_explicit(&monitor->stopping, memory_order_acquire)) {
-        cbm_version_cohort_maintenance_presence_t presence =
-            frontend_observe_maintenance(monitor->manager);
-        if (presence == CBM_VERSION_COHORT_MAINTENANCE_ABSENT) {
-            uint32_t idle_ms = FRONTEND_MAINTENANCE_IDLE_POLL_MS;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-            atomic_store_explicit(&frontend_test_monitor_idle_sleep, idle_ms, memory_order_release);
-#endif
-            cbm_usleep(idle_ms * 1000U);
-            continue;
-        }
-
-        if (presence == CBM_VERSION_COHORT_MAINTENANCE_REQUESTED) {
-            bool cancel_requested = false;
-            if (monitor->cancel) {
-                cancel_requested = monitor->cancel(monitor->cancel_context);
-            }
-            /* Never log, write to, or flush agent stdio from this monitor.
-             * Structured logging itself writes to stderr, and this thread's
-             * reason for existing is to remain runnable when another frontend
-             * thread is blocked on a full stdout/stderr pipe. The activation
-             * owner records the maintenance event durably. */
-
-            if (monitor->exit_when_cancel_not_needed && !cancel_requested) {
-                _Exit(monitor->exit_code);
-            }
-            uint64_t now = cbm_now_ms();
-            uint64_t deadline = now > UINT64_MAX - FRONTEND_MAINTENANCE_GRACE_MS
-                                    ? UINT64_MAX
-                                    : now + FRONTEND_MAINTENANCE_GRACE_MS;
-            while (!atomic_load_explicit(&monitor->stopping, memory_order_acquire) &&
-                   cbm_now_ms() < deadline) {
-                cbm_usleep(FRONTEND_MAINTENANCE_POLL_MS * 1000U);
-            }
-            if (atomic_load_explicit(&monitor->stopping, memory_order_acquire)) {
-                return NULL;
-            }
-            _Exit(monitor->exit_code);
-        }
-
-        /* An observer that cannot prove absence must not let local work
-         * survive into a binary mutation window. Fail closed and let native
-         * process teardown release SQLite and cohort ownership. */
-        _Exit(EXIT_FAILURE);
-    }
-    return NULL;
-}
-
-cbm_daemon_maintenance_monitor_t *mori_frontend_monitor_start(
-    cbm_version_cohort_manager_t *manager, cbm_daemon_maintenance_cancel_fn cancel,
-    void *cancel_context, int exit_code, const char *participant,
-    bool exit_when_cancel_not_needed) {
-    if (!manager || exit_code < 0 || !participant || !participant[0]) {
-        return NULL;
-    }
-    cbm_daemon_maintenance_monitor_t *monitor = calloc(1, sizeof(*monitor));
-    if (!monitor) {
-        return NULL;
-    }
-    monitor->manager = manager;
-    monitor->cancel = cancel;
-    monitor->cancel_context = cancel_context;
-    monitor->exit_when_cancel_not_needed = exit_when_cancel_not_needed;
-    monitor->exit_code = exit_code;
-    atomic_init(&monitor->stopping, false);
-    int written = snprintf(monitor->participant, sizeof(monitor->participant), "%s", participant);
-    if (written <= 0 || written >= (int)sizeof(monitor->participant) ||
-        cbm_thread_create(&monitor->thread, 0, frontend_maintenance_monitor_worker, monitor) != 0) {
-        free(monitor);
-        return NULL;
-    }
-    return monitor;
-}
-
-cbm_daemon_maintenance_monitor_t *cbm_daemon_maintenance_monitor_start(
-    cbm_version_cohort_manager_t *manager, cbm_daemon_maintenance_cancel_fn cancel,
-    void *cancel_context, int exit_code, const char *participant) {
-    return mori_frontend_monitor_start(manager, cancel, cancel_context, exit_code, participant,
-                                       false);
-}
-
-bool cbm_daemon_maintenance_monitor_stop(cbm_daemon_maintenance_monitor_t **monitor_io) {
-    if (!monitor_io || !*monitor_io) {
-        return false;
-    }
-    cbm_daemon_maintenance_monitor_t *monitor = *monitor_io;
-    atomic_store_explicit(&monitor->stopping, true, memory_order_release);
-    if (cbm_thread_join(&monitor->thread) != 0) {
-        return false;
-    }
-    free(monitor);
-    *monitor_io = NULL;
-    return true;
-}
 
 const char *cbm_daemon_frontend_cancelled_error_message(const char *request_message) {
     static const char plain[] = "Request cancelled";
@@ -312,12 +130,6 @@ _Noreturn void mori_frontend_fail_stop(void) {
     _Exit(EXIT_FAILURE);
 }
 
-void mori_frontend_note_idle(void) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    atomic_fetch_add_explicit(&frontend_test_worker_idle_count, 1, memory_order_release);
-#endif
-}
-
 void mori_frontend_note_cancellation(void) {
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
     atomic_fetch_add_explicit(&frontend_test_routed_cancellation_count, 1, memory_order_release);
@@ -411,13 +223,11 @@ static_assert(CBM_DAEMON_RUNTIME_CANCEL_ACCEPTED == 1, "frontend cancel accepted
 static_assert(CBM_DAEMON_RUNTIME_APPLICATION_TOKEN_INVALID == 0, "frontend invalid token");
 
 int cbm_daemon_frontend_mcp_run(cbm_daemon_runtime_client_t *client,
-                                cbm_version_cohort_manager_t *cohort_manager,
                                 const cbm_daemon_frontend_session_config_t *session, FILE *in,
                                 FILE *out) {
-    if (!client || !cohort_manager || !session || !session->bootstrap.endpoint ||
-        !session->bootstrap.identity || !session->session_root || !session->session_root[0] ||
-        !in || !out) {
+    if (!client || !session || !session->bootstrap.endpoint || !session->bootstrap.identity ||
+        !session->session_root || !session->session_root[0] || !in || !out) {
         return -1;
     }
-    return mori_frontend_session_run(client, cohort_manager, session, in, out);
+    return mori_frontend_session_run(client, session, in, out);
 }

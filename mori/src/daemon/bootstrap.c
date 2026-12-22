@@ -463,10 +463,8 @@ static cbm_daemon_bootstrap_status_t bootstrap_finish_probe(
         (void)snprintf(result->message, sizeof(result->message), "%s",
                        connect_result && connect_result->message[0]
                            ? connect_result->message
-                           : "CBM could not start because a conflicting CBM process is active; "
-                             "close all CBM sessions and commands, then retry. If a permanent "
-                             "daemon from another build is running, `mori daemon "
-                             "stop` retires it");
+                           : "the running daemon cannot serve this client. Run `mori daemon "
+                             "stop`, then retry");
         if (ops->visible_diagnostic) {
             ops->visible_diagnostic(ops->context, result->message);
         }
@@ -508,9 +506,8 @@ static bool bootstrap_config_valid(const cbm_daemon_bootstrap_config_t *config,
                                    const cbm_daemon_bootstrap_ops_t *ops) {
     return config && ops && config->endpoint && config->identity && config->executable_path &&
            config->executable_path[0] && config->connect_timeout_ms > 0 &&
-           config->startup_timeout_ms > 0 && ops->cohort_acquire && ops->cohort_release &&
-           ops->probe && ops->startup_lock_try_acquire && ops->startup_lock_prepare_handoff &&
-           ops->startup_lock_release && ops->spawn_daemon;
+           config->startup_timeout_ms > 0 && ops->probe && ops->startup_lock_try_acquire &&
+           ops->startup_lock_prepare_handoff && ops->startup_lock_release && ops->spawn_daemon;
 }
 
 cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
@@ -530,43 +527,13 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
     }
 
     uint64_t deadline = bootstrap_deadline_after(config->startup_timeout_ms);
-    cbm_daemon_bootstrap_cohort_t cohort = NULL;
-    cbm_daemon_conflict_t cohort_conflict;
-    cbm_version_cohort_status_t cohort_status = ops->cohort_acquire(
-        ops->context, config->endpoint, config->identity, deadline, &cohort, &cohort_conflict);
-    if (cohort_status != CBM_VERSION_COHORT_OK) {
-        result_out->status = cohort_status == CBM_VERSION_COHORT_CONFLICT
-                                 ? CBM_DAEMON_BOOTSTRAP_CONFLICT
-                                 : CBM_DAEMON_BOOTSTRAP_FAILED;
-        bool formatted = cohort_status == CBM_VERSION_COHORT_CONFLICT &&
-                         cbm_daemon_conflict_format(&cohort_conflict, result_out->message,
-                                                    sizeof(result_out->message));
-        if (!formatted) {
-            const char *reason = cohort_status == CBM_VERSION_COHORT_BUSY
-                                     ? "another CBM activation is in progress"
-                                     : "exact-build admission could not be verified";
-            (void)snprintf(result_out->message, sizeof(result_out->message),
-                           "CBM daemon could not start: %s", reason);
-        }
-        if (ops->visible_diagnostic) {
-            ops->visible_diagnostic(ops->context, result_out->message);
-        }
-        if (cohort) {
-            ops->cohort_release(ops->context, cohort);
-        }
-        return result_out->status;
-    }
-
     cbm_daemon_runtime_client_t *client = NULL;
     cbm_daemon_runtime_connect_result_t connect_result;
     uint64_t muted_holder_pid = 0;
     cbm_daemon_bootstrap_probe_status_t probe =
         bootstrap_probe(config, ops, &client, &connect_result, &muted_holder_pid);
     if (bootstrap_probe_is_finishable(probe)) {
-        cbm_daemon_bootstrap_status_t status =
-            bootstrap_finish_probe(probe, client, &connect_result, ops, result_out);
-        ops->cohort_release(ops->context, cohort);
-        return status;
+        return bootstrap_finish_probe(probe, client, &connect_result, ops, result_out);
     }
     if (!bootstrap_probe_is_waitable(probe)) {
         probe = CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
@@ -691,10 +658,7 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
         bootstrap_startup_lock_release_complete(ops, &startup_lock);
     }
     if (bootstrap_probe_is_finishable(probe)) {
-        cbm_daemon_bootstrap_status_t status =
-            bootstrap_finish_probe(probe, client, &connect_result, ops, result_out);
-        ops->cohort_release(ops->context, cohort);
-        return status;
+        return bootstrap_finish_probe(probe, client, &connect_result, ops, result_out);
     }
 
     result_out->status = CBM_DAEMON_BOOTSTRAP_FAILED;
@@ -721,7 +685,6 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
     if (ops->visible_diagnostic) {
         ops->visible_diagnostic(ops->context, result_out->message);
     }
-    ops->cohort_release(ops->context, cohort);
     return result_out->status;
 }
 
@@ -763,40 +726,23 @@ cbm_daemon_bootstrap_probe_status_t cbm_daemon_bootstrap_classify_failed_connect
                : CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
 }
 
-typedef struct bootstrap_production_cohort {
-    cbm_version_cohort_manager_t *manager;
-    cbm_version_cohort_lease_t *lease;
-} bootstrap_production_cohort_t;
-
 typedef struct {
-    bootstrap_production_cohort_t *cohort;
-#if defined(__APPLE__)
-    int spawn_error;
-#endif
+    int spawn_error; /* macOS only */
 } bootstrap_production_context_t;
 
 static cbm_daemon_bootstrap_probe_status_t bootstrap_production_probe(
     void *context, const cbm_daemon_ipc_endpoint_t *endpoint,
     const cbm_daemon_build_identity_t *identity, uint32_t timeout_ms,
     cbm_daemon_runtime_client_t **client_out, cbm_daemon_runtime_connect_result_t *result_out) {
-    bootstrap_production_context_t *production = context;
-    if (!production || !production->cohort || !production->cohort->manager) {
-        return CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
+    (void)context;
+    int lifetime = cbm_daemon_ipc_lifetime_reservation_probe(endpoint);
+    if (lifetime == 0) {
+        /* Do not spend the per-connect timeout polling an absent generation.
+         * The startup lock and its mandatory re-probe serialize a concurrent
+         * launch. */
+        return CBM_DAEMON_BOOTSTRAP_PROBE_UNAVAILABLE;
     }
-    cbm_version_cohort_daemon_presence_t claim =
-        cbm_version_cohort_daemon_claim_presence(production->cohort->manager);
-    if (claim == CBM_VERSION_COHORT_DAEMON_ABSENT) {
-        int lifetime = cbm_daemon_ipc_lifetime_reservation_probe(endpoint);
-        if (lifetime == 0) {
-            /* Do not spend the per-connect timeout polling a generation that
-             * both independent ownership signals prove absent. The startup
-             * lock and its mandatory re-probe serialize a concurrent launch. */
-            return CBM_DAEMON_BOOTSTRAP_PROBE_UNAVAILABLE;
-        }
-        if (lifetime != 1) {
-            return CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
-        }
-    } else if (claim != CBM_VERSION_COHORT_DAEMON_COORDINATED) {
+    if (lifetime != 1) {
         return CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
     }
 
@@ -804,96 +750,16 @@ static cbm_daemon_bootstrap_probe_status_t bootstrap_production_probe(
     if (*client_out) {
         return CBM_DAEMON_BOOTSTRAP_PROBE_CONNECTED;
     }
+    if (result_out->hello_status == CBM_DAEMON_HELLO_CACHE_CONFLICT) {
+        /* The daemon accepted this client and cannot log what it never saw. */
+        (void)cbm_daemon_conflict_log(&result_out->conflict);
+    }
 
     /* Ownership may turn over while the connection attempt is in flight.
-     * Re-observe both signals so disappearance is not sticky and a live or
-     * cleaning-up generation is never mistaken for absence. */
-    claim = cbm_version_cohort_daemon_claim_presence(production->cohort->manager);
-    if (claim == CBM_VERSION_COHORT_DAEMON_COORDINATED) {
-        return cbm_daemon_bootstrap_classify_failed_connect(result_out, 1);
-    }
-    if (claim != CBM_VERSION_COHORT_DAEMON_ABSENT) {
-        return CBM_DAEMON_BOOTSTRAP_PROBE_ERROR;
-    }
-    int lifetime_status = cbm_daemon_ipc_lifetime_reservation_probe(endpoint);
-    return cbm_daemon_bootstrap_classify_failed_connect(result_out, lifetime_status);
-}
-
-static cbm_version_cohort_status_t bootstrap_production_cohort_acquire(
-    void *context, const cbm_daemon_ipc_endpoint_t *endpoint,
-    const cbm_daemon_build_identity_t *identity, uint64_t deadline_ms,
-    cbm_daemon_bootstrap_cohort_t *cohort_out, cbm_daemon_conflict_t *conflict_out) {
-    *cohort_out = NULL;
-    bootstrap_production_cohort_t *cohort = calloc(1, sizeof(*cohort));
-    if (cohort) {
-        cohort->manager = cbm_version_cohort_manager_new(endpoint);
-    }
-    if (!cohort || !cohort->manager) {
-        free(cohort);
-        return CBM_VERSION_COHORT_IO;
-    }
-    cbm_version_cohort_status_t status = cbm_version_cohort_acquire(
-        cohort->manager, identity, deadline_ms, &cohort->lease, conflict_out);
-    if (status == CBM_VERSION_COHORT_CONFLICT) {
-        (void)cbm_version_cohort_log_conflict(conflict_out);
-    }
-    if (status == CBM_VERSION_COHORT_OK || cohort->lease) {
-        *cohort_out = cohort;
-        if (context) {
-            bootstrap_production_context_t *production = context;
-            production->cohort = cohort;
-        }
-        return status;
-    }
-    uint64_t cleanup_deadline = bootstrap_deadline_after(BOOTSTRAP_COORDINATION_CLEANUP_MS);
-    cbm_private_file_lock_status_t cleanup = CBM_PRIVATE_FILE_LOCK_OK;
-    while (cohort->manager) {
-        cleanup = cbm_version_cohort_manager_free(&cohort->manager);
-        if (!cohort->manager) {
-            break;
-        }
-        if (cbm_now_ms() >= cleanup_deadline) {
-            bootstrap_cleanup_fail_stop("cohort_manager_cleanup");
-        }
-        cbm_usleep(1000);
-    }
-    free(cohort);
-    return cleanup == CBM_PRIVATE_FILE_LOCK_OK ? status : CBM_VERSION_COHORT_IO;
-}
-
-static void bootstrap_production_cohort_release(void *context,
-                                                cbm_daemon_bootstrap_cohort_t opaque) {
-    bootstrap_production_context_t *production = context;
-    bootstrap_production_cohort_t *cohort = opaque;
-    if (!cohort) {
-        return;
-    }
-    uint64_t cleanup_deadline = bootstrap_deadline_after(BOOTSTRAP_COORDINATION_CLEANUP_MS);
-    while (cohort->lease) {
-        (void)cbm_version_cohort_lease_release(&cohort->lease);
-        if (!cohort->lease) {
-            break;
-        }
-        if (cbm_now_ms() >= cleanup_deadline) {
-            bootstrap_cleanup_fail_stop("cohort_lease_cleanup");
-        }
-        cbm_usleep(1000);
-    }
-    cleanup_deadline = bootstrap_deadline_after(BOOTSTRAP_COORDINATION_CLEANUP_MS);
-    while (cohort->manager) {
-        (void)cbm_version_cohort_manager_free(&cohort->manager);
-        if (!cohort->manager) {
-            break;
-        }
-        if (cbm_now_ms() >= cleanup_deadline) {
-            bootstrap_cleanup_fail_stop("cohort_manager_cleanup");
-        }
-        cbm_usleep(1000);
-    }
-    if (production && production->cohort == cohort) {
-        production->cohort = NULL;
-    }
-    free(cohort);
+     * Probe again so disappearance is not sticky and a live or cleaning-up
+     * generation is never mistaken for absence. */
+    return cbm_daemon_bootstrap_classify_failed_connect(
+        result_out, cbm_daemon_ipc_lifetime_reservation_probe(endpoint));
 }
 
 static int bootstrap_production_lock(void *context, const cbm_daemon_ipc_endpoint_t *endpoint,
@@ -1142,8 +1008,6 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute(
     bootstrap_production_context_t context = {0};
     cbm_daemon_bootstrap_ops_t ops = {
         .context = &context,
-        .cohort_acquire = bootstrap_production_cohort_acquire,
-        .cohort_release = bootstrap_production_cohort_release,
         .probe = bootstrap_production_probe,
         .startup_lock_try_acquire = bootstrap_production_lock,
         .startup_lock_prepare_handoff = bootstrap_production_handoff,

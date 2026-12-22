@@ -271,7 +271,6 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
     argc: libc::c_int,
     argv: *mut *mut c_char,
     project_locks: *mut libc::c_void,
-    maintenance: *mut libc::c_void,
     out: *mut libc::FILE,
     err: *mut libc::FILE,
 ) -> libc::c_int {
@@ -287,7 +286,7 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
             cbm_mem_ram_fraction_for_total(cbm_system_info().total_ram),
             cbm_index_worker_memory_budget_bytes(),
         );
-        crate::tool_cli::run::run_cli(argc, argv, project_locks, maintenance)
+        crate::tool_cli::run::run_cli(argc, argv, project_locks)
     };
     let Some(invocation) = super::process::current() else {
         // The index worker: `mori cli --index-worker ...`, which the role
