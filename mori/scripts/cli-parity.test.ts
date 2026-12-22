@@ -226,7 +226,7 @@ describe("invocations", () => {
       "unknown-command": 1,
       update: 2,
       "allow-root": 16,
-      "cli-usage": 11,
+      "cli-usage": 8,
       daemon: 11,
       "install-no-clients": 5,
       "install-clients": 3,

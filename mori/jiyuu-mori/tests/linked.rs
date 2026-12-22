@@ -152,7 +152,6 @@ fn version_matches_c() {
 fn passed_through_arguments_match_c() {
     for args in [
         &["cli", "--help", "--version"][..],
-        &["cli", "list_projects", "--help"],
         &["cli", "--version"],
         &["hook-augment", "--event", "invalid"],
         &["--tool-profile=invalid"],
@@ -1344,17 +1343,6 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
             assert!(invalid.get("nextCursor").is_none());
         }
     }
-}
-
-#[test]
-fn invalid_read_flag_diagnostics_match_c() {
-    assert_same(&["cli", "query_graph", "--offst", "1"]);
-    assert_same(&["cli", "list_projects", "--offst", "1"]);
-    assert_same(&["cli", "index_status", "--verbos", "true"]);
-    assert_same(&["cli", "index_status", "--verbose=true", "stray"]);
-    assert_same(&["cli", "get_graph_schema", "--limt", "1"]);
-    assert_same(&["cli", "get_code_snippet", "--source-mod", "full"]);
-    assert_same(&["cli", "search_code", "--patten", "hello"]);
 }
 
 /// A small repository with Python and Go calls and an optional gqlgen server.

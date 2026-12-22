@@ -60,3 +60,18 @@ fn stdin_args_gate_tracks_tool_schema_issue1359() {
     // list_projects is optional-only today, so the sweep covers that branch.
     assert!(optional_only_tools > 0);
 }
+
+#[test]
+fn every_tool_schema_builds_a_valid_clap_command() {
+    // SAFETY: the count getter takes no arguments.
+    for index in 0..unsafe { cbm_mcp_tool_count() } {
+        // SAFETY: index is in the tool table's range.
+        let name = unsafe { cbm_mcp_tool_name(index) };
+        // SAFETY: the tool table returns a NUL-terminated static name.
+        let schema = unsafe { schema(name) };
+        let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+        let (command, fields) = query_cli::command(name, schema);
+        assert!(fields.is_some(), "{name}");
+        command.debug_assert();
+    }
+}
