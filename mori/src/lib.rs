@@ -1317,6 +1317,12 @@ mod entry;
 #[cfg(feature = "c-backend")]
 pub use entry::process::invocation;
 #[cfg(feature = "native-engine-abi")]
+#[path = "mcp/architecture/mod.rs"]
+mod architecture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/compare_graphs.rs"]
+mod compare_graphs;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
 #[cfg(feature = "native-engine-abi")]
@@ -1334,6 +1340,9 @@ mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/request.rs"]
+mod request;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/settings/mod.rs"]
 mod settings;
