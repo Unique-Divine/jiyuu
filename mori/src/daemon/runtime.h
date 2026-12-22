@@ -73,9 +73,8 @@ typedef enum {
     CBM_DAEMON_RUNTIME_OP_APPLICATION_CANCEL = 7,
     CBM_DAEMON_RUNTIME_OP_ACTIVATION_SHUTDOWN = 8,
     /* Fire-and-forget departure notice sent by close_begin when it interrupts
-     * an in-flight exchange. POSIX peers additionally signal departure via
-     * shutdown()/EOF; Windows named pipes have no client half-close, so this
-     * frame is what releases admission before the handle closes. No response
+     * an in-flight exchange. Peers additionally signal departure via
+     * shutdown()/EOF. No response
      * is sent: the client's receive path is already interrupted. */
     CBM_DAEMON_RUNTIME_OP_CLOSE_INTENT = 9,
     /* `daemon status` observability probe. Like ACTIVATION_SHUTDOWN this is a
@@ -236,10 +235,7 @@ bool cbm_daemon_runtime_hello_request_encode(uint8_t out[CBM_DAEMON_RENDEZVOUS_R
  * executable image rather than reopening an unbound pathname. Linux hashes an
  * open /proc/<pid>/exe handle anchored to one process instance; macOS accepts
  * an opened path only while its vnode is present in that process's executable
- * mappings before and after hashing. Windows holds one process instance and a
- * stable, non-share-write image-file handle across the hash, with path and
- * creation-time snapshots around it (the Windows loader's image-section
- * replacement restriction supplies the final path-to-mapping binding).
+ * mappings before and after hashing.
  * Unsupported, inaccessible, replaced, or otherwise raced images fail closed.
  * The daemon hashes and retains its stable native image object at startup;
  * HELLO first compares a bracketed peer's mapped-image file identity with that
@@ -482,7 +478,7 @@ void cbm_daemon_runtime_service_set_ephemeral_linger_timeout_for_testing(uint32_
  * waits on a peer in the connection-cap path end only on that peer: a
  * connection that has not sent its first frame keeps its worker slot until it
  * closes (or the service stops) instead of until the request deadline, and an
- * inline rejection's drain (Windows; a no-op on POSIX) lasts until the peer
+ * inline rejection's drain (a no-op on stream sockets) lasts until the peer
  * closes instead of 250 ms. A "slow hello" becomes a state the test releases,
  * not a window it races. Process-global; reset it after use. */
 void cbm_daemon_runtime_hold_peer_waits_for_testing(bool hold);

@@ -33,14 +33,6 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include "foundation/win_utf8.h"
-#include <stddef.h>
-#include <windows.h>
-#else
 #include <errno.h>
 #include <fcntl.h>
 #ifdef __APPLE__
@@ -53,7 +45,6 @@
 #include <unistd.h>
 
 extern char **environ;
-#endif
 
 enum {
     RUNTIME_TEST_PATH_CAP = 1024,
@@ -94,10 +85,8 @@ _Static_assert(CBM_DAEMON_RUNTIME_OP_ACTIVATION_SHUTDOWN == 8 &&
 
 static const char RUNTIME_BUILD_B[] =
     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-#ifndef _WIN32
 static const char RUNTIME_CACHE_A[] =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-#endif
 static char runtime_self_build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
 static atomic_bool runtime_conflict_log_fallback_seen;
 static atomic_bool runtime_activation_shutdown_log_seen;
@@ -191,11 +180,7 @@ static cbm_daemon_build_identity_t runtime_test_identity(const char *version, co
 }
 
 static uint64_t runtime_test_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 static const char *runtime_test_self_build(void) {
@@ -227,113 +212,6 @@ static bool runtime_test_copy_path(char out[RUNTIME_TEST_PATH_CAP], const char *
     int written = snprintf(out, RUNTIME_TEST_PATH_CAP, "%s", path);
     return written >= 0 && written < RUNTIME_TEST_PATH_CAP;
 }
-
-#ifdef _WIN32
-
-enum {
-    RUNTIME_TEST_FILE_RENAME_INFO_EX = 22,
-    RUNTIME_TEST_FILE_RENAME_REPLACE_IF_EXISTS = 0x00000001,
-    RUNTIME_TEST_FILE_RENAME_POSIX_SEMANTICS = 0x00000002,
-};
-
-typedef struct {
-    DWORD flags;
-    HANDLE root_directory;
-    DWORD file_name_length;
-    wchar_t file_name[1];
-} runtime_test_windows_rename_info_t;
-
-static bool runtime_test_windows_copy_self(const char *destination) {
-    wchar_t source[32768];
-    DWORD source_length =
-        GetModuleFileNameW(NULL, source, (DWORD)(sizeof(source) / sizeof(source[0])));
-    wchar_t *destination_wide = cbm_path_to_wide(destination);
-    bool copied = source_length > 0 &&
-                  source_length < (DWORD)(sizeof(source) / sizeof(source[0])) && destination_wide &&
-                  CopyFileW(source, destination_wide, TRUE) != 0;
-    free(destination_wide);
-    return copied;
-}
-
-static bool runtime_test_windows_wait_image_probe(HANDLE process) {
-    if (!process) {
-        return false;
-    }
-    DWORD wait_status = WaitForSingleObject(process, TF_RUNTIME_IMAGE_WATCHDOG_MS);
-    if (wait_status == WAIT_OBJECT_0) {
-        return true;
-    }
-    (void)TerminateProcess(process, 30);
-    if (WaitForSingleObject(process, RUNTIME_TEST_TIMEOUT_MS) != WAIT_OBJECT_0) {
-        fprintf(stderr, "daemon_runtime copied-image child could not be reaped\n");
-        abort();
-    }
-    return false;
-}
-
-static bool runtime_test_windows_posix_replace(const char *source, const char *destination) {
-    wchar_t *source_wide = cbm_utf8_to_wide(source);
-    wchar_t *destination_wide = cbm_utf8_to_wide(destination);
-    size_t destination_length = destination_wide ? wcslen(destination_wide) : 0;
-    size_t destination_bytes = destination_length * sizeof(wchar_t);
-    size_t information_size = offsetof(runtime_test_windows_rename_info_t, file_name) +
-                              destination_bytes + sizeof(wchar_t);
-    bool sizes_ok =
-        destination_length > 0 && destination_bytes <= MAXDWORD && information_size <= MAXDWORD;
-    runtime_test_windows_rename_info_t *information = sizes_ok ? calloc(1, information_size) : NULL;
-    if (information) {
-        information->flags =
-            RUNTIME_TEST_FILE_RENAME_REPLACE_IF_EXISTS | RUNTIME_TEST_FILE_RENAME_POSIX_SEMANTICS;
-        information->file_name_length = (DWORD)destination_bytes;
-        memcpy(information->file_name, destination_wide, destination_bytes + sizeof(wchar_t));
-    }
-    HANDLE source_file =
-        source_wide && information
-            ? CreateFileW(source_wide, DELETE | SYNCHRONIZE,
-                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL)
-            : INVALID_HANDLE_VALUE;
-    bool replaced = source_file != INVALID_HANDLE_VALUE &&
-                    SetFileInformationByHandle(
-                        source_file, (FILE_INFO_BY_HANDLE_CLASS)RUNTIME_TEST_FILE_RENAME_INFO_EX,
-                        information, (DWORD)information_size) != 0;
-    if (source_file != INVALID_HANDLE_VALUE && !CloseHandle(source_file)) {
-        replaced = false;
-    }
-    free(information);
-    free(destination_wide);
-    free(source_wide);
-    return replaced;
-}
-
-static bool runtime_test_windows_spawn_image_holder(const char *image_path, const char *ready_event,
-                                                    PROCESS_INFORMATION *process_out) {
-    if (!image_path || !ready_event || !process_out) {
-        return false;
-    }
-    memset(process_out, 0, sizeof(*process_out));
-    char command_line[RUNTIME_TEST_PATH_CAP * 2];
-    int written = snprintf(command_line, sizeof(command_line),
-                           "\"%s\" __cbm_runtime_image_holder \"%s\"", image_path, ready_event);
-    wchar_t *application = cbm_path_to_wide(image_path);
-    wchar_t *command =
-        written > 0 && written < (int)sizeof(command_line) ? cbm_utf8_to_wide(command_line) : NULL;
-    STARTUPINFOW startup;
-    memset(&startup, 0, sizeof(startup));
-    startup.cb = sizeof(startup);
-    bool created = application && command &&
-                   CreateProcessW(application, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-                                  NULL, &startup, process_out) != 0;
-    free(command);
-    free(application);
-    if (created) {
-        (void)CloseHandle(process_out->hThread);
-        process_out->hThread = NULL;
-    }
-    return created;
-}
-
-#endif
 
 #if defined(__APPLE__) || defined(__linux__)
 
@@ -493,9 +371,7 @@ static bool runtime_test_self_image_path(char source[RUNTIME_TEST_PATH_CAP]) {
 #endif
 
 static bool runtime_test_copy_self_image(const char *destination) {
-#ifdef _WIN32
-    return runtime_test_windows_copy_self(destination);
-#elif defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     char source[RUNTIME_TEST_PATH_CAP];
     return runtime_test_self_image_path(source) &&
            runtime_test_copy_executable(source, destination);
@@ -513,11 +389,7 @@ static bool runtime_test_paths_refer_to_same_file(const char *left, const char *
         !cbm_canonical_path(right, right_canonical, sizeof(right_canonical))) {
         return false;
     }
-#ifdef _WIN32
-    return _stricmp(left_canonical, right_canonical) == 0;
-#else
     return strcmp(left_canonical, right_canonical) == 0;
-#endif
 }
 
 static bool runtime_test_process_image_matches(uint64_t process_id, const char *expected_image) {
@@ -525,23 +397,7 @@ static bool runtime_test_process_image_matches(uint64_t process_id, const char *
         return false;
     }
     char observed[4096] = {0};
-#ifdef _WIN32
-    if (process_id > UINT32_MAX) {
-        return false;
-    }
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)process_id);
-    wchar_t wide[32768];
-    DWORD wide_length = (DWORD)(sizeof(wide) / sizeof(wide[0]));
-    bool queried = process && QueryFullProcessImageNameW(process, 0, wide, &wide_length) != 0;
-    char *utf8 = queried ? cbm_wide_to_utf8(wide) : NULL;
-    if (utf8) {
-        (void)snprintf(observed, sizeof(observed), "%s", utf8);
-    }
-    free(utf8);
-    if (process) {
-        (void)CloseHandle(process);
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     int length = process_id <= INT_MAX
                      ? proc_pidpath((int)process_id, observed, (uint32_t)sizeof(observed))
                      : 0;
@@ -607,28 +463,7 @@ static bool runtime_test_force_terminate_verified(uint64_t process_id, const cha
     if (!runtime_test_process_image_matches(process_id, expected_image)) {
         return true;
     }
-#ifdef _WIN32
-    HANDLE process =
-        process_id <= UINT32_MAX
-            ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
-                          FALSE, (DWORD)process_id)
-            : NULL;
-    if (!process) {
-        return false;
-    }
-    wchar_t wide[32768];
-    DWORD wide_length = (DWORD)(sizeof(wide) / sizeof(wide[0]));
-    bool queried = QueryFullProcessImageNameW(process, 0, wide, &wide_length) != 0;
-    char *utf8 = queried ? cbm_wide_to_utf8(wide) : NULL;
-    bool exact = utf8 && runtime_test_paths_refer_to_same_file(utf8, expected_image);
-    free(utf8);
-    bool terminated = exact && TerminateProcess(process, 99) != 0;
-    if (terminated) {
-        terminated = WaitForSingleObject(process, RUNTIME_TEST_TIMEOUT_MS) == WAIT_OBJECT_0;
-    }
-    (void)CloseHandle(process);
-    return terminated;
-#elif defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     /* The marker lives in a private test directory and was written by this
      * exact copied image. Revalidate immediately before signaling so the
      * cleanup backstop never targets an unrelated or PID-reused process. */
@@ -641,7 +476,7 @@ static bool runtime_test_force_terminate_verified(uint64_t process_id, const cha
 #endif
 }
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
 static bool runtime_test_append_image_marker(const char *path) {
     FILE *file = cbm_fopen(path, "ab");
     bool written = file && fputc('\n', file) != EOF;
@@ -681,37 +516,7 @@ static bool runtime_test_run_hello_image(const char *image_path,
         return false;
     }
     *exit_code_out = -1;
-#ifdef _WIN32
-    char command_line[RUNTIME_TEST_PATH_CAP * 3];
-    int written =
-        snprintf(command_line, sizeof(command_line),
-                 "\"%s\" __cbm_runtime_hello_client \"%s\" %s %s %s", image_path, fixture->parent,
-                 fixture->key, identity->semantic_version, identity->build_fingerprint);
-    wchar_t *application = cbm_utf8_to_wide(image_path);
-    wchar_t *command =
-        written > 0 && written < (int)sizeof(command_line) ? cbm_utf8_to_wide(command_line) : NULL;
-    STARTUPINFOW startup;
-    PROCESS_INFORMATION process;
-    memset(&startup, 0, sizeof(startup));
-    memset(&process, 0, sizeof(process));
-    startup.cb = sizeof(startup);
-    bool started = application && command &&
-                   CreateProcessW(application, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-                                  NULL, &startup, &process) != 0;
-    free(command);
-    free(application);
-    bool waited = started && runtime_test_windows_wait_image_probe(process.hProcess);
-    DWORD exit_code = 0;
-    bool read = waited && GetExitCodeProcess(process.hProcess, &exit_code) != 0;
-    if (started) {
-        (void)CloseHandle(process.hThread);
-        (void)CloseHandle(process.hProcess);
-    }
-    if (read && exit_code <= INT_MAX) {
-        *exit_code_out = (int)exit_code;
-    }
-    return read && exit_code <= INT_MAX;
-#elif defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     pid_t child = fork();
     if (child == 0) {
         (void)alarm(TF_RUNTIME_IMAGE_WATCHDOG_SECONDS);
@@ -747,37 +552,7 @@ static bool runtime_test_run_activation_image(const char *image_path,
         return false;
     }
     *exit_code_out = -1;
-#ifdef _WIN32
-    char command_line[RUNTIME_TEST_PATH_CAP * 3];
-    int written = snprintf(command_line, sizeof(command_line),
-                           "\"%s\" __cbm_runtime_activation_client \"%s\" %s %s %s %u", image_path,
-                           fixture->parent, fixture->key, identity->semantic_version,
-                           identity->build_fingerprint, (unsigned int)action);
-    wchar_t *application = cbm_utf8_to_wide(image_path);
-    wchar_t *command =
-        written > 0 && written < (int)sizeof(command_line) ? cbm_utf8_to_wide(command_line) : NULL;
-    STARTUPINFOW startup;
-    PROCESS_INFORMATION process;
-    memset(&startup, 0, sizeof(startup));
-    memset(&process, 0, sizeof(process));
-    startup.cb = sizeof(startup);
-    bool started = application && command &&
-                   CreateProcessW(application, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-                                  NULL, &startup, &process) != 0;
-    free(command);
-    free(application);
-    bool waited = started && runtime_test_windows_wait_image_probe(process.hProcess);
-    DWORD exit_code = 0;
-    bool read = waited && GetExitCodeProcess(process.hProcess, &exit_code) != 0;
-    if (started) {
-        (void)CloseHandle(process.hThread);
-        (void)CloseHandle(process.hProcess);
-    }
-    if (read && exit_code <= INT_MAX) {
-        *exit_code_out = (int)exit_code;
-    }
-    return read && exit_code <= INT_MAX;
-#elif defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     char action_text[16];
     int action_written = snprintf(action_text, sizeof(action_text), "%u", (unsigned int)action);
     pid_t child = action_written > 0 && action_written < (int)sizeof(action_text) ? fork() : -1;
@@ -1257,11 +1032,7 @@ static bool runtime_test_raw_application_receive_status(
 }
 
 static long long runtime_test_last_os_error(void) {
-#ifdef _WIN32
-    return (long long)GetLastError();
-#else
     return (long long)errno;
-#endif
 }
 
 static bool runtime_test_fixture_start_failed(const char *tag, const char *stage,
@@ -1408,7 +1179,6 @@ TEST(daemon_runtime_convenience_service_owns_participant_guard) {
     PASS();
 }
 
-#ifndef _WIN32
 /* The runtime's threads log concurrently while the loop stops the service, so
  * the sink only sets flags. */
 static atomic_bool runtime_test_coordination_lost_logged;
@@ -1424,7 +1194,6 @@ static void runtime_test_lifetime_log_sink(const char *line) {
         atomic_store(&runtime_test_window_expired_logged, true);
     }
 }
-#endif
 
 /* #2178: the host lifetime loop must refresh every held coordination file on
  * its tick and stop the generation once one is lost. The claim marker is aged
@@ -1432,9 +1201,6 @@ static void runtime_test_lifetime_log_sink(const char *line) {
  * through its held handle, name the lease (touched after the claim) as lost,
  * and stop the runtime. */
 TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss) {
-#ifdef _WIN32
-    SKIP_PLATFORM("unlinking a held lock file is POSIX behavior");
-#else
     cbm_daemon_build_identity_t identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
     identity.cache_fingerprint = RUNTIME_CACHE_A; /* cohort admission requires one */
@@ -1509,7 +1275,6 @@ TEST(daemon_runtime_host_loop_stops_on_coordination_file_loss) {
     ASSERT_TRUE(atomic_load(&runtime_test_coordination_lost_logged));
     ASSERT_FALSE(atomic_load(&runtime_test_window_expired_logged));
     PASS();
-#endif
 }
 
 static bool runtime_test_fixture_start_application(runtime_test_fixture_t *fixture, const char *tag,
@@ -1614,11 +1379,7 @@ TEST(daemon_host_early_coordination_failure_is_durable) {
     char log[RUNTIME_TEST_LOG_CAP] = {0};
     bool log_read = runtime_test_read_log(log_path, log);
     bool durable_component = false;
-#ifdef _WIN32
-    durable_component = strstr(log, "participant") != NULL;
-#else
     durable_component = strstr(log, "claim") != NULL;
-#endif
     bool durable = log_read && strstr(log, "daemon.start_failed") != NULL && durable_component;
     bool endpoint_created = endpoint != NULL;
     while (active_claim &&
@@ -1755,7 +1516,6 @@ TEST(daemon_host_http_reconcile_retains_busy_server_until_free_succeeds) {
     PASS();
 }
 
-#ifndef _WIN32
 static int runtime_test_failed_host_child(const char *parent, const char *key) {
     char cache[RUNTIME_TEST_PATH_CAP];
     char log_path[RUNTIME_TEST_PATH_CAP];
@@ -1943,7 +1703,6 @@ TEST(daemon_host_forced_shutdown_is_logged_flushed_and_process_bounded) {
     ASSERT_TRUE(durable);
     PASS();
 }
-#endif
 
 TEST(daemon_runtime_exact_hello_issues_connection_bound_identity) {
     cbm_daemon_build_identity_t identity =
@@ -2321,7 +2080,7 @@ TEST(daemon_runtime_activation_ack_snapshots_then_interrupts_all_clients) {
     PASS();
 }
 
-#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
 TEST(daemon_runtime_activation_accepts_authenticated_different_build) {
     cbm_daemon_build_identity_t active_identity =
         runtime_test_identity("2.4.0", runtime_test_self_build());
@@ -3132,7 +2891,6 @@ TEST(daemon_runtime_connection_cap_covers_slow_hello_and_stopping_is_terminal) {
     PASS();
 }
 
-#ifndef _WIN32
 /* Item 12's production race, pinned: the daemon has written its capacity
  * rejection AND closed before the client sends its HELLO. That send fails
  * (EPIPE) while the complete rejection sits in the client's receive buffer;
@@ -3154,7 +2912,6 @@ TEST(daemon_runtime_capacity_rejection_survives_daemon_close_before_hello) {
     ASSERT_TRUE(outcome.no_resurrection);
     PASS();
 }
-#endif
 
 TEST(daemon_runtime_rejects_forged_identity_extension) {
     cbm_daemon_build_identity_t identity =
@@ -3990,7 +3747,7 @@ TEST(daemon_runtime_disconnect_cancels_blocked_application_before_exit) {
 }
 
 TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_other_session) {
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
+#if !defined(__APPLE__) && !defined(__linux__)
     SKIP_PLATFORM("requires a queryable copied process image");
 #else
     enum {
@@ -4025,23 +3782,12 @@ TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_oth
     char bin[RUNTIME_TEST_PATH_CAP] = {0};
     char fake_git[RUNTIME_TEST_PATH_CAP] = {0};
     char marker[RUNTIME_TEST_PATH_CAP] = {0};
-#ifdef _WIN32
-    /* cmd.exe searches a native PATH. Keep the copied git probe out of the
-     * MSYS2 TEMP ancestry and canonicalize its directory before publication. */
-    bool work_ready =
-        snapshots_ok && th_secure_runtime_parent_new(work, sizeof(work), "non-index-work");
-#else
     (void)snprintf(work, sizeof(work), "%s/cbm-runtime-non-index-XXXXXX", cbm_tmpdir());
     bool work_ready = snapshots_ok && cbm_mkdtemp(work) != NULL;
-#endif
     int root_written = work_ready ? snprintf(root, sizeof(root), "%s/root", work) : -1;
     int cache_written = work_ready ? snprintf(cache, sizeof(cache), "%s/cache", work) : -1;
     int bin_written = work_ready ? snprintf(bin, sizeof(bin), "%s/bin", work) : -1;
-#ifdef _WIN32
-    int git_written = work_ready ? snprintf(fake_git, sizeof(fake_git), "%s/git.exe", bin) : -1;
-#else
     int git_written = work_ready ? snprintf(fake_git, sizeof(fake_git), "%s/git", bin) : -1;
-#endif
     int marker_written =
         work_ready ? snprintf(marker, sizeof(marker), "%s/blocking-git.pid", work) : -1;
     bool paths_ready = work_ready && root_written > 0 && root_written < (int)sizeof(root) &&
@@ -4053,19 +3799,8 @@ TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_oth
                        runtime_test_copy_self_image(fake_git);
 
     char path_bin[RUNTIME_TEST_PATH_CAP] = {0};
-#ifdef _WIN32
-    bool path_bin_ready = paths_ready && cbm_canonical_path(bin, path_bin, sizeof(path_bin));
-    if (path_bin_ready) {
-        for (char *cursor = path_bin; *cursor; cursor++) {
-            if (*cursor == '/') {
-                *cursor = '\\';
-            }
-        }
-    }
-#else
     int path_bin_written = paths_ready ? snprintf(path_bin, sizeof(path_bin), "%s", bin) : -1;
     bool path_bin_ready = path_bin_written > 0 && path_bin_written < (int)sizeof(path_bin);
-#endif
 
     char *project = paths_ready ? cbm_project_name_from_path(root) : NULL;
     char db_path[RUNTIME_TEST_PATH_CAP] = {0};
@@ -4078,11 +3813,7 @@ TEST(daemon_runtime_disconnect_cancels_blocked_non_index_child_and_preserves_oth
     size_t path_length = strlen(path_bin) + 2U + (saved_path ? strlen(saved_path) : 0U);
     char *test_path = seeded && path_bin_ready ? malloc(path_length) : NULL;
     if (test_path) {
-#ifdef _WIN32
-        (void)snprintf(test_path, path_length, "%s;%s", path_bin, saved_path ? saved_path : "");
-#else
         (void)snprintf(test_path, path_length, "%s:%s", path_bin, saved_path ? saved_path : "");
-#endif
     }
     bool environment_ready = test_path && cbm_setenv("CBM_CACHE_DIR", cache, 1) == 0 &&
                              cbm_setenv("PATH", test_path, 1) == 0 &&
@@ -4539,11 +4270,7 @@ static void *runtime_test_mute_holder_thread(void *opaque) {
 }
 
 static uint64_t runtime_test_self_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 /* 2026-08-29 zombie regression: a held endpoint that answers nothing must
@@ -4856,108 +4583,6 @@ TEST(daemon_runtime_kernel_process_fingerprint_is_stable_and_fail_closed) {
     PASS();
 }
 
-#ifdef _WIN32
-TEST(daemon_runtime_process_fingerprint_supports_extended_length_image) {
-    static const char segment[] = "/segment-abcdefghijklmnopqrstuvwxyz-0123456789";
-    char root[RUNTIME_TEST_PATH_CAP] = {0};
-    char directory[RUNTIME_TEST_PATH_CAP] = {0};
-    char image_path[RUNTIME_TEST_PATH_CAP] = {0};
-    char event_name[128] = {0};
-    int root_written =
-        snprintf(root, sizeof(root), "%s/cbm-runtime-long-image-XXXXXX", cbm_tmpdir());
-    bool root_created =
-        root_written > 0 && root_written < (int)sizeof(root) && cbm_mkdtemp(root) != NULL;
-    bool path_built = root_created && snprintf(directory, sizeof(directory), "%s", root) > 0;
-    for (size_t index = 0; path_built && index < 7U; index++) {
-        size_t used = strlen(directory);
-        int appended = snprintf(directory + used, sizeof(directory) - used, "%s", segment);
-        path_built = appended > 0 && (size_t)appended < sizeof(directory) - used;
-    }
-    bool directory_created = path_built && cbm_mkdir_p(directory, 0700);
-    int image_written = directory_created ? snprintf(image_path, sizeof(image_path),
-                                                     "%s/test-runner-long-image.exe", directory)
-                                          : -1;
-    wchar_t *ordinary_wide = image_written > 0 && image_written < (int)sizeof(image_path)
-                                 ? cbm_utf8_to_wide(image_path)
-                                 : NULL;
-    bool exceeds_legacy_limit = ordinary_wide && wcslen(ordinary_wide) >= MAX_PATH;
-    free(ordinary_wide);
-    bool copied = exceeds_legacy_limit && runtime_test_windows_copy_self(image_path);
-    const char *expected = runtime_test_self_build();
-
-    int event_written =
-        snprintf(event_name, sizeof(event_name), "Local\\cbm-runtime-long-image-%lu-%llu",
-                 (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
-    HANDLE ready_event = copied && expected && expected[0] && event_written > 0 &&
-                                 event_written < (int)sizeof(event_name)
-                             ? CreateEventA(NULL, TRUE, FALSE, event_name)
-                             : NULL;
-    bool event_private = ready_event && GetLastError() != ERROR_ALREADY_EXISTS;
-    PROCESS_INFORMATION process;
-    memset(&process, 0, sizeof(process));
-    bool spawned =
-        event_private && runtime_test_windows_spawn_image_holder(image_path, event_name, &process);
-    bool ready = spawned && WaitForSingleObject(ready_event, 5000U) == WAIT_OBJECT_0;
-
-    wchar_t process_path[32768];
-    DWORD process_path_length = (DWORD)(sizeof(process_path) / sizeof(process_path[0]));
-    bool queried_long_image =
-        ready &&
-        QueryFullProcessImageNameW(process.hProcess, 0U, process_path, &process_path_length) != 0 &&
-        process_path_length >= MAX_PATH;
-    char observed[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    bool fingerprinted = queried_long_image && cbm_daemon_runtime_process_build_fingerprint(
-                                                   (uint64_t)process.dwProcessId, observed);
-    bool exact = fingerprinted && strcmp(observed, expected) == 0;
-
-    bool stopped = !spawned;
-    if (spawned) {
-        bool termination_requested = TerminateProcess(process.hProcess, 30U) != 0;
-        stopped =
-            termination_requested && WaitForSingleObject(process.hProcess, 5000U) == WAIT_OBJECT_0;
-        (void)CloseHandle(process.hProcess);
-    }
-    if (ready_event) {
-        (void)CloseHandle(ready_event);
-    }
-    bool image_removed = !copied || cbm_unlink(image_path) == 0;
-    bool tree_removed = true;
-    if (root_created) {
-        char cleanup[RUNTIME_TEST_PATH_CAP];
-        (void)snprintf(cleanup, sizeof(cleanup), "%s", directory_created ? directory : root);
-        for (;;) {
-            tree_removed = cbm_rmdir(cleanup) == 0 && tree_removed;
-            if (strcmp(cleanup, root) == 0) {
-                break;
-            }
-            char *separator = strrchr(cleanup, '/');
-            if (!separator || separator < cleanup + strlen(root)) {
-                tree_removed = false;
-                break;
-            }
-            *separator = '\0';
-        }
-    }
-
-    ASSERT_TRUE(root_created);
-    ASSERT_TRUE(path_built);
-    ASSERT_TRUE(directory_created);
-    ASSERT_TRUE(exceeds_legacy_limit);
-    ASSERT_TRUE(copied);
-    ASSERT_TRUE(runtime_test_is_fingerprint(expected));
-    ASSERT_TRUE(event_private);
-    ASSERT_TRUE(spawned);
-    ASSERT_TRUE(ready);
-    ASSERT_TRUE(queried_long_image);
-    ASSERT_TRUE(fingerprinted);
-    ASSERT_TRUE(exact);
-    ASSERT_TRUE(stopped);
-    ASSERT_TRUE(image_removed);
-    ASSERT_TRUE(tree_removed);
-    PASS();
-}
-#endif
-
 #ifdef __APPLE__
 /* RED: the former macOS fast path accepted the daemon vnode in any RX mapping,
  * even when a differently fingerprinted main executable owned the connection.
@@ -5032,13 +4657,8 @@ TEST(daemon_runtime_copied_image_fallback_accepts_identical_and_rejects_changed)
         runtime_test_fixture_start(&identical_fixture, "copied-identical", &identity);
     char identical_path[RUNTIME_TEST_PATH_CAP] = {0};
     int identical_path_written = identical_started
-#ifdef _WIN32
-                                     ? snprintf(identical_path, sizeof(identical_path),
-                                                "%s/client-copy.exe", identical_fixture.parent)
-#else
                                      ? snprintf(identical_path, sizeof(identical_path),
                                                 "%s/client-copy", identical_fixture.parent)
-#endif
                                      : -1;
     bool identical_copied = identical_path_written > 0 &&
                             identical_path_written < (int)sizeof(identical_path) &&
@@ -5097,84 +4717,7 @@ TEST(daemon_runtime_copied_image_fallback_accepts_identical_and_rejects_changed)
     PASS();
 }
 
-#ifdef _WIN32
-TEST(daemon_runtime_process_fingerprint_never_hashes_replacement_path) {
-    char directory[RUNTIME_TEST_PATH_CAP] = {0};
-    char image_path[RUNTIME_TEST_PATH_CAP] = {0};
-    char replacement_path[RUNTIME_TEST_PATH_CAP] = {0};
-    char event_name[128] = {0};
-    int directory_written =
-        snprintf(directory, sizeof(directory), "%s/cbm-runtime-image-XXXXXX", cbm_tmpdir());
-    bool setup = directory_written > 0 && directory_written < (int)sizeof(directory) &&
-                 cbm_mkdtemp(directory) != NULL;
-    int image_written =
-        setup ? snprintf(image_path, sizeof(image_path), "%s/image.exe", directory) : -1;
-    int replacement_written = setup ? snprintf(replacement_path, sizeof(replacement_path),
-                                               "%s/replacement.exe", directory)
-                                    : -1;
-    int event_written =
-        snprintf(event_name, sizeof(event_name), "Local\\cbm-runtime-image-%lu-%llu",
-                 (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
-    setup = setup && image_written > 0 && image_written < (int)sizeof(image_path) &&
-            replacement_written > 0 && replacement_written < (int)sizeof(replacement_path) &&
-            event_written > 0 && event_written < (int)sizeof(event_name) &&
-            runtime_test_windows_copy_self(image_path);
-
-    FILE *replacement_file = setup ? cbm_fopen(replacement_path, "wb") : NULL;
-    bool replacement_written_ok =
-        replacement_file && fputs("cbm-windows-replacement-image", replacement_file) >= 0;
-    if (replacement_file) {
-        replacement_written_ok = fclose(replacement_file) == 0 && replacement_written_ok;
-    }
-    setup = setup && replacement_written_ok;
-
-    char original[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    char replacement[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    char observed[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    setup = setup && cbm_daemon_build_fingerprint_file(image_path, original) &&
-            cbm_daemon_build_fingerprint_file(replacement_path, replacement) &&
-            strcmp(original, replacement) != 0;
-
-    HANDLE ready_event = setup ? CreateEventA(NULL, TRUE, FALSE, event_name) : NULL;
-    bool event_private = ready_event && GetLastError() != ERROR_ALREADY_EXISTS;
-    PROCESS_INFORMATION process;
-    memset(&process, 0, sizeof(process));
-    bool spawned =
-        event_private && runtime_test_windows_spawn_image_holder(image_path, event_name, &process);
-    bool ready = spawned && WaitForSingleObject(ready_event, 5000) == WAIT_OBJECT_0;
-    bool replaced = ready && runtime_test_windows_posix_replace(replacement_path, image_path);
-    bool fingerprinted = ready && cbm_daemon_runtime_process_build_fingerprint(
-                                      (uint64_t)process.dwProcessId, observed);
-    bool replacement_safe = replaced ? (!fingerprinted || strcmp(observed, original) == 0)
-                                     : (fingerprinted && strcmp(observed, original) == 0);
-
-    bool stopped = !spawned;
-    if (spawned) {
-        DWORD exit_code = 0;
-        bool running =
-            GetExitCodeProcess(process.hProcess, &exit_code) != 0 && exit_code == STILL_ACTIVE;
-        bool termination_requested = !running || TerminateProcess(process.hProcess, 26) != 0;
-        stopped =
-            termination_requested && WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
-        (void)CloseHandle(process.hProcess);
-    }
-    if (ready_event) {
-        (void)CloseHandle(ready_event);
-    }
-    (void)cbm_unlink(replacement_path);
-    (void)cbm_unlink(image_path);
-    (void)cbm_rmdir(directory);
-
-    ASSERT_TRUE(setup);
-    ASSERT_TRUE(event_private);
-    ASSERT_TRUE(spawned);
-    ASSERT_TRUE(ready);
-    ASSERT_TRUE(stopped);
-    ASSERT_TRUE(replacement_safe);
-    ASSERT_TRUE(!fingerprinted || strcmp(observed, replacement) != 0);
-    PASS();
-}
-#elif defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
 TEST(daemon_runtime_process_fingerprint_never_hashes_replacement_path) {
     char directory[RUNTIME_TEST_PATH_CAP] = {0};
     char image_path[RUNTIME_TEST_PATH_CAP] = {0};
@@ -5605,20 +5148,15 @@ SUITE(daemon_runtime) {
     RUN_TEST(daemon_host_http_reconcile_rate_limits_and_retries_transient_failures);
     RUN_TEST(daemon_host_http_retry_backoff_is_bounded);
     RUN_TEST(daemon_host_http_reconcile_retains_busy_server_until_free_succeeds);
-#ifndef _WIN32
     RUN_TEST(daemon_host_failed_listener_reservation_starts_no_background_work);
     RUN_TEST(daemon_host_persistent_cleanup_release_failure_is_process_bounded);
     RUN_TEST(daemon_host_forced_shutdown_is_logged_flushed_and_process_bounded);
-#endif
     RUN_TEST(daemon_runtime_kernel_process_fingerprint_is_stable_and_fail_closed);
-#ifdef _WIN32
-    RUN_TEST(daemon_runtime_process_fingerprint_supports_extended_length_image);
-#endif
 #ifdef __APPLE__
     RUN_TEST(daemon_runtime_mac_fast_path_rejects_foreign_main_image_mapping_active);
 #endif
     RUN_TEST(daemon_runtime_copied_image_fallback_accepts_identical_and_rejects_changed);
-#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     RUN_TEST(daemon_runtime_process_fingerprint_never_hashes_replacement_path);
 #endif
     RUN_TEST(daemon_runtime_fingerprint_cache_hit_miss_key_roll);
@@ -5637,7 +5175,7 @@ SUITE(daemon_runtime) {
     RUN_TEST(daemon_runtime_unexpected_frame_payload_is_freed_once);
     RUN_TEST(daemon_runtime_activation_rejects_forged_and_malformed_without_stop);
     RUN_TEST(daemon_runtime_activation_ack_snapshots_then_interrupts_all_clients);
-#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__)
     RUN_TEST(daemon_runtime_activation_accepts_authenticated_different_build);
 #endif
     RUN_TEST(daemon_runtime_future_generation_gets_stable_explicit_conflict);
@@ -5652,9 +5190,7 @@ SUITE(daemon_runtime) {
 #endif
     RUN_TEST(daemon_runtime_authenticated_idle_connection_outlives_lease_interval);
     RUN_TEST(daemon_runtime_connection_cap_covers_slow_hello_and_stopping_is_terminal);
-#ifndef _WIN32
     RUN_TEST(daemon_runtime_capacity_rejection_survives_daemon_close_before_hello);
-#endif
     RUN_TEST(daemon_runtime_rejects_forged_identity_extension);
     RUN_TEST(daemon_runtime_application_response_roundtrip_is_byte_exact);
     RUN_TEST(daemon_runtime_final_disconnect_rejects_blocked_provisional_session);

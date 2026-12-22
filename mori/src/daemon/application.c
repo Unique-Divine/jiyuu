@@ -41,17 +41,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <io.h>
-#include <windows.h>
-#define application_close _close
-#else
 #include <unistd.h>
 #define application_close close
-#endif
 
 enum {
     APPLICATION_CONTEXT_HEADER_SIZE = 19,
@@ -348,12 +339,7 @@ static _Noreturn void application_cleanup_force_terminate(const char *component)
     cbm_log_error("daemon.forced_shutdown", "component", component);
     (void)fflush(stdout);
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
 static void application_project_lock_release_fully(cbm_project_lock_lease_t **lease) {
@@ -506,33 +492,8 @@ static bool application_canonical_directory_exists(const char *path) {
     return cbm_path_info_utf8(path, &info) == 0 && info.is_directory;
 }
 
-/* Compare canonical roots without changing the native spelling used by workspace policy. */
-static bool application_watch_roots_equal(const char *left, const char *right, bool windows_paths) {
-    while (*left && *right) {
-        char left_char = *left++;
-        char right_char = *right++;
-        if (windows_paths) {
-            left_char = left_char == '\\' ? '/' : left_char;
-            right_char = right_char == '\\' ? '/' : right_char;
-        }
-        if (left_char != right_char) {
-            return false;
-        }
-    }
-    return *left == *right;
-}
-
 static bool application_watch_root_matches(const char *left, const char *right) {
-#ifdef _WIN32
-    return application_watch_roots_equal(left, right, true);
-#else
-    return application_watch_roots_equal(left, right, false);
-#endif
-}
-
-bool cbm_daemon_application_watch_roots_equal_for_test(const char *left, const char *right,
-                                                       bool windows_paths) {
-    return application_watch_roots_equal(left, right, windows_paths);
+    return strcmp(left, right) == 0;
 }
 
 static cbm_daemon_application_watch_t *application_find_watch_locked(

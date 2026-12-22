@@ -19,13 +19,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 enum { FRONTEND_TEST_PATH_CAP = 1024 };
 
@@ -58,8 +56,7 @@ typedef struct {
 static bool frontend_maintenance_fixture_start(frontend_maintenance_fixture_t *fixture,
                                                const char *tag) {
     memset(fixture, 0, sizeof(*fixture));
-    /* Endpoint parents need production-shaped ancestry (LocalAppData on
-     * Windows); temp roots are refused by the runtime ancestry validation. */
+    /* Endpoint parents need production-shaped ancestry. */
     if (!th_secure_runtime_parent_new(fixture->parent, sizeof(fixture->parent), tag)) {
         return false;
     }
@@ -123,11 +120,7 @@ static void frontend_idle_session_close(void *context,
 }
 
 static uint64_t frontend_test_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 static bool frontend_idle_fixture_start(frontend_idle_fixture_t *fixture) {
@@ -199,19 +192,11 @@ static bool frontend_idle_fixture_finish(frontend_idle_fixture_t *fixture) {
 }
 
 static FILE *frontend_test_fdopen_read(int fd) {
-#ifdef _WIN32
-    return _fdopen(fd, "rb");
-#else
     return fdopen(fd, "rb");
-#endif
 }
 
 static int frontend_test_close_fd(int fd) {
-#ifdef _WIN32
-    return _close(fd);
-#else
     return close(fd);
-#endif
 }
 
 static void *frontend_idle_run(void *opaque) {
@@ -222,7 +207,6 @@ static void *frontend_idle_run(void *opaque) {
 }
 #endif
 
-#ifndef _WIN32
 static const char FRONTEND_TEST_BUILD[] =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char FRONTEND_TEST_CACHE[] =
@@ -1480,7 +1464,6 @@ static bool frontend_test_cancel_and_mark(void *context) {
     atomic_store_explicit(cancelled, true, memory_order_release);
     return true;
 }
-#endif
 
 TEST(daemon_frontend_recognizes_exact_cancellation_notification) {
     ASSERT_TRUE(cbm_daemon_frontend_is_cancellation_notification(
@@ -1669,7 +1652,6 @@ TEST(daemon_frontend_idle_maintenance_probe_is_bounded) {
 }
 #endif
 
-#ifndef _WIN32
 /* RED: an MCP frontend's main thread can remain blocked forever in stdio while
  * install/update/uninstall owns maintenance intent. The already-present
  * frontend worker must observe that native intent and terminate this stateless
@@ -1982,7 +1964,6 @@ TEST(daemon_frontend_stdout_backpressure_maintenance_stops_and_cancels_session) 
     ASSERT_TRUE(frontend_backpressure_run_isolated(true));
     PASS();
 }
-#endif
 
 TEST(daemon_local_participant_monitor_joins_before_manager_teardown) {
     frontend_maintenance_fixture_t fixture;
@@ -2010,7 +1991,6 @@ SUITE(daemon_frontend) {
     RUN_TEST(daemon_frontend_idle_uses_one_maintenance_observer);
     RUN_TEST(daemon_frontend_idle_maintenance_probe_is_bounded);
 #endif
-#ifndef _WIN32
     RUN_TEST(daemon_frontend_maintenance_exits_while_stdio_reader_is_blocked);
     RUN_TEST(daemon_local_participant_monitor_cancels_then_bounds_active_operation);
     RUN_TEST(daemon_local_participant_monitor_allows_supervisor_containment_window);
@@ -2023,6 +2003,5 @@ SUITE(daemon_frontend) {
     RUN_TEST(daemon_frontend_eof_drain_timeout_cancels_and_returns_success);
     RUN_TEST(daemon_frontend_stdout_backpressure_eof_fail_stops_and_cancels_session);
     RUN_TEST(daemon_frontend_stdout_backpressure_maintenance_stops_and_cancels_session);
-#endif
     RUN_TEST(daemon_local_participant_monitor_joins_before_manager_teardown);
 }

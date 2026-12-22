@@ -335,7 +335,7 @@ unsafe extern "C" fn cbm_project_lock_manager_free(
     status
 }
 
-#[cfg(all(test, feature = "c-backend", unix))]
+#[cfg(all(test, feature = "c-backend"))]
 mod tests {
     use super::*;
     use std::{ffi::CString, os::unix::ffi::OsStrExt};

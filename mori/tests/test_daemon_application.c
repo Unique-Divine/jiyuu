@@ -817,16 +817,6 @@ static bool app_test_create_empty_file(const char *path) {
 static int app_test_git(const char *root, const char *operation, const char *argument_one,
                         const char *argument_two) {
     const char *git = "git";
-#ifdef _WIN32
-    char git_executable[APP_TEST_PATH_CAP];
-    const char *resolved = cbm_find_cli("git", cbm_get_home_dir());
-    int resolved_length =
-        resolved ? snprintf(git_executable, sizeof(git_executable), "%s", resolved) : -1;
-    if (resolved_length <= 0 || (size_t)resolved_length >= sizeof(git_executable)) {
-        return -1;
-    }
-    git = git_executable;
-#endif
     const char *argv[] = {git, "-C", root, operation, argument_one, argument_two, NULL};
     cbm_proc_opts_t options = {0};
     cbm_proc_result_t result = {0};
@@ -3299,7 +3289,6 @@ TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
     PASS();
 }
 
-
 /* #1818: the daemon.autoindex.skipped warning must name the effective limit,
  * like the MCP autoindex.skip event does (#1466). The warning is emitted on the
  * background-initialize thread, before the release increment of the
@@ -4954,7 +4943,6 @@ TEST(daemon_application_watcher_job_follows_exact_live_watch_owners) {
     PASS();
 }
 
-
 TEST(daemon_application_permanent_watch_survives_disconnect_and_indexes_without_session) {
     app_watch_race_fixture_t fixture;
     bool fixture_ready = app_watch_race_fixture_init(&fixture, 47);
@@ -5432,22 +5420,6 @@ static bool app_test_explicit_index(cbm_daemon_runtime_application_callbacks_t *
                                     cbm_daemon_runtime_application_session_t *session,
                                     const char *root, const char *name) {
     return app_test_explicit_index_with_options(callbacks, session, root, name, NULL);
-}
-
-TEST(daemon_application_watch_roots_match_windows_separators_only) {
-    ASSERT_TRUE(
-        cbm_daemon_application_watch_roots_equal_for_test("C:\\repos\\cbm", "C:/repos/cbm", true));
-    ASSERT_TRUE(cbm_daemon_application_watch_roots_equal_for_test("\\\\server\\share\\cbm",
-                                                                  "//server/share/cbm", true));
-    ASSERT_FALSE(
-        cbm_daemon_application_watch_roots_equal_for_test("C:\\repos\\cbm", "C:/repos/cbm2", true));
-    ASSERT_FALSE(cbm_daemon_application_watch_roots_equal_for_test("C:\\repos\\cbm",
-                                                                   "C:/repos/cbm/sub", true));
-    ASSERT_FALSE(
-        cbm_daemon_application_watch_roots_equal_for_test("/repos/a\\b", "/repos/a/b", false));
-    ASSERT_TRUE(
-        cbm_daemon_application_watch_roots_equal_for_test("/repos/a\\b", "/repos/a\\b", false));
-    PASS();
 }
 
 /* A held async worker completes after the global switch changes. No subsequent
@@ -8491,7 +8463,6 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_permanent_watch_ends_when_project_db_is_deleted);
     RUN_TEST(daemon_application_permanent_watch_kept_while_its_reindex_runs);
     RUN_TEST(daemon_application_late_watcher_session_owns_active_watcher_job);
-    RUN_TEST(daemon_application_watch_roots_match_windows_separators_only);
     RUN_TEST(daemon_application_async_completion_disables_all_watches);
     RUN_TEST(daemon_application_watcher_callback_disables_all_watches);
     RUN_TEST(daemon_application_watch_refresh_uses_current_doc_candidates_default);

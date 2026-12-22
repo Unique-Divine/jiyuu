@@ -1,5 +1,6 @@
 //! Rust implementations and registration for the C graph engine.
 
+#[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;
 
@@ -282,13 +283,13 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/job_recovery/mod.rs"]
 mod job_recovery;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
 #[cfg(any(feature = "native-engine-abi", test))]

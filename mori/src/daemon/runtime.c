@@ -11,7 +11,6 @@
 #include "foundation/log.h"
 #include "foundation/mem.h"
 #include "foundation/platform.h"
-#include "foundation/win_utf8.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -98,12 +97,7 @@ static void runtime_note_peer_image_hash(void) {}
 #define RUNTIME_HELLO_POINT(point) ((void)0)
 #endif
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach/vm_prot.h>
@@ -238,11 +232,7 @@ typedef struct cbm_daemon_runtime_worker cbm_daemon_runtime_worker_t;
  * full fingerprint fallback. */
 typedef struct {
     bool held;
-#ifdef _WIN32
-    HANDLE file;
-    BY_HANDLE_FILE_INFORMATION information;
-    LARGE_INTEGER size;
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     int fd;
     struct stat status;
 #endif
@@ -615,9 +605,7 @@ static bool runtime_activation_response_decode(
 }
 
 static uint64_t runtime_current_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     return (uint64_t)getpid();
 #else
     return 0;
@@ -629,9 +617,7 @@ static void runtime_process_image_reference_init(runtime_process_image_reference
         return;
     }
     memset(reference, 0, sizeof(*reference));
-#ifdef _WIN32
-    reference->file = INVALID_HANDLE_VALUE;
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     reference->fd = -1;
 #endif
 }
@@ -641,11 +627,7 @@ static bool runtime_process_image_reference_release(runtime_process_image_refere
         return false;
     }
     bool ok = true;
-#ifdef _WIN32
-    if (reference->file != INVALID_HANDLE_VALUE && !CloseHandle(reference->file)) {
-        ok = false;
-    }
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     if (reference->fd >= 0 && close(reference->fd) != 0) {
         ok = false;
     }
@@ -654,71 +636,7 @@ static bool runtime_process_image_reference_release(runtime_process_image_refere
     return ok;
 }
 
-#ifdef _WIN32
-
-typedef struct {
-    FILETIME creation_time;
-    wchar_t path[32768];
-} runtime_windows_process_image_snapshot_t;
-
-static bool runtime_windows_process_image_snapshot(
-    HANDLE process, runtime_windows_process_image_snapshot_t *snapshot) {
-    if (!process || !snapshot) {
-        return false;
-    }
-    memset(snapshot, 0, sizeof(*snapshot));
-    FILETIME exit_time;
-    FILETIME kernel_time;
-    FILETIME user_time;
-    DWORD exit_code = 0;
-    DWORD path_length = (DWORD)(sizeof(snapshot->path) / sizeof(snapshot->path[0]));
-    bool ok = GetProcessTimes(process, &snapshot->creation_time, &exit_time, &kernel_time,
-                              &user_time) != 0 &&
-              GetExitCodeProcess(process, &exit_code) != 0 && exit_code == STILL_ACTIVE &&
-              QueryFullProcessImageNameW(process, 0, snapshot->path, &path_length) != 0 &&
-              path_length > 0 &&
-              path_length < (DWORD)(sizeof(snapshot->path) / sizeof(snapshot->path[0]));
-    if (ok) {
-        snapshot->path[path_length] = L'\0';
-    }
-    return ok;
-}
-
-static bool runtime_windows_process_image_snapshot_same(
-    const runtime_windows_process_image_snapshot_t *first,
-    const runtime_windows_process_image_snapshot_t *second) {
-    return first && second && CompareFileTime(&first->creation_time, &second->creation_time) == 0 &&
-           CompareStringOrdinal(first->path, -1, second->path, -1, TRUE) == CSTR_EQUAL;
-}
-
-static bool runtime_windows_file_snapshot(HANDLE file, BY_HANDLE_FILE_INFORMATION *information,
-                                          LARGE_INTEGER *size) {
-    if (!information || !size) {
-        return false;
-    }
-    memset(information, 0, sizeof(*information));
-    size->QuadPart = -1;
-    return file != INVALID_HANDLE_VALUE && GetFileType(file) == FILE_TYPE_DISK &&
-           GetFileInformationByHandle(file, information) != 0 &&
-           (information->dwFileAttributes &
-            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
-           GetFileSizeEx(file, size) != 0 && size->QuadPart >= 0;
-}
-
-static bool runtime_windows_file_snapshot_same(const BY_HANDLE_FILE_INFORMATION *first_information,
-                                               const LARGE_INTEGER *first_size,
-                                               const BY_HANDLE_FILE_INFORMATION *second_information,
-                                               const LARGE_INTEGER *second_size) {
-    return first_information && first_size && second_information && second_size &&
-           first_information->dwVolumeSerialNumber == second_information->dwVolumeSerialNumber &&
-           first_information->nFileIndexHigh == second_information->nFileIndexHigh &&
-           first_information->nFileIndexLow == second_information->nFileIndexLow &&
-           first_size->QuadPart == second_size->QuadPart &&
-           CompareFileTime(&first_information->ftLastWriteTime,
-                           &second_information->ftLastWriteTime) == 0;
-}
-
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 
 static bool runtime_mac_process_instance(int process_id, struct proc_bsdinfo *info) {
     if (!info) {
@@ -805,17 +723,14 @@ static bool runtime_posix_stat_same_image(const struct stat *first, const struct
  * supervisor's startup capture, then the runtime service's active-image check),
  * so the digest of this process's OWN image is cached, keyed by the file
  * identity the acquire path verifies as stable across the hash: device, inode,
- * size, mtime and change time (on Windows FILE_BASIC_INFO.ChangeTime). A peer's
- * image is never cached: it is hashed on every fingerprinting acquire
- * (re-hashing of a verified peer copy is avoided separately, #1955).
+ * size, mtime and change time. A peer's image is never cached: it is hashed on every fingerprinting
+ * acquire (re-hashing of a verified peer copy is avoided separately, #1955).
  *
- * Limiting the cache to the own image is what makes that key sufficient. On
- * POSIX the change time moves on every write and cannot be set back. A Windows
- * change time can be set through SetFileInformationByHandle, but Windows keeps
- * a running image locked against modification for as long as the process, and
- * so this cache, exists. A rebuilt or replaced binary rolls the key and misses,
- * so the cache never returns a stale digest and build-cohort admission keeps
- * its exact meaning. One entry suffices: a process has one own image.
+ * Limiting the cache to the own image is what makes that key sufficient. The
+ * change time moves on every write and cannot be set back. A rebuilt or
+ * replaced binary rolls the key and misses, so the cache never returns a stale
+ * digest and build-cohort admission keeps its exact meaning. One entry suffices: a process has one
+ * own image.
  *
  * The cache is process-local: a fresh process (a hook, a CLI call) still hashes
  * its own image once. A hit does not weaken the identity proof: the acquire
@@ -825,11 +740,8 @@ static bool runtime_posix_stat_same_image(const struct stat *first, const struct
  * freshly hashed digest is committed only after that post-hash check has
  * passed, under the identity observed after the hash, so an image that changed
  * under the hash is never cached. */
-#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || \
-    defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
 
-/* POSIX carries timespec fields; Windows stores FILETIME ticks in the seconds
- * fields and leaves the nanoseconds fields zero. */
 typedef struct {
     bool valid;
     uint64_t device;
@@ -943,51 +855,6 @@ static void runtime_fingerprint_cache_commit(
     }
 }
 
-#ifdef _WIN32
-static int64_t runtime_fingerprint_filetime(FILETIME value) {
-    return (int64_t)(((uint64_t)value.dwHighDateTime << 32) | value.dwLowDateTime);
-}
-
-/* Key the held image by the snapshot identity the acquire path compares plus
- * the kernel-maintained change time. An unreadable change time yields an
- * invalid key, which never hits and is never stored: the image is simply
- * hashed. */
-static void runtime_fingerprint_key_windows(HANDLE file,
-                                            const BY_HANDLE_FILE_INFORMATION *information,
-                                            const LARGE_INTEGER *size,
-                                            runtime_fingerprint_key_t *key) {
-    memset(key, 0, sizeof(*key));
-    FILE_BASIC_INFO basic;
-    memset(&basic, 0, sizeof(basic));
-    key->valid = information != NULL && size != NULL && size->QuadPart >= 0 &&
-                 file != INVALID_HANDLE_VALUE &&
-                 GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) != 0;
-    if (key->valid) {
-        key->device = information->dwVolumeSerialNumber;
-        key->inode = ((uint64_t)information->nFileIndexHigh << 32) | information->nFileIndexLow;
-        key->size = (uint64_t)size->QuadPart;
-        key->mtime_seconds = runtime_fingerprint_filetime(information->ftLastWriteTime);
-        key->ctime_seconds = basic.ChangeTime.QuadPart;
-    }
-}
-
-static bool runtime_build_fingerprint_resolve_windows(
-    HANDLE file, uint64_t process_id, const BY_HANDLE_FILE_INFORMATION *information,
-    const LARGE_INTEGER *size, char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE],
-    runtime_fingerprint_key_t *key, bool *cached) {
-    runtime_fingerprint_key_windows(file, information, size, key);
-    return runtime_build_fingerprint_resolve((uintptr_t)file, process_id, key, fingerprint, cached);
-}
-
-static void runtime_fingerprint_cache_commit_windows(
-    HANDLE file, const BY_HANDLE_FILE_INFORMATION *information, const LARGE_INTEGER *size,
-    const runtime_fingerprint_key_t *key, bool cached,
-    const char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]) {
-    runtime_fingerprint_key_t key_after;
-    runtime_fingerprint_key_windows(file, information, size, &key_after);
-    runtime_fingerprint_cache_commit(key, &key_after, cached, fingerprint);
-}
-#else
 static void runtime_fingerprint_key_posix(const struct stat *status,
                                           runtime_fingerprint_key_t *key) {
     memset(key, 0, sizeof(*key));
@@ -1025,7 +892,6 @@ static void runtime_fingerprint_cache_commit_posix(
     runtime_fingerprint_key_posix(status, &key_after);
     runtime_fingerprint_cache_commit(key, &key_after, cached, fingerprint);
 }
-#endif
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_daemon_runtime_fingerprint_cache_reset_for_testing(void) {
@@ -1108,58 +974,7 @@ static bool runtime_process_image_reference_acquire(
     if (fingerprint) {
         fingerprint[0] = '\0';
     }
-#ifdef _WIN32
-    if (process_id > MAXDWORD) {
-        return false;
-    }
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)process_id);
-    if (!process) {
-        return false;
-    }
-    runtime_windows_process_image_snapshot_t process_before;
-    runtime_windows_process_image_snapshot_t process_after;
-    BY_HANDLE_FILE_INFORMATION file_before;
-    BY_HANDLE_FILE_INFORMATION file_after;
-    LARGE_INTEGER size_before;
-    LARGE_INTEGER size_after;
-    runtime_fingerprint_key_t fingerprint_key = {0};
-    bool fingerprint_cached = false;
-    bool ok = runtime_windows_process_image_snapshot(process, &process_before);
-    /* QueryFullProcessImageNameW returns a stable identity spelling for the
-     * before/after comparison, but its Win32/DOS form may exceed MAX_PATH.
-     * Keep that snapshot byte-for-byte and use an owned extended spelling only
-     * at the file-API boundary. */
-    wchar_t *open_path = ok ? cbm_wide_path_to_extended(process_before.path) : NULL;
-    HANDLE file = open_path
-                      ? CreateFileW(open_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                    NULL, OPEN_EXISTING,
-                                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL)
-                      : INVALID_HANDLE_VALUE;
-    free(open_path);
-    ok = ok && runtime_windows_file_snapshot(file, &file_before, &size_before) &&
-         (!fingerprint || runtime_build_fingerprint_resolve_windows(
-                              file, process_id, &file_before, &size_before, fingerprint,
-                              &fingerprint_key, &fingerprint_cached)) &&
-         runtime_windows_file_snapshot(file, &file_after, &size_after) &&
-         runtime_windows_file_snapshot_same(&file_before, &size_before, &file_after, &size_after) &&
-         runtime_windows_process_image_snapshot(process, &process_after) &&
-         runtime_windows_process_image_snapshot_same(&process_before, &process_after);
-    if (!CloseHandle(process)) {
-        ok = false;
-    }
-    if (ok) {
-        if (fingerprint) {
-            runtime_fingerprint_cache_commit_windows(
-                file, &file_after, &size_after, &fingerprint_key, fingerprint_cached, fingerprint);
-        }
-        reference->held = true;
-        reference->file = file;
-        reference->information = file_after;
-        reference->size = size_after;
-    } else if (file != INVALID_HANDLE_VALUE) {
-        (void)CloseHandle(file);
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (process_id > INT_MAX) {
         return false;
     }
@@ -1295,15 +1110,7 @@ static bool runtime_process_image_reference_same(const runtime_process_image_ref
     if (!held || !held->held || !peer || !peer->held) {
         return false;
     }
-#ifdef _WIN32
-    BY_HANDLE_FILE_INFORMATION held_now;
-    LARGE_INTEGER held_size_now;
-    return runtime_windows_file_snapshot(held->file, &held_now, &held_size_now) &&
-           runtime_windows_file_snapshot_same(&held->information, &held->size, &held_now,
-                                              &held_size_now) &&
-           runtime_windows_file_snapshot_same(&held->information, &held->size, &peer->information,
-                                              &peer->size);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     struct stat held_now;
     return fstat(held->fd, &held_now) == 0 && runtime_mac_stat_same(&held->status, &held_now) &&
            runtime_mac_stat_same(&held->status, &peer->status);
@@ -1717,8 +1524,7 @@ static void runtime_worker_disconnect(cbm_daemon_runtime_worker_t *worker) {
              * alive is preserved (the reject-blocked-provisional-session guard).
              * With no such racer — the common single-client case — retire
              * immediately, unchanged. (A cross-process cohort peer count is
-             * unavailable: advisory locks expose presence, not a holder count,
-             * and Windows LockFileEx has no non-owning probe.) */
+             * unavailable: advisory locks expose presence, not a holder count.) */
             if (runtime_has_pending_hello_peer_locked(service, worker)) {
                 service->ephemeral_linger_deadline_ms =
                     runtime_deadline_after(runtime_ephemeral_linger_timeout_ms());
@@ -1870,7 +1676,7 @@ static void *runtime_application_worker(void *opaque) {
      * time any client can react to the response, admission already observes
      * this slot as reusable. With the store after the send, a client that
      * pipelines its next request the moment it sees a response raced this
-     * thread's final instructions and was rejected BUSY — on loaded Windows
+     * thread's final instructions and was rejected BUSY — on loaded
      * hosts roughly half of all back-to-back requests on one connection,
      * surfacing as the wandering Phase 5 session drops. The admission side
      * joins this thread after observing the flag, which safely absorbs the
@@ -2346,7 +2152,7 @@ static uint32_t runtime_first_frame_timeout_ms(const cbm_daemon_runtime_service_
 }
 
 /* Under the same seam an inline rejection's drain ends only on the peer's
- * close, never on the 250 ms bound (the drain only waits on Windows). */
+ * close, never on the 250 ms bound (the drain is a no-op on stream sockets). */
 static uint32_t runtime_reject_drain_timeout_ms(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (atomic_load(&runtime_hold_peer_waits_seam)) {
@@ -2641,16 +2447,13 @@ static cbm_daemon_runtime_worker_t *runtime_find_free_worker_locked(
     return NULL;
 }
 
-/* Answers WITHOUT reading the peer's HELLO, so on POSIX (where the drain is a
- * no-op) the close can land before the peer has even sent it; the client reads
- * this answer after its failed send (cbm_daemon_runtime_client_connect). */
+/* Answers WITHOUT reading the peer's HELLO, so the close can land before the peer has even sent it;
+ * the client reads this answer after its failed send (cbm_daemon_runtime_client_connect). */
 static void runtime_reject_inline(cbm_daemon_ipc_connection_t *connection, const char *message) {
     cbm_daemon_runtime_connect_result_t result;
     runtime_result_rejected(&result, message);
     RUNTIME_HELLO_POINT(DAEMON_REJECTING);
     (void)runtime_send_hello_response(connection, &result);
-    /* Same Windows named-pipe discard hazard as runtime_worker_finish: the
-     * peer must get to read the rejection before the handle closes. */
     cbm_daemon_ipc_connection_drain(connection, runtime_reject_drain_timeout_ms());
     cbm_daemon_ipc_connection_close(connection);
     RUNTIME_HELLO_POINT(DAEMON_REJECTED);
@@ -2819,12 +2622,7 @@ static _Noreturn void runtime_cleanup_fail_stop(const char *component) {
     cbm_log_error("daemon.forced_shutdown", "component", component);
     (void)fflush(stdout);
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _Exit(EXIT_FAILURE);
-#endif
 }
 
 static void runtime_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lock_io,
@@ -2880,7 +2678,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     }
     /* WHY: cppcheck evaluates the unsupported-platform fail-closed branch
      * because its invocation defines no host OS macro. Production compilers
-     * select one of the Windows/macOS/Linux native-image implementations. */
+     * select one of the macOS/Linux/BSD native-image implementations. */
     // cppcheck-suppress knownConditionTrueFalse
     if (!runtime_process_image_reference_acquire(runtime_current_process_id(), &active_image,
                                                  active_process_fingerprint) ||

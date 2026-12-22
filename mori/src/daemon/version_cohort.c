@@ -14,14 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 enum {
     VERSION_COHORT_RETRY_US = 1000,
@@ -72,11 +65,7 @@ struct cbm_version_cohort_daemon_claim {
 };
 
 static uint64_t version_cohort_current_pid(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 static uint64_t version_cohort_deadline_after(uint32_t timeout_ms) {
@@ -124,15 +113,9 @@ static _Noreturn void version_cohort_cleanup_fail_stop(const char *component) {
                   "coordination_cleanup");
     (void)fflush(stdout);
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
-#ifndef _WIN32
 static void version_cohort_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lock_io) {
     uint64_t deadline = version_cohort_deadline_after(VERSION_COHORT_CLEANUP_TIMEOUT_MS);
     while (lock_io && *lock_io) {
@@ -146,7 +129,6 @@ static void version_cohort_startup_lock_release_complete(cbm_daemon_ipc_startup_
         version_cohort_retry_sleep();
     }
 }
-#endif
 
 static bool version_cohort_identity_valid(const cbm_daemon_build_identity_t *identity) {
     const char *cache = identity ? identity->cache_fingerprint : NULL;
@@ -521,8 +503,7 @@ static cbm_version_cohort_status_t version_cohort_acquire_once(
             if (!decoded) {
                 /* The active lifetime record could not be read/decoded from a
                  * peer holder - names whether the cross-process payload was
-                 * unreadable vs present-but-malformed (a Windows lock-payload
-                 * visibility question the unix flock path does not hit). */
+                 * unreadable vs present-but-malformed. */
                 char len_text[16];
                 (void)snprintf(len_text, sizeof(len_text), "%zu", record_length);
                 cbm_log_warn("version_cohort.record_undecodable", "payload_status",
@@ -535,8 +516,7 @@ static cbm_version_cohort_status_t version_cohort_acquire_once(
                 if (comparison == CBM_DAEMON_HELLO_INVALID) {
                     /* The record decoded but hello_compare rejected an identity
                      * field as invalid (empty version/fingerprint/cache). Name
-                     * the decoded active values so the malformed field on the
-                     * Windows cross-process read path is visible. */
+                     * the decoded active values so the malformed field is visible. */
                     cbm_log_warn(
                         "version_cohort.active_identity_invalid", "version",
                         active.semantic_version ? active.semantic_version : "<null>", "build",
@@ -955,16 +935,6 @@ cbm_version_cohort_daemon_presence_t cbm_version_cohort_daemon_presence(
     } else {
         int lifetime = cbm_daemon_ipc_lifetime_reservation_probe(endpoint);
         if (lifetime == 0) {
-#ifdef _WIN32
-            int legacy = cbm_daemon_ipc_legacy_generation_probe(endpoint);
-            if (legacy == 0) {
-                presence = CBM_VERSION_COHORT_DAEMON_ABSENT;
-            } else if (legacy == 1) {
-                presence = CBM_VERSION_COHORT_DAEMON_UNCOORDINATED;
-            } else {
-                presence = CBM_VERSION_COHORT_DAEMON_UNSAFE;
-            }
-#else
             cbm_daemon_ipc_startup_lock_t *startup = NULL;
             int startup_status = cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup);
             if (startup_status == 0) {
@@ -982,7 +952,6 @@ cbm_version_cohort_daemon_presence_t cbm_version_cohort_daemon_presence(
                 }
             }
             version_cohort_startup_lock_release_complete(&startup);
-#endif
         } else if (lifetime == 1) {
             presence = version_cohort_active_daemon_presence(manager, NULL, NULL);
         }
