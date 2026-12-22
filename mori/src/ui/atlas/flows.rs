@@ -88,6 +88,8 @@ fn lock() -> MutexGuard<'static, Cache> {
         // A panic mid-build may leave a partial graph: start over.
         let mut cache = poisoned.into_inner();
         *cache = Cache::default();
+        // Without this every later lock() would see poison and rebuild.
+        CACHE.clear_poison();
         cache
     })
 }
@@ -900,6 +902,18 @@ unsafe extern "C" fn cbm_atlas_impact_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_keeps_data_after_recovering_from_a_panic() {
+        let _ = std::thread::spawn(|| {
+            let _cache = lock();
+            panic!("poison the cache lock");
+        })
+        .join();
+        lock().key = b"project|stamp".to_vec();
+        assert_eq!(lock().key, b"project|stamp");
+        assert!(!CACHE.is_poisoned());
+    }
 
     #[test]
     fn entry_names_and_display_names() {
