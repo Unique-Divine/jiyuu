@@ -66,4 +66,9 @@ int cbm_daemon_frontend_mcp_run(cbm_daemon_runtime_client_t *client,
                                 const cbm_daemon_frontend_session_config_t *session, FILE *in,
                                 FILE *out);
 
+/* daemon/ipc/frontend_queue/ declares the same layouts in Rust. */
+_Static_assert(sizeof(cbm_daemon_frontend_session_config_t) == 80, "session config layout");
+_Static_assert(sizeof(cbm_jsonrpc_request_t) == 48, "JSON-RPC request layout");
+_Static_assert(sizeof(cbm_jsonrpc_response_t) == 40, "JSON-RPC response layout");
+
 #endif /* CBM_DAEMON_FRONTEND_H */

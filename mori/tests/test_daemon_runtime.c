@@ -43,6 +43,11 @@
 #include <spawn.h>
 #include <unistd.h>
 
+/* daemon/host/mod.rs declares the same layouts in Rust. */
+_Static_assert(sizeof(cbm_daemon_runtime_service_config_t) == 136, "service config layout");
+_Static_assert(sizeof(cbm_daemon_application_config_t) == 64, "application config layout");
+_Static_assert(sizeof(cbm_daemon_named_watch_t) == 24, "named watch layout");
+
 extern char **environ;
 
 enum {

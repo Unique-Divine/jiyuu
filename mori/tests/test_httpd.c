@@ -1448,6 +1448,178 @@ TEST(ui_server_standalone_rejects_writes) {
     PASS();
 }
 
+/* ── GET /api/layout ────────────────────────────────────────────────── */
+
+static bool layout_seed(const char *dir, const char *project, bool linked, bool missed) {
+    char path[1024], qn[128], shadow[256];
+    snprintf(path, sizeof(path), "%s/%s.db", dir, project);
+    cbm_store_t *s = cbm_store_open_path(path);
+    bool ok = s && cbm_store_upsert_project(s, project, "/tmp/layout") == CBM_STORE_OK;
+    int64_t ids[9] = {0};
+    for (int i = 0; ok && i < 9; i++) {
+        char name[32], file[64];
+        /* A lone continuation byte in "raw", valid UTF-8 elsewhere. */
+        snprintf(name, sizeof(name), strcmp(project, "raw") ? "\xC3\xA9%d\x01" : "bad\x80%d", i);
+        snprintf(file, sizeof(file), "src/%s/f%d.c", i < 5 ? "one" : "two", i % 5);
+        if (i == 8)
+            snprintf(qn, sizeof(qn), "__route__GET__/orders");
+        else
+            snprintf(qn, sizeof(qn), "%s.n%d", project, i);
+        cbm_node_t node = {.project = project,
+                           .label = i == 8 ? "Route" : "Function",
+                           .name = name,
+                           .qualified_name = qn,
+                           .file_path = file,
+                           .start_line = i};
+        ids[i] = cbm_store_upsert_node(s, &node);
+        ok = ids[i] > 0;
+    }
+    for (int i = 0; ok && i < 8; i++) {
+        cbm_edge_t edge = {.project = project,
+                           .source_id = ids[i],
+                           .target_id = ids[i < 5 ? (i + 1) % 5 : 5 + (i - 4) % 3],
+                           .type = "CALLS"};
+        ok = cbm_store_insert_edge(s, &edge) > 0;
+    }
+    static const char *targets[] = {"{\"target_project\":\"api\"}", "{\"target_project\":\"gone\"}",
+                                    "{\"target_project\":\"lone\"}"};
+    for (int i = 0; ok && linked && i < 3; i++) {
+        cbm_edge_t edge = {.project = project,
+                           .source_id = ids[i],
+                           .target_id = ids[8],
+                           .type = "CROSS_HTTP_CALLS",
+                           .properties_json = targets[i]};
+        ok = cbm_store_insert_edge(s, &edge) > 0;
+    }
+    if (ok && missed) {
+        cbm_store_coverage_shadow_project(shadow, sizeof(shadow), project);
+        ok = cbm_store_upsert_project(s, shadow, "/tmp/layout") == CBM_STORE_OK;
+        for (int i = 0; ok && i < 2; i++) {
+            snprintf(qn, sizeof(qn), "%s.m%d", shadow, i);
+            cbm_node_t node = {.project = shadow,
+                               .label = i ? "File" : "Folder",
+                               .name = "gen\xC3\xA9.sql",
+                               .qualified_name = qn,
+                               .file_path = i ? "src/gen.sql" : "src"};
+            ids[i] = cbm_store_upsert_node(s, &node);
+            ok = ids[i] > 0;
+        }
+        cbm_edge_t edge = {
+            .project = shadow, .source_id = ids[0], .target_id = ids[1], .type = "CONTAINS_FILE"};
+        ok = ok && cbm_store_insert_edge(s, &edge) > 0;
+    }
+    cbm_store_close(s);
+    return ok;
+}
+
+/* Status and body of every branch of the route, recorded from the C handler.
+ * A body is given whole, or as its SHA-256 when it holds a layout. */
+TEST(ui_layout_route_replies_are_pinned) {
+    static const struct {
+        const char *query;
+        int status;
+        const char *body;
+    } cases[] = {
+        {"", 400, "{\"error\":\"missing project parameter\"}"},
+        {"?project=", 400, "{\"error\":\"missing project parameter\"}"},
+        {"?project=web%zz", 400, "{\"error\":\"missing project parameter\"}"},
+        {"?project=../web", 404, "{\"error\":\"project not found\"}"},
+        {"?project=none&scope=region:-1", 404, "{\"error\":\"project not found\"}"},
+        {"?project=broken", 200,
+         "{\"nodes\":[],\"edges\":[],\"total_nodes\":0,\"cross_repo\":{\"status\":\"never_run\"},"
+         "\"linked_projects\":[]}"},
+        {"?project=web&scope=region:-1", 400, "{\"error\":\"invalid scope\"}"},
+        {"?project=web&scope=region:-1&graph=missed", 400, "{\"error\":\"invalid scope\"}"},
+        {"?project=web&scope=region:99", 404, "{\"error\":\"unknown region\"}"},
+        {"?project=raw&level=regions", 500, "{\"error\":\"region computation failed\"}"},
+        {"?project=raw&scope=region:0", 404, "{\"error\":\"unknown region\"}"},
+        {"?project=raw", 200, "f750eab7bbdcade5cc74b96b7cf928e2283d2ec618785679bf677b9246586849"},
+        {"?project=web", 200, "cb16cda8f64cc63b3df284ea22f530d102fc9d155c86e6ea7c0023128ae0dfa1"},
+        {"?project=web&max_nodes=4x", 200,
+         "04bbed64d7bfa03c0ec00805ba12468131fa5d93707e71004f392a48febde98f"},
+        {"?project=web&max_nodes=-4", 200,
+         "cb16cda8f64cc63b3df284ea22f530d102fc9d155c86e6ea7c0023128ae0dfa1"},
+        {"?project=web&max_nodes=4294967298", 200,
+         "b0ce99b73dfd5910dd04a0b37440ef607fc631067f606e0599b80db179b22e24"},
+        {"?project=web&graph=missed", 200,
+         "1754485becc42642a97f65ee4c439aef75e6e13dbac24b5ed5463904a6b3696d"},
+        {"?project=web&graph=other&level=nodes&scope=folder:1", 200,
+         "cb16cda8f64cc63b3df284ea22f530d102fc9d155c86e6ea7c0023128ae0dfa1"},
+        {"?project=web&level=regions&scope=region:-1", 200,
+         "0645858cce7aa526cbd6e5f9cc2fa92fa790ccf0448db62263b85121a9701b8d"},
+        {"?project=web&level=regions&graph=missed", 200,
+         "1754485becc42642a97f65ee4c439aef75e6e13dbac24b5ed5463904a6b3696d"},
+        {"?project=web&scope=region:0", 200,
+         "47a525988dd2dc3f8acb8c2d44a0c3937acb3530426b840d448c2e5edbdb4d8e"},
+        {"?project=web&scope=region:1x&max_nodes=2", 200,
+         "ff9f1756e3c6c124fcf9395e5638d03c60add5b55aecc29f7029b533bc2b2447"},
+        {"?project=web&scope=region:&graph=missed", 200,
+         "1754485becc42642a97f65ee4c439aef75e6e13dbac24b5ed5463904a6b3696d"},
+        {"?project=lone", 200, "1f29106e024469cc2d5b6ba69aa47fe85e54fd0298945b7e02cca6a76704f5c8"},
+        {"?project=lone&graph=missed", 200,
+         "1de4ecfcfdae52f7c0d13c66206c414c0251a01f77d521c471ceeeceaeb96b68"},
+        {"?project=api&graph=missed", 200, "{\"nodes\":[],\"edges\":[],\"total_nodes\":0}"},
+    };
+    char tmpl[256] = "/tmp/cbm_layout_XXXXXX";
+    char *dir = cbm_mkdtemp(tmpl);
+    ASSERT_NOT_NULL(dir);
+    ASSERT_TRUE(layout_seed(dir, "web", true, true));
+    ASSERT_TRUE(layout_seed(dir, "api", false, false));
+    ASSERT_TRUE(layout_seed(dir, "lone", false, true));
+    ASSERT_TRUE(layout_seed(dir, "raw", false, false));
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/broken.db", dir);
+    ASSERT_EQ(th_write_file(path, "not a database"), 0);
+
+    const char *previous = getenv("CBM_CACHE_DIR");
+    char *saved = previous ? strdup(previous) : NULL;
+    cbm_setenv("CBM_CACHE_DIR", dir, 1);
+    cbm_layout_regions_cache_clear();
+    size_t capacity = 65536;
+    char *response = malloc(capacity);
+    ASSERT_NOT_NULL(response);
+    int failures = 0;
+    for (int read_only = 0; read_only < 2; read_only++) {
+        th_server_t server = {
+            .srv = read_only ? cbm_http_server_new_read_only(0) : cbm_http_server_new(0),
+        };
+        ASSERT_NOT_NULL(server.srv);
+        ASSERT_EQ(th_server_thread_start(&server.tid, server.srv), 0);
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char request[512], hex[CBM_SHA256_HEX_LEN + 1] = "";
+            snprintf(request, sizeof(request), "GET /api/layout%s HTTP/1.1\r\n\r\n",
+                     cases[i].query);
+            int length = th_http(cbm_http_server_port(server.srv), request, response, capacity);
+            const char *body = length > 0 ? strstr(response, "\r\n\r\n") : NULL;
+            body = body ? body + 4 : "";
+            bool whole = cases[i].body[0] == '{';
+#if !defined(__x86_64__) || !defined(__GLIBC__)
+            /* Layout bytes are from x86-64 glibc; elsewhere check the status. */
+            if (!whole && th_status(response) == cases[i].status)
+                continue;
+#endif
+            cbm_sha256_hex(body, strlen(body), hex);
+            if (th_status(response) != cases[i].status ||
+                strcmp(whole ? body : hex, cases[i].body) != 0) {
+                fprintf(stderr, "GET /api/layout%s: got %d \"%s\"\n", cases[i].query,
+                        th_status(response), strlen(body) < 200 ? body : hex);
+                failures++;
+            }
+        }
+        th_server_stop(&server);
+    }
+    free(response);
+    cbm_layout_regions_cache_clear();
+    if (saved)
+        cbm_setenv("CBM_CACHE_DIR", saved, 1);
+    else
+        cbm_unsetenv("CBM_CACHE_DIR");
+    free(saved);
+    th_rmtree(dir);
+    ASSERT_EQ(failures, 0);
+    PASS();
+}
+
 TEST(ui_server_standalone_serves_project_readers) {
     const char *project = "standalone";
     ui_delete_fixture_t fx;
@@ -4708,6 +4880,7 @@ SUITE(httpd) {
     RUN_TEST(xrepo_links_page_cap_and_not_found);
     RUN_TEST(xrepo_summary_names_unreadable_project_databases);
     RUN_TEST(xrepo_summary_caps_projects_after_sorting);
+    RUN_TEST(ui_layout_route_replies_are_pinned);
     RUN_TEST(ui_server_configuration_is_atomic_and_origin_protected);
     RUN_TEST(ui_server_browse_non_ascii_directory);
     RUN_TEST(ui_server_browse_wide_dir_no_overflow);

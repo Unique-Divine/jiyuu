@@ -16,6 +16,7 @@
 #include "foundation/subprocess.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
+#include "foundation/sha256.h"
 
 #include <sqlite3/sqlite3.h>
 #include <yyjson/yyjson.h>
@@ -1026,7 +1027,7 @@ TEST(layout_dead_code_classification) {
  * cell around them shrinks but never separates them, so one octree cell is
  * calloc'd per level until the process dies (stack overflow) or freezes the
  * machine allocating (the 34GB-swap reports). Fixed by the depth/half-size
- * floor in src/ui/layout3d.c (OCTREE_MAX_DEPTH / OCTREE_MIN_HALF).
+ * floor in src/ui/layout.rs (OCTREE_MAX_DEPTH / OCTREE_MIN_HALF).
  *
  * Coincident positions are reachable through the public layout API: layout3d
  * anchors each node by fnv1a(file cluster key) and jitters it with a PRNG
@@ -1149,6 +1150,141 @@ TEST(layout_coincident_nodes_bounded) {
     ASSERT_FALSE(WIFSIGNALED(status));
     ASSERT_TRUE(WIFEXITED(status));
     ASSERT_EQ(WEXITSTATUS(status), 0);
+    PASS();
+#endif
+}
+
+/* ── Pinned layout output ─────────────────────────────────────── */
+
+#if defined(__x86_64__) && defined(__GLIBC__)
+/* A repeatable graph with every label, flag and edge type the layout reads. */
+static cbm_store_t *layout_pin_fixture(int count) {
+    static const char *labels[] = {
+        "Function", "Method", "Function", "Class",   "File",   "Function",  "Module",  "Route",
+        "Struct",   "Folder", "Function", "Package", "Method", "Interface", "Section", "Project"};
+    static const char *types[] = {"CALLS", "CALLS", "CALLS",          "IMPORTS",
+                                  "USAGE", "CALLS", "CALL_REFERENCE", "DEFINES"};
+    static const char *props[] = {"{}",
+                                  "{\"is_entry_point\":true}",
+                                  "{\"is_exported\":1}",
+                                  "{\"is_test\":\"true\"}",
+                                  "{\"route_path\":\"/x\"}",
+                                  "{\"is_exported\":\"0\",\"is_test\":0.0}",
+                                  "{\"is_entry_point\":\"false\"}"};
+    cbm_store_t *store = cbm_store_open_memory();
+    int64_t *ids = calloc((size_t)count, sizeof(*ids));
+    if (!store || !ids || cbm_store_upsert_project(store, "pin", "/tmp/pin") != CBM_STORE_OK)
+        goto fail;
+    uint32_t seed = 7;
+    for (int i = 0; i < count; i++) {
+        seed = seed * 1103515245u + 12345u;
+        int group = i / 24;
+        char name[64], qn[96], path[128];
+        snprintf(name, sizeof(name), i % 11 ? "sym_%d" : "caf\xC3\xA9\t\"%d\"", i);
+        snprintf(qn, sizeof(qn), "pin.g%d.sym_%d", group, i);
+        switch ((seed >> 16) % 6) {
+        case 0:
+            snprintf(path, sizeof(path), "top%d.c", i % 5);
+            break;
+        case 1:
+            snprintf(path, sizeof(path), "tests/g%d/case%d.c", group, i % 4);
+            break;
+        default:
+            snprintf(path, sizeof(path), "src/g%d/deep/er/f%d.c", group, i % 7);
+        }
+        cbm_node_t node = {.project = "pin",
+                           .label = labels[(seed >> 18) % 16],
+                           .name = name,
+                           .qualified_name = qn,
+                           .file_path = path,
+                           .start_line = i % 9,
+                           .end_line = i % 9 ? i % 9 + 12 : 0,
+                           .properties_json = props[(seed >> 21) % 7]};
+        ids[i] = cbm_store_upsert_node(store, &node);
+        if (ids[i] <= 0)
+            goto fail;
+    }
+    for (int i = 0; i < count * 3; i++) {
+        seed = seed * 1103515245u + 12345u;
+        int from = (int)((seed >> 8) % (uint32_t)count);
+        int to = (seed >> 28) ? from / 24 * 24 + (int)((seed >> 4) % 24)
+                              : (int)((seed >> 12) % (uint32_t)count);
+        cbm_edge_t edge = {.project = "pin",
+                           .source_id = ids[from],
+                           .target_id = ids[to < count ? to : from],
+                           .type = i % 17 ? types[(seed >> 25) % 8] : "HANDLES"};
+        if (cbm_store_insert_edge(store, &edge) <= 0)
+            goto fail;
+    }
+    free(ids);
+    return store;
+fail:
+    free(ids);
+    cbm_store_close(store);
+    return NULL;
+}
+
+static bool layout_pin_matches(const char *what, int count, const char *json,
+                               const char *expected) {
+    char hex[CBM_SHA256_HEX_LEN + 1] = "";
+    if (json)
+        cbm_sha256_hex(json, strlen(json), hex);
+    if (strcmp(hex, expected) == 0)
+        return true;
+    fprintf(stderr, "%s of %d nodes: got \"%s\"\n", what, count, hex);
+    return false;
+}
+#endif
+
+/* SHA-256 of each JSON document as the C layout engine wrote it. Every float,
+ * tie break and escape is in there. Other platforms may round libm results or
+ * fuse multiply-adds differently. */
+TEST(layout_output_bytes_are_pinned) {
+#if !defined(__x86_64__) || !defined(__GLIBC__)
+    SKIP_PLATFORM("the recorded bytes are from x86-64 glibc");
+#else
+    static const struct {
+        int count;
+        const char *layout, *regions, *scoped;
+    } pins[] = {
+        {12, "b0f0b07103dcd5b4036d2339c072c212a6f902dde44f6f9fb2810b4c2af3ba4f",
+         "3a364e3510d4b98015d4991ba21f329c099939ce886a43226182a08272e1f73e",
+         "de27b342af66d2fa13ef3e42d897e986ae4f21af41746702bd12d1e12ebb7aa8"},
+        {300, "c2f79884f7a19e7a8d2b2bd95b4f6c602a826152013323b9643ce2af03ed93bf",
+         "a56037fc496c0f148608dd1dfed1a2d7c45da97199fb2642026d756277897ef5",
+         "fdcedb01212a35305f3867b7911b34d061780ae9361f1d52c21b38655d6a7a1c"},
+        {2500, "e56de760e7b98c7e8ce90b7c8cc5dd2f6a401011c092ccf185ba35efe1c6b303",
+         "6c1aa248cd969951d22ec319c74a6b37655c2b6cda4a174e12b5a7507c712a3a",
+         "df3559c2de7c59aa7d11da4de63e0097fc0b55280d97cc24dcb54538e41d21c0"},
+    };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        int count = pins[i].count;
+        cbm_store_t *store = layout_pin_fixture(count);
+        ASSERT_NOT_NULL(store);
+        cbm_layout_result_t *layout =
+            cbm_layout_compute(store, "pin", CBM_LAYOUT_OVERVIEW, NULL, 0, count - 2);
+        ASSERT_NOT_NULL(layout);
+        char *json = cbm_layout_to_json(layout);
+        ok = layout_pin_matches("layout", count, json, pins[i].layout) && ok;
+        cbm_layout_free_json(json);
+        cbm_layout_free(layout);
+
+        cbm_layout_regions_cache_clear();
+        json = cbm_layout_regions_json(store, "pin");
+        ok = layout_pin_matches("regions", count, json, pins[i].regions) && ok;
+        cbm_free(CBM_MEM_CLASS_OTHER, json);
+
+        layout = cbm_layout_compute_region(store, "pin", 0, 40);
+        ASSERT_NOT_NULL(layout);
+        json = cbm_layout_to_json(layout);
+        ok = layout_pin_matches("region 0", count, json, pins[i].scoped) && ok;
+        cbm_layout_free_json(json);
+        cbm_layout_free(layout);
+        cbm_store_close(store);
+    }
+    cbm_layout_regions_cache_clear();
+    ASSERT_TRUE(ok);
     PASS();
 #endif
 }
@@ -2990,6 +3126,7 @@ SUITE(ui) {
     RUN_TEST(layout_null_inputs);
     RUN_TEST(layout_dead_code_classification);
     RUN_TEST(layout_coincident_nodes_bounded);
+    RUN_TEST(layout_output_bytes_are_pinned);
 
     /* CBM Atlas region level */
     RUN_TEST(layout_regions_two_communities);

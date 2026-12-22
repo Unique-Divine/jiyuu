@@ -480,9 +480,6 @@ ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
     src/daemon/runtime.c \
     src/daemon/application.c \
-    src/daemon/frontend.c \
-    src/daemon/host.c \
-    src/daemon/bootstrap.c \
     src/daemon/ipc.c
 endif
 
@@ -579,12 +576,9 @@ GIT_SRCS = src/git/git_context.c
 # UI module (graph visualization)
 UI_SRCS = \
     src/ui/http_server.c \
-    src/ui/http_handlers_layout.c \
     src/ui/http_handlers_atlas.c \
     src/ui/http_handlers_source.c \
     src/ui/atlas_repository.c \
-    src/ui/layout3d.c \
-    src/ui/layout_regions.c \
     src/ui/atlas_api.c \
     src/ui/atlas_flows.c \
     src/ui/atlas_handout.c \

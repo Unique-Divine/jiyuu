@@ -518,7 +518,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         10000000.0,
         None,
-        "src/ui/layout3d.c",
+        "src/ui/layout.rs",
     ),
     env(
         "CBM_UI_LOG_ROTATE_BYTES",
@@ -650,7 +650,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_RUNTIME_DIR",
         "Runtime directory",
         "Bootstrap location of local daemon coordination. Configure in the launch environment.",
-        "src/daemon/bootstrap.c",
+        "src/daemon/bootstrap/mod.rs",
     ),
     reference(
         "CBM_ALLOWED_ROOT",
