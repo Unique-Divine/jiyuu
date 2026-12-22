@@ -957,6 +957,57 @@ fn indexing_names_a_daemon_whose_binary_is_gone() {
     }
 }
 
+/// An upgrade removed the binary of an open session, and its daemon is gone.
+/// The next request needs a new daemon, which that session cannot start.
+#[test]
+fn session_whose_binary_is_gone_fails_at_once() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let scratch = Scratch::new("lost");
+    let old = scratch.0.join("mori");
+    fs::copy(MORI, &old).unwrap();
+    let mut session = command_in(&old, &scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = session.stdin.take().unwrap();
+    let mut replies = BufReader::new(session.stdout.take().unwrap());
+    let mut reply = String::new();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize"}}"#)
+        .unwrap();
+    replies.read_line(&mut reply).unwrap();
+    assert!(reply.contains("result"), "{reply}");
+
+    fs::remove_file(&old).unwrap();
+    let status = run_in(Path::new(MORI), &scratch, &["daemon", "status"]);
+    let status = String::from_utf8(status.stdout).unwrap();
+    let daemon: libc::pid_t = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid: "))
+        .and_then(|pid| pid.parse().ok())
+        .expect("daemon pid");
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGTERM) }, 0);
+    while unsafe { libc::kill(daemon, 0) } == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked = std::time::Instant::now();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#)
+        .unwrap();
+    // A closed input would end the session before it needs a daemon.
+    session.wait().unwrap();
+    let waited = asked.elapsed();
+    drop(input);
+    let output = session.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(waited.as_secs() < 10, "{waited:?}: {stderr}");
+    assert!(!output.status.success(), "{output:?}");
+    let reason = "its own binary was removed";
+    assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot

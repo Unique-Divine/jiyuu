@@ -471,7 +471,8 @@ impl Drop for StartupLock<'_> {
 
 enum Outcome {
     Probe(c_int),
-    /// The daemon recorded why it could not start, and the result has the text.
+    /// The daemon could not start for a known reason, and the result has the
+    /// text.
     StartFailed,
 }
 
@@ -566,6 +567,23 @@ impl Attempt<'_> {
         }
     }
 
+    /// An upgrade or uninstall can remove the binary of an open session.
+    fn launch_failed(&mut self) -> Outcome {
+        // SAFETY: The validated config lends a nonempty executable path.
+        let path = unsafe { CStr::from_ptr(self.calls.config.executable_path) }
+            .to_string_lossy();
+        if !matches!(std::fs::exists(&*path), Ok(false)) {
+            return Outcome::Probe(PROBE_ERROR);
+        }
+        let message = format!(
+            "this Mori process cannot start a daemon because its own binary \
+             was removed or replaced, usually by an upgrade or uninstall. \
+             Restart the session with an installed Mori. Missing file: {path}"
+        );
+        put(&mut self.result.message, message.as_bytes());
+        Outcome::StartFailed
+    }
+
     /// Wait for a daemon, launching one when the endpoint is free. A
     /// generation that goes away during the wait can be replaced, and the
     /// lock and second probe keep two clients from both replacing it.
@@ -605,7 +623,7 @@ impl Attempt<'_> {
                 return Outcome::StartFailed;
             }
             if !self.launch(&lock) {
-                return Outcome::Probe(PROBE_ERROR);
+                return self.launch_failed();
             }
             self.result.daemon_spawned = true;
 

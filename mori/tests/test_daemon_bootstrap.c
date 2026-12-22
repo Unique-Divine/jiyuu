@@ -1049,7 +1049,7 @@ TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
         .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
         .endpoint = fixture.endpoint,
         .identity = &identity,
-        .executable_path = "/tmp/cbm",
+        .executable_path = "/bin/sh",
         .connect_timeout_ms = 1,
         .startup_timeout_ms = BOOTSTRAP_TEST_SHORT_TIMEOUT_MS,
     };

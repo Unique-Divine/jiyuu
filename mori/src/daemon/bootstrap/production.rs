@@ -174,6 +174,11 @@ unsafe extern "C" fn spawn(_context: Native, spec: *const LaunchSpec) -> bool {
     let Some(spec) = (unsafe { detached_spec(spec) }) else {
         return false;
     };
+    // The children cannot report a failed exec, so look before the fork.
+    // SAFETY: The spec lends a C string.
+    if unsafe { libc::access(spec.executable_path, libc::X_OK) } != 0 {
+        return false;
+    }
     // SAFETY: Another thread may hold any lock at fork, so both children make
     // only system calls on memory that is already set up. They never return.
     let child = unsafe {
