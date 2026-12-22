@@ -583,17 +583,12 @@ UI_SRCS = \
     src/ui/http_handlers_logs.c \
     src/ui/http_handlers_layout.c \
     src/ui/http_handlers_atlas.c \
-    src/ui/http_handlers_source.c \
     src/ui/activity.c \
     src/ui/atlas_repository.c \
     src/ui/layout3d.c \
     src/ui/layout_regions.c \
     src/ui/atlas_api.c \
     src/ui/atlas_flows.c \
-    src/ui/atlas_handout.c \
-    src/ui/atlas_why.c \
-    src/ui/atlas_metrics.c \
-    src/ui/atlas_impact.c \
     src/ui/embedded_stub.c
 
 # mimalloc (vendored, global allocator override)

@@ -61,6 +61,16 @@ impl<'a> Query<'a> {
             .and_then(|value| decode(value, max))
     }
 
+    /// The first `key` for a C handler that ignores the reader's result: the
+    /// bytes decoded before a malformed `%`, and empty text when the value is
+    /// missing or longer than `max`.
+    pub(super) fn lossy_text(self, key: &[u8], max: usize) -> CString {
+        self.raw_values(key)
+            .next()
+            .and_then(|value| CString::new(decode_prefix(value, max).0).ok())
+            .unwrap_or_default()
+    }
+
     /// `text` read with `strtoll`, which accepts a decimal prefix and gives
     /// 0 when there is none. Cast to `i32` where the C handler used `atoi`.
     pub(super) fn number(self, key: &[u8], max: usize) -> Option<i64> {
@@ -76,27 +86,36 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// Decode `+` and `%XX`. Rejects an empty result, a NUL byte and a value
 /// over `max` bytes.
-pub(super) fn decode(mut value: &[u8], max: usize) -> Option<CString> {
+pub(super) fn decode(value: &[u8], max: usize) -> Option<CString> {
+    let (decoded, complete) = decode_prefix(value, max);
+    (complete && !decoded.is_empty())
+        .then(|| CString::new(decoded).ok())
+        .flatten()
+}
+
+/// The bytes before a malformed `%` or an encoded NUL, and whether they are
+/// the whole value. Nothing of a value over `max` bytes is kept.
+fn decode_prefix(mut value: &[u8], max: usize) -> (Vec<u8>, bool) {
     let mut decoded = Vec::new();
     while let [byte, rest @ ..] = value {
-        if decoded.len() == max {
-            return None;
-        }
-        let (decoded_byte, tail) = match (byte, rest) {
-            (b'%', [high, low, tail @ ..]) => {
-                (hex(*high)? * 16 + hex(*low)?, tail)
-            }
-            (b'%', _) => return None,
+        let (byte, tail) = match (byte, rest) {
+            (b'%', [high, low, tail @ ..]) => match (hex(*high), hex(*low)) {
+                (Some(high), Some(low)) if (high, low) != (0, 0) => {
+                    (high * 16 + low, tail)
+                }
+                _ => return (decoded, false),
+            },
+            (b'%', _) => return (decoded, false),
             (b'+', _) => (b' ', rest),
             _ => (*byte, rest),
         };
-        decoded.push(decoded_byte);
+        if decoded.len() == max {
+            return (Vec::new(), false);
+        }
+        decoded.push(byte);
         value = tail;
     }
-    if decoded.is_empty() {
-        return None;
-    }
-    CString::new(decoded).ok()
+    (decoded, true)
 }
 
 pub(super) fn valid_project(name: &CStr) -> bool {
@@ -127,6 +146,11 @@ impl QueryStore {
             return Err(PROJECT_NOT_FOUND);
         }
         Self::open(&path).ok_or(CANNOT_OPEN_STORE)
+    }
+
+    /// The open store, for a producer that takes the C handle.
+    pub(super) fn raw(&self) -> *mut c_void {
+        self.0.as_ptr()
     }
 
     /// Run `read` in one transaction on the store's connection.
@@ -255,6 +279,25 @@ mod tests {
         assert_eq!(text("key=1234", 4).as_deref(), Some("1234"));
         assert_eq!(text("key=12345", 4), None);
         assert_eq!(text("key=%31%32%33%34", 4).as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn lossy_text_keeps_what_the_c_reader_left_in_the_buffer() {
+        for (query, expected) in [
+            ("key=src%zz", "src"),
+            ("key=src%2", "src"),
+            ("key=src%00x", "src"),
+            ("key=%zz&key=y", ""),
+            ("key=12345678", "12345678"),
+            ("key=123456789", ""),
+            // A bad escape right after a full buffer comes before the length.
+            ("key=12345678%zz", "12345678"),
+            ("key&key=y", ""),
+            ("", ""),
+        ] {
+            let text = Query(query.as_bytes()).lossy_text(b"key", 8);
+            assert_eq!(text.to_str().unwrap(), expected, "{query}");
+        }
     }
 
     #[test]

@@ -255,6 +255,26 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas.rs"]
+mod ui_atlas;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_handout.rs"]
+mod ui_atlas_handout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_impact.rs"]
+mod ui_atlas_impact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_metrics.rs"]
+mod ui_atlas_metrics;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_why.rs"]
+mod ui_atlas_why;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
 mod ui_handler;
 
@@ -265,6 +285,10 @@ mod ui_http_host;
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_transport.rs"]
 mod ui_http_transport;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/source_routes.rs"]
+mod ui_source_routes;
 
 #[cfg(all(feature = "c-backend", test, unix))]
 #[path = "ui/source_routes_test.rs"]
