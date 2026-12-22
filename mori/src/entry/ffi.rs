@@ -325,6 +325,7 @@ unsafe extern "C" {
     ) -> bool;
 }
 
+/// `err` is NULL when the failure is already on stderr.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_report_client_failure(
     role: crate::startup::ProcessRole,
@@ -332,10 +333,10 @@ unsafe extern "C" fn cbm_rust_report_client_failure(
     out: *mut libc::FILE,
     err: *mut libc::FILE,
 ) {
-    if detail.is_null() || out.is_null() || err.is_null() {
+    if detail.is_null() || out.is_null() {
         return;
     }
-    // SAFETY: C passes an initialized failure string and open streams.
+    // SAFETY: the caller passes an initialized failure string and open streams.
     let detail = unsafe { CStr::from_ptr(detail) }.to_bytes();
     // SAFETY: the role comes from the native process role classifier.
     if unsafe { cbm_daemon_process_role_requires_client(role) } {
@@ -345,7 +346,9 @@ unsafe extern "C" fn cbm_rust_report_client_failure(
         let _ = out.write_all(b"\"}}\n");
         let _ = out.flush();
     }
-    path_message(Stream(err), b"mori: ", detail);
+    if !err.is_null() {
+        path_message(Stream(err), b"mori: ", detail);
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -260,6 +260,12 @@ impl Frontend {
         };
         if status != 2 || result.client.is_null() {
             let message = c_bytes(&result.message);
+            // Bootstrap has already printed a failure that it explains.
+            let err = if message.is_empty() {
+                self.err.0
+            } else {
+                ptr::null_mut()
+            };
             let message = if message.is_empty() {
                 b"CBM daemon connection failed before the session was established".as_slice()
             } else {
@@ -280,7 +286,7 @@ impl Frontend {
                     ProcessRole::McpClient,
                     detail.as_ptr().cast(),
                     self.out.0,
-                    self.err.0,
+                    err,
                 )
             };
             self.cleanup();

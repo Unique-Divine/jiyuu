@@ -899,27 +899,33 @@ fn mcp_method_dispatch_matches_c() {
 /// A daemon serves one cache directory. The refusal also covers a daemon that
 /// speaks another protocol, which one build cannot play against itself.
 #[test]
-fn cli_prints_a_daemon_refusal_once() {
+fn clients_print_a_daemon_refusal_once() {
     let mori = Path::new(MORI);
     let scratch = Scratch::new("refusal");
     let start = run_in(mori, &scratch, &["daemon", "start"]);
     assert!(start.status.success(), "{start:?}");
     let other = Scratch::new("refusal-other");
-    let refused = command_in(mori, &scratch)
-        .env("CBM_CACHE_DIR", other.0.join("cache"))
-        .args(["cli", "list_projects"])
-        .output()
-        .unwrap();
+    let refused = [&["cli", "list_projects"][..], &[]].map(|args| {
+        command_in(mori, &scratch)
+            .env("CBM_CACHE_DIR", other.0.join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    });
     let stop = run_in(mori, &scratch, &["daemon", "stop"]);
     assert!(stop.status.success(), "{stop:?}");
 
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(
-        stderr.matches("uses a different cache directory").count(),
-        1,
-        "{stderr}"
-    );
+    let refusal = "uses a different cache directory";
+    for output in &refused {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches(refusal).count(), 1, "{stderr}");
+    }
+    let reply: serde_json::Value =
+        serde_json::from_slice(&refused[1].stdout).unwrap();
+    assert_eq!(reply["error"]["code"], -32001);
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains(refusal), "{message}");
 }
 
 /// An upgrade can remove the version a daemon runs from. The daemon keeps
