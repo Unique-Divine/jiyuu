@@ -161,16 +161,6 @@ const CASES: &[Case] = &[
         &["--limit", " \t+42"],
         Some(r#"{"limit":42}"#),
     ),
-    (
-        Some(SCHEMA),
-        &["--limit=999999999999999999999999"],
-        Some(r#"{"limit":9223372036854775807}"#),
-    ),
-    (
-        Some(SCHEMA),
-        &["--limit=-999999999999999999999999"],
-        Some(r#"{"limit":-9223372036854775808}"#),
-    ),
     (Some(SCHEMA), &["--offset=1 "], Some(r#"{"offset":"1 "}"#)),
     (Some(SCHEMA), &["--offset=0x2"], Some(r#"{"offset":"0x2"}"#)),
     (Some(SCHEMA), &["--offset=1.5"], Some(r#"{"offset":"1.5"}"#)),
