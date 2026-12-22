@@ -120,7 +120,7 @@ void cbm_atlas_impact_analysis_cancel(void);
  * `json` (allocated in OTHER) and returns it (or a replacement in OTHER). */
 char *cbm_atlas_attach_observed(cbm_store_t *store, const char *project, char *json);
 
-/* ── Region lookups (layout_regions.c) ────────────────────────────
+/* ── Region lookups (layout_regions.rs) ───────────────────────────
  * Cache-backed; computing on first use. name_out (optional) receives a
  * copy the caller releases with cbm_free(CBM_MEM_CLASS_OTHER, ...).
  * Returns region id or -1. */

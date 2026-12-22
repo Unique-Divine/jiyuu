@@ -105,10 +105,6 @@ void mori_ui_config_reply(const char *version, const cbm_http_req_t *req,
 void mori_ui_runtime_config_reply(int port, const cbm_http_req_t *req, cbm_ui_http_reply_fn reply,
                                   void *context, int deadline_ms);
 
-/* ── http_handlers_layout.c ───────────────────────────────────── */
-
-void handle_layout(ui_response_t *c, const cbm_http_req_t *req);
-
 /* ── http_handlers_source.c ───────────────────────────────────── */
 
 void handle_atlas_metrics(ui_response_t *c, const cbm_http_req_t *req);
