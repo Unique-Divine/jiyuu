@@ -4165,6 +4165,824 @@ TEST(daemon_ipc_listen_failure_names_errno_and_path) {
     PASS();
 }
 
+/* Exact-behavior pins for the transport. Every expectation below was recorded
+ * from the C implementation. */
+
+enum { IPC_PIN_TEXT_CAP = 2048, IPC_PIN_FD_SCAN = 512 };
+
+static int ipc_pin_name_compare(const void *left, const void *right) {
+    return strcmp(left, right);
+}
+
+/* One "name links mode size" line per entry that belongs to the published
+ * socket, sorted, with the "cbm-<key>." prefix removed. Lock files and socket
+ * sizes are left out: neither is part of the publication. */
+static bool ipc_pin_publication_listing(char out[IPC_PIN_TEXT_CAP], const char *runtime_dir,
+                                        const char *key) {
+    char names[16][64];
+    size_t count = 0;
+    char prefix[64];
+    int prefix_length = snprintf(prefix, sizeof(prefix), "cbm-%s.", key);
+    DIR *directory = opendir(runtime_dir);
+    if (!directory) {
+        return false;
+    }
+    struct dirent *entry;
+    bool ok = true;
+    while (ok && (entry = readdir(directory)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ||
+            strstr(entry->d_name, ".lock")) {
+            continue;
+        }
+        ok = count < 16 && strncmp(entry->d_name, prefix, (size_t)prefix_length) == 0;
+        if (ok) {
+            (void)snprintf(names[count++], sizeof(names[0]), "%s", entry->d_name + prefix_length);
+        }
+    }
+    (void)closedir(directory);
+    qsort(names, count, sizeof(names[0]), ipc_pin_name_compare);
+    size_t used = 0;
+    out[0] = '\0';
+    for (size_t index = 0; ok && index < count; index++) {
+        char path[TEST_PATH_CAP];
+        struct stat status;
+        (void)snprintf(path, sizeof(path), "%s/%s%s", runtime_dir, prefix, names[index]);
+        ok = lstat(path, &status) == 0;
+        if (ok) {
+            used += (size_t)snprintf(out + used, IPC_PIN_TEXT_CAP - used, "%s %u %04o %ld\n",
+                                     names[index], (unsigned)status.st_nlink,
+                                     (unsigned)(status.st_mode & 07777),
+                                     S_ISREG(status.st_mode) ? (long)status.st_size : 0L);
+            ok = used < IPC_PIN_TEXT_CAP;
+        }
+    }
+    return ok;
+}
+
+/* The record on disk names the anchor's device, inode and ctime. A pending
+ * record is written before the stable link, which then changes the ctime. */
+static bool ipc_pin_record_matches(const char *path, const char *magic, const char *anchor_path,
+                                   const char *anchor_name, bool ctime_current) {
+    uint8_t record[105];
+    int fd = open(path, O_RDONLY);
+    ssize_t length = fd >= 0 ? read(fd, record, sizeof(record)) : -1;
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+    struct stat anchor;
+    if (length != 104 || lstat(anchor_path, &anchor) != 0) {
+        return false;
+    }
+#if defined(__APPLE__)
+    struct timespec changed = anchor.st_ctimespec;
+#else
+    struct timespec changed = anchor.st_ctim;
+#endif
+    uint8_t expected[104] = {0};
+    memcpy(expected, magic, 8);
+    uint64_t fields[3] = {(uint64_t)anchor.st_dev, (uint64_t)anchor.st_ino,
+                          (uint64_t)changed.tv_sec};
+    for (size_t field = 0; field < 3; field++) {
+        for (size_t byte = 0; byte < 8; byte++) {
+            expected[8 + field * 8 + byte] = (uint8_t)(fields[field] >> (8 * byte));
+        }
+    }
+    for (size_t byte = 0; byte < 4; byte++) {
+        expected[32 + byte] = (uint8_t)((uint32_t)changed.tv_nsec >> (8 * byte));
+    }
+    memcpy(expected + 40, anchor_name, strlen(anchor_name));
+    if (!ctime_current) {
+        memcpy(expected + 24, record + 24, 12);
+    }
+    return memcmp(record, expected, sizeof(expected)) == 0;
+}
+
+/* What a daemon killed at each publication step leaves on disk, and that the
+ * next starter's cleanup leaves nothing. */
+TEST(daemon_ipc_pin_crash_artifacts_at_every_publication_step) {
+    static const char key[] = "0a1b2c3d4e5f6071";
+    static const char anchor_name[] = "cbm-0a1b2c3d4e5f6071.anc";
+#define PIN_PENDING "sock.pending 1 0600 104\n"
+#define PIN_LINKED "anc 2 0600 0\nsock 2 0600 0\n"
+    static const struct {
+        cbm_daemon_ipc_posix_publication_stage_t stage;
+        const char *listing;
+    } cases[] = {
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_ANCHOR_DURABLE, "anc 1 0600 0\n"},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_PENDING_TEMP_SYNCED,
+         "anc 1 0600 0\nsock.pending.tmp 1 0600 104\n"},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_PENDING_RECORD_LINKED,
+         "anc 1 0600 0\nsock.pending 2 0600 104\nsock.pending.tmp 2 0600 104\n"},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_PENDING_DURABLE, "anc 1 0600 0\n" PIN_PENDING},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_STABLE_DURABLE, PIN_LINKED PIN_PENDING},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_MARKER_TEMP_SYNCED,
+         PIN_LINKED "sock.identity.tmp 1 0600 104\n" PIN_PENDING},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_MARKER_RECORD_LINKED,
+         PIN_LINKED "sock.identity 2 0600 104\nsock.identity.tmp 2 0600 104\n" PIN_PENDING},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_MARKER_DURABLE,
+         PIN_LINKED "sock.identity 1 0600 104\n" PIN_PENDING},
+        {CBM_DAEMON_IPC_POSIX_PUBLICATION_PENDING_REMOVED, PIN_LINKED "sock.identity 1 0600 104\n"},
+    };
+#undef PIN_PENDING
+#undef PIN_LINKED
+    for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+        char parent[TEST_PATH_CAP] = {0};
+        char runtime_dir[TEST_PATH_CAP] = {0};
+        char socket_path[TEST_PATH_CAP] = {0};
+        char anchor_path[TEST_PATH_CAP] = {0};
+        char record_path[TEST_PATH_CAP] = {0};
+        char listing[IPC_PIN_TEXT_CAP] = {0};
+        char cleaned[IPC_PIN_TEXT_CAP] = {0};
+        cbm_daemon_ipc_posix_publication_stage_t stage = cases[index].stage;
+        ASSERT_TRUE(ipc_test_parent_new(parent, "pin-stage"));
+        cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+        ASSERT_NOT_NULL(endpoint);
+        ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+        ipc_test_copy_path(socket_path, cbm_daemon_ipc_endpoint_address(endpoint));
+        ASSERT_TRUE(ipc_test_socket_anchor_path(anchor_path, runtime_dir, key));
+
+        cbm_daemon_ipc_posix_publication_hook_set_for_test(ipc_test_publication_crash_hook, &stage);
+        pid_t child = fork();
+        if (child == 0) {
+            _exit(cbm_daemon_ipc_listen(endpoint) ? 90 : 91);
+        }
+        cbm_daemon_ipc_posix_publication_hook_set_for_test(NULL, NULL);
+        int child_status = -1;
+        while (child > 0 && waitpid(child, &child_status, 0) < 0 && errno == EINTR) {}
+        ASSERT_TRUE(WIFEXITED(child_status));
+        ASSERT_EQ(WEXITSTATUS(child_status), 40 + (int)stage);
+
+        ASSERT_TRUE(ipc_pin_publication_listing(listing, runtime_dir, key));
+        ASSERT_STR_EQ(listing, cases[index].listing);
+        bool linked = strstr(listing, "sock 2") != NULL;
+        if (strstr(listing, "sock.pending ")) {
+            ASSERT_TRUE(ipc_test_socket_pending_path(record_path, socket_path));
+            ASSERT_TRUE(ipc_pin_record_matches(record_path, "CBMPEN\x01\x00", anchor_path,
+                                               anchor_name, !linked));
+        }
+        if (strstr(listing, "sock.identity ")) {
+            ASSERT_TRUE(ipc_test_socket_identity_path(record_path, socket_path));
+            ASSERT_TRUE(ipc_pin_record_matches(record_path, "CBMSOC\x02\x00", anchor_path,
+                                               anchor_name, true));
+        }
+
+        /* Nothing below connects: a dead daemon's socket is never probed. */
+        ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(endpoint), 0);
+        ASSERT_EQ(cbm_daemon_ipc_legacy_generation_probe(endpoint), linked ? 1 : 0);
+        cbm_daemon_ipc_startup_lock_t *startup = NULL;
+        ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
+        ASSERT_TRUE(cbm_daemon_ipc_startup_lock_prepare_handoff(startup));
+        ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+        ASSERT_TRUE(ipc_pin_publication_listing(cleaned, runtime_dir, key));
+        ASSERT_STR_EQ(cleaned, "");
+        cbm_daemon_ipc_endpoint_free(endpoint);
+        ipc_test_remove_tree(runtime_dir, parent);
+    }
+    PASS();
+}
+
+/* Each occupied name blocks a listener, is named in the failure, is left
+ * alone, and leaves the reservation with the caller. */
+TEST(daemon_ipc_pin_listen_names_the_occupied_artifact) {
+    static const char key[] = "0a1b2c3d4e5f6072";
+    static const char *const suffixes[] = {
+        "sock", "anc", "sock.identity", "sock.pending", "sock.identity.tmp", "sock.pending.tmp"};
+    char parent[TEST_PATH_CAP] = {0};
+    char runtime_dir[TEST_PATH_CAP] = {0};
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-occupied"));
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    ASSERT_NOT_NULL(endpoint);
+    ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+    cbm_daemon_ipc_lifetime_reservation_t *reservation = NULL;
+    cbm_daemon_ipc_listen_failure_t failure;
+
+    ASSERT_NULL(cbm_daemon_ipc_listen_reserved(endpoint, &reservation));
+    ASSERT_TRUE(cbm_daemon_ipc_listen_failure_detail(&failure));
+    ASSERT_STR_EQ(failure.stage, "reservation_validation");
+    ASSERT_EQ(failure.errno_value, 0);
+    ASSERT_STR_EQ(failure.path, "");
+
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, &reservation), 1);
+    cbm_daemon_ipc_lifetime_reservation_t *held = reservation;
+    for (size_t index = 0; index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
+        char path[TEST_PATH_CAP];
+        struct stat status;
+        (void)snprintf(path, sizeof(path), "%s/cbm-%s.%s", runtime_dir, key, suffixes[index]);
+        ASSERT_TRUE(ipc_test_write_byte(path, 0x31));
+        ASSERT_NULL(cbm_daemon_ipc_listen_reserved(endpoint, &reservation));
+        ASSERT_TRUE(cbm_daemon_ipc_listen_failure_detail(&failure));
+        ASSERT_STR_EQ(failure.stage, "namespace_validation");
+        ASSERT_EQ(failure.errno_value, EEXIST);
+        ASSERT_STR_EQ(failure.path, path);
+        ASSERT_TRUE(reservation == held);
+        ASSERT_EQ(lstat(path, &status), 0);
+        ASSERT_EQ(unlink(path), 0);
+    }
+    cbm_daemon_ipc_listener_t *listener = cbm_daemon_ipc_listen_reserved(endpoint, &reservation);
+    ASSERT_NOT_NULL(listener);
+    ASSERT_NULL(reservation);
+    ASSERT_FALSE(cbm_daemon_ipc_listen_failure_detail(&failure));
+    ASSERT_STR_EQ(failure.stage, "");
+    cbm_daemon_ipc_listener_close(listener);
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    ipc_test_remove_tree(runtime_dir, parent);
+    PASS();
+}
+
+/* The refusal text reaches the user through the CLI. */
+TEST(daemon_ipc_pin_private_directory_refusal_text) {
+    char parent[TEST_PATH_CAP] = {0};
+    char path[TEST_PATH_CAP];
+    char expected[IPC_PIN_TEXT_CAP];
+    struct stat status;
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-refusal"));
+
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure("/"));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), "/: no path components resolved");
+
+#if defined(__linux__)
+    /* The ACL calls on macOS leave their own errno behind. */
+    errno = 0;
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(""));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(),
+                  ": ancestry component validation failed (errno 0)");
+
+    /* A refused ".." reports the last component's EEXIST. */
+    (void)snprintf(path, sizeof(path), "%s/..", parent);
+    (void)snprintf(expected, sizeof(expected),
+                   "%s: ancestry component validation failed (errno %d)", path, EEXIST);
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(path));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), expected);
+
+    char file[TEST_PATH_CAP];
+    (void)snprintf(file, sizeof(file), "%s/file", parent);
+    ASSERT_TRUE(ipc_test_write_byte(file, 0x31));
+    (void)snprintf(expected, sizeof(expected),
+                   "%s: ancestry component validation failed (errno %d)", file, ENOTDIR);
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(file));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), expected);
+
+    if (geteuid() != 0) {
+        char locked[TEST_PATH_CAP];
+        (void)snprintf(locked, sizeof(locked), "%s/locked", parent);
+        ASSERT_EQ(mkdir(locked, 0500), 0);
+        (void)snprintf(path, sizeof(path), "%s/new", locked);
+        (void)snprintf(expected, sizeof(expected),
+                       "%s: ancestry component validation failed (errno %d)", path, EACCES);
+        ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(path));
+        ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), expected);
+        ASSERT_EQ(rmdir(locked), 0);
+    }
+#endif
+
+    char open_dir[TEST_PATH_CAP];
+    (void)snprintf(open_dir, sizeof(open_dir), "%s/open", parent);
+    ASSERT_EQ(mkdir(open_dir, 0700), 0);
+    ASSERT_EQ(chmod(open_dir, 0777), 0);
+    (void)snprintf(path, sizeof(path), "%s/child", open_dir);
+    (void)snprintf(expected, sizeof(expected),
+                   "%s: the directory CONTAINING 'child' is not a usable private-directory "
+                   "parent (it must be owned by you, not world-writable, and carry no "
+                   "allow-ACL). Check that containing directory, not 'child' itself",
+                   path);
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(path));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), expected);
+    ASSERT_TRUE(lstat(path, &status) != 0 && errno == ENOENT);
+
+    /* The text is cut at 383 bytes. */
+    char long_name[240];
+    memset(long_name, 'n', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    (void)snprintf(path, sizeof(path), "%s/%s", open_dir, long_name);
+    (void)snprintf(expected, sizeof(expected),
+                   "%s: the directory CONTAINING '%s' is not a usable private-directory parent",
+                   path, long_name);
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(path));
+    ASSERT_EQ(strlen(cbm_daemon_ipc_validation_detail()), 383);
+    ASSERT_EQ(strncmp(cbm_daemon_ipc_validation_detail(), expected, 383), 0);
+
+    /* The final directory is hardened, with every mode bit replaced, and
+     * success clears the text. Repeated and trailing slashes are accepted. */
+    (void)snprintf(path, sizeof(path), "%s//./open//", parent);
+    ASSERT_TRUE(cbm_daemon_ipc_private_directory_secure(path));
+    ASSERT_STR_EQ(cbm_daemon_ipc_validation_detail(), "");
+    ASSERT_EQ(stat(open_dir, &status), 0);
+    ASSERT_EQ((int)(status.st_mode & 07777), 0700);
+    th_cleanup(parent);
+    PASS();
+}
+
+static long ipc_pin_file_size(const char *path) {
+    struct stat status;
+    return lstat(path, &status) == 0 ? (long)status.st_size : -1L;
+}
+
+TEST(daemon_ipc_pin_private_log_rotation) {
+    char parent[TEST_PATH_CAP] = {0};
+    char log_path[TEST_PATH_CAP];
+    char rotated[TEST_PATH_CAP + 2];
+    char alias[TEST_PATH_CAP];
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-rotate"));
+    (void)snprintf(log_path, sizeof(log_path), "%s/d.log", parent);
+    (void)snprintf(rotated, sizeof(rotated), "%s.1", log_path);
+    (void)snprintf(alias, sizeof(alias), "%s/alias", parent);
+
+    static const char *const bad_names[] = {"", ".", "..", "a/b", "a\\b"};
+    for (size_t index = 0; index < sizeof(bad_names) / sizeof(bad_names[0]); index++) {
+        ASSERT_NULL(cbm_daemon_ipc_private_log_open(parent, bad_names[index], 4));
+    }
+    char long_name[255];
+    memset(long_name, 'l', sizeof(long_name) - 1);
+    long_name[254] = '\0';
+    ASSERT_NULL(cbm_daemon_ipc_private_log_open(parent, long_name, 4));
+    long_name[253] = '\0';
+    FILE *log = cbm_daemon_ipc_private_log_open(parent, long_name, 4);
+    ASSERT_NOT_NULL(log);
+    ASSERT_EQ(fclose(log), 0);
+    ASSERT_NULL(cbm_daemon_ipc_private_log_open(parent, "d.log", 0));
+
+    static const struct {
+        const char *text;
+        long current;
+        long previous;
+    } steps[] = {
+        {"1234", 4, -1},               /* at the cap: appended, not rotated */
+        {"5", 5, -1},    {"ab", 2, 5}, /* over the cap: moved to .1 */
+        {"cde", 5, 5},   {"f", 1, 5},  /* the old .1 is replaced */
+    };
+    for (size_t index = 0; index < sizeof(steps) / sizeof(steps[0]); index++) {
+        log = cbm_daemon_ipc_private_log_open(parent, "d.log", 4);
+        ASSERT_NOT_NULL(log);
+        ASSERT_TRUE((fcntl(fileno(log), F_GETFD) & FD_CLOEXEC) != 0);
+        ASSERT_TRUE((fcntl(fileno(log), F_GETFL) & O_APPEND) != 0);
+        ASSERT_TRUE(fputs(steps[index].text, log) >= 0);
+        ASSERT_EQ(fclose(log), 0);
+        ASSERT_EQ(ipc_pin_file_size(log_path), steps[index].current);
+        ASSERT_EQ(ipc_pin_file_size(rotated), steps[index].previous);
+    }
+
+    /* A second name on the log, or a directory in the .1 slot, is refused. */
+    ASSERT_EQ(link(log_path, alias), 0);
+    ASSERT_NULL(cbm_daemon_ipc_private_log_open(parent, "d.log", 4));
+    ASSERT_EQ(unlink(alias), 0);
+    ASSERT_EQ(unlink(rotated), 0);
+    ASSERT_EQ(mkdir(rotated, 0700), 0);
+    log = cbm_daemon_ipc_private_log_open(parent, "d.log", 4);
+    ASSERT_NOT_NULL(log);
+    ASSERT_TRUE(fputs("123456", log) >= 0);
+    ASSERT_EQ(fclose(log), 0);
+    ASSERT_NULL(cbm_daemon_ipc_private_log_open(parent, "d.log", 4));
+    ASSERT_EQ(ipc_pin_file_size(log_path), 7);
+    th_cleanup(parent);
+    PASS();
+}
+
+TEST(daemon_ipc_pin_null_argument_results) {
+    static const char key[] = "0a1b2c3d4e5f6073";
+    char parent[TEST_PATH_CAP] = {0};
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-null"));
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    ASSERT_NOT_NULL(endpoint);
+    cbm_daemon_ipc_lifetime_reservation_t *reservation = NULL;
+    cbm_daemon_ipc_startup_lock_t *startup = NULL;
+    cbm_daemon_ipc_participant_guard_t *guard = NULL;
+    cbm_daemon_ipc_local_transition_t *transition = NULL;
+    cbm_daemon_ipc_connection_t *connection = NULL;
+    cbm_private_lock_directory_t *directory = NULL;
+    cbm_daemon_frame_t frame;
+    uint8_t *payload = NULL;
+
+    ASSERT_NULL(cbm_daemon_ipc_endpoint_new(NULL, parent));
+    ASSERT_NULL(cbm_daemon_ipc_endpoint_new(key, ""));
+    ASSERT_NULL(cbm_daemon_ipc_endpoint_new(key, "/nonexistent-mori-parent"));
+    ASSERT_NULL(cbm_daemon_ipc_endpoint_address(NULL));
+    ASSERT_NULL(cbm_daemon_ipc_endpoint_runtime_dir(NULL));
+    cbm_daemon_ipc_endpoint_free(NULL);
+    ASSERT_EQ(cbm_daemon_ipc_private_lock_directory_new(NULL, &directory),
+              CBM_PRIVATE_FILE_LOCK_UNSAFE);
+    ASSERT_EQ(cbm_daemon_ipc_private_lock_directory_new(endpoint, NULL),
+              CBM_PRIVATE_FILE_LOCK_UNSAFE);
+    ASSERT_FALSE(cbm_daemon_ipc_listen_failure_detail(NULL));
+    ASSERT_FALSE(cbm_daemon_ipc_warn_if_network_cache_root(NULL));
+    ASSERT_FALSE(cbm_daemon_ipc_warn_if_network_cache_root(""));
+
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(NULL, &reservation), -1);
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(NULL), -1);
+    cbm_daemon_ipc_lifetime_reservation_release(NULL);
+    ASSERT_NULL(cbm_daemon_ipc_listen_reserved(NULL, NULL));
+    ASSERT_NULL(cbm_daemon_ipc_listen_reserved(endpoint, NULL));
+    ASSERT_EQ(cbm_daemon_ipc_listener_touch(NULL, NULL), 0);
+    cbm_daemon_ipc_listener_close(NULL);
+    ASSERT_EQ(cbm_daemon_ipc_stale_generation_cleanup(endpoint, NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_legacy_generation_probe(NULL), -1);
+
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(NULL, &startup), -1);
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_generation_probe_under_startup_lock(endpoint, NULL), -1);
+    ASSERT_FALSE(cbm_daemon_ipc_startup_lock_prepare_handoff(NULL));
+    ASSERT_FALSE(cbm_daemon_ipc_startup_lock_release(NULL));
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+    ASSERT_EQ(cbm_daemon_ipc_participant_guard_try_join(NULL, &guard), -1);
+    ASSERT_EQ(cbm_daemon_ipc_participant_guard_try_join(endpoint, NULL), -1);
+    ASSERT_FALSE(cbm_daemon_ipc_participant_guard_release(NULL));
+    ASSERT_TRUE(cbm_daemon_ipc_participant_guard_release(&guard));
+    ASSERT_EQ(cbm_daemon_ipc_participant_guard_touch(endpoint, NULL), 0);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(NULL, &transition), -1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(endpoint, NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, NULL), -1);
+    ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(NULL));
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(NULL), -1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(&transition), 1);
+    ASSERT_FALSE(cbm_daemon_ipc_local_transition_release(NULL));
+
+    ASSERT_EQ(cbm_daemon_ipc_accept(NULL, 0, &connection), -1);
+    ASSERT_NULL(cbm_daemon_ipc_connect(NULL, 0));
+    cbm_daemon_ipc_connection_close(NULL);
+    cbm_daemon_ipc_connection_drain(NULL, 0);
+    cbm_daemon_ipc_connection_interrupt(NULL);
+    ASSERT_EQ(cbm_daemon_ipc_connection_peer_pid(NULL), 0);
+    ASSERT_FALSE(cbm_daemon_ipc_send_frame(NULL, CBM_DAEMON_FRAME_REQUEST, 0, NULL, 0));
+    ASSERT_EQ(cbm_daemon_ipc_receive_frame(NULL, 0, &frame, &payload), -1);
+
+    /* A transition's calls are order checked. */
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(endpoint, &transition), 1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), -1);
+    ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(transition));
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 0);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), 1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), 1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), 0);
+    ASSERT_TRUE(cbm_daemon_ipc_local_transition_begin_work(transition));
+    ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(transition));
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), -1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), -1);
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(&transition), 1);
+    ASSERT_NULL(transition);
+    /* A prepared startup lock no longer answers the activation probe. */
+    ASSERT_EQ(cbm_daemon_ipc_generation_probe_under_startup_lock(endpoint, startup), 0);
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_prepare_handoff(startup));
+    ASSERT_EQ(cbm_daemon_ipc_generation_probe_under_startup_lock(endpoint, startup), -1);
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    th_cleanup(parent);
+    PASS();
+}
+
+/* An endpoint is accepted only while its socket path fits sun_path, NUL
+ * included: 108 bytes on Linux, 104 on macOS. */
+TEST(daemon_ipc_pin_socket_path_length_limit) {
+    static const char key[] = "0a1b2c3d4e5f6074";
+    char root[TEST_PATH_CAP] = {0};
+    char full[TEST_PATH_CAP] = {0};
+    ASSERT_TRUE(ipc_test_parent_new(root, "pin-len"));
+    ASSERT_TRUE(ipc_test_full_path(full, root));
+    char uid_dir[64];
+    int fixed = snprintf(uid_dir, sizeof(uid_dir), "/cbm-daemon-%lu/cbm-%s.sock",
+                         (unsigned long)geteuid(), key);
+    int limit = (int)sizeof(((struct sockaddr_un *)0)->sun_path);
+    for (int length = limit - 1; length <= limit; length++) {
+        char child[TEST_PATH_CAP] = {0};
+        int fill = length - fixed - (int)strlen(full) - 1;
+        if (fill < 1) {
+            th_cleanup(root);
+            SKIP("test root is too long for the boundary");
+        }
+        (void)snprintf(child, sizeof(child), "%s/", full);
+        size_t used = strlen(child);
+        memset(child + used, 'p', (size_t)fill);
+        ASSERT_EQ(mkdir(child, 0700), 0);
+        cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, child);
+        ASSERT_EQ(endpoint != NULL, length < limit);
+        if (endpoint) {
+            ASSERT_EQ((int)strlen(cbm_daemon_ipc_endpoint_address(endpoint)), length);
+        }
+        cbm_daemon_ipc_endpoint_free(endpoint);
+    }
+    th_cleanup(root);
+    PASS();
+}
+
+/* Bind a bare socket at the stable name, as another program could. */
+static int ipc_pin_raw_listener(const char *path, mode_t mode) {
+    struct sockaddr_un address;
+    socklen_t length = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0 && (!ipc_test_unix_address_set(&address, path, &length) ||
+                    bind(fd, (const struct sockaddr *)&address, length) != 0 ||
+                    listen(fd, 4) != 0 || chmod(path, mode) != 0)) {
+        (void)close(fd);
+        fd = -1;
+    }
+    return fd;
+}
+
+TEST(daemon_ipc_pin_connect_checks_socket_mode_and_links) {
+    static const char key[] = "0a1b2c3d4e5f6075";
+    char parent[TEST_PATH_CAP] = {0};
+    char runtime_dir[TEST_PATH_CAP] = {0};
+    char socket_path[TEST_PATH_CAP] = {0};
+    char second[TEST_PATH_CAP];
+    char third[TEST_PATH_CAP];
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-connect"));
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    ASSERT_NOT_NULL(endpoint);
+    ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+    ipc_test_copy_path(socket_path, cbm_daemon_ipc_endpoint_address(endpoint));
+    (void)snprintf(second, sizeof(second), "%s/second", runtime_dir);
+    (void)snprintf(third, sizeof(third), "%s/third", runtime_dir);
+    int fd = ipc_pin_raw_listener(socket_path, 0600);
+    ASSERT_TRUE(fd >= 0);
+
+    static const struct {
+        mode_t mode;
+        bool accepted;
+    } modes[] = {{0600, true}, {0644, false}, {0660, false}, {0700, false}, {0400, false}};
+    for (size_t index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
+        ASSERT_EQ(chmod(socket_path, modes[index].mode), 0);
+        cbm_daemon_ipc_connection_t *connection = cbm_daemon_ipc_connect(endpoint, 1000);
+        ASSERT_EQ(connection != NULL, modes[index].accepted);
+        cbm_daemon_ipc_connection_close(connection);
+        ASSERT_EQ(cbm_daemon_ipc_legacy_generation_probe(endpoint), modes[index].accepted ? 1 : -1);
+    }
+    ASSERT_EQ(chmod(socket_path, 0600), 0);
+    ASSERT_EQ(link(socket_path, second), 0);
+    cbm_daemon_ipc_connection_t *connection = cbm_daemon_ipc_connect(endpoint, 1000);
+    ASSERT_NOT_NULL(connection);
+    cbm_daemon_ipc_connection_close(connection);
+    ASSERT_EQ(link(socket_path, third), 0);
+    ASSERT_NULL(cbm_daemon_ipc_connect(endpoint, 1000));
+    ASSERT_EQ(unlink(second), 0);
+    ASSERT_EQ(unlink(third), 0);
+
+    /* Nobody listens, or nothing is there: retried until the deadline. */
+    (void)close(fd);
+    for (int round = 0; round < 2; round++) {
+        uint64_t started = cbm_now_ms();
+        ASSERT_NULL(cbm_daemon_ipc_connect(endpoint, 60));
+        ASSERT_TRUE(cbm_now_ms() - started >= 50);
+        ASSERT_NULL(cbm_daemon_ipc_connect(endpoint, 0));
+        (void)unlink(socket_path);
+    }
+
+    /* A loosened runtime directory invalidates the endpoint. */
+    ASSERT_EQ(chmod(runtime_dir, 0750), 0);
+    ASSERT_NULL(cbm_daemon_ipc_connect(endpoint, 1000));
+    ASSERT_EQ(cbm_daemon_ipc_legacy_generation_probe(endpoint), -1);
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(endpoint), -1);
+    cbm_daemon_ipc_startup_lock_t *startup = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), -1);
+    ASSERT_EQ(chmod(runtime_dir, 0700), 0);
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    ipc_test_remove_tree(runtime_dir, parent);
+    PASS();
+}
+
+static int ipc_pin_raw_client(const char *path) {
+    struct sockaddr_un address;
+    socklen_t length = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0 && (!ipc_test_unix_address_set(&address, path, &length) ||
+                    connect(fd, (const struct sockaddr *)&address, length) != 0)) {
+        (void)close(fd);
+        fd = -1;
+    }
+    return fd;
+}
+
+/* What the receiver does with bytes from an arbitrary peer. */
+TEST(daemon_ipc_pin_frames_from_a_raw_peer) {
+    static const char key[] = "0a1b2c3d4e5f6076";
+    static const struct {
+        const char *bytes;
+        size_t length;
+        bool peer_closes;
+        int result;
+        uint16_t flags;
+        uint32_t payload_length;
+        bool usable_after;
+    } cases[] = {
+        {"CBMD\x01\x01\x12\x34\0\0\0\x03"
+         "abc",
+         15, false, 1, 0x1234, 3, true},
+        {"CBMD\x01\x02\0\x01\0\0\0\0", 12, false, 1, 1, 0, true},
+        {"CBMD\x01\x01\0\x01\0\0\0\x03"
+         "abc",
+         15, true, 1, 1, 3, true},
+        {"", 0, true, -1, 0, 0, false},
+        {"", 0, false, 0, 0, 0, false},
+        {"CBMD\x01", 5, true, -1, 0, 0, false},
+        {"CBMD\x01", 5, false, 0, 0, 0, false},
+        {"CBMD\x01\x01\0\x01\0\0\0\x03"
+         "ab",
+         14, true, -1, 0, 0, false},
+        {"CBMD\x01\x01\0\x01\0\0\0\x03"
+         "ab",
+         14, false, 0, 0, 0, false},
+        {"CBMD\x02\x01\0\x01\0\0\0\0", 12, false, -1, 0, 0, false},
+        {"CBMD\x01\x03\0\x01\0\0\0\0", 12, false, -1, 0, 0, false},
+        {"CBMD\x01\x01\0\x01\0\xa0\0\x01", 12, false, -1, 0, 0, false},
+        {"GET / HTTP/1", 12, false, -1, 0, 0, false},
+    };
+    char parent[TEST_PATH_CAP] = {0};
+    char runtime_dir[TEST_PATH_CAP] = {0};
+    char socket_path[TEST_PATH_CAP] = {0};
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-raw"));
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    cbm_daemon_ipc_listener_t *listener = cbm_daemon_ipc_listen(endpoint);
+    ASSERT_NOT_NULL(listener);
+    ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+    ipc_test_copy_path(socket_path, cbm_daemon_ipc_endpoint_address(endpoint));
+    for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+        int peer = ipc_pin_raw_client(socket_path);
+        ASSERT_TRUE(peer >= 0);
+        cbm_daemon_ipc_connection_t *connection = NULL;
+        ASSERT_EQ(cbm_daemon_ipc_accept(listener, 1000, &connection), 1);
+        ASSERT_EQ(cbm_daemon_ipc_connection_peer_pid(connection), ipc_test_process_id());
+        ASSERT_TRUE(ipc_test_socket_send_all(peer, cases[index].bytes, cases[index].length));
+        if (cases[index].peer_closes) {
+            (void)shutdown(peer, SHUT_WR);
+        }
+        cbm_daemon_frame_t frame = {CBM_DAEMON_FRAME_RESPONSE, 0xffff, 0xffff};
+        uint8_t *payload = (uint8_t *)&frame;
+        ASSERT_EQ(cbm_daemon_ipc_receive_frame(connection, 50, &frame, &payload),
+                  cases[index].result);
+        ASSERT_EQ(frame.flags, cases[index].flags);
+        ASSERT_EQ(frame.length, cases[index].payload_length);
+        ASSERT_EQ(payload != NULL, cases[index].payload_length != 0);
+        if (payload) {
+            ASSERT_EQ(memcmp(payload, "abc", 3), 0);
+        }
+        free(payload);
+        uint8_t reply[16];
+        ASSERT_EQ(cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_RESPONSE, 0x0102, "ok", 2),
+                  cases[index].usable_after);
+        if (cases[index].usable_after) {
+            ASSERT_TRUE(ipc_test_fd_read_all(peer, reply, 14));
+            ASSERT_EQ(memcmp(reply, "CBMD\x01\x02\x01\x02\0\0\0\x02ok", 14), 0);
+        }
+        (void)close(peer);
+        cbm_daemon_ipc_connection_close(connection);
+    }
+    cbm_daemon_ipc_connection_t *none = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_accept(listener, 0, &none), 0);
+    ASSERT_NULL(none);
+
+    /* A closed peer fails the send without SIGPIPE, and the answer it queued
+     * first is still readable through the recovery call only. */
+    int peer = ipc_pin_raw_client(socket_path);
+    cbm_daemon_ipc_connection_t *connection = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_accept(listener, 1000, &connection), 1);
+    ASSERT_FALSE(cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_REQUEST, 0, NULL, 1));
+    ASSERT_FALSE(cbm_daemon_ipc_send_frame(connection, (cbm_daemon_frame_type_t)3, 0, NULL, 0));
+    ASSERT_FALSE(cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_REQUEST, 0, "x",
+                                           CBM_DAEMON_MAX_FRAME_SIZE + 1));
+    ASSERT_TRUE(ipc_test_socket_send_all(peer,
+                                         "CBMD\x01\x02\0\x01\0\0\0\x04"
+                                         "busy",
+                                         16));
+    (void)close(peer);
+    ASSERT_FALSE(cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_REQUEST, 0, "x", 1));
+    cbm_daemon_frame_t frame;
+    uint8_t *payload = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_receive_frame(connection, 1000, &frame, &payload), -1);
+    ASSERT_EQ(cbm_daemon_ipc_receive_frame_after_failed_send(connection, 1000, 4, &frame, &payload),
+              1);
+    ASSERT_EQ(memcmp(payload, "busy", 4), 0);
+    free(payload);
+    cbm_daemon_ipc_connection_close(connection);
+    cbm_daemon_ipc_listener_close(listener);
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    ipc_test_remove_tree(runtime_dir, parent);
+    PASS();
+}
+
+static size_t ipc_pin_open_descriptors(bool open_now[IPC_PIN_FD_SCAN]) {
+    size_t count = 0;
+    for (int fd = 0; fd < IPC_PIN_FD_SCAN; fd++) {
+        open_now[fd] = fcntl(fd, F_GETFD) >= 0;
+        count += open_now[fd] ? 1 : 0;
+    }
+    return count;
+}
+
+/* Every descriptor the transport opens is close-on-exec, and every one is
+ * closed again, on refusals as well as on success. */
+TEST(daemon_ipc_pin_descriptors_are_cloexec_and_balanced) {
+    static const char key[] = "0a1b2c3d4e5f6077";
+    static bool before[IPC_PIN_FD_SCAN];
+    static bool during[IPC_PIN_FD_SCAN];
+    char parent[TEST_PATH_CAP] = {0};
+    char runtime_dir[TEST_PATH_CAP] = {0};
+    char path[TEST_PATH_CAP];
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-fds"));
+    size_t baseline = ipc_pin_open_descriptors(before);
+
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    ASSERT_NOT_NULL(endpoint);
+    ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+    cbm_daemon_ipc_listener_t *listener = cbm_daemon_ipc_listen(endpoint);
+    ASSERT_NOT_NULL(listener);
+    cbm_daemon_ipc_connection_t *client = cbm_daemon_ipc_connect(endpoint, 1000);
+    cbm_daemon_ipc_connection_t *server = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_accept(listener, 1000, &server), 1);
+    cbm_daemon_ipc_startup_lock_t *startup = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
+    cbm_private_lock_directory_t *directory = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_private_lock_directory_new(endpoint, &directory),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    /* endpoint 1; listener 2, lifetime 1, participant 1; connections 2;
+     * startup lock 2 and its endpoint copy 1; lock directory 1. */
+    ASSERT_EQ(ipc_pin_open_descriptors(during), baseline + 11);
+    for (int fd = 0; fd < IPC_PIN_FD_SCAN; fd++) {
+        if (during[fd] && !before[fd]) {
+            ASSERT_TRUE((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+        }
+    }
+
+    /* Refusals while everything is held. */
+    cbm_daemon_ipc_lifetime_reservation_t *reservation = NULL;
+    cbm_daemon_ipc_local_transition_t *transition = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, &reservation), 0);
+    ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(endpoint, &transition), 0);
+    ASSERT_EQ(cbm_daemon_ipc_stale_generation_cleanup(endpoint, startup), 0);
+    ASSERT_EQ(cbm_daemon_ipc_legacy_generation_probe(endpoint), 1);
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_probe(endpoint), 1);
+    ASSERT_EQ(cbm_daemon_ipc_listener_touch(listener, NULL), 1);
+    ASSERT_EQ(ipc_pin_open_descriptors(during), baseline + 11);
+
+    cbm_private_lock_directory_close(directory);
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+    cbm_daemon_ipc_connection_close(client);
+    cbm_daemon_ipc_connection_close(server);
+    cbm_daemon_ipc_listener_close(listener);
+    (void)snprintf(path, sizeof(path), "%s/file", parent);
+    ASSERT_TRUE(ipc_test_write_byte(path, 0x31));
+    ASSERT_FALSE(cbm_daemon_ipc_private_directory_secure(path));
+    ASSERT_NULL(cbm_daemon_ipc_private_log_open(path, "x.log", 1));
+    ASSERT_NULL(cbm_daemon_ipc_connect(endpoint, 0));
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    ASSERT_EQ(ipc_pin_open_descriptors(during), baseline);
+    ipc_test_remove_tree(runtime_dir, parent);
+    PASS();
+}
+
+/* A forked child inherits the objects but owns none of them: it cannot give
+ * back the parent's claims or remove the parent's socket. */
+TEST(daemon_ipc_pin_forked_child_owns_nothing) {
+    static const char key[] = "0a1b2c3d4e5f6078";
+    char parent[TEST_PATH_CAP] = {0};
+    char runtime_dir[TEST_PATH_CAP] = {0};
+    char listing[IPC_PIN_TEXT_CAP];
+    ASSERT_TRUE(ipc_test_parent_new(parent, "pin-fork"));
+    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    ASSERT_NOT_NULL(endpoint);
+    ipc_test_copy_path(runtime_dir, cbm_daemon_ipc_endpoint_runtime_dir(endpoint));
+    cbm_daemon_ipc_startup_lock_t *startup = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
+    cbm_daemon_ipc_participant_guard_t *guard = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_participant_guard_try_join(endpoint, &guard), 1);
+    cbm_daemon_ipc_lifetime_reservation_t *reservation = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, &reservation), 1);
+    cbm_daemon_ipc_listener_t *listener = cbm_daemon_ipc_listen_reserved(endpoint, &reservation);
+    ASSERT_NOT_NULL(listener);
+    pid_t child = fork();
+    if (child == 0) {
+        int failed = 0;
+        cbm_daemon_ipc_connection_t *connection = NULL;
+        failed |= cbm_daemon_ipc_startup_lock_release(&startup) ? 1 : 0;
+        failed |= cbm_daemon_ipc_participant_guard_release(&guard) ? 2 : 0;
+        failed |= cbm_daemon_ipc_stale_generation_cleanup(endpoint, startup) != -1 ? 4 : 0;
+        failed |= cbm_daemon_ipc_accept(listener, 0, &connection) != -1 ? 8 : 0;
+        failed |= cbm_daemon_ipc_listener_touch(listener, guard) != 0 ? 16 : 0;
+        failed |= cbm_daemon_ipc_participant_guard_touch(endpoint, guard) != 0 ? 32 : 0;
+        cbm_daemon_ipc_listener_close(listener);
+        _exit(failed);
+    }
+    int child_status = -1;
+    while (child > 0 && waitpid(child, &child_status, 0) < 0 && errno == EINTR) {}
+    ASSERT_TRUE(WIFEXITED(child_status));
+    ASSERT_EQ(WEXITSTATUS(child_status), 0);
+    ASSERT_TRUE(ipc_pin_publication_listing(listing, runtime_dir, key));
+    ASSERT_STR_EQ(listing, "anc 2 0600 0\nsock 2 0600 0\nsock.identity 1 0600 104\n");
+    ASSERT_EQ(cbm_daemon_ipc_listener_touch(listener, guard), 1);
+    cbm_daemon_ipc_connection_t *connection = cbm_daemon_ipc_connect(endpoint, 1000);
+    ASSERT_NOT_NULL(connection);
+    cbm_daemon_ipc_connection_close(connection);
+    cbm_daemon_ipc_listener_close(listener);
+    ASSERT_TRUE(cbm_daemon_ipc_participant_guard_release(&guard));
+    ASSERT_TRUE(cbm_daemon_ipc_startup_lock_release(&startup));
+    ASSERT_TRUE(ipc_pin_publication_listing(listing, runtime_dir, key));
+    ASSERT_STR_EQ(listing, "");
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    ipc_test_remove_tree(runtime_dir, parent);
+    PASS();
+}
+
 SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_endpoint_is_namespaced_by_instance_key);
     RUN_TEST(daemon_ipc_relative_runtime_parent_is_canonical_and_stable);
@@ -4226,4 +5044,14 @@ SUITE(daemon_ipc) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(daemon_ipc_network_cache_root_warns_once_issue1717);
 #endif
+    RUN_TEST(daemon_ipc_pin_crash_artifacts_at_every_publication_step);
+    RUN_TEST(daemon_ipc_pin_listen_names_the_occupied_artifact);
+    RUN_TEST(daemon_ipc_pin_private_directory_refusal_text);
+    RUN_TEST(daemon_ipc_pin_private_log_rotation);
+    RUN_TEST(daemon_ipc_pin_null_argument_results);
+    RUN_TEST(daemon_ipc_pin_socket_path_length_limit);
+    RUN_TEST(daemon_ipc_pin_connect_checks_socket_mode_and_links);
+    RUN_TEST(daemon_ipc_pin_frames_from_a_raw_peer);
+    RUN_TEST(daemon_ipc_pin_descriptors_are_cloexec_and_balanced);
+    RUN_TEST(daemon_ipc_pin_forked_child_owns_nothing);
 }
