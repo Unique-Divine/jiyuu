@@ -19,7 +19,7 @@ use matching::{Dialect, ToolCall, tool_event};
 const STDIN_CAP: usize = 256 * 1024;
 
 #[repr(C)]
-struct HookServer {
+pub(crate) struct HookServer {
     _opaque: [u8; 0],
 }
 
