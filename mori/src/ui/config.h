@@ -9,6 +9,8 @@
 
 #include <stdbool.h>
 
+/* Implemented in Rust: src/ui/config.rs. */
+
 /* Default values */
 #define CBM_UI_DEFAULT_PORT 9749
 #define CBM_UI_DEFAULT_ENABLED false
@@ -20,8 +22,6 @@ typedef struct {
 
 /* Load legacy JSON/defaults, then the shared transactional settings override. */
 void cbm_ui_config_load(cbm_ui_config_t *cfg);
-/* Legacy JSON/default baseline, before transactional settings overrides. */
-void cbm_ui_config_load_legacy(cbm_ui_config_t *cfg);
 
 /* Atomically save one complete config generation. Initialized applications use
  * the shared SQLite settings store; legacy embedders retain JSON persistence. */

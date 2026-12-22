@@ -44,7 +44,7 @@ type Finish =
     unsafe extern "C" fn(*mut c_void, *const NativeRequest, c_int, i64, usize);
 
 #[repr(C)]
-struct NativeRequest {
+pub(super) struct NativeRequest {
     method: [c_char; 16],
     path: [c_char; 2048],
     query: [c_char; 2048],
@@ -65,6 +65,15 @@ fn c_field<const N: usize>(source: &[u8]) -> [c_char; N] {
     field
 }
 
+/// A field up to its NUL.
+fn field_bytes(field: &[c_char]) -> &[u8] {
+    // SAFETY: c_char and u8 have the same size and alignment.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(field.as_ptr().cast::<u8>(), field.len())
+    };
+    bytes.split(|&byte| byte == 0).next().unwrap_or_default()
+}
+
 impl NativeRequest {
     fn new(head: RequestHead<'_>, body: &mut [u8]) -> Self {
         Self {
@@ -83,6 +92,27 @@ impl NativeRequest {
             },
             body_len: body.len().saturating_sub(1),
         }
+    }
+
+    pub(super) fn is_post(&self) -> bool {
+        field_bytes(&self.method) == b"POST"
+    }
+
+    pub(super) fn query(&self) -> &[u8] {
+        field_bytes(&self.query)
+    }
+
+    pub(super) fn accept_language(&self) -> &[u8] {
+        field_bytes(&self.accept_language)
+    }
+
+    pub(super) fn body(&self) -> &[u8] {
+        if self.body.is_null() {
+            return &[];
+        }
+        // SAFETY: the transport keeps `body_len` readable bytes at `body` for
+        // as long as the request.
+        unsafe { std::slice::from_raw_parts(self.body.cast(), self.body_len) }
     }
 }
 

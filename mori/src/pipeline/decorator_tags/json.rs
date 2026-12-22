@@ -2,7 +2,7 @@
 //! on: objects keep member order and duplicate keys, numbers keep yyjson's
 //! integer and real kinds, and the output is yyjson's compact form.
 
-enum Value {
+pub(crate) enum Value {
     Null,
     Bool(bool),
     Unsigned(u64),
@@ -11,6 +11,35 @@ enum Value {
     Str(String),
     Array(Vec<Value>),
     Object(Vec<(String, Value)>),
+}
+
+impl Value {
+    /// The first member named `key`. `None` for anything but an object.
+    pub(crate) fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Self::Object(members) => members
+                .iter()
+                .find_map(|(name, value)| (name == key).then_some(value)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The integer as `yyjson_get_sint` returns it: the same 64 bits for a
+    /// value above `i64::MAX`.
+    pub(crate) fn integer(&self) -> Option<i64> {
+        match *self {
+            Self::Signed(value) => Some(value),
+            Self::Unsigned(value) => Some(value as i64),
+            _ => None,
+        }
+    }
 }
 
 // Nesting past this depth reads as invalid instead of risking the stack.
@@ -221,7 +250,7 @@ impl Reader<'_> {
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
     let mut reader = Reader { bytes, pos: 0 };
     let value = reader.value(0)?;
     reader.skip_space();
@@ -281,7 +310,7 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Value) {
+pub(crate) fn write_value(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
@@ -317,7 +346,7 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
 
 // yyjson's default escapes: short forms where JSON has them, uppercase hex
 // for the other control bytes, everything else (`/`, DEL, UTF-8) as is.
-fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     out.push(b'"');
     for &byte in bytes {

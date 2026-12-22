@@ -107,20 +107,17 @@ void cbm_http_server_set_project_mutation_guard(cbm_http_server_t *srv,
 void cbm_http_server_set_readiness_secret(cbm_http_server_t *srv,
                                           const uint8_t secret[CBM_SHA256_DIGEST_LEN]);
 
-/* Initialize the log ring buffer mutex. Must be called once before any threads. */
+/* Implemented in Rust: src/ui/logs.rs. */
+
+/* No setup is needed any more. */
 void cbm_ui_log_init(void);
 
 /* Persist a daemon log line in SQLite and the emergency memory ring. */
 void cbm_ui_log_append(const char *line);
 
 /* Release the current activity database. A later append can reopen it;
- * final shutdown must first quiesce log producers. The mutex remains valid. */
+ * final shutdown must first quiesce log producers. */
 void cbm_ui_log_close(void);
-
-/* Frontend compatibility export: <cache_dir>/logs/ui.log, one JSON line
- * per accepted entry. Both HTTP log readers use the SQLite journal.
- * Returns false when the path does not fit in out. */
-bool cbm_ui_log_file_path(char *out, size_t outsz);
 
 /* Set the binary path for subprocess spawning (call from main). */
 void cbm_http_server_set_binary_path(const char *path);
