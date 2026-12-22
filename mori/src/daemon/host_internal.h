@@ -11,12 +11,10 @@
 struct cbm_daemon_ipc_endpoint;
 struct cbm_daemon_ipc_participant_guard;
 struct cbm_daemon_runtime_service;
-struct cbm_version_cohort_daemon_claim;
-struct cbm_version_cohort_lease;
 
 typedef bool (*cbm_daemon_host_cleanup_release_for_test_fn)(void *context);
 
-/* Runs the same finite retry/fail-stop driver used by daemon-claim shutdown
+/* Runs the same finite retry/fail-stop driver used by coordination shutdown
  * around an injected release operation. The hook is process-local and inert
  * unless a focused subprocess test calls this seam. */
 void cbm_daemon_host_cleanup_release_until_complete_for_test(
@@ -78,8 +76,6 @@ bool cbm_daemon_host_http_thread_create_failure_lifecycle_for_test(void);
  * hanging the test. Returns the loop's own result. */
 bool cbm_daemon_host_wait_for_lifetime_for_test(
     struct cbm_daemon_runtime_service *service, const struct cbm_daemon_ipc_endpoint *endpoint,
-    struct cbm_version_cohort_lease *cohort_lease,
-    struct cbm_version_cohort_daemon_claim *daemon_claim,
     struct cbm_daemon_ipc_participant_guard *guard);
 
 #endif /* CBM_DAEMON_HOST_INTERNAL_H */

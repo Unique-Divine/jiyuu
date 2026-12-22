@@ -19,7 +19,7 @@ pub(super) struct Hooks<'a> {
     pub err: &'a mut dyn Write,
     pub log_deferred: fn(&str),
     /// Exits the process without returning through the activation guard, so
-    /// the maintenance lease is never released over an uncertain executable.
+    /// the startup lock is never released over an uncertain executable.
     pub fail_stop: fn(&str) -> !,
 }
 

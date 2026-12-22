@@ -159,7 +159,10 @@ unsafe extern "C" fn mori_frontend_queue_cancel(
     CancellationRoute::Stale as c_int
 }
 
+mod message;
 mod session;
+#[cfg(feature = "native-engine-test-seams")]
+mod test_seams;
 
 #[cfg(test)]
 mod tests;

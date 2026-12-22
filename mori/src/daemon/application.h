@@ -61,6 +61,8 @@ typedef struct {
     size_t ui_readiness_secret_length;
 } cbm_daemon_application_config_t;
 
+/* A new kind, or a change to the payload of one, may need a higher
+ * CBM_DAEMON_PROTOCOL_VERSION (service.h). */
 typedef enum {
     CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT = 1,
     CBM_DAEMON_APPLICATION_REQUEST_MCP = 2,

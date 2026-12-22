@@ -113,36 +113,14 @@ impl Diagnostic {
     }
 }
 
+/// What the running daemon means for this command.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Scope {
+    /// Any running daemon must stop before the binary changes.
     Active,
     NothingToReplace,
-    Unconfirmed(&'static str),
+    /// The running daemon serves another `CBM_CACHE_DIR`. It stays up.
     Foreign,
-    Error,
-}
-
-pub(super) fn scope(
-    required: bool,
-    status: i32,
-    active_cache: &str,
-    target: &str,
-) -> Scope {
-    if !required {
-        return Scope::NothingToReplace;
-    }
-    match status {
-        0 => Scope::Active,
-        2 => Scope::Unconfirmed(
-            "the session group was busy, so its cache identity could not be read",
-        ),
-        1 if active_cache.is_empty() => {
-            Scope::Unconfirmed("its cache identity could not be read")
-        }
-        1 if active_cache == target => Scope::Active,
-        1 => Scope::Foreign,
-        _ => Scope::Error,
-    }
 }
 
 pub(super) fn deadline_after(now: u64, timeout: u32) -> u64 {
@@ -197,22 +175,23 @@ impl DaemonResult {
     }
 }
 
-// The backend owns the native endpoint and claims. The guard owns the order
-// in which those claims are acquired, audited and released.
+// The backend owns the native endpoint and the startup lock. The guard owns
+// the order of stopping, locking, logging and changing files.
 pub(super) trait Coordination {
-    type Lease;
-
     fn resolve_scope(&mut self) -> Scope;
     fn report_scope(&mut self, scope: &Scope);
     fn log(&mut self, phase: &str, detail: &str) -> bool;
     fn scope_detail(&self) -> String;
     fn stop_message(&mut self);
-    fn eager_shutdown(&mut self);
-    fn reserve_cohort(&mut self) -> (i32, Option<Self::Lease>);
-    fn release_cohort(&mut self, lease: Self::Lease);
-    fn acquire_startup(&mut self) -> bool;
+    /// While this lock is held no daemon can start. As the native lock: 1
+    /// held, 0 another process kept it, negative on an error.
+    fn acquire_startup(&mut self) -> i32;
     fn release_startup(&mut self);
+    /// Under the startup lock: 0 no daemon, 1 a live one, negative unknown.
     fn probe_generation(&mut self) -> i32;
+    fn request_shutdown(&mut self);
+    /// Pauses before another look at the daemon. False past the deadline.
+    fn retry(&mut self) -> bool;
     fn shutdown_requested(&self) -> bool;
     fn diagnostic(&mut self, diagnostic: Diagnostic);
     fn close(&mut self) -> bool;
@@ -223,64 +202,68 @@ pub(super) struct ProductionGuard<B> {
     authorized: bool,
 }
 
-impl<B: Coordination> Operations for ProductionGuard<B> {
-    type Lease = Option<B::Lease>;
+impl<B: Coordination> ProductionGuard<B> {
+    /// Stops the daemon until none is left and the startup lock is held. A
+    /// session may start another one between the stop and the lock, so ask
+    /// again as long as one answers.
+    fn stop_daemon(&mut self) -> i32 {
+        loop {
+            let locked = self.backend.acquire_startup();
+            if locked != 1 {
+                return locked;
+            }
+            let generation = self.backend.probe_generation();
+            if generation == 0 {
+                return 1;
+            }
+            self.backend.release_startup();
+            if generation != 1 {
+                return -1;
+            }
+            self.backend.request_shutdown();
+            if !self.backend.retry() {
+                return 0;
+            }
+        }
+    }
+}
 
-    fn reserve(&mut self) -> (i32, Option<Self::Lease>) {
+impl<B: Coordination> Operations for ProductionGuard<B> {
+    /// Whether the startup lock is held.
+    type Lease = bool;
+
+    fn reserve(&mut self) -> (i32, Option<bool>) {
         let scope = self.backend.resolve_scope();
         self.backend.report_scope(&scope);
-        match scope {
-            Scope::Error => return (-1, None),
-            Scope::Active => {}
-            _ => {
-                let detail = self.backend.scope_detail();
-                if !self.backend.log("quiesce_skipped", &detail) {
-                    return (-1, None);
-                }
-                self.authorized = true;
-                return (1, Some(None));
+        if scope != Scope::Active {
+            let detail = self.backend.scope_detail();
+            if !self.backend.log("quiesce_skipped", &detail) {
+                return (-1, None);
             }
+            self.authorized = true;
+            return (1, Some(false));
         }
         self.backend.stop_message();
-        self.backend.eager_shutdown();
-        let (status, lease) = self.backend.reserve_cohort();
-        let lease = match (status, lease) {
-            (0, Some(lease)) => lease,
-            (_, lease) => {
-                if let Some(lease) = lease {
-                    self.backend.release_cohort(lease);
-                }
-                return (if status == 2 { 0 } else { -1 }, None);
-            }
-        };
-        if !self.backend.acquire_startup() {
-            self.backend.release_cohort(lease);
-            return (-1, None);
+        let stopped = self.stop_daemon();
+        if stopped != 1 {
+            return (stopped, None);
         }
-        let generation = self.backend.probe_generation();
-        if generation != 0 {
-            self.backend.release_startup();
-            self.backend.release_cohort(lease);
-            return (if generation == 1 { 0 } else { -1 }, None);
-        }
+        // Log records keep the wording of earlier versions.
         let detail = if self.backend.shutdown_requested() {
             "cohort drained"
         } else {
             "no active cohort"
         };
         if !self.backend.log("daemon_stopped", detail) {
-            self.backend.release_startup();
-            self.backend.release_cohort(lease);
-            return (-1, None);
+            return (-1, Some(true));
         }
         self.authorized = true;
-        (1, Some(Some(lease)))
+        (1, Some(true))
     }
 
-    fn release(&mut self, lease: Self::Lease) {
-        if let Some(lease) = lease {
+    fn release(&mut self, locked: bool) {
+        if locked {
             self.backend.release_startup();
-            self.backend.release_cohort(lease);
         }
     }
 
@@ -311,7 +294,7 @@ pub(super) fn guard_scoped<B: Coordination>(
         }
     } else {
         let detail = if !production.authorized {
-            "cohort drain or coordination failed"
+            "daemon drain or coordination failed"
         } else if status == 2 {
             "published/current binary retained; agent configuration refresh or cleanup incomplete"
         } else {

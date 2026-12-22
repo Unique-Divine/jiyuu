@@ -57,6 +57,47 @@ TEST(daemon_last_client_stops_immediately) {
     PASS();
 }
 
+TEST(daemon_coordinator_holds_and_null_handles) {
+    ASSERT_EQ(cbm_daemon_coordinator_state(NULL), CBM_DAEMON_COORDINATOR_STOPPING);
+    ASSERT_EQ(cbm_daemon_active_clients(NULL), 0);
+    ASSERT_FALSE(cbm_daemon_should_exit(NULL, 0));
+    ASSERT_EQ(cbm_daemon_client_connected(NULL, 0), CBM_DAEMON_CLIENT_ID_INVALID);
+    ASSERT_FALSE(cbm_daemon_client_disconnected(NULL, 1, 0));
+    cbm_daemon_coordinator_set_permanent(NULL, true);
+    cbm_daemon_coordinator_set_linger(NULL, true);
+    cbm_daemon_coordinator_free(NULL);
+
+    cbm_daemon_coordinator_t *c = cbm_daemon_coordinator_new(0);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(cbm_daemon_client_connected(c, 0), 1);
+    ASSERT_FALSE(cbm_daemon_client_disconnected(c, CBM_DAEMON_CLIENT_ID_INVALID, 0));
+    cbm_daemon_coordinator_set_linger(c, true);
+    ASSERT_TRUE(cbm_daemon_client_disconnected(c, 1, 0));
+    ASSERT_EQ(cbm_daemon_coordinator_state(c), CBM_DAEMON_COORDINATOR_RUNNING);
+    ASSERT_FALSE(cbm_daemon_should_exit(c, 0));
+    ASSERT_EQ(cbm_daemon_client_connected(c, 0), 2);
+    /* Clearing the hold with a client attached changes nothing. */
+    cbm_daemon_coordinator_set_linger(c, false);
+    ASSERT_EQ(cbm_daemon_coordinator_state(c), CBM_DAEMON_COORDINATOR_RUNNING);
+    cbm_daemon_coordinator_set_permanent(c, true);
+    ASSERT_TRUE(cbm_daemon_client_disconnected(c, 2, 0));
+    cbm_daemon_coordinator_set_linger(c, false);
+    ASSERT_EQ(cbm_daemon_coordinator_state(c), CBM_DAEMON_COORDINATOR_RUNNING);
+    /* Dropping permanence alone does not retire an idle coordinator. */
+    cbm_daemon_coordinator_set_permanent(c, false);
+    ASSERT_EQ(cbm_daemon_coordinator_state(c), CBM_DAEMON_COORDINATOR_RUNNING);
+    cbm_daemon_coordinator_set_linger(c, false);
+    ASSERT_EQ(cbm_daemon_coordinator_state(c), CBM_DAEMON_COORDINATOR_STOPPING);
+    ASSERT_TRUE(cbm_daemon_should_exit(c, 0));
+    /* A coordinator with clients still attached frees them. */
+    cbm_daemon_coordinator_t *busy = cbm_daemon_coordinator_new(1);
+    ASSERT_NOT_NULL(busy);
+    ASSERT_EQ(cbm_daemon_client_connected(busy, 0), 1);
+    cbm_daemon_coordinator_free(busy);
+    cbm_daemon_coordinator_free(c);
+    PASS();
+}
+
 TEST(daemon_frame_header_rejects_wrong_protocol_and_oversize) {
     uint8_t header[CBM_DAEMON_FRAME_HEADER_SIZE];
     cbm_daemon_frame_t frame;
@@ -69,6 +110,7 @@ TEST(daemon_frame_header_rejects_wrong_protocol_and_oversize) {
 
     header[4] = (uint8_t)(CBM_DAEMON_RENDEZVOUS_FRAME_VERSION + 1);
     ASSERT_FALSE(cbm_daemon_frame_header_decode(header, &frame));
+    ASSERT_FALSE(cbm_daemon_frame_header_decode(header, NULL));
 
     ASSERT_FALSE(cbm_daemon_frame_header_encode(header, CBM_DAEMON_FRAME_REQUEST, 0,
                                                 CBM_DAEMON_MAX_FRAME_SIZE + 1));
@@ -209,6 +251,7 @@ TEST(daemon_session_context_keeps_the_policy_spelling_of_a_root) {
 SUITE(daemon) {
     RUN_TEST(daemon_client_ids_are_connection_bound);
     RUN_TEST(daemon_last_client_stops_immediately);
+    RUN_TEST(daemon_coordinator_holds_and_null_handles);
     RUN_TEST(daemon_frame_header_rejects_wrong_protocol_and_oversize);
     RUN_TEST(daemon_bridge_reads_newline_and_content_length_messages);
     RUN_TEST(daemon_bridge_rejects_malformed_content_length);

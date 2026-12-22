@@ -96,6 +96,7 @@ pub(super) struct WorkerResult {
     pub(super) response: *mut c_char,
 }
 
+pub(super) const OUTCOME_EXIT_NONZERO: c_int = 1;
 pub(super) const OUTCOME_CRASH: c_int = 2;
 pub(super) const OUTCOME_HANG: c_int = 3;
 const OUTCOME_KILLED: c_int = 4;
@@ -329,6 +330,11 @@ unsafe extern "C" {
     ) -> bool;
     fn cbm_mcp_text_result(text: *const c_char, is_error: bool) -> *mut c_char;
     fn cbm_proc_outcome_str(outcome: c_int) -> *const c_char;
+    fn cbm_http_server_resolve_binary_path(
+        argv0: *const c_char,
+        out: *mut c_char,
+        size: usize,
+    ) -> bool;
 
     fn cbm_index_worker_start_with_policy_log(
         args: *const c_char,
@@ -767,6 +773,16 @@ pub(super) fn env(name: &CStr) -> Option<CString> {
         !cbm_safe_getenv(lend(name), out, capacity, ptr::null()).is_null()
     })
     .filter(|value| !value.is_empty())
+}
+
+/// An upgrade can remove or replace the file this daemon runs from. The worker
+/// checks that file, so none can start until a new daemon does.
+pub(super) fn own_binary_gone() -> bool {
+    // SAFETY: C writes a terminated path within the capacity on success.
+    read_text(PATH_CAP, |out, capacity| unsafe {
+        cbm_http_server_resolve_binary_path(ptr::null(), out, capacity)
+    })
+    .is_none_or(|path| path.as_c_str() == c"/proc/self/exe")
 }
 
 pub(super) fn cache_dir() -> Option<&'static CStr> {

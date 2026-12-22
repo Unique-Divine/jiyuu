@@ -237,6 +237,8 @@ impl App {
         Ok(session.cancel_token == token)
     }
 
+    /// Changing how a request is read may need a higher
+    /// `CBM_DAEMON_PROTOCOL_VERSION` (service.h).
     fn dispatch(
         &self,
         handle: &SessionHandle,

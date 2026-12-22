@@ -76,7 +76,7 @@ INDEX_TIMEOUT_S = 3600
 CALL_TIMEOUT_S = 300
 RETRY_PAUSE_S = 10
 # What the C runtime leaves in CBM_RUNTIME_DIR: a `cbm-daemon-<uid>`
-# directory of sockets, their sidecars, and lock files (src/daemon/ipc.c).
+# directory of sockets, their sidecars, and lock files (src/daemon/ipc/).
 LOCK_SUFFIXES = (".lock", ".turn", ".rw", ".anc", ".sock.identity",
                  ".sock.pending")
 

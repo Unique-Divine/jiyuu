@@ -733,7 +733,6 @@ impl<'a> Run<'a> {
             if text.is_empty() { fallback } else { text }
         }
         match self.last_result.as_deref() {
-            None => add(b"index worker could not be started"),
             Some(result) if result.cancellation_requested => add(concat!(
                 "index operation cancelled before completion (its last \
                  waiting client disconnected or the daemon stopped). ",
@@ -762,6 +761,16 @@ impl<'a> Run<'a> {
                     ),
                 });
             }
+            result
+                if result.is_none_or(|result| {
+                    result.outcome == OUTCOME_EXIT_NONZERO
+                }) && own_binary_gone() =>
+            {
+                add(b"this daemon cannot index because its own binary was \
+                      removed or replaced, usually by an upgrade. Run `mori \
+                      daemon stop`, then retry.");
+            }
+            None => add(b"index worker could not be started"),
             Some(result) => {
                 add(b"index worker ended with ");
                 add(outcome_name(result.outcome).to_bytes());
