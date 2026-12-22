@@ -14,7 +14,6 @@ internal/cbm/sqlite_writer.c	74
 src/cypher/cypher.c	125
 src/daemon/application.c	107
 src/daemon/daemon.c	31
-src/daemon/frontend.c	12
 src/daemon/ipc.c	146
 src/daemon/runtime.c	45
 src/daemon/service.c	6

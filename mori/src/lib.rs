@@ -300,6 +300,9 @@ mod job_recovery;
 #[path = "watcher/named_watch.rs"]
 mod named_watch;
 #[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/native_thread.rs"]
+mod native_thread;
+#[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
