@@ -255,7 +255,7 @@ pub mod args;
 #[path = "cli/startup.rs"]
 pub mod startup;
 
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/activity.rs"]
 mod ui_activity;
 #[cfg(feature = "native-engine-abi")]

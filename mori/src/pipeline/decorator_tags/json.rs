@@ -13,6 +13,7 @@ pub(crate) enum Value {
     Object(Vec<(String, Value)>),
 }
 
+#[cfg(feature = "native-engine-abi")]
 impl Value {
     /// The first member named `key`. `None` for anything but an object.
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
