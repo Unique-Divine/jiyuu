@@ -1161,7 +1161,12 @@ TEST(daemon_bootstrap_start_failure_reader_skips_malformed_lines) {
 #ifdef __linux__
 /* The production spawn itself: a stand-in daemon reports the state it was born
  * with. It must share no session, descriptor, signal mask or umask with the
- * client that launched it. */
+ * client that launched it.
+ *
+ * Write stand-in processes in Python with the standard library, never for
+ * /bin/sh. Where /bin/sh is bash, the shell blocks SIGINT in itself during a
+ * command substitution, so a shell stand-in reported a signal mask that the
+ * spawner never set. */
 TEST(daemon_bootstrap_production_spawn_detaches_the_daemon) {
     enum { INHERITED_FD = 200 };
     bootstrap_endpoint_fixture_t fixture;
@@ -1173,15 +1178,22 @@ TEST(daemon_bootstrap_production_spawn_detaches_the_daemon) {
            (int)sizeof(report));
     FILE *file = cbm_fopen(script, "wb");
     ASSERT_TRUE(file != NULL);
-    (void)fputs("#!/bin/sh\n"
-                "i=$(readlink /proc/$$/fd/0) o=$(readlink /proc/$$/fd/1)\n"
-                "e=$(readlink /proc/$$/fd/2)\n"
-                "read -r pid comm state ppid pgrp sid rest < /proc/$$/stat\n"
-                "leaked=no; [ -e /proc/$$/fd/200 ] && leaked=yes\n"
-                "blocked=$(sed -n 's/^SigBlk:[^0-9a-f]*//p' /proc/$$/status)\n"
-                "echo \"$# $1 $i $o $e $(umask) leaked=$leaked blocked=$blocked"
-                " leader=$([ $sid = $$ ] && echo yes || echo no) sid=$sid\" > $0.tmp\n"
-                "mv $0.tmp $0.out\n",
+    (void)fputs("#!/usr/bin/env python3\n"
+                "import os\n"
+                "import sys\n"
+                "with open('/proc/self/status') as f:\n"
+                "    rows = [line.split() for line in f]\n"
+                "status = {row[0]: row[1] for row in rows if len(row) > 1}\n"
+                "fds = [os.readlink(f'/proc/self/fd/{fd}') for fd in range(3)]\n"
+                "leaked = 'yes' if os.path.lexists('/proc/self/fd/200') else 'no'\n"
+                "mask, blocked = status['Umask:'], status['SigBlk:']\n"
+                "sid = os.getsid(0)\n"
+                "leader = 'yes' if sid == os.getpid() else 'no'\n"
+                "path = sys.argv[0]\n"
+                "with open(path + '.tmp', 'w') as f:\n"
+                "    print(len(sys.argv) - 1, sys.argv[1], *fds, mask, f'leaked={leaked}',\n"
+                "          f'blocked={blocked}', f'leader={leader}', f'sid={sid}', file=f)\n"
+                "os.replace(path + '.tmp', path + '.out')\n",
                 file);
     ASSERT_EQ(fclose(file), 0);
     ASSERT_EQ(chmod(script, 0700), 0);
