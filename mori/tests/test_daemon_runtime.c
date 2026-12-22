@@ -5079,7 +5079,217 @@ TEST(daemon_runtime_stop_refuses_while_committed_clients_exist) {
     PASS();
 }
 
+/* Sends one raw frame on a fresh connection, or on the given one, and reads
+ * the answer. Returns the receive result; *length_out is 0 without a frame. */
+static int runtime_test_raw_operation(const cbm_daemon_ipc_endpoint_t *endpoint,
+                                      cbm_daemon_ipc_connection_t *connection, uint16_t operation,
+                                      const void *payload, uint32_t payload_length, uint8_t *out,
+                                      uint32_t out_size, uint32_t *length_out) {
+    *length_out = 0;
+    cbm_daemon_ipc_connection_t *owned =
+        connection ? NULL : cbm_daemon_ipc_connect(endpoint, RUNTIME_TEST_TIMEOUT_MS);
+    cbm_daemon_ipc_connection_t *target = connection ? connection : owned;
+    cbm_daemon_frame_t frame = {0};
+    uint8_t *response = NULL;
+    int received = -2;
+    if (target && cbm_daemon_ipc_send_frame(target, CBM_DAEMON_FRAME_REQUEST, operation, payload,
+                                            payload_length)) {
+        received = cbm_daemon_ipc_receive_frame(target, RUNTIME_TEST_TIMEOUT_MS, &frame, &response);
+    }
+    if (received == 1) {
+        *length_out = frame.length;
+        if (frame.type != CBM_DAEMON_FRAME_RESPONSE || frame.flags != operation ||
+            frame.length > out_size) {
+            received = -3;
+        } else if (frame.length > 0) {
+            memcpy(out, response, frame.length);
+        }
+    }
+    free(response);
+    cbm_daemon_ipc_connection_close(owned);
+    return received;
+}
+
+/* STATUS and STOP are first frames answered before any HELLO, and they work
+ * across builds, so their bytes are a contract with every installed binary.
+ * The expected bytes are spelled out rather than built from runtime macros. */
+TEST(daemon_runtime_control_wire_bytes_are_pinned) {
+    cbm_daemon_build_identity_t identity =
+        runtime_test_identity("2.4.0", runtime_test_self_build());
+    runtime_test_fixture_t fixture;
+    runtime_test_fixture_permanent = true;
+    bool started = runtime_test_fixture_start(&fixture, "control-wire", &identity);
+    runtime_test_fixture_permanent = false;
+    cbm_daemon_runtime_connect_result_t connect_result = {0};
+    cbm_daemon_runtime_client_t *client =
+        started ? cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
+                                                    RUNTIME_TEST_TIMEOUT_MS, &connect_result)
+                : NULL;
+    uint8_t request[65] = {0};
+    memcpy(request, runtime_test_self_build(), 64);
+    uint8_t zeros[121] = {0};
+    uint8_t wire[256];
+    uint32_t length = 0;
+    bool status_exact = false;
+    bool forged_status_zero = false;
+    bool short_status_zero = false;
+    bool busy_stop_exact = false;
+    bool forged_stop_zero = false;
+    bool idle_stop_exact = false;
+    bool exited = false;
+    if (client) {
+        uint8_t status[121] = {0};
+        status[0] = 1; /* answered */
+        status[1] = 1; /* permanent, not stopping */
+        status[3] = 1; /* committed clients, u16 */
+        runtime_test_put_u32(status + 4, (uint32_t)runtime_test_process_id());
+        status[8] = 1; /* listed client pids */
+        runtime_test_put_u32(status + 12, (uint32_t)runtime_test_process_id());
+        memcpy(status + 44, runtime_test_self_build(), 64);
+        memcpy(status + 109, "2.4.0", 5);
+        status_exact = runtime_test_raw_operation(fixture.endpoint, NULL, 10, request, 65, wire,
+                                                  sizeof(wire), &length) == 1 &&
+                       length == sizeof(status) && memcmp(wire, status, sizeof(status)) == 0;
+        short_status_zero = runtime_test_raw_operation(fixture.endpoint, NULL, 10, request, 64,
+                                                       wire, sizeof(wire), &length) == 1 &&
+                            length == 121 && memcmp(wire, zeros, 121) == 0;
+
+        uint8_t stop[40] = {0};
+        stop[0] = 1;
+        stop[1] = 2; /* busy */
+        stop[3] = 1;
+        stop[4] = 1;
+        runtime_test_put_u32(stop + 8, (uint32_t)runtime_test_process_id());
+        busy_stop_exact = runtime_test_raw_operation(fixture.endpoint, NULL, 11, request, 65, wire,
+                                                     sizeof(wire), &length) == 1 &&
+                          length == sizeof(stop) && memcmp(wire, stop, sizeof(stop)) == 0;
+
+        uint8_t forged[65] = {0};
+        memcpy(forged, RUNTIME_BUILD_B, 64);
+        forged_status_zero = runtime_test_raw_operation(fixture.endpoint, NULL, 10, forged, 65,
+                                                        wire, sizeof(wire), &length) == 1 &&
+                             length == 121 && memcmp(wire, zeros, 121) == 0;
+        forged_stop_zero = runtime_test_raw_operation(fixture.endpoint, NULL, 11, forged, 65, wire,
+                                                      sizeof(wire), &length) == 1 &&
+                           length == 40 && memcmp(wire, zeros, 40) == 0;
+
+        (void)cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS);
+        client = NULL;
+        uint8_t idle_stop[40] = {1, 1};
+        idle_stop_exact = cbm_daemon_runtime_service_wait_for_clients(fixture.service, 0,
+                                                                      RUNTIME_TEST_TIMEOUT_MS) &&
+                          runtime_test_raw_operation(fixture.endpoint, NULL, 11, request, 65, wire,
+                                                     sizeof(wire), &length) == 1 &&
+                          length == sizeof(idle_stop) &&
+                          memcmp(wire, idle_stop, sizeof(idle_stop)) == 0;
+        exited = cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
+    }
+    runtime_test_fixture_finish(&fixture);
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(status_exact);
+    ASSERT_TRUE(short_status_zero);
+    ASSERT_TRUE(busy_stop_exact);
+    ASSERT_TRUE(forged_status_zero);
+    ASSERT_TRUE(forged_stop_zero);
+    ASSERT_TRUE(idle_stop_exact);
+    ASSERT_TRUE(exited);
+    PASS();
+}
+
+/* An operation the daemon does not know closes that connection without an
+ * answer, both as the first frame and after an accepted HELLO. Retired
+ * operations 2 to 4 are unknown too. Other sessions are unaffected. */
+TEST(daemon_runtime_unknown_operation_drops_only_its_connection) {
+    static const uint16_t first_frames[] = {0, 2, 4, 5, 6, 9, 12, UINT16_MAX};
+    static const uint16_t session_frames[] = {0, 1, 2, 3, 4, 8, 10, 11, 12, UINT16_MAX};
+    cbm_daemon_build_identity_t identity =
+        runtime_test_identity("2.4.0", runtime_test_self_build());
+    runtime_test_fixture_t fixture;
+    bool started = runtime_test_fixture_start(&fixture, "unknown-operation", &identity);
+    cbm_daemon_runtime_connect_result_t connect_result = {0};
+    cbm_daemon_runtime_client_t *owner =
+        started ? cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
+                                                    RUNTIME_TEST_TIMEOUT_MS, &connect_result)
+                : NULL;
+    size_t first_dropped = 0;
+    size_t session_dropped = 0;
+    bool owner_survived = false;
+    bool exited = false;
+    if (owner) {
+        uint8_t wire[16];
+        uint32_t length = 0;
+        for (size_t i = 0; i < sizeof(first_frames) / sizeof(first_frames[0]); i++) {
+            int received = runtime_test_raw_operation(fixture.endpoint, NULL, first_frames[i], NULL,
+                                                      0, wire, sizeof(wire), &length);
+            first_dropped += received == -1 && length == 0 ? 1 : 0;
+        }
+        for (size_t i = 0; i < sizeof(session_frames) / sizeof(session_frames[0]); i++) {
+            cbm_daemon_ipc_connection_t *raw =
+                runtime_test_raw_client_connect(fixture.endpoint, &identity);
+            int received =
+                raw ? runtime_test_raw_operation(fixture.endpoint, raw, session_frames[i], NULL, 0,
+                                                 wire, sizeof(wire), &length)
+                    : -2;
+            session_dropped += received == -1 && length == 0 ? 1 : 0;
+            cbm_daemon_ipc_connection_close(raw);
+        }
+        owner_survived = cbm_daemon_runtime_service_wait_for_clients(fixture.service, 1,
+                                                                     RUNTIME_TEST_TIMEOUT_MS) &&
+                         runtime_test_client_answers(owner, RUNTIME_TEST_TIMEOUT_MS);
+        (void)cbm_daemon_runtime_client_close(owner, RUNTIME_TEST_TIMEOUT_MS);
+        exited = cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
+    }
+    runtime_test_fixture_finish(&fixture);
+    ASSERT_TRUE(started);
+    ASSERT_EQ(first_dropped, sizeof(first_frames) / sizeof(first_frames[0]));
+    ASSERT_EQ(session_dropped, sizeof(session_frames) / sizeof(session_frames[0]));
+    ASSERT_TRUE(owner_survived);
+    ASSERT_TRUE(exited);
+    PASS();
+}
+
+/* `mori daemon status` and every conflict print this text. */
+TEST(daemon_conflict_remedy_text_is_pinned) {
+#define REMEDY_TEST_HINT                                                                       \
+    "Usually another editor or agent session (for example Codex or Claude Code) launched a "   \
+    "different Mori binary: close it, or point every client at one binary (compare `which -a " \
+    "mori` with each client's MCP config)."
+    char remedy[CBM_DAEMON_CONFLICT_REMEDY_SIZE];
+    ASSERT_TRUE(cbm_daemon_conflict_remedy_format(NULL, remedy, sizeof(remedy)));
+    ASSERT_STR_EQ(remedy, "Run `mori daemon status` to see the active daemon and the sessions "
+                          "using it. " REMEDY_TEST_HINT " `mori daemon stop` retires the daemon "
+                          "once no session uses it.");
+
+    cbm_daemon_runtime_status_t active = {
+        .daemon_pid = 42,
+        .stopping = true,
+        .committed_clients = 5,
+        .client_count = 2,
+        .client_pids = {7, UINT32_MAX},
+    };
+    memcpy(active.semantic_version, "2.4.0", 6);
+    ASSERT_TRUE(cbm_daemon_conflict_remedy_format(&active, remedy, sizeof(remedy)));
+    ASSERT_STR_EQ(remedy,
+                  "Active daemon: pid 42, version 2.4.0, session-managed, exits when its last "
+                  "session closes, already stopping; CBM sessions using it: pids 7, 4294967295 and "
+                  "3 more. " REMEDY_TEST_HINT " `mori daemon stop` retires the daemon once no "
+                  "session uses it.");
+#undef REMEDY_TEST_HINT
+
+    active = (cbm_daemon_runtime_status_t){.permanent = true, .daemon_pid = 42};
+    ASSERT_TRUE(cbm_daemon_conflict_remedy_format(&active, remedy, sizeof(remedy)));
+    size_t length = strlen(remedy);
+    ASSERT_EQ(strncmp(remedy, "Active daemon: pid 42, version , permanent. Usually", 51), 0);
+    ASSERT_TRUE(cbm_daemon_conflict_remedy_format(&active, remedy, length + 1));
+    ASSERT_FALSE(cbm_daemon_conflict_remedy_format(&active, remedy, length));
+    ASSERT_STR_EQ(remedy, "");
+    PASS();
+}
+
 SUITE(daemon_runtime) {
+    RUN_TEST(daemon_conflict_remedy_text_is_pinned);
+    RUN_TEST(daemon_runtime_control_wire_bytes_are_pinned);
+    RUN_TEST(daemon_runtime_unknown_operation_drops_only_its_connection);
     RUN_TEST(daemon_runtime_permanent_service_survives_last_disconnect_until_stop);
     RUN_TEST(daemon_runtime_stop_refuses_while_committed_clients_exist);
     RUN_TEST(daemon_host_early_coordination_failure_is_durable);
