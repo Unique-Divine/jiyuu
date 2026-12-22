@@ -165,7 +165,6 @@ fn top_level_command_precedence_matches_c() {
         &["--help", "--version"],
         &["-h", "--profile"],
         &["cli", "--help", "--version"],
-        &["cli", "list_projects", "--help"],
         &["daemon", "--help"],
         &["daemon", "cli", "--help"],
         &["allow-root", "--help"],

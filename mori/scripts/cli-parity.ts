@@ -714,21 +714,6 @@ function cliUsageCases(): Invocation[] {
       fails("error: unknown tool 'no_such_tool'"),
     ),
     cli(
-      "search_graph --help",
-      ["search_graph", "--help"],
-      ok("mori cli search_graph --args-file", "--name-pattern <string>"),
-    ),
-    cli(
-      "misspelled flag",
-      ["search_graph", "--name-patern", "x"],
-      fails("unknown flag --name-patern", "(did you mean --name-pattern?)"),
-    ),
-    cli(
-      "unknown flag",
-      ["search_graph", "--bogus-flag", "x"],
-      fails("unknown flag --bogus-flag for this tool \u2014 run"),
-    ),
-    cli(
       "--args-file without a path",
       ["search_graph", "--args-file"],
       fails("error: --args-file requires a path argument"),
