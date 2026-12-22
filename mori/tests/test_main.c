@@ -22,8 +22,7 @@ int tf_deselected_count = 0;
 #include "foundation/test_selection.h" /* shared executable selection token bound */
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
 #include "daemon/runtime.h"            /* bounded worker response probe */
-#include "daemon/ipc.h"                /* Windows private-lock re-exec probe */
-#include "daemon/version_cohort.h"     /* Windows crash-turnover re-exec probe */
+#include "daemon/ipc.h"                /* endpoints for the runner probes */
 #include "mcp/index_supervisor.h"      /* cbm_index_set_worker_role */
 #include "mcp/mcp.h"                   /* cbm_mcp_handle_tool — act as a real worker */
 #include "ui/http_server.h"            /* deleted-self executable probe */
@@ -575,103 +574,8 @@ static int tf_maybe_run_socket_probe(int argc, char **argv) {
 #endif
 }
 
-/* Windows cannot use fork to prove process-to-process daemon lock ownership.
- * The daemon IPC suite re-execs this runner in this narrow mode and observes
- * the tri-state through a stable exit-code mapping: 0 acquired, 20 busy,
- * 21 validation/OS error. */
-static int tf_maybe_run_daemon_ipc_lock_probe(int argc, char **argv) {
-#ifdef _WIN32
-    if (argc != 5 || strcmp(argv[1], "__cbm_daemon_ipc_lock_probe") != 0) {
-        return -1;
-    }
-    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(argv[3], argv[4]);
-    if (!endpoint) {
-        return 21;
-    }
-    int result = -1;
-    if (strcmp(argv[2], "startup") == 0) {
-        cbm_daemon_ipc_startup_lock_t *lock = NULL;
-        result = cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &lock);
-        if (!cbm_daemon_ipc_startup_lock_release(&lock)) {
-            result = -1;
-        }
-    } else if (strcmp(argv[2], "lifetime") == 0) {
-        cbm_daemon_ipc_lifetime_reservation_t *reservation = NULL;
-        result = cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, &reservation);
-        cbm_daemon_ipc_lifetime_reservation_release(reservation);
-    }
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    return result == 1 ? 0 : (result == 0 ? 20 : 21);
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
-
-static int tf_maybe_run_version_cohort_crash_holder(int argc, char **argv) {
-#ifdef _WIN32
-    if (argc != 5 || strcmp(argv[1], "__cbm_version_cohort_crash_holder") != 0) {
-        return -1;
-    }
-    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(argv[2], argv[3]);
-    cbm_version_cohort_manager_t *manager =
-        endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-    cbm_daemon_build_identity_t identity = {
-        .semantic_version = "2.4.0",
-        .build_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        .cache_fingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
-    };
-    cbm_version_cohort_lease_t *lease = NULL;
-    cbm_daemon_conflict_t conflict;
-    cbm_version_cohort_status_t status =
-        manager ? cbm_version_cohort_acquire(manager, &identity, UINT64_MAX, &lease, &conflict)
-                : CBM_VERSION_COHORT_IO;
-    FILE *ready = status == CBM_VERSION_COHORT_OK ? cbm_fopen(argv[4], "wb") : NULL;
-    bool announced = false;
-    if (ready) {
-        bool written = fputc('R', ready) != EOF;
-        announced = fclose(ready) == 0 && written;
-    }
-    if (announced) {
-        Sleep(INFINITE);
-        return 23;
-    }
-    while (lease && cbm_version_cohort_lease_release(&lease) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    while (manager && cbm_version_cohort_manager_free(&manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    return 22;
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
-
 static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
-#ifdef _WIN32
-    if (argc != 3 || strcmp(argv[1], "__cbm_runtime_image_holder") != 0) {
-        return -1;
-    }
-    HANDLE ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, argv[2]);
-    bool announced = ready && SetEvent(ready) != 0;
-    if (ready) {
-        (void)CloseHandle(ready);
-    }
-    if (!announced) {
-        return 24;
-    }
-    Sleep(INFINITE);
-    return 25;
-#else
-    /* POSIX copied-image holder: block reading stdin until the parent closes
+    /* Copied-image holder: block reading stdin until the parent closes
      * the release pipe, exactly like the cat(1) donor this replaced. A system
      * utility cannot serve as the copied image — a multi-call coreutils
      * binary (uutils cat) refuses to execute under the copied name. */
@@ -684,7 +588,6 @@ static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
         count = read(STDIN_FILENO, release, sizeof(release));
     } while (count > 0 || (count < 0 && errno == EINTR));
     return count == 0 ? 0 : 25;
-#endif
 }
 
 /* Real copied-image HELLO probe used by daemon_runtime. Keeping this in the
@@ -2170,8 +2073,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_activation_client", tf_maybe_run_runtime_activation_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_mapped_hello_client", tf_maybe_run_runtime_mapped_hello_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_version_cohort_crash_holder", tf_maybe_run_version_cohort_crash_holder),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_daemon_ipc_lock_probe", tf_maybe_run_daemon_ipc_lock_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
     /* The supervised index worker (`<self> cli --index-worker ...`): production

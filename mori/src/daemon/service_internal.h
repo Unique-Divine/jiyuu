@@ -15,8 +15,7 @@
 #include <stdint.h>
 
 /* Hash an already-open regular file without closing it. native_file is an int
- * file descriptor on POSIX and a HANDLE cast through uintptr_t on Windows.
- * Callers use this after binding the handle to kernel process-image metadata,
+ * file descriptor. Callers use this after binding the handle to kernel process-image metadata,
  * avoiding a second lookup through a replaceable pathname. */
 bool cbm_daemon_build_fingerprint_native_file(uintptr_t native_file,
                                               char out[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]);

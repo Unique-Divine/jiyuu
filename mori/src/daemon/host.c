@@ -59,13 +59,6 @@ enum {
     HOST_CONFLICT_LOG_CAP = 1024 * 1024,
     HOST_OPERATION_LOG_CAP = 5 * 1024 * 1024,
     HOST_PATH_CAP = 4096,
-#ifdef _WIN32
-    /* LockFileEx has no non-owning F_GETLK equivalent. A lifetime probe must
-     * momentarily take and release the private file range. The child can also
-     * briefly lose the legacy-mutex handoff to another waiting starter, so it
-     * retries both bounded observation/compatibility windows. */
-    HOST_WINDOWS_LIFETIME_ACQUIRE_MS = 250,
-#endif
 };
 
 typedef struct host_state host_state_t;
@@ -181,11 +174,7 @@ static uint64_t host_deadline_after(uint32_t timeout_ms) {
 }
 
 static uint64_t host_current_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#else
     return (uint64_t)getpid();
-#endif
 }
 
 static _Noreturn void host_cleanup_force_terminate(const char *component) {
@@ -276,22 +265,7 @@ static void host_participant_guard_close(cbm_daemon_ipc_participant_guard_t **gu
 static int host_lifetime_reservation_acquire(
     const cbm_daemon_ipc_endpoint_t *endpoint,
     cbm_daemon_ipc_lifetime_reservation_t **reservation_out) {
-#ifdef _WIN32
-    uint64_t now = cbm_now_ms();
-    uint64_t deadline = now > UINT64_MAX - HOST_WINDOWS_LIFETIME_ACQUIRE_MS
-                            ? UINT64_MAX
-                            : now + HOST_WINDOWS_LIFETIME_ACQUIRE_MS;
-    do {
-        int status = cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, reservation_out);
-        if (status != 0) {
-            return status;
-        }
-        cbm_usleep(1000);
-    } while (cbm_now_ms() < deadline);
-    return 0;
-#else
     return cbm_daemon_ipc_lifetime_reservation_try_acquire(endpoint, reservation_out);
-#endif
 }
 
 static void *host_watcher_thread(void *opaque) {
@@ -1109,12 +1083,7 @@ static _Noreturn void host_force_terminate(const char *component) {
      * still own application storage. Process termination releases native
      * locks, and supervised worker groups observe their daemon parent's death. */
     cbm_log_error("daemon.forced_shutdown", "component", component);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
 _Noreturn void cbm_daemon_host_force_terminate_for_test(const char *component) {
@@ -1123,12 +1092,7 @@ _Noreturn void cbm_daemon_host_force_terminate_for_test(const char *component) {
     if (host_log_open(conflict_log)) {
         host_force_terminate(component ? component : "test");
     }
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
 int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
