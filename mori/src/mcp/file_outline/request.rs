@@ -313,11 +313,11 @@ impl OutlineRow {
 // Mirrors cbm_sb_t. All growth and escaping use the shared compact emitter.
 #[repr(C)]
 #[derive(Default)]
-struct TreeBuffer {
-    data: *mut c_char,
+pub(crate) struct TreeBuffer {
+    pub(crate) data: *mut c_char,
     len: usize,
     cap: usize,
-    oom: bool,
+    pub(crate) oom: bool,
 }
 
 // Keep in sync with the file-outline ABI assertions in mcp.c.

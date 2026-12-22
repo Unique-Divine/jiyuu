@@ -2,6 +2,7 @@
 #define CBM_MCP_INTERNAL_H
 
 #include "foundation/index_policy.h"
+#include "mcp/architecture_jobs.h"
 #include "mcp/mcp.h"
 #include "mcp/compact_out.h"
 #include "pipeline/pipeline.h" /* cbm_changed_hunk_t */
@@ -35,6 +36,17 @@ char *cbm_rust_mcp_get_file_outline(cbm_mcp_server_t *server, const char *args_j
 char *cbm_mcp_resolve_project_arg(const char *args_json);
 cbm_store_t *cbm_mcp_resolve_read_store(cbm_mcp_server_t *server, const char *project, char **error);
 bool cbm_mcp_read_request_cancelled(void *context);
+
+/* Request state for Rust tool handlers (request.rs). resolve_tool_store
+ * returns the store the server keeps for project, or NULL with an owned MCP
+ * error. A NULL project gets the missing-argument error. open_project_store
+ * returns a store that the caller closes. */
+cbm_store_t *cbm_mcp_resolve_tool_store(cbm_mcp_server_t *server, const char *project,
+                                        char **error);
+cbm_store_t *cbm_mcp_open_project_store(cbm_mcp_server_t *server, const char *project);
+cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
+char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
 
 typedef struct {
