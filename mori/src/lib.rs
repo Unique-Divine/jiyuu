@@ -1345,15 +1345,15 @@ mod config_yaml_edit;
 mod entry;
 #[cfg(feature = "c-backend")]
 pub use entry::process::invocation;
-#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
-#[path = "daemon/runtime/mod.rs"]
-mod daemon_runtime;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/architecture/mod.rs"]
 mod architecture;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/compare_graphs.rs"]
 mod compare_graphs;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/runtime/mod.rs"]
+mod daemon_runtime;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
