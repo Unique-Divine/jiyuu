@@ -1,10 +1,13 @@
-//! Classify process roles and select commands from platform argv.
+//! Classify process roles from platform argv.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, OsString, c_char, c_int};
+
+use crate::args::{self, Parsed};
 
 // Keep these discriminants in sync with cbm_daemon_process_role_t in
-// daemon/bootstrap.h and main_subcommand_t in main.c, respectively.
+// daemon/bootstrap.h.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) enum ProcessRole {
     Invalid = 0,
     Stateless = 1,
@@ -14,39 +17,6 @@ pub(crate) enum ProcessRole {
     LocalCli = 5,
     HookClient = 6,
     DaemonCtl = 7,
-}
-
-#[repr(C)]
-pub(crate) enum Subcommand {
-    None = 0,
-    Version = 1,
-    Help = 2,
-    AllowRoot = 3,
-    Cli = 4,
-    HookAugment = 5,
-    TestImpact = 6,
-    Install = 7,
-    Uninstall = 8,
-    Update = 9,
-    Config = 10,
-}
-
-impl Subcommand {
-    fn parse(arg: &[u8]) -> Self {
-        match arg {
-            b"--version" => Self::Version,
-            b"--help" | b"-h" => Self::Help,
-            b"allow-root" => Self::AllowRoot,
-            b"cli" => Self::Cli,
-            b"hook-augment" => Self::HookAugment,
-            b"test-impact" => Self::TestImpact,
-            b"install" => Self::Install,
-            b"uninstall" => Self::Uninstall,
-            b"update" => Self::Update,
-            b"config" => Self::Config,
-            _ => Self::None,
-        }
-    }
 }
 
 /// Borrow the original C strings, including non-UTF-8 bytes on POSIX.
@@ -135,11 +105,14 @@ fn worker_args_exact<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> bool {
     flags.next().is_none()
 }
 
-fn process_role<'a>(
+/// The role of an internal process or a hook, which clap never parses:
+/// the daemon and the index worker have exact argument lists, and a hook
+/// must not pay for building the command tree.
+pub(crate) fn reserved_role<'a>(
     mut args: impl Iterator<Item = &'a [u8]> + Clone,
-) -> ProcessRole {
+) -> Option<ProcessRole> {
     if args.next().is_none_or(<[u8]>::is_empty) {
-        return ProcessRole::Invalid;
+        return Some(ProcessRole::Invalid);
     }
 
     const DAEMON_INTERNAL: &[u8] = b"--cbm-daemon-internal";
@@ -149,83 +122,65 @@ fn process_role<'a>(
                 (args.next(), args.next()),
                 (None, None) | (Some(b"--cbm-daemon-permanent"), None)
             );
-        return if exact {
+        return Some(if exact {
             ProcessRole::Daemon
         } else {
             ProcessRole::Invalid
-        };
+        });
     }
     if args.clone().any(|arg| arg == b"--index-worker") {
-        return if worker_args_exact(args) {
+        return Some(if worker_args_exact(args) {
             ProcessRole::Worker
         } else {
             ProcessRole::Invalid
-        };
+        });
     }
+    // A hand-edited hook may put `--profile` first.
+    (args.find(|arg| *arg != b"--profile") == Some(b"hook-augment"))
+        .then_some(ProcessRole::HookClient)
+}
 
-    // Stop at the first public mode. CLI arguments can contain command names
-    // or --version. Help anywhere after cli, config, or daemon is the legacy
-    // exception and bypasses daemon coordination.
-    while let Some(arg) = args.next() {
-        let role = match Subcommand::parse(arg) {
-            Subcommand::Cli | Subcommand::Config => ProcessRole::LocalCli,
-            Subcommand::HookAugment => return ProcessRole::HookClient,
-            Subcommand::None if arg == b"daemon" => ProcessRole::DaemonCtl,
-            Subcommand::None => continue,
-            _ => return ProcessRole::Stateless,
-        };
-        return if args
-            .any(|arg| matches!(Subcommand::parse(arg), Subcommand::Help))
+/// The role that runs a parsed command. Help anywhere in a `cli` call is
+/// stateless, so tool help never waits for the daemon.
+pub(crate) fn command_role(command: &Parsed) -> ProcessRole {
+    match command {
+        Parsed::Serve { .. } => ProcessRole::McpClient,
+        Parsed::Cli(args)
+            if args.iter().any(|arg| arg == "--help" || arg == "-h") =>
         {
             ProcessRole::Stateless
-        } else {
-            role
-        };
+        }
+        Parsed::Cli(_) | Parsed::Config(_) => ProcessRole::LocalCli,
+        Parsed::Daemon { .. } => ProcessRole::DaemonCtl,
+        _ => ProcessRole::Stateless,
     }
-    ProcessRole::McpClient
 }
 
-/// The first argument when it is a word that names no command, which would
-/// otherwise start the MCP server by accident. MCP clients start the server
-/// with no arguments or with flags, so a leading flag or an empty argument
-/// still reaches it.
-pub(crate) fn unknown_command<'a>(
-    args: impl Iterator<Item = &'a [u8]> + Clone,
-) -> Option<&'a [u8]> {
-    let first = args.clone().nth(1)?;
-    (!first.is_empty()
-        && !first.starts_with(b"-")
-        && matches!(process_role(args), ProcessRole::McpClient))
-    .then_some(first)
-}
-
-fn select_subcommand<'a>(
-    args: impl Iterator<Item = &'a [u8]>,
-) -> Option<(usize, Subcommand)> {
-    args.skip(1).enumerate().find_map(|(index, arg)| {
-        let command = Subcommand::parse(arg);
-        (!matches!(command, Subcommand::None)).then_some((index + 2, command))
+/// Process arguments as clap takes them. Windows argv is UTF-8 here.
+pub fn os_args<'a>(args: impl Iterator<Item = &'a [u8]>) -> Vec<OsString> {
+    args.map(|arg| {
+        #[cfg(unix)]
+        return <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
+            arg,
+        )
+        .to_owned();
+        #[cfg(not(unix))]
+        return String::from_utf8_lossy(arg).into_owned().into();
     })
+    .collect()
 }
 
-/// The informational commands dispatched directly by the linked product.
-#[derive(Debug, PartialEq, Eq)]
-pub enum InformationalCommand {
-    Version,
-    Help,
-}
-
-/// Select an informational command using the same role and subcommand rules
-/// as the native entry point.
-pub fn informational_command<'a>(
+fn process_role<'a>(
     args: impl Iterator<Item = &'a [u8]> + Clone,
-) -> Option<InformationalCommand> {
-    let command = match select_subcommand(args.clone())?.1 {
-        Subcommand::Version => InformationalCommand::Version,
-        Subcommand::Help => InformationalCommand::Help,
-        _ => return None,
-    };
-    matches!(process_role(args), ProcessRole::Stateless).then_some(command)
+) -> ProcessRole {
+    if let Some(role) = reserved_role(args.clone()) {
+        return role;
+    }
+    // Help, `--version` and usage errors print and exit without a daemon.
+    match args::parse(args::command("", None, None), os_args(args)) {
+        Ok(invocation) => command_role(&invocation.command),
+        Err(_) => ProcessRole::Stateless,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -237,85 +192,64 @@ unsafe extern "C" fn cbm_daemon_process_role(
     process_role(unsafe { argv_bytes(argc, argv) })
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_main_subcommand(
-    argc: c_int,
-    argv: *const *mut c_char,
-    next_arg: *mut c_int,
-) -> Subcommand {
-    // SAFETY: C passes a live argv vector or NULL.
-    let args = unsafe { argv_bytes(argc, argv) };
-    let (offset, command) = select_subcommand(args)
-        .map_or((argc, Subcommand::None), |(offset, command)| {
-            (offset as c_int, command)
-        });
-    // SAFETY: C supplies a writable int slot for the argument offset. The
-    // selected offset is bounded by argc.
-    unsafe { next_arg.write(offset) };
-    command
-}
-
 #[cfg(test)]
 mod tests {
-    use super::InformationalCommand::{Help, Version};
-    use super::{informational_command, unknown_command};
+    use super::ProcessRole::*;
+    use super::process_role;
 
     #[test]
-    fn only_a_leading_word_that_would_start_the_server_is_unknown() {
-        type Case<'a> = (&'a [&'a [u8]], Option<&'a [u8]>);
-        let cases: &[Case] = &[
-            (&[b"mori", b"instal"], Some(b"instal")),
-            (&[b"mori", b"serve", b"--ui=true"], Some(b"serve")),
-            (&[b"mori", b"\xff"], Some(b"\xff")),
-            // Every way an MCP client starts the server.
-            (&[b"mori"], None),
-            (&[b"mori", b"--tool-profile=scout"], None),
-            (&[b"mori", b"--tool-profile", b"scout"], None),
-            (&[b"mori", b"--ui=true", b"--port=9749"], None),
-            (&[b"mori", b"--profile"], None),
-            (&[b"mori", b""], None),
-            // A leading flag keeps its handling, whatever follows.
-            (&[b"mori", b"--bogus", b"instal"], None),
-            // Commands, and a later command or help after a stray word.
-            (&[b"mori", b"daemon", b"status"], None),
-            (&[b"mori", b"cli", b"list_projects"], None),
-            (&[b"mori", b"hook-augment"], None),
-            (&[b"mori", b"instal", b"install"], None),
-            (&[b"mori", b"instal", b"--help"], None),
-            (&[b"mori", b"--cbm-daemon-internal"], None),
-        ];
-        for (args, expected) in cases {
-            assert_eq!(
-                &unknown_command(args.iter().copied()),
-                expected,
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn informational_dispatch_respects_role_and_command_precedence() {
+    fn roles_follow_the_internal_arguments_and_the_parsed_command() {
+        const BUILD: &[u8] =
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let cases: &[(&[&[u8]], _)] = &[
-            (&[b"mori", b"--profile", b"--help", b"cli"], Some(Help)),
-            (&[b"mori", b"--version", b"--help"], Some(Version)),
-            (&[b"mori", b"\xff", b"-h"], Some(Help)),
+            (&[], Invalid),
+            (&[b"mori"], McpClient),
+            (&[b"mori", b"--ui=true", b"--port=9750"], McpClient),
+            (&[b"mori", b"--bogus"], McpClient),
+            (&[b"mori", b"--version"], Stateless),
+            (&[b"mori", b"--profile", b"--help"], Stateless),
+            (&[b"mori", b"instal"], Stateless),
+            (&[b"mori", b"install", b"--dry-run"], Stateless),
+            (&[b"mori", b"update", b"-n"], Stateless),
+            (&[b"mori", b"test-impact", b"select"], Stateless),
+            (&[b"mori", b"config", b"list"], LocalCli),
+            (&[b"mori", b"config", b"--help"], Stateless),
+            (&[b"mori", b"cli", b"search_graph", b"{}"], LocalCli),
+            (&[b"mori", b"cli", b"search_graph", b"--help"], Stateless),
+            // Tool arguments cannot name another command.
+            (&[b"mori", b"cli", b"t", b"--query", b"--version"], LocalCli),
+            (&[b"mori", b"cli", b"t", b"daemon", b"start"], LocalCli),
+            (&[b"mori", b"daemon", b"status"], DaemonCtl),
+            (&[b"mori", b"daemon", b"--help"], Stateless),
+            (&[b"mori", b"hook-augment"], HookClient),
+            (&[b"mori", b"hook-augment", b"--help"], HookClient),
+            (&[b"mori", b"--profile", b"hook-augment"], HookClient),
+            (&[b"mori", b"--cbm-daemon-internal"], Daemon),
+            (&[b"mori", b"--cbm-daemon-internal", b"cli"], Invalid),
+            (&[b"mori", b"--help", b"--index-worker"], Invalid),
             (
-                &[b"mori", b"daemon", b"--version", b"--help"],
-                Some(Version),
+                &[b"mori", b"cli", b"t", b"--query", b"--index-worker"],
+                Invalid,
             ),
-            (&[b"mori", b"daemon", b"--help"], Some(Help)),
-            (&[b"mori", b"daemon", b"--version"], None),
-            (&[b"mori", b"config", b"--help"], None),
-            (&[b"mori", b"cli", b"list_projects", b"--help"], None),
-            (&[b"mori", b"allow-root", b"--help"], None),
-            (&[b"mori", b"--help", b"--index-worker"], None),
-            (&[b"mori", b"--version", b"--cbm-daemon-internal"], None),
-            (&[b"mori"], None),
+            (
+                &[
+                    b"mori",
+                    b"cli",
+                    b"--index-worker",
+                    b"--index-worker-build",
+                    BUILD,
+                    b"index_repository",
+                    b"{}",
+                    b"--response-out",
+                    b"/tmp/response",
+                ],
+                Worker,
+            ),
         ];
         for (args, expected) in cases {
             assert_eq!(
-                &informational_command(args.iter().copied()),
-                expected,
+                process_role(args.iter().copied()) as u8,
+                *expected as u8,
                 "{args:?}"
             );
         }

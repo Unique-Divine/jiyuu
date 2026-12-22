@@ -2,20 +2,11 @@ use std::io::{Read, Write};
 
 #[derive(Default)]
 pub(super) struct Prompt {
-    answer: Option<bool>,
+    /// The `--yes` or `--no` given on the command line.
+    pub(super) answer: Option<bool>,
 }
 
 impl Prompt {
-    pub(super) fn parse(&mut self, args: &[&[u8]]) {
-        for arg in args {
-            match *arg {
-                b"-y" | b"--yes" => self.answer = Some(true),
-                b"-n" | b"--no" => self.answer = Some(false),
-                _ => {}
-            }
-        }
-    }
-
     pub(super) fn interactive(&self) -> bool {
         self.answer.is_none()
     }
@@ -65,9 +56,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn last_flag_wins_and_echoes_answer() {
-        let mut prompt = Prompt::default();
-        prompt.parse(&[b"-y", b"--no"]);
+    fn a_given_answer_is_echoed_without_reading_input() {
+        let prompt = Prompt {
+            answer: Some(false),
+        };
         let mut out = Vec::new();
         assert!(!prompt.ask(
             "Continue?",

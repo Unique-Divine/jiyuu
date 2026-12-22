@@ -1,4 +1,4 @@
-//! The C entry points of the install, uninstall and update commands, and
+//! The install, uninstall and update commands on the process streams, and
 //! the installer functions the C tests still call.
 
 use std::ffi::{CStr, c_char, c_int};
@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use super::commands::{self, System};
 use super::engine::{CLIENT_TOKENS, CLIENTS, Engine};
-use super::{mori_mcp, uninstall};
+use super::mori_mcp;
 use crate::clients::{DetectedAgents, agent_client_by_stable_id};
 
 /// `g_client_selection`, set by the C tests.
@@ -38,22 +38,6 @@ unsafe fn config_path(value: *const c_char) -> Option<std::ffi::OsString> {
     super::engine::os_string(unsafe { CStr::from_ptr(value) })
 }
 
-// SAFETY: `argv` holds `argc` pointers, each NULL or NUL-terminated.
-unsafe fn arguments<'a>(argc: c_int, argv: *mut *mut c_char) -> Vec<&'a [u8]> {
-    if argv.is_null() {
-        return Vec::new();
-    }
-    (0..usize::try_from(argc).unwrap_or(0))
-        .filter_map(|index| {
-            // SAFETY: `index` is below `argc`.
-            let argument = unsafe { *argv.add(index) };
-            // SAFETY: a non-null argument is NUL-terminated.
-            (!argument.is_null())
-                .then(|| unsafe { CStr::from_ptr(argument) }.to_bytes())
-        })
-        .collect()
-}
-
 /// Run `command` on the process streams. C code before and after prints
 /// through C stdio, so its buffer is flushed first to keep the order.
 fn on_streams(
@@ -81,45 +65,26 @@ fn duplicate(text: &str) -> *mut c_char {
     }
 }
 
-/// # Safety
-/// `argv` holds `argc` NUL-terminated strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_cmd_install(
-    argc: c_int,
-    argv: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: guaranteed by the caller.
-    let args = unsafe { arguments(argc, argv) };
+pub(crate) fn install(dry_run: bool) -> c_int {
     on_streams(|mut out, mut err| {
-        commands::install(&args, &mut System, &mut out, &mut err).unwrap_or(1)
+        commands::install(dry_run, &mut System, &mut out, &mut err).unwrap_or(1)
     })
 }
 
-/// # Safety
-/// `argv` holds `argc` NUL-terminated strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_cmd_uninstall(
-    argc: c_int,
-    argv: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: guaranteed by the caller.
-    let args = unsafe { arguments(argc, argv) };
+pub(crate) fn uninstall(options: &crate::args::Uninstall) -> c_int {
     on_streams(|out, err| {
-        uninstall::uninstall(&args, &mut std::io::stdin().lock(), out, err)
+        super::uninstall::uninstall(
+            options,
+            &mut std::io::stdin().lock(),
+            out,
+            err,
+        )
     })
 }
 
-/// # Safety
-/// `argv` holds `argc` NUL-terminated strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cbm_cmd_update(
-    argc: c_int,
-    argv: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: guaranteed by the caller.
-    let args = unsafe { arguments(argc, argv) };
+pub(crate) fn update(dry_run: bool) -> c_int {
     on_streams(|mut out, mut err| {
-        super::update::system(&args, &mut out, &mut err).unwrap_or(1)
+        super::update::system(dry_run, &mut out, &mut err).unwrap_or(1)
     })
 }
 

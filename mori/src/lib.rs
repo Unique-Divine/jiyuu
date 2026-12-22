@@ -247,7 +247,10 @@ mod project_response;
 #[cfg(feature = "c-backend")]
 pub use project_response::register_index_status_renderer;
 
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/args/mod.rs"]
+pub mod args;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/startup.rs"]
 pub mod startup;
 
@@ -1311,6 +1314,8 @@ mod config_yaml_edit;
 ))]
 #[path = "entry/mod.rs"]
 mod entry;
+#[cfg(feature = "c-backend")]
+pub use entry::process::invocation;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;

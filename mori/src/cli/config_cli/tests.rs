@@ -53,30 +53,59 @@ fn invoke<B: Config>(
 ) -> (i32, Vec<u8>, Vec<u8>) {
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let status = run(args, KEYS, open, &mut out, &mut err).unwrap();
+    let status = match parsed(args) {
+        Ok(command) => run(&command, KEYS, open, &mut out, &mut err).unwrap(),
+        Err(error) => return refused(error),
+    };
     (status, out, err)
+}
+
+/// Bytes that are not UTF-8. A Windows argument is text, so there the
+/// tests use a letter outside ASCII instead.
+const RAW: &CStr = if cfg!(unix) { c"\xff" } else { c"\u{e9}" };
+
+/// `mori config <args>` through the command line parser.
+fn parsed(args: &[&CStr]) -> Result<Command, clap::Error> {
+    let args: Vec<&[u8]> = [b"config".as_slice()]
+        .into_iter()
+        .chain(args.iter().map(|arg| arg.to_bytes()))
+        .collect();
+    match crate::args::parse_bytes(&args)? {
+        crate::args::Parsed::Config(command) => Ok(command),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The exit status and output of help or a usage error.
+fn refused(error: clap::Error) -> (i32, Vec<u8>, Vec<u8>) {
+    let text = error.to_string().into_bytes();
+    if error.use_stderr() {
+        (error.exit_code(), vec![], text)
+    } else {
+        (error.exit_code(), text, vec![])
+    }
 }
 
 #[test]
 fn help_does_not_open_settings() {
-    for args in [&[][..], &[c"--help"], &[c"-h", c"ignored"]] {
+    for args in [&[][..], &[c"--help"], &[c"get", c"-h"]] {
         let (status, out, err) =
             invoke(args, || -> Result<&mut FakeConfig, OpenError> {
                 panic!("help opened settings");
             });
         assert_eq!(status, 0);
         assert!(err.is_empty());
-        assert_eq!(
-            out,
-            b"Usage: mori config <command> [args]\n\nCommands:\n\
-              \x20 list             Show all config values\n\
-              \x20 get <key>        Get a config value\n\
-              \x20 set <key> <val>  Set a config value\n\
-              \x20 reset <key>      Reset a key to default\n\nConfig keys:\n\
-              \x20 auto_watch                 default=true        Enable watching\n\
-              \x20 ui_port                    default=9749        UI port\n",
+        assert!(
+            out.starts_with(b"Get a config value")
+                || out.starts_with(b"Read and change")
         );
     }
+    assert_eq!(
+        key_table(KEYS),
+        "Config keys:\n\
+         \x20 auto_watch                 default=true        Enable watching\n\
+         \x20 ui_port                    default=9749        UI port",
+    );
 }
 
 #[test]
@@ -92,7 +121,7 @@ fn list_alias_and_get_use_the_same_backend() {
         );
     }
     assert_eq!(
-        invoke(&[c"get", c"auto_watch", c"ignored"], || Ok(&mut cfg)),
+        invoke(&[c"get", c"auto_watch"], || Ok(&mut cfg)),
         (0, b"true\n".to_vec(), vec![]),
     );
 }
@@ -102,17 +131,14 @@ fn mutations_preserve_bytes_and_only_set_prints_the_restart_notice() {
     let mut cfg = FakeConfig::default();
     for (args, expected) in [
         (
-            &[c"set", c"auto_watch", c"\xff"][..],
-            &b"auto_watch = \xff\n"[..],
+            &[c"set", c"auto_watch", RAW][..],
+            &[b"auto_watch = ", RAW.to_bytes(), b"\n"].concat()[..],
         ),
         (
-            &[c"set", c"ui_port", c"08080", c"ignored"],
+            &[c"set", c"ui_port", c"08080"],
             b"ui_port = 08080\n  (restart the daemon for this to take effect)\n",
         ),
-        (
-            &[c"reset", c"ui_port", c"ignored"],
-            b"ui_port reset to default\n",
-        ),
+        (&[c"reset", c"ui_port"], b"ui_port reset to default\n"),
     ] {
         assert_eq!(
             invoke(args, || Ok(&mut cfg)),
@@ -122,7 +148,7 @@ fn mutations_preserve_bytes_and_only_set_prints_the_restart_notice() {
     assert_eq!(
         cfg.writes,
         [
-            (b"auto_watch".to_vec(), Some(vec![0xff])),
+            (b"auto_watch".to_vec(), Some(RAW.to_bytes().to_vec())),
             (b"ui_port".to_vec(), Some(b"08080".to_vec())),
             (b"ui_port".to_vec(), None),
         ]
@@ -137,21 +163,31 @@ fn mutations_preserve_bytes_and_only_set_prints_the_restart_notice() {
 #[test]
 fn errors_preserve_diagnostic_order() {
     let mut cfg = FakeConfig::default();
-    for (args, expected) in [
-        (&[c"get"][..], &b"Usage: config get <key>\n"[..]),
-        (&[c"set", c"bad"], b"Usage: config set <key> <value>\n"),
-        (&[c"reset"], b"Usage: config reset <key>\n"),
-        (
-            &[c"get", c"\xff"],
-            b"error: unknown config key: \xff\nKnown keys: auto_watch ui_port\n",
-        ),
-        (&[c"bad"], b"Unknown config command: bad\n"),
+    // Usage errors stop in the parser, before settings open.
+    for args in [
+        &[c"get"][..],
+        &[c"set", c"bad"],
+        &[c"reset"],
+        &[c"get", c"auto_watch", c"extra"],
+        &[c"bad"],
     ] {
-        assert_eq!(
-            invoke(args, || Ok(&mut cfg)),
-            (1, vec![], expected.to_vec())
-        );
+        let (status, out, err) = invoke(args, || Ok(&mut cfg));
+        assert_eq!((status, out), (2, vec![]), "{args:?}");
+        assert!(err.starts_with(b"error: "), "{args:?}");
     }
+    assert_eq!(
+        invoke(&[c"get", RAW], || Ok(&mut cfg)),
+        (
+            1,
+            vec![],
+            [
+                b"error: unknown config key: ",
+                RAW.to_bytes(),
+                b"\nKnown keys: auto_watch ui_port\n"
+            ]
+            .concat()
+        )
+    );
     for (error, expected) in [
         (
             OpenError::MissingHome,
@@ -160,7 +196,7 @@ fn errors_preserve_diagnostic_order() {
         (OpenError::Database, b"error: cannot open config database\n"),
     ] {
         assert_eq!(
-            invoke(&[c"bad"], || Err::<&mut FakeConfig, _>(error)),
+            invoke(&[c"list"], || Err::<&mut FakeConfig, _>(error)),
             (1, vec![], expected.to_vec()),
         );
     }
@@ -222,7 +258,12 @@ fn command(
             ConfigStore::open(cache.path()).ok_or(OpenError::Database)?;
         Ok(Settings { store, native })
     };
-    let status = run(args, &REAL_KEYS, open, &mut out, &mut err).unwrap();
+    let status = match parsed(args) {
+        Ok(command) => {
+            run(&command, &REAL_KEYS, open, &mut out, &mut err).unwrap()
+        }
+        Err(error) => return refused(error),
+    };
     (status, out, err)
 }
 

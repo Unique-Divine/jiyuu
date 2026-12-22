@@ -1,23 +1,9 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::{args, engine, mori_mcp, self_path};
+use super::{engine, mori_mcp, self_path};
 use crate::clients;
 use crate::config_text_edit::{marked_bytes, shown};
-
-const INSTALL_USAGE: &str = concat!(
-    "usage: mori install [--dry-run]\n\n",
-    "Registers this binary as the mori-graph MCP server for Claude Code (~/.claude.json)\n",
-    "and Codex (~/.codex/config.toml) when they are present. It downloads\n",
-    "nothing and writes no agent skills, hooks, or agent profiles.\n",
-    "The registration uses this binary's absolute path. To migrate a\n",
-    "manual registration, edit its command in the client config. The default\n",
-    "mise shim path is ~/.local/share/mise/shims/mori. It stays the same\n",
-    "across Mori upgrades. Restore the previous codebase-memory-mcp path\n",
-    "if you roll back across the executable rename.\n\n",
-    "In Claude Code, also update the hook-augment command and its graph\n",
-    "PostToolUse matcher to Read|mcp__.*(mori-graph|codebase-memory-mcp)__.*\n",
-);
 
 pub(super) trait Registration {
     fn home(&self) -> Option<PathBuf>;
@@ -36,25 +22,11 @@ pub(super) enum Client {
 }
 
 pub(super) fn install(
-    args: &[&[u8]],
+    dry_run: bool,
     backend: &mut impl Registration,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<i32> {
-    let dry_run = match args::install(args) {
-        args::Install::Help => {
-            out.write_all(INSTALL_USAGE.as_bytes())?;
-            return Ok(0);
-        }
-        args::Install::Unknown(arg) => {
-            err.write_all(b"error: unknown install option: ")?;
-            err.write_all(arg)?;
-            err.write_all(b"\n\n")?;
-            err.write_all(INSTALL_USAGE.as_bytes())?;
-            return Ok(1);
-        }
-        args::Install::Run { dry_run } => dry_run,
-    };
     let Some(home) = backend.home() else {
         writeln!(err, "error: HOME not set (use USERPROFILE on Windows)")?;
         return Ok(1);
@@ -261,8 +233,7 @@ mod tests {
         let mut backend = Backend::default();
         let mut out = Vec::new();
         assert_eq!(
-            install(&[b"--dry-run"], &mut backend, &mut out, &mut Vec::new())
-                .unwrap(),
+            install(true, &mut backend, &mut out, &mut Vec::new()).unwrap(),
             0
         );
         assert!(backend.writes.is_empty());
@@ -279,7 +250,7 @@ mod tests {
         let mut backend = Backend::default();
         let mut err = Vec::new();
         assert_eq!(
-            install(&[], &mut backend, &mut Vec::new(), &mut err).unwrap(),
+            install(false, &mut backend, &mut Vec::new(), &mut err).unwrap(),
             1
         );
         let home = std::path::Path::new("/home/test");
@@ -308,7 +279,7 @@ mod tests {
             ..Backend::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(install(&[], &mut backend, &mut out, &mut err).unwrap(), 1);
+        assert_eq!(install(false, &mut backend, &mut out, &mut err).unwrap(), 1);
         assert!(backend.writes.is_empty());
         assert!(out.starts_with(
             b"Registering /opt/\xff/mori as the mori-graph MCP server.\n\n"
@@ -320,7 +291,7 @@ mod tests {
         // A dry run says the same: it must not promise a registration the
         // real run refuses.
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let dry = install(&[b"--dry-run"], &mut backend, &mut out, &mut err);
+        let dry = install(true, &mut backend, &mut out, &mut err);
         assert_eq!(dry.unwrap(), 1);
         assert!(backend.writes.is_empty());
         let out = String::from_utf8_lossy(&out);

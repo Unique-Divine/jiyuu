@@ -323,7 +323,7 @@ describe("runParity with stand-in binaries", () => {
       const cases: typeof invocations = (repo, project) =>
         invocations(repo, project).filter((inv) => inv.name === "update --help")
       await writeFile(opts.mori, `#!/bin/sh
-echo 'Usage: mori update [--dry-run]'
+echo 'Usage: mori update [OPTIONS]'
 echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
 `)
       const matched = await runParity({ ...opts, cases })
@@ -338,7 +338,7 @@ echo 'mise upgrade --no-prune github:Unique-Divine/jiyuu'
     await withDir(async (dir) => {
       const opts = await setup(dir, {}, { extra: 'echo "only in mori" >&2' })
       const failed = (await runParity(opts)).filter((r) => !r.same)
-      expect(failed.length).toBe(13)
+      expect(failed.length).toBe(12)
       expect(failed[0]!.diff).toContain("+mori: only in mori")
     })
   })

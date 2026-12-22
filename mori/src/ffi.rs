@@ -1,14 +1,12 @@
 //! Rust startup for the linked C program.
 
-use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsStr, OsString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::{panic, ptr};
 
 use crate::store::Store;
 use crate::tools;
-use jiyuu_mori::startup::{
-    InformationalCommand, argv_bytes, informational_command,
-};
+use jiyuu_mori::args::Parsed;
 use rusqlite::{Connection, ffi::sqlite3};
 
 type ReadOverride = unsafe extern "C" fn(
@@ -63,11 +61,6 @@ unsafe extern "C" {
     fn cbm_rust_entry_main(argc: c_int, argv: *mut *mut c_char) -> c_int;
 
     fn cbm_alloc_init();
-    fn cbm_rust_prepare_info(
-        argc: c_int,
-        argv: *mut *mut c_char,
-    ) -> *const c_char;
-    fn cbm_linked_startup_print_help();
     fn cbm_mcp_set_read_override(handle: ReadOverride, release: ReleasePayload);
     fn cbm_mcp_set_project_readers(
         identity: ProjectIdentityReader,
@@ -229,8 +222,8 @@ unsafe extern "C" fn release_payload(payload: *mut c_char) {
     drop(unsafe { CString::from_raw(payload) });
 }
 
-/// The C runtime calls this entry point. Rust dispatches developer export,
-/// standalone UI, and top-level help and version here.
+/// The C runtime calls this entry point. Rust parses the command line and
+/// runs developer export and standalone UI here.
 /// Returning hands the exit code to the C runtime.
 ///
 /// # Safety
@@ -239,32 +232,15 @@ unsafe extern "C" fn release_payload(payload: *mut c_char) {
 /// NULL, as for any C `main`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
-    // SAFETY: the C runtime provides argc initialized, non-null argv slots.
-    let argv_bytes = unsafe { argv_bytes(argc, argv) };
-    let mut args = argv_bytes.clone().skip(1);
-    let command = args.next();
-    if command == Some(b"dev") {
+    // SAFETY: the C runtime provides argc initialized, non-null argv slots
+    // that live for the process. Help and usage errors exit here.
+    let command = unsafe { jiyuu_mori::invocation(argc, argv) }
+        .map(|invocation| &invocation.command);
+    if let Some(Parsed::Dev(args)) = command {
         // SAFETY: SQLite has not been used yet. Initialize the same
         // allocator as C main before the exporter opens the database.
         unsafe { cbm_alloc_init() };
-        return crate::export::run(args.map(OsStr::from_bytes));
-    }
-    // Standalone UI owns its own help and flag parsing.
-    if command != Some(b"ui")
-        && let Some(info) = informational_command(argv_bytes)
-    {
-        // SAFETY: The C runtime's argv is still live. Native setup returns a
-        // static NUL-terminated version and prepares the shared help renderer.
-        unsafe {
-            let version = cbm_rust_prepare_info(argc, argv);
-            match info {
-                InformationalCommand::Version => {
-                    libc::printf(c"mori %s\n".as_ptr(), version);
-                }
-                InformationalCommand::Help => cbm_linked_startup_print_help(),
-            }
-        }
-        return 0;
+        return crate::export::run(args.iter().map(OsString::as_os_str));
     }
     // SAFETY: C has not started any indexing threads and the function pointer
     // stays valid for the process lifetime, including each worker's own main.
@@ -299,8 +275,10 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         );
         jiyuu_mori::register_index_status_renderer(release_payload);
     }
-    if command == Some(b"ui") {
-        return crate::ui::run(&args.collect::<Vec<_>>());
+    // Standalone UI owns its own help and flag parsing.
+    if let Some(Parsed::Ui(args)) = command {
+        let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
+        return crate::ui::run(&args);
     }
     // SAFETY: the original C runtime arguments meet cbm_rust_entry_main's contract.
     unsafe { cbm_rust_entry_main(argc, argv) }

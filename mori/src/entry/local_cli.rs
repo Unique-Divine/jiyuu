@@ -11,10 +11,8 @@ use super::identity::BuildIdentity;
 type Handle = *mut c_void;
 
 unsafe extern "C" {
-    fn cbm_rust_local_cli_feedback_enabled(
-        argc: c_int,
-        argv: *const *mut c_char,
-    ) -> bool;
+    fn cbm_cli_progress_enabled(requested: bool, quiet: bool, tty: bool)
+    -> bool;
     fn cbm_entry_daemon_endpoint_new() -> Handle;
     fn cbm_entry_daemon_endpoint_free(endpoint: Handle);
     fn cbm_project_lock_manager_new(endpoint: Handle) -> Handle;
@@ -103,9 +101,22 @@ unsafe extern "C" fn cbm_rust_run_local_cli(
         return 1;
     }
     let mut err_stream = Stream(err);
-    // SAFETY: native entry supplies the original argv and live stderr.
-    let feedback = if unsafe { cbm_rust_local_cli_feedback_enabled(argc, argv) }
-    {
+    let given = |flag: &str| {
+        matches!(
+            super::process::current().map(|invocation| &invocation.command),
+            Some(crate::args::Parsed::Cli(args))
+                if args.iter().any(|arg| arg == flag)
+        )
+    };
+    // SAFETY: native progress selection accepts boolean flags and isatty
+    // accepts stderr's descriptor.
+    let feedback = if unsafe {
+        cbm_cli_progress_enabled(
+            given("--progress"),
+            given("--quiet"),
+            libc::isatty(2) != 0,
+        )
+    } {
         let _ =
             err_stream.write_all(b"Preparing one-shot local CBM command...\n");
         let _ = err_stream.flush();

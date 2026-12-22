@@ -383,6 +383,8 @@ export function invocations(repo: string, project: string): Invocation[] {
       name: "--help",
       args: ["--help"],
       expect: { exit: 0, stdout: ["Usage:"] },
+      // clap words the help its own way, so the text is not compared.
+      rustExpect: { exit: 0, stdout: ["Usage:"] },
     },
     {
       name: "update",
@@ -405,7 +407,7 @@ export function invocations(repo: string, project: string): Invocation[] {
       expect: { exit: 1, stderr: ["does not download or replace binaries"] },
       rustExpect: {
         exit: 0,
-        stdout: ["Usage: mori update [--dry-run]", "mise upgrade --no-prune"],
+        stdout: ["Usage: mori update [OPTIONS]", "mise upgrade --no-prune"],
       },
     },
     {
@@ -581,6 +583,9 @@ function scoped(
 
 const ok = (...stdout: string[]): Expectation => ({ exit: 0, stdout })
 const fails = (...stderr: string[]): Expectation => ({ exit: 1, stderr })
+// mori parses its command line with clap: a usage error exits 2 with clap's
+// wording, where the reference exits 1 with its own.
+const usageError = (...stderr: string[]): Expectation => ({ exit: 2, stderr })
 
 // A leading word that names no command is an error in mori. The reference
 // starts the MCP server for it and waits on stdin, so it is left out.
@@ -595,7 +600,7 @@ function unknownCommandCases(): Invocation[] {
       },
       expect: {
         exit: 2,
-        stderr: ["mori: unknown command: instal", "Run `mori --help`"],
+        stderr: ["unrecognized subcommand 'instal'", "'install'"],
       },
     },
   ])
@@ -627,7 +632,10 @@ function allowRootCases(): Invocation[] {
       ],
     },
     allow("--list (empty)", ["--list"], ok("no allowed roots recorded")),
-    allow("unknown option", ["--bogus"], fails("unknown option: --bogus")),
+    {
+      ...allow("unknown option", ["--bogus"], fails("unknown option: --bogus")),
+      rustExpect: usageError("unexpected argument '--bogus'"),
+    },
     allow(
       "missing path",
       ["<SIDE>/home/missing"],
@@ -638,11 +646,14 @@ function allowRootCases(): Invocation[] {
       ["<SIDE>/home/file"],
       fails("error: not a directory: "),
     ),
-    allow(
-      "two paths",
-      ["<SIDE>/home/proj", "<SIDE>/home/lib"],
-      fails("error: only one path may be given"),
-    ),
+    {
+      ...allow(
+        "two paths",
+        ["<SIDE>/home/proj", "<SIDE>/home/lib"],
+        fails("error: only one path may be given"),
+      ),
+      rustExpect: usageError("unexpected argument '<SIDE>/home/lib'"),
+    },
     allow(
       "project directory",
       ["<SIDE>/home/proj"],
@@ -736,7 +747,8 @@ function cliUsageCases(): Invocation[] {
 
 // One daemon per side, in the scope's own runtime directory. `daemon stop`
 // only asks the daemon to stop, so the case waits for the process to exit
-// before the next status. `daemon --help` prints the top-level help.
+// before the next status. `daemon --help` prints the top-level help in the
+// reference and the help of `daemon` in mori.
 function daemonCases(): Invocation[] {
   const daemon = (name: string, args: string[], expect: Expectation) => ({
     name: `daemon ${name}`,
@@ -746,22 +758,34 @@ function daemonCases(): Invocation[] {
   const usage = "usage: mori daemon <start|stop|status>"
   const notRunning: Expectation = { exit: 1, stdout: ["daemon: not running"] }
   return scoped("daemon", {}, [
-    daemon(
-      "--help",
-      ["--help"],
-      ok("Usage:", "mori daemon <start|stop|status>"),
-    ),
-    daemon("without a subcommand", [], fails(usage)),
-    daemon(
-      "unknown option",
-      ["status", "--bogus"],
-      fails("error: unknown daemon option: --bogus", usage),
-    ),
-    daemon(
-      "start with a bad port",
-      ["start", "--port=0"],
-      fails("error: --port requires a value between 1 and 65535"),
-    ),
+    {
+      ...daemon(
+        "--help",
+        ["--help"],
+        ok("Usage:", "mori daemon <start|stop|status>"),
+      ),
+      rustExpect: ok("Usage: mori daemon [OPTIONS] <COMMAND>", "status"),
+    },
+    {
+      ...daemon("without a subcommand", [], fails(usage)),
+      rustExpect: usageError("'mori daemon' requires a subcommand"),
+    },
+    {
+      ...daemon(
+        "unknown option",
+        ["status", "--bogus"],
+        fails("error: unknown daemon option: --bogus", usage),
+      ),
+      rustExpect: usageError("unexpected argument '--bogus'"),
+    },
+    {
+      ...daemon(
+        "start with a bad port",
+        ["start", "--port=0"],
+        fails("error: --port requires a value between 1 and 65535"),
+      ),
+      rustExpect: usageError("invalid value '0' for '--port <N>'"),
+    },
     daemon("status (not running)", ["status"], notRunning),
     daemon(
       "stop (not running)",
@@ -821,12 +845,21 @@ function installCases(): Invocation[] {
         seed: [{ path: "bin" }],
       },
       install("--dry-run without clients", ["--dry-run"], ok(byHand, dryRun)),
-      install("--help", ["--help"], ok("usage: mori install [--dry-run]")),
-      install(
-        "unknown option",
-        ["--dry-run", "--bogus"],
-        fails("error: unknown install option: --bogus", "usage: mori install"),
-      ),
+      {
+        ...install("--help", ["--help"], ok("usage: mori install [--dry-run]")),
+        rustExpect: ok("Usage: mori install [OPTIONS]", "--dry-run"),
+      },
+      {
+        ...install(
+          "unknown option",
+          ["--dry-run", "--bogus"],
+          fails(
+            "error: unknown install option: --bogus",
+            "usage: mori install",
+          ),
+        ),
+        rustExpect: usageError("unexpected argument '--bogus'"),
+      },
       install(
         "with ignored answer flags",
         ["-y", "--yes", "-n", "--no"],
@@ -1416,17 +1449,24 @@ function uninstallCases(): Invocation[] {
           ok("Usage: mori uninstall [options]"),
         ),
         seed: [{ path: "bin" }],
+        rustExpect: ok("Usage: mori uninstall [OPTIONS]", "--delete-indexes"),
       },
-      uninstall(
-        "unknown option",
-        ["-y", "--bogus"],
-        fails("error: unknown uninstall option: --bogus"),
-      ),
-      uninstall(
-        "--dir without a path",
-        ["--dir"],
-        fails("error: --dir requires a non-empty path"),
-      ),
+      {
+        ...uninstall(
+          "unknown option",
+          ["-y", "--bogus"],
+          fails("error: unknown uninstall option: --bogus"),
+        ),
+        rustExpect: usageError("unexpected argument '--bogus'"),
+      },
+      {
+        ...uninstall(
+          "--dir without a path",
+          ["--dir"],
+          fails("error: --dir requires a non-empty path"),
+        ),
+        rustExpect: usageError("a value is required for '--dir <PATH>'"),
+      },
       uninstall("-y with nothing installed", ["-y"], ok(done)),
     ]),
     ...over("uninstall-dry-run", [

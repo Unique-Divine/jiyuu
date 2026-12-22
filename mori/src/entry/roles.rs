@@ -81,8 +81,6 @@ unsafe extern "C" {
         err: *mut libc::FILE,
     );
     fn cbm_rust_run_daemon_ctl(
-        argc: c_int,
-        argv: *const *mut c_char,
         endpoint: Handle,
         identity: *const BuildIdentity,
         executable: *const c_char,
@@ -162,13 +160,6 @@ unsafe extern "C" {
         timeout: u32,
     ) -> c_int;
     fn cbm_mcp_tool_profile_allows_http(profile: c_int) -> bool;
-    fn cbm_rust_parse_ui_flags(
-        argc: c_int,
-        argv: *const *mut c_char,
-        enabled: *mut bool,
-        port: *mut c_int,
-        explicit: *mut bool,
-    ) -> u8;
     fn cbm_daemon_application_client_set_ui_config(
         client: Handle,
         mask: u8,
@@ -380,8 +371,6 @@ impl Frontend {
 
     fn mcp(
         &mut self,
-        argc: c_int,
-        argv: *mut *mut c_char,
         executable: *const c_char,
         profile: c_int,
         parent: u32,
@@ -470,17 +459,23 @@ impl Frontend {
             // SAFETY: the profile was validated by the native parser before admission.
             let allows_ui = unsafe { cbm_mcp_tool_profile_allows_http(profile) };
             if allows_ui {
-                let mut explicit = false;
-                // SAFETY: argc/argv are the original live process arguments.
-                mask = unsafe {
-                    cbm_rust_parse_ui_flags(
-                        argc,
-                        argv,
-                        &mut enabled,
-                        &mut port,
-                        &mut explicit,
-                    )
+                let flags = match super::process::current()
+                    .map(|invocation| &invocation.command)
+                {
+                    Some(crate::args::Parsed::Serve { ui, port }) => {
+                        super::options::ui_flags(ui, port)
+                    }
+                    _ => Default::default(),
                 };
+                let explicit = flags.explicitly_enabled;
+                if let Some(value) = flags.enabled {
+                    enabled = value;
+                    mask |= 1;
+                }
+                if let Some(value) = flags.port {
+                    port = value;
+                    mask |= 2;
+                }
                 // SAFETY: UI updates take place only on the authenticated client.
                 if mask != 0
                     && unsafe {
@@ -683,8 +678,6 @@ unsafe extern "C" fn cbm_rust_run_role(
         // SAFETY: control borrows the native identity and endpoint until it returns.
         return unsafe {
             let result = cbm_rust_run_daemon_ctl(
-                argc,
-                argv,
                 endpoint,
                 &identity,
                 executable.as_ptr().cast(),
@@ -730,13 +723,6 @@ unsafe extern "C" fn cbm_rust_run_role(
     if hook {
         frontend.hook(event, dialect)
     } else {
-        frontend.mcp(
-            argc,
-            argv,
-            executable.as_ptr().cast(),
-            profile,
-            parent,
-            stack,
-        )
+        frontend.mcp(executable.as_ptr().cast(), profile, parent, stack)
     }
 }

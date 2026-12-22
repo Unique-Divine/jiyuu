@@ -1,6 +1,5 @@
-//! Process entry: role start-up, daemon control, signals, help and allow-root.
+//! Process entry: role start-up, daemon control, signals and allow-root.
 
-mod allow_root;
 #[cfg(feature = "native-engine-abi")]
 mod coordination;
 #[cfg(feature = "native-engine-abi")]
@@ -8,7 +7,6 @@ pub(crate) mod daemon_ctl;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod frontend;
-mod help;
 #[cfg(feature = "native-engine-abi")]
 mod hooks;
 #[cfg(feature = "native-engine-abi")]
@@ -19,7 +17,7 @@ mod local_cli;
 pub(crate) mod mutation;
 mod options;
 #[cfg(feature = "native-engine-abi")]
-mod process;
+pub(crate) mod process;
 mod readiness;
 #[cfg(feature = "native-engine-abi")]
 mod readiness_native;

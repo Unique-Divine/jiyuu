@@ -213,8 +213,7 @@ mod tests {
         use crate::install::prompt::Prompt;
 
         with_cache(&["proj.db", "proj.db-wal"], |cache| {
-            let mut prompt = Prompt::default();
-            prompt.parse(&[b"--yes"]);
+            let prompt = Prompt { answer: Some(true) };
             let mut out = Vec::new();
             let decision = prepare_install(
                 Some(cache),

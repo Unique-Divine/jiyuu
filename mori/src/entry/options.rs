@@ -1,4 +1,4 @@
-use std::ffi::c_long;
+use std::ffi::{OsString, c_long};
 
 // Match strtol: whitespace and signs are accepted, overflow saturates, and
 // without a digit the end pointer stays at the original input.
@@ -45,19 +45,19 @@ pub(super) struct UiFlags {
     pub explicitly_enabled: bool,
 }
 
-pub(super) fn ui_flags<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> UiFlags {
+/// Fold every `--ui=` and `--port=` value: the last valid one wins, and a
+/// value that is not valid changes nothing.
+pub(super) fn ui_flags(ui: &[OsString], port: &[OsString]) -> UiFlags {
     let mut flags = UiFlags::default();
-    for arg in args {
-        if let Some(value) = arg.strip_prefix(b"--ui=") {
-            let enabled = value == b"true";
-            flags.enabled = Some(enabled);
-            flags.explicitly_enabled |= enabled;
-        }
-        if let Some(value) = arg.strip_prefix(b"--port=") {
-            let (port, remaining) = decimal_prefix(value);
-            if remaining.is_empty() && (1..65536).contains(&port) {
-                flags.port = Some(port as std::ffi::c_int);
-            }
+    for value in ui {
+        let enabled = value == "true";
+        flags.enabled = Some(enabled);
+        flags.explicitly_enabled |= enabled;
+    }
+    for value in port {
+        let (port, remaining) = decimal_prefix(value.as_encoded_bytes());
+        if remaining.is_empty() && (1..65536).contains(&port) {
+            flags.port = Some(port as std::ffi::c_int);
         }
     }
     flags
@@ -100,13 +100,10 @@ mod tests {
 
     #[test]
     fn ui_last_valid_value_wins_and_explicit_enable_sticks() {
-        let flags = ui_flags([
-            b"--port=+5".as_slice(),
-            b"--port=0",
-            b"--port=65536",
-            b"--ui=true",
-            b"--ui=FALSE",
-        ]);
+        let flags = ui_flags(
+            &["true".into(), "FALSE".into()],
+            &["+5".into(), "0".into(), "65536".into()],
+        );
         assert_eq!(
             flags,
             UiFlags {

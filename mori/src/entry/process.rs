@@ -1,20 +1,20 @@
 //! Process-wide setup before entering a native role.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CStr, c_char, c_int};
+use std::sync::OnceLock;
 
-use crate::startup::{ProcessRole, argv_bytes, unknown_command};
+use crate::args::{self, Invocation, Parsed};
+use crate::startup::{
+    ProcessRole, argv_bytes, command_role, os_args, reserved_role,
+};
 
 unsafe extern "C" {
     fn cbm_alloc_init();
-    fn cbm_daemon_process_role(
-        argc: c_int,
-        argv: *const *mut c_char,
-    ) -> ProcessRole;
     fn cbm_log_set_crash_durable(enabled: bool);
     fn cbm_resolve_cache_dir() -> *const c_char;
     fn cbm_runtime_settings_init(cache: *const c_char) -> bool;
     fn cbm_entry_version() -> *const c_char;
-    fn cbm_rust_enable_requested_profile(argc: c_int, argv: *const *mut c_char);
+    fn cbm_mcp_tools_help_list() -> *mut c_char;
     fn cbm_rust_init_diagnostics(
         version: *const c_char,
         quiet: bool,
@@ -38,6 +38,72 @@ unsafe extern "C" {
 fn error(message: &[u8]) {
     crate::ffi_output::bytes(message);
     crate::config_cli::c_stdio_write(true, message);
+}
+
+static INVOCATION: OnceLock<Option<Invocation>> = OnceLock::new();
+
+/// The parsed command line of this process, once [`invocation`] has run.
+/// The daemon, the index worker and hooks have none.
+pub(crate) fn current() -> Option<&'static Invocation> {
+    INVOCATION.get()?.as_ref()
+}
+
+/// Parse the command line once for the process. Help, `--version` and usage
+/// errors print and exit here: nothing has started yet.
+///
+/// # Safety
+/// `argv` holds `argc` NUL-terminated strings that outlive the process.
+pub unsafe fn invocation(
+    argc: c_int,
+    argv: *const *mut c_char,
+) -> Option<&'static Invocation> {
+    INVOCATION
+        .get_or_init(|| {
+            // SAFETY: guaranteed by the caller.
+            let args = unsafe { argv_bytes(argc, argv) };
+            if reserved_role(args.clone()).is_some() {
+                return None;
+            }
+            // SAFETY: the native version is a static NUL-terminated string.
+            let version = unsafe { CStr::from_ptr(cbm_entry_version()) }
+                .to_str()
+                .unwrap_or_default();
+            let parse = |tools, keys| {
+                args::parse(
+                    args::command(version, tools, keys),
+                    os_args(args.clone()),
+                )
+            };
+            let error = match parse(None, None) {
+                Ok(invocation) => {
+                    if !invocation.ignored.is_empty() {
+                        // One line on stderr: stdout is the MCP channel.
+                        eprintln!(
+                            "mori: ignoring unknown options {:?}",
+                            invocation.ignored
+                        );
+                    }
+                    return Some(invocation);
+                }
+                Err(error) => error,
+            };
+            if error.kind() != clap::error::ErrorKind::DisplayHelp {
+                error.exit();
+            }
+            // Only help pays for the tool list and the config key table.
+            // SAFETY: the allocators are bound before the native listing,
+            // which returns NULL or a NUL-terminated string.
+            let tools = unsafe {
+                cbm_alloc_init();
+                cbm_rust_init_diagnostics(cbm_entry_version(), true, false);
+                let tools = cbm_mcp_tools_help_list();
+                (!tools.is_null())
+                    .then(|| CStr::from_ptr(tools).to_string_lossy().into())
+            };
+            let keys = crate::config_cli::key_help();
+            parse(tools, Some(keys)).err().unwrap_or(error).exit()
+        })
+        .as_ref()
 }
 
 #[unsafe(no_mangle)]
@@ -66,8 +132,14 @@ unsafe extern "C" fn cbm_rust_entry_main(
             (wide_argc, wide)
         }
     };
-    // SAFETY: argc and argv come from the native process entry or Windows conversion.
-    let role = unsafe { cbm_daemon_process_role(argc, argv) };
+    // SAFETY: argc and argv come from the native process entry or Windows
+    // conversion and stay live for the process.
+    let (args, invocation) =
+        unsafe { (argv_bytes(argc, argv), invocation(argc, argv)) };
+    let role = match invocation {
+        Some(invocation) => command_role(&invocation.command),
+        None => reserved_role(args).unwrap_or(ProcessRole::Invalid),
+    };
     let worker = matches!(role, ProcessRole::Worker);
     if worker {
         // SAFETY: no worker output has been written, so native stderr can be made durable.
@@ -82,24 +154,12 @@ unsafe extern "C" fn cbm_rust_entry_main(
         // SAFETY: the daemon must set its private file mask before any writes.
         unsafe { libc::umask(0o77) };
     }
-    // SAFETY: the process argv remains live for the duration of entry.
-    let args = unsafe { argv_bytes(argc, argv) };
-    if let Some(word) = unknown_command(args.clone()) {
-        error(
-            &[
-                b"mori: unknown command: ".as_slice(),
-                word,
-                b"\nRun `mori --help` for the commands.\n",
-            ]
-            .concat(),
-        );
+    let command = invocation.map(|invocation| &invocation.command);
+    if let Some(Parsed::Dev(_) | Parsed::Ui(_)) = command {
+        error(b"mori: this build does not include that command\n");
         return 2;
     }
-    let configure_stateless = matches!(role, ProcessRole::Stateless)
-        && args.clone().nth(1) == Some(b"config".as_slice());
-    if !matches!(role, ProcessRole::Stateless | ProcessRole::HookClient)
-        || configure_stateless
-    {
+    if !matches!(role, ProcessRole::Stateless | ProcessRole::HookClient) {
         // SAFETY: the native resolver returns a static path or NULL and the
         // settings loader runs before role threads start.
         let loaded = unsafe {
@@ -114,28 +174,11 @@ unsafe extern "C" fn cbm_rust_entry_main(
     let quiet = !matches!(role, ProcessRole::Daemon | ProcessRole::Worker);
     // SAFETY: diagnostics setup is still single threaded; the version is static.
     unsafe { cbm_rust_init_diagnostics(cbm_entry_version(), quiet, worker) };
-    if matches!(role, ProcessRole::LocalCli)
-        && args.skip(1).any(|arg| arg == b"--quiet")
+    if matches!(command, Some(Parsed::Cli(args)) if args.iter().any(|arg| arg == "--quiet"))
     {
         // SAFETY: apply quiet before local coordination writes diagnostics.
         unsafe { cbm_cli_diagnostics_configure(true, false) };
     }
     // SAFETY: the native continuation receives the live argv and the captured parent.
     unsafe { cbm_entry_run_role(argc, argv, role, parent) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_prepare_info(
-    argc: c_int,
-    argv: *mut *mut c_char,
-) -> *const c_char {
-    // SAFETY: bind allocators first, then initialize diagnostics with the
-    // native static build version and original argv.
-    unsafe {
-        cbm_alloc_init();
-        let version = cbm_entry_version();
-        cbm_rust_init_diagnostics(version, true, false);
-        cbm_rust_enable_requested_profile(argc, argv);
-        version
-    }
 }

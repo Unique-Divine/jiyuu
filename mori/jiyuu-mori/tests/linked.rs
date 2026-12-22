@@ -100,17 +100,7 @@ fn names_install_hooks(output: &Output) -> bool {
 
 fn assert_same(args: &[&str]) {
     let c = run(&c_binary(), "c", args);
-    let mut rs = run(Path::new(MORI), "rs", args);
-    // `mori update` drives mise (jiyuu#1648), so its usage line differs
-    // from the pinned C on purpose. Every other byte must still match.
-    const RUST: &[u8] =
-        b"mori update [--dry-run]\n                                      \
-                          Upgrade Mori through mise";
-    const C: &[u8] =
-        b"mori update       Print the upgrade steps (mise and mori/v* releases)";
-    if let Some(at) = rs.stdout.windows(RUST.len()).position(|w| w == RUST) {
-        rs.stdout.splice(at..at + RUST.len(), C.iter().copied());
-    }
+    let rs = run(Path::new(MORI), "rs", args);
     assert_same_output(args, (c.status.code(), &c.stdout, &c.stderr), &rs);
 }
 
@@ -144,7 +134,6 @@ fn version_matches_c() {
         &["--version"][..],
         &["--version", "--profile"],
         &["--profile", "--version", "--help"],
-        &["daemon", "--version", "--help"],
     ] {
         let c = run(&reference, "c", args);
         let rs = run(Path::new(MORI), "rs", args);
@@ -158,38 +147,110 @@ fn version_matches_c() {
     }
 }
 
+/// Arguments that `cli` and the roles read themselves still match C.
 #[test]
-fn top_level_command_precedence_matches_c() {
+fn passed_through_arguments_match_c() {
     for args in [
-        &["--profile", "--help", "cli"][..],
-        &["--help", "--version"],
-        &["-h", "--profile"],
-        &["cli", "--help", "--version"],
-        &["daemon", "--help"],
-        &["daemon", "cli", "--help"],
-        &["allow-root", "--help"],
+        &["cli", "--help", "--version"][..],
         &["cli", "--version"],
         &["hook-augment", "--event", "invalid"],
         &["--tool-profile=invalid"],
     ] {
         assert_same(args);
     }
-    let args = &["config", "--help"];
-    let c = run(&c_binary(), "c", args);
-    let rs = run(Path::new(MORI), "rs", args);
-    assert!(names_install_hooks(&c) && !names_install_hooks(&rs));
-    let listed = without_install_hooks(&c.stdout);
-    assert_same_output(args, (c.status.code(), &listed, &c.stderr), &rs);
+}
+
+/// clap prints help for the command that `--help` follows and exits 0. A
+/// usage error exits 2 with nothing on stdout.
+#[test]
+fn help_follows_its_command_and_usage_errors_exit_2() {
+    let run = |args: &[&str]| run(Path::new(MORI), "rs", args);
+    for (args, usage) in [
+        (&["--help"][..], "Usage: mori [OPTIONS] [COMMAND]"),
+        (
+            &["--profile", "--help", "cli"],
+            "Usage: mori [OPTIONS] [COMMAND]",
+        ),
+        (&["-h", "--profile"], "Usage: mori [OPTIONS] [COMMAND]"),
+        (&["help"], "Usage: mori [OPTIONS] [COMMAND]"),
+        (&["help", "install"], "Usage: mori install [OPTIONS]"),
+        (&["install", "--dry-run", "--help"], "Usage: mori install"),
+        (
+            &["uninstall", "-y", "-h"],
+            "Usage: mori uninstall [OPTIONS]",
+        ),
+        (&["--profile", "update", "--help"], "Usage: mori update"),
+        (&["config"], "Usage: mori config [OPTIONS] [COMMAND]"),
+        (
+            &["config", "--help"],
+            "Usage: mori config [OPTIONS] [COMMAND]",
+        ),
+        (
+            &["config", "set", "-h"],
+            "Usage: mori config set [OPTIONS] <KEY> <VALUE>",
+        ),
+        (
+            &["daemon", "--help"],
+            "Usage: mori daemon [OPTIONS] <COMMAND>",
+        ),
+        (
+            &["daemon", "start", "--open", "-h"],
+            "Usage: mori daemon start",
+        ),
+        (&["allow-root", "--help"], "Usage: mori allow-root"),
+    ] {
+        let output = run(args);
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(out.contains(usage), "{args:?}: {out}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    // Top-level help ends with the MCP tools and config help with the keys.
+    let help = run(&["--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("search_graph"), "{help}");
+    let config = run(&["config", "--help"]);
+    let config = String::from_utf8_lossy(&config.stdout);
+    assert!(config.contains("auto_watch"), "{config}");
+    assert!(!config.contains("install_hooks"), "{config}");
+
+    for (args, said) in [
+        (&["instal"][..], "unrecognized subcommand 'instal'"),
+        (&["serve", "--ui=true"], "unrecognized subcommand 'serve'"),
+        (&["daemon"], "requires a subcommand"),
+        (
+            &["daemon", "cli", "--help"],
+            "unrecognized subcommand 'cli'",
+        ),
+        (
+            &["daemon", "status", "--bogus"],
+            "unexpected argument '--bogus'",
+        ),
+        (&["config", "set", "auto_watch"], "<VALUE>"),
+        (&["config", "unknown"], "unrecognized subcommand 'unknown'"),
+        (&["install", "--bogus"], "unexpected argument '--bogus'"),
+        (&["uninstall", "--dir"], "a value is required"),
+        (&["--bogus", "install"], "unexpected argument '--bogus'"),
+    ] {
+        let output = run(args);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(err.contains(said), "{args:?}: {err}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    let suggested = run(&["instal"]);
+    assert!(String::from_utf8_lossy(&suggested.stderr).contains("'install'"));
 }
 
 /// An argument `update` does not know, on either side of the command name,
-/// prints the usage and starts nothing. `--profile` stays accepted.
+/// is a usage error and starts nothing. `--profile` stays accepted.
 #[test]
 fn update_refuses_unsupported_arguments() {
     for args in [
         &["--bogus", "update"][..],
         &["--bogus", "update", "--dry-run"],
         &["--dry-run", "update"],
+        &["--ui=true", "update"],
         &["update", "--bogus"],
         &["--profile", "update", "--dry-run", "--bogus"],
     ] {
@@ -200,21 +261,10 @@ fn update_refuses_unsupported_arguments() {
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
-        assert!(err.contains("nothing was upgraded"), "{args:?}: {err}");
-        assert!(err.contains("mori update --help"), "{args:?}: {err}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("error: "), "{args:?}: {err}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     }
-    let output = command_in(Path::new(MORI), &Scratch::new("update-help"))
-        .env("PATH", "")
-        .args(["--profile", "update", "--help"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(
-        output
-            .stdout
-            .starts_with(b"Usage: mori update [--dry-run]\n")
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -246,8 +296,7 @@ fn config_cli_matches_c_with_isolated_settings() {
     let native = Scratch::new("c-config");
     let rust = Scratch::new("rs-config");
     for (args, status) in [
-        (&["config"][..], 0),
-        (&["config", "ls"], 0),
+        (&["config", "ls"][..], 0),
         (&["config", "get", "auto_watch"], 0),
         (&["config", "set", "auto_watch", "false"], 0),
         (&["config", "get", "auto_watch"], 0),
@@ -261,9 +310,7 @@ fn config_cli_matches_c_with_isolated_settings() {
         (&["config", "get", "index_max_files"], 0),
         (&["config", "reset", "index_max_files"], 0),
         (&["config", "get", "missing"], 1),
-        (&["config", "set", "auto_watch"], 1),
         (&["config", "list"], 0),
-        (&["config", "unknown"], 1),
     ] {
         let run = |bin: &Path, scratch: &Scratch| {
             command_in(bin, scratch)
@@ -287,9 +334,7 @@ fn config_cli_matches_c_with_isolated_settings() {
         // Only C names the retired key, and only where it lists every key.
         let lists_keys = matches!(
             args,
-            ["config"]
-                | ["config", "ls" | "list"]
-                | ["config", "get", "missing"]
+            ["config", "ls" | "list"] | ["config", "get", "missing"]
         );
         assert_eq!(names_install_hooks(&reference), lists_keys, "{args:?}");
         assert!(!names_install_hooks(&candidate), "{args:?}: {candidate:?}");

@@ -1,7 +1,7 @@
 //! `mori`: the Mori command. With feature `c-backend`, the whole C program
 //! (`codebase-memory-mcp`) is linked in as `libmori-c` and module [`ffi`]
-//! exports the process entry point. Rust dispatches developer export,
-//! standalone UI, and top-level help and version before the C entry point.
+//! exports the process entry point. Rust parses the command line and runs
+//! developer export and standalone UI before the C entry point.
 
 // With the C program linked, `ffi::main` is the C `main` symbol: the C
 // runtime calls it with the kernel's argc and argv, and Rust's own start-up

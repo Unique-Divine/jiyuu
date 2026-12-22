@@ -273,7 +273,7 @@ fn mori_install_registers_non_utf8_client_directories() {
             let mut out = Vec::new();
             let mut err = Vec::new();
             assert_eq!(
-                command_install(&[], &mut System, &mut out, &mut err).unwrap(),
+                command_install(false, &mut System, &mut out, &mut err).unwrap(),
                 0
             );
             assert!(err.is_empty(), "{:?}", String::from_utf8_lossy(&err));

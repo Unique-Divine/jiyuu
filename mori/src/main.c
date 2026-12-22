@@ -282,35 +282,17 @@ FILE *cbm_entry_stderr(void) {
 }
 #endif
 
-/* ── Help ───────────────────────────────────────────────────────── */
-
-extern void cbm_rust_print_help(const char *version, const char *tools, FILE *out);
-
-static void print_help(void) {
-    char *tools = cbm_mcp_tools_help_list();
-    cbm_rust_print_help(CBM_VERSION, tools, stdout);
-    free(tools);
-}
-
 /* ── Main ───────────────────────────────────────────────────────── */
-
-#ifdef CBM_AS_LIBRARY
-void cbm_linked_startup_print_help(void);
-void cbm_linked_startup_print_help(void) {
-    print_help();
-}
-#endif
 
 extern int cbm_rust_handle_subcommand(int argc, char **argv,
                                       cbm_project_lock_manager_t *project_locks,
                                       main_local_maintenance_context_t *maintenance_context,
-                                      const char *program, const char *version,
-                                      FILE *out, FILE *err, void (*help)(void));
+                                      FILE *out, FILE *err);
 
 int cbm_entry_handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *project_locks,
                              main_local_maintenance_context_t *maintenance_context) {
-    return cbm_rust_handle_subcommand(argc, argv, project_locks, maintenance_context,
-                                      CBM_PROGRAM_NAME, CBM_VERSION, stdout, stderr, print_help);
+    return cbm_rust_handle_subcommand(argc, argv, project_locks, maintenance_context, stdout,
+                                      stderr);
 }
 
 typedef enum {
