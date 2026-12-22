@@ -768,6 +768,8 @@ fn source_routes_reply_as_recorded() {
     fs::create_dir_all(scratch.join("cache")).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args([std::thread::current().name().unwrap(), "--exact"])
+        // A project without a root path asks git about the working directory.
+        .current_dir(&scratch)
         .env_clear()
         .env("HOME", &scratch)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
