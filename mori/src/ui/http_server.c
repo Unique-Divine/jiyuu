@@ -1567,6 +1567,17 @@ static bool request_passes_http_security(cbm_http_server_t *srv, ui_response_t *
 extern void mori_ui_xrepo_reply(const char *cache, const char *query, cbm_ui_http_reply_fn reply,
                                 void *context, const char *headers, int deadline_ms);
 
+/* Graph query routes, served by Rust (src/ui/atlas) and named by path. */
+extern void mori_ui_atlas_reply(const char *route, const char *cache, const char *query,
+                                cbm_ui_http_reply_fn reply, void *context, const char *headers,
+                                int deadline_ms);
+
+static void atlas_reply(ui_response_t *c, const cbm_http_req_t *req, const char *route) {
+    const char *cache = cbm_resolve_cache_dir();
+    mori_ui_atlas_reply(route, cache ? cache : cbm_tmpdir(), req->query, c->send, c->context,
+                        c->cors_json, c->send_deadline_ms);
+}
+
 void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
                               cbm_ui_http_reply_fn reply, void *context) {
     ui_response_t response = {.send = reply, .context = context};
@@ -1604,7 +1615,7 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         return;
     }
     case UI_ROUTE_TREE:
-        handle_atlas_tree(c, req);
+        atlas_reply(c, req, "tree");
         return;
     case UI_ROUTE_SYMBOL_HISTORY:
         handle_atlas_symbol_history(c, req);
@@ -1613,7 +1624,7 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         handle_atlas_who(c, req);
         return;
     case UI_ROUTE_SYMBOL:
-        handle_atlas_symbol(c, req);
+        atlas_reply(c, req, "symbol");
         return;
     case UI_ROUTE_METRICS:
         handle_atlas_metrics(c, req);
@@ -1625,31 +1636,31 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         handle_atlas_handout(c, req);
         return;
     case UI_ROUTE_BLAST:
-        handle_atlas_blast(c, req);
+        atlas_reply(c, req, "blast");
         return;
     case UI_ROUTE_BRIDGES:
-        handle_atlas_bridges(c, req);
+        atlas_reply(c, req, "bridges");
         return;
     case UI_ROUTE_SCENT:
-        handle_atlas_scent(c, req);
+        atlas_reply(c, req, "scent");
         return;
     case UI_ROUTE_TRACE:
-        handle_atlas_trace(c, req);
+        atlas_reply(c, req, "trace");
         return;
     case UI_ROUTE_REPOSITORY_MAP:
-        handle_atlas_repository(c, req);
+        atlas_reply(c, req, "repository-map");
         return;
     case UI_ROUTE_IMPACT_ANALYSIS:
         handle_atlas_impact_analysis(c, req);
         return;
     case UI_ROUTE_IMPACT:
-        handle_atlas_impact(c, req);
+        atlas_reply(c, req, "impact");
         return;
     case UI_ROUTE_FLOWS:
-        handle_atlas_flows(c, req);
+        atlas_reply(c, req, "flows");
         return;
     case UI_ROUTE_FLOW:
-        handle_atlas_flow(c, req);
+        atlas_reply(c, req, "flow");
         return;
     case UI_ROUTE_REPO_INFO:
         handle_repo_info(c, req);

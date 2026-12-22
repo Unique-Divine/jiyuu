@@ -255,6 +255,10 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas/mod.rs"]
+mod ui_atlas;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
 mod ui_handler;
 

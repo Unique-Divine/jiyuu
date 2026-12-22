@@ -129,6 +129,11 @@ impl QueryStore {
         Self::open(&path).ok_or(CANNOT_OPEN_STORE)
     }
 
+    /// The C store, for C lookups that take it.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
     /// Run `read` in one transaction on the store's connection.
     pub(super) fn snapshot<T>(
         &self,

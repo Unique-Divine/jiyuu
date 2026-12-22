@@ -105,19 +105,6 @@ void handle_runtime_config(cbm_http_server_t *srv, ui_response_t *c, const cbm_h
 
 void handle_layout(ui_response_t *c, const cbm_http_req_t *req);
 
-/* ── http_handlers_atlas.c ────────────────────────────────────── */
-
-void handle_atlas_tree(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_symbol(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_repository(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_trace(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_impact(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_blast(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_bridges(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_scent(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_flows(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_flow(ui_response_t *c, const cbm_http_req_t *req);
-
 /* ── http_handlers_source.c ───────────────────────────────────── */
 
 void handle_atlas_metrics(ui_response_t *c, const cbm_http_req_t *req);
