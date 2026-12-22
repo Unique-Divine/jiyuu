@@ -25,8 +25,8 @@
 
 ## Architecture Decisions
 
-- [ADR 01: One Shared Slack MCP Service per Machine](docs/01-slack-shared-service.md)
-- [ADR 02: Shared Discord MCP Service](docs/02-discord-shared-service.md)
+- [ADR 01: Shared Slack MCP Daemon](docs/01-slack-mcp-daemon.md)
+- [ADR 02: Shared Discord MCP Daemon](docs/02-discord-mcp-daemon.md)
 
 ## `ai-skills`
 

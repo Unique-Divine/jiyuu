@@ -140,15 +140,15 @@ are expected. They share the daemon's client and credentials.
 
 The command `--transport stdio` uses the same relay. Run `--standalone` to
 restore the previous per-chat behavior, including runtime login. Run
-`--doctor` to inspect the profile and service. Starting `serve` directly runs
-the private daemon; ordinary clients do not need this command.
+`--doctor` to inspect the profile and daemon. The relay starts the
+daemon automatically. Use `serve` to run it in the foreground.
 
 Restart chats running older standalone releases once after upgrading.
 A newer relay replaces an older detached daemon after active calls finish.
-If the drain takes too long, the upgrade is deferred. A lost tool response
-may have executed, so check Discord before retrying a write.
+If the drain takes too long, the upgrade is deferred. If a write loses its reply,
+check Discord before retrying.
 
-See [shared service ADR](../../docs/02-discord-shared-service.md) for lifecycle details.
+See [Shared Discord MCP Daemon](../../docs/02-discord-mcp-daemon.md) for startup and upgrade details.
 
 ### Stdio Configuration
 
