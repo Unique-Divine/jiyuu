@@ -238,7 +238,7 @@ const SETTINGS: [Setting; 49] = [
         Some("true"),
         0.0,
         0.0,
-        "src/daemon/application/watches.rs",
+        "src/daemon/application.c",
         "restart",
     ),
     server(
@@ -470,7 +470,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         INT_MAX,
         None,
-        "src/mcp/mcp.c; src/daemon/application/jobs.rs",
+        "src/mcp/mcp.c; src/daemon/application.c",
     ),
     env(
         "CBM_INDEX_WORKER_TIMEOUT_S",
@@ -518,7 +518,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         10000000.0,
         None,
-        "src/ui/layout3d.c",
+        "src/ui/layout.rs",
     ),
     env(
         "CBM_UI_LOG_ROTATE_BYTES",
