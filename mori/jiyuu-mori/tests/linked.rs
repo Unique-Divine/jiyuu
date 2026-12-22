@@ -2120,10 +2120,19 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     let c = c_binary();
     let rust = Path::new(MORI);
+    // The C reference refuses to start while a daemon without cohort locks is
+    // still retiring. Share the graph cache, with one runtime per binary.
+    let rust_runtime = Scratch::new("snippet-window-rust");
+    let command = |bin: &Path| {
+        let runtime = if bin == rust { &rust_runtime } else { &scratch };
+        let mut command = command_in(bin, runtime);
+        command.env("CBM_CACHE_DIR", scratch.0.join("cache"));
+        command
+    };
     let index = index_fixture(&c, &scratch, repo.to_str().unwrap());
     let project = index["project"].as_str().unwrap();
     let stop = |bin: &Path| {
-        let output = run_in(bin, &scratch, &["daemon", "stop"]);
+        let output = command(bin).args(["daemon", "stop"]).output().unwrap();
         assert!(output.status.success(), "{output:?}");
     };
     stop(&c);
@@ -2182,11 +2191,10 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         args
     });
     let read = |bin: &Path, args: &serde_json::Value| {
-        run_in(
-            bin,
-            &scratch,
-            &["cli", "--quiet", "get_code_snippet", &args.to_string()],
-        )
+        command(bin)
+            .args(["cli", "--quiet", "get_code_snippet", &args.to_string()])
+            .output()
+            .unwrap()
     };
     let assert_parity = |args| {
         let reference = read(&c, args);
@@ -2244,7 +2252,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     // Repeat a successful request through MCP stdio. The debug marker is
     // written by the daemon after Rust assembles the response.
-    let startup = command_in(rust, &scratch)
+    let startup = command(rust)
         .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
         .output()
@@ -2264,7 +2272,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         ),
     )
     .unwrap();
-    let forwarded = command_in(rust, &scratch)
+    let forwarded = command(rust)
         .stdin(Stdio::from(fs::File::open(rpc).unwrap()))
         .output()
         .unwrap();
