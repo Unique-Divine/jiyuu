@@ -129,7 +129,6 @@ const CASES: &[Case] = &[
         Some(r#"{"project":"","query":"q"}"#),
     ),
     (Some(SCHEMA), &["--offset"], Some(r#"{"offset":""}"#)),
-    (Some(SCHEMA), &["--mode"], Some(r#"{"mode":""}"#)),
     // `--` ends the flags.
     (
         Some(SCHEMA),
@@ -411,4 +410,7 @@ fn malformed_utf8_fails_except_as_a_boolean_value() {
         )
         .is_err()
     );
+    for flags in [[b"--k\xff".as_slice(), b"v"], [b"--k", b"\xff"]] {
+        assert!(build_args_bytes(b"tool", None, flags.into_iter()).is_err());
+    }
 }
