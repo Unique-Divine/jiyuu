@@ -96,7 +96,9 @@ fn free_manager(mut manager: Native) -> c_int {
     let mut status = 0;
     if !manager.is_null()
         && !released_in_time(|| {
-            status = unsafe { cbm_version_cohort_manager_free(&mut manager) };
+            status = unsafe {
+                cbm_version_cohort_manager_free(lend_mut(&mut manager))
+            };
             manager.is_null()
         })
     {
@@ -124,7 +126,7 @@ unsafe extern "C" fn cohort_acquire(
             manager,
             identity,
             deadline_ms,
-            &mut lease,
+            lend_mut(&mut lease),
             conflict_out,
         );
         if status == COHORT_CONFLICT {
@@ -149,7 +151,9 @@ unsafe extern "C" fn cohort_release(opaque: Native, cohort: Native) {
     let mut cohort = unsafe { Box::from_raw(cohort.cast::<Cohort>()) };
     if !cohort.lease.is_null()
         && !released_in_time(|| {
-            unsafe { cbm_version_cohort_lease_release(&mut cohort.lease) };
+            unsafe {
+                cbm_version_cohort_lease_release(lend_mut(&mut cohort.lease))
+            };
             cohort.lease.is_null()
         })
     {

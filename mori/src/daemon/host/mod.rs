@@ -25,6 +25,7 @@ use crate::daemon_bootstrap::{
 use crate::daemon_host_named_watch::{
     self as named_watch, NamedWatch, Snapshot,
 };
+use crate::ffi_output::{lend, lend_mut};
 use crate::native_thread::NativeThread;
 use crate::ui_http_host::{
     Config as UiConfig, Host as HttpHost, Ops as HttpOps,
@@ -303,6 +304,7 @@ fn release_handle(
 ) {
     release_or_exit(component, || {
         if !handle.is_null() {
+            lend_mut(handle);
             release(handle);
         }
         handle.is_null()
@@ -656,12 +658,13 @@ unsafe fn reconcile(
     snapshot: &mut Snapshot,
     pending: &mut bool,
 ) -> bool {
+    crate::ffi_output::rows(&snapshot.entries);
     unsafe {
         cbm_daemon_application_reconcile_named_watches(
             application,
             snapshot.entries.as_mut_ptr(),
             snapshot.entries.len(),
-            pending,
+            lend_mut(pending),
         )
     }
 }
@@ -782,7 +785,7 @@ impl State {
                 ui_readiness_secret: secret,
                 ui_readiness_secret_length: SECRET_SIZE,
             };
-            let application = cbm_daemon_application_new(&config);
+            let application = cbm_daemon_application_new(lend(&config));
             services.application.set(application);
             if !application.is_null() && permanent {
                 cbm_daemon_application_set_permanent(application, true);
@@ -1177,8 +1180,8 @@ unsafe fn coordinate(config: &HostConfig) -> Option<Coordination> {
                 held.manager,
                 &config.identity,
                 deadline_after(INITIAL_CLIENT_TIMEOUT_MS),
-                &mut held.lease,
-                &mut conflict,
+                lend_mut(&mut held.lease),
+                lend_mut(&mut conflict),
             )
         };
         if status != COHORT_OK {
@@ -1189,7 +1192,7 @@ unsafe fn coordinate(config: &HostConfig) -> Option<Coordination> {
         }
         if cbm_daemon_ipc_participant_guard_try_join(
             config.endpoint,
-            &mut held.guard,
+            lend_mut(&mut held.guard),
         ) != 1
         {
             start_failed(c"participant");
@@ -1201,7 +1204,7 @@ unsafe fn coordinate(config: &HostConfig) -> Option<Coordination> {
         let mut claim = || {
             cbm_version_cohort_daemon_claim_acquire(
                 held.manager,
-                &mut held.claim,
+                lend_mut(&mut held.claim),
             )
         };
         let mut status = claim();
@@ -1281,7 +1284,7 @@ unsafe fn serve(
         let mut reservation = null_mut();
         if cbm_daemon_ipc_lifetime_reservation_try_acquire(
             config.endpoint,
-            &mut reservation,
+            lend_mut(&mut reservation),
         ) != 1
         {
             start_failed(c"lifetime");
@@ -1320,8 +1323,8 @@ unsafe fn serve(
             permanent: config.permanent,
         };
         let service = cbm_daemon_runtime_service_start_reserved(
-            &service_config,
-            &mut reservation,
+            lend(&service_config),
+            lend_mut(&mut reservation),
         );
         if service.is_null() {
             start_failed(c"runtime");

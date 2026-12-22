@@ -37,6 +37,6 @@ impl NativeThread {
     /// False means that the thread may still be running.
     pub(crate) fn join(&mut self) -> bool {
         // SAFETY: start created this handle. Callers drop it once joined.
-        unsafe { cbm_thread_join(self) == 0 }
+        unsafe { cbm_thread_join(crate::ffi_output::lend_mut(self)) == 0 }
     }
 }

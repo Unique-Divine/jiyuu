@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::ffi_output::written;
+use crate::ffi_output::{lend, lend_mut, written};
 use crate::startup::ProcessRole;
 
 pub(crate) use production::{
@@ -464,7 +464,7 @@ impl<'a> Calls<'a> {
             self.ops.startup_lock_try_acquire.unwrap()(
                 self.ops.context,
                 self.config.endpoint,
-                &mut handle,
+                lend_mut(&mut handle),
             )
         };
         match status {
@@ -489,7 +489,7 @@ impl Drop for StartupLock<'_> {
     fn drop(&mut self) {
         let release = self.ops.startup_lock_release.unwrap();
         if !released_in_time(|| {
-            unsafe { release(self.ops.context, &mut self.handle) };
+            unsafe { release(self.ops.context, lend_mut(&mut self.handle)) };
             self.handle.is_null()
         }) {
             cleanup_fail_stop("startup_lock_cleanup");
@@ -529,8 +529,8 @@ impl Attempt<'_> {
                 config.endpoint,
                 config.identity,
                 config.connect_timeout_ms,
-                &mut self.client,
-                &mut self.connect,
+                lend_mut(&mut self.client),
+                lend_mut(&mut self.connect),
             )
         };
         if self.connect.muted_holder_pid != 0 {
@@ -564,7 +564,7 @@ impl Attempt<'_> {
                 self.calls.ops.context,
                 self.calls.config.endpoint,
                 self.spawned_at_s.saturating_sub(FAILURE_SKEW_S),
-                &mut failure,
+                lend_mut(&mut failure),
             )
         };
         if found != 1 {
@@ -590,7 +590,7 @@ impl Attempt<'_> {
         };
         unsafe {
             ops.startup_lock_prepare_handoff.unwrap()(ops.context, lock.handle)
-                && ops.spawn_daemon.unwrap()(ops.context, &spec)
+                && ops.spawn_daemon.unwrap()(ops.context, lend(&spec))
         }
     }
 
@@ -781,8 +781,8 @@ fn execute_with(
             calls.config.endpoint,
             calls.config.identity,
             deadline,
-            &mut cohort,
-            &mut conflict,
+            lend_mut(&mut cohort),
+            lend_mut(&mut conflict),
         )
     };
     if status != COHORT_OK {
