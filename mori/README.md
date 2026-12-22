@@ -585,10 +585,12 @@ UI. A daemon started by a session stops after the last session closes; one
 started with `mori daemon start` keeps running until `mori daemon stop`.
 `mori daemon status` shows its state.
 
-All running Mori processes must be the same build and use the same cache
-directory. A conflicting process fails before doing any work and records
-the conflict in `${CBM_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an
-upgrade, stop the daemon and restart open agent sessions.
+Sessions and hooks must speak the daemon's protocol version and use its cache
+directory. Different Mori versions share a daemon as long as the protocol
+version is the same. A conflicting session fails before doing any work, names
+both versions, and records the conflict in
+`${CBM_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an upgrade, run
+`mori daemon stop` so the next session starts the new version.
 
 The daemon logs to `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. Environment that
 the daemon uses, such as `CBM_DIAGNOSTICS` and logging and resource
@@ -725,9 +727,8 @@ just build-ui
 build/c/codebase-memory-mcp daemon start --open --port=9749
 ```
 
-All clients of one daemon must run the same build, so stop the release
-daemon first, or give the dev build its own `CBM_CACHE_DIR` and
-`CBM_RUNTIME_DIR`.
+A running release daemon would serve its own UI, so stop it first, or give
+the dev build its own `CBM_CACHE_DIR` and `CBM_RUNTIME_DIR`.
 
 To open a repository, choose **Add project index** in the project menu
 (`Alt+P`), pick a local folder, and name the index. Files stay in place.

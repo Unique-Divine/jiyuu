@@ -1,8 +1,8 @@
 /*
  * runtime.h — Mandatory per-account CBM daemon runtime.
  *
- * This layer combines the authenticated local IPC transport, exact-build
- * HELLO policy, and connection-owned coordinator leases.  It deliberately
+ * This layer combines the authenticated local IPC transport, the
+ * protocol check in HELLO, and connection-owned coordinator leases.  It deliberately
  * does not spawn the daemon process; executable bootstrap is a caller concern.
  */
 #ifndef CBM_DAEMON_RUNTIME_H

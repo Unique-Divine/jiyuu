@@ -267,7 +267,7 @@ extern "C" fn cbm_hook_admission_notice(
     // cbm_hook_admission_t in cli/cli.h.
     match reason {
         0 => c"{\"systemMessage\":\"mori: no CBM daemon is running, so graph augmentation is currently skipped. Run `mori daemon start` (or open an MCP session) to enable it.\"}".as_ptr(),
-        1 => c"{\"systemMessage\":\"mori: graph augmentation is skipped: the active CBM daemon runs a different build than this binary (usually an update was installed while the old daemon kept running). Run `mori daemon stop`, then retry - the next command starts a matching daemon.\"}".as_ptr(),
+        1 => c"{\"systemMessage\":\"mori: graph augmentation is skipped: the active CBM daemon cannot serve this binary (usually an update was installed while the old daemon kept running). Run `mori daemon stop`, then retry - the next command starts a matching daemon.\"}".as_ptr(),
         _ => ptr::null(),
     }
 }
