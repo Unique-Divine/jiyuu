@@ -290,6 +290,12 @@ mod route_writer;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/bootstrap/mod.rs"]
 mod daemon_bootstrap;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/host/mod.rs"]
+mod daemon_host;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/host/named_watch.rs"]
+mod daemon_host_named_watch;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
