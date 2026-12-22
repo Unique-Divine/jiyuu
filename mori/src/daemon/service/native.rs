@@ -16,7 +16,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::{Conflict, Peer, Reason, conflict_log, read_exactly};
+use super::{
+    Conflict, PROTOCOL_VERSION, Peer, Reason, conflict_log, read_exactly,
+};
 use crate::ffi_output;
 
 const VERSION_CAP: usize = 64;
@@ -28,6 +30,9 @@ const LOG_NAME: &CStr = c"daemon-conflicts.ndjson";
 
 const INVALID: c_int = 0;
 const COMPATIBLE: c_int = 1;
+
+#[unsafe(no_mangle)]
+static CBM_DAEMON_PROTOCOL_VERSION: u32 = PROTOCOL_VERSION;
 
 /// `cbm_daemon_build_identity_t`.
 #[repr(C)]

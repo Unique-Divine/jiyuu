@@ -6,6 +6,7 @@ use super::{
     Coordination, DaemonResult, Diagnostic, LogRecord, Scope, deadline_after,
     remaining_timeout,
 };
+use crate::daemon_service::PROTOCOL_VERSION;
 use libc::{FILE, c_char, c_int, c_void};
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
@@ -218,13 +219,41 @@ struct Backend<'a> {
     active_cache: String,
 }
 
-impl Backend<'_> {
+impl<'a> Backend<'a> {
+    fn new(
+        action: c_int,
+        version: &'a CStr,
+        target: (&'a str, &'a str),
+        required: bool,
+    ) -> Self {
+        Self {
+            action,
+            version,
+            target_version: target.0,
+            target_build: target.1,
+            required,
+            original_cache: None,
+            overridden: false,
+            build: CString::default(),
+            cache: CString::default(),
+            endpoint: null_mut(),
+            startup: null_mut(),
+            log: null_mut(),
+            deadline: deadline_after(now(), DRAIN_MS),
+            result: DaemonResult::default(),
+            shutdown: false,
+            cleanup_ok: true,
+            detail: String::new(),
+            active_cache: String::new(),
+        }
+    }
+
     fn identity(&self) -> Identity {
         Identity {
             version: self.version.as_ptr(),
             build: self.build.as_ptr(),
             cache: self.cache.as_ptr(),
-            protocol: 1,
+            protocol: PROTOCOL_VERSION,
         }
     }
 
@@ -608,30 +637,24 @@ pub(in crate::install) fn activate(
     runtime_parent: Option<&CStr>,
     mutate: impl FnOnce() -> i32,
 ) -> i32 {
-    let mut backend = Backend {
-        action,
-        version,
-        target_version: target.0,
-        target_build: target.1,
-        required,
-        original_cache: None,
-        overridden: false,
-        build: CString::default(),
-        cache: CString::default(),
-        endpoint: null_mut(),
-        startup: null_mut(),
-        log: null_mut(),
-        deadline: deadline_after(now(), DRAIN_MS),
-        result: DaemonResult::default(),
-        shutdown: false,
-        cleanup_ok: true,
-        detail: String::new(),
-        active_cache: String::new(),
-    };
+    let mut backend = Backend::new(action, version, target, required);
     if !backend.init(runtime_parent) {
         backend.close();
         visible_diagnostic(Diagnostic::Refused);
         return 1;
     }
     guard_scoped(backend, mutate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With another number, the daemon would refuse the guard's probe, and
+    /// the guard would stop a daemon that serves another cache.
+    #[test]
+    fn guard_probes_with_the_protocol_version() {
+        let backend = Backend::new(3, c"1.0.0", ("", ""), true);
+        assert_eq!(backend.identity().protocol, PROTOCOL_VERSION);
+    }
 }

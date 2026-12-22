@@ -6,6 +6,16 @@ mod conflict_log;
 #[cfg(feature = "native-engine-abi")]
 mod native;
 
+/// The one compatibility number. A client and a daemon work together exactly
+/// when theirs are equal; release and build may differ.
+///
+/// Raise it for any change that an older client or daemon would misread: the
+/// operations in `runtime.h`, the application payloads in `application.c`, or
+/// what a field in either means. The frame header and the HELLO, status, stop
+/// and activation layouts must work across versions and never change.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) const PROTOCOL_VERSION: u32 = 1;
+
 /// Every build of one account meets at the endpoint this names, so the text
 /// must never change. The IPC runtime directory isolates accounts.
 const RENDEZVOUS_DOMAIN: &[u8] = b"codebase-memory-mcp:coordination-daemon";

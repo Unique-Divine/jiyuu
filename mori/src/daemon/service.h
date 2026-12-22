@@ -16,10 +16,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The one compatibility number. Client and daemon work together exactly when
- * theirs are equal; release and build may differ. Bump it for any change that
- * an older client or daemon would misread. */
-#define CBM_DAEMON_PROTOCOL_VERSION 1U
+/* The one compatibility number. PROTOCOL_VERSION in service/mod.rs defines it
+ * and says when to raise it. */
+extern const uint32_t CBM_DAEMON_PROTOCOL_VERSION;
 
 #define CBM_DAEMON_VERSION_TEXT_SIZE 64U
 #define CBM_DAEMON_BUILD_FINGERPRINT_SIZE 65U
