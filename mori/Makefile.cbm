@@ -478,7 +478,6 @@ MCP_SRCS = src/mcp/mcp.c src/mcp/index_supervisor.c src/mcp/compact_out.c src/mc
 # daemon/ipc.h stops every target that needs the daemon with an #error.
 ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
-    src/daemon/daemon.c \
     src/daemon/version_cohort.c \
     src/daemon/service.c \
     src/daemon/runtime.c \

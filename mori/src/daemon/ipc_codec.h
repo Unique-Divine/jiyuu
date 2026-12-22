@@ -4,16 +4,7 @@
 
 #include "daemon/ipc.h"
 
-bool cbm_daemon_frame_header_decode_bounded(const uint8_t header[CBM_DAEMON_FRAME_HEADER_SIZE],
-                                           uint32_t max_payload_length, cbm_daemon_frame_t *frame);
-
 bool mori_ipc_instance_key_valid(const uint8_t key[CBM_DAEMON_KEY_SIZE - 1U]);
-bool mori_ipc_frame_header_encode(uint8_t out[CBM_DAEMON_FRAME_HEADER_SIZE], int kind,
-                                  uint16_t flags, uint32_t length);
-bool mori_ipc_frame_header_decode(const uint8_t header[CBM_DAEMON_FRAME_HEADER_SIZE],
-                                  uint32_t max_payload_length, uint8_t *kind_out,
-                                  uint16_t *flags_out, uint32_t *length_out);
-
 #define MORI_IPC_IO_RETRY (-2)
 
 /* Transfer callbacks borrow the connection through the synchronous call.

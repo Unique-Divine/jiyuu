@@ -1,5 +1,6 @@
 /*
- * daemon.h — Process-local coordination and wire framing for the CBM daemon.
+ * daemon.h: Process-local coordination and wire framing for the CBM daemon.
+ * Implemented in Rust (coordinator.rs and ipc/native.rs).
  *
  * Transport and worker supervision live outside this module. The coordinator
  * binds clients to transport connections and defines the daemon's terminal
