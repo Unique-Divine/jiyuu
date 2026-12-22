@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::daemon_ctl::{
     BootstrapConfig, BootstrapResult, CACHE_CONFLICT, Conflict, ConnectResult,
+    client_bootstrap,
 };
 use super::ffi::{Stream, c_bytes};
 use super::identity::BuildIdentity;
@@ -109,11 +110,6 @@ unsafe extern "C" {
         out: *mut libc::FILE,
     ) -> c_int;
     fn cbm_daemon_runtime_client_close(client: Handle, timeout: u32) -> bool;
-    fn cbm_entry_client_bootstrap_with_upgrade(
-        config: *const BootstrapConfig,
-        result: *mut BootstrapResult,
-        report: bool,
-    ) -> c_int;
     fn cbm_rust_session_context(
         preferred: *const c_char,
         root: *mut c_char,
@@ -259,11 +255,7 @@ impl Frontend {
         let (result, status) = unsafe {
             let mut result: BootstrapResult = std::mem::zeroed();
             crate::ffi_output::rows(std::slice::from_ref(&bootstrap));
-            let status = cbm_entry_client_bootstrap_with_upgrade(
-                &bootstrap,
-                &mut result,
-                true,
-            );
+            let status = client_bootstrap(&bootstrap, &mut result);
             (result, status)
         };
         if status != 2 || result.client.is_null() {
@@ -567,3 +559,7 @@ unsafe extern "C" fn cbm_rust_run_role(
         frontend.mcp(executable.as_ptr().cast(), profile, parent, stack)
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "roles_test.rs"]
+mod tests;

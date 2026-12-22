@@ -11,7 +11,7 @@ pub(super) struct BuildIdentity {
     pub(super) semantic_version: *const c_char,
     pub(super) build_fingerprint: *const c_char,
     cache_fingerprint: *const c_char,
-    protocol_abi: u32,
+    pub(super) protocol_abi: u32,
 }
 
 #[repr(C)]

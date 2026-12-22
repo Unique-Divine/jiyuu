@@ -196,20 +196,6 @@ extern "C" fn cbm_rust_startup_timeout_ms() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_semver_newer(
-    candidate: *const c_char,
-    active: *const c_char,
-) -> bool {
-    if candidate.is_null() || active.is_null() {
-        return false;
-    }
-    // SAFETY: caller supplies two readable NUL-terminated strings.
-    let (candidate, active) =
-        unsafe { (CStr::from_ptr(candidate), CStr::from_ptr(active)) };
-    super::options::semver_newer(candidate.to_bytes(), active.to_bytes())
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn cbm_rust_main_deadline_after(timeout_ms: u32) -> u64 {
     // SAFETY: native monotonic clock is available without setup.
     unsafe { cbm_now_ms() }.saturating_add(u64::from(timeout_ms))

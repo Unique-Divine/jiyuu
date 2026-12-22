@@ -379,11 +379,7 @@ pub(crate) unsafe fn run_cli(
     // tool arguments and the mutation for the duration of server execution.
     let result = OwnedC(unsafe {
         if !worker {
-            local_cli_daemon_execute(
-                tool.as_ptr(),
-                args_ptr,
-                flags.quiet_requested,
-            )
+            local_cli_daemon_execute(tool.as_ptr(), args_ptr)
         } else {
             server = cbm_mcp_server_new(ptr::null());
             if !server.is_null() {
