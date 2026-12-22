@@ -82,31 +82,33 @@ an unchanged legacy token file. Use `--doctor` to see which sources are present 
 On macOS, `--migrate --from keychain` reads the previous Slack MCP Keychain
 items on request. Remove credentials from your client launcher after migration.
 
-## Shared Slack Service
+## Shared Slack MCP Daemon
 
-The plain `slack-mcp` command starts the shared service on first use. Each MCP
-client has its own protocol session and edit-guard cache. The client can
-tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
-The service applies the lower limit. An on-demand detached service starts with
-the 168-hour service default. The service holds the Slack login, background
-token checks, user cache, and write log. When Slack rate-limits a request, any
-backoff applies to that call. The run directory is private and the service
-listens only on its Unix socket.
+Each chat starts `slack-mcp` as a stdio relay. The first relay starts the
+[Slack MCP daemon](../../docs/01-slack-mcp-daemon.md) if needed. Relays
+connect through `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`, a private
+Unix socket.
 
-The socket is at `${BOKU_HOME:-~/.boku}/slack-mcp/run/mcp.sock`. Tool
-`mcp_info` reports the mode, socket path, service PID, and service and client
-versions. A client reconnects on its next call after a service restart. If a
-connection drops during a write, check Slack before retrying the write. When a
-launcher supplies legacy credentials, the client checks for an encrypted
-profile and runs startup migration if it is missing, even if the service is
-already running.
+The daemon shares the Slack login, token checks, user cache, and write log.
+Each client has its own MCP session and edit-guard cache. Set
+`SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS` to tighten a client's limit. The
+daemon applies the lower of its own limit and the client's. A detached
+daemon defaults to 168 hours. Rate-limit backoff applies to each call
+individually.
+
+Use `mcp_info` to check the mode, socket path, daemon PID, and daemon and
+client versions. After a restart, each relay reconnects on its next call.
+If a connection drops during a write, check Slack before retrying.
+
+If the launcher supplies legacy credentials and no encrypted profile
+exists, the relay migrates them even when the daemon is already running.
 
 Set up the encrypted profile with `slack-mcp --setup` before enabling a
 systemd user unit on Linux. If your existing credentials are set only by the
 MCP launcher, run
 `slack-mcp --migrate --from environment` with those settings first. The user
 unit starts independently of the launcher and reads the encrypted profile.
-Tool `mcp_info` reports when the service cannot find a usable profile.
+Tool `mcp_info` reports when the daemon cannot find a usable profile.
 
 ```sh
 bunx @uniquedivine/mcp-slack@latest service install
@@ -118,13 +120,13 @@ checks that setting and reports when it is off. To check or enable it, use
 If the user manager cannot start an enabled unit, clients try detached startup.
 
 Use `journalctl --user -u slack-mcp.service` for unit logs. The detached
-service writes to `service.log` beside the socket. A newer client drains the
-older service and starts the new version after active calls finish. If the
-drain takes more than 30 seconds, the older service resumes accepting calls.
-The bridge drops canceled requests that are still queued. It treats a lost
+daemon writes to `service.log` beside the socket. A newer client drains the
+older daemon and starts the new version after active calls finish. If the
+drain takes more than 30 seconds, the older daemon resumes accepting calls.
+The relay drops canceled requests that are still queued. It treats a lost
 reply to an already dispatched write as an unknown outcome.
 
-Use `slack-mcp serve` to run the shared service in the foreground. Use
+Use `slack-mcp serve` to run the daemon in the foreground. Use
 `slack-mcp --standalone` for one stdio server per client. Both commands
 offer the full local tool list, including uploads and the `_unsafe` tools.
 
@@ -246,7 +248,7 @@ package executables at this checkout. Then configure the client:
 ```
 
 For a direct source launch, run `bun` with the absolute path to `src/cli.ts`.
-For source changes at the same package version, restart the shared service
+For source changes at the same package version, restart the daemon
 before reconnecting, or use `--standalone`. Check the
 connected Slack identity with `slack_health_check` before you write.
 

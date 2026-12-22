@@ -131,7 +131,7 @@ alone does not show what ran.
 **Test selection (experimental).** Mori can choose which C and C++ tests a
 change reaches from static reachability plus per-test coverage, falling back
 to running everything when evidence is missing. See
-[ADR 02 on Smart CI](docs/adr/02-smart-ci.md).
+[ADR 02 on Smart CI](docs/02-smart-ci.md).
 
 A graph answer is a lead, not proof. Before treating a missing result as
 "nothing uses this", call `check_index_coverage` for the paths involved: a
@@ -1381,7 +1381,7 @@ Run `just check-linked-graphql` separately for the GraphQL integration tests.
 CI publishes `nextest.log` and `junit.xml` in the linked job artifact for
 each architecture. Local nextest runs write the XML report under
 `target/nextest/mori-ci/` at the workspace root.
-[ADR 01](docs/adr/01-parallel-rust-tests.md) explains the worker count and
+[ADR 01](docs/01-parallel-rust-tests.md) explains the worker count and
 how to repeat the comparison.
 
 ```bash

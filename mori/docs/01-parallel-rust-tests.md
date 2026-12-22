@@ -123,8 +123,8 @@ pin the runner release and verify both Linux archive checksums on upgrades.
 
 Process isolation changes how tests share global state. Concurrent tests can
 still compete for memory, files and ports. The job continues after individual
-failures and groups their diagnostics at the end. The [nextest profile](../../jiyuu-mori/nextest.toml)
-includes ignored tests in JUnit. The [workflow](../../../.github/workflows/ci-test.yaml)
+failures and groups their diagnostics at the end. The [nextest profile](../jiyuu-mori/nextest.toml)
+includes ignored tests in JUnit. The [workflow](../../.github/workflows/ci-test.yaml)
 publishes the combined log and XML report for each architecture.
 
 ## How to reassess concurrency
@@ -132,11 +132,11 @@ publishes the combined log and XML report for each architecture.
 Repeat the comparison when runner resources, the test mix or nextest's
 scheduler change.
 
-1. Follow the [linked test instructions](../../README.md#test). Record the
+1. Follow the [linked test instructions](../README.md#test). Record the
    commit, runner architecture, `nproc`, Rust and nextest versions, and cache
    hits. Keep the same sources, target selection and C reference throughout.
 2. Run the Cargo baseline and set `test-threads` in the
-   [nextest profile](../../jiyuu-mori/nextest.toml) to 4, 8, 12 and 16 in turn.
+   [nextest profile](../jiyuu-mori/nextest.toml) to 4, 8, 12 and 16 in turn.
    Use at least three warm runs per configuration on each architecture.
    Alternate the order and report cold starts separately.
 3. Compare test names and outcomes by binary, including ignored tests.
