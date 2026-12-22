@@ -485,8 +485,7 @@ DAEMON_SRCS = \
     src/daemon/application.c \
     src/daemon/frontend.c \
     src/daemon/host.c \
-    src/daemon/bootstrap.c \
-    src/daemon/ipc.c
+    src/daemon/bootstrap.c
 endif
 
 # Discover module (new)

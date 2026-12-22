@@ -2005,7 +2005,7 @@ static int tf_role_build_config(int argc, char **argv) {
 /* #1830 userns smoke probe -- see the test that spawns it.
  *
  * The ancestor overflow uid is derived ONCE per process (pthread_once in
- * src/daemon/ipc.c) from /proc/self/uid_map. That file is not immutable:
+ * src/daemon/ipc/private_dir.rs) from /proc/self/uid_map. That file is not immutable:
  * unshare(CLONE_NEWUSER) is exactly what changes it, and pthread_once state
  * survives fork(). A forked child therefore keeps the HOST answer and never
  * re-derives inside its new namespace, so a fork-only smoke test refuses and
