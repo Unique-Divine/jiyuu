@@ -1,21 +1,22 @@
 //! Read-only cross-repo views for Repo Galaxy.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, OsStr, OsString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsString, c_char, c_int, c_void};
 use std::fs;
 use std::io;
-use std::panic;
 use std::path::Path;
-use std::ptr::NonNull;
 
-use rusqlite::{Connection, Row, Transaction, ffi, params};
+use rusqlite::{Row, Transaction, params};
 use serde::Serialize;
 
+use crate::ui_handler::{
+    CANNOT_OPEN_STORE, HttpError, MAX_PROJECT_NAME, PROJECT_NOT_FOUND, Query,
+    QueryStore, Responder, cache_path, decode, valid_project,
+};
 use crate::ui_http_transport::Reply;
 
 const MAX_PROJECTS: usize = 512;
 const MAX_ENTRIES: usize = 20_000;
-const MAX_PROJECT_NAME: usize = 255;
 const MAX_EDGE_TYPE: usize = 63;
 const DEFAULT_PAGE: i32 = 100;
 const MAX_PAGE: i32 = 1000;
@@ -35,47 +36,16 @@ const CALLER_SIDE: &str = "
     ) END)";
 
 unsafe extern "C" {
-    fn cbm_validate_project_name(name: *const c_char) -> bool;
     fn cbm_is_project_index_db(name: *const c_char) -> bool;
-    fn cbm_store_open_path_query(path: *const c_char) -> *mut c_void;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut ffi::sqlite3;
-    fn cbm_store_close(store: *mut c_void);
-}
-
-struct QueryStore(NonNull<c_void>);
-
-impl Drop for QueryStore {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns the store and outlives the borrowed connection.
-        unsafe { cbm_store_close(self.0.as_ptr()) };
-    }
 }
 
 fn snapshot<T>(
     path: &Path,
     read: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
-    let path = CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|_| rusqlite::Error::InvalidPath(path.to_owned()))?;
-    // SAFETY: the path is NUL terminated. The native store retains ownership
-    // and uses the same WAL first-access lock and reader settings as other UI reads.
-    let store = QueryStore(
-        NonNull::new(unsafe { cbm_store_open_path_query(path.as_ptr()) })
-            .ok_or(rusqlite::Error::InvalidQuery)?,
-    );
-    // SAFETY: this store is private to this request and lives until after
-    // the transaction and the non-owning Connection have dropped.
-    let db = unsafe { cbm_store_get_db(store.0.as_ptr()) };
-    let mut connection = unsafe { Connection::from_handle(db) }?;
-    let transaction = connection.transaction()?;
-    let result = read(&transaction)?;
-    transaction.commit()?;
-    Ok(result)
-}
-
-fn valid_project(name: &CStr) -> bool {
-    // SAFETY: the shared validator reads a NUL-terminated name.
-    unsafe { cbm_validate_project_name(name.as_ptr()) }
+    QueryStore::open(path)
+        .ok_or(rusqlite::Error::InvalidQuery)?
+        .snapshot(read)
 }
 
 fn is_index(filename: &CStr) -> bool {
@@ -336,23 +306,31 @@ fn link(row: &Row<'_>) -> rusqlite::Result<Link> {
 
 fn page<'a>(
     cache: &Path,
-    from: &'a str,
+    from: &'a CStr,
     to: Option<&'a str>,
     edge_type: Option<&'a str>,
     limit: i32,
     offset: i32,
 ) -> Result<Page<'a>, HttpError> {
+    let name = from.to_str().expect("validated project");
     let filename =
-        CString::new(format!("{from}.db")).expect("validated project");
-    let path = cache.join(filename.to_str().expect("validated project"));
-    if !is_index(&filename) || !path.exists() {
-        return Err(HttpError(404, "project not found"));
+        CString::new(format!("{name}.db")).expect("validated project");
+    if !is_index(&filename) {
+        return Err(PROJECT_NOT_FOUND);
     }
+    let store = QueryStore::open_project(cache, from).map_err(|error| {
+        if error == CANNOT_OPEN_STORE {
+            LINKS_ERROR
+        } else {
+            error
+        }
+    })?;
+    let from = name;
     let filter = format!(
         "WHERE e.project = ?1 AND {TYPE_RANGE} AND {CALLER_SIDE}
          AND (?2 IS NULL OR {TARGET} = ?2) AND (?3 IS NULL OR e.type = ?3)"
     );
-    snapshot(&path, |db| {
+    store.snapshot(|db| {
         let total = db.query_row(
             &format!("SELECT count(*) FROM edges e {filter}"),
             params![from, to, edge_type],
@@ -385,58 +363,16 @@ fn page<'a>(
     }).map_err(|_| LINKS_ERROR)
 }
 
-struct HttpError(c_int, &'static str);
-
 const CACHE_ERROR: HttpError = HttpError(500, "cannot read the project cache");
 const LINKS_ERROR: HttpError = HttpError(500, "cannot read links");
 const INVALID_FILTER: HttpError = HttpError(400, "invalid from, to or type");
 
-fn query_values<'a>(
-    query: &'a [u8],
-    key: &'a [u8],
-) -> impl Iterator<Item = &'a [u8]> {
-    query.split(|&byte| byte == b'&').filter_map(move |pair| {
-        let rest = pair.strip_prefix(key)?;
-        if rest.is_empty() {
-            return Some(b"".as_slice());
-        }
-        rest.strip_prefix(b"=")
-    })
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    (byte as char).to_digit(16).map(|value| value as u8)
-}
-
-fn decode(mut value: &[u8], max: usize) -> Option<CString> {
-    let mut decoded = Vec::new();
-    while let [byte, rest @ ..] = value {
-        if decoded.len() == max {
-            return None;
-        }
-        let (decoded_byte, tail) = match (byte, rest) {
-            (b'%', [high, low, tail @ ..]) => {
-                (hex(*high)? * 16 + hex(*low)?, tail)
-            }
-            (b'%', _) => return None,
-            (b'+', _) => (b' ', rest),
-            _ => (*byte, rest),
-        };
-        decoded.push(decoded_byte);
-        value = tail;
-    }
-    if decoded.is_empty() {
-        return None;
-    }
-    CString::new(decoded).ok()
-}
-
 fn filter_value(
-    query: &[u8],
+    query: Query<'_>,
     key: &[u8],
     max: usize,
 ) -> Result<Option<CString>, HttpError> {
-    let mut values = query_values(query, key);
+    let mut values = query.raw_values(key);
     let first = values.next().unwrap_or_default();
     let decoded = decode(first, max);
     if decoded.is_none()
@@ -447,19 +383,9 @@ fn filter_value(
     Ok(decoded)
 }
 
-fn query_number(query: &[u8], key: &[u8]) -> i32 {
-    query_values(query, key)
-        .next()
-        .and_then(|value| decode(value, 31))
-        // SAFETY: the decoder returns a NUL-terminated value. Use the same
-        // atoi conversion as the other UI routes, including decimal prefixes.
-        .map_or(0, |value| unsafe { libc::atoi(value.as_ptr()) })
-}
-
-fn links_json(cache: &Path, query: &[u8]) -> Result<Vec<u8>, HttpError> {
-    let from = query_values(query, b"from")
-        .next()
-        .and_then(|value| decode(value, MAX_PROJECT_NAME))
+fn links_json(cache: &Path, query: Query<'_>) -> Result<Vec<u8>, HttpError> {
+    let from = query
+        .text(b"from", MAX_PROJECT_NAME)
         .ok_or(HttpError(400, "missing from parameter"))?;
     let to = filter_value(query, b"to", MAX_PROJECT_NAME)?;
     let edge_type = filter_value(query, b"type", MAX_EDGE_TYPE)?;
@@ -479,16 +405,17 @@ fn links_json(cache: &Path, query: &[u8]) -> Result<Vec<u8>, HttpError> {
     {
         return Err(INVALID_FILTER);
     }
-    let limit = query_number(query, b"limit");
+    let number = |key| query.number(key, 31).unwrap_or(0) as i32;
+    let limit = number(b"limit");
     let limit = if limit <= 0 {
         DEFAULT_PAGE
     } else {
         limit.min(MAX_PAGE)
     };
-    let offset = query_number(query, b"offset").max(0);
+    let offset = number(b"offset").max(0);
     let result = page(
         cache,
-        from.to_str().expect("validated project"),
+        &from,
         to.as_deref()
             .map(|to| to.to_str().expect("validated project")),
         edge_type
@@ -498,17 +425,6 @@ fn links_json(cache: &Path, query: &[u8]) -> Result<Vec<u8>, HttpError> {
         offset,
     )?;
     serde_json::to_vec(&result).map_err(|_| LINKS_ERROR)
-}
-
-#[cfg(unix)]
-fn cache_path(cache: &CStr) -> Option<&Path> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(Path::new(OsStr::from_bytes(cache.to_bytes())))
-}
-
-#[cfg(not(unix))]
-fn cache_path(cache: &CStr) -> Option<&Path> {
-    cache.to_str().ok().map(|path| Path::new(OsStr::new(path)))
 }
 
 #[unsafe(no_mangle)]
@@ -521,7 +437,12 @@ unsafe extern "C" fn mori_ui_xrepo_reply(
     deadline_ms: c_int,
 ) {
     let is_summary = query.is_null();
-    let result = panic::catch_unwind(|| {
+    let on_panic = if is_summary { CACHE_ERROR } else { LINKS_ERROR };
+    // SAFETY: the dispatcher owns the headers and reply context until this
+    // returns.
+    let responder =
+        unsafe { Responder::new(reply, context, headers, deadline_ms) };
+    responder.run(on_panic, || {
         // SAFETY: the dispatcher supplies the cache and, for the links route,
         // the query as live NUL-terminated strings through this call.
         let cache = cache_path(unsafe { CStr::from_ptr(cache) });
@@ -536,28 +457,9 @@ unsafe extern "C" fn mori_ui_xrepo_reply(
             let query = unsafe { CStr::from_ptr(query) };
             cache
                 .ok_or(LINKS_ERROR)
-                .and_then(|cache| links_json(cache, query.to_bytes()))
+                .and_then(|cache| links_json(cache, Query(query.to_bytes())))
         }
-    })
-    .unwrap_or(Err(if is_summary { CACHE_ERROR } else { LINKS_ERROR }));
-    let (status, body) = match result {
-        Ok(json) => (200, json),
-        Err(HttpError(status, message)) => {
-            (status, format!(r#"{{"error":"{message}"}}"#).into_bytes())
-        }
-    };
-    // SAFETY: the transport consumes the response synchronously. The
-    // dispatcher owns the headers and reply context until this returns.
-    unsafe {
-        reply(
-            context,
-            status,
-            headers,
-            body.as_ptr().cast(),
-            body.len(),
-            deadline_ms,
-        )
-    };
+    });
 }
 
 #[cfg(test)]

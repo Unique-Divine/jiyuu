@@ -1,5 +1,6 @@
 //! Rust implementations and registration for the C graph engine.
 
+#[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;
 
@@ -255,6 +256,10 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/handler.rs"]
+mod ui_handler;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_host.rs"]
 mod ui_http_host;
 
@@ -282,15 +287,21 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/job_recovery/mod.rs"]
 mod job_recovery;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/named_watch.rs"]
+mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/repair_recovery.rs"]
+mod repair_recovery;
 #[cfg(any(feature = "native-engine-abi", test))]
 mod watcher;
 

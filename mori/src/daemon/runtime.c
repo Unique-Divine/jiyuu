@@ -11,7 +11,6 @@
 #include "foundation/log.h"
 #include "foundation/mem.h"
 #include "foundation/platform.h"
-#include "foundation/win_utf8.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -98,12 +97,7 @@ static void runtime_note_peer_image_hash(void) {}
 #define RUNTIME_HELLO_POINT(point) ((void)0)
 #endif
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach/vm_prot.h>
@@ -185,9 +179,6 @@ enum {
     ACTIVATION_RESPONSE_CONNECTIONS_OFFSET = 16,
 
     STATUS_RESPONSE_SIZE = 4,
-    SUBSCRIBE_REQUEST_PREFIX_SIZE = 4,
-    SUBSCRIBE_RESPONSE_SIZE = 12,
-    UNSUBSCRIBE_REQUEST_SIZE = 8,
     APPLICATION_CANCEL_REQUEST_SIZE = 8,
     APPLICATION_REQUEST_PREFIX_SIZE = 12,
     APPLICATION_RESPONSE_PREFIX_SIZE = 16,
@@ -238,11 +229,7 @@ typedef struct cbm_daemon_runtime_worker cbm_daemon_runtime_worker_t;
  * full fingerprint fallback. */
 typedef struct {
     bool held;
-#ifdef _WIN32
-    HANDLE file;
-    BY_HANDLE_FILE_INFORMATION information;
-    LARGE_INTEGER size;
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     int fd;
     struct stat status;
 #endif
@@ -615,9 +602,7 @@ static bool runtime_activation_response_decode(
 }
 
 static uint64_t runtime_current_process_id(void) {
-#ifdef _WIN32
-    return (uint64_t)GetCurrentProcessId();
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     return (uint64_t)getpid();
 #else
     return 0;
@@ -629,9 +614,7 @@ static void runtime_process_image_reference_init(runtime_process_image_reference
         return;
     }
     memset(reference, 0, sizeof(*reference));
-#ifdef _WIN32
-    reference->file = INVALID_HANDLE_VALUE;
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     reference->fd = -1;
 #endif
 }
@@ -641,11 +624,7 @@ static bool runtime_process_image_reference_release(runtime_process_image_refere
         return false;
     }
     bool ok = true;
-#ifdef _WIN32
-    if (reference->file != INVALID_HANDLE_VALUE && !CloseHandle(reference->file)) {
-        ok = false;
-    }
-#elif defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     if (reference->fd >= 0 && close(reference->fd) != 0) {
         ok = false;
     }
@@ -654,71 +633,7 @@ static bool runtime_process_image_reference_release(runtime_process_image_refere
     return ok;
 }
 
-#ifdef _WIN32
-
-typedef struct {
-    FILETIME creation_time;
-    wchar_t path[32768];
-} runtime_windows_process_image_snapshot_t;
-
-static bool runtime_windows_process_image_snapshot(
-    HANDLE process, runtime_windows_process_image_snapshot_t *snapshot) {
-    if (!process || !snapshot) {
-        return false;
-    }
-    memset(snapshot, 0, sizeof(*snapshot));
-    FILETIME exit_time;
-    FILETIME kernel_time;
-    FILETIME user_time;
-    DWORD exit_code = 0;
-    DWORD path_length = (DWORD)(sizeof(snapshot->path) / sizeof(snapshot->path[0]));
-    bool ok = GetProcessTimes(process, &snapshot->creation_time, &exit_time, &kernel_time,
-                              &user_time) != 0 &&
-              GetExitCodeProcess(process, &exit_code) != 0 && exit_code == STILL_ACTIVE &&
-              QueryFullProcessImageNameW(process, 0, snapshot->path, &path_length) != 0 &&
-              path_length > 0 &&
-              path_length < (DWORD)(sizeof(snapshot->path) / sizeof(snapshot->path[0]));
-    if (ok) {
-        snapshot->path[path_length] = L'\0';
-    }
-    return ok;
-}
-
-static bool runtime_windows_process_image_snapshot_same(
-    const runtime_windows_process_image_snapshot_t *first,
-    const runtime_windows_process_image_snapshot_t *second) {
-    return first && second && CompareFileTime(&first->creation_time, &second->creation_time) == 0 &&
-           CompareStringOrdinal(first->path, -1, second->path, -1, TRUE) == CSTR_EQUAL;
-}
-
-static bool runtime_windows_file_snapshot(HANDLE file, BY_HANDLE_FILE_INFORMATION *information,
-                                          LARGE_INTEGER *size) {
-    if (!information || !size) {
-        return false;
-    }
-    memset(information, 0, sizeof(*information));
-    size->QuadPart = -1;
-    return file != INVALID_HANDLE_VALUE && GetFileType(file) == FILE_TYPE_DISK &&
-           GetFileInformationByHandle(file, information) != 0 &&
-           (information->dwFileAttributes &
-            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
-           GetFileSizeEx(file, size) != 0 && size->QuadPart >= 0;
-}
-
-static bool runtime_windows_file_snapshot_same(const BY_HANDLE_FILE_INFORMATION *first_information,
-                                               const LARGE_INTEGER *first_size,
-                                               const BY_HANDLE_FILE_INFORMATION *second_information,
-                                               const LARGE_INTEGER *second_size) {
-    return first_information && first_size && second_information && second_size &&
-           first_information->dwVolumeSerialNumber == second_information->dwVolumeSerialNumber &&
-           first_information->nFileIndexHigh == second_information->nFileIndexHigh &&
-           first_information->nFileIndexLow == second_information->nFileIndexLow &&
-           first_size->QuadPart == second_size->QuadPart &&
-           CompareFileTime(&first_information->ftLastWriteTime,
-                           &second_information->ftLastWriteTime) == 0;
-}
-
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 
 static bool runtime_mac_process_instance(int process_id, struct proc_bsdinfo *info) {
     if (!info) {
@@ -805,17 +720,14 @@ static bool runtime_posix_stat_same_image(const struct stat *first, const struct
  * supervisor's startup capture, then the runtime service's active-image check),
  * so the digest of this process's OWN image is cached, keyed by the file
  * identity the acquire path verifies as stable across the hash: device, inode,
- * size, mtime and change time (on Windows FILE_BASIC_INFO.ChangeTime). A peer's
- * image is never cached: it is hashed on every fingerprinting acquire
- * (re-hashing of a verified peer copy is avoided separately, #1955).
+ * size, mtime and change time. A peer's image is never cached: it is hashed on every fingerprinting
+ * acquire (re-hashing of a verified peer copy is avoided separately, #1955).
  *
- * Limiting the cache to the own image is what makes that key sufficient. On
- * POSIX the change time moves on every write and cannot be set back. A Windows
- * change time can be set through SetFileInformationByHandle, but Windows keeps
- * a running image locked against modification for as long as the process, and
- * so this cache, exists. A rebuilt or replaced binary rolls the key and misses,
- * so the cache never returns a stale digest and build-cohort admission keeps
- * its exact meaning. One entry suffices: a process has one own image.
+ * Limiting the cache to the own image is what makes that key sufficient. The
+ * change time moves on every write and cannot be set back. A rebuilt or
+ * replaced binary rolls the key and misses, so the cache never returns a stale
+ * digest and build-cohort admission keeps its exact meaning. One entry suffices: a process has one
+ * own image.
  *
  * The cache is process-local: a fresh process (a hook, a CLI call) still hashes
  * its own image once. A hit does not weaken the identity proof: the acquire
@@ -825,11 +737,8 @@ static bool runtime_posix_stat_same_image(const struct stat *first, const struct
  * freshly hashed digest is committed only after that post-hash check has
  * passed, under the identity observed after the hash, so an image that changed
  * under the hash is never cached. */
-#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || \
-    defined(__NetBSD__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
 
-/* POSIX carries timespec fields; Windows stores FILETIME ticks in the seconds
- * fields and leaves the nanoseconds fields zero. */
 typedef struct {
     bool valid;
     uint64_t device;
@@ -943,51 +852,6 @@ static void runtime_fingerprint_cache_commit(
     }
 }
 
-#ifdef _WIN32
-static int64_t runtime_fingerprint_filetime(FILETIME value) {
-    return (int64_t)(((uint64_t)value.dwHighDateTime << 32) | value.dwLowDateTime);
-}
-
-/* Key the held image by the snapshot identity the acquire path compares plus
- * the kernel-maintained change time. An unreadable change time yields an
- * invalid key, which never hits and is never stored: the image is simply
- * hashed. */
-static void runtime_fingerprint_key_windows(HANDLE file,
-                                            const BY_HANDLE_FILE_INFORMATION *information,
-                                            const LARGE_INTEGER *size,
-                                            runtime_fingerprint_key_t *key) {
-    memset(key, 0, sizeof(*key));
-    FILE_BASIC_INFO basic;
-    memset(&basic, 0, sizeof(basic));
-    key->valid = information != NULL && size != NULL && size->QuadPart >= 0 &&
-                 file != INVALID_HANDLE_VALUE &&
-                 GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) != 0;
-    if (key->valid) {
-        key->device = information->dwVolumeSerialNumber;
-        key->inode = ((uint64_t)information->nFileIndexHigh << 32) | information->nFileIndexLow;
-        key->size = (uint64_t)size->QuadPart;
-        key->mtime_seconds = runtime_fingerprint_filetime(information->ftLastWriteTime);
-        key->ctime_seconds = basic.ChangeTime.QuadPart;
-    }
-}
-
-static bool runtime_build_fingerprint_resolve_windows(
-    HANDLE file, uint64_t process_id, const BY_HANDLE_FILE_INFORMATION *information,
-    const LARGE_INTEGER *size, char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE],
-    runtime_fingerprint_key_t *key, bool *cached) {
-    runtime_fingerprint_key_windows(file, information, size, key);
-    return runtime_build_fingerprint_resolve((uintptr_t)file, process_id, key, fingerprint, cached);
-}
-
-static void runtime_fingerprint_cache_commit_windows(
-    HANDLE file, const BY_HANDLE_FILE_INFORMATION *information, const LARGE_INTEGER *size,
-    const runtime_fingerprint_key_t *key, bool cached,
-    const char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]) {
-    runtime_fingerprint_key_t key_after;
-    runtime_fingerprint_key_windows(file, information, size, &key_after);
-    runtime_fingerprint_cache_commit(key, &key_after, cached, fingerprint);
-}
-#else
 static void runtime_fingerprint_key_posix(const struct stat *status,
                                           runtime_fingerprint_key_t *key) {
     memset(key, 0, sizeof(*key));
@@ -1025,7 +889,6 @@ static void runtime_fingerprint_cache_commit_posix(
     runtime_fingerprint_key_posix(status, &key_after);
     runtime_fingerprint_cache_commit(key, &key_after, cached, fingerprint);
 }
-#endif
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_daemon_runtime_fingerprint_cache_reset_for_testing(void) {
@@ -1108,58 +971,7 @@ static bool runtime_process_image_reference_acquire(
     if (fingerprint) {
         fingerprint[0] = '\0';
     }
-#ifdef _WIN32
-    if (process_id > MAXDWORD) {
-        return false;
-    }
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)process_id);
-    if (!process) {
-        return false;
-    }
-    runtime_windows_process_image_snapshot_t process_before;
-    runtime_windows_process_image_snapshot_t process_after;
-    BY_HANDLE_FILE_INFORMATION file_before;
-    BY_HANDLE_FILE_INFORMATION file_after;
-    LARGE_INTEGER size_before;
-    LARGE_INTEGER size_after;
-    runtime_fingerprint_key_t fingerprint_key = {0};
-    bool fingerprint_cached = false;
-    bool ok = runtime_windows_process_image_snapshot(process, &process_before);
-    /* QueryFullProcessImageNameW returns a stable identity spelling for the
-     * before/after comparison, but its Win32/DOS form may exceed MAX_PATH.
-     * Keep that snapshot byte-for-byte and use an owned extended spelling only
-     * at the file-API boundary. */
-    wchar_t *open_path = ok ? cbm_wide_path_to_extended(process_before.path) : NULL;
-    HANDLE file = open_path
-                      ? CreateFileW(open_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                    NULL, OPEN_EXISTING,
-                                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL)
-                      : INVALID_HANDLE_VALUE;
-    free(open_path);
-    ok = ok && runtime_windows_file_snapshot(file, &file_before, &size_before) &&
-         (!fingerprint || runtime_build_fingerprint_resolve_windows(
-                              file, process_id, &file_before, &size_before, fingerprint,
-                              &fingerprint_key, &fingerprint_cached)) &&
-         runtime_windows_file_snapshot(file, &file_after, &size_after) &&
-         runtime_windows_file_snapshot_same(&file_before, &size_before, &file_after, &size_after) &&
-         runtime_windows_process_image_snapshot(process, &process_after) &&
-         runtime_windows_process_image_snapshot_same(&process_before, &process_after);
-    if (!CloseHandle(process)) {
-        ok = false;
-    }
-    if (ok) {
-        if (fingerprint) {
-            runtime_fingerprint_cache_commit_windows(
-                file, &file_after, &size_after, &fingerprint_key, fingerprint_cached, fingerprint);
-        }
-        reference->held = true;
-        reference->file = file;
-        reference->information = file_after;
-        reference->size = size_after;
-    } else if (file != INVALID_HANDLE_VALUE) {
-        (void)CloseHandle(file);
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (process_id > INT_MAX) {
         return false;
     }
@@ -1295,15 +1107,7 @@ static bool runtime_process_image_reference_same(const runtime_process_image_ref
     if (!held || !held->held || !peer || !peer->held) {
         return false;
     }
-#ifdef _WIN32
-    BY_HANDLE_FILE_INFORMATION held_now;
-    LARGE_INTEGER held_size_now;
-    return runtime_windows_file_snapshot(held->file, &held_now, &held_size_now) &&
-           runtime_windows_file_snapshot_same(&held->information, &held->size, &held_now,
-                                              &held_size_now) &&
-           runtime_windows_file_snapshot_same(&held->information, &held->size, &peer->information,
-                                              &peer->size);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     struct stat held_now;
     return fstat(held->fd, &held_now) == 0 && runtime_mac_stat_same(&held->status, &held_now) &&
            runtime_mac_stat_same(&held->status, &peer->status);
@@ -1717,8 +1521,7 @@ static void runtime_worker_disconnect(cbm_daemon_runtime_worker_t *worker) {
              * alive is preserved (the reject-blocked-provisional-session guard).
              * With no such racer — the common single-client case — retire
              * immediately, unchanged. (A cross-process cohort peer count is
-             * unavailable: advisory locks expose presence, not a holder count,
-             * and Windows LockFileEx has no non-owning probe.) */
+             * unavailable: advisory locks expose presence, not a holder count.) */
             if (runtime_has_pending_hello_peer_locked(service, worker)) {
                 service->ephemeral_linger_deadline_ms =
                     runtime_deadline_after(runtime_ephemeral_linger_timeout_ms());
@@ -1804,45 +1607,6 @@ static bool runtime_worker_commit_admission(cbm_daemon_runtime_worker_t *worker)
     return committed;
 }
 
-static bool runtime_worker_handle_subscribe(cbm_daemon_runtime_worker_t *worker,
-                                            const uint8_t *payload, uint32_t length) {
-    if (!runtime_worker_service_running(worker) || !payload ||
-        length < SUBSCRIBE_REQUEST_PREFIX_SIZE) {
-        return false;
-    }
-    uint32_t key_length = runtime_get_u32(payload);
-    if (key_length == 0 || key_length > CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX ||
-        length != SUBSCRIBE_REQUEST_PREFIX_SIZE + key_length) {
-        return false;
-    }
-    char project_key[CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX + 1];
-    memcpy(project_key, payload + SUBSCRIBE_REQUEST_PREFIX_SIZE, key_length);
-    project_key[key_length] = '\0';
-    if (memchr(project_key, '\0', key_length) != NULL) {
-        return false;
-    }
-    cbm_daemon_subscription_id_t subscription_id = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    cbm_daemon_subscription_result_t result = cbm_daemon_job_subscribe(
-        worker->service->coordinator, worker->client_id, project_key, &subscription_id);
-    uint8_t response[SUBSCRIBE_RESPONSE_SIZE];
-    runtime_put_u32(response, (uint32_t)result);
-    runtime_put_u64(response + 4, subscription_id);
-    return runtime_worker_send_frame(worker, CBM_DAEMON_FRAME_RESPONSE,
-                                     CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE, response,
-                                     (uint32_t)sizeof(response));
-}
-
-static bool runtime_worker_handle_unsubscribe(cbm_daemon_runtime_worker_t *worker,
-                                              const uint8_t *payload, uint32_t length) {
-    if (!runtime_worker_service_running(worker) || !payload || length != UNSUBSCRIBE_REQUEST_SIZE) {
-        return false;
-    }
-    cbm_daemon_subscription_id_t subscription_id = runtime_get_u64(payload);
-    bool removed = cbm_daemon_job_unsubscribe(worker->service->coordinator, worker->client_id,
-                                              subscription_id);
-    return runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE, removed);
-}
-
 static void *runtime_application_worker(void *opaque) {
     cbm_daemon_runtime_worker_t *worker = opaque;
     cbm_daemon_runtime_service_t *service = worker->service;
@@ -1870,7 +1634,7 @@ static void *runtime_application_worker(void *opaque) {
      * time any client can react to the response, admission already observes
      * this slot as reusable. With the store after the send, a client that
      * pipelines its next request the moment it sees a response raced this
-     * thread's final instructions and was rejected BUSY — on loaded Windows
+     * thread's final instructions and was rejected BUSY — on loaded
      * hosts roughly half of all back-to-back requests on one connection,
      * surfacing as the wandering Phase 5 session drops. The admission side
      * joins this thread after observing the flag, which safely absorbs the
@@ -2346,7 +2110,7 @@ static uint32_t runtime_first_frame_timeout_ms(const cbm_daemon_runtime_service_
 }
 
 /* Under the same seam an inline rejection's drain ends only on the peer's
- * close, never on the 250 ms bound (the drain only waits on Windows). */
+ * close, never on the 250 ms bound (the drain is a no-op on stream sockets). */
 static uint32_t runtime_reject_drain_timeout_ms(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (atomic_load(&runtime_hold_peer_waits_seam)) {
@@ -2545,19 +2309,6 @@ static void *runtime_connection_worker(void *opaque) {
             break;
         }
         switch (frame.flags) {
-        case CBM_DAEMON_RUNTIME_OP_HEARTBEAT: {
-            bool valid = frame.length == 0 &&
-                         cbm_daemon_client_heartbeat(service->coordinator, client_id, cbm_now_ms());
-            keep_running =
-                valid && runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_HEARTBEAT, true);
-            break;
-        }
-        case CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE:
-            keep_running = runtime_worker_handle_subscribe(worker, payload, frame.length);
-            break;
-        case CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE:
-            keep_running = runtime_worker_handle_unsubscribe(worker, payload, frame.length);
-            break;
         case CBM_DAEMON_RUNTIME_OP_APPLICATION_REQUEST:
             keep_running = runtime_worker_handle_application(worker, payload, frame.length);
             break;
@@ -2641,16 +2392,13 @@ static cbm_daemon_runtime_worker_t *runtime_find_free_worker_locked(
     return NULL;
 }
 
-/* Answers WITHOUT reading the peer's HELLO, so on POSIX (where the drain is a
- * no-op) the close can land before the peer has even sent it; the client reads
- * this answer after its failed send (cbm_daemon_runtime_client_connect). */
+/* Answers WITHOUT reading the peer's HELLO, so the close can land before the peer has even sent it;
+ * the client reads this answer after its failed send (cbm_daemon_runtime_client_connect). */
 static void runtime_reject_inline(cbm_daemon_ipc_connection_t *connection, const char *message) {
     cbm_daemon_runtime_connect_result_t result;
     runtime_result_rejected(&result, message);
     RUNTIME_HELLO_POINT(DAEMON_REJECTING);
     (void)runtime_send_hello_response(connection, &result);
-    /* Same Windows named-pipe discard hazard as runtime_worker_finish: the
-     * peer must get to read the rejection before the handle closes. */
     cbm_daemon_ipc_connection_drain(connection, runtime_reject_drain_timeout_ms());
     cbm_daemon_ipc_connection_close(connection);
     RUNTIME_HELLO_POINT(DAEMON_REJECTED);
@@ -2718,9 +2466,7 @@ static bool runtime_service_can_exit(cbm_daemon_runtime_service_t *service, uint
              * coordinator client, so no final disconnect exists to flip the
              * coordinator's terminal bit. Resource emptiness is equivalent
              * once the runtime has atomically stopped all new admission. */
-            drained = cbm_daemon_active_clients(service->coordinator) == 0 &&
-                      cbm_daemon_active_jobs(service->coordinator) == 0 &&
-                      cbm_daemon_active_watches(service->coordinator) == 0;
+            drained = cbm_daemon_active_clients(service->coordinator) == 0;
         }
         bool deadline_reached =
             service->stop_deadline_ms != 0 && now_ms >= service->stop_deadline_ms;
@@ -2819,14 +2565,10 @@ static _Noreturn void runtime_cleanup_fail_stop(const char *component) {
     cbm_log_error("daemon.forced_shutdown", "component", component);
     (void)fflush(stdout);
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _Exit(EXIT_FAILURE);
-#endif
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void runtime_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t **lock_io,
                                                   uint32_t timeout_ms) {
     uint64_t deadline = runtime_deadline_after(timeout_ms);
@@ -2841,6 +2583,7 @@ static void runtime_startup_lock_release_complete(cbm_daemon_ipc_startup_lock_t 
         cbm_usleep(1000);
     }
 }
+#endif
 
 static void runtime_service_destroy_unstarted(cbm_daemon_runtime_service_t *service) {
     if (!service) {
@@ -2880,7 +2623,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     }
     /* WHY: cppcheck evaluates the unsupported-platform fail-closed branch
      * because its invocation defines no host OS macro. Production compilers
-     * select one of the Windows/macOS/Linux native-image implementations. */
+     * select one of the macOS/Linux/BSD native-image implementations. */
     // cppcheck-suppress knownConditionTrueFalse
     if (!runtime_process_image_reference_acquire(runtime_current_process_id(), &active_image,
                                                  active_process_fingerprint) ||
@@ -2964,6 +2707,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     return service;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     const cbm_daemon_runtime_service_config_t *config) {
     if (!config || !config->endpoint) {
@@ -3008,6 +2752,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start(
     runtime_startup_lock_release_complete(&startup_lock, config->shutdown_timeout_ms);
     return service;
 }
+#endif
 
 cbm_daemon_runtime_service_state_t cbm_daemon_runtime_service_state(
     cbm_daemon_runtime_service_t *service) {
@@ -3086,11 +2831,6 @@ void cbm_daemon_runtime_service_reconcile_lifetime(cbm_daemon_runtime_service_t 
     }
 }
 
-size_t cbm_daemon_runtime_service_job_subscribers(cbm_daemon_runtime_service_t *service,
-                                                  const char *project_key) {
-    return service ? cbm_daemon_job_subscribers(service->coordinator, project_key) : 0;
-}
-
 uint64_t cbm_daemon_runtime_service_client_process_id(cbm_daemon_runtime_service_t *service,
                                                       cbm_daemon_client_id_t client_id) {
     if (!service || client_id == CBM_DAEMON_CLIENT_ID_INVALID) {
@@ -3155,11 +2895,6 @@ bool cbm_daemon_runtime_service_wait_exited(cbm_daemon_runtime_service_t *servic
         }
         runtime_wait_tick(deadline);
     }
-}
-
-bool cbm_daemon_runtime_service_job_reaped(cbm_daemon_runtime_service_t *service,
-                                           const char *project_key) {
-    return service && cbm_daemon_job_reaped(service->coordinator, project_key, cbm_now_ms());
 }
 
 bool cbm_daemon_runtime_service_stop(cbm_daemon_runtime_service_t *service, uint32_t timeout_ms) {
@@ -3508,116 +3243,6 @@ cbm_daemon_client_id_t cbm_daemon_runtime_client_id(const cbm_daemon_runtime_cli
 
 uint64_t cbm_daemon_runtime_client_process_id(const cbm_daemon_runtime_client_t *client) {
     return client ? client->authenticated_process_id : 0;
-}
-
-static bool runtime_client_exchange(cbm_daemon_runtime_client_t *client,
-                                    cbm_daemon_runtime_operation_t operation, const void *request,
-                                    uint32_t request_length, uint32_t timeout_ms,
-                                    uint8_t **response_out, uint32_t expected_response_length) {
-    *response_out = NULL;
-    if (timeout_ms == CBM_DAEMON_IPC_WAIT_FOREVER) {
-        return false;
-    }
-    cbm_mutex_lock(&client->exchange_mutex);
-    cbm_mutex_lock(&client->state_mutex);
-    if (!client->usable || client->closing || !client->connection) {
-        cbm_mutex_unlock(&client->state_mutex);
-        cbm_mutex_unlock(&client->exchange_mutex);
-        return false;
-    }
-    cbm_daemon_ipc_connection_t *connection = client->connection;
-    client->exchange_active = true;
-    cbm_mutex_unlock(&client->state_mutex);
-
-    cbm_mutex_lock(&client->send_mutex);
-    bool sent = cbm_daemon_ipc_send_frame(connection, CBM_DAEMON_FRAME_REQUEST, (uint16_t)operation,
-                                          request, request_length);
-    cbm_mutex_unlock(&client->send_mutex);
-    cbm_daemon_frame_t frame = {0};
-    uint8_t *payload = NULL;
-    int received =
-        sent ? cbm_daemon_ipc_receive_frame(connection, timeout_ms, &frame, &payload) : -1;
-    bool valid = sent && received == 1 && frame.type == CBM_DAEMON_FRAME_RESPONSE &&
-                 frame.flags == (uint16_t)operation && frame.length == expected_response_length;
-    cbm_mutex_lock(&client->state_mutex);
-    client->exchange_active = false;
-    if (!valid) {
-        client->usable = false;
-    }
-    cbm_mutex_unlock(&client->state_mutex);
-    if (!valid) {
-        free(payload);
-    } else {
-        *response_out = payload;
-    }
-    cbm_mutex_unlock(&client->exchange_mutex);
-    return valid;
-}
-
-cbm_daemon_subscription_result_t cbm_daemon_runtime_client_job_subscribe(
-    cbm_daemon_runtime_client_t *client, const char *project_key,
-    cbm_daemon_subscription_id_t *subscription_id_out, uint32_t timeout_ms) {
-    if (subscription_id_out) {
-        *subscription_id_out = CBM_DAEMON_SUBSCRIPTION_ID_INVALID;
-    }
-    size_t key_length = 0;
-    if (!client || !subscription_id_out ||
-        !runtime_bounded_length(project_key, CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX + 1, &key_length) ||
-        key_length == 0 || key_length > CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    uint8_t request[SUBSCRIBE_REQUEST_PREFIX_SIZE + CBM_DAEMON_RUNTIME_PROJECT_KEY_MAX];
-    runtime_put_u32(request, (uint32_t)key_length);
-    memcpy(request + SUBSCRIBE_REQUEST_PREFIX_SIZE, project_key, key_length);
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_JOB_SUBSCRIBE, request,
-                                 (uint32_t)(SUBSCRIBE_REQUEST_PREFIX_SIZE + key_length), timeout_ms,
-                                 &response, SUBSCRIBE_RESPONSE_SIZE)) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    cbm_daemon_subscription_result_t result =
-        (cbm_daemon_subscription_result_t)runtime_get_u32(response);
-    cbm_daemon_subscription_id_t subscription_id = runtime_get_u64(response + 4);
-    free(response);
-    if ((result != CBM_DAEMON_SUBSCRIPTION_STARTED && result != CBM_DAEMON_SUBSCRIPTION_JOINED) ||
-        subscription_id == CBM_DAEMON_SUBSCRIPTION_ID_INVALID) {
-        return CBM_DAEMON_SUBSCRIPTION_REJECTED;
-    }
-    *subscription_id_out = subscription_id;
-    return result;
-}
-
-bool cbm_daemon_runtime_client_job_unsubscribe(cbm_daemon_runtime_client_t *client,
-                                               cbm_daemon_subscription_id_t subscription_id,
-                                               uint32_t timeout_ms) {
-    if (!client || subscription_id == CBM_DAEMON_SUBSCRIPTION_ID_INVALID) {
-        return false;
-    }
-    uint8_t request[UNSUBSCRIBE_REQUEST_SIZE];
-    runtime_put_u64(request, subscription_id);
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_JOB_UNSUBSCRIBE, request,
-                                 (uint32_t)sizeof(request), timeout_ms, &response,
-                                 STATUS_RESPONSE_SIZE)) {
-        return false;
-    }
-    bool removed = runtime_get_u32(response) == 1;
-    free(response);
-    return removed;
-}
-
-bool cbm_daemon_runtime_client_heartbeat(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms) {
-    if (!client) {
-        return false;
-    }
-    uint8_t *response = NULL;
-    if (!runtime_client_exchange(client, CBM_DAEMON_RUNTIME_OP_HEARTBEAT, NULL, 0, timeout_ms,
-                                 &response, STATUS_RESPONSE_SIZE)) {
-        return false;
-    }
-    bool valid = runtime_get_u32(response) == 1;
-    free(response);
-    return valid;
 }
 
 bool cbm_daemon_runtime_client_application_token_reserve(

@@ -31,7 +31,6 @@
 
 #include <yyjson/yyjson.h>
 
-#include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -41,17 +40,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <io.h>
-#include <windows.h>
-#define application_close _close
-#else
 #include <unistd.h>
 #define application_close close
-#endif
 
 enum {
     APPLICATION_CONTEXT_HEADER_SIZE = 19,
@@ -70,26 +60,8 @@ enum {
     APPLICATION_DEFAULT_MAX_RESTARTS = 100,
     APPLICATION_MARKER_MAX_BYTES = 64 * 1024 * 1024,
     APPLICATION_MAX_SUSPECTS = 65536,
-    APPLICATION_UPDATE_POLL_US = 10000,
     APPLICATION_BACKGROUND_REAP_MS = 10000,
-    APPLICATION_UPDATE_VERSION_CAP = 128,
-    APPLICATION_UPDATE_NOTICE_CAP = 1024,
 };
-
-/* There is deliberately NO production update-check provider. The daemon used to
- * spawn `curl` against the GitHub releases API on the first eligible session of
- * every run, purely to print "a newer version exists". That put a release URL
- * and an outbound request into every shipped binary, and made a developer tool
- * phone home from every agent session, to deliver something the install scripts
- * and package managers already report.
- *
- * The SEAM below survives: `update_ops` remains injectable, and the notice,
- * ownership, cancellation and generation-replay logic is still exercised by the
- * fakes in tests/test_daemon_application.c. With no provider installed the whole
- * machinery simply never starts a generation (see
- * application_update_subscribe_locked), so a build that ships no provider makes
- * no network request by default -- the property, not just the absence of a call.
- */
 
 typedef struct cbm_daemon_application_watch cbm_daemon_application_watch_t;
 typedef struct cbm_daemon_application_session cbm_daemon_application_session_t;
@@ -151,10 +123,7 @@ struct cbm_daemon_application_session {
     bool auto_index_evaluated;
     bool auto_index_retry_pending;
     bool background_eligible;
-    bool update_owner;
-    bool update_notice_delivered;
     bool pending_background_initialize;
-    bool pending_update_notice;
     /* #2144: the current request arrived on the one-shot tool channel (the
      * `cli` command path), whose client closes right after the reply. */
     bool one_shot_request;
@@ -240,20 +209,10 @@ struct cbm_daemon_application {
     cbm_daemon_application_mutation_t *mutations;
     cbm_daemon_application_index_record_t *index_records;
     cbm_daemon_application_worker_ops_t worker_ops;
-    cbm_daemon_application_update_ops_t update_ops;
     cbm_project_lock_manager_t *project_locks;
     size_t physical_job_limit;
     size_t aggregate_memory_budget_bytes;
     size_t active_mutations;
-    size_t update_owners;
-    cbm_daemon_application_update_worker_t update_worker;
-    cbm_thread_t update_thread;
-    char update_notice[APPLICATION_UPDATE_NOTICE_CAP];
-    bool update_generation_started;
-    bool update_cancel_requested;
-    bool update_thread_started;
-    bool update_thread_done;
-    bool update_thread_joining;
     bool provider_repair_enabled;
     bool observe_provider_repair;
     bool repair_draining;
@@ -275,8 +234,6 @@ static void application_watch_job_unsubscribe_session_locked(
 static bool application_watch_job_subscribe_late_session_locked(
     cbm_daemon_application_session_t *session, cbm_daemon_application_watch_t *watch);
 static bool application_unique_recovery_file(char out[APPLICATION_PATH_CAP], const char *kind);
-static bool application_update_reap(cbm_daemon_application_t *application, bool wait,
-                                    uint32_t timeout_ms);
 static void *application_job_thread(void *opaque);
 static char *application_auto_index_args(cbm_daemon_application_t *application,
                                          const char *root_path);
@@ -348,12 +305,7 @@ static _Noreturn void application_cleanup_force_terminate(const char *component)
     cbm_log_error("daemon.forced_shutdown", "component", component);
     (void)fflush(stdout);
     (void)fflush(stderr);
-#ifdef _WIN32
-    (void)TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
-    abort();
-#else
     _exit(EXIT_FAILURE);
-#endif
 }
 
 static void application_project_lock_release_fully(cbm_project_lock_lease_t **lease) {
@@ -506,33 +458,8 @@ static bool application_canonical_directory_exists(const char *path) {
     return cbm_path_info_utf8(path, &info) == 0 && info.is_directory;
 }
 
-/* Compare canonical roots without changing the native spelling used by workspace policy. */
-static bool application_watch_roots_equal(const char *left, const char *right, bool windows_paths) {
-    while (*left && *right) {
-        char left_char = *left++;
-        char right_char = *right++;
-        if (windows_paths) {
-            left_char = left_char == '\\' ? '/' : left_char;
-            right_char = right_char == '\\' ? '/' : right_char;
-        }
-        if (left_char != right_char) {
-            return false;
-        }
-    }
-    return *left == *right;
-}
-
 static bool application_watch_root_matches(const char *left, const char *right) {
-#ifdef _WIN32
-    return application_watch_roots_equal(left, right, true);
-#else
-    return application_watch_roots_equal(left, right, false);
-#endif
-}
-
-bool cbm_daemon_application_watch_roots_equal_for_test(const char *left, const char *right,
-                                                       bool windows_paths) {
-    return application_watch_roots_equal(left, right, windows_paths);
+    return strcmp(left, right) == 0;
 }
 
 static cbm_daemon_application_watch_t *application_find_watch_locked(
@@ -2521,7 +2448,7 @@ static void application_recovery_finish(application_recovery_t *run) {
     cbm_mutex_unlock(&run->application->mutex);
 }
 
-/* Keep in sync with RecoveryOps in the Rust binary. */
+/* Keep in sync with RecoveryOps in watcher/repair_recovery.rs. */
 typedef struct {
     bool (*stopping)(const application_recovery_t *run);
     bool (*run_batch)(application_recovery_t *run, bool full_scan);
@@ -2532,37 +2459,8 @@ typedef struct {
     void (*finish)(application_recovery_t *run);
 } application_recovery_ops_t;
 
-typedef void (*application_recovery_driver_t)(application_recovery_t *run,
-                                              const application_recovery_ops_t *ops);
-
-static application_recovery_driver_t application_external_recovery;
-
-void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver);
-void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver) {
-    application_external_recovery = driver;
-}
-
-static void application_run_recovery_c(application_recovery_t *run) {
-    bool rescan = true;
-    while (!application_recovery_stopping(run)) {
-        application_recovery_round(run, rescan || !run->projects);
-        uint64_t retry_at = application_recovery_retry_deadline();
-        for (;;) {
-            uint8_t flags = application_recovery_begin_check(run);
-            rescan = (flags & APPLICATION_RECOVERY_REQUESTED) != 0;
-            bool done = (flags & APPLICATION_RECOVERY_STOPPING) != 0 ||
-                        (!rescan && (flags & APPLICATION_RECOVERY_SETTLED) != 0);
-            application_recovery_end_check(run, done);
-            if (done) {
-                return;
-            }
-            if (rescan || application_recovery_wait_tick(retry_at)) {
-                break;
-            }
-        }
-    }
-    application_recovery_finish(run);
-}
+extern void mori_daemon_recovery_run(application_recovery_t *run,
+                                     const application_recovery_ops_t *ops);
 
 static void *application_repair_recovery_thread(void *opaque) {
     application_recovery_t run = {.application = opaque};
@@ -2575,13 +2473,8 @@ static void *application_repair_recovery_thread(void *opaque) {
         .wait_tick = application_recovery_wait_tick,
         .finish = application_recovery_finish,
     };
-    cbm_log_info("cross_repo.recovery_driver", "implementation",
-                 application_external_recovery ? "rust" : "c");
-    if (application_external_recovery) {
-        application_external_recovery(&run, &ops);
-    } else {
-        application_run_recovery_c(&run);
-    }
+    cbm_log_info("cross_repo.recovery_driver", "implementation", "rust");
+    mori_daemon_recovery_run(&run, &ops);
     return NULL;
 }
 
@@ -3053,198 +2946,6 @@ static void application_auto_index_cancel_join(cbm_daemon_application_t *applica
     }
 }
 
-static void application_update_cancel_locked(cbm_daemon_application_t *application) {
-    if (!application->update_generation_started || application->update_thread_done) {
-        return;
-    }
-    application->update_cancel_requested = true;
-    if (application->update_worker) {
-        (void)application->update_ops.cancel(application->update_ops.context,
-                                             application->update_worker);
-    }
-}
-
-static bool application_update_owner_release_locked(cbm_daemon_application_session_t *session) {
-    if (!session || !session->update_owner) {
-        return false;
-    }
-    cbm_daemon_application_t *application = session->application;
-    session->update_owner = false;
-    if (application->update_owners > 0) {
-        application->update_owners--;
-    }
-    if (application->update_owners == 0) {
-        application_update_cancel_locked(application);
-        return application->update_thread_started;
-    }
-    return false;
-}
-
-static bool application_update_version_valid(const char *version) {
-    if (!version || !version[0] || strlen(version) >= APPLICATION_UPDATE_VERSION_CAP) {
-        return false;
-    }
-    for (const unsigned char *cursor = (const unsigned char *)version; *cursor; cursor++) {
-        if (!(isalnum(*cursor) || *cursor == '.' || *cursor == '-' || *cursor == '_' ||
-              *cursor == '+')) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static void application_update_publish_terminal_locked(cbm_daemon_application_t *application,
-                                                       const char *latest_version,
-                                                       bool completed_generation) {
-    if (!application->update_cancel_requested && application_update_version_valid(latest_version) &&
-        cbm_compare_versions(latest_version, cbm_cli_get_version()) > 0) {
-        (void)snprintf(application->update_notice, sizeof(application->update_notice),
-                       "Update available: %s -> %s -- run `mori update` for upgrade steps",
-                       cbm_cli_get_version(), latest_version);
-        cbm_log_info("update.available", "current", cbm_cli_get_version(), "latest",
-                     latest_version);
-    }
-    for (cbm_daemon_application_session_t *session = application->sessions; session;
-         session = session->next) {
-        session->update_owner = false;
-    }
-    application->update_owners = 0;
-    application->update_worker = NULL;
-    /* A clean/poll-terminal generation is immutable daemon history and is
-     * replayed to late sessions. Cancellation and worker-start failure did
-     * not perform a check, so they release the generation slot for retry once
-     * this thread has been joined. */
-    application->update_generation_started = completed_generation;
-    application->update_thread_done = true;
-    application_auto_index_retry_pending_locked(application);
-}
-
-static void *application_update_thread(void *opaque) {
-    cbm_daemon_application_t *application = opaque;
-    cbm_daemon_application_update_worker_t worker = NULL;
-    if (application->update_ops.start(application->update_ops.context, &worker) != 0 || !worker) {
-        cbm_mutex_lock(&application->mutex);
-        application_update_publish_terminal_locked(application, NULL, false);
-        cbm_mutex_unlock(&application->mutex);
-        return NULL;
-    }
-
-    cbm_mutex_lock(&application->mutex);
-    application->update_worker = worker;
-    if (application->update_cancel_requested || application->stopping ||
-        application->update_owners == 0) {
-        application_update_cancel_locked(application);
-    }
-    cbm_mutex_unlock(&application->mutex);
-
-    const char *latest_version = NULL;
-    for (;;) {
-        cbm_daemon_application_update_poll_t status =
-            application->update_ops.poll(application->update_ops.context, worker, &latest_version);
-        if (status != CBM_DAEMON_APPLICATION_UPDATE_POLL_RUNNING) {
-            if (status == CBM_DAEMON_APPLICATION_UPDATE_POLL_ERROR) {
-                latest_version = NULL;
-            }
-            break;
-        }
-        cbm_mutex_lock(&application->mutex);
-        if (application->update_cancel_requested || application->stopping ||
-            application->update_owners == 0) {
-            application_update_cancel_locked(application);
-        }
-        cbm_mutex_unlock(&application->mutex);
-        cbm_usleep(APPLICATION_UPDATE_POLL_US);
-    }
-
-    char version[APPLICATION_UPDATE_VERSION_CAP] = {0};
-    if (latest_version && strlen(latest_version) < sizeof(version)) {
-        (void)snprintf(version, sizeof(version), "%s", latest_version);
-    }
-    cbm_mutex_lock(&application->mutex);
-    bool completed_generation = !application->update_cancel_requested && !application->stopping &&
-                                application->update_owners > 0;
-    application_update_publish_terminal_locked(application, version[0] ? version : NULL,
-                                               completed_generation);
-    cbm_mutex_unlock(&application->mutex);
-    application->update_ops.destroy(application->update_ops.context, worker);
-    return NULL;
-}
-
-static void application_update_subscribe_locked(cbm_daemon_application_session_t *session) {
-    cbm_daemon_application_t *application = session->application;
-    /* No provider, no generation. This is what makes "the daemon performs no
-     * network request by default" a structural property rather than a promise:
-     * with update_ops empty nothing is ever started, so no session can observe
-     * a generation, become its owner, or wait on it. */
-    if (!application->update_ops.start) {
-        return;
-    }
-    if (application->update_generation_started) {
-        if (application->update_thread_started && !application->update_thread_done &&
-            !application->update_cancel_requested && !session->update_owner) {
-            session->update_owner = true;
-            application->update_owners++;
-        }
-        return;
-    }
-    /* A retryable generation may already be terminal but not yet joined. The
-     * owning thread handle cannot be overwritten; the next request retries
-     * after application_update_reap() clears it. */
-    if (application->update_thread_started) {
-        return;
-    }
-    application->update_generation_started = true;
-    application->update_thread_done = false;
-    application->update_cancel_requested = false;
-    session->update_owner = true;
-    application->update_owners = 1;
-    if (cbm_thread_create(&application->update_thread, APPLICATION_JOB_THREAD_STACK,
-                          application_update_thread, application) == 0) {
-        application->update_thread_started = true;
-        return;
-    }
-    session->update_owner = false;
-    application->update_owners = 0;
-    application->update_generation_started = false;
-    application->update_thread_done = false;
-    cbm_log_warn("daemon.update.thread_start_failed", "action", "retry");
-}
-
-static bool application_update_reap(cbm_daemon_application_t *application, bool wait,
-                                    uint32_t timeout_ms) {
-    if (!application) {
-        return false;
-    }
-    uint64_t deadline = application_deadline_after(timeout_ms);
-    for (;;) {
-        bool join = false;
-        cbm_mutex_lock(&application->mutex);
-        if (!application->update_thread_started) {
-            cbm_mutex_unlock(&application->mutex);
-            return true;
-        }
-        if (application->update_thread_done && !application->update_thread_joining) {
-            application->update_thread_joining = true;
-            join = true;
-        }
-        cbm_mutex_unlock(&application->mutex);
-        if (join) {
-            bool joined = cbm_thread_join(&application->update_thread) == 0;
-            cbm_mutex_lock(&application->mutex);
-            if (joined) {
-                application->update_thread_started = false;
-            }
-            application->update_thread_joining = false;
-            cbm_mutex_unlock(&application->mutex);
-            return joined;
-        }
-        if (!wait || cbm_now_ms() >= deadline) {
-            return false;
-        }
-        cbm_usleep(APPLICATION_UPDATE_POLL_US);
-    }
-}
-
 static bool application_index_args_add_policy(cbm_daemon_application_t *application,
                                               yyjson_mut_doc *document, yyjson_mut_val *root) {
     cbm_config_t *owned_config = NULL;
@@ -3297,10 +2998,6 @@ static void application_background_initialize_impl(cbm_daemon_application_sessio
     if (!project || !project[0] || !root_path || !root_path[0]) {
         return;
     }
-    /* Join a terminal retryable update generation before reusing its single
-     * thread slot. This is non-blocking unless the thread already published
-     * terminal state. */
-    (void)application_update_reap(application, false, 0);
     bool db_exists = application_regular_db_exists(project);
     bool auto_index = application->config &&
                       cbm_config_get_bool(application->config, CBM_CONFIG_AUTO_INDEX, false);
@@ -3341,7 +3038,6 @@ static void application_background_initialize_impl(cbm_daemon_application_sessio
         return;
     }
     session->background_eligible = true;
-    application_update_subscribe_locked(session);
     bool attempt_auto_index = !session->auto_index_subscribed &&
                               (!session->auto_index_evaluated || session->auto_index_retry_pending);
     if (attempt_auto_index) {
@@ -3388,19 +3084,6 @@ static bool application_jsonrpc_success(const char *response) {
                    yyjson_obj_get(root, "error") == NULL;
     yyjson_doc_free(document);
     return success;
-}
-
-static void application_update_notice_inject(cbm_daemon_application_session_t *session,
-                                             char **response_io) {
-    cbm_daemon_application_t *application = session->application;
-    cbm_mutex_lock(&application->mutex);
-    if (session->background_eligible && !session->update_notice_delivered &&
-        !session->pending_update_notice && application->update_thread_done &&
-        application->update_notice[0] &&
-        cbm_mcp_jsonrpc_response_prepend_notice(response_io, application->update_notice)) {
-        session->pending_update_notice = true;
-    }
-    cbm_mutex_unlock(&application->mutex);
 }
 
 static bool application_watch_job_subscription_exists_locked(
@@ -4067,16 +3750,12 @@ static cbm_daemon_runtime_application_status_t application_mcp_request(
     bool parsed_ok = cbm_jsonrpc_parse(message, &parsed) == 0;
     bool initialize_request =
         parsed_ok && parsed.has_id && parsed.method && strcmp(parsed.method, "initialize") == 0;
-    bool tool_request =
-        parsed_ok && parsed.has_id && parsed.method && strcmp(parsed.method, "tools/call") == 0;
     char *response = cbm_mcp_server_handle(session->mcp, message);
     free(message);
     if (initialize_request && application_jsonrpc_success(response)) {
         cbm_mutex_lock(&session->application->mutex);
         session->pending_background_initialize = true;
         cbm_mutex_unlock(&session->application->mutex);
-    } else if (tool_request && response) {
-        application_update_notice_inject(session, &response);
     }
     if (response) {
         size_t response_length = strlen(response);
@@ -4317,16 +3996,8 @@ static cbm_daemon_runtime_application_status_t application_request(
     }
     bool activate_background =
         !cancelled && status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
-        (session->pending_background_initialize ||
-         (session->background_eligible &&
-          (session->auto_index_retry_pending ||
-           (!application->update_generation_started && !session->update_owner))));
-    if (!cancelled && status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
-        session->pending_update_notice) {
-        session->update_notice_delivered = true;
-    }
+        (session->pending_background_initialize || session->background_eligible);
     session->pending_background_initialize = false;
-    session->pending_update_notice = false;
     cbm_mutex_unlock(&application->mutex);
     if (cancelled) {
         free(*response_out);
@@ -4385,7 +4056,6 @@ static void application_session_cancel(void *context,
     cbm_daemon_application_t *application = context;
     cbm_daemon_application_session_t *session = (cbm_daemon_application_session_t *)opaque_session;
     if (application && session && session->application == application) {
-        bool reap_update = false;
         cbm_daemon_application_job_t *join_auto_index = NULL;
         cbm_mutex_lock(&application->mutex);
         /* Runtime may need to keep the session allocation alive until its
@@ -4404,10 +4074,6 @@ static void application_session_cancel(void *context,
             application_job_unsubscribe_locked(job);
         }
         join_auto_index = application_auto_index_release_locked(session);
-        reap_update = application_update_owner_release_locked(session);
-        reap_update =
-            reap_update || (session->background_eligible && application->update_thread_started &&
-                            application->update_owners == 0);
         application_index_watch_unsubscribe_locked(session, NULL);
         application_release_session_watch_locked(session, true);
         bool final_live_session = newly_cancelled;
@@ -4425,18 +4091,11 @@ static void application_session_cancel(void *context,
              * keeps admitting new ones; only the stop/drain paths latch it. */
             application->stopping = true;
             application_cancel_jobs_locked(application);
-            application_update_cancel_locked(application);
-            reap_update = reap_update || application->update_thread_started;
         }
         cbm_mutex_unlock(&application->mutex);
         (void)cbm_mcp_server_cancel_active(session->mcp);
         application_auto_index_cancel_join(application, join_auto_index);
         application_jobs_reap_completed(application);
-        if (reap_update) {
-            if (!application_update_reap(application, true, APPLICATION_BACKGROUND_REAP_MS)) {
-                application_cleanup_force_terminate("update_cleanup");
-            }
-        }
     }
 }
 
@@ -4447,7 +4106,6 @@ static void application_session_close(void *context,
     if (!application || !session || session->application != application) {
         return;
     }
-    bool reap_update = false;
     cbm_daemon_application_job_t *join_auto_index = NULL;
     cbm_mutex_lock(&application->mutex);
     cbm_daemon_application_session_t **cursor = &application->sessions;
@@ -4464,20 +4122,11 @@ static void application_session_close(void *context,
         session->active_job_subscribed = false;
     }
     join_auto_index = application_auto_index_release_locked(session);
-    reap_update = application_update_owner_release_locked(session);
-    reap_update =
-        reap_update || (session->background_eligible && application->update_thread_started &&
-                        application->update_owners == 0);
     application_index_watch_unsubscribe_locked(session, NULL);
     application_release_session_watch_locked(session, true);
     cbm_mutex_unlock(&application->mutex);
     application_auto_index_cancel_join(application, join_auto_index);
     application_jobs_reap_completed(application);
-    if (reap_update) {
-        if (!application_update_reap(application, true, APPLICATION_BACKGROUND_REAP_MS)) {
-            application_cleanup_force_terminate("update_cleanup");
-        }
-    }
     cbm_mcp_server_free(session->mcp);
     free(session->hook_event);
     free(session->hook_dialect);
@@ -4658,7 +4307,7 @@ static void application_named_watch_commit(application_named_watch_run_t *run,
     }
 }
 
-/* Keep in sync with NamedWatchStage and NamedWatchOps in the Rust binary. */
+/* Keep in sync with NamedWatchStage and NamedWatchOps in watcher/named_watch.rs. */
 typedef struct {
     bool (*check)(application_named_watch_run_t *run, size_t at, bool *present, bool *was_pending);
     bool (*add)(application_named_watch_run_t *run, size_t at, application_named_watch_stage_t *entry);
@@ -4666,43 +4315,10 @@ typedef struct {
     void (*commit)(application_named_watch_run_t *run, const application_named_watch_stage_t *stage);
 } application_named_watch_ops_t;
 
-typedef bool (*application_named_watch_driver_t)(application_named_watch_run_t *run,
-                                                 const application_named_watch_ops_t *ops,
-                                                 application_named_watch_stage_t *stage,
-                                                 size_t count);
-
-static application_named_watch_driver_t application_external_named_watch;
-
-void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver);
-void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver) {
-    application_external_named_watch = driver;
-}
-
-static bool application_run_named_watch_c(application_named_watch_run_t *run,
-                                          application_named_watch_stage_t *stage) {
-    for (size_t i = 0; i < run->count; i++) {
-        bool was_pending;
-        if (!application_named_watch_check(run, i, &stage[i].present, &was_pending)) {
-            if (!was_pending) {
-                return false;
-            }
-            stage[i].deferred = true;
-        }
-    }
-    for (size_t i = 0; i < run->count; i++) {
-        if (!stage[i].deferred && !application_named_watch_add(run, i, &stage[i])) {
-            while (i) {
-                cbm_daemon_application_watch_t *added = stage[--i].added;
-                if (added) {
-                    application_named_watch_undo(run, added);
-                }
-            }
-            return false;
-        }
-    }
-    application_named_watch_commit(run, stage);
-    return true;
-}
+extern bool mori_daemon_named_watch_reconcile(application_named_watch_run_t *run,
+                                              const application_named_watch_ops_t *ops,
+                                              application_named_watch_stage_t *stage,
+                                              size_t count);
 
 bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *application,
                                                     cbm_daemon_named_watch_t *entries, size_t count,
@@ -4734,11 +4350,8 @@ bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *ap
         .undo = application_named_watch_undo,
         .commit = application_named_watch_commit,
     };
-    cbm_log_debug("daemon.named_watch.reconcile", "implementation",
-                  application_external_named_watch ? "rust" : "c");
-    bool accepted = application_external_named_watch
-                        ? application_external_named_watch(&run, &ops, stage, count)
-                        : application_run_named_watch_c(&run, stage);
+    cbm_log_debug("daemon.named_watch.reconcile", "implementation", "rust");
+    bool accepted = mori_daemon_named_watch_reconcile(&run, &ops, stage, count);
     cbm_mutex_unlock(&application->mutex);
     return accepted;
 }
@@ -4804,9 +4417,6 @@ cbm_daemon_application_t *cbm_daemon_application_new(
         if (config->worker_ops) {
             application->worker_ops = *config->worker_ops;
         }
-        if (config->update_ops) {
-            application->update_ops = *config->update_ops;
-        }
         if (config->ui_readiness_secret &&
             config->ui_readiness_secret_length == sizeof(application->ui_readiness_secret)) {
             memcpy(application->ui_readiness_secret, config->ui_readiness_secret,
@@ -4844,18 +4454,6 @@ cbm_daemon_application_t *cbm_daemon_application_new(
         free(application);
         return NULL;
     }
-    /* No provider means no update checking, which is the production default now
-     * that the curl-based GitHub check is gone. An INCOMPLETE provider is still
-     * a programming error: a caller that supplies `start` must supply the whole
-     * quartet, or the thread would start work it cannot poll, cancel or free. */
-    if (application->update_ops.start &&
-        (!application->update_ops.poll || !application->update_ops.cancel ||
-         !application->update_ops.destroy)) {
-        cbm_mutex_destroy(&application->mutex);
-        cbm_secure_zero(application->ui_readiness_secret, sizeof(application->ui_readiness_secret));
-        free(application);
-        return NULL;
-    }
     if (application->watcher) {
         cbm_watcher_set_project_mutation_guard(
             application->watcher, application_watcher_mutation_begin,
@@ -4879,18 +4477,13 @@ bool cbm_daemon_application_shutdown(cbm_daemon_application_t *application, uint
             session->auto_index_job = NULL;
             session->auto_index_subscribed = false;
         }
-        (void)application_update_owner_release_locked(session);
     }
     application_cancel_jobs_locked(application);
-    application_update_cancel_locked(application);
     cbm_mutex_unlock(&application->mutex);
     for (;;) {
         bool all_done = true;
         cbm_mutex_lock(&application->mutex);
         if (application->active_mutations != 0) {
-            all_done = false;
-        }
-        if (application->update_thread_started && !application->update_thread_done) {
             all_done = false;
         }
         if (application->repair_recovery_started && !application->repair_recovery_done) {
@@ -4911,12 +4504,7 @@ bool cbm_daemon_application_shutdown(cbm_daemon_application_t *application, uint
         cbm_mutex_unlock(&application->mutex);
         if (all_done) {
             application_jobs_reap_completed(application);
-            uint64_t now = cbm_now_ms();
-            uint32_t remaining =
-                now >= deadline
-                    ? 0
-                    : (uint32_t)((deadline - now) > UINT32_MAX ? UINT32_MAX : deadline - now);
-            return application_update_reap(application, true, remaining);
+            return true;
         }
         if (cbm_now_ms() >= deadline) {
             return false;

@@ -22,10 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 enum {
     VERSION_TEST_PATH_CAP = 1024,
@@ -132,7 +130,6 @@ static void version_test_cleanup(const char *dir, const char *path, const char *
     }
 }
 
-#ifndef _WIN32
 typedef struct {
     atomic_int lock_attempts;
     atomic_bool first_lock_acquired;
@@ -179,7 +176,6 @@ static void *version_test_append_thread(void *opaque) {
     call->result = cbm_daemon_conflict_log_append(call->path, call->conflict, call->cap_bytes);
     return NULL;
 }
-#endif
 
 static cbm_daemon_hello_status_t version_test_compare(const cbm_daemon_build_identity_t *active,
                                                       const cbm_daemon_build_identity_t *requested,
@@ -424,7 +420,6 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     long first_size = version_test_file_size(path);
     ASSERT_GT(first_size, 0);
 
-#ifndef _WIN32
     struct stat status;
     ASSERT_EQ(lstat(path, &status), 0);
     ASSERT_TRUE(S_ISREG(status.st_mode));
@@ -433,7 +428,6 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     ASSERT_TRUE(S_ISREG(status.st_mode));
     ASSERT_EQ(status.st_uid, geteuid());
     ASSERT_EQ(status.st_mode & 0777, 0600);
-#endif
 
     /* The second complete record would cross this cap, so the old complete
      * generation moves to .1 and the new record becomes the active log. */
@@ -455,7 +449,6 @@ TEST(daemon_conflict_log_is_durable_private_and_rotates) {
     PASS();
 }
 
-#ifndef _WIN32
 TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar) {
     enum { ROTATION_CAP = 4096, PADDED_LOG_SIZE = 4000 };
     char dir[VERSION_TEST_PATH_CAP] = {0};
@@ -609,86 +602,6 @@ TEST(daemon_conflict_log_rejects_symlink_sidecar) {
     version_test_cleanup(dir, path, NULL, victim);
     PASS();
 }
-#endif
-
-#ifdef _WIN32
-typedef struct {
-    const char *path;
-    const cbm_daemon_conflict_t *conflict;
-    atomic_bool *start;
-    bool result;
-} version_test_windows_append_t;
-
-static void *version_test_windows_append_thread(void *opaque) {
-    version_test_windows_append_t *call = opaque;
-    struct timespec pause = {.tv_sec = 0, .tv_nsec = 1000000};
-    while (!atomic_load_explicit(call->start, memory_order_acquire)) {
-        (void)cbm_nanosleep(&pause, NULL);
-    }
-    call->result = cbm_daemon_conflict_log_append(call->path, call->conflict, 64U * 1024U);
-    return NULL;
-}
-
-TEST(daemon_conflict_log_windows_concurrent_appends_are_not_dropped) {
-    enum { APPEND_COUNT = 8 };
-    char dir[VERSION_TEST_PATH_CAP] = {0};
-    char path[VERSION_TEST_PATH_CAP] = {0};
-    char rotated[VERSION_TEST_PATH_CAP] = {0};
-    char current_data[VERSION_TEST_FILE_CAP] = {0};
-    cbm_daemon_build_identity_t active = version_test_identity("2.3.1", BUILD_A);
-    cbm_daemon_build_identity_t requested = version_test_identity("2.4.0", BUILD_B);
-    cbm_daemon_conflict_t conflict;
-    cbm_thread_t threads[APPEND_COUNT];
-    version_test_windows_append_t calls[APPEND_COUNT];
-    atomic_bool start = false;
-    size_t started = 0;
-
-    bool setup_ok =
-        version_test_temp_dir(dir, "log-windows-concurrent") &&
-        version_test_child_path(path, dir, "daemon.log") &&
-        version_test_child_path(rotated, dir, "daemon.log.1") &&
-        version_test_compare(&active, &requested, &conflict) == CBM_DAEMON_HELLO_VERSION_CONFLICT;
-    if (!setup_ok) {
-        version_test_cleanup(dir, path, rotated, NULL);
-        FAIL("could not create Windows concurrent-log fixture");
-    }
-
-    memset(calls, 0, sizeof(calls));
-    for (; started < APPEND_COUNT; started++) {
-        calls[started].path = path;
-        calls[started].conflict = &conflict;
-        calls[started].start = &start;
-        if (cbm_thread_create(&threads[started], 0, version_test_windows_append_thread,
-                              &calls[started]) != 0) {
-            break;
-        }
-    }
-    atomic_store_explicit(&start, true, memory_order_release);
-    for (size_t i = 0; i < started; i++) {
-        (void)cbm_thread_join(&threads[i]);
-    }
-
-    bool complete = version_test_read_file(path, current_data);
-    size_t records = 0;
-    const char *cursor = current_data;
-    static const char event[] = "\"event\":\"daemon.version_conflict\"";
-    while ((cursor = strstr(cursor, event)) != NULL) {
-        records++;
-        cursor += sizeof(event) - 1;
-    }
-    bool all_succeeded = true;
-    for (size_t i = 0; i < started; i++) {
-        all_succeeded = all_succeeded && calls[i].result;
-    }
-    version_test_cleanup(dir, path, rotated, NULL);
-
-    ASSERT_EQ(started, APPEND_COUNT);
-    ASSERT_TRUE(all_succeeded);
-    ASSERT_TRUE(complete);
-    ASSERT_EQ(records, APPEND_COUNT);
-    PASS();
-}
-#endif
 
 SUITE(daemon_version) {
     RUN_TEST(daemon_rendezvous_key_is_stable_and_version_independent);
@@ -703,12 +616,7 @@ SUITE(daemon_version) {
     RUN_TEST(daemon_hello_rejects_each_abi_mismatch);
     RUN_TEST(daemon_hello_fails_closed_without_an_exact_build_fingerprint);
     RUN_TEST(daemon_conflict_log_is_durable_private_and_rotates);
-#ifndef _WIN32
     RUN_TEST(daemon_conflict_log_rotation_serializes_on_stable_sidecar);
     RUN_TEST(daemon_conflict_log_rejects_symlink_destination);
     RUN_TEST(daemon_conflict_log_rejects_symlink_sidecar);
-#endif
-#ifdef _WIN32
-    RUN_TEST(daemon_conflict_log_windows_concurrent_appends_are_not_dropped);
-#endif
 }
