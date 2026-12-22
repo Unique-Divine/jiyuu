@@ -256,6 +256,20 @@ pub mod args;
 pub mod startup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity.rs"]
+mod ui_activity;
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity_ffi.rs"]
+mod ui_activity_ffi;
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/activity_replies_test.rs"]
+mod ui_activity_replies_test;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/config.rs"]
+mod ui_config;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
 mod ui_handler;
 
@@ -282,6 +296,10 @@ mod ui_layout_handler;
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/layout_regions.rs"]
 mod ui_layout_regions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/logs.rs"]
+mod ui_logs;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
