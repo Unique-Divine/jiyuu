@@ -518,7 +518,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         10000000.0,
         None,
-        "src/ui/layout3d.c",
+        "src/ui/layout.rs",
     ),
     env(
         "CBM_UI_LOG_ROTATE_BYTES",
