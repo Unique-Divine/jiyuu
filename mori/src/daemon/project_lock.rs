@@ -18,7 +18,7 @@ const PROJECT_KEY_PREFIX: &[u8] = b"cbm-project-v1:";
 const PROJECT_KEY_CAP: usize = 4096;
 
 #[repr(C)]
-struct Endpoint {
+pub(crate) struct Endpoint {
     _opaque: [u8; 0],
 }
 

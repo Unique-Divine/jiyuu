@@ -244,20 +244,6 @@ pub(crate) mod c_transport {
 
     use super::*;
 
-    unsafe extern "C" {
-        fn mori_frontend_read_bytes(
-            stream: *mut c_void,
-            bytes: *mut u8,
-            size: usize,
-        ) -> isize;
-        fn mori_frontend_write_bytes(
-            stream: *mut c_void,
-            bytes: *const u8,
-            size: usize,
-        ) -> bool;
-        fn mori_frontend_flush(stream: *mut c_void) -> bool;
-    }
-
     // C lends the FILE for the call and performs I/O with its own CRT.
     pub(crate) struct FileStream(pub(crate) *mut c_void);
 
@@ -266,19 +252,40 @@ pub(crate) mod c_transport {
             if buf.is_empty() {
                 return Ok(0);
             }
+            let stream = self.0.cast();
+            // SAFETY: The stream is live, and buf has room for every byte.
             let count = unsafe {
-                mori_frontend_read_bytes(self.0, buf.as_mut_ptr(), buf.len())
+                if let [byte] = buf {
+                    match libc::fgetc(stream) {
+                        libc::EOF => 0,
+                        value => {
+                            *byte = value as u8;
+                            1
+                        }
+                    }
+                } else {
+                    libc::fread(buf.as_mut_ptr().cast(), 1, buf.len(), stream)
+                }
             };
-            usize::try_from(count)
-                .map_err(|_| io::Error::other("reading MCP stdio failed"))
+            if count == 0 && unsafe { libc::ferror(stream) } != 0 {
+                return Err(io::Error::other("reading MCP stdio failed"));
+            }
+            Ok(count)
         }
     }
 
     impl Write for FileStream {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if unsafe {
-                mori_frontend_write_bytes(self.0, bytes.as_ptr(), bytes.len())
-            } {
+            crate::ffi_output::bytes(bytes);
+            let written = unsafe {
+                libc::fwrite(
+                    bytes.as_ptr().cast(),
+                    1,
+                    bytes.len(),
+                    self.0.cast(),
+                )
+            };
+            if written == bytes.len() {
                 Ok(bytes.len())
             } else {
                 Err(io::Error::other("writing MCP stdio failed"))
@@ -286,7 +293,7 @@ pub(crate) mod c_transport {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            if unsafe { mori_frontend_flush(self.0) } {
+            if unsafe { libc::fflush(self.0.cast()) } == 0 {
                 Ok(())
             } else {
                 Err(io::Error::other("flushing MCP stdio failed"))
