@@ -77,6 +77,10 @@
 /* Max JSON-RPC request body size (1 MB) — transport enforces the same cap. */
 #define MAX_BODY_SIZE CBM_HTTP_MAX_BODY
 
+#ifndef CBM_VERSION
+#define CBM_VERSION "dev"
+#endif
+
 /* ── CORS: only allow localhost origins (blocks remote website attacks) ────── */
 
 void reply_buf(ui_response_t *response, int status, const char *headers, const void *data,
@@ -1574,7 +1578,6 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
     if (atomic_load(&srv->stop_flag) || !request_passes_http_security(srv, c, req))
         return;
 
-    const bool is_post = strcmp(req->method, "POST") == 0;
     const cbm_ui_route_t route = cbm_ui_route_select(req->method, req->path, srv->read_only);
     switch (route) {
     case UI_ROUTE_PREFLIGHT:
@@ -1584,7 +1587,7 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         serve_ui_home(c);
         return;
     case UI_ROUTE_CONFIG:
-        handle_runtime_config(srv, c, req, is_post);
+        mori_ui_runtime_config_reply(srv->port, req, c->send, c->context, c->send_deadline_ms);
         return;
     case UI_ROUTE_READINESS:
         handle_ui_readiness(srv, c, req);
@@ -1661,7 +1664,8 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         handle_index_status(srv, c);
         return;
     case UI_ROUTE_UI_CONFIG:
-        handle_ui_config(c, req);
+        mori_ui_config_reply(CBM_VERSION, req, c->send, c->context, c->cors_json,
+                             c->send_deadline_ms);
         return;
     case UI_ROUTE_DELETE_PROJECT:
         handle_delete_project(srv, c, req);
@@ -1682,16 +1686,14 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         handle_processes(c);
         return;
     case UI_ROUTE_AGENT_EVENTS:
-        handle_agent_events(c, req, is_post);
+        mori_ui_agent_events_reply(req, c->send, c->context, c->cors_json, c->send_deadline_ms);
         return;
     case UI_ROUTE_LOGS:
-        handle_logs(c, req);
+        mori_ui_logs_reply(req, c->send, c->context, c->cors_json, c->send_deadline_ms);
         return;
     case UI_ROUTE_UI_LOG_POST:
-        handle_ui_log_post(c, req);
-        return;
     case UI_ROUTE_UI_LOG_GET:
-        handle_ui_log_get(c, req);
+        mori_ui_log_reply(req, c->send, c->context, c->cors_json, c->send_deadline_ms);
         return;
     case UI_ROUTE_ASSET:
         if (serve_embedded(c, req->path))

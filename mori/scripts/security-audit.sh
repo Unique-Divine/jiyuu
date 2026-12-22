@@ -174,7 +174,7 @@ while IFS= read -r file; do
         | grep -v '^\s*//' || true)
     [[ -z "$matches" ]] && continue
     case "$relfile" in
-        src/store/store.c|src/pipeline/*.c|src/foundation/log.c|src/foundation/diagnostics.c|src/ui/http_server.c|src/ui/config.c|src/mcp/mcp.c)
+        src/store/store.c|src/pipeline/*.c|src/foundation/log.c|src/foundation/diagnostics.c|src/ui/http_server.c|src/mcp/mcp.c)
             ;; # Known safe (diagnostics.c: atomic .tmp+rename metrics dump to configured path)
         *)
             actual_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
