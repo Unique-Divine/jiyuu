@@ -174,7 +174,9 @@ impl App {
             };
             let job = session.auto_index_job.take();
             // SAFETY: a listed session's server is live.
-            unsafe { cbm_mcp_server_cancel_active(session.handle.get().mcp) };
+            unsafe {
+                cbm_mcp_server_cancel_active(session.handle.get().mcp.cast())
+            };
             if let Some(job) = job {
                 state.unsubscribe(job);
             }

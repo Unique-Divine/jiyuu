@@ -62,13 +62,13 @@ pub(super) unsafe extern "C" fn open(
         cbm_mcp_server_set_index_status_provider(mcp, index::status, context);
         cbm_mcp_server_set_index_named_owner(mcp, index::named_owner, context);
         cbm_mcp_server_set_project_mutation_guard(
-            mcp,
+            mcp.cast(),
             mutations::session_begin,
             mutations::session_end,
             context,
         );
         cbm_mcp_server_set_project_mutation_try_guard(
-            mcp,
+            mcp.cast(),
             mutations::session_try_begin,
         );
         let mut state = app.lock();
@@ -535,7 +535,7 @@ pub(super) unsafe extern "C" fn request_cancel(
     // With the mutex held, this cannot reach a later request that already
     // uses the session again.
     // SAFETY: the open session's server is live.
-    unsafe { cbm_mcp_server_cancel_active(handle.mcp) };
+    unsafe { cbm_mcp_server_cancel_active(handle.mcp.cast()) };
 }
 
 /// The runtime can keep a session until its request returns. This, and not
@@ -568,7 +568,7 @@ pub(super) unsafe extern "C" fn cancel(
     }
     drop(state);
     // SAFETY: the open session's server is live.
-    unsafe { cbm_mcp_server_cancel_active(handle.mcp) };
+    unsafe { cbm_mcp_server_cancel_active(handle.mcp.cast()) };
     app.cancel_join(join);
     app.reap_jobs();
 }

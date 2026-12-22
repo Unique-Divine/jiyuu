@@ -34,14 +34,16 @@ macro_rules! opaque {
 opaque!(
     Client,
     Config,
-    LockLease,
-    LockManager,
     McpServer,
     Store,
     StoreScope,
     Watcher,
     WorkerHandle,
 );
+
+// The entry module declares functions of these with untyped handles.
+type LockLease = c_void;
+pub(super) type LockManager = c_void;
 
 #[repr(C)]
 #[derive(Default)]
@@ -206,12 +208,12 @@ unsafe extern "C" {
     fn cbm_log(level: c_int, message: *const c_char, ...);
     fn cbm_now_ms() -> u64;
     fn cbm_thread_create(
-        thread: *mut libc::pthread_t,
+        thread: *mut Thread,
         stack: usize,
         entry: ThreadEntry,
         context: *mut c_void,
     ) -> c_int;
-    fn cbm_thread_join(thread: *mut libc::pthread_t) -> c_int;
+    fn cbm_thread_join(thread: *mut Thread) -> c_int;
     fn cbm_mem_class_flush_thread();
     fn cbm_free(class: c_int, block: *mut c_void);
     fn cbm_safe_getenv(
@@ -474,7 +476,7 @@ unsafe extern "C" {
         server: *mut McpServer,
         line: *const c_char,
     ) -> *mut c_char;
-    pub(super) fn cbm_mcp_server_cancel_active(server: *mut McpServer) -> bool;
+    pub(super) fn cbm_mcp_server_cancel_active(server: *mut c_void) -> bool;
     pub(super) fn cbm_mcp_server_request_scope_begin(
         server: *mut McpServer,
     ) -> bool;
@@ -542,13 +544,13 @@ unsafe extern "C" {
         context: *mut c_void,
     );
     pub(super) fn cbm_mcp_server_set_project_mutation_guard(
-        server: *mut McpServer,
+        server: *mut c_void,
         begin: MutationBegin,
         end: MutationEnd,
         context: *mut c_void,
     );
     pub(super) fn cbm_mcp_server_set_project_mutation_try_guard(
-        server: *mut McpServer,
+        server: *mut c_void,
         begin: MutationBegin,
     );
 
@@ -1058,7 +1060,10 @@ pub(super) fn outcome_name(outcome: c_int) -> &'static CStr {
     unsafe { borrow(cbm_proc_outcome_str(outcome)) }.unwrap_or(c"unknown")
 }
 
-pub(super) struct Thread(libc::pthread_t);
+#[repr(C)]
+pub(super) struct Thread {
+    handle: libc::pthread_t,
+}
 
 impl Thread {
     /// # Safety
@@ -1071,16 +1076,16 @@ impl Thread {
         // SAFETY: all-zero is a valid pthread_t to overwrite. The caller
         // vouches for the entry and its context.
         unsafe {
-            let mut thread: libc::pthread_t = std::mem::zeroed();
+            let mut thread: Self = std::mem::zeroed();
             (cbm_thread_create(&mut thread, THREAD_STACK, entry, context) == 0)
-                .then_some(Self(thread))
+                .then_some(thread)
         }
     }
 
     pub(super) fn join(mut self) {
-        ffi_output::rows(std::slice::from_ref(&self.0));
+        ffi_output::rows(std::slice::from_ref(&self.handle));
         // SAFETY: a started thread is joined once, because this takes it.
-        unsafe { cbm_thread_join(&mut self.0) };
+        unsafe { cbm_thread_join(&mut self) };
     }
 }
 
