@@ -490,6 +490,14 @@ static int frontend_eof_child_run(const char *parent, bool overflow) {
                      atomic_load_explicit(&writer.succeeded, memory_order_acquire);
     bool request_started =
         atomic_load_explicit(&fixture.application.first_request_started, memory_order_acquire);
+    /* The daemon cancels the session on its own thread once it sees the close,
+     * which can be just after the frontend returns. */
+    uint64_t cancel_deadline = cbm_now_ms() + FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS;
+    while (!overflow &&
+           atomic_load_explicit(&fixture.application.session_cancels, memory_order_acquire) == 0 &&
+           cbm_now_ms() < cancel_deadline) {
+        cbm_usleep(1000);
+    }
     bool session_cancelled =
         atomic_load_explicit(&fixture.application.session_cancels, memory_order_acquire) > 0;
     int requests_observed =
