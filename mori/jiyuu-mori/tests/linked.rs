@@ -896,6 +896,32 @@ fn mcp_method_dispatch_matches_c() {
     assert_eq!(replies[7]["error"]["code"], -32700);
 }
 
+/// A daemon serves one cache directory. The refusal also covers a daemon that
+/// speaks another protocol, which one build cannot play against itself.
+#[test]
+fn cli_prints_a_daemon_refusal_once() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("refusal");
+    let start = run_in(mori, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    let other = Scratch::new("refusal-other");
+    let refused = command_in(mori, &scratch)
+        .env("CBM_CACHE_DIR", other.0.join("cache"))
+        .args(["cli", "list_projects"])
+        .output()
+        .unwrap();
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        stderr.matches("uses a different cache directory").count(),
+        1,
+        "{stderr}"
+    );
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot

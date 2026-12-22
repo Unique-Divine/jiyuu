@@ -622,14 +622,10 @@ pub(crate) unsafe fn local_cli_daemon_execute(
         (bootstrap, status)
     };
     if status != 2 || bootstrap.client.is_null() {
-        let message = c_bytes(&bootstrap.message);
-        diagnostic(b"error: ");
-        diagnostic(if message.is_empty() {
-            b"no CBM daemon connection for CLI execution"
-        } else {
-            message
-        });
-        diagnostic(b"\n");
+        // Bootstrap has already printed the message of a failure it explains.
+        if bootstrap.message[0] == 0 {
+            diagnostic(b"error: no CBM daemon connection for CLI execution\n");
+        }
         let remedy = c_bytes(&bootstrap.remedy);
         if !remedy.is_empty() {
             diagnostic(b"hint: ");
