@@ -349,6 +349,15 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/bootstrap/mod.rs"]
+mod daemon_bootstrap;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/host/mod.rs"]
+mod daemon_host;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/host/named_watch.rs"]
+mod daemon_host_named_watch;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
@@ -358,6 +367,9 @@ mod job_recovery;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "watcher/named_watch.rs"]
 mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/native_thread.rs"]
+mod native_thread;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
