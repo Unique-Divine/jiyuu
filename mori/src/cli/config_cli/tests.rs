@@ -60,6 +60,10 @@ fn invoke<B: Config>(
     (status, out, err)
 }
 
+/// Bytes that are not UTF-8. A Windows argument is text, so there the
+/// tests use a letter outside ASCII instead.
+const RAW: &CStr = if cfg!(unix) { c"\xff" } else { c"\u{e9}" };
+
 /// `mori config <args>` through the command line parser.
 fn parsed(args: &[&CStr]) -> Result<Command, clap::Error> {
     let args: Vec<&[u8]> = [b"config".as_slice()]
@@ -127,8 +131,8 @@ fn mutations_preserve_bytes_and_only_set_prints_the_restart_notice() {
     let mut cfg = FakeConfig::default();
     for (args, expected) in [
         (
-            &[c"set", c"auto_watch", c"\xff"][..],
-            &b"auto_watch = \xff\n"[..],
+            &[c"set", c"auto_watch", RAW][..],
+            &[b"auto_watch = ", RAW.to_bytes(), b"\n"].concat()[..],
         ),
         (
             &[c"set", c"ui_port", c"08080"],
@@ -144,7 +148,7 @@ fn mutations_preserve_bytes_and_only_set_prints_the_restart_notice() {
     assert_eq!(
         cfg.writes,
         [
-            (b"auto_watch".to_vec(), Some(vec![0xff])),
+            (b"auto_watch".to_vec(), Some(RAW.to_bytes().to_vec())),
             (b"ui_port".to_vec(), Some(b"08080".to_vec())),
             (b"ui_port".to_vec(), None),
         ]
@@ -172,12 +176,16 @@ fn errors_preserve_diagnostic_order() {
         assert!(err.starts_with(b"error: "), "{args:?}");
     }
     assert_eq!(
-        invoke(&[c"get", c"\xff"], || Ok(&mut cfg)),
+        invoke(&[c"get", RAW], || Ok(&mut cfg)),
         (
             1,
             vec![],
-            b"error: unknown config key: \xff\nKnown keys: auto_watch ui_port\n"
-                .to_vec()
+            [
+                b"error: unknown config key: ",
+                RAW.to_bytes(),
+                b"\nKnown keys: auto_watch ui_port\n"
+            ]
+            .concat()
         )
     );
     for (error, expected) in [
