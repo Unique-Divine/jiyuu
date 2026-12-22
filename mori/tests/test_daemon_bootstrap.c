@@ -14,6 +14,7 @@
 #include "foundation/platform.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <time.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1055,6 +1057,248 @@ TEST(daemon_bootstrap_start_failure_record_round_trip) {
     PASS();
 }
 
+/* One probe result for the whole wait, optionally naming a mute holder. */
+typedef struct {
+    bootstrap_fake_ops_t fake;
+    cbm_daemon_bootstrap_probe_status_t probe;
+    uint64_t muted_pid;
+} bootstrap_steady_ops_t;
+
+static cbm_daemon_bootstrap_probe_status_t bootstrap_steady_probe(
+    void *opaque, const cbm_daemon_ipc_endpoint_t *endpoint,
+    const cbm_daemon_build_identity_t *identity, uint32_t timeout_ms,
+    cbm_daemon_runtime_client_t **client_out, cbm_daemon_runtime_connect_result_t *result_out) {
+    (void)endpoint;
+    (void)identity;
+    (void)timeout_ms;
+    bootstrap_steady_ops_t *steady = opaque;
+    *client_out = NULL;
+    if (atomic_fetch_add(&steady->fake.probe_count, 1) == 0) {
+        result_out->muted_endpoint_holder_pid = steady->muted_pid;
+    }
+    return steady->probe;
+}
+
+static bool bootstrap_refusing_spawn(void *opaque, const cbm_daemon_bootstrap_launch_spec_t *spec) {
+    (void)spec;
+    bootstrap_fake_ops_t *fake = opaque;
+    atomic_fetch_add(&fake->spawn_count, 1);
+    return false;
+}
+
+/* Every failed wait names its cause once, in the result and the diagnostic,
+ * and gives back the startup lock and the cohort. */
+TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
+    static const struct {
+        cbm_daemon_bootstrap_probe_status_t probe;
+        uint64_t muted_pid;
+        cbm_daemon_bootstrap_status_t status;
+        int spawns;
+        const char *message;
+    } cases[] = {
+        {CBM_DAEMON_BOOTSTRAP_PROBE_UNAVAILABLE, 0, CBM_DAEMON_BOOTSTRAP_FAILED, 1,
+         "CBM daemon could not start within 20 ms"},
+        {CBM_DAEMON_BOOTSTRAP_PROBE_ERROR, 0, CBM_DAEMON_BOOTSTRAP_FAILED, 0,
+         "CBM daemon could not start within 20 ms"},
+        {CBM_DAEMON_BOOTSTRAP_PROBE_RESERVED, 0, CBM_DAEMON_BOOTSTRAP_FAILED, 0,
+         "CBM daemon is active or starting but could not accept this client within 20 ms"},
+        {CBM_DAEMON_BOOTSTRAP_PROBE_TERMINAL, 0, CBM_DAEMON_BOOTSTRAP_FAILED, 0,
+         "CBM daemon is active or starting but could not accept this client within 20 ms"},
+        {CBM_DAEMON_BOOTSTRAP_PROBE_RESERVED, 4242, CBM_DAEMON_BOOTSTRAP_FAILED, 0,
+         "CBM daemon endpoint is held by pid 4242 but that process answered no rendezvous within "
+         "20 ms; the daemon runtime is likely dead — stop that process, then retry"},
+        {CBM_DAEMON_BOOTSTRAP_PROBE_CONFLICT, 0, CBM_DAEMON_BOOTSTRAP_CONFLICT, 0,
+         "CBM could not start because a conflicting CBM process is active; close all CBM sessions "
+         "and commands, then retry. If a permanent daemon from another build is running, `mori "
+         "daemon stop` retires it"},
+    };
+    bootstrap_endpoint_fixture_t fixture;
+    ASSERT_TRUE(bootstrap_endpoint_fixture_start(&fixture, "wait-causes"));
+    cbm_daemon_build_identity_t identity = bootstrap_identity("2.4.0", BOOTSTRAP_BUILD_A);
+    cbm_daemon_bootstrap_config_t config = {
+        .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
+        .endpoint = fixture.endpoint,
+        .identity = &identity,
+        .executable_path = "/tmp/cbm",
+        .connect_timeout_ms = 1,
+        .startup_timeout_ms = BOOTSTRAP_TEST_SHORT_TIMEOUT_MS,
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bootstrap_steady_ops_t steady = {.probe = cases[i].probe, .muted_pid = cases[i].muted_pid};
+        cbm_daemon_bootstrap_ops_t ops = bootstrap_fake_callbacks(&steady.fake);
+        ops.context = &steady;
+        ops.probe = bootstrap_steady_probe;
+        ops.spawn_daemon = bootstrap_refusing_spawn;
+        cbm_daemon_bootstrap_result_t result;
+        ASSERT_EQ(cbm_daemon_bootstrap_execute_with_ops(&config, &ops, &result), cases[i].status);
+        ASSERT_EQ(result.status, cases[i].status);
+        ASSERT_TRUE(result.client == NULL);
+        ASSERT_FALSE(result.daemon_spawned);
+        ASSERT_STR_EQ(result.message, cases[i].message);
+        ASSERT_STR_EQ(steady.fake.diagnostic, cases[i].message);
+        ASSERT_EQ(atomic_load(&steady.fake.diagnostic_count), 1);
+        ASSERT_EQ(atomic_load(&steady.fake.spawn_count), cases[i].spawns);
+        ASSERT_EQ(atomic_load(&steady.fake.lock_held), 0);
+        ASSERT_EQ(atomic_load(&steady.fake.cohort_release_count), 1);
+    }
+    bootstrap_endpoint_fixture_finish(&fixture);
+    PASS();
+}
+
+TEST(daemon_bootstrap_start_failure_text_is_exact) {
+    cbm_daemon_bootstrap_start_failure_t failure = {.component = "runtime"};
+    char message[256];
+    char expected[256];
+    cbm_daemon_bootstrap_start_failure_format(&failure, "/logs", message, sizeof(message));
+    ASSERT_STR_EQ(message, "CBM daemon failed to start: runtime failed; see /logs/cbm-daemon.log");
+    failure.component[0] = '\0';
+    cbm_daemon_bootstrap_start_failure_format(&failure, NULL, message, sizeof(message));
+    ASSERT_STR_EQ(message, "CBM daemon failed to start: startup failed; see the daemon log");
+    (void)snprintf(failure.stage, sizeof(failure.stage), "bind");
+    (void)snprintf(failure.path, sizeof(failure.path), "/run/x");
+    cbm_daemon_bootstrap_start_failure_format(&failure, "", message, sizeof(message));
+    ASSERT_STR_EQ(message, "CBM daemon failed to start: bind failed at /run/x; see the daemon log");
+    failure.errno_value = EACCES;
+    (void)snprintf(expected, sizeof(expected),
+                   "CBM daemon failed to start: bind failed with EACCES (%s) at /run/x; see "
+                   "/logs/cbm-daemon.log",
+                   strerror(EACCES));
+    cbm_daemon_bootstrap_start_failure_format(&failure, "/logs", message, sizeof(message));
+    ASSERT_STR_EQ(message, expected);
+    failure.path[0] = '\0';
+    (void)snprintf(expected, sizeof(expected),
+                   "CBM daemon failed to start: bind failed with EACCES (%s); see the daemon log",
+                   strerror(EACCES));
+    cbm_daemon_bootstrap_start_failure_format(&failure, NULL, message, sizeof(message));
+    ASSERT_STR_EQ(message, expected);
+    char truncated[12];
+    cbm_daemon_bootstrap_start_failure_format(&failure, NULL, truncated, sizeof(truncated));
+    ASSERT_STR_EQ(truncated, "CBM daemon ");
+    cbm_daemon_bootstrap_start_failure_format(NULL, NULL, message, sizeof(message));
+    ASSERT_STR_EQ(message, "");
+    PASS();
+}
+
+/* The newest complete record for this endpoint wins. Foreign, malformed and
+ * unterminated lines are skipped, and an unsafe file is an error. */
+TEST(daemon_bootstrap_start_failure_reader_skips_malformed_lines) {
+    bootstrap_endpoint_fixture_t fixture;
+    ASSERT_TRUE(bootstrap_endpoint_fixture_start(&fixture, "failure-lines"));
+    char logs[BOOTSTRAP_TEST_PATH_CAP];
+    char path[BOOTSTRAP_TEST_PATH_CAP];
+    char alias[BOOTSTRAP_TEST_PATH_CAP];
+    ASSERT(snprintf(logs, sizeof(logs), "%s/logs", fixture.parent) < (int)sizeof(logs));
+    ASSERT(snprintf(path, sizeof(path), "%.900s/cbm-daemon.start-failures.log", logs) <
+           (int)sizeof(path));
+    ASSERT(snprintf(alias, sizeof(alias), "%.900s/alias", logs) < (int)sizeof(alias));
+    cbm_daemon_bootstrap_start_failure_t failure;
+    int absent = cbm_daemon_bootstrap_start_failure_read(logs, fixture.endpoint, 0, &failure);
+    ASSERT_TRUE(cbm_mkdir_p(logs, 0700));
+    FILE *file = cbm_fopen(path, "wb");
+    ASSERT_TRUE(file != NULL);
+    const char *dir = fixture.runtime_dir;
+    (void)fprintf(file, "v1\t100\t7\t%s\truntime\tfirst\t13\t/a\n", dir);
+    (void)fprintf(file, "\nv2\t200\t7\t%s\truntime\tversion\t0\t\n", dir);
+    (void)fprintf(file, "v1\t200\t7\t%s\truntime\tshort\n", dir);
+    (void)fprintf(file, "v1\t200\t7\t/other\truntime\tforeign\t0\t\n");
+    (void)fprintf(file, "v1\t150\t8\t%s\truntime\tsecond\t0x\t/a\tb\n", dir);
+    (void)fprintf(file, "v1\t300\t9\t%s\truntime\tpartial\t0\t/c", dir);
+    ASSERT_EQ(fclose(file), 0);
+    ASSERT_EQ(chmod(path, 0600), 0);
+    int found = cbm_daemon_bootstrap_start_failure_read(logs, fixture.endpoint, 100, &failure);
+    cbm_daemon_bootstrap_start_failure_t none;
+    int late = cbm_daemon_bootstrap_start_failure_read(logs, fixture.endpoint, 151, &none);
+    int linked = link(path, alias);
+    int unsafe_file = cbm_daemon_bootstrap_start_failure_read(logs, fixture.endpoint, 0, &none);
+    (void)th_rmtree(fixture.parent);
+    bootstrap_endpoint_fixture_finish(&fixture);
+
+    ASSERT_EQ(absent, 0);
+    ASSERT_EQ(found, 1);
+    ASSERT_EQ(failure.recorded_at_s, 150U);
+    ASSERT_EQ(failure.pid, 8U);
+    ASSERT_STR_EQ(failure.component, "runtime");
+    ASSERT_STR_EQ(failure.stage, "second");
+    ASSERT_EQ(failure.errno_value, 0);
+    ASSERT_STR_EQ(failure.path, "/a");
+    ASSERT_EQ(late, 0);
+    ASSERT_EQ(linked, 0);
+    ASSERT_EQ(unsafe_file, -1);
+    PASS();
+}
+
+#ifdef __linux__
+/* The production spawn itself: a stand-in daemon reports the state it was born
+ * with. It must share no session, descriptor, signal mask or umask with the
+ * client that launched it. */
+TEST(daemon_bootstrap_production_spawn_detaches_the_daemon) {
+    enum { INHERITED_FD = 200 };
+    bootstrap_endpoint_fixture_t fixture;
+    ASSERT_TRUE(bootstrap_endpoint_fixture_start(&fixture, "spawn-state"));
+    char script[BOOTSTRAP_TEST_PATH_CAP];
+    char report[BOOTSTRAP_TEST_PATH_CAP];
+    ASSERT(snprintf(script, sizeof(script), "%.900s/daemon", fixture.parent) < (int)sizeof(script));
+    ASSERT(snprintf(report, sizeof(report), "%.900s/daemon.out", fixture.parent) <
+           (int)sizeof(report));
+    FILE *file = cbm_fopen(script, "wb");
+    ASSERT_TRUE(file != NULL);
+    (void)fputs("#!/bin/sh\n"
+                "i=$(readlink /proc/$$/fd/0) o=$(readlink /proc/$$/fd/1)\n"
+                "e=$(readlink /proc/$$/fd/2)\n"
+                "read -r pid comm state ppid pgrp sid rest < /proc/$$/stat\n"
+                "leaked=no; [ -e /proc/$$/fd/200 ] && leaked=yes\n"
+                "blocked=$(sed -n 's/^SigBlk:[^0-9a-f]*//p' /proc/$$/status)\n"
+                "echo \"$# $1 $i $o $e $(umask) leaked=$leaked blocked=$blocked"
+                " leader=$([ $sid = $$ ] && echo yes || echo no) sid=$sid\" > $0.tmp\n"
+                "mv $0.tmp $0.out\n",
+                file);
+    ASSERT_EQ(fclose(file), 0);
+    ASSERT_EQ(chmod(script, 0700), 0);
+    cbm_daemon_build_identity_t identity = bootstrap_identity("2.4.0", BOOTSTRAP_BUILD_A);
+    cbm_daemon_bootstrap_config_t config = {
+        .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
+        .endpoint = fixture.endpoint,
+        .identity = &identity,
+        .executable_path = script,
+        .connect_timeout_ms = 1,
+        .startup_timeout_ms = 200,
+    };
+    int inherited = dup2(STDERR_FILENO, INHERITED_FD);
+    sigset_t block;
+    sigset_t previous;
+    (void)sigemptyset(&block);
+    (void)sigaddset(&block, SIGUSR1);
+    int masked = pthread_sigmask(SIG_BLOCK, &block, &previous);
+    mode_t previous_umask = umask(022);
+    cbm_daemon_bootstrap_result_t result;
+    cbm_daemon_bootstrap_status_t status = cbm_daemon_bootstrap_execute(&config, &result);
+    (void)umask(previous_umask);
+    (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    (void)close(INHERITED_FD);
+    char state[512] = {0};
+    uint64_t deadline = cbm_now_ms() + 10000;
+    while (!bootstrap_read_file(report, state, sizeof(state)) && cbm_now_ms() < deadline) {
+        const struct timespec pause = {0, 10000000L};
+        (void)cbm_nanosleep(&pause, NULL);
+    }
+    (void)th_rmtree(fixture.parent);
+    bootstrap_endpoint_fixture_finish(&fixture);
+
+    ASSERT_EQ(inherited, INHERITED_FD);
+    ASSERT_EQ(masked, 0);
+    ASSERT_EQ(status, CBM_DAEMON_BOOTSTRAP_FAILED);
+    ASSERT_TRUE(result.daemon_spawned);
+    ASSERT_STR_EQ(result.message, "CBM daemon could not start within 200 ms");
+    char *sid = strstr(state, " sid=");
+    ASSERT_TRUE(sid != NULL);
+    ASSERT_TRUE(strtol(sid + 5, NULL, 10) != (long)getsid(0));
+    *sid = '\0';
+    ASSERT_STR_EQ(state, "1 --cbm-daemon-internal /dev/null /dev/null /dev/null 0077 leaked=no "
+                         "blocked=0000000000000000 leader=no");
+    PASS();
+}
+#endif
+
 /* #1828: a daemon that dies at publication (full /tmp) left every client
  * waiting the full 30 s and then reporting "active or starting" -- the
  * opposite of the truth. A real host is spawned against a runtime directory
@@ -1192,5 +1436,11 @@ SUITE(daemon_bootstrap) {
     RUN_TEST(daemon_bootstrap_darwin_launch_failure_is_synchronous);
 #endif
     RUN_TEST(daemon_bootstrap_start_failure_record_round_trip);
+    RUN_TEST(daemon_bootstrap_failed_waits_report_exact_causes);
+    RUN_TEST(daemon_bootstrap_start_failure_text_is_exact);
+    RUN_TEST(daemon_bootstrap_start_failure_reader_skips_malformed_lines);
+#ifdef __linux__
+    RUN_TEST(daemon_bootstrap_production_spawn_detaches_the_daemon);
+#endif
     RUN_TEST(daemon_bootstrap_fails_fast_when_daemon_dies_at_publication);
 }
