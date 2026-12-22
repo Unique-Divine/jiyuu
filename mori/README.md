@@ -658,7 +658,17 @@ mori uninstall --dry-run    # list what older installs wrote
 mori update                 # upgrade within the configured mise pin
 mori update --dry-run       # check ownership, print the upgrade commands
 mori --version
+mori help daemon            # the same as `mori daemon --help`
 ```
+
+`--help` or `-h` prints the help of the command it follows and exits 0.
+`mori --help` lists the commands and the MCP tools. A usage error, such as
+an unknown option or a misspelled command, prints the problem on stderr and
+exits 2. `mori instal` suggests `install` and does not start the server.
+
+Without a command, `mori` runs the MCP server on stdio. It takes `--ui=`,
+`--port=` and `--tool-profile`. An option the server does not know gets a
+one-line warning on stderr, and the server still starts.
 
 When mise manages the running binary, `mori update` runs
 `mise upgrade --no-prune github:Unique-Divine/jiyuu` and leaves the mise
@@ -682,12 +692,9 @@ successful upgrade, the command says the version is unverified and prints
 the stop command to run if it changed. A binary that mise does not manage
 gets the manual upgrade steps and exit 1.
 
-`mori update` takes `--dry-run`, `--help` and `-h` after the command name,
-and only the global `--profile` before it. `--help` or `-h` after `update`
-wins over any option that follows it. Any other argument after `update`
-prints the usage, starts nothing and exits 1, and so does an unknown option
-before it. `--version`, `--help`, `-h` or another command word before
-`update` runs that instead, as for every command, and starts no upgrade.
+`mori update` takes `--dry-run` after the command name. Any other argument
+is a usage error: it starts no upgrade and exits 2. That includes an option
+before `update`, except the global `--profile`.
 `--dry-run` runs the read-only `mise where` to make the same ownership
 check, then prints the commands an upgrade would run.
 
