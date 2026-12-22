@@ -922,6 +922,41 @@ fn cli_prints_a_daemon_refusal_once() {
     );
 }
 
+/// An upgrade can remove the version a daemon runs from. The daemon keeps
+/// serving, but it has no binary to start an index worker with.
+#[test]
+fn indexing_names_a_daemon_whose_binary_is_gone() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("gone");
+    let repo = scratch.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("app.py"), "def app(): return 1\n").unwrap();
+    let old = scratch.0.join("mori");
+    fs::copy(mori, &old).unwrap();
+    let start = run_in(&old, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    fs::remove_file(&old).unwrap();
+
+    let index = run_in(
+        mori,
+        &scratch,
+        &[
+            "cli",
+            "index_repository",
+            "--repo-path",
+            repo.to_str().unwrap(),
+        ],
+    );
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    assert_eq!(index.status.code(), Some(1), "{index:?}");
+    let stderr = String::from_utf8_lossy(&index.stderr);
+    for part in ["its own binary was removed", "`mori daemon stop`"] {
+        assert!(stderr.contains(part), "{part} not in {stderr}");
+    }
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot

@@ -27,6 +27,7 @@
 #include "store/graph_mem.h"
 #include "store/store.h"
 #include "ui/config.h"
+#include "ui/http_server.h" /* cbm_http_server_resolve_binary_path */
 #include "watcher/watcher.h"
 
 #include <yyjson/yyjson.h>
@@ -1617,6 +1618,14 @@ static application_attempt_status_t application_job_run_attempt(cbm_daemon_appli
     return APPLICATION_ATTEMPT_TERMINAL;
 }
 
+/* An upgrade can remove or replace the file this daemon runs from. The worker
+ * checks that file, so none can start until a new daemon does. */
+static bool application_own_binary_gone(void) {
+    char self[APPLICATION_PATH_CAP];
+    return !cbm_http_server_resolve_binary_path(NULL, self, sizeof(self)) ||
+           strcmp(self, "/proc/self/exe") == 0;
+}
+
 static char *application_job_failure_response(const cbm_index_worker_result_t *result,
                                               const char *log_path) {
     char message[1024];
@@ -1638,6 +1647,11 @@ static char *application_job_failure_response(const cbm_index_worker_result_t *r
                        "index worker exited cleanly (exit 0) without writing a response; the "
                        "index was not published; last phase reached: %s; inspect log: %s",
                        result->last_phase[0] ? result->last_phase : "unknown", log);
+    } else if ((!result || result->outcome == CBM_PROC_EXIT_NONZERO) &&
+               application_own_binary_gone()) {
+        (void)snprintf(message, sizeof(message),
+                       "this daemon cannot index because its own binary was removed or replaced, "
+                       "usually by an upgrade. Run `mori daemon stop`, then retry.");
     } else if (result) {
         (void)snprintf(message, sizeof(message),
                        "index worker ended with %s (exit=%d, signal=%d); inspect log: %s",
