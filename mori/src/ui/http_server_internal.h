@@ -91,15 +91,19 @@ cbm_store_t *atlas_open_project(ui_response_t *c, const cbm_http_req_t *req, cha
                                 size_t project_cap);
 void atlas_reply_json(ui_response_t *c, char *json, int missing_status, const char *missing_body);
 
-/* ── http_handlers_logs.c ─────────────────────────────────────── */
+/* ── logs.rs ──────────────────────────────────────────────────── */
 
-void handle_ui_config(ui_response_t *c, const cbm_http_req_t *req);
-void handle_logs(ui_response_t *c, const cbm_http_req_t *req);
-void handle_agent_events(ui_response_t *c, const cbm_http_req_t *req, bool post);
-void handle_ui_log_post(ui_response_t *c, const cbm_http_req_t *req);
-void handle_ui_log_get(ui_response_t *c, const cbm_http_req_t *req);
-void handle_runtime_config(cbm_http_server_t *srv, ui_response_t *c, const cbm_http_req_t *req,
-                           bool is_post);
+void mori_ui_logs_reply(const cbm_http_req_t *req, cbm_ui_http_reply_fn reply, void *context,
+                        const char *headers, int deadline_ms);
+void mori_ui_agent_events_reply(const cbm_http_req_t *req, cbm_ui_http_reply_fn reply,
+                                void *context, const char *headers, int deadline_ms);
+void mori_ui_log_reply(const cbm_http_req_t *req, cbm_ui_http_reply_fn reply, void *context,
+                       const char *headers, int deadline_ms);
+void mori_ui_config_reply(const char *version, const cbm_http_req_t *req,
+                          cbm_ui_http_reply_fn reply, void *context, const char *headers,
+                          int deadline_ms);
+void mori_ui_runtime_config_reply(int port, const cbm_http_req_t *req, cbm_ui_http_reply_fn reply,
+                                  void *context, int deadline_ms);
 
 /* ── http_handlers_layout.c ───────────────────────────────────── */
 

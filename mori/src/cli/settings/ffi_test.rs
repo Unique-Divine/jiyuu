@@ -9,7 +9,6 @@ use super::*;
 use crate::settings::test_dir::TestDir;
 
 unsafe extern "C" {
-    fn cbm_free(class: c_int, block: *mut c_void);
     fn cbm_runtime_getenv(name: *const c_char) -> *const c_char;
     fn cbm_safe_getenv(
         name: *const c_char,
@@ -30,35 +29,18 @@ fn open(dir: &TestDir) -> *mut Config {
     config
 }
 
-/// Takes a JSON result of the ABI and releases it as C callers do.
-fn take_json(json: *mut c_char) -> Value {
-    assert!(!json.is_null());
-    // SAFETY: the ABI returned a C string that cbm_free releases.
-    unsafe {
-        let value = serde_json::from_slice(CStr::from_ptr(json).to_bytes());
-        cbm_free(MEM_CLASS_OTHER, json.cast());
-        value.unwrap()
-    }
+fn apply(dir: &TestDir, changes: &str) -> u16 {
+    let cache = c_dir(dir);
+    let before = json(get_json(Some(&cache)));
+    let body = format!(
+        r#"{{"revision":{},"changes":{changes}}}"#,
+        before["revision"]
+    );
+    apply_json(Some(&cache), Some(body.as_bytes())).0
 }
 
-fn apply(dir: &TestDir, changes: &str) -> c_int {
-    let cache = c_dir(dir);
-    // SAFETY: the arguments are live C strings and a writable status.
-    unsafe {
-        let before = take_json(cbm_runtime_settings_get_json(cache.as_ptr()));
-        let body = format!(
-            r#"{{"revision":{},"changes":{changes}}}"#,
-            before["revision"]
-        );
-        let mut status = 0;
-        take_json(cbm_runtime_settings_apply_json(
-            cache.as_ptr(),
-            body.as_ptr().cast(),
-            body.len(),
-            &mut status,
-        ));
-        status
-    }
+fn json(text: Option<String>) -> Value {
+    serde_json::from_str(&text.unwrap()).unwrap()
 }
 
 #[test]
@@ -213,32 +195,21 @@ fn index_policy_loads_defaults_and_rejects_stored_garbage() {
     assert!(check_index_policy(c"auto_index", c"many").is_none());
 }
 
-// The parts of the C runtime_settings suite that need the C program: JSON
-// results are released with cbm_free, and saved overrides reach the C
+// The part of the C runtime_settings suite that needs the C program: saved
+// overrides reach the C
 // readers of the environment through the resolver.
 #[test]
 fn runtime_settings_abi_and_environment_resolver() {
     let dir = TestDir::new("abi-settings");
     let cache = c_dir(&dir);
-    let mut status = 0;
     // SAFETY: the arguments are live C strings, writable locals or NULL.
     // This is the only test that initializes the process settings.
     unsafe {
-        assert!(cbm_runtime_settings_get_json(ptr::null()).is_null());
-        let failure = take_json(cbm_runtime_settings_apply_json(
-            cache.as_ptr(),
-            c"{}".as_ptr(),
-            2,
-            &mut status,
-        ));
+        assert!(get_json(None).is_none());
+        let (status, failure) = apply_json(Some(&cache), Some(b"{}"));
         assert_eq!(status, 400);
-        assert!(failure["error"].is_string());
-        let failure = take_json(cbm_runtime_settings_apply_json(
-            cache.as_ptr(),
-            ptr::null(),
-            0,
-            ptr::null_mut(),
-        ));
+        assert!(json(failure)["error"].is_string());
+        let failure = json(apply_json(Some(&cache), None).1);
         assert_eq!(failure["error"], "Invalid configuration request.");
         assert_eq!(
             apply(
@@ -248,10 +219,10 @@ fn runtime_settings_abi_and_environment_resolver() {
             200
         );
 
-        assert!(!cbm_runtime_settings_initialized());
+        assert!(!initialized());
         assert!(!cbm_runtime_settings_init(ptr::null()));
         assert!(cbm_runtime_settings_init(cache.as_ptr()));
-        assert!(cbm_runtime_settings_initialized());
+        assert!(initialized());
         let rotate = cbm_runtime_getenv(c"CBM_UI_LOG_ROTATE_BYTES".as_ptr());
         let mut buffer = [0 as c_char; 64];
         let masked = cbm_safe_getenv(
@@ -266,8 +237,8 @@ fn runtime_settings_abi_and_environment_resolver() {
         let same = cbm_runtime_settings_init(alias.as_ptr());
         let other = TestDir::new("abi-other");
         let different = cbm_runtime_settings_init(c_dir(&other).as_ptr());
-        cbm_runtime_settings_note_http_port(9768);
-        let snapshot = take_json(cbm_runtime_settings_get_json(cache.as_ptr()));
+        note_http_port(9768);
+        let snapshot = json(get_json(Some(&cache)));
         let rotate = arg(rotate).map(CStr::to_owned);
         reset_for_tests();
 
@@ -275,7 +246,7 @@ fn runtime_settings_abi_and_environment_resolver() {
         assert!(masked.is_null());
         assert!(same);
         assert!(!different);
-        assert!(!cbm_runtime_settings_initialized());
+        assert!(!initialized());
         let port = snapshot["settings"]
             .as_array()
             .unwrap()
