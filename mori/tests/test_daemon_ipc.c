@@ -1116,15 +1116,10 @@ TEST(daemon_ipc_local_transition_coexists_with_active_daemon_lifetime) {
     int transition_result = lifetime_result == 1
                                 ? cbm_daemon_ipc_local_transition_try_acquire(endpoint, &transition)
                                 : -1;
-    int unsealed_lifetime =
-        transition_result == 1
-            ? cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition)
-            : 0;
     int seal_result =
         transition_result == 1 ? cbm_daemon_ipc_local_transition_seal_legacy(transition) : -1;
-    int sealed_lifetime = seal_result == 1
-                              ? cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition)
-                              : -1;
+    int sealed_lifetime =
+        seal_result == 1 ? cbm_daemon_ipc_lifetime_reservation_probe(endpoint) : -1;
     bool work_begun =
         sealed_lifetime == 1 && cbm_daemon_ipc_local_transition_begin_work(transition);
     int startup_during_result =
@@ -1150,7 +1145,6 @@ TEST(daemon_ipc_local_transition_coexists_with_active_daemon_lifetime) {
     ASSERT_EQ(participant_result, 1);
     ASSERT_EQ(lifetime_result, 1);
     ASSERT_EQ(transition_result, 1);
-    ASSERT_EQ(unsealed_lifetime, -1);
     ASSERT_EQ(seal_result, 1);
     ASSERT_EQ(sealed_lifetime, 1);
     ASSERT_TRUE(work_begun);
@@ -1185,7 +1179,7 @@ TEST(daemon_ipc_local_participants_overlap_and_allow_modern_startup) {
     int first_sealed =
         first_acquired == 1 ? cbm_daemon_ipc_local_transition_seal_legacy(first) : -1;
     int first_presence =
-        first_sealed == 1 ? cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, first) : -1;
+        first_sealed == 1 ? cbm_daemon_ipc_lifetime_reservation_probe(endpoint) : -1;
     bool first_begun = first_presence == 0 && cbm_daemon_ipc_local_transition_begin_work(first);
 
     int second_acquired =
@@ -1193,7 +1187,7 @@ TEST(daemon_ipc_local_participants_overlap_and_allow_modern_startup) {
     int second_sealed =
         second_acquired == 1 ? cbm_daemon_ipc_local_transition_seal_legacy(second) : -1;
     int second_presence =
-        second_sealed == 1 ? cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, second) : -1;
+        second_sealed == 1 ? cbm_daemon_ipc_lifetime_reservation_probe(endpoint) : -1;
     bool second_begun = second_presence == 0 && cbm_daemon_ipc_local_transition_begin_work(second);
     int startup_during =
         second_begun ? cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup) : -1;
@@ -4591,7 +4585,6 @@ TEST(daemon_ipc_pin_null_argument_results) {
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(NULL, &transition), -1);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(endpoint, NULL), -1);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(NULL), -1);
-    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, NULL), -1);
     ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(NULL));
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(NULL), -1);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(&transition), 1);
@@ -4608,16 +4601,13 @@ TEST(daemon_ipc_pin_null_argument_results) {
 
     /* A transition's calls are order checked. */
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_acquire(endpoint, &transition), 1);
-    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), -1);
     ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(transition));
     ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 0);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), 1);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), 1);
-    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), 0);
     ASSERT_TRUE(cbm_daemon_ipc_local_transition_begin_work(transition));
     ASSERT_FALSE(cbm_daemon_ipc_local_transition_begin_work(transition));
     ASSERT_EQ(cbm_daemon_ipc_local_transition_seal_legacy(transition), -1);
-    ASSERT_EQ(cbm_daemon_ipc_local_transition_lifetime_probe(endpoint, transition), -1);
     ASSERT_EQ(cbm_daemon_ipc_startup_lock_try_acquire(endpoint, &startup), 1);
     ASSERT_EQ(cbm_daemon_ipc_local_transition_try_release(&transition), 1);
     ASSERT_NULL(transition);

@@ -355,16 +355,6 @@ extern "C" fn cbm_daemon_ipc_local_transition_seal_legacy(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_ipc_local_transition_lifetime_probe(
-    endpoint: Option<&Endpoint>,
-    transition: Option<&LocalTransition<'static>>,
-) -> c_int {
-    code_for(endpoint, |endpoint| {
-        transition.ok_or(Refused)?.probe_lifetime(endpoint)
-    })
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_ipc_local_transition_begin_work(
     transition: Option<&mut LocalTransition<'static>>,
 ) -> bool {

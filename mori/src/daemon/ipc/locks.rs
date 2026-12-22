@@ -510,16 +510,6 @@ impl<'a> LocalTransition<'a> {
         Ok(sys::when(self.sealed))
     }
 
-    pub(super) fn probe_lifetime(&self, endpoint: &Endpoint) -> Attempt<()> {
-        if !self.sealed
-            || !endpoint.is_same_namespace(self.endpoint)
-            || !self.is_retained(endpoint)
-        {
-            return Err(Refused);
-        }
-        LifetimeReservation::probe(endpoint)
-    }
-
     pub(super) fn begin_work(&mut self) -> bool {
         if !self.sealed || !self.is_retained(self.endpoint) {
             return false;
