@@ -248,10 +248,11 @@ impl<B: Coordination> Operations for ProductionGuard<B> {
         if stopped != 1 {
             return (stopped, None);
         }
+        // Log records keep the wording of earlier versions.
         let detail = if self.backend.shutdown_requested() {
-            "daemon drained"
+            "cohort drained"
         } else {
-            "no active daemon"
+            "no active cohort"
         };
         if !self.backend.log("daemon_stopped", detail) {
             return (-1, Some(true));
