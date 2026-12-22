@@ -1,8 +1,5 @@
 //! Schedule startup and deferred provider repair on the daemon recovery thread.
 
-#[cfg(not(test))]
-use std::ffi::OsStr;
-
 const STOPPING: u8 = 1 << 0;
 const REQUESTED: u8 = 1 << 1;
 const SETTLED: u8 = 1 << 2;
@@ -42,7 +39,11 @@ struct RecoveryOps {
     finish: unsafe extern "C" fn(*mut Recovery),
 }
 
-unsafe extern "C" fn run_recovery(run: *mut Recovery, ops: *const RecoveryOps) {
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn mori_daemon_recovery_run(
+    run: *mut Recovery,
+    ops: *const RecoveryOps,
+) {
     // SAFETY: C lends the context and operations on its recovery thread.
     // Each begin_check locks the application until its matching end_check.
     // No application operation follows a finished check.
@@ -71,29 +72,6 @@ unsafe extern "C" fn run_recovery(run: *mut Recovery, ops: *const RecoveryOps) {
             }
         }
         (ops.finish)(run);
-    }
-}
-
-#[cfg(not(test))]
-unsafe extern "C" {
-    fn cbm_daemon_application_set_recovery_driver(
-        driver: unsafe extern "C" fn(*mut Recovery, *const RecoveryOps),
-    );
-}
-
-/// Select the Rust scheduler before starting any daemon threads.
-///
-/// # Safety
-///
-/// The C setter must run before any thread reads the callback.
-#[cfg(not(test))]
-pub unsafe fn register() {
-    if std::env::var_os("MORI_IMPL_REPAIR_RECOVERY")
-        .as_deref()
-        .is_none_or(|value| value == OsStr::new("rust"))
-    {
-        // SAFETY: the caller guarantees startup registration.
-        unsafe { cbm_daemon_application_set_recovery_driver(run_recovery) };
     }
 }
 
@@ -184,7 +162,9 @@ mod tests {
         };
         WAIT_TICKS.with(|ticks| ticks.set(0));
         // SAFETY: All operations receive the live Harness for this call.
-        unsafe { run_recovery((&mut harness as *mut Harness).cast(), &ops) };
+        unsafe {
+            mori_daemon_recovery_run((&mut harness as *mut Harness).cast(), &ops)
+        };
         assert_eq!(WAIT_TICKS.with(Cell::get), 0);
         assert_eq!(
             harness.calls.into_inner(),

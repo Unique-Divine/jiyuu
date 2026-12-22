@@ -31,7 +31,6 @@
 
 #include <yyjson/yyjson.h>
 
-#include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -2449,7 +2448,7 @@ static void application_recovery_finish(application_recovery_t *run) {
     cbm_mutex_unlock(&run->application->mutex);
 }
 
-/* Keep in sync with RecoveryOps in the Rust binary. */
+/* Keep in sync with RecoveryOps in watcher/repair_recovery.rs. */
 typedef struct {
     bool (*stopping)(const application_recovery_t *run);
     bool (*run_batch)(application_recovery_t *run, bool full_scan);
@@ -2460,37 +2459,8 @@ typedef struct {
     void (*finish)(application_recovery_t *run);
 } application_recovery_ops_t;
 
-typedef void (*application_recovery_driver_t)(application_recovery_t *run,
-                                              const application_recovery_ops_t *ops);
-
-static application_recovery_driver_t application_external_recovery;
-
-void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver);
-void cbm_daemon_application_set_recovery_driver(application_recovery_driver_t driver) {
-    application_external_recovery = driver;
-}
-
-static void application_run_recovery_c(application_recovery_t *run) {
-    bool rescan = true;
-    while (!application_recovery_stopping(run)) {
-        application_recovery_round(run, rescan || !run->projects);
-        uint64_t retry_at = application_recovery_retry_deadline();
-        for (;;) {
-            uint8_t flags = application_recovery_begin_check(run);
-            rescan = (flags & APPLICATION_RECOVERY_REQUESTED) != 0;
-            bool done = (flags & APPLICATION_RECOVERY_STOPPING) != 0 ||
-                        (!rescan && (flags & APPLICATION_RECOVERY_SETTLED) != 0);
-            application_recovery_end_check(run, done);
-            if (done) {
-                return;
-            }
-            if (rescan || application_recovery_wait_tick(retry_at)) {
-                break;
-            }
-        }
-    }
-    application_recovery_finish(run);
-}
+extern void mori_daemon_recovery_run(application_recovery_t *run,
+                                     const application_recovery_ops_t *ops);
 
 static void *application_repair_recovery_thread(void *opaque) {
     application_recovery_t run = {.application = opaque};
@@ -2503,13 +2473,8 @@ static void *application_repair_recovery_thread(void *opaque) {
         .wait_tick = application_recovery_wait_tick,
         .finish = application_recovery_finish,
     };
-    cbm_log_info("cross_repo.recovery_driver", "implementation",
-                 application_external_recovery ? "rust" : "c");
-    if (application_external_recovery) {
-        application_external_recovery(&run, &ops);
-    } else {
-        application_run_recovery_c(&run);
-    }
+    cbm_log_info("cross_repo.recovery_driver", "implementation", "rust");
+    mori_daemon_recovery_run(&run, &ops);
     return NULL;
 }
 
@@ -4342,7 +4307,7 @@ static void application_named_watch_commit(application_named_watch_run_t *run,
     }
 }
 
-/* Keep in sync with NamedWatchStage and NamedWatchOps in the Rust binary. */
+/* Keep in sync with NamedWatchStage and NamedWatchOps in watcher/named_watch.rs. */
 typedef struct {
     bool (*check)(application_named_watch_run_t *run, size_t at, bool *present, bool *was_pending);
     bool (*add)(application_named_watch_run_t *run, size_t at, application_named_watch_stage_t *entry);
@@ -4350,43 +4315,10 @@ typedef struct {
     void (*commit)(application_named_watch_run_t *run, const application_named_watch_stage_t *stage);
 } application_named_watch_ops_t;
 
-typedef bool (*application_named_watch_driver_t)(application_named_watch_run_t *run,
-                                                 const application_named_watch_ops_t *ops,
-                                                 application_named_watch_stage_t *stage,
-                                                 size_t count);
-
-static application_named_watch_driver_t application_external_named_watch;
-
-void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver);
-void cbm_daemon_application_set_named_watch_driver(application_named_watch_driver_t driver) {
-    application_external_named_watch = driver;
-}
-
-static bool application_run_named_watch_c(application_named_watch_run_t *run,
-                                          application_named_watch_stage_t *stage) {
-    for (size_t i = 0; i < run->count; i++) {
-        bool was_pending;
-        if (!application_named_watch_check(run, i, &stage[i].present, &was_pending)) {
-            if (!was_pending) {
-                return false;
-            }
-            stage[i].deferred = true;
-        }
-    }
-    for (size_t i = 0; i < run->count; i++) {
-        if (!stage[i].deferred && !application_named_watch_add(run, i, &stage[i])) {
-            while (i) {
-                cbm_daemon_application_watch_t *added = stage[--i].added;
-                if (added) {
-                    application_named_watch_undo(run, added);
-                }
-            }
-            return false;
-        }
-    }
-    application_named_watch_commit(run, stage);
-    return true;
-}
+extern bool mori_daemon_named_watch_reconcile(application_named_watch_run_t *run,
+                                              const application_named_watch_ops_t *ops,
+                                              application_named_watch_stage_t *stage,
+                                              size_t count);
 
 bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *application,
                                                     cbm_daemon_named_watch_t *entries, size_t count,
@@ -4418,11 +4350,8 @@ bool cbm_daemon_application_reconcile_named_watches(cbm_daemon_application_t *ap
         .undo = application_named_watch_undo,
         .commit = application_named_watch_commit,
     };
-    cbm_log_debug("daemon.named_watch.reconcile", "implementation",
-                  application_external_named_watch ? "rust" : "c");
-    bool accepted = application_external_named_watch
-                        ? application_external_named_watch(&run, &ops, stage, count)
-                        : application_run_named_watch_c(&run, stage);
+    cbm_log_debug("daemon.named_watch.reconcile", "implementation", "rust");
+    bool accepted = mori_daemon_named_watch_reconcile(&run, &ops, stage, count);
     cbm_mutex_unlock(&application->mutex);
     return accepted;
 }
