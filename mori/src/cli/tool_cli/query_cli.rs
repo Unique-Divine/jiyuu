@@ -354,48 +354,6 @@ pub(super) fn tool_help(tool: &str, schema: &str) -> String {
 mod tests {
     use super::*;
 
-    const SCHEMA: &str = r#"{
-      "properties": {
-        "query": {"type": "string"},
-        "project": {"type": "string"},
-        "max_rows": {"type": "integer"},
-        "offset": {"type": "integer"},
-        "include_details": {"type": "boolean"},
-        "future_field": {"type": "array"}
-      }
-    }"#;
-
-    fn parse(flags: &[&str]) -> Option<String> {
-        build_args("query_graph", Some(SCHEMA), flags.iter().copied())
-            .ok()
-            .map(|json| String::from_utf8(json).unwrap())
-    }
-
-    #[test]
-    fn preserves_aliases_values_and_duplicate_keys() {
-        assert_eq!(
-            parse(&[
-                "--project=desk",
-                "--query",
-                "MATCH (n) WHERE n.name = \"Mori\" RETURN n",
-                "--max-rows=+7",
-                "--max_rows",
-                "-4",
-                "--offset",
-                "--",
-                "--ignored",
-            ]),
-            Some(
-                r#"{"project":"desk","query":"MATCH (n) WHERE n.name = \"Mori\" RETURN n","max_rows":7,"max_rows":-4,"offset":""}"#
-                    .into()
-            ),
-        );
-        assert_eq!(
-            parse(&["--query=--value", "--project"]),
-            Some(r#"{"query":"--value","project":""}"#.into()),
-        );
-    }
-
     #[test]
     fn matches_c_integer_coercion() {
         assert_eq!(decimal(" \x0b\t+42"), Some(42));
@@ -404,63 +362,6 @@ mod tests {
         assert_eq!(decimal("1 "), None);
         assert_eq!(decimal("0x2"), None);
         assert_eq!(decimal("999999999999999999999999x"), None);
-        assert_eq!(parse(&["--offset=1 "]), Some(r#"{"offset":"1 "}"#.into()),);
-    }
-
-    #[test]
-    fn matches_c_boolean_coercion() {
-        assert_eq!(
-            parse(&["--include-details"]),
-            Some(r#"{"include_details":true}"#.into()),
-        );
-        for (value, expected) in [
-            ("true", true),
-            ("1", true),
-            ("yes", true),
-            ("", false),
-            ("false", false),
-            ("0", false),
-            ("TRUE", false),
-            ("arbitrary", false),
-        ] {
-            let flag = format!("--include_details={value}");
-            let expected = format!(r#"{{"include_details":{expected}}}"#);
-            assert_eq!(parse(&[&flag]), Some(expected), "{flag}");
-        }
-    }
-
-    #[test]
-    fn reports_diagnostics_and_handles_array_values() {
-        assert_eq!(parse(&["--max-row=1"]), None);
-        assert_eq!(parse(&["--project=desk", "unexpected"]), None);
-        assert_eq!(parse(&["--future-field"]), None);
-        assert_eq!(
-            parse(&["--future-field=["]),
-            Some(r#"{"future_field":["["]}"#.into())
-        );
-        assert_eq!(
-            parse(&["--future-field=[1]"]),
-            Some(r#"{"future_field":[1]}"#.into())
-        );
-    }
-
-    #[test]
-    fn combines_repeated_array_flags_in_input_order() {
-        assert_eq!(
-            parse(&[
-                "--future-field=[]",
-                "--project=desk",
-                "--future_field",
-                "first",
-                r#"--future-field=["second","third"]"#,
-                "--future-field=",
-                "--project=other",
-            ]),
-            Some(
-                r#"{"future_field":["first","second","third",""],"project":"desk","project":"other"}"#
-                    .into()
-            ),
-        );
     }
 }
 
@@ -520,4 +421,4 @@ mod tool_tests {
 
 #[cfg(test)]
 #[path = "query_cli_test.rs"]
-mod parity_tests;
+mod table_tests;
