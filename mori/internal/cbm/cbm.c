@@ -5234,6 +5234,15 @@ void cbm_result_release_owned(CBMFileResult *result) {
     result->owned_result_count = 0;
 }
 
+TSNode cbm_ffi_result_node_at_row(const CBMFileResult *result, uint32_t row) {
+    if (!result->cached_tree) {
+        return (TSNode){0};
+    }
+    TSPoint start = {row, 0};
+    TSPoint end = {row, UINT32_MAX};
+    return ts_node_descendant_for_point_range(ts_tree_root_node(result->cached_tree), start, end);
+}
+
 void cbm_free_result(CBMFileResult *result) {
     if (!result) {
         return;

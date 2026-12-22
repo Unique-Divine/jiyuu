@@ -271,7 +271,27 @@ mod ui_config;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/atlas/mod.rs"]
+mod ui_atlas_graph;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas.rs"]
 mod ui_atlas;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_handout.rs"]
+mod ui_atlas_handout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_impact.rs"]
+mod ui_atlas_impact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_metrics.rs"]
+mod ui_atlas_metrics;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_why.rs"]
+mod ui_atlas_why;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
@@ -306,6 +326,14 @@ mod ui_layout_regions;
 mod ui_logs;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/source_routes.rs"]
+mod ui_source_routes;
+
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "ui/source_routes_test.rs"]
+mod ui_source_routes_test;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
 mod ui_xrepo;
 
@@ -325,6 +353,15 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/bootstrap/mod.rs"]
+mod daemon_bootstrap;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/host/mod.rs"]
+mod daemon_host;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/host/named_watch.rs"]
+mod daemon_host_named_watch;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
@@ -334,6 +371,9 @@ mod job_recovery;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "watcher/named_watch.rs"]
 mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/native_thread.rs"]
+mod native_thread;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
@@ -1371,6 +1411,9 @@ mod architecture;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/compare_graphs.rs"]
 mod compare_graphs;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/runtime/mod.rs"]
+mod daemon_runtime;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;

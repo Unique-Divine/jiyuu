@@ -650,7 +650,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_RUNTIME_DIR",
         "Runtime directory",
         "Bootstrap location of local daemon coordination. Configure in the launch environment.",
-        "src/daemon/bootstrap.c",
+        "src/daemon/bootstrap/mod.rs",
     ),
     reference(
         "CBM_ALLOWED_ROOT",

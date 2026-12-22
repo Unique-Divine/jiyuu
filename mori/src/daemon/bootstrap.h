@@ -232,4 +232,15 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
     const cbm_daemon_bootstrap_config_t *config, const cbm_daemon_bootstrap_ops_t *ops,
     cbm_daemon_bootstrap_result_t *result_out);
 
+/* daemon/bootstrap/ declares the same layouts in Rust. */
+_Static_assert(sizeof(cbm_daemon_build_identity_t) == 40, "build identity layout");
+_Static_assert(sizeof(cbm_daemon_conflict_t) == 392, "conflict layout");
+_Static_assert(sizeof(cbm_daemon_runtime_connect_result_t) == 936, "connect result layout");
+_Static_assert(sizeof(cbm_daemon_ipc_listen_failure_t) == 4132, "listen failure layout");
+_Static_assert(sizeof(cbm_daemon_bootstrap_config_t) == 48, "bootstrap config layout");
+_Static_assert(sizeof(cbm_daemon_bootstrap_result_t) == 2112, "bootstrap result layout");
+_Static_assert(sizeof(cbm_daemon_bootstrap_launch_spec_t) == 56, "launch spec layout");
+_Static_assert(sizeof(cbm_daemon_bootstrap_start_failure_t) == 4184, "start failure layout");
+_Static_assert(sizeof(cbm_daemon_bootstrap_ops_t) == 80, "bootstrap operations layout");
+
 #endif /* CBM_DAEMON_BOOTSTRAP_H */

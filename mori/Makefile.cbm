@@ -483,9 +483,6 @@ DAEMON_SRCS = \
     src/daemon/service.c \
     src/daemon/runtime.c \
     src/daemon/application.c \
-    src/daemon/frontend.c \
-    src/daemon/host.c \
-    src/daemon/bootstrap.c \
     src/daemon/ipc.c
 endif
 
@@ -582,11 +579,6 @@ GIT_SRCS = src/git/git_context.c
 # UI module (graph visualization)
 UI_SRCS = \
     src/ui/http_server.c \
-    src/ui/http_handlers_source.c \
-    src/ui/atlas_handout.c \
-    src/ui/atlas_why.c \
-    src/ui/atlas_metrics.c \
-    src/ui/atlas_impact.c \
     src/ui/embedded_stub.c
 
 # mimalloc (vendored, global allocator override)

@@ -59,7 +59,7 @@ void cbm_atlas_flows_cache_clear(void);
 char *cbm_atlas_metrics_json(cbm_store_t *store, const char *project);
 void cbm_atlas_metrics_cache_clear(void);
 
-/* ── File history & ownership (atlas_metrics.c) ───────────────────
+/* ── File history & ownership (atlas_metrics.rs) ──────────────────
  * The rationale proxy: recent commits and authorship of one file, from the
  * same bounded git-log pass the dashboard churn uses (cached together).
  * Returns {"available":false} JSON when the project has no git history. */
