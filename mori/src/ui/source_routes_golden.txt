@@ -110,6 +110,10 @@ GET /api/who?project=absent&file=src/app.py
 404 json
 {"error":"project not found"}
 
+GET /api/who?project=notadb&file=src/app.py
+200 json
+{"window":"1y","available":false}
+
 GET /api/symbol-history?project=demo&file=src/app.py&start=1&end=4
 200 json
 {"max_commits":12,"remote_url":"https://github.com/acme/demo","available":true,"commits":[{"hash":"<short-700>","time":<time-700>,"author":"Old Hand","subject":"older than both windows"}],"truncated":false}
@@ -167,6 +171,10 @@ GET /api/symbol-history?project=nogit&file=src/app.py&start=1&end=2
 {"max_commits":12,"available":false,"commits":[],"truncated":false}
 
 GET /api/symbol-history?project=empty&file=src/app.py&start=1&end=2
+200 json
+{"max_commits":12,"available":false}
+
+GET /api/symbol-history?project=notadb&file=src/app.py&start=1&end=2
 200 json
 {"max_commits":12,"available":false}
 
@@ -281,6 +289,10 @@ GET /api/why?project=empty&id=1
 GET /api/why?project=absent&id=1
 404 json
 {"error":"project not found"}
+
+GET /api/why?project=notadb&id=1
+404 json
+{"error":"symbol not found"}
 
 GET /api/handout?project=demo
 200 html
@@ -429,6 +441,42 @@ GET /api/handout?project=absent
 404 json
 {"error":"project not found"}
 
+GET /api/handout?project=notadb
+200 html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>notadb — codebase handout</title>
+<style>
+body{margin:0;background:#FBFCFD;color:#1A2128;font:15px/1.55 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}
+main{max-width:860px;margin:0 auto;padding:40px 24px 80px;}
+h1{font-size:26px;line-height:1.15;margin:0 0 6px;}
+h2{font-size:18px;margin:36px 0 10px;border-bottom:1px solid #D7DEE4;padding-bottom:5px;}
+p{margin:0 0 12px;}
+.muted{color:#5C6870;font-size:13px;}
+.accent{color:#1E7FB8;}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0 4px;}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:#5C6870;text-align:left;padding:6px 10px;border-bottom:1px solid #C9D1D8;}
+td{padding:5px 10px;border-bottom:1px solid #E4E9EE;vertical-align:top;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:#EEF2F5;padding:1px 4px;border-radius:3px;}
+.why{color:#5C6870;font-size:13px;margin-top:2px;}
+</style>
+</head>
+<body>
+<main>
+<h1>notadb</h1>
+<p class="muted">A handout for newcomers, generated from the code graph. Every number below is computed from indexed structure — no summaries were written by a model. Verify anything with the <code>mori-graph</code> tools.</p>
+<h2>Where change concentrates</h2>
+<p class="muted">No readable git history at the indexed root, so churn cannot be computed — this section would be guesswork and is omitted.</p>
+<p class="muted" style="margin-top:40px">Generated <run>UTC by CBM Atlas from the indexed graph. Regenerate after re-indexing; do not edit by hand.</p>
+</main>
+</body>
+</html>
+
+
 GET /api/impact-analysis?project=demo&file=src/app.py
 200 json
 (pending)
@@ -540,6 +588,12 @@ GET /api/impact-analysis?project=empty&file=src/app.py
 (pending)
 200 json
 {"status":"ready","project":"empty","file_path":"src/app.py","scope":"file","computed_at":<run>,"cache_seconds":30,"snapshot":{"indexed_at":"2026-01-02T03:04:05Z","generation":"<run>","index_revision":"unknown","freshness":"The index does not record a Git revision; equivalence to HEAD or the worktree is unverified.","coverage_recording":"unavailable","coverage":[]},"structural":{"findings":[],"basis":"CALLS and IMPORTS; reverse dependency paths","max_depth":4,"visit_cap":600,"result_cap":60,"available":false,"seed_count":0,"reachable":0,"direct":0,"test_candidates":0,"truncated":false,"error":"Selection is absent from this index snapshot."},"history":{"commits":[],"cochanges":[],"commit_cap":200,"mass_change_threshold":30,"window_days":548,"meaning":"Co-changes are historical association, not functional dependencies or defect probabilities.","error":"No readable committed Git HEAD is available locally.","available":false,"truncated":false,"commits_scanned":0,"commits_considered":0,"selection_commits":0,"merges_excluded":0,"mass_changes_excluded":0,"read_errors":0,"cochanges_omitted":0}}
+
+GET /api/impact-analysis?project=notadb&file=src/app.py
+200 json
+(pending)
+200 json
+{"status":"failed","error":"Impact snapshot could not be read."}
 
 GET /api/impact-analysis
 400 json

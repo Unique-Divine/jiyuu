@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::ffi_output;
@@ -291,8 +292,9 @@ pub(super) fn handout_html(store: Store, project: &CStr) -> Option<Vec<u8>> {
         flows: read(cbm_atlas_flows_json),
         bridges: read(cbm_atlas_bridges_json),
     };
-    let generated: String = store
-        .db()?
+    // Not the project's store: the page is also served when that is unreadable.
+    let generated: String = Connection::open_in_memory()
+        .ok()?
         .query_row("SELECT strftime('%Y-%m-%d %H:%M UTC')", [], |row| {
             row.get(0)
         })
