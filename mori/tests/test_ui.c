@@ -1156,6 +1156,7 @@ TEST(layout_coincident_nodes_bounded) {
 
 /* ── Pinned layout output ─────────────────────────────────────── */
 
+#if defined(__x86_64__) && defined(__GLIBC__)
 /* A repeatable graph with every label, flag and edge type the layout reads. */
 static cbm_store_t *layout_pin_fixture(int count) {
     static const char *labels[] = {
@@ -1233,6 +1234,7 @@ static bool layout_pin_matches(const char *what, int count, const char *json,
     fprintf(stderr, "%s of %d nodes: got \"%s\"\n", what, count, hex);
     return false;
 }
+#endif
 
 /* SHA-256 of each JSON document as the C layout engine wrote it. Every float,
  * tie break and escape is in there. Other platforms may round libm results or
