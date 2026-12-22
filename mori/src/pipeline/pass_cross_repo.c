@@ -12,6 +12,7 @@
 #include "pipeline/pass_cross_repo.h"
 #include "pipeline/pipeline_internal.h" // cbm_route_canon_path
 #include "foundation/constants.h"
+#include "foundation/json_writer.h"
 #include "foundation/log.h"
 #include "foundation/mem_core.h"
 #include "foundation/compat.h"
@@ -2369,6 +2370,18 @@ bool cbm_cross_repo_add_status_json(struct yyjson_mut_doc *doc, struct yyjson_mu
         yyjson_mut_obj_add_bool(doc, status, "reverse_pending", true);
     }
     return yyjson_mut_obj_add_val(doc, parent, "cross_repo", status);
+}
+
+char *cbm_cross_repo_status_json(cbm_store_t *store, const char *project) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    char *json = NULL;
+    if (cbm_cross_repo_add_status_json(doc, root, store, project)) {
+        json = yyjson_mut_val_write_opts(yyjson_mut_obj_get(root, "cross_repo"), 0,
+                                         cbm_json_writer_allocator(), NULL, NULL);
+    }
+    yyjson_mut_doc_free(doc);
+    return json;
 }
 
 void cbm_cross_repo_result_free(cbm_cross_repo_result_t *result) {
