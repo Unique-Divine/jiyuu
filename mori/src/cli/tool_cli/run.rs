@@ -2,6 +2,7 @@
 
 use super::cli_output::OutputFlags;
 use super::progress_ffi::{self, Stream, stderr_stream, stdout_stream};
+use super::query_cli;
 use super::query_ffi;
 use super::run_core::{USAGE, result_text, strip, strip_value};
 use crate::entry::daemon_ctl::local_cli_daemon_execute;
@@ -107,18 +108,18 @@ fn resolve_args<'a>(
     args: &[&'a CStr],
     quiet: bool,
     err: &mut Stream,
-) -> Result<std::borrow::Cow<'a, CStr>, ()> {
+) -> Result<std::borrow::Cow<'a, CStr>, c_int> {
     use std::borrow::Cow;
     if let Some(i) = args.iter().position(|a| a.to_bytes() == b"--args-file") {
         let Some(path) = args.get(i + 1) else {
             error(err, &[b"--args-file requires a path argument"]);
-            return Err(());
+            return Err(1);
         };
         // SAFETY: path and mode are live C strings.
         let file = unsafe { libc::fopen(path.as_ptr(), c"rb".as_ptr()) };
         if file.is_null() {
             error(err, &[b"cannot read args file '", path.to_bytes(), b"'"]);
-            return Err(());
+            return Err(1);
         }
         let result = slurp(file);
         // SAFETY: file was opened by fopen and is still live.
@@ -144,30 +145,20 @@ fn resolve_args<'a>(
             return Ok(Cow::Borrowed(first));
         }
         if bytes.starts_with(b"--") {
-            let mut argv: Vec<_> =
-                args.iter().map(|a| a.as_ptr().cast_mut()).collect();
-            let mut message = OwnedC(ptr::null_mut());
-            // SAFETY: arguments and output pointer are live for the call.
-            let json = OwnedC(unsafe {
-                query_ffi::cbm_cli_build_args_json(
-                    tool.as_ptr(),
-                    argv.len() as c_int,
-                    argv.as_mut_ptr(),
-                    &mut message.0,
-                )
+            // SAFETY: tool is a live C string.
+            let schema = unsafe { query_ffi::schema(tool.as_ptr()) };
+            let flags = args.iter().map(|a| a.to_bytes());
+            let json =
+                query_cli::build_args_bytes(tool.to_bytes(), schema, flags)
+                    .map_err(|message| message.into_bytes())
+                    .and_then(|json| {
+                        CString::new(json)
+                            .map_err(|_| b"error: invalid arguments\n".to_vec())
+                    });
+            return json.map(Cow::Owned).map_err(|message| {
+                let _ = err.write_all(&message);
+                2
             });
-            if json.0.is_null() {
-                // SAFETY: an error returned by the builder is a C string.
-                let message = if message.0.is_null() {
-                    b"invalid arguments"
-                } else {
-                    unsafe { CStr::from_ptr(message.0) }.to_bytes()
-                };
-                error(err, &[message]);
-                return Err(());
-            }
-            // SAFETY: the builder returns a NUL-terminated allocation.
-            return Ok(Cow::Owned(unsafe { CStr::from_ptr(json.0) }.to_owned()));
         }
     }
     // SAFETY: tool is a live C string and the classifier accepts fd 0.
@@ -345,15 +336,17 @@ pub(crate) unsafe fn run_cli(
         .any(|a| matches!(a.to_bytes(), b"--help" | b"-h"))
     {
         // SAFETY: tool points to an argument with process lifetime.
-        if unsafe { query_ffi::cbm_cli_print_tool_help(tool.as_ptr()) } != 0 {
+        let Some(schema) = (unsafe { query_ffi::schema(tool.as_ptr()) }) else {
             error(&mut err, &[b"unknown tool '", tool.to_bytes(), b"'"]);
             return 1;
-        }
+        };
+        let help = query_cli::tool_help(&tool.to_string_lossy(), schema);
+        let _ = out.write_all(help.as_bytes());
         return 0;
     }
-    let Ok(args) = resolve_args(tool, args, flags.quiet_requested, &mut err)
-    else {
-        return 1;
+    let args = match resolve_args(tool, args, flags.quiet_requested, &mut err) {
+        Ok(args) => args,
+        Err(exit) => return exit,
     };
     let args_ptr = ffi_output::c_str(&args);
     // SAFETY: isatty accepts any descriptor.

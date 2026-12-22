@@ -1,4 +1,4 @@
-//! Schema-driven flag arguments and tool help.
+//! Tool flags and help, parsed by a clap command built from the tool schema.
 
 use std::ffi::c_long;
 
@@ -22,9 +22,13 @@ fn decimal(value: &str) -> Option<c_long> {
     }))
 }
 
+use clap::builder::ValueParser;
+use clap::error::ErrorKind;
+use clap::{Arg, ArgAction, Command};
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use serde_json::value::RawValue;
+use std::ffi::OsString;
 use std::fmt;
 
 #[derive(Default)]
@@ -65,34 +69,6 @@ impl Schema<'_> {
     }
 }
 
-fn edit_distance(a: &[u8], b: &[u8]) -> usize {
-    if a.len() >= 128 || b.len() >= 128 {
-        return 128;
-    }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut row = prev.clone();
-    for (i, x) in a.iter().copied().enumerate() {
-        row[0] = i + 1;
-        for (j, y) in b.iter().copied().enumerate() {
-            row[j + 1] = (prev[j + 1] + 1)
-                .min(row[j] + 1)
-                .min(prev[j] + usize::from(x != y));
-        }
-        std::mem::swap(&mut row, &mut prev);
-    }
-    prev[b.len()]
-}
-
-fn truncate(text: &str, max: usize) -> &str {
-    {
-        let mut end = max.min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        &text[..end]
-    }
-}
-
 fn floating(value: &str) -> Option<f64> {
     use std::ffi::{CString, c_char};
     unsafe extern "C" {
@@ -111,160 +87,252 @@ fn floating(value: &str) -> Option<f64> {
     }
 }
 
-// C error buffers truncate bytes even when the argument is not valid UTF-8.
-fn message(parts: &[&[u8]], max: usize) -> Vec<u8> {
-    parts
-        .iter()
-        .flat_map(|part| part.iter().copied())
-        .take(max)
-        .collect()
+const AFTER_HELP: &str = "Arguments can also come from a JSON file or stdin:
+  mori cli <tool> --args-file <path-to-json>
+  echo '<json>' | mori cli <tool>
+
+Before the tool name, --json prints the raw MCP result envelope.";
+
+/// The clap command for one tool, and its typed fields as (name, type).
+/// The fields are `None` when the schema has no readable properties.
+pub(super) fn command(
+    tool: &str,
+    schema: Option<&str>,
+) -> (Command, Option<Vec<(String, String)>>) {
+    let command = Command::new(tool.to_owned())
+        .bin_name(format!("mori cli {tool}"))
+        .no_binary_name(true)
+        // run.rs answers --help and -h before clap parses.
+        .disable_help_flag(true)
+        .after_help(AFTER_HELP);
+    let schema = schema.and_then(|s| serde_json::from_str::<Schema>(s).ok());
+    let Some(props) = schema.as_ref().and_then(Schema::properties) else {
+        return (command, None);
+    };
+    let required = schema.and_then(|s| s.required);
+    let display = |v: &Value| {
+        v.as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| v.to_string())
+    };
+    let mut fields = Vec::new();
+    let mut args = Vec::new();
+    for (name, p) in props.0 {
+        let Some(kind) = p.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let arg = Arg::new(name.clone())
+            .long(name.replace('_', "-"))
+            .action(ArgAction::Append)
+            .value_name(kind.to_owned())
+            .value_parser(ValueParser::os_string());
+        // A bare flag is true for a boolean and "" for other scalars.
+        let arg = match kind {
+            "array" => arg.num_args(1),
+            "boolean" => arg.num_args(0..=1).default_missing_value("true"),
+            _ => arg.num_args(0..=1).default_missing_value(""),
+        };
+        // The tool applies its own defaults, required checks and enum
+        // aliases, so clap only shows them: enforcing them here would change
+        // the arguments the tool receives.
+        let mut help = p
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if required
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|required| {
+                required.iter().any(|v| v.as_str() == Some(&name))
+            })
+        {
+            help.push_str(" [required]");
+        }
+        if let Some(default) = p.get("default") {
+            help.push_str(&format!(" [default: {}]", display(default)));
+        }
+        if let Some(choices) = p
+            .get("enum")
+            .and_then(Value::as_array)
+            .filter(|choices| !choices.is_empty())
+        {
+            let choices: Vec<_> = choices.iter().map(display).collect();
+            help.push_str(&format!(
+                " [possible values: {}]",
+                choices.join(", ")
+            ));
+        }
+        args.push(arg.help(help.trim_start().to_owned()));
+        fields.push((name, kind.to_owned()));
+    }
+    (command.args(args), Some(fields))
 }
 
-fn json_string(value: &[u8]) -> Result<Value, Vec<u8>> {
-    std::str::from_utf8(value)
-        .map(Value::from)
-        .map_err(|_| Vec::new())
+fn os(bytes: Vec<u8>) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes).ok().map(Into::into)
+    }
 }
 
+fn json_string(value: &[u8]) -> Option<Value> {
+    std::str::from_utf8(value).ok().map(Value::from)
+}
+
+fn array_items(value: &[u8]) -> Option<Vec<Value>> {
+    if value.starts_with(b"[")
+        && let Ok(Value::Array(mut items)) = serde_json::from_slice(value)
+    {
+        // The tools read C strings, which end at the first NUL.
+        for item in &mut items {
+            if let Value::String(s) = item {
+                s.truncate(s.find('\0').unwrap_or(s.len()));
+            }
+        }
+        return Some(items);
+    }
+    Some(vec![json_string(value)?])
+}
+
+fn scalar(kind: &str, value: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(value).ok();
+    match kind {
+        "boolean" => Some(Value::from(matches!(value, b"true" | b"1" | b"yes"))),
+        "integer" => match text.and_then(decimal) {
+            Some(number) => Some(Value::from(number)),
+            None => json_string(value),
+        },
+        "number" => match text.and_then(floating) {
+            Some(number) => serde_json::Number::from_f64(number).map(Into::into),
+            None => json_string(value),
+        },
+        _ => json_string(value),
+    }
+}
+
+/// The JSON arguments a tool takes, from its command-line flags. The error is
+/// clap's rendered usage error.
 pub(super) fn build_args_bytes<'a>(
     tool: &[u8],
     schema: Option<&str>,
     flags: impl Iterator<Item = &'a [u8]>,
-) -> Result<Vec<u8>, Vec<u8>> {
-    let schema = schema.and_then(|s| serde_json::from_str::<Schema>(s).ok());
-    let props = schema.as_ref().and_then(Schema::properties);
+) -> Result<Vec<u8>, String> {
+    let (mut command, fields) = command(&String::from_utf8_lossy(tool), schema);
+    let mut refuse = |kind, message: String| {
+        command.error(kind, message).render().to_string()
+    };
+    let invalid = |name: &str| format!("invalid value for '--{name}'");
+    // clap cannot pair `--key -value`, stop at `--` without a positional, or
+    // accept a flag it was not told about, so each flag is paired with its
+    // value here. clap then sees `--key=value` or a bare `--key`.
     let mut flags = flags.peekable();
-    let mut fields: Vec<(String, Value)> = Vec::new();
+    let mut given: Vec<(&[u8], Option<&[u8]>)> = Vec::new();
     while let Some(flag) = flags.next() {
         if flag == b"--" {
             break;
         }
         let Some(flag) = flag.strip_prefix(b"--") else {
-            return Err(message(
-                &[b"unexpected argument '", flag, b"' (expected --flag value)"],
-                511,
+            return Err(refuse(
+                ErrorKind::UnknownArgument,
+                format!(
+                    "unexpected argument '{}' (expected --flag value)",
+                    String::from_utf8_lossy(flag)
+                ),
             ));
         };
-        let (key, value) = if let Some(eq) = flag.iter().position(|b| *b == b'=')
-        {
+        given.push(if let Some(eq) = flag.iter().position(|b| *b == b'=') {
             (&flag[..eq], Some(&flag[eq + 1..]))
         } else if flags.peek().is_some_and(|next| !next.starts_with(b"--")) {
             (flag, flags.next())
         } else {
             (flag, None)
-        };
-        let key: Vec<u8> = key
-            .iter()
-            .take(255)
-            .map(|b| if *b == b'-' { b'_' } else { *b })
-            .collect();
-        let kind = props
-            .as_ref()
-            .and_then(|p| p.0.iter().find(|(name, _)| name.as_bytes() == key))
-            .and_then(|(_, p)| p.get("type"))
-            .and_then(Value::as_str);
-        if let (Some(props), None) = (&props, kind) {
-            let close = props
-                .0
-                .iter()
-                .map(|(name, _)| (name, edit_distance(&key, name.as_bytes())))
-                .min_by_key(|(_, d)| *d)
-                .filter(|(_, d)| *d <= (key.len() / 2).max(2));
-            let suggestion = close.map_or_else(Vec::new, |(s, _)| {
-                message(
-                    &[
-                        b" (did you mean --",
-                        s.replace('_', "-").as_bytes(),
-                        b"?)",
-                    ],
-                    255,
-                )
-            });
-            let kebab: Vec<_> = key
-                .iter()
-                .map(|b| if *b == b'_' { b'-' } else { *b })
-                .collect();
-            return Err(message(
-                &[
-                    b"unknown flag --",
-                    &kebab,
-                    b" for this tool",
-                    &suggestion,
-                    " — run 'cli ".as_bytes(),
-                    tool,
-                    b" --help' for the supported flags",
-                ],
-                511,
-            ));
-        }
-        let key = String::from_utf8(key).map_err(|_| Vec::new())?;
-        let text = value.unwrap_or_default();
-        if kind == Some("array") {
-            let Some(value) = value else {
-                return Err(message(
-                    &[b"flag --", key.as_bytes(), b" requires a value"],
-                    511,
-                ));
-            };
-            let elements = if value.starts_with(b"[") {
-                match serde_json::from_slice::<Value>(value) {
-                    Ok(Value::Array(mut elements)) => {
-                        for item in &mut elements {
-                            if let Value::String(s) = item {
-                                s.truncate(s.find('\0').unwrap_or(s.len()));
-                            }
-                        }
-                        elements
-                    }
-                    _ => vec![json_string(value)?],
-                }
-            } else {
-                vec![json_string(value)?]
-            };
-            if let Some((_, Value::Array(existing))) =
-                fields.iter_mut().find(|(name, _)| *name == key)
-            {
-                existing.extend(elements);
-            } else {
-                fields.push((key, Value::Array(elements)));
-            }
-            continue;
-        }
-        let typed_value = match kind {
-            Some("boolean") => Value::from(matches!(
-                value,
-                None | Some(b"true" | b"1" | b"yes")
-            )),
-            Some("integer") => {
-                match std::str::from_utf8(text).ok().and_then(decimal) {
-                    Some(number) => Value::from(number),
-                    None => json_string(text)?,
-                }
-            }
-            Some("number") => {
-                match std::str::from_utf8(text).ok().and_then(floating) {
-                    Some(number) => Value::Number(
-                        serde_json::Number::from_f64(number)
-                            .ok_or_else(Vec::new)?,
-                    ),
-                    None => json_string(text)?,
-                }
-            }
-            _ => json_string(text)?,
-        };
-        fields.push((key, typed_value));
+        });
     }
+    let mut out: Vec<(String, Value)> = Vec::new();
+    let Some(fields) = fields else {
+        // Without a schema there is nothing to build a command from, so
+        // every flag passes through as a string for the tool to judge.
+        for (key, value) in given {
+            let name = String::from_utf8_lossy(key).replace('-', "_");
+            let value = json_string(value.unwrap_or_default())
+                .filter(|_| std::str::from_utf8(key).is_ok())
+                .ok_or_else(|| refuse(ErrorKind::InvalidUtf8, invalid(&name)))?;
+            out.push((name, value));
+        }
+        return Ok(object(&out));
+    };
+    let mut tokens = Vec::new();
+    for (key, value) in given {
+        let mut token = b"--".to_vec();
+        token.extend(key.iter().map(|b| if *b == b'_' { b'-' } else { *b }));
+        if let Some(value) = value {
+            token.push(b'=');
+            token.extend_from_slice(value);
+        }
+        let name = String::from_utf8_lossy(&token).into_owned();
+        tokens.push(os(token).ok_or_else(|| {
+            refuse(
+                ErrorKind::InvalidUtf8,
+                format!("'{name}' is not valid UTF-8"),
+            )
+        })?);
+    }
+    let matches = command
+        .try_get_matches_from_mut(tokens)
+        .map_err(|error| error.render().to_string())?;
+    let mut values = Vec::new();
+    for (name, kind) in &fields {
+        if let (Some(indices), Some(raws)) =
+            (matches.indices_of(name), matches.get_raw(name))
+        {
+            values
+                .extend(indices.zip(raws).map(|(i, raw)| (i, name, kind, raw)));
+        }
+    }
+    values.sort_by_key(|(index, ..)| *index);
+    for (_, name, kind, raw) in values {
+        let raw = raw.as_encoded_bytes();
+        let value = if kind == "array" {
+            array_items(raw).map(Value::Array)
+        } else {
+            scalar(kind, raw)
+        };
+        let Some(value) = value else {
+            let flag = name.replace('_', "-");
+            return Err(command
+                .error(ErrorKind::InvalidValue, invalid(&flag))
+                .render()
+                .to_string());
+        };
+        match (value, out.iter_mut().find(|(key, _)| key == name)) {
+            (Value::Array(items), Some((_, Value::Array(existing)))) => {
+                existing.extend(items);
+            }
+            (value, _) => out.push((name.clone(), value)),
+        }
+    }
+    Ok(object(&out))
+}
+
+// A repeated scalar flag is written once per occurrence, as the tools expect.
+fn object(fields: &[(String, Value)]) -> Vec<u8> {
     let mut args = vec![b'{'];
     for (key, value) in fields {
         if args.len() > 1 {
             args.push(b',');
         }
-        serde_json::to_writer(&mut args, &key).map_err(|_| Vec::new())?;
+        args.extend(Value::from(key.as_str()).to_string().into_bytes());
         args.push(b':');
-        serde_json::to_writer(&mut args, &value).map_err(|_| Vec::new())?;
+        args.extend(value.to_string().into_bytes());
     }
     args.push(b'}');
-    Ok(args)
+    args
 }
 
 #[cfg(test)]
@@ -274,7 +342,6 @@ pub(super) fn build_args<'a>(
     flags: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<u8>, String> {
     build_args_bytes(tool.as_bytes(), schema, flags.map(str::as_bytes))
-        .map_err(|error| String::from_utf8_lossy(&error).into_owned())
 }
 
 pub(super) fn stdin_allowed(schema: &str, kind: i32) -> bool {
@@ -296,105 +363,12 @@ pub(super) fn stdin_allowed(schema: &str, kind: i32) -> bool {
 }
 
 pub(super) fn tool_help(tool: &str, schema: &str) -> String {
-    use std::fmt::Write;
-    let mut output = format!(
-        "Usage:\n  mori cli {tool} --flag value [--flag2 value2 ...]\n  mori cli {tool} --args-file <path-to-json>\n  echo '<json>' | mori cli {tool}\n  mori cli {tool} '<raw-json-args>'\n\nFlags:\n"
-    );
-    let Ok(schema) = serde_json::from_str::<Schema>(schema) else {
-        return output;
-    };
-    let Some(props) = schema.properties() else {
-        return output;
-    };
-    let display = |v: &Value| {
-        v.as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| v.to_string())
-    };
-    for (name, p) in props.0 {
-        let flag = truncate(&name, 255).replace('_', "-");
-        let kind = p.get("type").and_then(Value::as_str).unwrap_or("string");
-        let kind = p
-            .get("enum")
-            .and_then(Value::as_array)
-            .filter(|choices| !choices.is_empty())
-            .map_or_else(
-                || kind.to_owned(),
-                |choices| {
-                    choices.iter().map(display).collect::<Vec<_>>().join("|")
-                },
-            );
-        let _ = write!(output, "  --{flag} <{kind}>");
-        if schema
-            .required
-            .as_ref()
-            .and_then(Value::as_array)
-            .is_some_and(|required| {
-                required.iter().any(|v| v.as_str() == Some(&name))
-            })
-        {
-            output.push_str(" [required]");
-        }
-        if let Some(default) = p.get("default") {
-            let _ = write!(output, " [default: {}]", display(default));
-        }
-        if let Some(desc) = p
-            .get("description")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            let _ = write!(output, "  {desc}");
-        }
-        output.push('\n');
-    }
-    output
+    command(tool, Some(schema)).0.render_help().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SCHEMA: &str = r#"{
-      "properties": {
-        "query": {"type": "string"},
-        "project": {"type": "string"},
-        "max_rows": {"type": "integer"},
-        "offset": {"type": "integer"},
-        "include_details": {"type": "boolean"},
-        "future_field": {"type": "array"}
-      }
-    }"#;
-
-    fn parse(flags: &[&str]) -> Option<String> {
-        build_args("query_graph", Some(SCHEMA), flags.iter().copied())
-            .ok()
-            .map(|json| String::from_utf8(json).unwrap())
-    }
-
-    #[test]
-    fn preserves_aliases_values_and_duplicate_keys() {
-        assert_eq!(
-            parse(&[
-                "--project=desk",
-                "--query",
-                "MATCH (n) WHERE n.name = \"Mori\" RETURN n",
-                "--max-rows=+7",
-                "--max_rows",
-                "-4",
-                "--offset",
-                "--",
-                "--ignored",
-            ]),
-            Some(
-                r#"{"project":"desk","query":"MATCH (n) WHERE n.name = \"Mori\" RETURN n","max_rows":7,"max_rows":-4,"offset":""}"#
-                    .into()
-            ),
-        );
-        assert_eq!(
-            parse(&["--query=--value", "--project"]),
-            Some(r#"{"query":"--value","project":""}"#.into()),
-        );
-    }
 
     #[test]
     fn matches_c_integer_coercion() {
@@ -404,63 +378,6 @@ mod tests {
         assert_eq!(decimal("1 "), None);
         assert_eq!(decimal("0x2"), None);
         assert_eq!(decimal("999999999999999999999999x"), None);
-        assert_eq!(parse(&["--offset=1 "]), Some(r#"{"offset":"1 "}"#.into()),);
-    }
-
-    #[test]
-    fn matches_c_boolean_coercion() {
-        assert_eq!(
-            parse(&["--include-details"]),
-            Some(r#"{"include_details":true}"#.into()),
-        );
-        for (value, expected) in [
-            ("true", true),
-            ("1", true),
-            ("yes", true),
-            ("", false),
-            ("false", false),
-            ("0", false),
-            ("TRUE", false),
-            ("arbitrary", false),
-        ] {
-            let flag = format!("--include_details={value}");
-            let expected = format!(r#"{{"include_details":{expected}}}"#);
-            assert_eq!(parse(&[&flag]), Some(expected), "{flag}");
-        }
-    }
-
-    #[test]
-    fn reports_diagnostics_and_handles_array_values() {
-        assert_eq!(parse(&["--max-row=1"]), None);
-        assert_eq!(parse(&["--project=desk", "unexpected"]), None);
-        assert_eq!(parse(&["--future-field"]), None);
-        assert_eq!(
-            parse(&["--future-field=["]),
-            Some(r#"{"future_field":["["]}"#.into())
-        );
-        assert_eq!(
-            parse(&["--future-field=[1]"]),
-            Some(r#"{"future_field":[1]}"#.into())
-        );
-    }
-
-    #[test]
-    fn combines_repeated_array_flags_in_input_order() {
-        assert_eq!(
-            parse(&[
-                "--future-field=[]",
-                "--project=desk",
-                "--future_field",
-                "first",
-                r#"--future-field=["second","third"]"#,
-                "--future-field=",
-                "--project=other",
-            ]),
-            Some(
-                r#"{"future_field":["first","second","third",""],"project":"desk","project":"other"}"#
-                    .into()
-            ),
-        );
     }
 }
 
@@ -492,32 +409,45 @@ mod tool_tests {
         assert!(!stdin_allowed(empty_required, 2));
     }
     #[test]
-    fn cli_print_tool_help_issue680() {
-        let schema = r#"{"properties":{"format":{"type":"string","enum":["tree","json"],"default":"tree"},"detail":{"type":"string","enum":["ids","default"],"default":"default"}},"required":["detail"]}"#;
-        assert!(tool_help("search_graph", schema).ends_with("  --format <tree|json> [default: tree]\n  --detail <ids|default> [required] [default: default]\n"));
+    fn tool_help_lists_schema_flags() {
+        let schema = r#"{"properties":{"repo_path":{"type":"string","description":"Repository root"},"mode":{"type":"string","enum":["full","fast"],"default":"full"},"limit":{"type":"integer","default":50},"paths":{"type":"array"},"force":{"type":"boolean"}},"required":["repo_path"]}"#;
+        let help = tool_help("index_repository", schema);
+        for line in [
+            "Usage: mori cli index_repository [OPTIONS]",
+            "--repo-path [<string>]  Repository root [required]",
+            "--mode [<string>]       [default: full] [possible values: full, fast]",
+            "--limit [<integer>]     [default: 50]",
+            "--paths <array>",
+            "--force [<boolean>]",
+            "mori cli <tool> --args-file <path-to-json>",
+        ] {
+            assert!(help.contains(line), "{line}\n{help}");
+        }
     }
     #[test]
-    fn cli_print_index_tool_help_choices() {
-        let schema = r#"{"properties":{"mode":{"type":"string","enum":["full","moderate","fast","cross-repo-intelligence"],"default":"full"}}}"#;
-        assert!(tool_help("index_repository", schema).contains(
-            "--mode <full|moderate|fast|cross-repo-intelligence> [default: full]"
-        ));
-    }
-    #[test]
-    fn cli_build_args_json_unknown_flag_rejected() {
+    fn misspelled_flag_names_the_close_one() {
         let schema = r#"{"properties":{"depth":{"type":"integer"}}}"#;
+        let error =
+            build_args("trace_path", Some(schema), ["--dept", "1"].into_iter())
+                .unwrap_err();
+        assert!(
+            error.contains("unexpected argument '--dept' found"),
+            "{error}"
+        );
+        assert!(error.contains("a similar argument exists: '--depth'"));
+        assert!(error.contains("Usage: mori cli trace_path"));
+    }
+    #[test]
+    fn property_named_help_is_an_ordinary_flag() {
+        let schema = r#"{"properties":{"help":{"type":"string"}}}"#;
+        command("tool", Some(schema)).0.debug_assert();
         assert_eq!(
-            build_args(
-                "trace_path",
-                Some(schema),
-                ["--max-depth", "1"].into_iter()
-            )
-            .unwrap_err(),
-            "unknown flag --max-depth for this tool (did you mean --depth?) — run 'cli trace_path --help' for the supported flags"
+            build_args("tool", Some(schema), ["--help=x"].into_iter()).unwrap(),
+            br#"{"help":"x"}"#
         );
     }
 }
 
 #[cfg(test)]
 #[path = "query_cli_test.rs"]
-mod parity_tests;
+mod table_tests;
