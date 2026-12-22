@@ -12,8 +12,8 @@ to select tests within a job.
 
 This record describes the workflows imported with Mori. In the examples,
 “this repository” refers to those workflows and Mori's C test suites.
-[Jiyuu's workflow](../../../.github/workflows/ci-test.yaml) runs the native
-suites and then [reports a proposed selection](../../scripts/ci/mori_ci_shadow.py).
+[Jiyuu's workflow](../../.github/workflows/ci-test.yaml) runs the native
+suites and then [reports a proposed selection](../scripts/ci/mori_ci_shadow.py).
 That report does not change which tests run.
 
 ## Decision

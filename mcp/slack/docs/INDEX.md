@@ -18,7 +18,7 @@
 
 ## Decisions
 
-- [ADR 01: One Shared Slack MCP Service per Machine](adr/01-shared-service.md)
+- [ADR 01: One Shared Slack MCP Service per Machine](../../../docs/01-slack-shared-service.md)
 
 ## Issue Templates
 

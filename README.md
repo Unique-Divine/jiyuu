@@ -23,6 +23,11 @@
 | <span style="white-space: nowrap;">├── justfile</span> | Runs project-specific commands |
 <!-- | <span style="white-space: nowrap;">└── README.md</span>  | ... | -->
 
+## Architecture Decisions
+
+- [ADR 01: One Shared Slack MCP Service per Machine](docs/01-slack-shared-service.md)
+- [ADR 02: Shared Discord MCP Service](docs/02-discord-shared-service.md)
+
 ## `ai-skills`
 
 `ai-skills/` is the public skill distribution location for this repository.

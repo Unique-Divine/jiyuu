@@ -148,7 +148,7 @@ A newer relay replaces an older detached daemon after active calls finish.
 If the drain takes too long, the upgrade is deferred. A lost tool response
 may have executed, so check Discord before retrying a write.
 
-See [shared service ADR](docs/adr/01-shared-service.md) for lifecycle details.
+See [shared service ADR](../../docs/02-discord-shared-service.md) for lifecycle details.
 
 ### Stdio Configuration
 

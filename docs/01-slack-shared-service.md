@@ -79,7 +79,7 @@ Strictly, there is one service per `BOKU_HOME`: the socket, locks, and
 checks all live in its run directory, so two `BOKU_HOME` directories on one
 machine run two services. Every machine here uses one.
 
-![Each chat's relay forwards to one slack-mcp serve over mcp.sock](01-shared-service.png)
+![Each chat's relay forwards to one slack-mcp serve over mcp.sock](images/01-slack-shared-service.png)
 
 ```text
 chat (Codex, Claude, Cursor)

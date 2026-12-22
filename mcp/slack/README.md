@@ -84,6 +84,8 @@ items on request. Remove credentials from your client launcher after migration.
 
 ## Shared Slack Service
 
+[ADR 01](../../docs/01-slack-shared-service.md) explains why chats share one Slack service per machine.
+
 The plain `slack-mcp` command starts the shared service on first use. Each MCP
 client has its own protocol session and edit-guard cache. The client can
 tighten the edit and delete age limit using `SLACK_MCP_EDIT_DELETE_MAX_AGE_HOURS`.
