@@ -22,7 +22,7 @@ fn decimal(value: &str) -> Option<c_long> {
     }))
 }
 
-use clap::builder::{PossibleValuesParser, ValueParser};
+use clap::builder::ValueParser;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, Command};
 use serde::Deserialize;
@@ -102,6 +102,8 @@ pub(super) fn command(
     let command = Command::new(tool.to_owned())
         .bin_name(format!("mori cli {tool}"))
         .no_binary_name(true)
+        // run.rs answers --help and -h before clap parses.
+        .disable_help_flag(true)
         .after_help(AFTER_HELP);
     let schema = schema.and_then(|s| serde_json::from_str::<Schema>(s).ok());
     let Some(props) = schema.as_ref().and_then(Schema::properties) else {
@@ -119,32 +121,20 @@ pub(super) fn command(
         let Some(kind) = p.get("type").and_then(Value::as_str) else {
             continue;
         };
-        let choices = p
-            .get("enum")
-            .and_then(Value::as_array)
-            .filter(|choices| kind == "string" && !choices.is_empty())
-            .and_then(|choices| {
-                choices
-                    .iter()
-                    .map(|choice| choice.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-            });
         let arg = Arg::new(name.clone())
             .long(name.replace('_', "-"))
             .action(ArgAction::Append)
             .value_name(kind.to_owned())
             .value_parser(ValueParser::os_string());
         // A bare flag is true for a boolean and "" for other scalars.
-        let arg = match (kind, choices) {
-            (_, Some(choices)) => arg
-                .num_args(1)
-                .value_parser(PossibleValuesParser::new(choices)),
-            ("array", _) => arg.num_args(1),
-            ("boolean", _) => arg.num_args(0..=1).default_missing_value("true"),
+        let arg = match kind {
+            "array" => arg.num_args(1),
+            "boolean" => arg.num_args(0..=1).default_missing_value("true"),
             _ => arg.num_args(0..=1).default_missing_value(""),
         };
-        // The tool applies its own defaults and required checks, so a clap
-        // default or requirement would change the arguments it receives.
+        // The tool applies its own defaults, required checks and enum
+        // aliases, so clap only shows them: enforcing them here would change
+        // the arguments the tool receives.
         let mut help = p
             .get("description")
             .and_then(Value::as_str)
@@ -161,6 +151,17 @@ pub(super) fn command(
         }
         if let Some(default) = p.get("default") {
             help.push_str(&format!(" [default: {}]", display(default)));
+        }
+        if let Some(choices) = p
+            .get("enum")
+            .and_then(Value::as_array)
+            .filter(|choices| !choices.is_empty())
+        {
+            let choices: Vec<_> = choices.iter().map(display).collect();
+            help.push_str(&format!(
+                " [possible values: {}]",
+                choices.join(", ")
+            ));
         }
         args.push(arg.help(help.trim_start().to_owned()));
         fields.push((name, kind.to_owned()));
@@ -414,7 +415,7 @@ mod tool_tests {
         for line in [
             "Usage: mori cli index_repository [OPTIONS]",
             "--repo-path [<string>]  Repository root [required]",
-            "--mode <string>         [default: full] [possible values: full, fast]",
+            "--mode [<string>]       [default: full] [possible values: full, fast]",
             "--limit [<integer>]     [default: 50]",
             "--paths <array>",
             "--force [<boolean>]",
@@ -437,17 +438,13 @@ mod tool_tests {
         assert!(error.contains("Usage: mori cli trace_path"));
     }
     #[test]
-    fn enumerated_flag_refuses_other_values() {
-        let schema = r#"{"properties":{"mode":{"type":"string","enum":["full","fast"]}}}"#;
-        for flags in [&["--mode", "bogus"][..], &["--mode"], &["--mode="]] {
-            let error = build_args(
-                "index_repository",
-                Some(schema),
-                flags.iter().copied(),
-            )
-            .unwrap_err();
-            assert!(error.contains("[possible values: full, fast]"), "{error}");
-        }
+    fn property_named_help_is_an_ordinary_flag() {
+        let schema = r#"{"properties":{"help":{"type":"string"}}}"#;
+        command("tool", Some(schema)).0.debug_assert();
+        assert_eq!(
+            build_args("tool", Some(schema), ["--help=x"].into_iter()).unwrap(),
+            br#"{"help":"x"}"#
+        );
     }
 }
 

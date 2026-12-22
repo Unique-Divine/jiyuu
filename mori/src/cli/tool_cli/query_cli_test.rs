@@ -12,6 +12,8 @@ const SCHEMA: &str = r#"{
       "enum": ["full", "fast", "cross-repo-intelligence"],
       "default": "full"
     },
+    "scope": {"type": "string", "enum": ["files", "impact", "tests"]},
+    "format": {"type": "string", "enum": ["tree", "json"], "default": "tree"},
     "max_rows": {"type": "integer"},
     "offset": {"type": "integer"},
     "limit": {"type": "integer", "default": 50},
@@ -96,6 +98,24 @@ const CASES: &[Case] = &[
         Some(r#"{"repo_path":"/r","mode":"cross-repo-intelligence"}"#),
     ),
     (Some(SCHEMA), &["--mode=fast"], Some(r#"{"mode":"fast"}"#)),
+    // The tools take aliases and fall back on values the schema omits.
+    (Some(SCHEMA), &["--mode"], Some(r#"{"mode":""}"#)),
+    (
+        Some(SCHEMA),
+        &["--mode", "store"],
+        Some(r#"{"mode":"store"}"#),
+    ),
+    (
+        Some(SCHEMA),
+        &["--scope", "symbols"],
+        Some(r#"{"scope":"symbols"}"#),
+    ),
+    (Some(SCHEMA), &["--format="], Some(r#"{"format":""}"#)),
+    (
+        Some(SCHEMA),
+        &["--format", "text"],
+        Some(r#"{"format":"text"}"#),
+    ),
     // Values that start with dashes.
     (
         Some(SCHEMA),
