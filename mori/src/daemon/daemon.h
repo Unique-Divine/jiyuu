@@ -14,8 +14,9 @@
 #include <stdint.h>
 
 /* Permanent framing version for the account-wide rendezvous endpoint. Never
- * bump this for detailed runtime payload changes: incompatible executable
- * generations must still exchange the stable HELLO conflict envelope. */
+ * bump this for detailed runtime payload changes: a client and a daemon that
+ * cannot work together must still exchange the stable HELLO conflict envelope.
+ * CBM_DAEMON_PROTOCOL_VERSION (service.h) is the number to raise for those. */
 #define CBM_DAEMON_RENDEZVOUS_FRAME_VERSION 1U
 #define CBM_DAEMON_FRAME_HEADER_SIZE 12U
 #define CBM_DAEMON_MAX_FRAME_SIZE (10U * 1024U * 1024U)
@@ -53,7 +54,7 @@ cbm_daemon_coordinator_t *cbm_daemon_coordinator_new(uint64_t lease_timeout_ms);
 void cbm_daemon_coordinator_set_permanent(cbm_daemon_coordinator_t *coordinator, bool permanent);
 /* Transient, runtime-driven hold (distinct from `permanent`) that keeps an
  * ephemeral coordinator RUNNING — still admitting new clients — after its last
- * client disconnects, while cohort participants are still mid-bootstrap racing
+ * client disconnects, while other clients are still mid-bootstrap racing
  * connect() (cold-storm race, 2026-09). Setting it before the last disconnect
  * suppresses the self-transition to STOPPING; clearing it while the coordinator
  * is already idle transitions to STOPPING at once, so retirement stays prompt

@@ -62,7 +62,8 @@
 /* Frame flags are operation codes. Every operation has one exact payload
  * length (or an explicitly length-prefixed payload); trailing bytes are a
  * protocol violation and close the connection without registering a client.
- * Multi-byte integers are encoded in network byte order. */
+ * Multi-byte integers are encoded in network byte order. A change here may need
+ * a higher CBM_DAEMON_PROTOCOL_VERSION (service.h). */
 typedef enum {
     CBM_DAEMON_RUNTIME_OP_HELLO = 1,
     /* 2 to 4 are retired. Do not reuse them. */

@@ -3900,6 +3900,8 @@ static cbm_daemon_runtime_application_status_t application_ui_readiness_proof(
     return CBM_DAEMON_RUNTIME_APPLICATION_OK;
 }
 
+/* Changing how a request is read may need a higher CBM_DAEMON_PROTOCOL_VERSION
+ * (service.h). */
 static cbm_daemon_runtime_application_status_t application_request_dispatch(
     cbm_daemon_application_t *application, cbm_daemon_application_session_t *session,
     const uint8_t *request, uint32_t request_length, uint8_t **response_out,
