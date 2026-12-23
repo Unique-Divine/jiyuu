@@ -1,18 +1,23 @@
-//! Request policy for MCP search_code. Native code gathers a complete scan
-//! and lends the result rows, source reads, and wire-format helpers.
+//! The search_code tool: text matches in the project's files, grouped by the
+//! graph node that contains them.
 
+mod gather;
+mod graph;
 mod native;
+mod operands;
 mod response;
+mod scan;
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::{panic, ptr};
 
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
-use native::{Native, NativeOps};
+use crate::request::{self, Reply};
+use gather::{Failure, Query, gather};
+use native::Regex;
 use response::Response;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,7 +138,7 @@ impl Args<'_> {
         let value =
             CString::new(value.split('\0').next().unwrap_or_default()).unwrap();
         // CStr equality may call MemorySanitizer's intercepted memcmp.
-        native::c_str(&value);
+        crate::ffi_output::c_str(&value);
         Some(value)
     }
 
@@ -245,45 +250,41 @@ fn ordered_words(pattern: &CStr) -> Option<CString> {
 }
 
 const TIMEOUT_REPLY: &CStr = c"{\"content\":[{\"type\":\"text\",\"text\":\"search_code scan exceeded its execution deadline\"}],\"structuredContent\":{\"code\":\"request_timeout\",\"message\":\"search_code scan exceeded its execution deadline\"},\"isError\":true}";
-const REGEX_TOO_BIG: i32 = 100; // CBM_REG_ETOOBIG from compat_regex.h.
 
-fn search(native: Native<'_>, args: &CStr) -> *mut c_char {
-    let req = Request::parse(args.to_bytes());
+fn search(call: &request::Request<'_>) -> Reply {
+    let server = call.server();
+    let error = |text: &CStr| Reply::error(text);
+    let project_error = |message: &CStr| {
+        let text = native::project_list_error(server, message);
+        Reply::error(text.as_deref().unwrap_or_default())
+    };
+    let req = Request::parse(call.arguments.to_bytes());
     let Some(pattern) = req.pattern.as_deref() else {
-        return native.text_result(c"pattern is required", true);
+        return error(c"pattern is required");
     };
-    let Some(project) = req
-        .project
-        .as_deref()
-        .and_then(|project| native.project(project))
-    else {
-        return native.project_error(c"project is required");
+    let Some(project) = req.project.as_deref().and_then(native::project) else {
+        return project_error(c"project is required");
     };
-    let search_started = native.now_ms();
-    let Some(root) = native.root(&project) else {
-        return native.project_error(c"project not found or not indexed");
+    let search_started = native::now_ms();
+    let Some(root) = native::project_root(server, &project) else {
+        return project_error(c"project not found or not indexed");
     };
+    let file_pattern = req.file_pattern.as_deref();
     if !valid_search_path(&root)
-        || req
-            .file_pattern
-            .as_deref()
-            .is_some_and(|path| !valid_search_path(path))
+        || file_pattern.is_some_and(|path| !valid_search_path(path))
     {
-        return native.text_result(
-            c"path or file_pattern contains invalid characters",
-            true,
-        );
+        return error(c"path or file_pattern contains invalid characters");
     }
-    let path_regex = match req.path_filter.as_deref().map(|filter| native.regex(filter)).transpose() {
+    let path_filter = match req.path_filter.as_deref().map(Regex::new).transpose() {
         Ok(filter) => filter,
-        Err(REGEX_TOO_BIG) => return native.text_result(c"path_filter: regex pattern too large to compile: reduce nested {m,n} repetition or alternation", true),
-        Err(_) => return native.text_result(c"invalid path_filter regex: check for unbalanced (), [], or {}", true),
+        Err(Regex::TOO_BIG) => return error(c"path_filter: regex pattern too large to compile: reduce nested {m,n} repetition or alternation"),
+        Err(_) => return error(c"invalid path_filter regex: check for unbalanced (), [], or {}"),
     };
     if req.use_regex {
-        match native.regex(pattern) {
+        match Regex::new(pattern) {
             Ok(_) => {}
-            Err(REGEX_TOO_BIG) => return native.text_result(c"regex pattern too large to compile: reduce nested {m,n} repetition or alternation (regex=true)", true),
-            Err(_) => return native.text_result(c"invalid regex pattern (regex=true): check for unbalanced (), [], or {}", true),
+            Err(Regex::TOO_BIG) => return error(c"regex pattern too large to compile: reduce nested {m,n} repetition or alternation (regex=true)"),
+            Err(_) => return error(c"invalid regex pattern (regex=true): check for unbalanced (), [], or {}"),
         }
     }
     let words = if req.use_regex {
@@ -292,103 +293,66 @@ fn search(native: Native<'_>, args: &CStr) -> *mut c_char {
         ordered_words(pattern)
     };
     let use_regex = req.use_regex || words.is_some();
-    let gathered = native.gather(native::GatherArgs {
-        pattern: native::c_str(words.as_deref().unwrap_or(pattern)),
-        project: native::c_str(&project),
-        root: native::c_str(&root),
-        file_pattern: req
-            .file_pattern
-            .as_deref()
-            .map_or(ptr::null(), native::c_str),
-        path_regex: path_regex
-            .as_ref()
-            .map_or(ptr::null_mut(), |filter| filter.handle),
-        raw_limit: req.raw.limit as i32,
-        raw_offset: req.raw.offset as i32,
-        raw_content_offset: req.raw_content_offset.unwrap_or_default(),
-        raw_content_offset_set: req.raw_content_offset.is_some(),
-        use_regex,
-        debug: req.debug,
-    });
-    if gathered.data.timed_out {
-        return native.copy(TIMEOUT_REPLY);
-    }
-    let error = native::array_str(&gathered.data.error);
-    if !error.is_empty() {
-        return native.text_result(error, true);
-    }
+    let gathered = gather(
+        server,
+        &Query {
+            pattern: words.as_deref().unwrap_or(pattern),
+            use_regex,
+            project: &project,
+            root: &root,
+            file_pattern,
+            path_filter: path_filter.as_ref(),
+            raw: req.raw,
+            raw_content_offset: req.raw_content_offset,
+        },
+    );
+    let data = match gathered {
+        Ok(data) => data,
+        Err(Failure::Deadline) => return Reply::ready(TIMEOUT_REPLY),
+        Err(Failure::Message(text)) => return error(&text),
+    };
 
-    let ranking_started = req.debug.then(|| native.now_ms());
-    let mut response = Response::new(&req, &gathered.data, native, &root);
+    let ranking_started = req.debug.then(native::now_ms);
+    let mut response = Response::new(&req, &data, &root);
     response.rank();
-    let ranked_at = native.now_ms();
+    let ranked_at = native::now_ms();
     response.elapsed_ms = ranked_at.saturating_sub(search_started);
     if let Some(started) = ranking_started {
         response.enrich_ms += ranked_at.saturating_sub(started);
     }
     response.warn_literal_pipe =
         !use_regex && pattern.to_bytes().contains(&b'|');
-    response.hint_path_filter = gathered.data.grep_count == 0
-        && req
-            .file_pattern
-            .as_deref()
-            .is_some_and(|path| path.to_bytes().contains(&b'/'));
+    response.hint_path_filter = data.grep_count == 0
+        && file_pattern.is_some_and(|path| path.to_bytes().contains(&b'/'));
     match response.with_budget() {
-        Some(payload) => native.text_result(&payload, false),
-        None => native.text_result(c"out of memory", true),
+        Some(payload) => Reply::text(&payload),
+        None => error(c"out of memory"),
     }
 }
 
-/// The native MCP dispatcher lends its request and synchronous callback table.
+/// The search_code tool.
+///
+/// # Safety
+/// `server` is live, and `arguments` is NULL or a terminated string, for the
+/// whole call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_search_code(
-    context: *mut c_void,
-    args: *const c_char,
-    ops: *const NativeOps,
+unsafe extern "C" fn cbm_rust_mcp_search_code(
+    server: *mut c_void,
+    arguments: *const c_char,
 ) -> *mut c_char {
-    // SAFETY: The dispatcher keeps the table, context and request alive for this call.
-    let native = Native {
-        context,
-        ops: unsafe { &*ops },
-    };
-    let args = if args.is_null() {
-        c"{}"
-    } else {
-        unsafe { CStr::from_ptr(args) }
-    };
-    panic::catch_unwind(panic::AssertUnwindSafe(|| search(native, args)))
-        .unwrap_or_else(|_| {
-            native.text_result(
-                c"search failed while assembling the response",
-                true,
-            )
-        })
+    // SAFETY: The caller upholds the same contract.
+    unsafe {
+        request::serve(
+            server,
+            arguments,
+            c"search failed while assembling the response",
+            search,
+        )
+    }
 }
 
 #[cfg(feature = "native-engine-test-seams")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_search_code_render_fixture(
-    data: *const native::GatheredData,
-    json: bool,
-    ops: *const NativeOps,
-) -> *mut c_char {
-    // SAFETY: The native test driver keeps the synthetic rows and table alive.
-    let data = unsafe { &*data };
-    let native = Native {
-        context: ptr::null_mut(),
-        ops: unsafe { &*ops },
-    };
-    panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        let mut request = Request::parse(b"{}");
-        request.json = json;
-        request.results.limit = data.result_count as usize;
-        request.raw.limit = data.raw_stored_count as usize;
-        Response::new(&request, data, native, c"")
-            .render_fixture()
-            .map_or(ptr::null_mut(), |payload| native.copy(&payload))
-    }))
-    .unwrap_or(ptr::null_mut())
-}
+mod test_seams;
 
 #[cfg(test)]
 mod tests {
