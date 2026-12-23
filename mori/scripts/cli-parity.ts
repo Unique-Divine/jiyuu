@@ -1872,8 +1872,11 @@ export interface ParityOptions {
 
 export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
   const log = opts.log ?? (() => {})
+  // macOS puts tmpdir() under /var/folders/..., about 50 bytes that push the
+  // daemon socket past the 104-byte cap, so every daemon-backed case fails.
+  const base = process.platform === "darwin" ? "/tmp" : tmpdir()
   // The binaries name projects after the resolved repo path.
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), "mori-bin-")))
+  const scratch = await realpath(await mkdtemp(join(base, "mori-bin-")))
   // Scope name to its two sides; "" is the default scope.
   const scopes = new Map<string, Side[]>()
   // Side root to the daemons its commands reported.
