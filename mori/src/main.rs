@@ -30,17 +30,9 @@ mod tools;
 #[cfg(all(feature = "c-backend", not(test)))]
 mod ui;
 
-#[cfg(feature = "c-backend")]
-#[path = "discover/path_verdict.rs"]
-mod path_verdict;
-
 #[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/initialize.rs"]
 mod initialize;
-
-#[cfg(any(feature = "c-backend", test))]
-#[path = "traces/ingest_trace.rs"]
-mod ingest_trace;
 
 #[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/mcp_dispatch/mod.rs"]

@@ -3612,13 +3612,13 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_mcp_handle_query_graph(srv, args_json);
     }
     if (strcmp(tool_name, "index_status") == 0) {
-        return cbm_mcp_handle_index_status(srv, args_json);
+        return cbm_rust_mcp_index_status(srv, args_json);
     }
     if (strcmp(tool_name, "check_index_coverage") == 0) {
-        return cbm_mcp_handle_check_index_coverage(srv, args_json);
+        return cbm_rust_mcp_check_index_coverage(srv, args_json);
     }
     if (strcmp(tool_name, "delete_project") == 0) {
-        return cbm_mcp_handle_delete_project(srv, args_json);
+        return cbm_rust_mcp_delete_project(srv, args_json);
     }
     if (strcmp(tool_name, "trace_path") == 0 || strcmp(tool_name, "trace_call_path") == 0) {
         return cbm_rust_mcp_trace_path(srv, args_json);
@@ -3644,10 +3644,10 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_mcp_handle_detect_changes(srv, args_json);
     }
     if (strcmp(tool_name, "manage_adr") == 0) {
-        return cbm_mcp_handle_manage_adr(srv, args_json);
+        return cbm_rust_mcp_manage_adr(srv, args_json);
     }
     if (strcmp(tool_name, "ingest_traces") == 0) {
-        return cbm_mcp_handle_ingest_traces(srv, args_json);
+        return cbm_rust_mcp_ingest_traces(srv, args_json);
     }
     char msg[CBM_SZ_256];
     snprintf(msg, sizeof(msg), "unknown tool: %s", tool_name);
