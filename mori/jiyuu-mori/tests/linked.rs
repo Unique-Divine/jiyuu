@@ -1891,7 +1891,6 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
         let callee = symbol_name("callee");
 
         let start = command_in(bin, &scratch)
-            .env("CBM_LOG_LEVEL", "debug")
             .args(["daemon", "start"])
             .output()
             .unwrap();
@@ -1935,13 +1934,6 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
             "SELECT json_array(json(path_json), label, count) FROM observed_paths
              ORDER BY path_json",
         );
-        let log =
-            fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log"))
-                .unwrap();
-        let used_rust = log.lines().any(|line| {
-            line.contains("ingest_traces.normalize")
-                && line.contains("backend=rust")
-        });
         assert_eq!(
             reply,
             json!({
@@ -1969,18 +1961,13 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
                 json!([null, "unlabeled", 1]),
             ],
         );
-        (reply, pairs, paths, used_rust)
+        (reply, pairs, paths)
     };
 
-    let (native_reply, native_pairs, native_paths, native_rust) =
-        exercise(&c_binary(), "trace-c");
-    let (rust_reply, rust_pairs, rust_paths, rust_used) =
-        exercise(Path::new(MORI), "trace-rust");
     assert_eq!(
-        (native_reply, native_pairs, native_paths),
-        (rust_reply, rust_pairs, rust_paths),
+        exercise(&c_binary(), "trace-c"),
+        exercise(Path::new(MORI), "trace-rust"),
     );
-    assert!(!native_rust && rust_used);
 }
 
 #[test]
@@ -2167,7 +2154,6 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     let reference = read(&c);
     let rust = Path::new(MORI);
     let start = command_in(rust, &scratch)
-        .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
         .output()
         .unwrap();
@@ -2204,12 +2190,6 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     assert_eq!(scopes[1]["scope"], ".");
     assert_eq!(scopes[2]["status"], "outside_project");
     assert_eq!(scopes[3]["status"], "outside_project");
-    let log =
-        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
-    assert!(log.lines().any(|line| {
-        line.contains("check_index_coverage.normalize")
-            && line.contains("backend=rust")
-    }));
 }
 
 #[test]

@@ -42,8 +42,10 @@ pub(crate) fn encode_text(text: &CStr) -> Option<Cow<'_, str>> {
     result
 }
 
-#[cfg(feature = "c-backend")]
-mod index_status;
+/// `text` as a JSON reply shows it. Empty if C is out of memory.
+pub(crate) fn text(text: &CStr) -> String {
+    encode_text(text).map(Cow::into_owned).unwrap_or_default()
+}
 
-#[cfg(feature = "c-backend")]
-pub use index_status::register_index_status_renderer;
+mod doc_links;
+mod index_status;

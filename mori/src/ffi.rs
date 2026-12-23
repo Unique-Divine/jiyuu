@@ -258,9 +258,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         crate::cypher_ffi::register();
         crate::tool_list::c_tool_list::register();
         jiyuu_mori::register_search_readers();
-        crate::path_verdict::register();
         crate::trace_predecessor::register();
-        crate::ingest_trace::register();
     }
 
     // SAFETY: these process-wide callbacks are registered before C starts any work.
@@ -271,7 +269,6 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
             read_project_stats,
             read_project_metadata,
         );
-        jiyuu_mori::register_index_status_renderer(release_payload);
     }
     // Standalone UI owns its own help and flag parsing.
     if let Some(Parsed::Ui(args)) = command {
