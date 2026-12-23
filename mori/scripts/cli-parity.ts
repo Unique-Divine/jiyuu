@@ -1012,9 +1012,16 @@ export function legacyInstallSeed(): SeedEntry[] {
   file(".aider.conf.yml", "read:\n  - <SIDE>/home/CONVENTIONS.md\n")
   instructions("CONVENTIONS.md")
 
+  // The installer looks for Zed and VS Code under ~/Library on macOS.
+  const mac = process.platform === "darwin"
+  const zedDir = mac ? "Library/Application Support/Zed" : ".config/zed"
+  const codeUserDir = mac
+    ? "Library/Application Support/Code/User"
+    : ".config/Code/User"
+
   // Zed, OpenHands and Warp share ~/.agents/skills.
-  mcp(".config/zed/settings.json", ["context_servers"], standard)
-  instructions(".config/zed/AGENTS.md")
+  mcp(`${zedDir}/settings.json`, ["context_servers"], standard)
+  instructions(`${zedDir}/AGENTS.md`)
   skill(".agents/skills")
 
   // KiloCode, with the config of its VS Code extension era.
@@ -1025,7 +1032,7 @@ export function legacyInstallSeed(): SeedEntry[] {
   })
   instructions(".config/kilo/rules/codebase-memory-mcp.md")
   mcp(
-    ".config/Code/User/globalStorage/kilocode.kilo-code/settings/" +
+    `${codeUserDir}/globalStorage/kilocode.kilo-code/settings/` +
       "mcp_settings.json",
     ["mcpServers"],
     standard,
@@ -1033,7 +1040,7 @@ export function legacyInstallSeed(): SeedEntry[] {
   instructions(".kilocode/rules/codebase-memory-mcp.md")
 
   // VS Code and Copilot
-  mcp(".config/Code/User/mcp.json", ["servers"], typed("stdio"))
+  mcp(`${codeUserDir}/mcp.json`, ["servers"], typed("stdio"))
   mcp(".copilot/mcp-config.json", ["mcpServers"], typed("local"))
   instructions(".copilot/copilot-instructions.md")
   skill(".copilot/skills")
