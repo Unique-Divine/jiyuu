@@ -1594,7 +1594,19 @@ enum {
     CLOSURE_VARIANT_ROUNDS_MAX = 8,
 };
 
+/* The definitions of one file, inside a larger array. */
 typedef struct {
+    const char *path;
+    const CBMLSPDef *defs;
+    int count;
+} closure_file_defs_t;
+
+typedef struct {
+    /* The files of this run, in the order a full build reads them. */
+    const cbm_file_info_t *files;
+    int file_count;
+    closure_file_defs_t *base_files;
+    int base_file_count;
     /* Deserialized surfaces of the files NOT being re-parsed, registered
      * into the cross registries exactly as a full build would register
      * their fresh parses. Strings live in `arena`. */
@@ -2096,6 +2108,43 @@ static void incr_build_shared_registries(CBMCrossLspRegistries *out, CBMArena *a
     }
 }
 
+/* Stored and fresh definitions in the file order of a full build: where two
+ * files define one name, or a method comes before its type, the registries
+ * keep the first. */
+static CBMLSPDef *closure_join_defs(closure_resolve_t *cr, const cbm_file_info_t *files, int count,
+                                    const CBMLSPDef *fresh, const int *starts, int total) {
+    int n = cr->base_file_count + count;
+    CBMLSPDef *out = cbm_arena_alloc(&cr->arena, (size_t)total * sizeof(*out));
+    closure_file_defs_t *parts = calloc((size_t)n + 1, sizeof(*parts));
+    CBMHashTable *by_path = cbm_ht_create((size_t)n * PAIR_LEN + CBM_SZ_64);
+    int len = 0;
+    if (!out || !parts || !by_path) {
+        out = NULL;
+        goto done;
+    }
+    for (int i = 0; i < n; i++) {
+        int f = i - cr->base_file_count;
+        parts[i] = f < 0 ? cr->base_files[i]
+                         : (closure_file_defs_t){files[f].rel_path, fresh + starts[f],
+                                                 starts[f + 1] - starts[f]};
+        cbm_ht_set(by_path, parts[i].path, &parts[i]);
+    }
+    for (int i = 0; i < cr->file_count + n; i++) {
+        /* A stored file that this run does not list comes last. */
+        closure_file_defs_t *part = i < cr->file_count ? cbm_ht_get(by_path, cr->files[i].rel_path)
+                                                       : &parts[i - cr->file_count];
+        if (part && part->count > 0) {
+            memcpy(out + len, part->defs, (size_t)part->count * sizeof(*out));
+            len += part->count;
+            part->count = 0;
+        }
+    }
+done:
+    cbm_ht_free(by_path);
+    free(parts);
+    return out;
+}
+
 static int incr_prepare_cross_file(incremental_file_run_t *run) {
     cbm_pipeline_ctx_t *ctx = run->ctx;
     cbm_file_info_t *changed_files = run->files;
@@ -2147,21 +2196,13 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             closure->fresh_rows = NULL;
             closure->fresh_count = 0;
         }
-        cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
         all_def_count = closure->base_def_count + fresh_count;
         if (all_def_count > 0) {
-            all_defs = (CBMLSPDef *)cbm_arena_alloc(&closure->arena,
-                                                    (size_t)all_def_count * sizeof(CBMLSPDef));
+            all_defs = closure_join_defs(closure, changed_files, fresh_count > 0 ? ci : 0,
+                                         fresh_defs, def_starts, all_def_count);
         }
+        cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
         if (all_defs) {
-            if (closure->base_def_count > 0) {
-                memcpy(all_defs, closure->base_defs,
-                       (size_t)closure->base_def_count * sizeof(CBMLSPDef));
-            }
-            if (fresh_count > 0) {
-                memcpy(all_defs + closure->base_def_count, fresh_defs,
-                       (size_t)fresh_count * sizeof(CBMLSPDef));
-            }
             module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
             /* The shared registries of the languages at hand, as a full build
              * resolves with them. The per-file fallback registers only the
@@ -5612,12 +5653,19 @@ static void closure_rehydrate_reject_decode(closure_rehydrate_run_t *rehydrate, 
 static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64_t total) {
     closure_run_t *run = rehydrate->run;
     run->cr.base_defs = cbm_arena_alloc(&run->cr.arena, (size_t)total * sizeof(*run->cr.base_defs));
-    if (!run->cr.base_defs) {
+    run->cr.base_files = cbm_arena_alloc(&run->cr.arena, ((size_t)rehydrate->count + 1) *
+                                                             sizeof(*run->cr.base_files));
+    if (!run->cr.base_defs || !run->cr.base_files) {
         return false;
     }
+    run->cr.files = run->files;
+    run->cr.file_count = run->file_count;
     for (int i = 0; i < rehydrate->count; i++) {
         int count = rehydrate->row_counts[i];
         if (count > 0) {
+            run->cr.base_files[run->cr.base_file_count++] =
+                (closure_file_defs_t){rehydrate->eligible[i]->rel_path,
+                                      run->cr.base_defs + run->cr.base_def_count, count};
             memcpy(run->cr.base_defs + run->cr.base_def_count, rehydrate->row_defs[i],
                    (size_t)count * sizeof(*run->cr.base_defs));
             run->cr.base_def_count += count;

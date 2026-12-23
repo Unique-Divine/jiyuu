@@ -38598,6 +38598,23 @@ TEST(pipeline_new_files_repair) {
                         "    def twin_body(second_word, more):\n        return more\n"},
         {"py/cached.py", "import functools\n\n\n@functools.lru_cache\ndef cached():\n"
                          "    return 1\n"},
+        {"parts/amethod1.go", "package parts\n\nfunc (h *Holder1) Reset() {}\n"},
+        {"parts/zstruct1.go", "package parts\n\ntype Store1 struct{}\n\nfunc (s *Store1) Load() "
+                              "int { return 1 }\n\ntype Holder1 struct {\n\tstore *Store1\n}\n"},
+        {"parts/zstruct2.go", "package parts\n\ntype Store2 struct{}\n\nfunc (s *Store2) Load() "
+                              "int { return 1 }\n\ntype Holder2 struct {\n\tstore *Store2\n}\n"},
+        {"parts/amethod2.go", "package parts\n\nfunc (h *Holder2) Reset() {}\n"},
+        {"parts/amethod3.go", "package parts\n\nfunc (h *Holder3) Reset() {}\n"},
+        {"parts/zstruct3.go", "package parts\n\ntype Store3 struct{}\n\nfunc (s *Store3) Load() "
+                              "int { return 1 }\n\ntype Holder3 struct {\n\tstore *Store3\n}\n"},
+        {"parts/zstruct4.go", "package parts\n\ntype Store4 struct{}\n\nfunc (s *Store4) Load() "
+                              "int { return 1 }\n\ntype Holder4 struct {\n\tstore *Store4\n}\n"},
+        {"parts/amethod4.go", "package parts\n\nfunc (h *Holder4) Reset() {}\n"},
+        {"parts/muse.go", "package parts\n\n"
+                          "func Use1(h *Holder1) int { return h.store.Load() }\n"
+                          "func Use2(h *Holder2) int { return h.store.Load() }\n"
+                          "func Use3(h *Holder3) int { return h.store.Load() }\n"
+                          "func Use4(h *Holder4) int { return h.store.Load() }\n"},
         {"libs/pubsub/query.go",
          "package pubsub\n\nfunc MustParse(text string) int { return len(text) }\n"},
         {"libs/pubsub/use.go", "package pubsub\n\nfunc UseQuery() int {\n"
@@ -38733,6 +38750,14 @@ TEST(pipeline_new_files_repair) {
          {{"tools/scale.py", "def replicas():\n    return 1\n"}},
          NULL,
          FULL},
+        {"edited user of split Go types",
+         {{"parts/muse.go", "package parts\n\n// Edited.\n"
+                            "func Use1(h *Holder1) int { return h.store.Load() }\n"
+                            "func Use2(h *Holder2) int { return h.store.Load() }\n"
+                            "func Use3(h *Holder3) int { return h.store.Load() }\n"
+                            "func Use4(h *Holder4) int { return h.store.Load() }\n"}},
+         NULL,
+         REPAIR},
         {"edited caller of a folder index",
          {{"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
                          "import { entry } from '@bench/kit';\n"
