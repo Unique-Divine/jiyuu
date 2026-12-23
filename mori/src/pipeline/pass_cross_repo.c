@@ -2671,6 +2671,15 @@ static bool cr_set_links_pending(cbm_store_t *store, const char *project, bool p
            cbm_store_meta_put(store, key, pending ? "1" : "0") == CBM_STORE_OK;
 }
 
+/* Links are about to be cleared outside a transaction. Until the run ends well,
+ * no later run may take the ones it finds for complete. */
+static bool cr_doubt_links(cbm_store_t *store, const char *project) {
+    char key[CR_QN_BUF];
+    return cr_surface_key(project, key, sizeof(key)) &&
+           cbm_store_meta_put(store, key, "") == CBM_STORE_OK &&
+           cr_set_links_pending(store, project, true);
+}
+
 /* Copy one store_meta value; an absent value is not an error. */
 static bool cr_copy_meta(cbm_store_t *from, cbm_store_t *to, const char *key) {
     char *value = NULL;
@@ -2888,10 +2897,12 @@ bool cbm_cross_repo_link_published(const char *db_path, const char *project,
     if (began) {
         sqlite3_progress_handler(db, CR_CANCEL_SQLITE_OPS, cr_sql_cancel, &run);
     }
+    /* What this pass counts is void once every peer is matched. */
+    cbm_cross_repo_result_t changed = {0};
     bool kept = ok && cr_link_changed_peers(source, project, resolved, count,
-                                            yyjson_doc_get_root(previous), peers, &run, &result);
+                                            yyjson_doc_get_root(previous), peers, &run, &changed);
+    cbm_cross_repo_result_free(&changed);
     if (ok && !kept) {
-        result.projects_scanned = 0;
         yyjson_mut_doc_set_root(peers, yyjson_mut_obj(peers));
         ok = yyjson_mut_doc_get_root(peers) && cr_clear_links(source, project, &run) == CR_RUN_OK;
         for (int i = 0; ok && i < count; i++) {
@@ -3168,7 +3179,8 @@ cbm_cross_repo_result_t cbm_cross_repo_match_cancellable(const char *project,
     bool saved_previous =
         previous_count == 0 ||
         (previous_count > 0 &&
-         cr_record_targets(src_store, project, (const char **)previous_targets, previous_count));
+         cr_record_targets(src_store, project, (const char **)previous_targets, previous_count) &&
+         cr_doubt_links(src_store, project));
     free_project_list(previous_targets, previous_count);
     if (!saved_previous) {
         result.failed = true;
