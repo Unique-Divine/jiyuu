@@ -301,6 +301,10 @@ mod ui_handler;
 #[path = "ui/http_host.rs"]
 mod ui_http_host;
 
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/http_server_test.rs"]
+mod ui_http_server_test;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_transport.rs"]
 mod ui_http_transport;
