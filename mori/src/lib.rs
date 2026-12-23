@@ -1470,6 +1470,9 @@ mod graph_tools_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
+#[cfg(all(feature = "c-backend", target_os = "linux", test))]
+#[path = "mcp/index_repository_recorded_test.rs"]
+mod index_repository_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/install/mod.rs"]
 mod install;
