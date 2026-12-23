@@ -16,6 +16,7 @@ struct ops {
     int force_full, abort, discover_limit, resource_limit;
     void (*before_manifest)(void);
     bool (*cancelled)(void *);
+    bool (*settle)(const void *, const void *, int, void **, int *);
     bool (*replace_surfaces)(const void *, void *);
     bool (*refresh_project)(void *, void *, const char *);
     int (*install)(const void *, char *, const void *, int);
@@ -36,9 +37,9 @@ int cbm_pipeline_build_fresh_semantic_manifest(void *p, const char *project, voi
     return scenario == DISCOVERY_LIMIT ? 1 : 0;
 }
 
-bool cbm_pipeline_semantic_manifests_equal(const void *old, int old_count, const void *fresh,
-                                           int fresh_count) {
-    assert(old == fresh && old_count == 1 && fresh_count == 1);
+static bool settle(const void *run, const void *old, int old_count, void **fresh,
+                   int *fresh_count) {
+    assert(run && old == *fresh && old_count == 1 && *fresh_count == 1);
     return scenario != BAD_MANIFEST;
 }
 
@@ -87,6 +88,7 @@ int main(void) {
         .discover_limit = 1,
         .resource_limit = -6,
         .cancelled = cancelled,
+        .settle = settle,
         .replace_surfaces = replace,
         .refresh_project = refresh,
         .install = install,

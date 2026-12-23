@@ -4385,8 +4385,8 @@ static int final_manifest_build(cbm_final_manifest_gate_t *run) {
 
 static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'O');
-    return cbm_pipeline_semantic_manifests_equal(run->baseline, run->baseline_count, run->manifest,
-                                                 run->manifest_count);
+    return cbm_pipeline_settle_manifest(run->baseline, run->baseline_count, &run->manifest,
+                                        &run->manifest_count, NULL, 0);
 }
 
 static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
