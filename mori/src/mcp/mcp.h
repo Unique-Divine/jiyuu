@@ -374,57 +374,6 @@ typedef struct {
     bool populated;
 } cbm_mcp_project_record_t;
 
-/* Diagnostic JSON is an ordered object produced by native collectors. Strings
- * and the report are borrowed for the render call. */
-typedef struct {
-    const char *project;
-    const char *root_path;
-    const char *indexed_at;
-    const char *diagnostics;
-    int nodes;
-    int edges;
-    bool has_metadata;
-} cbm_mcp_index_status_report_t;
-
-typedef char *(*cbm_mcp_index_status_renderer_fn)(const cbm_mcp_index_status_report_t *report);
-void cbm_mcp_set_index_status_renderer(cbm_mcp_index_status_renderer_fn renderer,
-                                        cbm_mcp_read_override_free_fn release);
-
-/* The request and its strings and rows are borrowed for the call. Each
- * returned string has static lifetime. Register before request threads start. */
-typedef struct {
-    const struct cbm_coverage_row *rows;
-    size_t row_count;
-    const char *requested_path;
-    const char *recording_status;
-    bool outside;
-    bool lookup_ok;
-    bool generation_matches;
-    bool exact_path_verified;
-    bool content_current;
-} cbm_mcp_coverage_path_request_t;
-
-typedef struct {
-    const char *status;
-    const char *recommended_action;
-} cbm_mcp_coverage_verdict_t;
-
-typedef cbm_mcp_coverage_verdict_t (*cbm_mcp_coverage_verdict_reader_fn)(
-    const cbm_mcp_coverage_path_request_t *request);
-void cbm_mcp_set_coverage_verdict_reader(cbm_mcp_coverage_verdict_reader_fn reader);
-
-/* Path result codes are shared with the Rust coverage normalizer. */
-typedef enum {
-    COVERAGE_PATH_OK = 0,
-    COVERAGE_PATH_OUTSIDE,
-    COVERAGE_PATH_INVALID,
-} coverage_path_result_t;
-
-typedef coverage_path_result_t (*cbm_mcp_coverage_path_normalizer_fn)(const char *input,
-                                                                      bool allow_root, char *out,
-                                                                      size_t out_size);
-void cbm_mcp_set_coverage_path_normalizer(cbm_mcp_coverage_path_normalizer_fn normalizer);
-
 typedef struct {
     int node_start;
     int node_end;
@@ -452,11 +401,6 @@ char *mori_snippet_captured_source(const cbm_mcp_snippet_window_t *window, bool 
                                   const uint8_t *bytes, size_t len);
 char *mori_snippet_source_text(const char *source);
 void mori_snippet_free_source(char *source);
-
-typedef bool (*cbm_mcp_ingest_trace_normalizer_fn)(const char *const *hops, size_t hop_count,
-                                                   int64_t *count);
-/* Register before request threads start. */
-void cbm_mcp_set_ingest_trace_normalizer(cbm_mcp_ingest_trace_normalizer_fn normalize);
 
 /* ── Supervised background index (RSS isolation, #832) ────────── */
 
