@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 
-use super::arguments::bounded;
 use super::native::{self, Failure};
 use crate::git_diff::{ChangedHunk, hunks};
 use crate::request::Request;
@@ -95,9 +94,8 @@ impl Git<'_> {
         line
     }
 
-    /// A command that does not fit fails: its last quote is cut off.
     fn run(&self, command: Vec<u8>) -> Result<Vec<u8>, Failure> {
-        native::run(self.request, &bounded(command, MAX_COMMAND))
+        native::run(self.request, &whole(command)?)
     }
 
     fn first_line(&self, command: Vec<u8>) -> Option<CString> {
@@ -247,6 +245,15 @@ impl Git<'_> {
         }
         hunks
     }
+}
+
+/// A command that is too long fails here. The shell could run a cut one: the
+/// start of `2>/dev/null` is also a path, and git would list only that.
+fn whole(command: Vec<u8>) -> Result<CString, Failure> {
+    if command.len() >= MAX_COMMAND {
+        return Err(Failure::Command);
+    }
+    Ok(CString::new(command).expect("C strings have no NUL"))
 }
 
 fn both(mut first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {

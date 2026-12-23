@@ -70,3 +70,10 @@ fn quotes_hold_an_ampersand_but_no_quote() {
     assert!(quotable(c"/srv/a & b") && !is_revision(c"a&b"));
     assert!(!quotable(c"it's") && !is_revision(c"--output=x"));
 }
+
+#[test]
+fn a_command_is_whole_or_fails() {
+    let fits = vec![b'a'; MAX_COMMAND - 1];
+    assert_eq!(whole(fits.clone()).unwrap().into_bytes(), fits);
+    assert_eq!(whole(vec![b'a'; MAX_COMMAND]), Err(Failure::Command));
+}

@@ -503,6 +503,9 @@ fn replay(dir: &Path, shard: usize, shards: usize) -> Vec<Call> {
         .collect()
 }
 
+const REPLAY: &str =
+    concat!(module_path!(), "::responses_match_the_recorded_c_responses");
+
 #[test]
 fn responses_match_the_recorded_c_responses() {
     if let Some(dir) = env::var_os(CHILD) {
@@ -530,16 +533,56 @@ fn responses_match_the_recorded_c_responses() {
         return;
     }
     if env::var_os(RECORD).is_some() {
-        return run_child(None);
+        return run_child(REPLAY, None);
     }
     thread::scope(|scope| {
         for shard in 0..SHARDS {
-            scope.spawn(move || run_child(Some(shard)));
+            scope.spawn(move || run_child(REPLAY, Some(shard)));
         }
     });
 }
 
-fn run_child(shard: Option<usize>) {
+/// C ran a command that was cut at 2,047 bytes. With a root of this length the
+/// cut left `-- 2` of `-- 2>/dev/null`, and the reply had no committed changes.
+#[test]
+fn a_git_command_that_is_too_long_fails() {
+    const LENGTH: usize = 1_903;
+    if env::var_os(CHILD).is_none() {
+        let test =
+            concat!(module_path!(), "::a_git_command_that_is_too_long_fails");
+        return run_child(test, Some(SHARDS));
+    }
+    let dir = PathBuf::from(env::var_os(CHILD).unwrap());
+    let mut root = dir.join("cut");
+    while LENGTH - root.as_os_str().len() > 201 {
+        root.push("d".repeat(100));
+    }
+    root.push("d".repeat(LENGTH - root.as_os_str().len() - 1));
+    assert_eq!(root.as_os_str().len(), LENGTH);
+    let repo = Repo::new(root.clone(), "main");
+    repo.write("core.py", "def core():\n    return 1\n");
+    repo.commit("one");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write("core.py", "def core():\n    return 2\n");
+    repo.commit("two");
+    repo.write("other.py", "x = 1\n");
+    let sql = format!(
+        "INSERT INTO projects VALUES ('cut','2026-12-22T16:13:52Z','{}');",
+        root.display()
+    );
+    create_graph(&dir.join("graphs/cut.db"), &sql);
+    // SAFETY: This child process runs one test, and no server thread is alive.
+    unsafe { env::set_var("CBM_CACHE_DIR", dir.join("graphs")) };
+    let call = r#"{"cache":"graphs","args":"{\"project\":\"cut\"}"}"#;
+    let call = serde_json::from_str(call).unwrap();
+    let reply = run(&call, &dir, &mut BTreeMap::new());
+    assert!(
+        reply.contains("git diff failed while collecting changed paths"),
+        "{reply}"
+    );
+}
+
+fn run_child(test: &str, shard: Option<usize>) {
     let dir = env::temp_dir().join(format!(
         "mori-detect-changes-{}-{}",
         std::process::id(),
@@ -550,8 +593,6 @@ fn run_child(shard: Option<usize>) {
         fs::create_dir_all(dir.join(cache)).unwrap();
     }
     let dir = dir.canonicalize().unwrap();
-    let test =
-        concat!(module_path!(), "::responses_match_the_recorded_c_responses");
     let (_, test) = test.split_once("::").expect("a crate name");
     let mut child = Command::new(env::current_exe().unwrap());
     child
