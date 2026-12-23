@@ -57,5 +57,4 @@ src/pipeline/pipeline_incremental.c	130
 src/pipeline/registry.c	17
 src/pipeline/worker_pool.c	2
 src/store/store.c	354
-src/ui/http_server.c	18
 src/watcher/watcher.c	33

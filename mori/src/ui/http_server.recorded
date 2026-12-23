@@ -1877,7 +1877,7 @@ GET /api/adr?project=good%zz
 GET /api/adr?project=good%2
     (the same)
 GET /api/adr?project=control
-    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\nbell\x07 unit\x1f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
 GET /api/adr?project=missing
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
 GET /api/adr?project=..%2Fgood
@@ -2030,7 +2030,7 @@ GET /api/adr?project=good%zz
 GET /api/adr?project=good%2
     (the same)
 GET /api/adr?project=control
-    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\nbell\x07 unit\x1f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
 GET /api/adr?project=missing
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
 GET /api/adr?project=..%2Fgood
@@ -2183,7 +2183,7 @@ GET /api/adr?project=good%zz
 GET /api/adr?project=good%2
     (the same)
 GET /api/adr?project=control
-    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\nbell\x07 unit\x1f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
 GET /api/adr?project=missing
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
 GET /api/adr?project=..%2Fgood

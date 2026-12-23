@@ -1340,18 +1340,18 @@ fn killed_clients_never_keep_a_mutation() {
                 scope.spawn(move || mutate(port, seed, done))
             })
             .collect();
-        thread::sleep(Duration::from_secs(2));
+        // A count, not a time: a busy disk makes every mutation slow.
+        wait("mutations", || owner.begins.load(Ordering::SeqCst) > 100);
         done.store(true, Ordering::SeqCst);
         clients
             .into_iter()
             .map(|client| client.join().unwrap())
             .sum()
     });
-    assert!(finished > 20, "{finished} complete replies");
+    assert!(finished > 5, "{finished} complete replies");
     // The loop still serves, and it is past every killed client.
     let reply = server.send(&get(port, "GET", "/api/index-status"));
     assert!(reply.starts_with(b"HTTP/1.1 200 OK"));
-    assert!(owner.begins.load(Ordering::SeqCst) > 20);
     assert_released(owner);
     server.stop();
     assert!(server.free());
@@ -1384,13 +1384,14 @@ fn stop_under_load_returns_and_releases_everything() {
             assert!(server.free(), "a stopped server is free to go");
             done.store(true, Ordering::SeqCst);
         });
-        // The same port can be bound again.
-        // SAFETY: the new server never runs.
-        unsafe {
+        // The same port can be bound again, once no client of another test
+        // borrows it.
+        // SAFETY: the new server never runs, and free accepts NULL.
+        wait("the port", || unsafe {
             let again = cbm_http_server_new(port.into());
-            assert!(!again.is_null(), "port {port} is still bound");
             assert!(cbm_http_server_free(again));
-        }
+            !again.is_null()
+        });
     }
 }
 

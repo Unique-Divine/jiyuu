@@ -1575,6 +1575,12 @@ mod python_imports;
 #[path = "cli/hook_augment/mod.rs"]
 mod hook_augment;
 
+// After the modules with their own types for the MCP server, because rustc
+// reports the later of two differing declarations.
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/http_server.rs"]
+mod ui_http_server;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/tool_cli/mod.rs"]
 mod tool_cli;

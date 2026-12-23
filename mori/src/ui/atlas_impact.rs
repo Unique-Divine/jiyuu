@@ -1259,12 +1259,12 @@ unsafe extern "C" fn cbm_atlas_impact_analysis_request(
 /// Stop the git child of a running analysis, and refuse new ones until
 /// shutdown.
 #[unsafe(no_mangle)]
-extern "C" fn cbm_atlas_impact_analysis_cancel() {
+pub(super) extern "C" fn cbm_atlas_impact_analysis_cancel() {
     CANCELLED.store(true, Ordering::SeqCst);
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_atlas_impact_analysis_shutdown() {
+pub(super) extern "C" fn cbm_atlas_impact_analysis_shutdown() {
     // A running worker needs the lock to store its result.
     let running = match &mut *job() {
         Some(job) if job.result.is_none() => job.worker.take(),

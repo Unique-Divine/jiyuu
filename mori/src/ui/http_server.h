@@ -16,22 +16,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Content-Security-Policy directives for the served UI (the value only; the
- * server prepends the header name). External connections are limited to the
- * pinned opt-in browser model on Hugging Face and its verified download host.
- * Agent activity and logs use this same daemon origin. The optional local
- * inference sidecar remains on 127.0.0.1:4141. The other
- * allowances cover the bundled app's own needs (inline styles, three.js
- * textures, Monaco workers, WASM). */
-#define CBM_UI_CSP_VALUE                                                 \
-    "default-src 'self'; "                                               \
-    "connect-src 'self' http://127.0.0.1:4141 "                          \
-    "https://huggingface.co https://us.aws.cdn.hf.co; "                  \
-    "img-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; " \
-    "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "          \
-    "worker-src 'self' blob:; object-src 'none'; base-uri 'none'; "      \
-    "frame-ancestors 'none'"
-
 typedef struct cbm_http_server cbm_http_server_t;
 struct cbm_watcher;
 
@@ -124,18 +108,5 @@ void cbm_http_server_set_binary_path(const char *path);
 
 /* Resolve argv[0] into an executable path suitable for subprocess spawning. */
 bool cbm_http_server_resolve_binary_path(const char *argv0, char *out, size_t outsz);
-
-/* Pure git-remote URL helpers used by GET /api/repo-info. Exposed for tests. */
-
-/* Normalize a git remote (scp-style / ssh:// / https://) to a canonical
- * "https://host/org/repo" web base, with trailing ".git" and any embedded
- * credentials removed. OTHER-owned or NULL; release with
- * cbm_free(CBM_MEM_CLASS_OTHER, result). */
-char *cbm_ui_git_web_base(const char *url);
-
-/* Copy `url` with any "user[:password]@" userinfo stripped from a
- * scheme://authority URL (scp-style is left unchanged). malloc'd, or NULL when
- * `url` is NULL. Caller frees. */
-char *cbm_ui_git_strip_credentials(const char *url);
 
 #endif /* CBM_UI_HTTP_SERVER_H */
