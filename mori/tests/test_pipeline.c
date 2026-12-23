@@ -38487,6 +38487,214 @@ TEST(pipeline_commit_of_markdown_repairs) {
     PASS();
 }
 
+/* Files that come and go. Each step is one commit on top of the last, and the
+ * base tree already names most of what arrives later.
+ * shortcut: SEMANTICALLY_RELATED is not compared, as above. */
+typedef struct {
+    const char *name;
+    const char *files[4][2]; /* path and text; no text deletes the file */
+    const char *git;         /* runs instead of writing files */
+    int route;
+} tree_step_t;
+
+static int tree_write(const commit_fixture_t *f, const char *const files[][2], int count) {
+    for (int i = 0; i < count && files[i][0]; i++) {
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/%s", f->repo, files[i][0]);
+        if (!files[i][1]) {
+            if (cbm_unlink(dir) != 0) {
+                return -1;
+            }
+            continue;
+        }
+        *strrchr(dir, '/') = '\0';
+        if (th_mkdir_p(dir) != 0 || th_write_file(TH_PATH(f->repo, files[i][0]), files[i][1])) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+TEST(pipeline_new_files_repair) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"docs/links.md", "# Links\n\nSee [late](late.md), `docs/api/`, [api](api/README.md),\n"
+                          "`late_mod.late_func`, `late_func()` and `tools/late_mod.py`.\n"},
+        {"tools/run.py", "from late_mod import late_func\n\n\ndef start():\n"
+                         "    return late_func()\n"},
+        {"tools/plain.py", "def other():\n    return late_func()\n"},
+        {"tools/star.py", "from kit import *\n\n\ndef use_star():\n    return packed()\n"},
+        {"tools/test_paired.py", "def test_it():\n    assert True\n"},
+        {"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
+                       "import { entry } from '@bench/kit';\n"
+                       "export function app(): number {\n"
+                       "  return lateTs() + inLib() + entry();\n}\n"},
+        {"web/kit/package.json", "{\"name\": \"@bench/kit\", \"main\": \"src/entry.ts\"}\n"},
+        {"web/kit/src/other.ts", "export function other(): number {\n  return 1;\n}\n"},
+        {"svc/shape.go",
+         "package svc\n\ntype Shape interface {\n\tArea() int\n\tName() string\n}\n"},
+        {"svc/square.go", "package svc\n\ntype Square struct{ side int }\n\n"
+                          "func (s Square) Area() int { return s.side * s.side }\n"},
+        {"svc/use.go", "package svc\n\nfunc Use() int { return lateGo(2) }\n"},
+        {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\nfn main() {\n    late::late_rs();\n}\n"},
+        {"c/main.c", "#include \"late.h\"\n\nint main(void) {\n  return late_c(1);\n}\n"},
+        {"sh/run.sh", "#!/bin/sh\n. ./late.sh\nlate_sh\n"},
+    };
+    enum {
+        REPAIR = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
+        FULL = CBM_INCREMENTAL_ROUTE_FORCED_FULL
+    };
+    static const tree_step_t steps[] = {
+        {"linked note", {{"docs/late.md", "# Late\n\nSee `LoadUserConfig`.\n"}}, NULL, REPAIR},
+        {"note in a new folder", {{"docs/api/README.md", "# API\n\nText.\n"}}, NULL, REPAIR},
+        {"imported Python file",
+         {{"tools/late_mod.py", "def late_func():\n    return 1\n"}},
+         NULL,
+         REPAIR},
+        {"second file with that name",
+         {{"tools/again.py", "def late_func():\n    return 2\n"}},
+         NULL,
+         REPAIR},
+        {"Python package",
+         {{"tools/kit/__init__.py", "from .inner import *\n"},
+          {"tools/kit/inner.py", "def packed():\n    return 3\n"}},
+         NULL,
+         REPAIR},
+        {"file with a waiting test",
+         {{"tools/paired.py", "def alone():\n    return 4\n"}},
+         NULL,
+         REPAIR},
+        {"imported TypeScript file",
+         {{"web/late.ts", "export function lateTs(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"TypeScript folder index",
+         {{"web/lib/index.ts", "export function inLib(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"entry of a package",
+         {{"web/kit/src/entry.ts", "export function entry(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"Go file with a called function",
+         {{"svc/late.go", "package svc\n\nfunc lateGo(n int) int { return n }\n"}},
+         NULL,
+         REPAIR},
+        {"Go method that completes an interface",
+         {{"svc/square_name.go",
+           "package svc\n\nfunc (s Square) Name() string { return \"square\" }\n"}},
+         NULL,
+         REPAIR},
+        {"Rust module",
+         {{"rs/src/late.rs", "use crate::Unit;\n\npub trait Late {\n    fn go(&self);\n}\n\n"
+                             "impl Late for Unit {\n    fn go(&self) {}\n}\n\n"
+                             "pub fn late_rs() {}\n"}},
+         NULL,
+         REPAIR},
+        {"C header and source",
+         {{"c/late.h", "int late_c(int n);\n"},
+          {"c/late.c", "#include \"late.h\"\n\nint late_c(int n) {\n  return n;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"shell file", {{"sh/late.sh", "late_sh() {\n  echo late\n}\n"}}, NULL, REPAIR},
+        {"data files",
+         {{"conf/late.toml", "[late]\nlate_func = \"x\"\n"},
+          {"conf/late.json", "{\"late_func\": 1}\n"},
+          {"conf/late.yaml", "late_func: 1\n"}},
+         NULL,
+         REPAIR},
+        {"new function in an old file",
+         {{"tools/plain.py", "def other():\n    return late_func()\n\n\n"
+                             "def start():\n    return 5\n"}},
+         NULL,
+         FULL},
+        {"edited files whose edges other files write",
+         {{"svc/square.go", "package svc\n\n// Square has a method in another file.\n"
+                            "type Square struct{ side int }\n\n"
+                            "func (s Square) Area() int { return s.side * s.side }\n"},
+          {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\n// Its trait is in late.rs.\n"
+                             "fn main() {\n    late::late_rs();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited caller of a folder index",
+         {{"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
+                         "import { entry } from '@bench/kit';\n"
+                         "export function app(): number {\n"
+                         "  // edited\n  return lateTs() + inLib() + entry();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"renamed note", {{0}}, "mv docs/late.md docs/moved.md", REPAIR},
+        {"renamed code", {{0}}, "mv tools/late_mod.py tools/moved_mod.py", REPAIR},
+        {"renamed folder", {{0}}, "mv docs/api docs/api2", REPAIR},
+        {"deleted note", {{"docs/moved.md", NULL}}, NULL, REPAIR},
+        {"deleted Python file", {{"tools/again.py", NULL}}, NULL, REPAIR},
+        {"deleted Python package",
+         {{"tools/kit/__init__.py", NULL}, {"tools/kit/inner.py", NULL}},
+         NULL,
+         REPAIR},
+        {"deleted TypeScript files",
+         {{"web/late.ts", NULL}, {"web/lib/index.ts", NULL}, {"web/kit/src/entry.ts", NULL}},
+         NULL,
+         REPAIR},
+        {"deleted Go method", {{"svc/square_name.go", NULL}}, NULL, REPAIR},
+        {"deleted C files", {{"c/late.h", NULL}, {"c/late.c", NULL}}, NULL, REPAIR},
+        {"deleted Rust module", {{"rs/src/late.rs", NULL}}, NULL, REPAIR},
+        {"new root file", {{"CHANGES.md", "# Changes\n\nSee docs/links.md.\n"}}, NULL, REPAIR},
+        {"Java file, bound by its package",
+         {{"java/a/One.java", "package a;\n\nclass One {\n  int one() { return 1; }\n}\n"}},
+         NULL,
+         FULL},
+        {"settings file", {{"web/lib/package.json", "{\"name\": \"late\"}\n"}}, NULL, FULL},
+        {"folder that takes the name of a file",
+         {{"tools/run/part.py", "def part():\n    return 6\n"}},
+         NULL,
+         FULL},
+    };
+    enum { STEPS = sizeof(steps) / sizeof(steps[0]) };
+    int routes[STEPS], differences[STEPS];
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
+    /* Enough files for the parallel passes, as in a real repository: a repair
+     * always runs those, and the sequential ones name some strategies
+     * differently. */
+    for (int i = 0; i < 80; i++) {
+        char rel[64], text[128];
+        snprintf(rel, sizeof(rel), "fill/filler%d.py", i);
+        snprintf(text, sizeof(text), "def filler_body%d():\n    return %d\n", i, i);
+        const char *const file[][2] = {{rel, text}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+    }
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m base"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    for (int i = 0; i < STEPS; i++) {
+        ASSERT_EQ(steps[i].git ? commit_git(&f, steps[i].git) : tree_write(&f, steps[i].files, 4),
+                  0);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        ASSERT_EQ(commit_git(&f, "commit -m step"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        printf("  step %s: route %d\n", steps[i].name, routes[i]);
+        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        printf("  step %s: differences %d\n", steps[i].name, differences[i]);
+        if (differences[i] != 0) { /* judge the next step alone */
+            cbm_unlink(f.db);
+            cbm_remove_db_sidecars(f.db);
+            ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+        }
+    }
+    th_rmtree(f.root);
+    for (int i = 0; i < STEPS; i++) {
+        ASSERT_EQ(differences[i], 0);
+        ASSERT_EQ(routes[i], steps[i].route);
+    }
+    PASS();
+}
+
 static void during_commit(void *data) {
     (void)commit_git(data, "commit --allow-empty -m during");
 }
@@ -40687,6 +40895,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_of_markdown_repairs);
     RUN_TEST(pipeline_commit_of_code_repairs);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
+    RUN_TEST(pipeline_new_files_repair);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);

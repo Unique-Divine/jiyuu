@@ -22,6 +22,9 @@ mod ansible;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closure_names.rs"]
+mod closure_names;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;

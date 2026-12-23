@@ -371,6 +371,10 @@ typedef struct {
     CBMHashTable *dir_module_qns; /* Module QNs of Java/Go files: their package dirs */
 } cbm_stem_marks_t;
 
+void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+                                     const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                     int file_count);
+
 void cbm_stem_marks_init(cbm_stem_marks_t *m, const char *project, const cbm_file_info_t *files,
                          int file_count);
 void cbm_stem_marks_free(cbm_stem_marks_t *m);

@@ -105,6 +105,15 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
     cbm_delta_saved_edge_t *items = NULL;
     int count = 0;
     int cap = 0;
+    /* The query leaves out the sources of its own chunk only. A source in
+     * another chunk is read again too, so its old edge must not come back. */
+    CBMHashTable *purged = cbm_ht_create((size_t)path_count * 2);
+    if (!purged) {
+        return CBM_NOT_FOUND;
+    }
+    for (int i = 0; i < path_count; i++) {
+        cbm_ht_set(purged, paths[i], (void *)paths[i]);
+    }
     for (int off = 0; off < path_count; off += DELTA_IN_CHUNK) {
         int chunk = path_count - off;
         if (chunk > DELTA_IN_CHUNK) {
@@ -117,7 +126,8 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                          /* CROSS JOIN pins nodes-first: the planner otherwise walks
                           * EVERY project edge through the url_path index prefix
                           * (measured 14.6s vs 4ms at kernel scale). */
-                         "SELECT src.qualified_name, tgt.qualified_name, e.type, e.properties"
+                         "SELECT src.qualified_name, tgt.qualified_name, e.type, e.properties,"
+                         " src.file_path"
                          " FROM nodes tgt"
                          " CROSS JOIN edges e ON e.target_id = tgt.id"
                          " CROSS JOIN nodes src ON e.source_id = src.id"
@@ -127,11 +137,13 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                          ph, ph);
         if (n < 0 || (size_t)n >= sizeof(sql)) {
             cbm_delta_free_snapshot(items, count);
+            cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
         sqlite3_stmt *stmt = NULL;
         if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
             cbm_delta_free_snapshot(items, count);
+            cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
         sqlite3_bind_text(stmt, 1, project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
@@ -147,7 +159,8 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
              * run recomputes them whole (envjoin.rs) */
             bool joined = type && strcmp(type, CBM_ENVJOIN_EDGE_TYPE) == 0 && eprops &&
                           strstr(eprops, "\"strategy\":\"env_read\"");
-            if (delta_edge_type_is_recomputed(type) || joined) {
+            const char *source = (const char *)sqlite3_column_text(stmt, 4);
+            if (delta_edge_type_is_recomputed(type) || joined || cbm_ht_get(purged, source)) {
                 continue;
             }
             if (count >= cap) {
@@ -156,6 +169,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                 if (!grown) {
                     sqlite3_finalize(stmt);
                     cbm_delta_free_snapshot(items, count);
+                    cbm_ht_free(purged);
                     return CBM_NOT_FOUND;
                 }
                 items = grown;
@@ -176,6 +190,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                 free(e->props);
                 sqlite3_finalize(stmt);
                 cbm_delta_free_snapshot(items, count);
+                cbm_ht_free(purged);
                 return CBM_NOT_FOUND;
             }
             count++;
@@ -183,9 +198,11 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
         sqlite3_finalize(stmt);
         if (step_rc != SQLITE_DONE) {
             cbm_delta_free_snapshot(items, count);
+            cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
     }
+    cbm_ht_free(purged);
     *out = items;
     *out_count = count;
     return 0;
@@ -1153,6 +1170,14 @@ int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_
                                "UPDATE edges SET properties = ?2"
                                " WHERE project = ?1 AND type = 'HAS_BRANCH'",
                                branch_edge, DELTA_BIND_2) &&
+              delta_exec_texts(db,
+                               "INSERT OR IGNORE INTO edges (project, source_id, target_id, type,"
+                               " properties) SELECT ?1, top.id, n.id, CASE n.label"
+                               " WHEN 'File' THEN 'CONTAINS_FILE' ELSE 'CONTAINS_FOLDER' END, '{}'"
+                               " FROM nodes top CROSS JOIN nodes n WHERE top.project = ?1"
+                               " AND top.label = 'Branch' AND n.project = ?1"
+                               " AND n.label IN ('File', 'Folder') AND instr(n.file_path, '/') = 0",
+                               &project, DELTA_BIND_1) &&
               delta_exec_texts(db,
                                "DELETE FROM edges WHERE project = ?1"
                                " AND type = 'FILE_CHANGES_WITH'",
