@@ -574,15 +574,6 @@ GIT_SRCS = src/git/git_context.c
 # UI module (graph visualization)
 UI_SRCS = \
     src/ui/http_server.c \
-    src/ui/http_handlers_atlas.c \
-    src/ui/http_handlers_source.c \
-    src/ui/atlas_repository.c \
-    src/ui/atlas_api.c \
-    src/ui/atlas_flows.c \
-    src/ui/atlas_handout.c \
-    src/ui/atlas_why.c \
-    src/ui/atlas_metrics.c \
-    src/ui/atlas_impact.c \
     src/ui/embedded_stub.c
 
 # mimalloc (vendored, global allocator override)

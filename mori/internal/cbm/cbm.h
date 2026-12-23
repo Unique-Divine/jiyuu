@@ -1317,6 +1317,10 @@ CBMFileResult *cbm_result_alloc(void);
 /* Release a composite result's per-unit results (the owner of that array). */
 void cbm_result_release_owned(CBMFileResult *result);
 
+// The smallest node of the cached tree that covers a 0-based source row. A
+// null node when there is no tree. For atlas_why.rs.
+TSNode cbm_ffi_result_node_at_row(const CBMFileResult *result, uint32_t row);
+
 // Free only the cached tree from a result (caller retained it for reuse).
 void cbm_free_tree(CBMFileResult *result);
 

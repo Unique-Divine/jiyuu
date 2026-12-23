@@ -1276,38 +1276,6 @@ static void handle_project_health(ui_response_t *c, const cbm_http_req_t *req,
     }
 }
 
-/* ── CBM Atlas data services (tree, symbol, flows) ────────────── */
-
-/* Open the query store for ?project=... or reply with the right error.
- * Returns NULL after replying. */
-cbm_store_t *atlas_open_project(ui_response_t *c, const cbm_http_req_t *req, char *project,
-                                size_t project_cap) {
-    if (!cbm_ui_http_query_param(req->query, "project", project, (int)project_cap) ||
-        project[0] == '\0') {
-        replyf(c, 400, c->cors_json, "{\"error\":\"missing project parameter\"}");
-        return NULL;
-    }
-    char db_path[1024];
-    db_path_for_project(project, db_path, sizeof(db_path));
-    if (!cbm_file_exists(db_path)) {
-        replyf(c, 404, c->cors_json, "{\"error\":\"project not found\"}");
-        return NULL;
-    }
-    cbm_store_t *store = cbm_store_open_path_query(db_path);
-    if (!store)
-        replyf(c, 500, c->cors_json, "{\"error\":\"cannot open store\"}");
-    return store;
-}
-
-void atlas_reply_json(ui_response_t *c, char *json, int missing_status, const char *missing_body) {
-    if (!json) {
-        replyf(c, missing_status, c->cors_json, "%s", missing_body);
-        return;
-    }
-    replyf(c, 200, c->cors_json, "%s", json);
-    cbm_free(CBM_MEM_CLASS_OTHER, json);
-}
-
 /* ── Handle JSON-RPC request ──────────────────────────────────── */
 
 static yyjson_val *json_unique_member(yyjson_val *object, const char *name) {
@@ -1572,6 +1540,28 @@ extern void mori_ui_xrepo_reply(const char *cache, const char *query, cbm_ui_htt
                                 void *context, const char *headers, int deadline_ms);
 extern void mori_ui_layout_reply(const char *cache, const char *query, cbm_ui_http_reply_fn reply,
                                  void *context, const char *headers, int deadline_ms);
+extern void mori_ui_source_reply(int route, const char *cache, const char *query,
+                                 cbm_ui_http_reply_fn reply, void *context,
+                                 const char *json_headers, const char *html_headers,
+                                 int deadline_ms);
+
+static void handle_source(ui_response_t *c, const cbm_http_req_t *req,
+                          mori_ui_source_route_t route) {
+    const char *cache = cbm_resolve_cache_dir();
+    mori_ui_source_reply(route, cache ? cache : cbm_tmpdir(), req->query, c->send, c->context,
+                         c->cors_json, c->cors_html, c->send_deadline_ms);
+}
+
+/* Graph query routes, served by Rust (src/ui/atlas) and named by path. */
+extern void mori_ui_atlas_reply(const char *route, const char *cache, const char *query,
+                                cbm_ui_http_reply_fn reply, void *context, const char *headers,
+                                int deadline_ms);
+
+static void atlas_reply(ui_response_t *c, const cbm_http_req_t *req, const char *route) {
+    const char *cache = cbm_resolve_cache_dir();
+    mori_ui_atlas_reply(route, cache ? cache : cbm_tmpdir(), req->query, c->send, c->context,
+                        c->cors_json, c->send_deadline_ms);
+}
 
 void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
                               cbm_ui_http_reply_fn reply, void *context) {
@@ -1612,52 +1602,52 @@ void cbm_http_server_dispatch(cbm_http_server_t *srv, const cbm_http_req_t *req,
         return;
     }
     case UI_ROUTE_TREE:
-        handle_atlas_tree(c, req);
+        atlas_reply(c, req, "tree");
         return;
     case UI_ROUTE_SYMBOL_HISTORY:
-        handle_atlas_symbol_history(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_SYMBOL_HISTORY);
         return;
     case UI_ROUTE_WHO:
-        handle_atlas_who(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_WHO);
         return;
     case UI_ROUTE_SYMBOL:
-        handle_atlas_symbol(c, req);
+        atlas_reply(c, req, "symbol");
         return;
     case UI_ROUTE_METRICS:
-        handle_atlas_metrics(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_METRICS);
         return;
     case UI_ROUTE_WHY:
-        handle_atlas_why(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_WHY);
         return;
     case UI_ROUTE_HANDOUT:
-        handle_atlas_handout(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_HANDOUT);
         return;
     case UI_ROUTE_BLAST:
-        handle_atlas_blast(c, req);
+        atlas_reply(c, req, "blast");
         return;
     case UI_ROUTE_BRIDGES:
-        handle_atlas_bridges(c, req);
+        atlas_reply(c, req, "bridges");
         return;
     case UI_ROUTE_SCENT:
-        handle_atlas_scent(c, req);
+        atlas_reply(c, req, "scent");
         return;
     case UI_ROUTE_TRACE:
-        handle_atlas_trace(c, req);
+        atlas_reply(c, req, "trace");
         return;
     case UI_ROUTE_REPOSITORY_MAP:
-        handle_atlas_repository(c, req);
+        atlas_reply(c, req, "repository-map");
         return;
     case UI_ROUTE_IMPACT_ANALYSIS:
-        handle_atlas_impact_analysis(c, req);
+        handle_source(c, req, MORI_UI_SOURCE_IMPACT_ANALYSIS);
         return;
     case UI_ROUTE_IMPACT:
-        handle_atlas_impact(c, req);
+        atlas_reply(c, req, "impact");
         return;
     case UI_ROUTE_FLOWS:
-        handle_atlas_flows(c, req);
+        atlas_reply(c, req, "flows");
         return;
     case UI_ROUTE_FLOW:
-        handle_atlas_flow(c, req);
+        atlas_reply(c, req, "flow");
         return;
     case UI_ROUTE_REPO_INFO:
         handle_repo_info(c, req);
