@@ -12,13 +12,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-extern void mori_semantic_edges(cbm_gbuf_t *graph, cbm_pipeline_t *pipeline, bool doc_only,
-                                int workers);
+extern bool mori_semantic_edges(cbm_gbuf_t *graph, cbm_pipeline_t *pipeline, bool doc_only,
+                                const cbm_semantic_docs_t *docs, int workers);
 
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx) {
-    mori_semantic_edges(ctx->gbuf, ctx->pipeline, ctx->mode == CBM_MODE_FAST,
-                         cbm_default_worker_count(false));
+    (void)mori_semantic_edges(ctx->gbuf, ctx->pipeline, ctx->mode == CBM_MODE_FAST, NULL,
+                              cbm_default_worker_count(false));
     return 0;
+}
+
+bool cbm_pipeline_pass_semantic_docs(cbm_pipeline_ctx_t *ctx, const cbm_semantic_docs_t *docs) {
+    return mori_semantic_edges(ctx->gbuf, ctx->pipeline, true, docs,
+                               cbm_default_worker_count(false));
 }
 
 void cbm_semantic_run_workers(int count, cbm_parallel_fn run, void *data) {

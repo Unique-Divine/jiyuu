@@ -1113,6 +1113,226 @@ int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *fi
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
+static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        sqlite3_bind_text(stmt, i + 1, texts[i], CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    }
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+/* The graph as the similarity and semantic passes read it, with the stored
+ * node ids: every node, and the edges those passes follow. */
+int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf) {
+    sqlite3 *db = cbm_store_get_db(store);
+    sqlite3_stmt *stmt = NULL;
+    if (!db || sqlite3_prepare_v2(db,
+                                  "SELECT id, label, name, qualified_name, file_path, start_line,"
+                                  " end_line, properties FROM nodes WHERE project = ?1 ORDER BY id",
+                                  CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        int64_t id = sqlite3_column_int64(stmt, 0);
+        cbm_gbuf_set_next_id(gbuf, id);
+        if (cbm_gbuf_upsert_node(gbuf, (const char *)sqlite3_column_text(stmt, 1),
+                                 (const char *)sqlite3_column_text(stmt, 2),
+                                 (const char *)sqlite3_column_text(stmt, 3),
+                                 (const char *)sqlite3_column_text(stmt, 4),
+                                 sqlite3_column_int(stmt, 5), sqlite3_column_int(stmt, 6),
+                                 (const char *)sqlite3_column_text(stmt, 7)) != id) {
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE ||
+        sqlite3_prepare_v2(db,
+                           "SELECT source_id, target_id, type FROM edges WHERE project = ?1"
+                           " AND type IN ('CALLS', 'DEFINES', 'MENTIONS') ORDER BY id",
+                           CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        cbm_gbuf_insert_edge(gbuf, sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1),
+                             (const char *)sqlite3_column_text(stmt, 2), "{}");
+    }
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
+}
+
+static bool delta_insert_related_edges(sqlite3 *db, const char *project, const cbm_gbuf_t *gbuf) {
+    static const char *const types[] = {"SIMILAR_TO", "SEMANTICALLY_RELATED"};
+    sqlite3_stmt *stmt = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO edges (project, source_id, target_id, type,"
+                                 " properties) VALUES (?1,?2,?3,?4,?5)",
+                                 CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK;
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        const cbm_gbuf_edge_t **edges = NULL;
+        int count = 0;
+        (void)cbm_gbuf_find_edges_by_type(gbuf, types[t], &edges, &count);
+        for (int i = 0; ok && i < count; i++) {
+            sqlite3_reset(stmt);
+            sqlite3_bind_text(stmt, 1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 2, edges[i]->source_id);
+            sqlite3_bind_int64(stmt, 3, edges[i]->target_id);
+            sqlite3_bind_text(stmt, 4, types[t], CBM_NOT_FOUND, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 5, edges[i]->properties_json, CBM_NOT_FOUND,
+                              DELTA_SQLITE_TRANSIENT);
+            ok = sqlite3_step(stmt) == SQLITE_DONE;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+static bool delta_insert_vectors(sqlite3 *db, const char *project, const cbm_gbuf_t *gbuf) {
+    int nodes = 0;
+    int tokens = 0;
+    const CBMDumpVector *node = cbm_gbuf_vectors(gbuf, &nodes);
+    const CBMDumpTokenVec *token = cbm_gbuf_token_vectors(gbuf, &tokens);
+    sqlite3_stmt *stmt = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO node_vectors (node_id, project, vector)"
+                                 " VALUES (?1,?2,?3)",
+                                 CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK;
+    for (int i = 0; ok && i < nodes; i++) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_int64(stmt, 1, node[i].node_id);
+        sqlite3_bind_text(stmt, 2, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        sqlite3_bind_blob(stmt, 3, node[i].vector, node[i].vector_len, SQLITE_STATIC);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    stmt = NULL;
+    /* idf in thousandths, as in the dump (sqlite_writer.c). */
+    ok = ok && sqlite3_prepare_v2(db,
+                                  "INSERT INTO token_vectors (id, project, token, vector, idf)"
+                                  " VALUES (?1,?2,?3,?4,?5)",
+                                  CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK;
+    for (int i = 0; ok && i < tokens; i++) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_int64(stmt, 1, token[i].id);
+        sqlite3_bind_text(stmt, 2, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, token[i].token, CBM_NOT_FOUND, SQLITE_STATIC);
+        sqlite3_bind_blob(stmt, 4, token[i].vector, token[i].vector_len, SQLITE_STATIC);
+        sqlite3_bind_int64(stmt, 5, (int64_t)(token[i].idf * 1000));
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+/* Replace what the similarity and semantic passes store, as a whole. */
+int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf) {
+    sqlite3 *db = cbm_store_get_db(store);
+    if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    bool ok = sqlite3_exec(db,
+                           "CREATE TABLE IF NOT EXISTS node_vectors (node_id INTEGER PRIMARY KEY,"
+                           " project TEXT NOT NULL, vector BLOB NOT NULL);"
+                           "CREATE TABLE IF NOT EXISTS token_vectors (id INTEGER PRIMARY KEY,"
+                           " project TEXT NOT NULL, token TEXT NOT NULL, vector BLOB NOT NULL,"
+                           " idf INTEGER NOT NULL);",
+                           NULL, NULL, NULL) == SQLITE_OK &&
+              delta_exec_texts(db,
+                               "DELETE FROM edges WHERE project = ?1"
+                               " AND type IN ('SIMILAR_TO', 'SEMANTICALLY_RELATED')",
+                               &project, DELTA_BIND_1) &&
+              delta_exec_texts(db, "DELETE FROM node_vectors WHERE project = ?1", &project,
+                               DELTA_BIND_1) &&
+              delta_exec_texts(db, "DELETE FROM token_vectors WHERE project = ?1", &project,
+                               DELTA_BIND_1) &&
+              delta_insert_related_edges(db, project, gbuf) &&
+              delta_insert_vectors(db, project, gbuf);
+    if (!ok) {
+        cbm_store_rollback(store);
+        return CBM_NOT_FOUND;
+    }
+    return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
+}
+
+int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path,
+                           bool *stored) {
+    sqlite3 *db = cbm_store_get_db(store);
+    sqlite3_stmt *stmt = NULL;
+    /* Function, Method, and DEFINITION_LABELS of semantic_edges/docs.rs */
+    if (!db || sqlite3_prepare_v2(db,
+                                  "SELECT COALESCE(MAX(label = 'File'), 0), COALESCE(MAX(label IN"
+                                  " ('Function','Method','Class','Struct','Interface','Enum',"
+                                  "'Type','Trait','Field','Variable','Constant','Macro')), 0)"
+                                  " FROM nodes WHERE project = ?1 AND file_path = ?2",
+                                  CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, DELTA_BIND_2, path, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    int defines = CBM_NOT_FOUND;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        *stored = sqlite3_column_int(stmt, 0) != 0;
+        defines = sqlite3_column_int(stmt, 1);
+    }
+    sqlite3_finalize(stmt);
+    return defines;
+}
+
+int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
+                                   const char *const *paths, int path_count,
+                                   const cbm_doc_candidate_t *rows, int row_count) {
+    sqlite3 *db = cbm_store_get_db(store);
+    if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    bool ok = delta_exec_texts(db,
+                               "DELETE FROM doc_link_candidates WHERE project = ?1 AND section_qn"
+                               " NOT IN (SELECT qualified_name FROM nodes WHERE project = ?1)",
+                               &project, DELTA_BIND_1);
+    for (int i = 0; ok && i < path_count; i++) {
+        const char *texts[] = {project, paths[i]};
+        ok = delta_exec_texts(db,
+                              "DELETE FROM doc_link_candidates WHERE project = ?1 AND section_qn IN"
+                              " (SELECT qualified_name FROM nodes WHERE project = ?1"
+                              " AND file_path = ?2)",
+                              texts, DELTA_BIND_2);
+    }
+    sqlite3_stmt *stmt = NULL;
+    ok = ok && sqlite3_prepare_v2(db,
+                                  "INSERT INTO doc_link_candidates (project, section_qn,"
+                                  " target_qn, rank, score, p, evidence)"
+                                  " VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                                  CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK;
+    for (int i = 0; ok && i < row_count; i++) {
+        if (!rows[i].section_qn || !rows[i].target_qn) {
+            continue;
+        }
+        sqlite3_reset(stmt);
+        sqlite3_bind_text(stmt, 1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, rows[i].section_qn, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, rows[i].target_qn, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 4, rows[i].rank);
+        sqlite3_bind_double(stmt, 5, rows[i].score);
+        sqlite3_bind_double(stmt, 6, rows[i].p);
+        sqlite3_bind_text(stmt, 7, rows[i].evidence ? rows[i].evidence : "", CBM_NOT_FOUND,
+                          DELTA_SQLITE_TRANSIENT);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    if (!ok) {
+        cbm_store_rollback(store);
+        return CBM_NOT_FOUND;
+    }
+    return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
+}
+
 typedef struct {
     sqlite3_stmt *stmt;
     const char *project;
@@ -1141,19 +1361,6 @@ static void delta_write_coupling(const cbm_gbuf_edge_t *edge, void *userdata) {
 }
 
 /* Run one statement that binds `count` texts from ?1. */
-static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        return false;
-    }
-    for (int i = 0; i < count; i++) {
-        sqlite3_bind_text(stmt, i + 1, texts[i], CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
-    }
-    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
-    return ok;
-}
-
 int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
                         const char *branch_name, const char *branch_qn, const char *branch_props) {
     sqlite3 *db = cbm_store_get_db(store);

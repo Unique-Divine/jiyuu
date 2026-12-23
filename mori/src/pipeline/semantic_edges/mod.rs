@@ -205,11 +205,19 @@ unsafe extern "C" fn mori_semantic_edges(
     graph: *mut c_void,
     pipeline: *mut c_void,
     doc_only: bool,
+    docs: Option<&docs::Changed>,
     workers: c_int,
-) {
+) -> bool {
     // SAFETY: pipeline is the live pipeline from the entry point's context.
     if doc_only && !unsafe { cbm_pipeline_doc_candidates_enabled(pipeline) } {
-        return;
+        return false;
+    }
+    // SAFETY: native callers lend the path rows for the duration of this pass.
+    let scope = docs.map_or(docs::Scope::All, |docs| unsafe {
+        docs.scope(&Graph(graph))
+    });
+    if scope.is_empty() {
+        return true;
     }
     unsafe {
         let doc_only = if doc_only { c"true" } else { c"false" };
@@ -245,7 +253,7 @@ unsafe extern "C" fn mori_semantic_edges(
         Buffer::from_fn(count, |i| Function::new(nodes[i]))
     else {
         log_done(0);
-        return;
+        return matches!(scope, docs::Scope::Files(_));
     };
     profile_end(c"1a_scan_seq", start, count);
 
@@ -265,7 +273,7 @@ unsafe extern "C" fn mori_semantic_edges(
     log_count(c"pass.semantic.collected", c"functions", count, &[]);
     if count < 2 {
         log_done(0);
-        return;
+        return matches!(scope, docs::Scope::Files(_));
     }
     mem_mark(c"1b_decode_build");
 
@@ -331,7 +339,9 @@ unsafe extern "C" fn mori_semantic_edges(
         score::score(&graph, &functions, &config, workers)
     };
 
-    docs::publish(&graph, pipeline, &functions, &nodes, &corpus, workers);
+    docs::publish(
+        &graph, pipeline, &functions, &nodes, &corpus, &scope, workers,
+    );
     let start = profile_start();
     log_done(edges);
     drop(all_tokens);
@@ -339,4 +349,5 @@ unsafe extern "C" fn mori_semantic_edges(
     drop(pools);
     drop(corpus);
     profile_end(c"7_cleanup", start, 0);
+    matches!(scope, docs::Scope::Files(_))
 }

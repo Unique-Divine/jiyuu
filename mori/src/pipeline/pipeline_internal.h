@@ -1681,6 +1681,20 @@ int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
+/* The files that a repair read again (paths[0..changed_count)) or removed (up
+ * to path_count); stored[i] tells if the index held paths[i] before. */
+typedef struct {
+    const char *const *paths;
+    const bool *stored;
+    int changed_count;
+    int path_count;
+} cbm_semantic_docs_t;
+
+/* Document candidates after a repair that left every definition alone: scores
+ * only the sections of the changed files. False if the number of files moved
+ * the word cutoff, and the rows are those of all sections. */
+bool cbm_pipeline_pass_semantic_docs(cbm_pipeline_ctx_t *ctx, const cbm_semantic_docs_t *docs);
+
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
  * Propagates per-function loop_depth along CALLS edges into a transitive
  * worst-case nested-loop estimate (transitive_loop_depth) and flags call-graph
@@ -2128,9 +2142,8 @@ typedef struct {
     const cbm_doc_candidate_t *doc_candidates;
     int doc_candidate_count;
     /* True when the staging store already holds this generation's
-     * candidates: the delta clone keeps the previous generation's rows (its
-     * proxy buffer has no section text or function tokens to recompute
-     * them); a row whose node is gone resolves to nothing when read. */
+     * candidates: a repair that touched no definition keeps the rows of
+     * every unchanged section (cbm_delta_merge_doc_candidates). */
     bool doc_candidates_in_place;
 } cbm_pipeline_generation_t;
 
@@ -2254,6 +2267,21 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
 /* Load every File node into `files` under its database id, without the
  * properties the Git history pass writes. 0 on success. */
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
+
+/* Load the staged graph into `gbuf` for the similarity and semantic passes,
+ * and write back the edges and vectors they made. 0 on success. */
+int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
+int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf);
+
+/* 1 if the file holds a node that the semantic passes weigh words from, 0 if
+ * not, -1 on an error. *stored: the index has the file. */
+int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path, bool *stored);
+
+/* Replace the document candidates of the sections in `paths`, and drop those
+ * of sections that are gone. 0 on success. */
+int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
+                                   const char *const *paths, int path_count,
+                                   const cbm_doc_candidate_t *rows, int row_count);
 
 /* Write the Git layer: the File properties and FILE_CHANGES_WITH edges of
  * `files`, and the Branch node with its HAS_BRANCH edge. 0 on success. */

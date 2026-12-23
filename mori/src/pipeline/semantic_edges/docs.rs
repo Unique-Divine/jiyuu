@@ -668,6 +668,72 @@ impl Candidate {
     }
 }
 
+/// The files that a repair read again or removed (`cbm_semantic_docs_t`).
+#[repr(C)]
+pub(super) struct Changed {
+    paths: *const *const c_char,
+    stored: *const bool,
+    changed: c_int,
+    count: c_int,
+}
+
+/// The sections to score.
+pub(super) enum Scope<'a> {
+    All,
+    Files(HashSet<&'a [u8]>),
+}
+
+impl Scope<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Files(paths) if paths.is_empty())
+    }
+}
+
+impl Changed {
+    /// The changed files that hold sections, or all if the number of code
+    /// files moves the document frequency at which a word stops to be a key.
+    ///
+    /// # Safety
+    /// The rows hold `count` live C strings and flags.
+    pub(super) unsafe fn scope(&self, graph: &Graph) -> Scope<'_> {
+        let mut now = HashSet::new();
+        for node in graph.nodes(c"File") {
+            let path = path_bytes(node.path());
+            if !path.is_empty() && !test_path(path) {
+                now.insert(path);
+            }
+        }
+        let mut before = now.len();
+        let mut paths = HashSet::new();
+        for i in 0..self.count as usize {
+            // SAFETY: guaranteed by the caller.
+            let (path, stored) = unsafe {
+                (
+                    CStr::from_ptr(*self.paths.add(i)).to_bytes(),
+                    *self.stored.add(i),
+                )
+            };
+            let changed = i < self.changed as usize;
+            if changed {
+                paths.insert(path);
+            }
+            if !test_path(path) {
+                before += usize::from(!changed && stored);
+                before -= usize::from(changed && !stored && now.contains(path));
+            }
+        }
+        if key_df(before) != key_df(now.len()) {
+            return Scope::All;
+        }
+        let documents: HashSet<_> = graph
+            .nodes(c"Section")
+            .map(|node| path_bytes(node.path()))
+            .collect();
+        paths.retain(|path| documents.contains(path));
+        Scope::Files(paths)
+    }
+}
+
 struct DocIndex<'a, 'graph> {
     corpus: &'a Corpus,
     files: &'a [File<'graph>],
@@ -980,6 +1046,7 @@ pub(super) fn publish(
     functions: &[Function<'_>],
     nodes: &[NodeRef<'_>],
     corpus: &Corpus,
+    scope: &Scope,
     workers: c_int,
 ) {
     if !unsafe { cbm_pipeline_doc_candidates_enabled(pipeline) } {
@@ -1010,6 +1077,10 @@ pub(super) fn publish(
         return;
     };
     let mut sections = sections(graph, docs, &files);
+    if let Scope::Files(paths) = scope {
+        sections
+            .retain(|section| paths.contains(path_bytes(section.node.path())));
+    }
     let count = corpus.count() as usize;
     let Some(function_postings) =
         Postings::new(count, functions.iter().map(Function::terms))

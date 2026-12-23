@@ -9824,7 +9824,7 @@ TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
 }
 
 TEST(pipeline_closure_patch_callback_order) {
-    static const char order[] = "IDBEAPMRGCS";
+    static const char order[] = "IDBEAPMRGVCS";
     char trace[sizeof(order)];
     ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(0, 0, trace));
     ASSERT_STR_EQ(trace, order);
@@ -38288,11 +38288,10 @@ static int commit_index(const commit_fixture_t *f, const char *db, cbm_increment
 }
 
 /* Rows of `rows` that only one of two indexes has. Prints the first ones. */
-static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const char *lacks,
-                         const char *skip_type) {
+static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const char *lacks) {
     char left[1024], right[1024], sql[2200];
-    snprintf(left, sizeof(left), rows, has, has, has, skip_type);
-    snprintf(right, sizeof(right), rows, lacks, lacks, lacks, skip_type);
+    snprintf(left, sizeof(left), rows, has, has, has);
+    snprintf(right, sizeof(right), rows, lacks, lacks, lacks);
     snprintf(sql, sizeof(sql), "%s EXCEPT %s", left, right);
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
@@ -38317,16 +38316,21 @@ static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const c
     "ORDER BY key, value))"
 
 /* Rows that differ between the updated index and a full build of the tree as
- * it is now, over every node and edge with all properties, except edges of
- * `skip_type`; -1 on an error. */
-static int commit_graph_differences(const commit_fixture_t *f, const char *skip_type) {
+ * it is now, over every node and edge with all properties, the vectors, and the
+ * document candidates; -1 on an error. */
+static int commit_graph_differences(const commit_fixture_t *f) {
     static const char *const rows[] = {
         "SELECT printf('%%s|%%s|%%s|%%s|%%d|%%d|%%s', label, name, qualified_name, file_path, "
         "start_line, end_line, " COMMIT_PROPS("n") ") FROM %s.nodes n",
         "SELECT printf('%%s|%%s|%%s|%%s', s.qualified_name, e.type, "
         "t.qualified_name, " COMMIT_PROPS(
             "e") ") FROM %s.edges e JOIN %s.nodes s ON s.id = e.source_id "
-                 "JOIN %s.nodes t ON t.id = e.target_id WHERE e.type <> '%s'",
+                 "JOIN %s.nodes t ON t.id = e.target_id",
+        "SELECT printf('%%s|%%s', n.qualified_name, hex(v.vector)) FROM %s.node_vectors v "
+        "LEFT JOIN %s.nodes n ON n.id = v.node_id",
+        "SELECT printf('%%s|%%d|%%s', token, idf, hex(vector)) FROM %s.token_vectors",
+        "SELECT printf('%%s|%%s|%%d|%%s', section_qn, target_qn, rank, evidence) "
+        "FROM %s.doc_link_candidates",
     };
     cbm_unlink(f->full_db);
     cbm_remove_db_sidecars(f->full_db);
@@ -38342,8 +38346,8 @@ static int commit_graph_differences(const commit_fixture_t *f, const char *skip_
         sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK) {
         total = 0;
         for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]) && total >= 0; i++) {
-            int stale = graph_only_in(db, rows[i], "updated", "rebuilt", skip_type);
-            int missing = graph_only_in(db, rows[i], "rebuilt", "updated", skip_type);
+            int stale = graph_only_in(db, rows[i], "updated", "rebuilt");
+            int missing = graph_only_in(db, rows[i], "rebuilt", "updated");
             total = stale < 0 || missing < 0 ? -1 : total + stale + missing;
         }
     }
@@ -38404,7 +38408,7 @@ TEST(pipeline_commit_without_file_change_repairs) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         printf("  %s\n", moves[i]);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
     }
@@ -38413,9 +38417,7 @@ TEST(pipeline_commit_without_file_change_repairs) {
 }
 
 /* Edits that keep every signature. The last ones change what a function calls,
- * and one body of a near-duplicate pair.
- * shortcut: SEMANTICALLY_RELATED is not compared. Its scores come from the
- * words of the whole project, and a repair scores only the files it read. */
+ * and one body of a near-duplicate pair. */
 TEST(pipeline_commit_of_code_repairs) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -38449,7 +38451,7 @@ TEST(pipeline_commit_of_code_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
-        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
     th_rmtree(f.root);
@@ -38481,15 +38483,14 @@ TEST(pipeline_commit_of_markdown_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
     }
     th_rmtree(f.root);
     PASS();
 }
 
 /* Files that come and go. Each step is one commit on top of the last, and the
- * base tree already names most of what arrives later.
- * shortcut: SEMANTICALLY_RELATED is not compared, as above. */
+ * base tree already names most of what arrives later. */
 typedef struct {
     const char *name;
     const char *files[4][2]; /* path and text; no text deletes the file */
@@ -38679,7 +38680,7 @@ TEST(pipeline_new_files_repair) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
         printf("  step %s: route %d\n", steps[i].name, routes[i]);
-        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        differences[i] = commit_graph_differences(&f);
         printf("  step %s: differences %d\n", steps[i].name, differences[i]);
         if (differences[i] != 0) { /* judge the next step alone */
             cbm_unlink(f.db);
@@ -38726,14 +38727,13 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
         const char *name;
         cbm_pipeline_test_hook_fn during;
         bool undo; /* the file is back to its old text before the next run */
-        const char *skip_type;
     } moves[] = {
-        {"commit", during_commit, false, ""},
-        {"note", during_note, false, ""},
-        {"note, undone", during_note, true, ""},
-        {"new note", during_new_note, false, ""},
-        {"removed note", during_removed_note, false, ""},
-        {"code", during_code, false, "SEMANTICALLY_RELATED"},
+        {"commit", during_commit, false},
+        {"note", during_note, false},
+        {"note, undone", during_note, true},
+        {"new note", during_new_note, false},
+        {"removed note", during_removed_note, false},
+        {"code", during_code, false},
     };
     enum { MOVES = sizeof(moves) / sizeof(moves[0]) };
     int raced[2 * MOVES], next[2 * MOVES], noop[2 * MOVES], differences[2 * MOVES];
@@ -38755,7 +38755,7 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
             ASSERT_EQ(commit_git(&f, "checkout docs/guide.md"), 0);
         }
         next[i] = commit_index(&f, f.db, NULL);
-        differences[i] = commit_graph_differences(&f, moves[move].skip_type);
+        differences[i] = commit_graph_differences(&f);
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         noop[i] = (int)route;

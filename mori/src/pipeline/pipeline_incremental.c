@@ -5038,6 +5038,9 @@ typedef struct {
     closure_resolve_t cr;
     bool cr_arena_live;
     const char **purge_paths;
+    bool *purge_stored;         /* the index held purge_paths[i] */
+    bool purged_definitions;    /* a purged file held a definition */
+    bool doc_candidates_merged; /* the staged rows are complete */
     int purge_count;
     cbm_coverage_row_t *cov;
     cbm_stem_marks_t stem_marks;
@@ -5216,6 +5219,18 @@ static bool closure_build_purge_paths(void *data) {
 static bool closure_snapshot_inbound(void *data) {
     closure_run_t *run = data;
     cbm_clock_gettime(CLOCK_MONOTONIC, &run->snapshot_start);
+    run->purge_stored = calloc((size_t)run->purge_count + SKIP_ONE, sizeof(*run->purge_stored));
+    if (!run->purge_stored) {
+        return false;
+    }
+    for (int i = 0; i < run->changed_count + run->deleted_count; i++) {
+        int defines = cbm_delta_file_defines(run->staging, run->project, run->purge_paths[i],
+                                             &run->purge_stored[i]);
+        if (defines < 0) {
+            return false;
+        }
+        run->purged_definitions = run->purged_definitions || defines;
+    }
     return cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths,
                                       run->purge_count, &run->snapshot, &run->snapshot_count) == 0;
 }
@@ -5746,6 +5761,7 @@ typedef struct {
     int (*prune_image)(void *);
     int (*prune_route)(void *);
     int (*refresh_git)(void *);
+    int (*relatedness)(void *);
     int (*complexity)(void *);
     int (*importance)(void *);
 } closure_patch_ops_t;
@@ -5854,6 +5870,65 @@ static int closure_patch_git(void *data) {
     return closure_patch_result(run, 'G', rc);
 }
 
+/* One definition changes the word weights, and with them the vectors, scores,
+ * and document candidates of all others, so a repair that touched one runs
+ * these passes again over the whole staged graph. The stored properties hold
+ * all they read. Without one, only the changed documents need new candidates. */
+static int closure_patch_relatedness(void *data) {
+    closure_run_t *run = data;
+    struct timespec started;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
+    int defines = run->purged_definitions;
+    for (int i = 0; i < run->changed_count && defines == 0; i++) {
+        bool stored = false;
+        defines = cbm_delta_file_defines(run->staging, run->project, run->purge_paths[i], &stored);
+    }
+    cbm_pipeline_ctx_t ctx = {
+        .project_name = run->project,
+        .repo_path = cbm_pipeline_repo_path(run->pipeline),
+        .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
+        .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
+        .pipeline = run->pipeline,
+        .mode = cbm_pipeline_get_mode(run->pipeline),
+    };
+    int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
+                                      : CBM_NOT_FOUND;
+    if (rc == 0 && defines) {
+        if (ctx.mode != CBM_MODE_FAST) {
+            rc = cbm_pipeline_pass_similarity(&ctx);
+        }
+        if (rc == 0) { /* does nothing in FAST mode without candidates */
+            rc = cbm_pipeline_pass_semantic_edges(&ctx);
+        }
+        if (rc == 0) {
+            rc = cbm_delta_write_related(run->staging, run->project, ctx.gbuf);
+        }
+    } else if (rc == 0) {
+        const cbm_semantic_docs_t docs = {
+            .paths = run->purge_paths,
+            .stored = run->purge_stored,
+            .changed_count = run->changed_count,
+            .path_count = run->changed_count + run->deleted_count,
+        };
+        run->doc_candidates_merged = cbm_pipeline_pass_semantic_docs(&ctx, &docs);
+        if (run->doc_candidates_merged) {
+            int count = 0;
+            const cbm_doc_candidate_t *rows = cbm_pipeline_doc_candidates(run->pipeline, &count);
+            rc = cbm_delta_merge_doc_candidates(run->staging, run->project, run->purge_paths,
+                                                run->changed_count, rows, count);
+        }
+    }
+    cbm_gbuf_free(ctx.gbuf);
+    if (rc != 0) {
+        cbm_log_error("delta.err", "phase", "relatedness");
+    } else {
+        cbm_log_info("pass.timing", "pass", "delta_relatedness", "scope",
+                     defines ? "all" : "documents", "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(started)));
+    }
+    return closure_patch_result(run, 'V', rc);
+}
+
 /* After patching and restoring inbound edges, scoring sees the complete graph. */
 static int closure_patch_complexity(void *data) {
     closure_run_t *run = data;
@@ -5915,6 +5990,7 @@ TRACE_PATCH(prune_process, 'P')
 TRACE_PATCH(prune_image, 'M')
 TRACE_PATCH(prune_route, 'R')
 TRACE_PATCH(refresh_git, 'G')
+TRACE_PATCH(relatedness, 'V')
 TRACE_PATCH(complexity, 'C')
 TRACE_PATCH(importance, 'S')
 #undef TRACE_PATCH
@@ -5930,6 +6006,7 @@ bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trac
         .prune_image = trace_patch_prune_image,
         .prune_route = trace_patch_prune_route,
         .refresh_git = trace_patch_refresh_git,
+        .relatedness = trace_patch_relatedness,
         .complexity = trace_patch_complexity,
         .importance = trace_patch_importance,
     };
@@ -5950,6 +6027,7 @@ static bool closure_execute_patch(closure_run_t *run) {
         .prune_image = closure_patch_prune_image,
         .prune_route = closure_patch_prune_route,
         .refresh_git = closure_patch_git,
+        .relatedness = closure_patch_relatedness,
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };
@@ -6027,6 +6105,9 @@ static int closure_execute_publish(closure_run_t *run) {
     cbm_closure_coverage_result_t payload;
     closure_coverage_build_rust(&coverage, run->cov, capacity, available, &payload);
 
+    int candidate_count = 0;
+    const cbm_doc_candidate_t *candidates =
+        cbm_pipeline_doc_candidates(run->pipeline, &candidate_count);
     cbm_pipeline_generation_t generation = {
         .gbuf = NULL,
         .final_db_path = run->db_path,
@@ -6051,9 +6132,9 @@ static int closure_execute_publish(closure_run_t *run) {
         .doc_link_rows = run->doc_rows,
         .doc_link_row_count = run->doc_row_count,
         .doc_links_failed = run->doc_failed,
-        /* The clone keeps the previous rows; with doc_candidates off they
-         * are replaced by none, so turning it off leaves no stale rows. */
-        .doc_candidates_in_place = cbm_pipeline_doc_candidates_enabled(run->pipeline),
+        .doc_candidates = candidates,
+        .doc_candidate_count = candidate_count,
+        .doc_candidates_in_place = run->doc_candidates_merged,
     };
     const closure_publish_t publish = {
         .purge_paths = run->purge_paths,
@@ -6116,6 +6197,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
     }
     free(run->cov);
     free(run->purge_paths);
+    free(run->purge_stored);
     if (run->registry) {
         cbm_registry_free(run->registry);
     }
