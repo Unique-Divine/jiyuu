@@ -1,4 +1,4 @@
-//! What the daemon, the automatic index, the watcher and the C tests call.
+//! What the daemon, the automatic index and the C tests call.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{self, AssertUnwindSafe};
@@ -178,7 +178,7 @@ unsafe extern "C" fn cbm_mcp_index_run_supervised_path_for_server(
     })
 }
 
-/// As above, for the watcher, which has no server.
+/// As above, without a server.
 ///
 /// # Safety
 /// `root` is NULL or a terminated string.

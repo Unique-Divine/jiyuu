@@ -22,8 +22,8 @@ use native::{ERROR_CAPACITY, Host, Level, Pipeline, Policy, log};
 /// The reply names every project that shares a root.
 const OWNERS_CAPACITY: usize = 4096;
 /// Levels of objects and arrays in the arguments, with the argument object as
-/// the first. The daemon reads them with a parser that stops at this depth,
-/// and a request thread has a stack of 256 KiB.
+/// the first. No argument of this tool has more than three. A request thread
+/// has a stack of 256 KiB, and code that recurses on the depth overflows it.
 const MAX_DEPTH: usize = 127;
 
 const NO_NAME: &CStr = c"could not resolve index project name";
