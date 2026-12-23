@@ -175,7 +175,7 @@ echo "--- B. HTTP server binding check ---"
 HTTP_TRANSPORT="$ROOT/src/ui/http_transport.rs"
 HTTP_SERVER="$ROOT/src/ui/http_server.rs"
 shopt -s nullglob
-HTTP_HANDLERS=("$ROOT"/src/ui/server_*.rs)
+HTTP_HANDLERS=("$ROOT"/src/ui/*.rs)
 shopt -u nullglob
 for f in "$HTTP_TRANSPORT" "$HTTP_SERVER"; do
     if [[ ! -f "$f" ]]; then
