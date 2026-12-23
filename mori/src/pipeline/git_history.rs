@@ -454,31 +454,28 @@ unsafe extern "C" fn mori_pipeline_githistory_apply(
             if node.is_null() {
                 continue;
             }
-            let path = CStr::from_ptr(row.path.as_ptr().cast()).to_bytes();
-            let base_start = path
-                .iter()
-                .rposition(|&byte| byte == b'/')
-                .map_or(0, |slash| slash + 1);
-            let extension = path[base_start..]
-                .iter()
-                .rposition(|&byte| byte == b'.')
-                .map_or(c"".as_ptr(), |dot| {
-                    row.path.as_ptr().add(base_start + dot).cast()
-                });
-            let mut escaped = [0; 64];
-            cbm_json_escape(
-                escaped.as_mut_ptr(),
-                escaped.len() as c_int,
-                extension,
+            // Keep what other passes marked, such as `declares_build`.
+            let old = (*node).properties_json;
+            let old = if old.is_null() {
+                c"{}"
+            } else {
+                CStr::from_ptr(old)
+            };
+            let Some(head) = old.to_bytes().strip_suffix(b"}") else {
+                continue;
+            };
+            let mut props = head.to_vec();
+            if head.len() > 1 {
+                props.push(b',');
+            }
+            props.extend_from_slice(
+                format!(
+                    "\"last_modified\":{},\"change_count\":{}}}",
+                    row.last_modified, row.change_count
+                )
+                .as_bytes(),
             );
-            let mut props = [0; 256];
-            libc::snprintf(
-                props.as_mut_ptr(),
-                props.len(),
-                c"{\"extension\":\"%s\",\"last_modified\":%lld,\"change_count\":%d}".as_ptr(),
-                escaped.as_ptr(), row.last_modified, row.change_count,
-            );
-            ffi_output::written(props.as_ptr(), props.len());
+            let props = CString::new(props).expect("C string bytes");
             cbm_gbuf_upsert_node(
                 graph,
                 (*node).label,

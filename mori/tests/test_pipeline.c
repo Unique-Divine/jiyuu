@@ -6507,6 +6507,52 @@ TEST(incremental_second_build_declarer_keeps_the_edge) {
     PASS();
 }
 
+/* The Git history pass rewrote the properties of a recently committed File, and
+ * with them the mark that a repair must read this Makefile again. */
+TEST(incremental_committed_build_declarer_keeps_its_images) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_gitdecl_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "svc/Dockerfile.web", "FROM golang:1.22\n");
+    write_temp_file(tmp, "svc/Dockerfile.job", "FROM golang:1.22\n");
+    write_temp_file(tmp, "svc/Makefile",
+                    "web:\n\tdocker build . -t acme/app:1-web -f ./Dockerfile.web\n"
+                    "job:\n\tdocker build . -t acme/app:1-job -f ./Dockerfile.job\n");
+    write_temp_file(tmp, "main.go", "package main\n\nfunc main() {}\n");
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "cd \"%s\" && git init -q && git add . && git -c user.name=t -c user.email=t@t "
+             "commit -q -m one",
+             tmp);
+    int git = system(cmd);
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/.git/gitdecl.db", tmp);
+    static const char marked[] =
+        "SELECT COUNT(*) FROM nodes WHERE label='File' AND file_path='svc/Makefile' AND "
+        "json_extract(properties,'$.declares_build')=1 AND "
+        "json_extract(properties,'$.change_count')=1";
+    static const char images[] = "SELECT COUNT(*) FROM nodes WHERE label='Image' AND "
+                                 "json_extract(properties,'$.component') IS NOT NULL";
+    int rc_full = k8s_inc_index(tmp, db_path);
+    int marks = k8s_inc_count(db_path, marked);
+    int before = k8s_inc_count(db_path, images);
+    write_temp_file(tmp, "main.go", "package main\n\nfunc main() { println(1) }\n");
+    int rc_edit = k8s_inc_index(tmp, db_path);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    int marks_after = k8s_inc_count(db_path, marked);
+    int after = k8s_inc_count(db_path, images);
+    th_rmtree(tmp);
+    ASSERT_EQ(git, 0);
+    ASSERT_EQ(rc_full, 0);
+    ASSERT_EQ(before, 2);
+    ASSERT_EQ(rc_edit, 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(after, 2);
+    ASSERT_EQ(marks, 1);
+    ASSERT_EQ(marks_after, 1);
+    PASS();
+}
+
 TEST(incremental_deleted_dockerfile_drops_its_image) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
     int left = incremental_dockerfile_delete(&route);
@@ -41052,6 +41098,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_compose_dotenv_change_rebuilds);
     RUN_TEST(incremental_dockerfile_edit_keeps_docker_build_edges);
     RUN_TEST(incremental_second_build_declarer_keeps_the_edge);
+    RUN_TEST(incremental_committed_build_declarer_keeps_its_images);
     RUN_TEST(pipeline_sql_lineage_and_relation_isolation);
     RUN_TEST(pipeline_incremental_sql_table_rename_drops_stale_lineage);
     RUN_TEST(pipeline_dbt_jinja_lineage);
