@@ -1,9 +1,9 @@
 /*
  * atlas.h — CBM Atlas data services beyond the layout itself.
  *
- * Pure JSON producers over an open store; the HTTP handlers in
- * http_server.c stay thin (open store → call → reply) and tests call these
- * directly on in-memory stores.
+ * JSON producers over an open store. The graph queries (tree, symbol,
+ * flows, trace, impact, scent, bridges, blast, repository map and observed
+ * hops) are Rust in src/ui/atlas; C callers and tests use them by name.
  */
 #ifndef CBM_UI_ATLAS_H
 #define CBM_UI_ATLAS_H
@@ -59,7 +59,7 @@ void cbm_atlas_flows_cache_clear(void);
 char *cbm_atlas_metrics_json(cbm_store_t *store, const char *project);
 void cbm_atlas_metrics_cache_clear(void);
 
-/* ── File history & ownership (atlas_metrics.c) ───────────────────
+/* ── File history & ownership (atlas_metrics.rs) ──────────────────
  * The rationale proxy: recent commits and authorship of one file, from the
  * same bounded git-log pass the dashboard churn uses (cached together).
  * Returns {"available":false} JSON when the project has no git history. */
@@ -76,7 +76,7 @@ char *cbm_atlas_who_json(cbm_store_t *store, const char *project, const char *fi
 char *cbm_atlas_symbol_history_json(cbm_store_t *store, const char *project, const char *file_path,
                                     long long start_line, long long end_line);
 
-/* ── A→B trace (atlas_flows.c) ────────────────────────────────────
+/* ── A→B trace (src/ui/atlas/flows.rs) ────────────────────────────────────
  * Reachability between two callables over CALLS ("calls") or DATA_FLOWS
  * ("data"): shortest path within a bounded depth, honest about the bound.
  * Endpoints resolve by node id (>=0) or qualified name. */
