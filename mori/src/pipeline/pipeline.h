@@ -353,6 +353,10 @@ void cbm_registry_add_lang_in_module(cbm_registry_t *r, const char *name,
  * here instead of cbm_registry_add_lang_in_module. */
 void cbm_registry_add_qn_only(cbm_registry_t *r, const char *qualified_name, const char *label);
 
+/* Order the candidates of each name by QN. Call it when all symbols are in and
+ * before the first resolve. */
+void cbm_registry_sort_names(cbm_registry_t *r);
+
 /* True when a definition's extra_props (key, value, ..., NULL) carry the
  * generated-member key (cbm.h CBM_PROP_GENERATED), e.g. a Java record's
  * implicit accessor. Pure; unit-tested in test_registry.c. */

@@ -38554,6 +38554,10 @@ TEST(pipeline_new_files_repair) {
         {"rs/src/b_run.rs", "pub struct Run;\n\nimpl Run {\n    pub fn status(&self) {}\n}\n"},
         {"rs/src/call_run.rs", "pub fn call_run() {\n    let run = strange();\n"
                                "    run.status();\n}\n"},
+        {"py/pick/z_last.py", "class Alpha:\n    def chosen(self):\n        return 1\n"},
+        {"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 2\n"},
+        {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n"
+                         "    return pick.chosen()\n"},
         {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
         {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
                                 "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
@@ -38645,6 +38649,12 @@ TEST(pipeline_new_files_repair) {
                               "impl Run {\n    pub fn status(&self) {}\n}\n"},
           {"rs/src/call_run.rs", "// One more line.\npub fn call_run() {\n"
                                  "    let run = strange();\n    run.status();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited caller and first of two candidates",
+         {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
+          {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
+                           "    return pick.chosen()\n"}},
          NULL,
          REPAIR},
         {"edited users of a shared name and of a trait",

@@ -2067,6 +2067,48 @@ const char *cbm_registry_resolve_python_class_body_base(const cbm_registry_t *r,
     return owned;
 }
 
+typedef struct {
+    char *qn;
+    uint8_t is_test;
+    uint8_t lang;
+} name_entry_t;
+
+static int name_entry_cmp(const void *a, const void *b) {
+    return strcmp(((const name_entry_t *)a)->qn, ((const name_entry_t *)b)->qn);
+}
+
+static void sort_name(const char *key, void *value, void *userdata) {
+    (void)key;
+    (void)userdata;
+    qn_array_t *arr = value;
+    int i = 1;
+    while (i < arr->count && strcmp(arr->items[i - 1], arr->items[i]) <= 0) {
+        i++;
+    }
+    name_entry_t *entries = i < arr->count ? malloc((size_t)arr->count * sizeof(*entries)) : NULL;
+    if (!entries) {
+        return;
+    }
+    for (i = 0; i < arr->count; i++) {
+        entries[i] = (name_entry_t){arr->items[i], arr->is_test[i], arr->lang[i]};
+    }
+    qsort(entries, (size_t)arr->count, sizeof(*entries), name_entry_cmp);
+    for (i = 0; i < arr->count; i++) {
+        arr->items[i] = entries[i].qn;
+        arr->is_test[i] = entries[i].is_test;
+        arr->lang[i] = entries[i].lang;
+    }
+    free(entries);
+}
+
+/* Several strategies take the first candidate that fits, or look at the first
+ * 256. Files arrive in another order in a repair than in a full build. */
+void cbm_registry_sort_names(cbm_registry_t *r) {
+    if (r) {
+        cbm_ht_foreach(r->by_name, sort_name, NULL);
+    }
+}
+
 int cbm_registry_find_by_name(const cbm_registry_t *r, const char *name, const char ***out,
                               int *count) {
     if (!r || !out || !count) {
