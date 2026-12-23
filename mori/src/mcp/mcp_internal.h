@@ -47,6 +47,7 @@ cbm_store_t *cbm_mcp_open_project_store(cbm_mcp_server_t *server, const char *pr
 cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_detect_changes(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_trace_path(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_code_snippet(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_graph_schema(cbm_mcp_server_t *server, const char *args_json);
@@ -232,6 +233,7 @@ typedef bool (*cbm_mcp_snapshot_read_test_hook_fn)(void *context, const char *ab
 void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
                                                 cbm_mcp_snapshot_read_test_hook_fn hook,
                                                 void *context);
+bool cbm_mcp_run_snapshot_read_test_hook(cbm_mcp_server_t *srv, const char *absolute_path);
 
 /* Runs after get_code_snippet has read and verified a file's bytes and before
  * it slices them, so a test can write the file at exactly that point (#2585). */

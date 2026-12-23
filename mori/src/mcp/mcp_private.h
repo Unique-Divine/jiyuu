@@ -49,7 +49,6 @@ enum {
 #include "mcp/mcp.h"
 #include "mcp/mcp_internal.h"
 #include "mcp/architecture_jobs.h"
-#include "mcp/detect_changes.h"
 #include "mcp/test_impact.h"
 #include "mcp/test_impact_engine.h"
 #include "store/graph_mem.h"
@@ -368,10 +367,6 @@ mcp_scan_cause_t cbm_mcp_run_search_scan_argv(cbm_mcp_server_t *srv, bool use_re
                                               uint64_t deadline_ms, bool deadline_latched,
                                               cbm_proc_result_t *result_out);
 #endif
-
-/* ── mcp_detect_changes.c ── */
-
-char *cbm_mcp_handle_detect_changes(cbm_mcp_server_t *srv, const char *args);
 
 /* ── mcp_index_repository.c ── */
 
