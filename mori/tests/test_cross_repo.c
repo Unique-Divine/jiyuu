@@ -600,6 +600,45 @@ TEST(cross_repo_matches_calls_past_4096_rows) {
     PASS();
 }
 
+static atomic_llong cross_repo_scanned_rows;
+
+static int cross_repo_count_scan(unsigned kind, void *context, void *stmt, void *elapsed) {
+    (void)kind;
+    (void)context;
+    (void)elapsed;
+    atomic_fetch_add(&cross_repo_scanned_rows,
+                     sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
+    return 0;
+}
+
+static int cross_repo_watch_scans(sqlite3 *db, char **error,
+                                  const struct sqlite3_api_routines *api) {
+    (void)error;
+    (void)api;
+    return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, cross_repo_count_scan, NULL);
+}
+
+/* Each call was looked up by reading every node of both projects. */
+TEST(cross_repo_lookups_do_not_scan_the_graph) {
+    cross_repo_fixture_t fixture;
+    if (!cross_repo_fixture_begin(&fixture) ||
+        !cross_repo_seed_bounded_scan(&fixture, "bounded-source", "bounded-target")) {
+        cross_repo_fixture_end(&fixture);
+        FAIL("failed to seed a project with thousands of nodes");
+    }
+    const char *target = "bounded-target";
+    atomic_store(&cross_repo_scanned_rows, 0);
+    int watched = sqlite3_auto_extension((void (*)(void))cross_repo_watch_scans);
+    cbm_cross_repo_result_t result = cbm_cross_repo_match("bounded-source", &target, 1);
+    (void)sqlite3_cancel_auto_extension((void (*)(void))cross_repo_watch_scans);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_EQ(watched, SQLITE_OK);
+    ASSERT_EQ(result.http_edges, 1);
+    ASSERT_TRUE(atomic_load(&cross_repo_scanned_rows) < 1000);
+    PASS();
+}
+
 TEST(cross_repo_propagates_delete_failure) {
     cross_repo_fixture_t fixture;
     bool setup = cross_repo_fixture_begin(&fixture) &&
@@ -2718,6 +2757,7 @@ SUITE(cross_repo) {
     RUN_TEST(cross_repo_status_distinguishes_never_run_from_ran_without_links);
     RUN_TEST(cross_repo_wildcard_reports_skipped_pre768_store);
     RUN_TEST(cross_repo_matches_calls_past_4096_rows);
+    RUN_TEST(cross_repo_lookups_do_not_scan_the_graph);
     RUN_TEST(cross_repo_propagates_delete_failure);
     RUN_TEST(cross_repo_failed_bidirectional_insert_is_not_counted);
     RUN_TEST(cross_repo_cancel_mid_run_keeps_completed_target_and_stops_before_later_target);

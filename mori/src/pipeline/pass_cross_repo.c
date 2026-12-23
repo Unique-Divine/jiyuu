@@ -47,6 +47,10 @@ enum {
     CR_ANY_LEN = 3,          /* strlen("ANY") */
 };
 
+/* Every nodes index starts with the project. Without this term a lookup reads
+ * the whole table, and a link run makes several lookups for each call. */
+#define CR_IN_STORE "project IN (SELECT name FROM projects) AND "
+
 /* A wildcard skips a project whose folder is gone: nothing can update it. */
 static const char CR_SKIP_NO_ROOT[] = "root_missing";
 
@@ -670,7 +674,9 @@ static int64_t find_route_handler(cbm_store_t *target_store, const char *route_q
     /* Find Route node by QN */
     sqlite3_stmt *s = NULL;
     if (sqlite3_prepare_v2(
-            db, "SELECT id FROM nodes WHERE qualified_name = ?1 AND label = 'Route' LIMIT 1",
+            db,
+            "SELECT id FROM nodes WHERE " CR_IN_STORE "qualified_name = ?1 AND label = 'Route' "
+            "LIMIT 1",
             CBM_NOT_FOUND, &s, NULL) != SQLITE_OK) {
         *failed = true;
         return 0;
@@ -802,7 +808,9 @@ static int64_t find_route_handler_fuzzy(cbm_store_t *target_store, const char *c
         return 0;
     }
     sqlite3_stmt *s = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT qualified_name FROM nodes WHERE label = 'Route' ORDER BY id",
+    if (sqlite3_prepare_v2(db,
+                           "SELECT qualified_name FROM nodes WHERE " CR_IN_STORE
+                           "label = 'Route' ORDER BY id",
                            CBM_NOT_FOUND, &s, NULL) != SQLITE_OK) {
         *failed = true;
         return 0;
@@ -951,7 +959,8 @@ static bool emit_cross_route_bidirectional(
         return false;
     }
     sqlite3_stmt *rq = NULL;
-    if (sqlite3_prepare_v2(tgt_db, "SELECT id FROM nodes WHERE qualified_name = ?1 LIMIT 1",
+    if (sqlite3_prepare_v2(tgt_db,
+                           "SELECT id FROM nodes WHERE " CR_IN_STORE "qualified_name = ?1 LIMIT 1",
                            CBM_NOT_FOUND, &rq, NULL) != SQLITE_OK) {
         return false;
     }
@@ -1458,7 +1467,8 @@ static bool cr_route_ambiguous(cbm_store_t *store, const char *route_qn, bool *f
     sqlite3_stmt *st = NULL;
     if (!db || sqlite3_prepare_v2(db,
                                   "SELECT json_extract(properties, '$.ambiguous') FROM nodes "
-                                  "WHERE qualified_name = ?1 AND label = 'Route' LIMIT 1",
+                                  "WHERE " CR_IN_STORE "qualified_name = ?1 AND label = 'Route' "
+                                  "LIMIT 1",
                                   CBM_NOT_FOUND, &st, NULL) != SQLITE_OK) {
         *failed = true;
         return false;
