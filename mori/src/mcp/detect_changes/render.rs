@@ -143,27 +143,28 @@ impl Out {
                 self.text(key, &names.expect("C strings have no NUL"));
             }
             Self::Json(json) => {
-                Self::member(
-                    json,
-                    key,
-                    list(names.iter().map(|n| json_text(n))),
-                );
+                let names: Option<Vec<_>> =
+                    names.iter().map(|name| json_text(name)).collect();
+                Self::member(json, key, names.map(|names| list(&names)));
             }
         }
     }
 
-    /// `cells` holds the rows one after the other. JSON rows are objects, or
-    /// plain values when there is one column.
+    /// `cells` holds the rows one after the other.
     fn table(&mut self, key: &str, columns: &[Column], cells: &[Cell<'_>]) {
         match self {
             Self::Tree(tree) => tree_table(tree, &name(key), columns, cells),
             Self::Json(json) => {
-                let rows = cells.chunks(columns.len()).map(|row| match row {
-                    [cell] => cell.json(),
-                    _ => json_row(columns, row),
-                });
-                Self::member(json, key, list(rows));
+                let rows = json_rows(columns, cells);
+                Self::member(json, key, rows.map(|rows| list(&rows)));
             }
+        }
+    }
+
+    /// A list of JSON rows.
+    fn rows(&mut self, key: &str, rows: &[Vec<u8>]) {
+        if let Self::Json(json) = self {
+            Self::member(json, key, Some(list(rows)));
         }
     }
 
@@ -193,9 +194,19 @@ fn json_text(text: &CStr) -> Option<Vec<u8>> {
     to_json(&encode_text(text)?).map(CString::into_bytes)
 }
 
-fn list(items: impl Iterator<Item = Option<Vec<u8>>>) -> Option<Vec<u8>> {
-    let items: Vec<_> = items.collect::<Option<_>>()?;
-    Some([b"[", &items.join(&b',')[..], b"]"].concat())
+fn list(items: &[Vec<u8>]) -> Vec<u8> {
+    [b"[", &items.join(&b',')[..], b"]"].concat()
+}
+
+/// Every row as an object, or as a plain value when there is one column.
+fn json_rows(columns: &[Column], cells: &[Cell<'_>]) -> Option<Vec<Vec<u8>>> {
+    cells
+        .chunks(columns.len())
+        .map(|row| match row {
+            [cell] => cell.json(),
+            _ => json_row(columns, row),
+        })
+        .collect()
 }
 
 fn json_row(columns: &[Column], row: &[Cell<'_>]) -> Option<Vec<u8>> {
@@ -318,6 +329,25 @@ struct Windows {
     modules: Window,
 }
 
+/// The JSON rows of the lists that shrink one row at a time. Encoding them is
+/// most of the work, so it happens once and not for every size.
+struct JsonRows {
+    seeds: Vec<Vec<u8>>,
+    impacted: Vec<Vec<u8>>,
+}
+
+/// The number of leading `rows` that take up to `room` bytes without their
+/// commas. A list with more rows cannot fit.
+fn at_most(rows: &[Vec<u8>], room: usize) -> usize {
+    let mut used = 0;
+    rows.iter()
+        .take_while(|row| {
+            used += row.len();
+            used <= room
+        })
+        .count()
+}
+
 /// How far the answer was cut to fit the budget.
 #[derive(Clone, Copy, PartialEq)]
 enum Budget {
@@ -330,7 +360,8 @@ enum Budget {
 impl Answer<'_> {
     /// Leave out whole rows until the answer fits: first the modules and the
     /// file names, then seeds and impacted definitions one by one. Prefixes in
-    /// the tree can make N rows shorter than N-1, so every size is tried.
+    /// the tree can make N rows shorter than N-1, so every size is tried. JSON
+    /// skips the sizes whose rows alone are over the budget.
     pub(super) fn render(
         &self,
         changed: &Page,
@@ -344,9 +375,17 @@ impl Answer<'_> {
             impacted: Window::new(impacted, self.graph.impacted().len()),
             modules: Window::new(modules, self.module_rows().len()),
         };
+        let rows = if self.json {
+            let Some(rows) = self.json_rows(&windows) else {
+                return CString::default();
+            };
+            Some(rows)
+        } else {
+            None
+        };
         let mut budget = Budget::Fits;
         loop {
-            let text = self.write(&windows, budget);
+            let text = self.write(&windows, budget, rows.as_ref());
             if text.count_bytes() <= self.max_bytes {
                 return text;
             }
@@ -356,8 +395,19 @@ impl Answer<'_> {
                 windows.changed.shown = 0;
             } else if windows.seeds.shown > 0 {
                 windows.seeds.shown -= 1;
+                if let Some(rows) = &rows {
+                    let impacted = &rows.impacted[..windows.impacted.shown];
+                    let used = impacted.iter().map(Vec::len).sum();
+                    let room = self.max_bytes.saturating_sub(used);
+                    let most = at_most(&rows.seeds, room);
+                    windows.seeds.shown = windows.seeds.shown.min(most);
+                }
             } else if windows.impacted.shown > 0 {
                 windows.impacted.shown -= 1;
+                if let Some(rows) = &rows {
+                    let most = at_most(&rows.impacted, self.max_bytes);
+                    windows.impacted.shown = windows.impacted.shown.min(most);
+                }
             } else if budget != Budget::Floor {
                 budget = Budget::Floor;
                 continue;
@@ -381,7 +431,28 @@ impl Answer<'_> {
             .collect()
     }
 
-    fn write(&self, windows: &Windows, budget: Budget) -> CString {
+    fn json_rows(&self, windows: &Windows) -> Option<JsonRows> {
+        let seeds: &[_] = if self.list_seeds {
+            &self.seeds(&windows.seeds)
+        } else {
+            &[]
+        };
+        Some(JsonRows {
+            seeds: json_rows(&SEEDS, seeds)?,
+            impacted: json_rows(
+                self.impacted_columns(),
+                &self.impacted(&windows.impacted),
+            )?,
+        })
+    }
+
+    /// `rows` is there for JSON.
+    fn write(
+        &self,
+        windows: &Windows,
+        budget: Budget,
+        rows: Option<&JsonRows>,
+    ) -> CString {
         let mut out = Out::new(self.json);
         let saturated = self.graph.saturated();
         let relation = if saturated { c"gte" } else { c"eq" };
@@ -423,7 +494,12 @@ impl Answer<'_> {
             out.int("seed_total", seeds.total);
             out.int("seed_returned", seeds.shown);
             self.continuation(&mut out, "seed", 's', seeds);
-            self.seeds(&mut out, seeds);
+            match rows {
+                Some(rows) => out.rows("seeds", &rows.seeds[..seeds.shown]),
+                // Unlike the other tables, an empty one keeps its header in
+                // the tree.
+                None => out.table("seeds", &SEEDS, &self.seeds(seeds)),
+            }
         }
 
         let impacted = &windows.impacted;
@@ -431,7 +507,17 @@ impl Answer<'_> {
             out.int("impacted_total", impacted.total);
             out.text("impacted_total_relation", relation);
             out.int("impacted_shown", impacted.shown);
-            self.impacted(&mut out, impacted);
+            match rows {
+                Some(rows) => {
+                    out.rows("impacted", &rows.impacted[..impacted.shown]);
+                }
+                None => self.table(
+                    &mut out,
+                    "impacted",
+                    self.impacted_columns(),
+                    &self.impacted(impacted),
+                ),
+            }
             self.continuation(&mut out, "impacted", 'i', impacted);
         }
 
@@ -505,8 +591,8 @@ impl Answer<'_> {
         }
     }
 
-    fn seeds(&self, out: &mut Out, window: &Window) {
-        let cells: Vec<_> = window
+    fn seeds(&self, window: &Window) -> Vec<Cell<'_>> {
+        window
             .of(&self.graph.seeds)
             .iter()
             .flat_map(|seed| {
@@ -519,22 +605,27 @@ impl Answer<'_> {
                     Cell::Text(seed.reason()),
                 ]
             })
-            .collect();
-        // Unlike the other tables, an empty one keeps its header in the tree.
-        out.table("seeds", &SEEDS, &cells);
+            .collect()
+    }
+
+    fn via(&self) -> bool {
+        self.walk.is_some_and(|walk| walk.via)
+    }
+
+    fn impacted_columns(&self) -> &'static [Column] {
+        &IMPACTED[..if self.via() { 6 } else { 4 }]
     }
 
     /// The rows are sorted by hop. The tree sorts the ones it shows by name,
     /// so that rows with a common prefix are next to each other.
-    fn impacted(&self, out: &mut Out, window: &Window) {
+    fn impacted(&self, window: &Window) -> Vec<Cell<'_>> {
         let mut rows: Vec<&NodeHop> =
             window.of(self.graph.impacted()).iter().collect();
         if !self.json {
             rows.sort_by_key(|row| (row.node.qualified_name(), row.hop));
         }
-        let via = self.walk.is_some_and(|walk| walk.via);
-        let columns = &IMPACTED[..if via { 6 } else { 4 }];
-        let mut cells = Vec::with_capacity(rows.len() * columns.len());
+        let mut cells =
+            Vec::with_capacity(rows.len() * self.impacted_columns().len());
         for row in rows {
             cells.extend([
                 Cell::Text(row.node.qualified_name()),
@@ -542,12 +633,12 @@ impl Answer<'_> {
                 Cell::Text(row.node.file_path()),
                 Cell::Int(row.hop),
             ]);
-            if via {
+            if self.via() {
                 let (parent, edge) = self.graph.via(row.node.id);
                 cells.extend([Cell::Text(parent), Cell::Text(edge)]);
             }
         }
-        self.table(out, "impacted", columns, &cells);
+        cells
     }
 
     /// The answer when even its fixed fields pass the budget.
