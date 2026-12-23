@@ -98,8 +98,9 @@ char *cbm_cross_repo_status_json(cbm_store_t *store, const char *project);
  * other project, so its cost does not depend on them. */
 int cbm_cross_repo_carry_links(const char *live_path, const char *stage_path, const char *project);
 
-/* Replace carried links with a match against the saved selection, in one
- * transaction on the published index. Returns true at once when no links are
+/* Bring carried links up to date with the saved selection, in one transaction
+ * on the published index: a peer is matched again when it or this project
+ * changed what links are made from. Returns true at once when no links are
  * pending. On failure or cancellation the carried links stay, still pending.
  * Only this index is written; peers are matching inputs. */
 bool cbm_cross_repo_link_published(const char *db_path, const char *project,
