@@ -1427,6 +1427,9 @@ mod compare_graphs;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/runtime/mod.rs"]
 mod daemon_runtime;
+#[cfg(all(feature = "c-backend", target_os = "linux", test))]
+#[path = "mcp/detect_changes_recorded_test.rs"]
+mod detect_changes_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
