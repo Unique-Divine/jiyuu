@@ -575,7 +575,6 @@ GIT_SRCS = src/git/git_context.c
 
 # UI module (graph visualization)
 UI_SRCS = \
-    src/ui/http_server.c \
     src/ui/embedded_stub.c
 
 # mimalloc (vendored, global allocator override)
