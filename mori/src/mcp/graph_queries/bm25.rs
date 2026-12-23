@@ -159,18 +159,31 @@ pub(super) fn search(
         floor_exceeded: false,
         hint: hint.as_deref(),
     };
-    loop {
-        let payload = view.render(json);
-        if fits(&payload, budget) && (view.returned > 0 || page.rows.is_empty())
-        {
-            return payload;
-        }
-        view.budget_hit = true;
-        if view.returned == 0 {
-            break;
-        }
-        view.returned -= 1;
+    let payload = view.render(json);
+    if fits(&payload, budget) {
+        return payload;
     }
+    view.budget_hit = true;
+    // A shorter page always has more matches after it, so its paging fields
+    // only change in the width of the counts, and each row adds bytes. The
+    // size therefore grows with the rows, and a binary search finds the
+    // longest page that fits.
+    let mut longest = None;
+    let (mut low, mut high) = (1, page.rows.len());
+    while low < high {
+        view.returned = low.midpoint(high);
+        let payload = view.render(json);
+        if fits(&payload, budget) {
+            longest = payload;
+            low = view.returned + 1;
+        } else {
+            high = view.returned;
+        }
+    }
+    if longest.is_some() {
+        return longest;
+    }
+    view.returned = 0;
     view.floor_exceeded = !page.rows.is_empty();
     view.render(json)
 }
