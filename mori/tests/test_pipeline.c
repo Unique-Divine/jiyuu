@@ -38465,6 +38465,43 @@ TEST(pipeline_commit_of_code_repairs) {
     PASS();
 }
 
+/* Two definitions share a decorator word, and a repair reads only one file. */
+TEST(pipeline_commit_keeps_decorator_tags) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const struct {
+        const char *path, *text;
+    } edits[] = {
+        {"b.py", "@cached_result\ndef parse_rows(text):\n    return text.split()\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path)\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path) + 1\n"},
+        /* now the word is used once, so the other file loses its tags too */
+        {"a.py", "@other_name\ndef load_total(path):\n    return len(path) + 1\n"},
+    };
+    enum { EDITS = sizeof(edits) / sizeof(edits[0]), BODY_EDIT = 2 };
+    int routes[EDITS], differences[EDITS];
+    for (size_t i = 0; i < EDITS; i++) {
+        printf("  edit %zu\n", i);
+        ASSERT_EQ(th_write_file(TH_PATH(f.repo, edits[i].path), edits[i].text), 0);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        ASSERT_EQ(commit_git(&f, "commit -m decorated"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        printf("  route %d differences %d\n", routes[i], differences[i]);
+    }
+    th_rmtree(f.root);
+    ASSERT_EQ(routes[BODY_EDIT], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    for (size_t i = 0; i < EDITS; i++) {
+        ASSERT_EQ(differences[i], 0);
+    }
+    PASS();
+}
+
 TEST(pipeline_commit_of_markdown_repairs) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -40611,6 +40648,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_without_file_change_repairs);
     RUN_TEST(pipeline_commit_of_markdown_repairs);
     RUN_TEST(pipeline_commit_of_code_repairs);
+    RUN_TEST(pipeline_commit_keeps_decorator_tags);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);

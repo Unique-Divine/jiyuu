@@ -5118,6 +5118,10 @@ static int closure_patch_graph(void *data) {
     int rc = cbm_delta_patch(run->staging, run->project, run->gbuf, run->max_db_id, run->snapshot,
                              run->snapshot_count);
     if (rc == 0) {
+        rc = cbm_delta_refresh_decorator_tags(run->staging, run->project,
+                                              cbm_pipeline_repo_path(run->pipeline));
+    }
+    if (rc == 0) {
         cbm_log_info("delta.patch_done", "elapsed_ms", itoa_buf((int)elapsed_ms(started)));
     }
     return closure_patch_result(run, 'A', rc);

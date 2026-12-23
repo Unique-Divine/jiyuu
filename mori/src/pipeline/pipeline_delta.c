@@ -1183,3 +1183,75 @@ int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
+
+typedef struct {
+    sqlite3_stmt *stmt;
+    bool ok;
+} delta_tags_t;
+
+static void delta_update_tags(const cbm_gbuf_node_t *node, void *userdata) {
+    delta_tags_t *tags = userdata;
+    if (!tags->ok || !node->properties_json || !strstr(node->properties_json, "\"decorators\":")) {
+        return;
+    }
+    sqlite3_reset(tags->stmt);
+    sqlite3_bind_text(tags->stmt, 1, node->properties_json, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    sqlite3_bind_int64(tags->stmt, 2, node->id);
+    tags->ok = sqlite3_step(tags->stmt) == SQLITE_DONE;
+}
+
+/* The tags of a node count the words of all others (decorator_tags/mod.rs). */
+static bool delta_write_decorator_tags(sqlite3 *db, const cbm_gbuf_t *gbuf) {
+    delta_tags_t tags = {0};
+    tags.ok = sqlite3_prepare_v2(db,
+                                 "UPDATE nodes SET properties = CASE"
+                                 " WHEN json_extract(?1, '$.decorator_tags') IS NULL"
+                                 " THEN json_remove(properties, '$.decorator_tags')"
+                                 " ELSE json_set(properties, '$.decorator_tags',"
+                                 " json(json_extract(?1, '$.decorator_tags'))) END"
+                                 " WHERE id = ?2 AND json_extract(properties, '$.decorator_tags')"
+                                 " IS NOT json_extract(?1, '$.decorator_tags')",
+                                 CBM_NOT_FOUND, &tags.stmt, NULL) == SQLITE_OK;
+    cbm_gbuf_foreach_node(gbuf, delta_update_tags, &tags);
+    sqlite3_finalize(tags.stmt);
+    return tags.ok;
+}
+
+int cbm_delta_refresh_decorator_tags(cbm_store_t *store, const char *project,
+                                     const char *repo_path) {
+    sqlite3 *db = cbm_store_get_db(store);
+    cbm_gbuf_t *gbuf = db ? cbm_gbuf_new(project, repo_path) : NULL;
+    sqlite3_stmt *stmt = NULL;
+    int rc = SQLITE_ERROR;
+    if (gbuf && sqlite3_prepare_v2(db,
+                                   "SELECT id, label, name, qualified_name, file_path, start_line,"
+                                   " end_line, properties FROM nodes WHERE project = ?1"
+                                   " AND instr(properties, '\"decorators\":') > 0 ORDER BY id",
+                                   CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            int64_t id = sqlite3_column_int64(stmt, 0);
+            cbm_gbuf_set_next_id(gbuf, id);
+            if (cbm_gbuf_upsert_node(gbuf, (const char *)sqlite3_column_text(stmt, 1),
+                                     (const char *)sqlite3_column_text(stmt, 2),
+                                     (const char *)sqlite3_column_text(stmt, 3),
+                                     (const char *)sqlite3_column_text(stmt, 4),
+                                     sqlite3_column_int(stmt, 5), sqlite3_column_int(stmt, 6),
+                                     (const char *)sqlite3_column_text(stmt, 7)) != id) {
+                break;
+            }
+        }
+    }
+    sqlite3_finalize(stmt);
+    bool ok = rc == SQLITE_DONE;
+    if (ok && mori_pipeline_pass_decorator_tags(gbuf, project) > 0) {
+        ok = cbm_store_begin(store) == CBM_STORE_OK;
+        bool written = ok && delta_write_decorator_tags(db, gbuf);
+        if (ok && !written) {
+            cbm_store_rollback(store);
+        }
+        ok = written && cbm_store_commit(store) == CBM_STORE_OK;
+    }
+    cbm_gbuf_free(gbuf);
+    return ok ? 0 : CBM_NOT_FOUND;
+}

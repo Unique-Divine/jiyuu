@@ -190,7 +190,8 @@ mod native {
     use super::super::native_graph_buffer::{
         Node, cbm_gbuf_find_by_label, cbm_gbuf_find_by_qn,
     };
-    use super::{decorator_words, plan, with_tags};
+    use super::{decorator_words, json, plan, with_tags};
+    use std::collections::HashMap;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::{ptr, slice};
 
@@ -276,7 +277,10 @@ mod native {
             return 0;
         }
         let mut tagged: c_int = 0;
-        for (qn, tags) in &plan.tagged {
+        let tags: HashMap<_, _> =
+            plan.tagged.iter().map(|(qn, tags)| (*qn, tags)).collect();
+        for (qn, _) in &nodes {
+            let tags = tags.get(qn.as_c_str()).map_or(&[][..], |tags| tags);
             // SAFETY: the node stays valid until the buffer changes below.
             let node = unsafe { cbm_gbuf_find_by_qn(graph, qn.as_ptr()) };
             if node.is_null() {
@@ -285,6 +289,11 @@ mod native {
             let node = unsafe { &*node };
             let current = unsafe { owned(node.properties_json) };
             let current = current.as_ref().map_or(&b"{}"[..], |p| p.to_bytes());
+            // A repair runs this on a graph that has tags already.
+            let old = json::strings(current, "decorator_tags");
+            if old.unwrap_or_default() == tags {
+                continue;
+            }
             let Some(updated) = with_tags(current, tags) else {
                 continue;
             };
@@ -442,5 +451,13 @@ mod tests {
         let only = Some(br#"{"decorator_tags":["cache","login"]}"#.to_vec());
         assert_eq!(with_tags(b"[1]", &tags), only);
         assert_eq!(with_tags(b"{bad", &tags), only);
+        assert_eq!(
+            with_tags(br#"{"a":1,"decorator_tags":["x"]}"#, &[]),
+            Some(br#"{"a":1}"#.to_vec())
+        );
+        assert_eq!(
+            with_tags(br#"{"decorator_tags":["x"]}"#, &[]),
+            Some(b"{}".to_vec())
+        );
     }
 }
