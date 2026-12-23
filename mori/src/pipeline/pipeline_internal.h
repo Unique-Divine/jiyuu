@@ -1476,7 +1476,7 @@ int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
                                  const cbm_githistory_result_t *result);
 
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
- * pipeline/decorator_tags. Returns how many nodes it tagged. */
+ * pipeline/decorator_tags. Returns how many nodes it changed. */
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */

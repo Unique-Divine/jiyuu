@@ -109,11 +109,11 @@ TEST(git_history_full_and_shallow) {
     ASSERT_NOT_NULL(b);
     ASSERT_STR_EQ(a->file_path, "a.go");
     ASSERT_STR_EQ(b->file_path, "b.c");
-    snprintf(props, sizeof(props),
-             "{\"extension\":\".go\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    snprintf(props, sizeof(props), "{\"baseline\":true,\"last_modified\":%lld,\"change_count\":3}",
+             last_modified);
     ASSERT_STR_EQ(a->properties_json, props);
-    snprintf(props, sizeof(props),
-             "{\"extension\":\".c\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    snprintf(props, sizeof(props), "{\"baseline\":true,\"last_modified\":%lld,\"change_count\":3}",
+             last_modified);
     ASSERT_STR_EQ(b->properties_json, props);
     char *qn = cbm_pipeline_fqn_compute("fixture", "unmodified.rs", "__file__");
     const cbm_gbuf_node_t *unmodified = cbm_gbuf_find_by_qn(ctx.gbuf, qn);
