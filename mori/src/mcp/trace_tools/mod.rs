@@ -16,12 +16,12 @@ use crate::trace_predecessor;
 use graph::{EdgeInfo, Graph, OwnedNode, Rows, Visited, Walk};
 use render::Trace;
 
-mod coverage;
 mod edge_text;
 pub(crate) mod graph;
 mod possibles;
 mod render;
 pub(crate) mod resolve;
+mod unresolved;
 
 /// The most nodes, and the most edges, that one trace visits.
 const MAX_ROWS: c_int = 5_000;
@@ -471,7 +471,7 @@ fn respond(request: &Request<'_>) -> Result<Reply, Reply> {
         )
     });
     let unresolved = if calls {
-        coverage::unresolved(
+        unresolved::find(
             graph,
             nodes,
             outbound.then_some(&callees.rows),
@@ -547,9 +547,9 @@ mod tests {
                 assert_eq!(int(&arguments, "depth", 3), 3);
                 assert_eq!(arguments.string("mode"), None);
                 assert!(!flag(&arguments, "risk_labels"));
-                assert!(coverage::sites(&json).is_none());
+                assert!(unresolved::sites(&json).is_none());
                 let detail = native(&format!("[{deep}]"));
-                assert_eq!(coverage::sites(&detail).unwrap().len(), 1);
+                assert_eq!(unresolved::sites(&detail).unwrap().len(), 1);
             })
             .unwrap()
             .join()
