@@ -47,7 +47,9 @@ enum {
 #include <stdlib.h>
 #include <string.h>
 
-/* Extract a JSON string value by key from properties.
+/* Extract a JSON string value by key from properties, without its escapes: the
+ * Route that a call made is named by the plain text, and a raw or cut name
+ * made a second Route that no edge reaches.
  * Returns pointer into buf (caller provides buffer). NULL if not found. */
 static const char *json_extract(const char *json, const char *key, char *buf, int bufsz) {
     if (!json || !key) {
@@ -61,17 +63,17 @@ static const char *json_extract(const char *json, const char *key, char *buf, in
         return NULL;
     }
     start += strlen(pattern);
-    const char *end = strchr(start, '"');
-    if (!end || end == start) {
-        return NULL;
+    int len = 0;
+    for (const char *p = start; *p && *p != '"' && len < bufsz - SKIP_ONE; p++) {
+        char c = *p;
+        if (c == '\\' && p[SKIP_ONE]) {
+            c = *++p;
+            c = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+        }
+        buf[len++] = c;
     }
-    int len = (int)(end - start);
-    if (len >= bufsz) {
-        len = bufsz - SKIP_ONE;
-    }
-    memcpy(buf, start, (size_t)len);
     buf[len] = '\0';
-    return buf;
+    return len > 0 ? buf : NULL;
 }
 
 /* Visitor context for edge scanning */

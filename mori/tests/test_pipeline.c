@@ -38598,6 +38598,10 @@ TEST(pipeline_new_files_repair) {
                         "    def twin_body(second_word, more):\n        return more\n"},
         {"py/cached.py", "import functools\n\n\n@functools.lru_cache\ndef cached():\n"
                          "    return 1\n"},
+        {"libs/pubsub/query.go",
+         "package pubsub\n\nfunc MustParse(text string) int { return len(text) }\n"},
+        {"libs/pubsub/use.go", "package pubsub\n\nfunc UseQuery() int {\n"
+                               "\treturn MustParse(`name = \"one\" AND id = \\\\d+`)\n}\n"},
         {"py/quoted.py", "def quoted(first: \"queue.Queue[str]\", second: int) -> int:\n"
                          "    \"\"\"Read one line.\"\"\"\n    return second\n"},
         {"k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
