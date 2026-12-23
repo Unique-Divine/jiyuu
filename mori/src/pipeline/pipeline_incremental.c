@@ -2588,7 +2588,20 @@ typedef struct {
     CBMHashTable *stored; /* qualified names of the changed files before */
     CBMHashTable *fresh;  /* and now */
     closure_names_t *names;
+    cbm_store_t *store;
+    const char *project;
 } closure_name_walk_t;
+
+/* The built-in functions of Python are in the graph without a file. */
+static bool closure_name_stored(const closure_name_walk_t *walk, const char *qn) {
+    if (cbm_ht_get(walk->stored, qn)) {
+        return true;
+    }
+    cbm_node_t node = {0};
+    bool found = cbm_store_find_node_by_qn(walk->store, walk->project, qn, &node) == CBM_STORE_OK;
+    cbm_node_free_fields(&node);
+    return found;
+}
 
 static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdata) {
     closure_name_walk_t *walk = userdata;
@@ -2598,7 +2611,7 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     if (!surface_name_set_put(walk->fresh, node->qualified_name)) {
         walk->names->failed = true;
     }
-    if (!cbm_ht_get(walk->stored, node->qualified_name)) {
+    if (!closure_name_stored(walk, node->qualified_name)) {
         closure_names_add_definition(walk->names, node->label, node->name, node->qualified_name);
     }
 }
@@ -3974,6 +3987,8 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         .stored = cbm_ht_create(CBM_SZ_256),
         .fresh = cbm_ht_create(CBM_SZ_256),
         .names = &run->names,
+        .store = run->store,
+        .project = run->project,
     };
     int delta = run->n_changed + run->n_deleted;
     cbm_node_t **nodes = calloc((size_t)delta + SKIP_ONE, sizeof(*nodes));

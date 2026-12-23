@@ -38654,7 +38654,7 @@ TEST(pipeline_new_files_repair) {
         {"edited caller and first of two candidates",
          {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
           {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
-                           "    return pick.chosen()\n"}},
+                           "    return len(str(pick.chosen()))\n"}},
          NULL,
          REPAIR},
         {"edited users of a shared name and of a trait",
@@ -38710,7 +38710,7 @@ TEST(pipeline_new_files_repair) {
     for (int i = 0; i < 80; i++) {
         char rel[64], text[128];
         snprintf(rel, sizeof(rel), "fill/filler%d.py", i);
-        snprintf(text, sizeof(text), "def filler_body%d():\n    return %d\n", i, i);
+        snprintf(text, sizeof(text), "def filler_body%d():\n    return len(str(%d))\n", i, i);
         const char *const file[][2] = {{rel, text}};
         ASSERT_EQ(tree_write(&f, file, 1), 0);
     }
