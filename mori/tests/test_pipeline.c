@@ -38258,6 +38258,8 @@ typedef struct {
     char root[256], repo[512], db[512], full_db[512];
     /* Runs once in the next index run, just before it checks its inputs. */
     cbm_pipeline_test_hook_fn during;
+    /* The same, but before a repair reads the Git history. */
+    cbm_pipeline_test_hook_fn early;
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -38269,6 +38271,15 @@ static int commit_git(const commit_fixture_t *f, const char *args) {
     return run_cmd(cmd);
 }
 
+static void commit_early_step(void *data, char step, int result, cbm_store_t *staging) {
+    const commit_fixture_t *f = data;
+    (void)result;
+    (void)staging;
+    if (step == 'a') {
+        f->early(data);
+    }
+}
+
 static int commit_index(const commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
@@ -38276,6 +38287,9 @@ static int commit_index(const commit_fixture_t *f, const char *db, cbm_increment
         return -1;
     }
     cbm_pipeline_incremental_test_before_final_manifest_once(f->during, (void *)f);
+    if (f->early) {
+        cbm_pipeline_incremental_test_patch_once(commit_early_step, (void *)f);
+    }
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
     int rc = cbm_pipeline_run(p);
@@ -38357,6 +38371,7 @@ static int commit_fixture_setup(commit_fixture_t *f) {
         return -1;
     }
     f->during = NULL;
+    f->early = NULL;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -38585,9 +38600,12 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
         if (moves[move].during == during_edit_commit) {
             ASSERT_EQ(th_append_file(TH_PATH(f.repo, "docs/setup.md"), "\nEdited.\n"), 0);
         }
-        f.during = moves[move].during;
+        bool early = !full && moves[move].during == during_edit_commit;
+        f.during = early ? NULL : moves[move].during;
+        f.early = early ? moves[move].during : NULL;
         raced[i] = commit_index(&f, f.db, NULL);
         f.during = NULL;
+        f.early = NULL;
         if (moves[move].undo) {
             ASSERT_EQ(commit_git(&f, moves[move].undo), 0);
         }
