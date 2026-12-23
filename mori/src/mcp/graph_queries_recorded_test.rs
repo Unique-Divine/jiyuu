@@ -109,6 +109,24 @@ fn graphs() -> BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
+/// The server lists the projects in directory order, which depends on the file
+/// system. Sort them in the text and in the structured content.
+fn sort_projects(reply: &str) -> String {
+    let mut lists = reply.split("available_projects");
+    let mut sorted = lists.next().unwrap().to_owned();
+    for list in lists {
+        let start = list.find('[').unwrap() + 1;
+        let end = start + list[start..].find(']').unwrap();
+        let mut names: Vec<_> = list[start..end].split(',').collect();
+        names.sort_unstable();
+        sorted += "available_projects";
+        sorted += &list[..start];
+        sorted += &names.join(",");
+        sorted += &list[end..];
+    }
+    sorted
+}
+
 fn call(server: *mut HookServer, call: &Call) -> String {
     let tool = CString::new(call.tool.as_str()).unwrap();
     let args = CString::new(call.args.as_str()).unwrap();
@@ -118,7 +136,7 @@ fn call(server: *mut HookServer, call: &Call) -> String {
         assert!(!reply.is_null(), "{} {}", call.tool, call.args);
         let text = CStr::from_ptr(reply).to_str().unwrap().to_owned();
         libc::free(reply.cast());
-        text
+        sort_projects(&text)
     };
     if reply.len() <= MAX_RECORDED {
         return reply;
