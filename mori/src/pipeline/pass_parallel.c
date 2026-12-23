@@ -2682,8 +2682,11 @@ static bool fth_owner_segment_is(const char *candidate_qn, const char *type_name
     return seg_len > 0 && strncmp(seg_start, type_name, seg_len) == 0 && type_name[seg_len] == '\0';
 }
 
+/* Of several owners with the hinted name, the smallest QN that the caller's
+ * language can call wins: the order of the candidates differs between a full
+ * build and a repair. */
 static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const char *callee_name,
-                                int64_t source_id) {
+                                int64_t source_id, CBMLanguage lang) {
     if (!res->qualified_name || res->candidate_count <= SKIP_ONE) {
         return;
     }
@@ -2720,17 +2723,24 @@ static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const 
     const char **cands = NULL;
     int cand_count = 0;
     cbm_registry_find_by_name(rc->registry, method, &cands, &cand_count);
+    const char *best = NULL;
     for (int ci = 0; ci < cand_count; ci++) {
-        if (fth_owner_segment_is(cands[ci], type_name) ||
-            fth_owner_segment_is(cands[ci], iface_name)) {
+        if ((fth_owner_segment_is(cands[ci], type_name) ||
+             fth_owner_segment_is(cands[ci], iface_name)) &&
+            (!best || strcmp(cands[ci], best) < 0)) {
+            const cbm_resolution_t hint = {.qualified_name = cands[ci],
+                                           .strategy = "field_type_hint"};
             const cbm_gbuf_node_t *better = cbm_gbuf_find_by_qn(rc->main_gbuf, cands[ci]);
-            if (better && better->id != source_id) {
-                res->qualified_name = cands[ci];
-                res->confidence = PP_FIELD_HINT_CONF;
-                res->strategy = "field_type_hint";
-                return;
+            if (better && better->id != source_id &&
+                !cbm_registry_name_guess_vetoed(rc->registry, lang, &hint)) {
+                best = cands[ci];
             }
         }
+    }
+    if (best) {
+        res->qualified_name = best;
+        res->confidence = PP_FIELD_HINT_CONF;
+        res->strategy = "field_type_hint";
     }
 }
 
@@ -3134,7 +3144,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * diverged), and the Go selector guard could not see them as the weak
          * pick they are. SCIP precision of Go field_type_hint: 0.016. */
         if (lang != CBM_LANG_GO) {
-            try_field_type_hint(rc, &res, call->callee_name, source_node->id);
+            try_field_type_hint(rc, &res, call->callee_name, source_node->id, lang);
         }
         /* Cross-language veto — the same predicate as pass_calls.c, applied
          * AFTER the field-type hint so the hint may still re-pick a compatible

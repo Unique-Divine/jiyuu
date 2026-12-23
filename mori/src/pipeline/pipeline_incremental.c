@@ -4501,9 +4501,31 @@ static const char closure_edge_writers_sql[] =
     " UNION SELECT NULL, s.name FROM nodes s CROSS JOIN edges e ON e.source_id = s.id"
     " WHERE ?2 LIKE '%.rs' AND s.project = ?1 AND s.file_path = ?2 AND e.type = 'IMPLEMENTS'";
 
+/* Re-read `path` too, unless it is in the queue already. */
+static bool closure_queue_writer(closure_plan_run_t *run, CBMHashTable *left, const char **queue,
+                                 int *count, const char *path) {
+    const char *writer = cbm_ht_get(left, path);
+    if (!writer) {
+        return true;
+    }
+    char *copy = strdup(writer);
+    if (!copy) {
+        return false;
+    }
+    run->dependents[run->dependent_count++] = copy;
+    queue[(*count)++] = copy;
+    cbm_ht_delete(left, writer);
+    return true;
+}
+
 /* Reading a file again drops the edges that start in it. Some of them are
  * written by another file, so that file must be read again too. */
 static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
+    /* `a.ts` and `a.md` share the QN of their module, `a.c` and `a.h` those of
+     * their functions as well. The graph has one node for both files. */
+    char **modules = calloc((size_t)run->file_count + SKIP_ONE, sizeof(*modules));
+    CBMHashTable *last_of = cbm_ht_create((size_t)run->file_count + SKIP_ONE);
+    int *before = calloc((size_t)run->file_count + SKIP_ONE, sizeof(*before));
     int delta = run->n_changed + run->n_deleted;
     size_t cap = (size_t)delta + (size_t)run->dependent_count + (size_t)run->file_count + SKIP_ONE;
     char **dependents = realloc(run->dependents, cap * sizeof(*dependents));
@@ -4513,13 +4535,18 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
     const char **queue = calloc(cap, sizeof(*queue));
     CBMHashTable *left = cbm_ht_create((size_t)run->file_count * 2 + SKIP_ONE);
     sqlite3_stmt *stmt = NULL;
-    bool ok = dependents && queue && left &&
+    bool ok = modules && last_of && before && dependents && queue && left &&
               sqlite3_prepare_v2(cbm_store_get_db(run->store), closure_edge_writers_sql,
                                  CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK;
     int count = 0;
     int first_dependent = run->dependent_count;
     for (int i = 0; ok && i < run->file_count; i++) {
         cbm_ht_set(left, run->files[i].rel_path, (void *)run->files[i].rel_path);
+        modules[i] = cbm_pipeline_fqn_module(run->project, run->files[i].rel_path);
+        ok = modules[i] != NULL;
+        if (ok) {
+            before[i] = (int)(uintptr_t)cbm_ht_set(last_of, modules[i], (void *)(uintptr_t)(i + 1));
+        }
     }
     for (int i = 0; ok && i < delta; i++) {
         queue[count++] = run->changed_paths[i];
@@ -4532,6 +4559,13 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
         }
     }
     for (int i = 0; ok && i < count; i++) {
+        char *module = cbm_pipeline_fqn_module(run->project, queue[i]);
+        ok = module != NULL;
+        for (int j = ok ? (int)(uintptr_t)cbm_ht_get(last_of, module) : 0; ok && j > 0;
+             j = before[j - SKIP_ONE]) {
+            ok = closure_queue_writer(run, left, queue, &count, run->files[j - SKIP_ONE].rel_path);
+        }
+        free(module);
         sqlite3_reset(stmt);
         sqlite3_bind_text(stmt, 1, run->project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 2, queue[i], CBM_NOT_FOUND, SQLITE_TRANSIENT);
@@ -4547,22 +4581,18 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
                             !strstr(row->defs_json, needle))) {
                     continue;
                 }
-                const char *writer = cbm_ht_get(left, path ? path : row->rel_path);
-                if (!writer) {
-                    continue;
-                }
-                char *copy = strdup(writer);
-                ok = copy != NULL;
-                if (ok) {
-                    run->dependents[run->dependent_count++] = copy;
-                    queue[count++] = copy;
-                    cbm_ht_delete(left, writer);
-                }
+                ok = closure_queue_writer(run, left, queue, &count, path ? path : row->rel_path);
             }
         }
         ok = ok && rc == SQLITE_DONE;
     }
     sqlite3_finalize(stmt);
+    cbm_ht_free(last_of);
+    for (int i = 0; modules && i < run->file_count; i++) {
+        free(modules[i]);
+    }
+    free(modules);
+    free(before);
     cbm_ht_free(left);
     free(queue);
     if (run->dependent_count > first_dependent) {
