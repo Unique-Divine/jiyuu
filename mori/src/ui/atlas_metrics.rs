@@ -45,7 +45,6 @@ unsafe extern "C" {
     fn cbm_validate_shell_path_arg(path: *const c_char) -> bool;
     fn cbm_popen_git(command: *const c_char) -> *mut libc::FILE;
     fn cbm_pclose(stream: *mut libc::FILE) -> c_int;
-    fn cbm_ui_git_web_base(url: *const c_char) -> *mut c_char;
     fn cbm_workspace_cache_dir() -> *const c_char;
 }
 
@@ -686,12 +685,27 @@ fn remote_url(root: &[u8]) -> Option<Text> {
             .iter()
             .any(|scheme| url.starts_with(scheme))
     })?;
-    let url = CString::new(url).ok()?;
-    // SAFETY: the converter returns NULL or an unowned OTHER string.
-    let base = unsafe {
-        OtherText::from_c(cbm_ui_git_web_base(ffi_output::c_str(&url)))
-    }?;
-    Some(Text::cut(base.bytes(), 1023))
+    Some(Text::cut(&web_base(&url)?, 1023))
+}
+
+/// The `https://host/owner/repo` address of a git remote, without credentials
+/// and a final `.git`. `None` when `url` has neither known form.
+fn web_base(url: &[u8]) -> Option<Vec<u8>> {
+    let find = |text: &[u8], byte| text.iter().position(|&other| other == byte);
+    let mut page = if let Some(remote) = url.strip_prefix(b"git@") {
+        let colon = find(remote, b':')?;
+        [&remote[..colon], b"/", &remote[colon + 1..]].concat()
+    } else {
+        let scheme = url.windows(3).position(|part| part == b"://")?;
+        let rest = &url[scheme + 3..];
+        rest[find(rest, b'@').map_or(0, |at| at + 1)..].to_vec()
+    };
+    page.truncate(1023);
+    if page.len() > 4 && page.ends_with(b".git") {
+        page.truncate(page.len() - 4);
+    }
+    page.pop_if(|byte| *byte == b'/');
+    Some([b"https://", &page[..]].concat())
 }
 
 #[derive(Serialize)]
@@ -1033,5 +1047,26 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn web_base_is_https_without_credentials() {
+        for (url, expected) in [
+            ("git@github.com:org/repo.git", "github.com/org/repo"),
+            ("git@github.com:org/repo", "github.com/org/repo"),
+            ("https://github.com/org/repo.git", "github.com/org/repo"),
+            ("https://github.com/org/repo/", "github.com/org/repo"),
+            ("ssh://git@github.com/org/repo.git", "github.com/org/repo"),
+            ("https://user:token@github.com/o/r.git", "github.com/o/r"),
+            ("https://.git", ".git"),
+        ] {
+            let page = web_base(url.as_bytes()).unwrap();
+            assert_eq!(page, format!("https://{expected}").into_bytes());
+        }
+        for url in ["", "not-a-url", "git@github.com"] {
+            assert_eq!(web_base(url.as_bytes()), None, "{url}");
+        }
+        let long = web_base(&[b"https://", &[b'x'; 2000][..]].concat());
+        assert_eq!(long.unwrap().len(), 8 + 1023);
     }
 }

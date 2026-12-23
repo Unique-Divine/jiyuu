@@ -1,5 +1,4 @@
-//! Loopback HTTP transport called by the C UI host while its handlers are ported.
-//! The host's run thread owns dispatch and all request-local native state.
+//! Loopback HTTP transport under the UI server. The server's run thread owns dispatch and all request-local native state.
 
 #[path = "http_request.rs"]
 mod http_request;
@@ -94,8 +93,32 @@ impl NativeRequest {
         }
     }
 
+    pub(super) fn method(&self) -> &[u8] {
+        field_bytes(&self.method)
+    }
+
     pub(super) fn is_post(&self) -> bool {
-        field_bytes(&self.method) == b"POST"
+        self.method() == b"POST"
+    }
+
+    pub(super) fn path(&self) -> &[u8] {
+        field_bytes(&self.path)
+    }
+
+    pub(super) fn http_minor(&self) -> u8 {
+        self.http_minor
+    }
+
+    pub(super) fn host(&self) -> &[u8] {
+        field_bytes(&self.host)
+    }
+
+    pub(super) fn origin(&self) -> &[u8] {
+        field_bytes(&self.origin)
+    }
+
+    pub(super) fn content_type(&self) -> &[u8] {
+        field_bytes(&self.content_type)
     }
 
     pub(super) fn query(&self) -> &[u8] {
@@ -116,7 +139,7 @@ impl NativeRequest {
     }
 }
 
-struct Transport {
+pub(super) struct Transport {
     bound: Mutex<Option<(Runtime, TcpListener)>>,
     stop: watch::Sender<bool>,
     active_socket: Mutex<Option<Socket>>,
@@ -128,7 +151,7 @@ struct Transport {
 }
 
 impl Transport {
-    fn bind(port: u16) -> io::Result<Self> {
+    pub(super) fn bind(port: u16) -> io::Result<Self> {
         let runtime = Builder::new_current_thread()
             .enable_io()
             .enable_time()
@@ -156,7 +179,26 @@ impl Transport {
         })
     }
 
-    fn run(&self, context: *mut c_void, dispatch: Dispatch, finish: Finish) {
+    pub(super) fn port(&self) -> c_int {
+        self.port.into()
+    }
+
+    pub(super) fn activity(&self) -> c_int {
+        self.activity.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_receive_ms(&self, ms: c_int) {
+        if ms > 0 {
+            self.receive_ms.store(ms, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn run(
+        &self,
+        context: *mut c_void,
+        dispatch: Dispatch,
+        finish: Finish,
+    ) {
         let Some((runtime, listener)) =
             self.bound.lock().ok().and_then(|mut bound| bound.take())
         else {
@@ -216,7 +258,7 @@ impl Transport {
         self.activity.store(IDLE, Ordering::Release);
     }
 
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.stop.send_replace(true);
         if let Some(socket) = self.active_socket.lock().unwrap().as_ref() {
             let _ = socket.shutdown(Shutdown::Both);
@@ -503,6 +545,9 @@ unsafe extern "C" fn capture_reply(
     );
 }
 
+// The server above uses Transport itself. The native suite tests the sockets
+// through these exports.
+
 #[unsafe(no_mangle)]
 extern "C" fn mori_ui_http_bind(port: c_int) -> *mut Transport {
     u16::try_from(port)
@@ -516,7 +561,7 @@ extern "C" fn mori_ui_http_bind(port: c_int) -> *mut Transport {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_ui_http_port(transport: *const Transport) -> c_int {
     // SAFETY: the host passes the live owner returned by bind.
-    unsafe { (*transport).port.into() }
+    unsafe { (*transport).port() }
 }
 
 #[unsafe(no_mangle)]
@@ -548,7 +593,7 @@ unsafe extern "C" fn mori_ui_http_activity(
     transport: *const Transport,
 ) -> c_int {
     // SAFETY: the host passes the live owner returned by bind.
-    unsafe { (*transport).activity.load(Ordering::Acquire) }
+    unsafe { (*transport).activity() }
 }
 
 #[unsafe(no_mangle)]
@@ -556,10 +601,8 @@ unsafe extern "C" fn mori_ui_http_set_receive_ms(
     transport: *const Transport,
     ms: c_int,
 ) {
-    if ms > 0 {
-        // SAFETY: the host passes the live owner returned by bind.
-        unsafe { (*transport).receive_ms.store(ms, Ordering::Relaxed) };
-    }
+    // SAFETY: the host passes the live owner returned by bind.
+    unsafe { (*transport).set_receive_ms(ms) };
 }
 
 /// Test entry point for the native suite's request-framing matrix.
@@ -682,7 +725,12 @@ mod tests {
             let _stop = StopOnDrop(&server);
             test(&server);
         });
-        Transport::bind(server.port).expect("shutdown released the port");
+        // A connection of another test may borrow the free port for a moment.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = Transport::bind(server.port) {
+            assert!(Instant::now() < deadline, "port still bound: {error}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn connect(server: &Transport) -> Client {

@@ -10,7 +10,8 @@ use serde_json::{
     value::{RawValue, to_raw_value},
 };
 
-use super::native::{GatheredData, Native, RawMatch, SearchResult};
+use super::gather::{Gathered, RawMatch, SearchResult};
+use super::native::{self, Sources};
 use super::{Mode, PageRequest, Request};
 
 const RESULT_COLUMNS: [&CStr; 8] = [
@@ -94,7 +95,7 @@ fn encode(text: &CStr) -> Cow<'_, str> {
 }
 
 fn score(row: &SearchResult) -> i32 {
-    let label = row.label();
+    let label = row.label.as_c_str();
     let label_score = if label == c"Function" || label == c"Method" {
         10
     } else if label == c"Route" {
@@ -102,7 +103,7 @@ fn score(row: &SearchResult) -> i32 {
     } else {
         0
     };
-    let file = row.file().to_bytes();
+    let file = row.file.to_bytes();
     let has =
         |needle: &[u8]| file.windows(needle.len()).any(|part| part == needle);
     row.in_degree
@@ -184,9 +185,8 @@ struct Selection {
 
 pub(super) struct Response<'a> {
     req: &'a Request,
-    data: &'a GatheredData,
-    native: Native<'a>,
-    root: &'a CStr,
+    data: &'a Gathered,
+    sources: Sources<'a>,
     rows: Vec<&'a SearchResult>,
     directories: Vec<(CString, usize)>,
     pub elapsed_ms: u64,
@@ -196,18 +196,12 @@ pub(super) struct Response<'a> {
 }
 
 impl<'a> Response<'a> {
-    pub fn new(
-        req: &'a Request,
-        data: &'a GatheredData,
-        native: Native<'a>,
-        root: &'a CStr,
-    ) -> Self {
+    pub fn new(req: &'a Request, data: &'a Gathered, root: &'a CStr) -> Self {
         Self {
             req,
             data,
-            native,
-            root,
-            rows: data.results().iter().collect(),
+            sources: Sources::new(root),
+            rows: data.results.iter().collect(),
             directories: Vec::new(),
             elapsed_ms: 0,
             enrich_ms: data.enrich_ms,
@@ -221,8 +215,8 @@ impl<'a> Response<'a> {
         self.rows.sort_by_cached_key(|&row| {
             (
                 std::cmp::Reverse(score(row)),
-                row.qualified_name(),
-                row.file(),
+                row.qualified_name.as_c_str(),
+                row.file.as_c_str(),
                 row.start_line,
                 row.end_line,
             )
@@ -232,7 +226,7 @@ impl<'a> Response<'a> {
     fn gather_directories(&mut self) {
         let mut indices = HashMap::new();
         for row in &self.rows {
-            let file = row.file().to_bytes();
+            let file = row.file.to_bytes();
             let end = file
                 .iter()
                 .position(|&byte| byte == b'/')
@@ -247,8 +241,8 @@ impl<'a> Response<'a> {
     }
 
     fn selection(&self) -> Selection {
-        let mut raw = Page::new(self.req.raw, self.data.raw_count as usize);
-        raw.count = self.data.raw().len();
+        let mut raw = Page::new(self.req.raw, self.data.raw_count);
+        raw.count = self.data.raw.len();
         Selection {
             results: Page::new(self.req.results, self.rows.len()),
             raw,
@@ -332,7 +326,7 @@ impl<'a> Response<'a> {
         if direct {
             Some(json)
         } else {
-            self.native.json_tree(&json).map(|tree| tree.to_owned())
+            native::json_tree(&json).map(|tree| tree.to_owned())
         }
     }
 
@@ -353,7 +347,7 @@ impl<'a> Response<'a> {
     }
 
     fn selected_raw(&self, selected: Selection) -> &[RawMatch] {
-        &self.data.raw()[..selected.raw.count]
+        &self.data.raw[..selected.raw.count]
     }
 
     fn summary(&self, output: &mut Object, selected: Selection) {
@@ -458,8 +452,12 @@ impl<'a> Response<'a> {
             let files = self
                 .selected_rows(selected)
                 .iter()
-                .map(|row| row.file())
-                .chain(self.selected_raw(selected).iter().map(RawMatch::file));
+                .map(|row| row.file.as_c_str())
+                .chain(
+                    self.selected_raw(selected)
+                        .iter()
+                        .map(|row| row.file.as_c_str()),
+                );
             let mut seen = HashSet::new();
             output.push(
                 "files",
@@ -483,12 +481,12 @@ impl<'a> Response<'a> {
                 .map(|row| {
                     let matches = shown_matches(row, self.req.match_limit);
                     let mut cells = vec![
-                        json!(encode(row.qualified_name())),
-                        json!(encode(row.label())),
-                        json!(encode(row.file())),
+                        json!(encode(&row.qualified_name)),
+                        json!(encode(&row.label)),
+                        json!(encode(&row.file)),
                         json!(lines(row)),
                         json!(matches),
-                        json!(row.match_count as usize - matches.len()),
+                        json!(row.match_count - matches.len()),
                         json!(row.in_degree),
                         json!(row.out_degree),
                     ];
@@ -515,7 +513,7 @@ impl<'a> Response<'a> {
         self.summary(&mut output, selected);
         if !self.rows.is_empty() && self.data.grep_count > 0 {
             let ratio = self.data.grep_count as f64
-                / (self.rows.len() + self.data.raw_count as usize) as f64;
+                / (self.rows.len() + self.data.raw_count) as f64;
             output.push("dedup_ratio", format!("{ratio:.1}x"));
         }
         let mut warnings = Vec::new();
@@ -524,7 +522,7 @@ impl<'a> Response<'a> {
         }
         if self.elapsed_ms >= 5000 {
             warnings.push(format!("search took {}ms (>5s); narrow file_pattern/path_filter or use a more specific pattern", self.elapsed_ms as i32));
-            self.native.log_slow(self.elapsed_ms);
+            native::log_slow(self.elapsed_ms);
         }
         if !warnings.is_empty() {
             output.push("warnings", warnings);
@@ -541,31 +539,32 @@ impl<'a> Response<'a> {
         }
         if self.req.mode == Mode::Full {
             if source_lines == 0 {
-                return match self.native.source(self.root, row.file(), 0, 0) {
-                    Some(_) => json!({"source_omitted": true}),
-                    None => json!({}),
+                return if self.sources.contains_file(&row.file) {
+                    json!({"source_omitted": true})
+                } else {
+                    json!({})
                 };
             }
             let mut start = row.start_line;
             let mut end = row.end_line;
             let truncated = end - start + 1 > source_lines;
             if truncated {
-                if let Some(&first) = row.matches().first() {
+                if let Some(&first) = row.match_lines.first() {
                     start = start.max(first.saturating_sub(5));
                 }
                 end = end.min(start.saturating_add(source_lines - 1));
             }
-            match self.native.source(self.root, row.file(), start, end) {
+            match self.sources.read(&row.file, start, end) {
                 Some(source) if truncated => json!({
                     "source": encode(&source), "source_start": start, "source_truncated": true
                 }),
                 Some(source) => json!({"source": encode(&source)}),
                 None => json!({}),
             }
-        } else if let Some(&first) = row.matches().first() {
+        } else if let Some(&first) = row.match_lines.first() {
             let start = first.saturating_sub(self.req.context).max(1);
             let end = row.last_match_line.saturating_add(self.req.context);
-            match self.native.source(self.root, row.file(), start, end) {
+            match self.sources.read(&row.file, start, end) {
                 Some(context) => {
                     json!({"context": encode(&context), "context_start": start})
                 }
@@ -584,9 +583,9 @@ impl<'a> Response<'a> {
             .map(|row| {
                 let matches = shown_matches(row, self.req.match_limit);
                 [
-                    row.qualified_name().to_owned(),
-                    row.label().to_owned(),
-                    row.file().to_owned(),
+                    row.qualified_name.clone(),
+                    row.label.clone(),
+                    row.file.clone(),
                     cstring(lines(row)),
                     cstring(
                         matches
@@ -595,43 +594,38 @@ impl<'a> Response<'a> {
                             .collect::<Vec<_>>()
                             .join(";"),
                     ),
-                    number(row.match_count as usize - matches.len()),
+                    number(row.match_count - matches.len()),
                     number(row.in_degree),
                     number(row.out_degree),
                 ]
             })
             .collect();
         payload.extend_from_slice(
-            self.native
-                .tree_table(
-                    c"results",
-                    RESULT_COLUMNS,
-                    results,
-                    [true, true, true, true, true, false, false, false],
-                    [true, false, true, false, false, false, false, false],
-                )?
-                .to_bytes(),
+            native::tree_table(
+                c"results",
+                RESULT_COLUMNS,
+                results,
+                [true, true, true, true, true, false, false, false],
+                [true, false, true, false, false, false, false, false],
+            )?
+            .to_bytes(),
         );
         if selected.raw.count > 0 {
             payload.extend_from_slice(
-                self.native
-                    .tree_table(
-                        c"raw",
-                        RAW_COLUMNS,
-                        self.selected_raw(selected)
-                            .iter()
-                            .map(raw_tree)
-                            .collect(),
-                        [
-                            true, false, true, false, false, false, false,
-                            false, false, false, false,
-                        ],
-                        [
-                            true, false, false, false, false, false, false,
-                            false, false, false, false,
-                        ],
-                    )?
-                    .to_bytes(),
+                native::tree_table(
+                    c"raw",
+                    RAW_COLUMNS,
+                    self.selected_raw(selected).iter().map(raw_tree).collect(),
+                    [
+                        true, false, true, false, false, false, false, false,
+                        false, false, false,
+                    ],
+                    [
+                        true, false, false, false, false, false, false, false,
+                        false, false, false,
+                    ],
+                )?
+                .to_bytes(),
             );
         }
         if selected.directories.count > 0 {
@@ -641,15 +635,14 @@ impl<'a> Response<'a> {
                 .map(|(dir, count)| [dir.to_owned(), number(count)])
                 .collect();
             payload.extend_from_slice(
-                self.native
-                    .tree_table(
-                        c"directories",
-                        [c"dir", c"hits"],
-                        directories,
-                        [true, false],
-                        [true, false],
-                    )?
-                    .to_bytes(),
+                native::tree_table(
+                    c"directories",
+                    [c"dir", c"hits"],
+                    directories,
+                    [true, false],
+                    [true, false],
+                )?
+                .to_bytes(),
             );
         }
         let mut summary = Object::default();
@@ -663,9 +656,8 @@ impl<'a> Response<'a> {
         if self.elapsed_ms >= 5000 {
             summary.push("warning_slow", "search was slow; narrow file_pattern/path_filter or use a more specific pattern");
         }
-        payload.extend_from_slice(
-            self.native.json_tree(&summary.json())?.to_bytes(),
-        );
+        payload
+            .extend_from_slice(native::json_tree(&summary.json())?.to_bytes());
         Some(cstring(payload))
     }
 }
@@ -690,32 +682,29 @@ fn column_names<const N: usize>(
 }
 
 fn shown_matches(row: &SearchResult, limit: usize) -> &[i32] {
-    &row.matches()[..row.matches().len().min(limit)]
+    &row.match_lines[..row.match_lines.len().min(limit)]
 }
 
 fn content_next(row: &RawMatch) -> Option<usize> {
-    let end = row.content_start_byte + row.content_returned_bytes;
-    (end < row.content_total_bytes).then_some(end)
+    (row.end() < row.total).then_some(row.end())
 }
 
 fn match_returned(row: &RawMatch) -> bool {
-    row.match_known
-        && row.content_start_byte <= row.match_start_byte
-        && row.content_start_byte + row.content_returned_bytes
-            >= row.match_end_byte
+    row.matched
+        .is_some_and(|(start, end)| row.start <= start && row.end() >= end)
 }
 
 fn raw_json(row: &RawMatch) -> Value {
     let next = content_next(row);
     json!([
-        encode(row.file()),
+        encode(&row.file),
         row.line,
-        encode(row.content()),
-        row.content_start_byte,
-        row.content_returned_bytes,
-        row.content_total_bytes,
-        row.match_known.then_some(row.match_start_byte),
-        row.match_known.then_some(row.match_end_byte),
+        encode(&row.content),
+        row.start,
+        row.content.count_bytes(),
+        row.total,
+        row.matched.map(|(start, _)| start),
+        row.matched.map(|(_, end)| end),
         next.is_some(),
         next,
         match_returned(row)
@@ -728,18 +717,17 @@ fn number(value: impl ToString) -> CString {
 
 fn raw_tree(row: &RawMatch) -> [CString; 11] {
     let next = content_next(row);
-    let (match_start, match_end) = if row.match_known {
-        (number(row.match_start_byte), number(row.match_end_byte))
-    } else {
-        (CString::default(), CString::default())
-    };
+    let (match_start, match_end) = row
+        .matched
+        .map(|(start, end)| (number(start), number(end)))
+        .unwrap_or_default();
     [
-        row.file().to_owned(),
+        row.file.clone(),
         number(row.line),
-        row.content().to_owned(),
-        number(row.content_start_byte),
-        number(row.content_returned_bytes),
-        number(row.content_total_bytes),
+        row.content.clone(),
+        number(row.start),
+        number(row.content.count_bytes()),
+        number(row.total),
         match_start,
         match_end,
         number(next.is_some()),

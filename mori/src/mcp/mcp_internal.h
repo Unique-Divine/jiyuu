@@ -47,6 +47,7 @@ cbm_store_t *cbm_mcp_open_project_store(cbm_mcp_server_t *server, const char *pr
 cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_search_code(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
 
 typedef struct {
@@ -212,6 +213,16 @@ void cbm_mcp_server_set_search_scan_timeout_for_test(cbm_mcp_server_t *srv, uint
  * scratch count cannot see other processes' entries in the shared temp dir.
  * The server borrows dir until it is reset or the server is freed. */
 void cbm_mcp_server_set_search_scratch_dir_for_test(cbm_mcp_server_t *srv, const char *dir);
+/* What the four setters above stored, for the Rust handler. A zero limit and a
+ * NULL command mean the default. scratch_parent is always set. */
+typedef struct {
+    size_t output_limit;
+    uint64_t timeout_ms;
+    const char *scan_command;
+    const char *scratch_parent;
+    bool timeout_set;
+} cbm_mcp_search_overrides_t;
+void cbm_mcp_read_search_overrides(const cbm_mcp_server_t *srv, cbm_mcp_search_overrides_t *out);
 /* search_code's in-process scan of `filelist_path` (records separated as the
  * scoped list is written: NUL on POSIX, newline on Windows) into `out_path`.
  * Returns the scan cause in mcp_scan_cause_t order: 0 success, 1 command
