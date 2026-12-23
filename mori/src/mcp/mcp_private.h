@@ -340,18 +340,20 @@ size_t cbm_mcp_sg_qn_prefix_len(const char *qn, const char *name);
 char *cbm_mcp_handle_search_graph(cbm_mcp_server_t *srv, const char *args);
 char *cbm_mcp_handle_query_graph(cbm_mcp_server_t *srv, const char *args);
 
-/* ── mcp_project_tools.c ── */
+/* ── mcp_project_tools.c, for the Rust project tools ── */
+
+void cbm_mcp_read_watch_status(cbm_mcp_server_t *srv, const char *project,
+                               cbm_mcp_watch_status_t *out);
+void cbm_mcp_unwatch_project(cbm_mcp_server_t *srv, const char *project);
+void cbm_mcp_release_project_store(cbm_mcp_server_t *srv, const char *project);
+
+/* ── mcp/index_coverage.rs ── */
 
 bool cbm_mcp_coverage_freshness_current(const char *freshness, bool content_verified);
 const char *cbm_mcp_coverage_path_freshness_capture(cbm_store_t *store, const char *project,
                                                     const char *root_path, const char *rel_path,
                                                     bool *outside, bool *content_verified,
                                                     cbm_sb_t *captured, bool *captured_ok);
-char *cbm_mcp_handle_check_index_coverage(cbm_mcp_server_t *srv, const char *args);
-char *cbm_mcp_handle_index_status(cbm_mcp_server_t *srv, const char *args);
-char *cbm_mcp_handle_delete_project(cbm_mcp_server_t *srv, const char *args);
-char *cbm_mcp_handle_manage_adr(cbm_mcp_server_t *srv, const char *args);
-char *cbm_mcp_handle_ingest_traces(cbm_mcp_server_t *srv, const char *args);
 
 /* ── mcp_trace_tools.c ── */
 
