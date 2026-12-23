@@ -216,6 +216,9 @@ mod test_impact_cli;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/trace_page.rs"]
 mod trace_page;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/trace_tools_recorded_test.rs"]
+mod trace_tools_recorded_test;
 
 #[cfg(all(feature = "c-backend", not(test)))]
 pub use search::register_search_readers;
