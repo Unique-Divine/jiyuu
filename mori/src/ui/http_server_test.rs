@@ -1307,6 +1307,16 @@ fn mutate(port: u16, seed: usize, done: &AtomicBool) -> usize {
     finished
 }
 
+/// Ends the clients when it is dropped, so that a failed check fails the test
+/// and does not leave its scope waiting for them.
+struct Finish<'a>(&'a AtomicBool);
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 fn load_cache(root: &Path) {
     let cache = root.join("load");
     fs::create_dir(&cache).unwrap();
@@ -1334,6 +1344,7 @@ fn killed_clients_never_keep_a_mutation() {
     let done = AtomicBool::new(false);
     let port = server.port;
     let finished: usize = thread::scope(|scope| {
+        let finish = Finish(&done);
         let clients: Vec<_> = (0..6)
             .map(|seed| {
                 let done = &done;
@@ -1342,7 +1353,7 @@ fn killed_clients_never_keep_a_mutation() {
             .collect();
         // A count, not a time: a busy disk makes every mutation slow.
         wait("mutations", || owner.begins.load(Ordering::SeqCst) > 100);
-        done.store(true, Ordering::SeqCst);
+        drop(finish);
         clients
             .into_iter()
             .map(|client| client.join().unwrap())
@@ -1371,6 +1382,7 @@ fn stop_under_load_returns_and_releases_everything() {
         let done = AtomicBool::new(false);
         let port = server.port;
         thread::scope(|scope| {
+            let _finish = Finish(&done);
             for seed in 0..4 {
                 let done = &done;
                 scope.spawn(move || mutate(port, seed, done));
@@ -1382,7 +1394,6 @@ fn stop_under_load_returns_and_releases_everything() {
             assert!(started.elapsed() < Duration::from_secs(5));
             assert_released(owner);
             assert!(server.free(), "a stopped server is free to go");
-            done.store(true, Ordering::SeqCst);
         });
         // The same port can be bound again, once no client of another test
         // borrows it.
