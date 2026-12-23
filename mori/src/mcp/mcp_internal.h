@@ -47,28 +47,10 @@ cbm_store_t *cbm_mcp_open_project_store(cbm_mcp_server_t *server, const char *pr
 cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_get_graph_schema(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_search_graph(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_query_graph(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
-
-typedef struct {
-    const char *fts_query;
-    const char *project;
-    const char *file_like;
-    const char *label;
-    const char *kind;
-    const char *ns;
-    double label_weight;
-} cbm_rank_search_filters_t;
-typedef struct {
-    const cbm_rank_search_filters_t *filters;
-    const char *exact_query;
-    int limit;
-    int offset;
-    int candidate_limit;
-} cbm_rank_search_request_t;
-typedef void (*cbm_rank_search_row_fn)(void *context, struct sqlite3_stmt *row);
-/* False means FTS is unavailable and the caller can use the pattern path. */
-bool mori_rank_search(struct sqlite3 *db, const cbm_rank_search_request_t *request, int *total,
-                      bool *window_saturated, void *context, cbm_rank_search_row_fn emit);
 
 /* The trace pager borrows the request strings and reads the filtered legs
  * through a row accessor. Rows are in (hop, node ID) order. */

@@ -166,6 +166,13 @@ impl J {
         parser.space();
         (parser.at == text.len()).then_some(value)
     }
+
+    /// As [`J::parse`], but `None` for an array or an object.
+    pub(crate) fn parse_scalar(text: &str) -> Option<J> {
+        (!text.starts_with(['[', '{']))
+            .then(|| J::parse(text.as_bytes()))
+            .flatten()
+    }
 }
 
 fn write(value: &J, out: &mut Vec<u8>) -> Option<()> {
@@ -203,7 +210,7 @@ fn write(value: &J, out: &mut Vec<u8>) -> Option<()> {
     Some(())
 }
 
-fn string(bytes: &[u8], out: &mut Vec<u8>) -> Option<()> {
+pub(crate) fn string(bytes: &[u8], out: &mut Vec<u8>) -> Option<()> {
     let text = std::str::from_utf8(bytes).ok()?;
     out.push(b'"');
     for byte in text.bytes() {
@@ -227,7 +234,7 @@ fn string(bytes: &[u8], out: &mut Vec<u8>) -> Option<()> {
 
 /// A double as yyjson writes it: shortest digits, `.0` on whole numbers,
 /// plain notation while the point sits within (-6, 21] digits.
-fn real(value: f64) -> Option<String> {
+pub(crate) fn real(value: f64) -> Option<String> {
     if !value.is_finite() {
         return None;
     }

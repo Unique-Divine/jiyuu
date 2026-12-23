@@ -3,7 +3,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 
 mod cycles;
-mod native;
+pub(crate) mod native;
 mod report;
 
 use cycles::Cycles;
