@@ -327,7 +327,8 @@ pub(super) fn is_test(node: &Node) -> bool {
     }) || matches!(role.as_deref(), Some("case" | "suite" | "helper"))
 }
 
-/// The same rule for the C code that selects tests.
+/// The same rule for C callers. The test selection of `test_impact.c` may use
+/// it, but nothing in C calls it now.
 ///
 /// # Safety
 /// `node` is a live store row.
@@ -483,7 +484,12 @@ pub(super) fn run(
     loop {
         let count = file.read(&mut buffer);
         if count == 0 {
-            return Ok(text);
+            // A partial list of paths would read as a small change.
+            return if file.failed() {
+                Err(Failure::Command)
+            } else {
+                Ok(text)
+            };
         }
         text.extend(&buffer[..count]);
     }
