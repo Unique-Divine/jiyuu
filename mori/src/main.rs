@@ -30,10 +30,6 @@ mod tools;
 #[cfg(all(feature = "c-backend", not(test)))]
 mod ui;
 
-#[cfg(feature = "c-backend")]
-#[path = "mcp/trace_predecessor.rs"]
-mod trace_predecessor;
-
 #[cfg(any(feature = "c-backend", test))]
 #[path = "mcp/initialize.rs"]
 mod initialize;

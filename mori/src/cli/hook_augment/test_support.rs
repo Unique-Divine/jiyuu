@@ -42,6 +42,9 @@ struct CoverageRow {
     detail: *const c_char,
 }
 
+// Other modules declare some of these with their own names for the same C
+// types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_project_name_from_path(path: *const c_char) -> *mut c_char;
     fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
