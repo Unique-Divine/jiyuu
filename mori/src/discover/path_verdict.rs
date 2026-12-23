@@ -1,109 +1,65 @@
 //! Path normalization and exact-path policy for check_index_coverage.
 
-use std::ffi::{CStr, c_char};
-use std::mem::MaybeUninit;
-
-#[repr(C)]
 #[derive(Debug, PartialEq, Eq)]
-enum PathNormalization {
-    Ok,
+pub(crate) enum Rejected {
+    /// The path leaves the project or is too long.
     Outside,
     Invalid,
 }
 
-fn normalize_path(
+/// A repository-relative path, checked without touching the filesystem. The
+/// root itself is the empty path. `capacity` counts a terminator.
+pub(crate) fn normalize_path(
     input: &[u8],
     allow_root: bool,
-    output: &mut [MaybeUninit<u8>],
-) -> PathNormalization {
+    capacity: usize,
+) -> Result<Vec<u8>, Rejected> {
     let separator = |byte| matches!(byte, b'/' | b'\\');
     if input.is_empty()
-        || input.len() >= output.len()
+        || input.len() >= capacity
         || separator(input[0])
         || (input[0].is_ascii_alphabetic() && input.get(1) == Some(&b':'))
     {
-        return PathNormalization::Outside;
+        return Err(Rejected::Outside);
     }
 
-    let mut written = 0;
+    let mut path = Vec::with_capacity(input.len());
     for part in input.split(|&byte| separator(byte)) {
         match part {
             b"" | b"." => continue,
-            b".." => return PathNormalization::Outside,
+            b".." => return Err(Rejected::Outside),
             _ if part.iter().any(|&byte| byte < b' ') => {
-                return PathNormalization::Invalid;
+                return Err(Rejected::Invalid);
             }
             _ => {}
         }
-        // Joining components can only shorten the input, which fits in the
-        // output with room for the terminator.
-        if written > 0 {
-            output[written].write(b'/');
-            written += 1;
+        if !path.is_empty() {
+            path.push(b'/');
         }
-        for &byte in part {
-            output[written].write(byte);
-            written += 1;
-        }
+        path.extend(part);
     }
-    output[written].write(0);
-    if written > 0 || allow_root {
-        PathNormalization::Ok
-    } else {
-        PathNormalization::Invalid
+    if path.is_empty() && !allow_root {
+        return Err(Rejected::Invalid);
     }
+    Ok(path)
 }
 
-unsafe extern "C" fn normalize_request_path(
-    input: *const c_char,
-    allow_root: bool,
-    output: *mut c_char,
-    output_size: usize,
-) -> PathNormalization {
-    if input.is_null() || output.is_null() || output_size == 0 {
-        return PathNormalization::Invalid;
-    }
-    // SAFETY: C borrows a live NUL-terminated input and an independent
-    // output buffer. The output bytes need not be initialized.
-    let input = unsafe { CStr::from_ptr(input) }.to_bytes();
-    let output = unsafe {
-        std::slice::from_raw_parts_mut(
-            output.cast::<MaybeUninit<u8>>(),
-            output_size,
-        )
-    };
-    normalize_path(input, allow_root, output)
+/// One recorded gap: the path it covers and its kind.
+pub(crate) type Gap<'a> = (&'a [u8], &'a [u8]);
+
+/// What is known about one requested path.
+pub(crate) struct Evidence<'a> {
+    pub(crate) gaps: &'a [Gap<'a>],
+    pub(crate) path: &'a [u8],
+    pub(crate) recording_status: &'a [u8],
+    pub(crate) outside: bool,
+    pub(crate) lookup_ok: bool,
+    pub(crate) generation_matches: bool,
+    pub(crate) exact_path_verified: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CoverageRow {
-    rel_path: *const c_char,
-    kind: *const c_char,
-    detail: *const c_char,
-}
-
-#[repr(C)]
-struct PathRequest {
-    rows: *const CoverageRow,
-    row_count: usize,
-    requested_path: *const c_char,
-    recording_status: *const c_char,
-    outside: bool,
-    lookup_ok: bool,
-    generation_matches: bool,
-    exact_path_verified: bool,
-    content_current: bool,
-}
-
-#[repr(C)]
-struct PathVerdict {
-    status: *const c_char,
-    recommended_action: *const c_char,
-}
-
-#[derive(Clone, Copy)]
-enum Status {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
     OutsideProject,
     Unavailable,
     Unusable,
@@ -115,31 +71,32 @@ enum Status {
 }
 
 impl Status {
-    fn text(self) -> &'static CStr {
+    #[cfg(feature = "native-engine-abi")]
+    pub(crate) fn text(self) -> &'static str {
         match self {
-            Self::OutsideProject => c"outside_project",
-            Self::Unavailable => c"coverage_unavailable",
-            Self::Unusable => c"unusable",
-            Self::Partial => c"partial",
-            Self::Excluded => c"excluded",
-            Self::Skipped => c"skipped",
-            Self::UnresolvedCalls => c"unresolved_calls",
-            Self::NoRecordedIssue => c"no_recorded_issue",
+            Self::OutsideProject => "outside_project",
+            Self::Unavailable => "coverage_unavailable",
+            Self::Unusable => "unusable",
+            Self::Partial => "partial",
+            Self::Excluded => "excluded",
+            Self::Skipped => "skipped",
+            Self::UnresolvedCalls => "unresolved_calls",
+            Self::NoRecordedIssue => "no_recorded_issue",
         }
     }
 
-    fn recommendation(self, content_current: bool) -> &'static CStr {
+    pub(crate) fn recommendation(self, content_current: bool) -> &'static str {
         if !content_current {
-            return c"read_source_and_reindex";
+            return "read_source_and_reindex";
         }
         match self {
-            Self::Partial => c"read_ranges_and_verify_scope",
-            Self::UnresolvedCalls => c"read_source_and_verify_calls",
-            Self::Unusable | Self::Skipped => c"read_source_directly",
-            Self::Excluded => c"read_source_or_change_ignore_rules",
-            Self::NoRecordedIssue => c"use_graph_with_best_effort_caveat",
+            Self::Partial => "read_ranges_and_verify_scope",
+            Self::UnresolvedCalls => "read_source_and_verify_calls",
+            Self::Unusable | Self::Skipped => "read_source_directly",
+            Self::Excluded => "read_source_or_change_ignore_rules",
+            Self::NoRecordedIssue => "use_graph_with_best_effort_caveat",
             Self::OutsideProject | Self::Unavailable => {
-                c"read_source_and_reindex"
+                "read_source_and_reindex"
             }
         }
     }
@@ -156,246 +113,131 @@ fn row_status(kind: &[u8]) -> Option<(u8, Status)> {
     }
 }
 
-/// Null stands for an absent value in the borrowed C request.
-unsafe fn bytes<'a>(value: *const c_char) -> &'a [u8] {
-    if value.is_null() {
-        &[]
-    } else {
-        // SAFETY: The request owns the live NUL-terminated value.
-        unsafe { CStr::from_ptr(value) }.to_bytes()
-    }
-}
-
-unsafe extern "C" fn decide_path(request: *const PathRequest) -> PathVerdict {
-    // SAFETY: C supplies one live request, with row storage and all strings
-    // borrowed for the call. A zero row count permits a null row pointer.
-    let request = unsafe { &*request };
-    let rows = if request.row_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(request.rows, request.row_count) }
-    };
-    let requested_path = unsafe { bytes(request.requested_path) };
-    let recording_status = unsafe { bytes(request.recording_status) };
-    let status = if request.outside {
-        Status::OutsideProject
-    } else if !request.lookup_ok {
-        Status::Unavailable
-    } else {
-        let is_exact = |row: &CoverageRow| {
-            !row.rel_path.is_null()
-                && unsafe { bytes(row.rel_path) } == requested_path
-        };
-        let has_exact = rows.iter().any(is_exact);
+impl Evidence<'_> {
+    pub(crate) fn status(&self) -> Status {
+        if self.outside {
+            return Status::OutsideProject;
+        }
+        if !self.lookup_ok {
+            return Status::Unavailable;
+        }
+        let has_exact = self.gaps.iter().any(|(path, _)| *path == self.path);
         // Prefer exact rows to ancestor rows. Among the rows under
         // consideration, min_by_key keeps the first row in each priority.
-        let best_row = rows
+        let best_row = self
+            .gaps
             .iter()
-            .filter(|row| !has_exact || is_exact(row))
-            .filter_map(|row| row_status(unsafe { bytes(row.kind) }))
+            .filter(|(path, _)| !has_exact || *path == self.path)
+            .filter_map(|(_, kind)| row_status(kind))
             .min_by_key(|(priority, _)| *priority);
         if let Some((_, status)) = best_row {
             status
-        } else if request.generation_matches
-            && (recording_status == b"complete"
-                || (request.exact_path_verified
-                    && recording_status == b"truncated"))
+        } else if self.generation_matches
+            && (self.recording_status == b"complete"
+                || (self.exact_path_verified
+                    && self.recording_status == b"truncated"))
         {
             Status::NoRecordedIssue
         } else {
             Status::Unavailable
         }
-    };
-    PathVerdict {
-        status: status.text().as_ptr(),
-        recommended_action: status
-            .recommendation(request.content_current)
-            .as_ptr(),
-    }
-}
-
-#[cfg(not(test))]
-unsafe extern "C" {
-    fn cbm_mcp_set_coverage_verdict_reader(
-        reader: unsafe extern "C" fn(*const PathRequest) -> PathVerdict,
-    );
-    fn cbm_mcp_set_coverage_path_normalizer(
-        normalize: unsafe extern "C" fn(
-            *const c_char,
-            bool,
-            *mut c_char,
-            usize,
-        ) -> PathNormalization,
-    );
-}
-
-/// Register before C starts request threads.
-#[cfg(not(test))]
-pub(crate) unsafe fn register() {
-    // SAFETY: The registered function lives for the process lifetime.
-    unsafe {
-        cbm_mcp_set_coverage_verdict_reader(decide_path);
-        cbm_mcp_set_coverage_path_normalizer(normalize_request_path);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
 
     #[test]
-    fn normalizes_path_bytes_and_preserves_native_status_codes() {
-        let cases: &[(&CStr, bool, PathNormalization, Option<&[u8]>)] = &[
-            (
-                c"./src\\x\xff.py//",
-                false,
-                PathNormalization::Ok,
-                Some(b"src/x\xff.py"),
-            ),
-            (c"./.", true, PathNormalization::Ok, Some(b"")),
-            (c".", false, PathNormalization::Invalid, None),
-            (c"src/bad\x1f.py", false, PathNormalization::Invalid, None),
-            (c"src/../file.py", false, PathNormalization::Outside, None),
-            (c"C:relative.py", false, PathNormalization::Outside, None),
-            (c"\\\\host\\repo", false, PathNormalization::Outside, None),
-            (c"", true, PathNormalization::Outside, None),
+    fn normalizes_path_bytes() {
+        type Case = (&'static [u8], bool, Result<&'static [u8], Rejected>);
+        let cases: &[Case] = &[
+            (b"./src\\x\xff.py//", false, Ok(b"src/x\xff.py")),
+            (b"./.", true, Ok(b"")),
+            (b".", false, Err(Rejected::Invalid)),
+            (b"src/bad\x1f.py", false, Err(Rejected::Invalid)),
+            (b"src/../file.py", false, Err(Rejected::Outside)),
+            (b"C:relative.py", false, Err(Rejected::Outside)),
+            (b"\\\\host\\repo", false, Err(Rejected::Outside)),
+            (b"", true, Err(Rejected::Outside)),
         ];
-        for &(input, allow_root, ref status, expected) in cases {
-            let mut out = [MaybeUninit::<c_char>::uninit(); 32];
-            // SAFETY: The input and writable output are live and independent.
-            let actual = unsafe {
-                normalize_request_path(
-                    input.as_ptr(),
-                    allow_root,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
-            };
-            assert_eq!(&actual, status, "input {input:?}");
-            if let Some(expected) = expected {
-                // SAFETY: A successful normalization NUL-terminates the bytes.
-                assert_eq!(
-                    unsafe { CStr::from_ptr(out.as_ptr().cast()) }.to_bytes(),
-                    expected
-                );
-            }
+        for (input, allow_root, expected) in cases {
+            let actual = normalize_path(input, *allow_root, 32);
+            assert_eq!(
+                actual.as_deref(),
+                expected.as_ref().map(|path| *path),
+                "{input:?}"
+            );
         }
-
-        let mut out = [MaybeUninit::uninit(); 3];
-        assert_eq!(
-            normalize_path(b"./x", false, &mut out),
-            PathNormalization::Outside
-        );
-        assert_eq!(
-            normalize_path(b"ab", false, &mut out),
-            PathNormalization::Ok
-        );
+        assert_eq!(normalize_path(b"./x", false, 3), Err(Rejected::Outside));
+        assert_eq!(normalize_path(b"ab", false, 3), Ok(b"ab".to_vec()));
     }
 
-    fn request(rows: &[CoverageRow]) -> PathRequest {
-        PathRequest {
-            rows: rows.as_ptr(),
-            row_count: rows.len(),
-            requested_path: c"src/file.rs".as_ptr(),
-            recording_status: c"complete".as_ptr(),
+    const PATH: &[u8] = b"src/file.rs";
+
+    fn evidence<'a>(gaps: &'a [Gap<'a>]) -> Evidence<'a> {
+        Evidence {
+            gaps,
+            path: PATH,
+            recording_status: b"complete",
             outside: false,
             lookup_ok: true,
             generation_matches: true,
             exact_path_verified: true,
-            content_current: true,
         }
-    }
-
-    fn row(path: &CStr, kind: &CStr) -> CoverageRow {
-        CoverageRow {
-            rel_path: path.as_ptr(),
-            kind: kind.as_ptr(),
-            detail: ptr::null(),
-        }
-    }
-
-    fn check(
-        request: &PathRequest,
-        expected_status: &CStr,
-        expected_action: &CStr,
-    ) {
-        // SAFETY: Test requests supply live strings and row arrays, and
-        // returned strings have static lifetime.
-        let verdict = unsafe { decide_path(request) };
-        assert_eq!(unsafe { CStr::from_ptr(verdict.status) }, expected_status);
-        assert_eq!(
-            unsafe { CStr::from_ptr(verdict.recommended_action) },
-            expected_action
-        );
     }
 
     #[test]
     fn exact_rows_hide_ancestors_and_keep_their_order_within_a_priority() {
-        let exact = c"src/file.rs";
-        let rows = [
-            row(c"src", c"not_indexed_dir"),
-            row(exact, c"unresolved_calls"),
-        ];
-        check(
-            &request(&rows),
-            c"unresolved_calls",
-            c"read_source_and_verify_calls",
-        );
+        let rows: [Gap<'_>; 2] =
+            [(b"src", b"not_indexed_dir"), (PATH, b"unresolved_calls")];
+        assert_eq!(evidence(&rows).status(), Status::UnresolvedCalls);
 
-        let rows = [
-            row(exact, c"not_indexed_file"),
-            row(exact, c"parse_partial"),
-            row(exact, c"parse_unusable"),
+        let rows: [Gap<'_>; 3] = [
+            (PATH, b"not_indexed_file"),
+            (PATH, b"parse_partial"),
+            (PATH, b"parse_unusable"),
         ];
-        check(&request(&rows), c"partial", c"read_ranges_and_verify_scope");
-        check(
-            &request(&[rows[2], rows[1]]),
-            c"unusable",
-            c"read_source_directly",
-        );
+        assert_eq!(evidence(&rows).status(), Status::Partial);
+        assert_eq!(evidence(&[rows[2], rows[1]]).status(), Status::Unusable);
     }
 
     #[test]
     fn a_truncated_recording_requires_exact_verified_content() {
-        let mut path = request(&[]);
-        path.rows = ptr::null();
-        check(
-            &path,
-            c"no_recorded_issue",
-            c"use_graph_with_best_effort_caveat",
-        );
+        let mut path = evidence(&[]);
+        assert_eq!(path.status(), Status::NoRecordedIssue);
 
-        path.recording_status = c"truncated".as_ptr();
-        check(
-            &path,
-            c"no_recorded_issue",
-            c"use_graph_with_best_effort_caveat",
-        );
+        path.recording_status = b"truncated";
+        assert_eq!(path.status(), Status::NoRecordedIssue);
         path.exact_path_verified = false;
-        check(&path, c"coverage_unavailable", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::Unavailable);
 
-        path.recording_status = c"unknown".as_ptr();
+        path.recording_status = b"unknown";
         path.exact_path_verified = true;
-        check(&path, c"coverage_unavailable", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::Unavailable);
 
-        path.recording_status = c"complete".as_ptr();
+        path.recording_status = b"complete";
         path.generation_matches = false;
-        check(&path, c"coverage_unavailable", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::Unavailable);
     }
 
     #[test]
     fn existing_rows_survive_stale_metadata_but_freshness_changes_the_action() {
-        let rows = [row(c"src", c"not_indexed_dir")];
-        let mut path = request(&rows);
+        let rows: [Gap<'_>; 1] = [(b"src", b"not_indexed_dir")];
+        let mut path = evidence(&rows);
         path.generation_matches = false;
-        check(&path, c"excluded", c"read_source_or_change_ignore_rules");
-
-        path.content_current = false;
-        check(&path, c"excluded", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::Excluded);
+        assert_eq!(
+            path.status().recommendation(true),
+            "read_source_or_change_ignore_rules"
+        );
+        assert_eq!(
+            path.status().recommendation(false),
+            "read_source_and_reindex"
+        );
         path.lookup_ok = false;
-        check(&path, c"coverage_unavailable", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::Unavailable);
         path.outside = true;
-        check(&path, c"outside_project", c"read_source_and_reindex");
+        assert_eq!(path.status(), Status::OutsideProject);
     }
 }

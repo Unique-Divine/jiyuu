@@ -312,6 +312,9 @@ unsafe extern "C" {
     fn cbm_store_close(store: *mut c_void);
 }
 
+#[path = "project_request.rs"]
+pub(crate) mod project;
+
 #[cfg(test)]
 #[path = "request_test.rs"]
 mod tests;
