@@ -2180,6 +2180,17 @@ void cbm_mcp_server_set_search_scratch_dir_for_test(cbm_mcp_server_t *srv, const
         srv->search_scratch_dir_override = dir;
     }
 }
+
+void cbm_mcp_read_search_overrides(const cbm_mcp_server_t *srv, cbm_mcp_search_overrides_t *out) {
+    *out = (cbm_mcp_search_overrides_t){
+        .output_limit = srv->search_output_limit_override,
+        .timeout_ms = srv->search_scan_timeout_override_ms,
+        .scan_command = srv->search_scan_command_override,
+        .scratch_parent =
+            srv->search_scratch_dir_override ? srv->search_scratch_dir_override : cbm_tmpdir(),
+        .timeout_set = srv->search_scan_timeout_override_set,
+    };
+}
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
                                                 cbm_mcp_snapshot_read_test_hook_fn hook,
@@ -3638,7 +3649,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_rust_mcp_get_file_outline(srv, args_json);
     }
     if (strcmp(tool_name, "search_code") == 0) {
-        return cbm_mcp_handle_search_code(srv, args_json);
+        return cbm_rust_mcp_search_code(srv, args_json);
     }
     if (strcmp(tool_name, "detect_changes") == 0) {
         return cbm_mcp_handle_detect_changes(srv, args_json);

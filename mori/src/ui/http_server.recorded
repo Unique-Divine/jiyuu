@@ -1,0 +1,2671 @@
+# routes-daemon
+GET /
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+GET /index.html
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /assets/graph.js
+    (the same)
+GET /api
+    (the same)
+GET /api/
+    (the same)
+GET /api%2Ftree
+    (the same)
+GET /api/layout/legacy
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/xrepo/links/legacy
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/xrepo/summary/
+    (the same)
+GET /api/tree/legacy
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/symbol-history/old
+    (the same)
+GET /api/who/x
+    (the same)
+GET /api/symbols
+    (the same)
+GET /api/metrics-old
+    (the same)
+GET /api/why/
+    (the same)
+GET /api/handouts
+    (the same)
+GET /api/blaster
+    (the same)
+GET /api/bridges/
+    (the same)
+GET /api/scents
+    (the same)
+GET /api/traces
+    (the same)
+GET /api/repository-map/
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/impact-analysis/
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/impact/x
+    (the same)
+GET /api/flows/legacy
+    (the same)
+GET /api/flow/
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/repo-info-extra
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/index
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/index-status/
+    (the same)
+GET /api/index-statuses
+    (the same)
+GET /api/project
+    (the same)
+GET /api/project-health
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/projects
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/browse-extra?path=/no/such/directory
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"not a directory\"}
+GET /api/adr
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adrs
+    (the same)
+GET /api/processes/
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/process-kill
+    (the same)
+GET /api/ui-config/
+    (the same)
+GET /api/config/
+    (the same)
+GET /rpc
+    (the same)
+GET /rpc2
+    (the same)
+GET /rpc/
+    (the same)
+GET /__cbm/ui-readiness
+    HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\ninvalid challenge
+GET /__cbm/ui-readiness/
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+HEAD /
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+HEAD /index.html
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+HEAD /assets/graph.js
+    (the same)
+HEAD /api
+    (the same)
+HEAD /api/
+    (the same)
+HEAD /api%2Ftree
+    (the same)
+HEAD /api/layout/legacy
+    (the same)
+HEAD /api/xrepo/links/legacy
+    (the same)
+HEAD /api/xrepo/summary/
+    (the same)
+HEAD /api/tree/legacy
+    (the same)
+HEAD /api/symbol-history/old
+    (the same)
+HEAD /api/who/x
+    (the same)
+HEAD /api/symbols
+    (the same)
+HEAD /api/metrics-old
+    (the same)
+HEAD /api/why/
+    (the same)
+HEAD /api/handouts
+    (the same)
+HEAD /api/blaster
+    (the same)
+HEAD /api/bridges/
+    (the same)
+HEAD /api/scents
+    (the same)
+HEAD /api/traces
+    (the same)
+HEAD /api/repository-map/
+    (the same)
+HEAD /api/impact-analysis/
+    (the same)
+HEAD /api/impact/x
+    (the same)
+HEAD /api/flows/legacy
+    (the same)
+HEAD /api/flow/
+    (the same)
+HEAD /api/repo-info-extra
+    (the same)
+HEAD /api/index
+    (the same)
+HEAD /api/index-status/
+    (the same)
+HEAD /api/index-statuses
+    (the same)
+HEAD /api/project
+    (the same)
+HEAD /api/project-health
+    (the same)
+HEAD /api/projects
+    (the same)
+HEAD /api/browse-extra?path=/no/such/directory
+    (the same)
+HEAD /api/adr
+    (the same)
+HEAD /api/adrs
+    (the same)
+HEAD /api/processes/
+    (the same)
+HEAD /api/process-kill
+    (the same)
+HEAD /api/ui-config/
+    (the same)
+HEAD /api/config/
+    (the same)
+HEAD /rpc
+    (the same)
+HEAD /rpc2
+    (the same)
+HEAD /rpc/
+    (the same)
+HEAD /__cbm/ui-readiness
+    (the same)
+HEAD /__cbm/ui-readiness/
+    (the same)
+POST / 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+POST /index.html 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /assets/graph.js 
+    (the same)
+POST /api 
+    (the same)
+POST /api/ 
+    (the same)
+POST /api%2Ftree 
+    (the same)
+POST /api/layout/legacy 
+    (the same)
+POST /api/xrepo/links/legacy 
+    (the same)
+POST /api/xrepo/summary/ 
+    (the same)
+POST /api/tree/legacy 
+    (the same)
+POST /api/symbol-history/old 
+    (the same)
+POST /api/who/x 
+    (the same)
+POST /api/symbols 
+    (the same)
+POST /api/metrics-old 
+    (the same)
+POST /api/why/ 
+    (the same)
+POST /api/handouts 
+    (the same)
+POST /api/blaster 
+    (the same)
+POST /api/bridges/ 
+    (the same)
+POST /api/scents 
+    (the same)
+POST /api/traces 
+    (the same)
+POST /api/repository-map/ 
+    (the same)
+POST /api/impact-analysis/ 
+    (the same)
+POST /api/impact/x 
+    (the same)
+POST /api/flows/legacy 
+    (the same)
+POST /api/flow/ 
+    (the same)
+POST /api/repo-info-extra 
+    (the same)
+POST /api/index 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+POST /api/index-status/ 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api/index-statuses 
+    (the same)
+POST /api/project 
+    (the same)
+POST /api/project-health 
+    (the same)
+POST /api/projects 
+    (the same)
+POST /api/browse-extra?path=/no/such/directory 
+    (the same)
+POST /api/adr 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+POST /api/adrs 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api/processes/ 
+    (the same)
+POST /api/process-kill 
+    (the same)
+POST /api/ui-config/ 
+    (the same)
+POST /api/config/ 
+    (the same)
+POST /rpc 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc2 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /rpc/ 
+    (the same)
+POST /__cbm/ui-readiness 
+    (the same)
+POST /__cbm/ui-readiness/ 
+    (the same)
+DELETE /
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+DELETE /index.html
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+DELETE /assets/graph.js
+    (the same)
+DELETE /api
+    (the same)
+DELETE /api/
+    (the same)
+DELETE /api%2Ftree
+    (the same)
+DELETE /api/layout/legacy
+    (the same)
+DELETE /api/xrepo/links/legacy
+    (the same)
+DELETE /api/xrepo/summary/
+    (the same)
+DELETE /api/tree/legacy
+    (the same)
+DELETE /api/symbol-history/old
+    (the same)
+DELETE /api/who/x
+    (the same)
+DELETE /api/symbols
+    (the same)
+DELETE /api/metrics-old
+    (the same)
+DELETE /api/why/
+    (the same)
+DELETE /api/handouts
+    (the same)
+DELETE /api/blaster
+    (the same)
+DELETE /api/bridges/
+    (the same)
+DELETE /api/scents
+    (the same)
+DELETE /api/traces
+    (the same)
+DELETE /api/repository-map/
+    (the same)
+DELETE /api/impact-analysis/
+    (the same)
+DELETE /api/impact/x
+    (the same)
+DELETE /api/flows/legacy
+    (the same)
+DELETE /api/flow/
+    (the same)
+DELETE /api/repo-info-extra
+    (the same)
+DELETE /api/index
+    (the same)
+DELETE /api/index-status/
+    (the same)
+DELETE /api/index-statuses
+    (the same)
+DELETE /api/project
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+DELETE /api/project-health
+    (the same)
+DELETE /api/projects
+    (the same)
+DELETE /api/browse-extra?path=/no/such/directory
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+DELETE /api/adr
+    (the same)
+DELETE /api/adrs
+    (the same)
+DELETE /api/processes/
+    (the same)
+DELETE /api/process-kill
+    (the same)
+DELETE /api/ui-config/
+    (the same)
+DELETE /api/config/
+    (the same)
+DELETE /rpc
+    (the same)
+DELETE /rpc2
+    (the same)
+DELETE /rpc/
+    (the same)
+DELETE /__cbm/ui-readiness
+    (the same)
+DELETE /__cbm/ui-readiness/
+    (the same)
+PUT /
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+PUT /index.html
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+PUT /assets/graph.js
+    (the same)
+PUT /api
+    (the same)
+PUT /api/
+    (the same)
+PUT /api%2Ftree
+    (the same)
+PUT /api/layout/legacy
+    (the same)
+PUT /api/xrepo/links/legacy
+    (the same)
+PUT /api/xrepo/summary/
+    (the same)
+PUT /api/tree/legacy
+    (the same)
+PUT /api/symbol-history/old
+    (the same)
+PUT /api/who/x
+    (the same)
+PUT /api/symbols
+    (the same)
+PUT /api/metrics-old
+    (the same)
+PUT /api/why/
+    (the same)
+PUT /api/handouts
+    (the same)
+PUT /api/blaster
+    (the same)
+PUT /api/bridges/
+    (the same)
+PUT /api/scents
+    (the same)
+PUT /api/traces
+    (the same)
+PUT /api/repository-map/
+    (the same)
+PUT /api/impact-analysis/
+    (the same)
+PUT /api/impact/x
+    (the same)
+PUT /api/flows/legacy
+    (the same)
+PUT /api/flow/
+    (the same)
+PUT /api/repo-info-extra
+    (the same)
+PUT /api/index
+    (the same)
+PUT /api/index-status/
+    (the same)
+PUT /api/index-statuses
+    (the same)
+PUT /api/project
+    (the same)
+PUT /api/project-health
+    (the same)
+PUT /api/projects
+    (the same)
+PUT /api/browse-extra?path=/no/such/directory
+    (the same)
+PUT /api/adr
+    (the same)
+PUT /api/adrs
+    (the same)
+PUT /api/processes/
+    (the same)
+PUT /api/process-kill
+    (the same)
+PUT /api/ui-config/
+    (the same)
+PUT /api/config/
+    (the same)
+PUT /rpc
+    (the same)
+PUT /rpc2
+    (the same)
+PUT /rpc/
+    (the same)
+PUT /__cbm/ui-readiness
+    (the same)
+PUT /__cbm/ui-readiness/
+    (the same)
+OPTIONS /
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /index.html
+    (the same)
+OPTIONS /assets/graph.js
+    (the same)
+OPTIONS /api
+    (the same)
+OPTIONS /api/
+    (the same)
+OPTIONS /api%2Ftree
+    (the same)
+OPTIONS /api/layout/legacy
+    (the same)
+OPTIONS /api/xrepo/links/legacy
+    (the same)
+OPTIONS /api/xrepo/summary/
+    (the same)
+OPTIONS /api/tree/legacy
+    (the same)
+OPTIONS /api/symbol-history/old
+    (the same)
+OPTIONS /api/who/x
+    (the same)
+OPTIONS /api/symbols
+    (the same)
+OPTIONS /api/metrics-old
+    (the same)
+OPTIONS /api/why/
+    (the same)
+OPTIONS /api/handouts
+    (the same)
+OPTIONS /api/blaster
+    (the same)
+OPTIONS /api/bridges/
+    (the same)
+OPTIONS /api/scents
+    (the same)
+OPTIONS /api/traces
+    (the same)
+OPTIONS /api/repository-map/
+    (the same)
+OPTIONS /api/impact-analysis/
+    (the same)
+OPTIONS /api/impact/x
+    (the same)
+OPTIONS /api/flows/legacy
+    (the same)
+OPTIONS /api/flow/
+    (the same)
+OPTIONS /api/repo-info-extra
+    (the same)
+OPTIONS /api/index
+    (the same)
+OPTIONS /api/index-status/
+    (the same)
+OPTIONS /api/index-statuses
+    (the same)
+OPTIONS /api/project
+    (the same)
+OPTIONS /api/project-health
+    (the same)
+OPTIONS /api/projects
+    (the same)
+OPTIONS /api/browse-extra?path=/no/such/directory
+    (the same)
+OPTIONS /api/adr
+    (the same)
+OPTIONS /api/adrs
+    (the same)
+OPTIONS /api/processes/
+    (the same)
+OPTIONS /api/process-kill
+    (the same)
+OPTIONS /api/ui-config/
+    (the same)
+OPTIONS /api/config/
+    (the same)
+OPTIONS /rpc
+    (the same)
+OPTIONS /rpc2
+    (the same)
+OPTIONS /rpc/
+    (the same)
+OPTIONS /__cbm/ui-readiness
+    (the same)
+OPTIONS /__cbm/ui-readiness/
+    (the same)
+# routes-standalone
+GET /
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nno frontend embedded
+GET /index.html
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /assets/graph.js
+    (the same)
+GET /api
+    (the same)
+GET /api/
+    (the same)
+GET /api%2Ftree
+    (the same)
+GET /api/layout/legacy
+    (the same)
+GET /api/xrepo/links/legacy
+    (the same)
+GET /api/xrepo/summary/
+    (the same)
+GET /api/tree/legacy
+    (the same)
+GET /api/symbol-history/old
+    (the same)
+GET /api/who/x
+    (the same)
+GET /api/symbols
+    (the same)
+GET /api/metrics-old
+    (the same)
+GET /api/why/
+    (the same)
+GET /api/handouts
+    (the same)
+GET /api/blaster
+    (the same)
+GET /api/bridges/
+    (the same)
+GET /api/scents
+    (the same)
+GET /api/traces
+    (the same)
+GET /api/repository-map/
+    (the same)
+GET /api/impact-analysis/
+    (the same)
+GET /api/impact/x
+    (the same)
+GET /api/flows/legacy
+    (the same)
+GET /api/flow/
+    (the same)
+GET /api/repo-info-extra
+    (the same)
+GET /api/index
+    (the same)
+GET /api/index-status/
+    (the same)
+GET /api/index-statuses
+    (the same)
+GET /api/project
+    (the same)
+GET /api/project-health
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/projects
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/browse-extra?path=/no/such/directory
+    (the same)
+GET /api/adr
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adrs
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /api/processes/
+    (the same)
+GET /api/process-kill
+    (the same)
+GET /api/ui-config/
+    (the same)
+GET /api/config/
+    (the same)
+GET /rpc
+    (the same)
+GET /rpc2
+    (the same)
+GET /rpc/
+    (the same)
+GET /__cbm/ui-readiness
+    (the same)
+GET /__cbm/ui-readiness/
+    (the same)
+HEAD /
+    (the same)
+HEAD /index.html
+    (the same)
+HEAD /assets/graph.js
+    (the same)
+HEAD /api
+    (the same)
+HEAD /api/
+    (the same)
+HEAD /api%2Ftree
+    (the same)
+HEAD /api/layout/legacy
+    (the same)
+HEAD /api/xrepo/links/legacy
+    (the same)
+HEAD /api/xrepo/summary/
+    (the same)
+HEAD /api/tree/legacy
+    (the same)
+HEAD /api/symbol-history/old
+    (the same)
+HEAD /api/who/x
+    (the same)
+HEAD /api/symbols
+    (the same)
+HEAD /api/metrics-old
+    (the same)
+HEAD /api/why/
+    (the same)
+HEAD /api/handouts
+    (the same)
+HEAD /api/blaster
+    (the same)
+HEAD /api/bridges/
+    (the same)
+HEAD /api/scents
+    (the same)
+HEAD /api/traces
+    (the same)
+HEAD /api/repository-map/
+    (the same)
+HEAD /api/impact-analysis/
+    (the same)
+HEAD /api/impact/x
+    (the same)
+HEAD /api/flows/legacy
+    (the same)
+HEAD /api/flow/
+    (the same)
+HEAD /api/repo-info-extra
+    (the same)
+HEAD /api/index
+    (the same)
+HEAD /api/index-status/
+    (the same)
+HEAD /api/index-statuses
+    (the same)
+HEAD /api/project
+    (the same)
+HEAD /api/project-health
+    (the same)
+HEAD /api/projects
+    (the same)
+HEAD /api/browse-extra?path=/no/such/directory
+    (the same)
+HEAD /api/adr
+    (the same)
+HEAD /api/adrs
+    (the same)
+HEAD /api/processes/
+    (the same)
+HEAD /api/process-kill
+    (the same)
+HEAD /api/ui-config/
+    (the same)
+HEAD /api/config/
+    (the same)
+HEAD /rpc
+    (the same)
+HEAD /rpc2
+    (the same)
+HEAD /rpc/
+    (the same)
+HEAD /__cbm/ui-readiness
+    (the same)
+HEAD /__cbm/ui-readiness/
+    (the same)
+POST / 
+    (the same)
+POST /index.html 
+    (the same)
+POST /assets/graph.js 
+    (the same)
+POST /api 
+    (the same)
+POST /api/ 
+    (the same)
+POST /api%2Ftree 
+    (the same)
+POST /api/layout/legacy 
+    (the same)
+POST /api/xrepo/links/legacy 
+    (the same)
+POST /api/xrepo/summary/ 
+    (the same)
+POST /api/tree/legacy 
+    (the same)
+POST /api/symbol-history/old 
+    (the same)
+POST /api/who/x 
+    (the same)
+POST /api/symbols 
+    (the same)
+POST /api/metrics-old 
+    (the same)
+POST /api/why/ 
+    (the same)
+POST /api/handouts 
+    (the same)
+POST /api/blaster 
+    (the same)
+POST /api/bridges/ 
+    (the same)
+POST /api/scents 
+    (the same)
+POST /api/traces 
+    (the same)
+POST /api/repository-map/ 
+    (the same)
+POST /api/impact-analysis/ 
+    (the same)
+POST /api/impact/x 
+    (the same)
+POST /api/flows/legacy 
+    (the same)
+POST /api/flow/ 
+    (the same)
+POST /api/repo-info-extra 
+    (the same)
+POST /api/index 
+    (the same)
+POST /api/index-status/ 
+    (the same)
+POST /api/index-statuses 
+    (the same)
+POST /api/project 
+    (the same)
+POST /api/project-health 
+    (the same)
+POST /api/projects 
+    (the same)
+POST /api/browse-extra?path=/no/such/directory 
+    (the same)
+POST /api/adr 
+    (the same)
+POST /api/adrs 
+    (the same)
+POST /api/processes/ 
+    (the same)
+POST /api/process-kill 
+    (the same)
+POST /api/ui-config/ 
+    (the same)
+POST /api/config/ 
+    (the same)
+POST /rpc 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc2 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /rpc/ 
+    (the same)
+POST /__cbm/ui-readiness 
+    (the same)
+POST /__cbm/ui-readiness/ 
+    (the same)
+DELETE /
+    (the same)
+DELETE /index.html
+    (the same)
+DELETE /assets/graph.js
+    (the same)
+DELETE /api
+    (the same)
+DELETE /api/
+    (the same)
+DELETE /api%2Ftree
+    (the same)
+DELETE /api/layout/legacy
+    (the same)
+DELETE /api/xrepo/links/legacy
+    (the same)
+DELETE /api/xrepo/summary/
+    (the same)
+DELETE /api/tree/legacy
+    (the same)
+DELETE /api/symbol-history/old
+    (the same)
+DELETE /api/who/x
+    (the same)
+DELETE /api/symbols
+    (the same)
+DELETE /api/metrics-old
+    (the same)
+DELETE /api/why/
+    (the same)
+DELETE /api/handouts
+    (the same)
+DELETE /api/blaster
+    (the same)
+DELETE /api/bridges/
+    (the same)
+DELETE /api/scents
+    (the same)
+DELETE /api/traces
+    (the same)
+DELETE /api/repository-map/
+    (the same)
+DELETE /api/impact-analysis/
+    (the same)
+DELETE /api/impact/x
+    (the same)
+DELETE /api/flows/legacy
+    (the same)
+DELETE /api/flow/
+    (the same)
+DELETE /api/repo-info-extra
+    (the same)
+DELETE /api/index
+    (the same)
+DELETE /api/index-status/
+    (the same)
+DELETE /api/index-statuses
+    (the same)
+DELETE /api/project
+    (the same)
+DELETE /api/project-health
+    (the same)
+DELETE /api/projects
+    (the same)
+DELETE /api/browse-extra?path=/no/such/directory
+    (the same)
+DELETE /api/adr
+    (the same)
+DELETE /api/adrs
+    (the same)
+DELETE /api/processes/
+    (the same)
+DELETE /api/process-kill
+    (the same)
+DELETE /api/ui-config/
+    (the same)
+DELETE /api/config/
+    (the same)
+DELETE /rpc
+    (the same)
+DELETE /rpc2
+    (the same)
+DELETE /rpc/
+    (the same)
+DELETE /__cbm/ui-readiness
+    (the same)
+DELETE /__cbm/ui-readiness/
+    (the same)
+PUT /
+    (the same)
+PUT /index.html
+    (the same)
+PUT /assets/graph.js
+    (the same)
+PUT /api
+    (the same)
+PUT /api/
+    (the same)
+PUT /api%2Ftree
+    (the same)
+PUT /api/layout/legacy
+    (the same)
+PUT /api/xrepo/links/legacy
+    (the same)
+PUT /api/xrepo/summary/
+    (the same)
+PUT /api/tree/legacy
+    (the same)
+PUT /api/symbol-history/old
+    (the same)
+PUT /api/who/x
+    (the same)
+PUT /api/symbols
+    (the same)
+PUT /api/metrics-old
+    (the same)
+PUT /api/why/
+    (the same)
+PUT /api/handouts
+    (the same)
+PUT /api/blaster
+    (the same)
+PUT /api/bridges/
+    (the same)
+PUT /api/scents
+    (the same)
+PUT /api/traces
+    (the same)
+PUT /api/repository-map/
+    (the same)
+PUT /api/impact-analysis/
+    (the same)
+PUT /api/impact/x
+    (the same)
+PUT /api/flows/legacy
+    (the same)
+PUT /api/flow/
+    (the same)
+PUT /api/repo-info-extra
+    (the same)
+PUT /api/index
+    (the same)
+PUT /api/index-status/
+    (the same)
+PUT /api/index-statuses
+    (the same)
+PUT /api/project
+    (the same)
+PUT /api/project-health
+    (the same)
+PUT /api/projects
+    (the same)
+PUT /api/browse-extra?path=/no/such/directory
+    (the same)
+PUT /api/adr
+    (the same)
+PUT /api/adrs
+    (the same)
+PUT /api/processes/
+    (the same)
+PUT /api/process-kill
+    (the same)
+PUT /api/ui-config/
+    (the same)
+PUT /api/config/
+    (the same)
+PUT /rpc
+    (the same)
+PUT /rpc2
+    (the same)
+PUT /rpc/
+    (the same)
+PUT /__cbm/ui-readiness
+    (the same)
+PUT /__cbm/ui-readiness/
+    (the same)
+OPTIONS /
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /index.html
+    (the same)
+OPTIONS /assets/graph.js
+    (the same)
+OPTIONS /api
+    (the same)
+OPTIONS /api/
+    (the same)
+OPTIONS /api%2Ftree
+    (the same)
+OPTIONS /api/layout/legacy
+    (the same)
+OPTIONS /api/xrepo/links/legacy
+    (the same)
+OPTIONS /api/xrepo/summary/
+    (the same)
+OPTIONS /api/tree/legacy
+    (the same)
+OPTIONS /api/symbol-history/old
+    (the same)
+OPTIONS /api/who/x
+    (the same)
+OPTIONS /api/symbols
+    (the same)
+OPTIONS /api/metrics-old
+    (the same)
+OPTIONS /api/why/
+    (the same)
+OPTIONS /api/handouts
+    (the same)
+OPTIONS /api/blaster
+    (the same)
+OPTIONS /api/bridges/
+    (the same)
+OPTIONS /api/scents
+    (the same)
+OPTIONS /api/traces
+    (the same)
+OPTIONS /api/repository-map/
+    (the same)
+OPTIONS /api/impact-analysis/
+    (the same)
+OPTIONS /api/impact/x
+    (the same)
+OPTIONS /api/flows/legacy
+    (the same)
+OPTIONS /api/flow/
+    (the same)
+OPTIONS /api/repo-info-extra
+    (the same)
+OPTIONS /api/index
+    (the same)
+OPTIONS /api/index-status/
+    (the same)
+OPTIONS /api/index-statuses
+    (the same)
+OPTIONS /api/project
+    (the same)
+OPTIONS /api/project-health
+    (the same)
+OPTIONS /api/projects
+    (the same)
+OPTIONS /api/browse-extra?path=/no/such/directory
+    (the same)
+OPTIONS /api/adr
+    (the same)
+OPTIONS /api/adrs
+    (the same)
+OPTIONS /api/processes/
+    (the same)
+OPTIONS /api/process-kill
+    (the same)
+OPTIONS /api/ui-config/
+    (the same)
+OPTIONS /api/config/
+    (the same)
+OPTIONS /rpc
+    (the same)
+OPTIONS /rpc2
+    (the same)
+OPTIONS /rpc/
+    (the same)
+OPTIONS /__cbm/ui-readiness
+    (the same)
+OPTIONS /__cbm/ui-readiness/
+    (the same)
+# security-daemon
+GET /x HTTP/1.1 |  | 
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"Host header required\"}
+GET /x HTTP/1.0 |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /x HTTP/1.1 | Host: |  | 
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"Host header required\"}
+GET /x HTTP/1.0 | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /x HTTP/1.1 | Host: evil.example.com |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden host\"}
+GET /x HTTP/1.1 | Host: evil.example.com:{PORT} |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: http://127.0.0.1:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: http://localhost:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: LOCALHOST:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden host\"}
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:{PORT}0 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: [::1]:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: localhost.evil.example.com:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: null |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+DELETE /api/project HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+DELETE /api/project HTTP/1.1 | Host: localhost:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: http://localhost:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+# security-standalone
+GET /x HTTP/1.1 |  | 
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"Host header required\"}
+GET /x HTTP/1.0 |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+GET /x HTTP/1.1 | Host: |  | 
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"Host header required\"}
+GET /x HTTP/1.0 | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /x HTTP/1.1 | Host: evil.example.com |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden host\"}
+GET /x HTTP/1.1 | Host: evil.example.com:{PORT} |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: http://127.0.0.1:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: http://localhost:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden origin\"}
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: LOCALHOST:{PORT} |  | 
+    HTTP/1.1 403 Forbidden\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"forbidden host\"}
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: LOCALHOST:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:1 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: 127.0.0.1:{PORT}0 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: 127.0.0.1:{PORT}0 | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: [::1]:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: [::1]:{PORT} | Origin: null |  | 
+    (the same)
+GET /x HTTP/1.1 | Host: localhost.evil.example.com:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://localhost:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: https://127.0.0.1:{PORT} |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:1 |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://127.0.0.1:{PORT}/ |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: http://evil.example.com |  | 
+    (the same)
+OPTIONS /rpc HTTP/1.1 | Host: localhost.evil.example.com:{PORT} | Origin: null |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /rpc HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api/nope HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /apis HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /x HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: text/plain |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: APPLICATION/Json ; charset=utf-8 |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json\t;x |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jsonp |  | 
+    HTTP/1.1 415 Unsupported Media Type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"application/json required\"}
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/json x |  | 
+    (the same)
+POST /api/adr HTTP/1.1 | Host: localhost:{PORT} | Content-Type: application/jso |  | 
+    (the same)
+DELETE /api/project HTTP/1.1 | Host: localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+DELETE /api/project HTTP/1.1 | Host: localhost:{PORT} | Origin: http://localhost:{PORT} |  | 
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: http://localhost:{PORT}\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nnot found
+# readiness
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n3f3f550842f710fbf7c666dd1aa02104c4b18d1cdf851367e437362c29275509
+GET /__cbm/ui-readiness?challenge=202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F
+    HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\ninvalid challenge
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2g303132333435363738393a3b3c3d3e3g
+    (the same)
+GET /__cbm/ui-readiness?challenge=02122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0
+    (the same)
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f&extra=1
+    (the same)
+GET /__cbm/ui-readiness?x=1&challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?challengE=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?
+    (the same)
+GET /__cbm/ui-readiness
+    (the same)
+# readiness-unset
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    HTTP/1.1 503 Service Unavailable\r\nCache-Control: no-store\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nreadiness proof unavailable
+GET /__cbm/ui-readiness?challenge=202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F
+    (the same)
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2g303132333435363738393a3b3c3d3e3g
+    (the same)
+GET /__cbm/ui-readiness?challenge=02122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0
+    (the same)
+GET /__cbm/ui-readiness?challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f&extra=1
+    (the same)
+GET /__cbm/ui-readiness?x=1&challenge=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?challengE=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+    (the same)
+GET /__cbm/ui-readiness?
+    (the same)
+GET /__cbm/ui-readiness
+    (the same)
+# rpc-daemon
+POST /rpc 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc {
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc []
+    (the same)
+POST /rpc null
+    (the same)
+POST /rpc {} x
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/list\\\"}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\"}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":7,\\\"params\\\":{\\\"name\\\":\\\"index_status\\\"}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\\\"project\\\... 177 bytes
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"index_s... 171 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\\\"s\\\",\\\"method\\\":\\\"tools\\\\u002fcall\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"... 206 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\\u0000x\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\"}}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\\u0000x\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"argume... 200 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"name\\\":\\\"get... 179 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\"}}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"missing required argument: project\\\",\\\"hint\\\":\\\"Pass the project as the \\\\\\\"project\\\\\\\" argument, e.g. {\\\\\\\"project\\\\\\\":\\\\\\\"<name from list_projects>\\\\\\\"}. Run list_projects to see indexed projects.\\\"}\"}],\"structuredContent\":{\"error\":\"missing required argument: project\",\"hint\":\"Pass the project as the \\\"project\\\" argument, e.g. {\\\"project\\\":\\\"<name from list_projects>\\\"}. Run list_projects to see indexed projects.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":7}}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"mod... 225 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":[\\\"name\\\",\\\"get_graph_schema\\\"]}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":null}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schemas\\\",\\\"arguments\\\":{... 163 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"index_repository\\\",\\\"arguments\\\":{\... 192 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"delete_project\\\",\\\"arguments\\\":{\\\... 188 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"ingest_traces\\\",\\\"arguments\\\":{}}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 184 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 209 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 214 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 212 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 199 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 234 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 221 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 224 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"detect_changes\\\",\\\"arguments\\\":{\\\... 188 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"query_graph\\\",\\\"arguments\\\":{\\\"pr... 226 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"\\xff\\\"}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\"}\\x00
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 1201 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 8201 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 10201 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 800201 bytes
+    (the same)
+POST /rpc [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... 1048586 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+# rpc-standalone
+POST /rpc 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
+POST /rpc {
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc []
+    (the same)
+POST /rpc null
+    (the same)
+POST /rpc {} x
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/list\\\"}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\"}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":7,\\\"params\\\":{\\\"name\\\":\\\"index_status\\\"}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\\\"project\\\... 177 bytes
+    HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"index_s... 171 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\\\"s\\\",\\\"method\\\":\\\"tools\\\\u002fcall\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"... 206 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\\u0000x\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\"}}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\\u0000x\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"argume... 200 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"name\\\":\\\"get... 179 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\"}}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"missing required argument: project\\\",\\\"hint\\\":\\\"Pass the project as the \\\\\\\"project\\\\\\\" argument, e.g. {\\\\\\\"project\\\\\\\":\\\\\\\"<name from list_projects>\\\\\\\"}. Run list_projects to see indexed projects.\\\"}\"}],\"structuredContent\":{\"error\":\"missing required argument: project\",\"hint\":\"Pass the project as the \\\"project\\\" argument, e.g. {\\\"project\\\":\\\"<name from list_projects>\\\"}. Run list_projects to see indexed projects.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":7}}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"mod... 225 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":[\\\"name\\\",\\\"get_graph_schema\\\"]}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":null}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schemas\\\",\\\"arguments\\\":{... 163 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"index_repository\\\",\\\"arguments\\\":{\... 192 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"delete_project\\\",\\\"arguments\\\":{\\\... 188 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"ingest_traces\\\",\\\"arguments\\\":{}}}
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 184 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 209 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 214 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 212 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 199 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 234 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 221 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"manage_adr\\\",\\\"arguments\\\":{\\\"pro... 224 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"detect_changes\\\",\\\"arguments\\\":{\\\... 188 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"query_graph\\\",\\\"arguments\\\":{\\\"pr... 226 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"\\xff\\\"}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\"}\\x00
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 1201 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 8201 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 10201 bytes
+    (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 800201 bytes
+    (the same)
+POST /rpc [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... 1048586 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
+# processes
+GET /api/processes
+    HTTP/1.1 200 OK | Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS | Access-Control-Allow-Headers: Content-Type | Content-Type: application/json | Connection: close | {\"self_pid\":0,\"self_rss_mb\":0.0,\"self_user_cpu_s\":0.0,\"self_sys_cpu_s\":0.0,\"cpu_unit\":\"percent\",\"memory_kind\":\"resident\",\"self_memory_kind\":\"peak_resident\",\"self_memory_available\":true,
+# stores-daemon
+GET /api/repo-info
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=
+    (the same)
+GET /api/repo-info?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=good&x=1
+    (the same)
+GET /api/repo-info?project=g%6fod
+    (the same)
+GET /api/repo-info?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=good%2
+    (the same)
+GET /api/repo-info?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=missing
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=..%2Fgood
+    (the same)
+GET /api/repo-info?project=.good
+    (the same)
+GET /api/repo-info?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/repo-info?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/no/such/root\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/q\\\"uote\\\\back\\tslash\\u0001\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=long
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/lo\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=quotes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\... 4395 bytes, sha256 eee24b86cdaaf3e525a51d362f454474bd69b4e8b755862974c38fa39237ee1f
+GET /api/repo-info?project=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=other
+    (the same)
+GET /api/repo-info?project=bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\xff\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=zero
+    (the same)
+GET /api/repo-info?project=folder
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 282 bytes
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 283 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/project-health
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=
+    (the same)
+GET /api/project-health?name=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":true,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=good&x=1
+    (the same)
+GET /api/project-health?name=g%6fod
+    (the same)
+GET /api/project-health?name=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=good%2
+    (the same)
+GET /api/project-health?name=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=..%2Fgood
+    (the same)
+GET /api/project-health?name=.good
+    (the same)
+GET /api/project-health?name=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/project-health?name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"a\\\"b\\\\c\\nd\"}
+GET /api/project-health?name=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=long
+    (the same)
+GET /api/project-health?name=quotes
+    (the same)
+GET /api/project-health?name=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=other
+    (the same)
+GET /api/project-health?name=bytes
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"out of memory\"}
+GET /api/project-health?name=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":-1,\"edges\":-1,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=zero
+    (the same)
+GET /api/project-health?name=folder
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"corrupt\",\"reason\":\"cannot open\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 284 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 285 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?xname=good&name=good&name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":true,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/adr
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=
+    (the same)
+GET /api/adr?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=good&x=1
+    (the same)
+GET /api/adr?project=g%6fod
+    (the same)
+GET /api/adr?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=good%2
+    (the same)
+GET /api/adr?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=..%2Fgood
+    (the same)
+GET /api/adr?project=.good
+    (the same)
+GET /api/adr?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/adr?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=odd
+    (the same)
+GET /api/adr?project=long
+    (the same)
+GET /api/adr?project=quotes
+    (the same)
+GET /api/adr?project=empty-root
+    (the same)
+GET /api/adr?project=other
+    (the same)
+GET /api/adr?project=bytes
+    (the same)
+GET /api/adr?project=corrupt
+    (the same)
+GET /api/adr?project=zero
+    (the same)
+GET /api/adr?project=folder
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 276 bytes
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 277 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+state
+    1 watches, files bytes.db bytes.db-shm bytes.db-wal control.db control.db-shm control.db-wal control.db.adr.db control.db.adr.db-shm control.db.adr.db-wal corrupt.db empty-root.db empty-root.db-shm empty-root.db-wal folder.db good.db good.db-shm good.db-wal good.db.adr.db good.db.adr.db-shm good.db.adr.db-wal long.db long.db-shm long.db-wal odd.db odd.db-shm odd.db-wal other.db other.db-shm other.db-wal plain.db plain.db-shm plain.db-wal quotes.db quotes.db-shm quotes.db-wal zero.db
+# stores-standalone
+GET /api/repo-info
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=
+    (the same)
+GET /api/repo-info?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=good&x=1
+    (the same)
+GET /api/repo-info?project=g%6fod
+    (the same)
+GET /api/repo-info?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=good%2
+    (the same)
+GET /api/repo-info?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=missing
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=..%2Fgood
+    (the same)
+GET /api/repo-info?project=.good
+    (the same)
+GET /api/repo-info?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/repo-info?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/no/such/root\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/q\\\"uote\\\\back\\tslash\\u0001\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=long
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/lo\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=quotes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\... 4387 bytes, sha256 2bb40d06efaf7d7c105a98b7da33d77268171d3abb546349bfe7dc00ffabfb9a
+GET /api/repo-info?project=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=other
+    (the same)
+GET /api/repo-info?project=bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\xff\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=zero
+    (the same)
+GET /api/repo-info?project=folder
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 282 bytes
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 283 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/project-health
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=
+    (the same)
+GET /api/project-health?name=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=good&x=1
+    (the same)
+GET /api/project-health?name=g%6fod
+    (the same)
+GET /api/project-health?name=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=good%2
+    (the same)
+GET /api/project-health?name=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=..%2Fgood
+    (the same)
+GET /api/project-health?name=.good
+    (the same)
+GET /api/project-health?name=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/project-health?name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"a\\\"b\\\\c\\nd\"}
+GET /api/project-health?name=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=long
+    (the same)
+GET /api/project-health?name=quotes
+    (the same)
+GET /api/project-health?name=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=other
+    (the same)
+GET /api/project-health?name=bytes
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"out of memory\"}
+GET /api/project-health?name=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":-1,\"edges\":-1,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=zero
+    (the same)
+GET /api/project-health?name=folder
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"corrupt\",\"reason\":\"cannot open\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 284 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 285 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?xname=good&name=good&name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/adr
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=
+    (the same)
+GET /api/adr?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=good&x=1
+    (the same)
+GET /api/adr?project=g%6fod
+    (the same)
+GET /api/adr?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=good%2
+    (the same)
+GET /api/adr?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=..%2Fgood
+    (the same)
+GET /api/adr?project=.good
+    (the same)
+GET /api/adr?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/adr?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=odd
+    (the same)
+GET /api/adr?project=long
+    (the same)
+GET /api/adr?project=quotes
+    (the same)
+GET /api/adr?project=empty-root
+    (the same)
+GET /api/adr?project=other
+    (the same)
+GET /api/adr?project=bytes
+    (the same)
+GET /api/adr?project=corrupt
+    (the same)
+GET /api/adr?project=zero
+    (the same)
+GET /api/adr?project=folder
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 276 bytes
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 277 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+state
+    1 watches, files bytes.db bytes.db-shm bytes.db-wal control.db control.db-shm control.db-wal control.db.adr.db control.db.adr.db-shm control.db.adr.db-wal corrupt.db empty-root.db empty-root.db-shm empty-root.db-wal folder.db good.db good.db-shm good.db-wal good.db.adr.db good.db.adr.db-shm good.db.adr.db-wal long.db long.db-shm long.db-wal odd.db odd.db-shm odd.db-wal other.db other.db-shm other.db-wal plain.db plain.db-shm plain.db-wal quotes.db quotes.db-shm quotes.db-wal zero.db
+# stores-bare
+GET /api/repo-info
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=
+    (the same)
+GET /api/repo-info?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=good&x=1
+    (the same)
+GET /api/repo-info?project=g%6fod
+    (the same)
+GET /api/repo-info?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?project=good%2
+    (the same)
+GET /api/repo-info?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=missing
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=..%2Fgood
+    (the same)
+GET /api/repo-info?project=.good
+    (the same)
+GET /api/repo-info?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/repo-info?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/no/such/root\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/q\\\"uote\\\\back\\tslash\\u0001\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=long
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/long/lo\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=quotes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\... 4395 bytes, sha256 eee24b86cdaaf3e525a51d362f454474bd69b4e8b755862974c38fa39237ee1f
+GET /api/repo-info?project=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=other
+    (the same)
+GET /api/repo-info?project=bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"/x\xff\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"\",\"branch\":\"\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/repo-info?project=zero
+    (the same)
+GET /api/repo-info?project=folder
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 282 bytes
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+GET /api/repo-info?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 283 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project parameter\"}
+GET /api/repo-info?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"root_path\":\"{ROOT}/repo\",\"branch\":\"feature/x\",\"remote_url\":\"\",\"web_base\":\"\",\"blob_base\":\"\"}
+GET /api/project-health
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=
+    (the same)
+GET /api/project-health?name=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=good&x=1
+    (the same)
+GET /api/project-health?name=g%6fod
+    (the same)
+GET /api/project-health?name=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?name=good%2
+    (the same)
+GET /api/project-health?name=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=..%2Fgood
+    (the same)
+GET /api/project-health?name=.good
+    (the same)
+GET /api/project-health?name=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/project-health?name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"a\\\"b\\\\c\\nd\"}
+GET /api/project-health?name=odd
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/project-health?name=long
+    (the same)
+GET /api/project-health?name=quotes
+    (the same)
+GET /api/project-health?name=empty-root
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=other
+    (the same)
+GET /api/project-health?name=bytes
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"out of memory\"}
+GET /api/project-health?name=corrupt
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":-1,\"edges\":-1,\"size_bytes\":{SIZE},\"indexed_at\":null}
+GET /api/project-health?name=zero
+    (the same)
+GET /api/project-health?name=folder
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"corrupt\",\"reason\":\"cannot open\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 284 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"missing\",\"indexed_at\":null}
+GET /api/project-health?name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 285 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+GET /api/project-health?xname=good&name=good&name=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"watch_registered\":false,\"watcher_running\":false,\"status\":\"healthy\",\"nodes\":0,\"edges\":0,\"size_bytes\":{SIZE},\"indexed_at\":\"2001-01-01T00:00:00Z\"}
+GET /api/adr
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=
+    (the same)
+GET /api/adr?project=good
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=good&x=1
+    (the same)
+GET /api/adr?project=g%6fod
+    (the same)
+GET /api/adr?project=good%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?project=good%2
+    (the same)
+GET /api/adr?project=control
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"cr\\r\\nbell\\u0007 unit\\u001f\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+GET /api/adr?project=missing
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=..%2Fgood
+    (the same)
+GET /api/adr?project=.good
+    (the same)
+GET /api/adr?project=a b
+    HTTP/1.1 400 Bad Request\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\nbad request
+GET /api/adr?project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":false}
+GET /api/adr?project=odd
+    (the same)
+GET /api/adr?project=long
+    (the same)
+GET /api/adr?project=quotes
+    (the same)
+GET /api/adr?project=empty-root
+    (the same)
+GET /api/adr?project=other
+    (the same)
+GET /api/adr?project=bytes
+    (the same)
+GET /api/adr?project=corrupt
+    (the same)
+GET /api/adr?project=zero
+    (the same)
+GET /api/adr?project=folder
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 276 bytes
+    (the same)
+GET /api/adr?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... 277 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project\"}
+GET /api/adr?xproject=good&project=good&project=plain
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"has_adr\":true,\"content\":\"# Title\\nquote \\\" slash \\\\ tab \\t \xc3\xa9\",\"updated_at\":\"2001-02-03T04:05:06Z\"}
+state
+    1 watches, files bytes.db bytes.db-shm bytes.db-wal control.db control.db-shm control.db-wal control.db.adr.db control.db.adr.db-shm control.db.adr.db-wal corrupt.db empty-root.db empty-root.db-shm empty-root.db-wal folder.db good.db good.db-shm good.db-wal good.db.adr.db good.db.adr.db-shm good.db.adr.db-wal long.db long.db-shm long.db-wal odd.db odd.db-shm odd.db-wal other.db other.db-shm other.db-wal plain.db plain.db-shm plain.db-wal quotes.db quotes.db-shm quotes.db-wal zero.db
+# adr-save
+POST /api/adr 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+stored
+    no such table: project_summaries
+POST /api/adr {
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid json\"}
+stored
+    no such table: project_summaries
+POST /api/adr []
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":7,\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":null}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"first\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    first
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"a \\\\\\\"quote\\\\\\\"\\\\nline\\\\ttab \\\\u00e9 \\\\\\\\\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    a \"quote\"\nline\ttab \xc3\xa9 \\
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cut\\\\u0000here\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    cut
+POST /api/adr {\\\"project\\\":\\\"good\\\\u0000x\\\",\\\"content\\\":\\\"cut name\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    cut name
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"project\\\":\\\"other\\\",\\\"content\\\":\\\"first wins\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    first wins
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin ; end 
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"../good\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin ../good; end ../good
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"new\\\",\\\"content\\\":\\\"creates a store\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin new; end new
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"corrupt\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+calls
+    begin corrupt; end corrupt
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"folder\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+calls
+    begin folder; end folder
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"\\xff\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid json\"}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16422 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+calls
+    begin good; end good
+stored
+    cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16353 bytes, sha256 f103640a75043f354d500fae1a9c164fce668e630af615a9f97406d27a6e2fe2
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16423 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+stored
+    cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16353 bytes, sha256 f103640a75043f354d500fae1a9c164fce668e630af615a9f97406d27a6e2fe2
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"while busy\\\"}
+    HTTP/1.1 423 \r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project is busy; retry after indexing\"}
+calls
+    refuse good
+state
+    0 watches, files corrupt.db folder.db good.db good.db.adr.db new.db new.db.adr.db
+# adr-bare
+POST /api/adr 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+stored
+    no such table: project_summaries
+POST /api/adr {
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid json\"}
+stored
+    no such table: project_summaries
+POST /api/adr []
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":7,\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":null}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing project or content\"}
+stored
+    no such table: project_summaries
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"first\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    first
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"a \\\\\\\"quote\\\\\\\"\\\\nline\\\\ttab \\\\u00e9 \\\\\\\\\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    a \"quote\"\nline\ttab \xc3\xa9 \\
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cut\\\\u0000here\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    cut
+POST /api/adr {\\\"project\\\":\\\"good\\\\u0000x\\\",\\\"content\\\":\\\"cut name\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    cut name
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"project\\\":\\\"other\\\",\\\"content\\\":\\\"first wins\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    first wins
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"../good\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"new\\\",\\\"content\\\":\\\"creates a store\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"corrupt\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"folder\\\",\\\"content\\\":\\\"text\\\"}
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open store\"}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"\\xff\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid json\"}
+stored
+    
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16422 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+stored
+    cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16353 bytes, sha256 f103640a75043f354d500fae1a9c164fce668e630af615a9f97406d27a6e2fe2
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16423 bytes
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+stored
+    cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc... 16353 bytes, sha256 f103640a75043f354d500fae1a9c164fce668e630af615a9f97406d27a6e2fe2
+POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"while busy\\\"}
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
+state
+    0 watches, files corrupt.db folder.db good.db good.db.adr.db new.db new.db.adr.db
+# delete
+DELETE /api/project
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?project=one
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=..%2Fone
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one.db%2F
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=gone
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+calls
+    begin gone; end gone
+state
+    5 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"deleted\":true}
+calls
+    begin one; end one
+state
+    4 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+calls
+    begin one; end one
+state
+    4 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=folder
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"failed to delete\"}
+calls
+    begin folder; end folder
+state
+    4 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project-health?name=two
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"deleted\":true}
+calls
+    begin two; end two
+state
+    3 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal
+DELETE /api/project?name=busy
+    HTTP/1.1 423 \r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project is busy; retry after indexing\"}
+calls
+    refuse busy
+state
+    3 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal
+# delete-bare
+DELETE /api/project
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=%zz
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?project=one
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=..%2Fone
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one.db%2F
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=gone
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal one.db one.db-shm one.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"deleted\":true}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=one
+    HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"project not found\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project?name=folder
+    HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"failed to delete\"}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal two.db two.db-shm two.db-wal
+DELETE /api/project-health?name=two
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"deleted\":true}
+state
+    6 watches, files busy.db busy.db-shm busy.db-wal folder.db kept.db kept.db-shm kept.db-wal
+DELETE /api/project?name=busy
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"deleted\":true}
+state
+    6 watches, files folder.db kept.db kept.db-shm kept.db-wal
+# browse-cache
+GET /api/browse
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/one\",\"dirs\":[\"child\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path=
+    (the same)
+GET /api/browse?path=%zz
+    (the same)
+GET /api/browse?path={ROOT}/browse/one%zz
+    (the same)
+GET /api/browse?path={ROOT}/browse/one
+    (the same)
+GET /api/browse?path={ROOT}/browse/one/
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/one/\",\"dirs\":[\"child\"],\"parent\":\"{ROOT}/browse/one\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/one/child
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/one/child\",\"dirs\":[],\"parent\":\"{ROOT}/browse/one\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/one/file
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"not a directory\"}
+GET /api/browse?path={ROOT}/browse%5Cone
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/one\",\"dirs\":[\"child\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/quote
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/quote\",\"dirs\":[\"a\\\"b\\\\c\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/hidden
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/hidden\",\"dirs\":[],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/tab
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/tab\",\"dirs\":[\"a\\tb\\u0001\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/q%22uote%5Cdir
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"not a directory\"}
+GET /api/browse?path={ROOT}/browse/%C3%A9
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/\xc3\xa9\",\"dirs\":[\"\xc3\xbc\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/empty
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/empty\",\"dirs\":[\"link\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/escapes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\"{ROOT}/browse/escapes\",\"dirs\":[\"\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\\u0001\"],\"parent\":\"{ROOT}/browse\",\"roots\":[\"/\"]}
+GET /api/browse?path={ROOT}/browse/locked
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"cannot open directory\"}
+GET /api/browse?path={ROOT}/browse/none
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"not a directory\"}
+GET /api/browse?path=one
+    (the same)
+GET /api/browse?path=.
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"path\":\".\",\"dirs\":[\"child\"],\"parent\":\"/\",\"roots\":[\"/\"]}
+browse limits
+    many lists 200, wide has 32767 bytes, paths of 1023 and 1024 bytes are used: [true, false]
+# index-bare
+POST /api/index 
+    HTTP/1.1 503 Service Unavailable\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"daemon index coordinator unavailable\"}
+POST /api/index {\\\"root_path\\\":\\\"/\\\"}
+    (the same)
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[]
+# index-jobs
+POST /api/index 
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+POST /api/index {
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid json\"}
+POST /api/index []
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing root_path\"}
+POST /api/index {}
+    (the same)
+POST /api/index {\\\"root_path\\\":7}
+    (the same)
+POST /api/index {\\\"root_path\\\":\\\"\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"directory not found\"}
+POST /api/index {\\\"root_path\\\":\\\"/\\\"}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"/: path is a volume root or holds the codebase-memory cache; it cannot be indexed\"}
+POST /api/index {\\\"root_path\\\":\\\"/etc\\\"}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"/etc: path is too broad to index as one root; name a project directory below it. To index it anyway, run: mori allow-root --approve-broad /etc\"}
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/none\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"directory not found\"}
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/file\\\"}
+    (the same)
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/none\\\"}
+    (the same)
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/none\\\"}
+    HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[]
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"named\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/plain\"}
+calls
+    index {ROOT}/index/plain named
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"}]
+POST /api/index {\"root_path\":\"{ROOT}/index/plain/../link/.\",\"project_name\":7}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/plain\"}
+calls
+    index {ROOT}/index/plain 
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"}]
+POST /api/index {\"root_path\":\"{ROOT}/index/q\\\"uote\\\\d\",\"project_name\":\"a \\\"b\\\"\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/q\\\"uote\\\\d\"}
+calls
+    index {ROOT}/index/q\\\"uote\\\\d a \\\"b\\\"
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"done\",\"path\":\"{ROOT}/index/q\\\"uote\\\\d\",\"error\":\"\"}]
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp... 376 bytes
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/plain\"}
+calls
+    index {ROOT}/index/plain ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"}]
+POST /api/index {\"root_path\":\"{ROOT}/index/deep\",\"project_name\":\"failing\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/deep\"}
+calls
+    index {ROOT}/index/deep failing
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"error\",\"path\":\"{ROOT}/index/deep\",\"error\":\"daemon index operation failed\"}]
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"blocked1\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":0,\"path\":\"{ROOT}/index/plain\"}
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"blocked2\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":1,\"path\":\"{ROOT}/index/plain\"}
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"blocked3\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":2,\"path\":\"{ROOT}/index/plain\"}
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"blocked4\"}
+    HTTP/1.1 202 Accepted\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"status\":\"indexing\",\"slot\":3,\"path\":\"{ROOT}/index/plain\"}
+POST /api/index {\"root_path\":\"{ROOT}/index/plain\",\"project_name\":\"blocked5\"}
+    HTTP/1.1 429 Too Many Requests\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"all index slots busy\"}
+calls
+    index {ROOT}/index/plain blocked1; index {ROOT}/index/plain blocked2; index {ROOT}/index/plain blocked3; index {ROOT}/index/plain blocked4
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"indexing\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":1,\"status\":\"indexing\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":2,\"status\":\"indexing\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":3,\"status\":\"indexing\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"}]
+GET /api/index-status
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n[{\"slot\":0,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":1,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":2,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"},{\"slot\":3,\"status\":\"done\",\"path\":\"{ROOT}/index/plain\",\"error\":\"\"}]
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/deep\\\",\\\"project_name\\\":\\\"x\\\"}
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"{ROOT}/index/deep is outside the allowed root. To allow it, run: mori allow-root {ROOT}/index/deep\"}
+POST /api/index {\\\"root_path\\\":\\\"{ROOT}/index/plain/../deep\\\",\\\"project_name\\\":\\\"x\\\"}
+    (the same)

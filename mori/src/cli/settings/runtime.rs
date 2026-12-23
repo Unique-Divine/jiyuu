@@ -250,7 +250,7 @@ const SETTINGS: [Setting; 49] = [
         0.0,
         0.0,
         Some("auto|en|zh"),
-        "src/ui/http_server.c",
+        "src/ui/logs.rs",
         "next-request",
         Storage::Config,
     ),
@@ -530,7 +530,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         MAX_LONG,
         None,
-        "src/ui/http_server.c",
+        "src/ui/logs.rs",
     ),
     env(
         "CBM_LOG_LEVEL",

@@ -1162,9 +1162,9 @@ export const messages = {
       `serving this page: pid ${pid}, ${mb} MB resident`,
     processesOthers: (count: number): string =>
       count === 1
-        ? "one other codebase-memory-mcp process"
-        : `${count} other codebase-memory-mcp processes`,
-    processesNone: "no other codebase-memory-mcp process is running",
+        ? "one other mori process"
+        : `${count} other mori processes`,
+    processesNone: "no other mori process is running",
     processRow: (
       pid: number,
       cpu: string,
