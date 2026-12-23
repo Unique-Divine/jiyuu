@@ -47,14 +47,17 @@ fn array_strings<'a>(
             Some(&bytes[start + search.len()..])
         })
         .unwrap_or_default();
-    // Match the pass's literal array scan. String fields use a different decoder.
+    // Items keep their escapes. String fields use a different decoder.
     std::iter::from_fn(move || {
         let start = rest.iter().position(|&b| b == b'"' || b == b']')?;
         if rest[start] == b']' {
             return None;
         }
         let tail = &rest[start + 1..];
-        let end = tail.iter().position(|&b| b == b'"')?;
+        let mut end = 0;
+        while *tail.get(end)? != b'"' {
+            end += if tail[end] == b'\\' { 2 } else { 1 };
+        }
         rest = &tail[end + 1..];
         CString::new(&tail[..end]).ok()
     })

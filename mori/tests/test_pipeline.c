@@ -38552,6 +38552,8 @@ TEST(pipeline_new_files_repair) {
                         "    def twin_body(second_word, more):\n        return more\n"},
         {"py/cached.py", "import functools\n\n\n@functools.lru_cache\ndef cached():\n"
                          "    return 1\n"},
+        {"py/quoted.py", "def quoted(first: \"queue.Queue[str]\", second: int) -> int:\n"
+                         "    \"\"\"Read one line.\"\"\"\n    return second\n"},
         {"k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
                          "spec:\n  replicas: 1\n"},
         {"k8s/patch.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
