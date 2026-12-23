@@ -76,6 +76,16 @@ impl Fixture {
         self.write(project, "request.ts", &source);
     }
 
+    /// Add a query that no provider answers. The links stay the same, but the
+    /// client has to be linked again, unlike after an edit without a call.
+    fn unanswered_query(&self, project: &str) {
+        self.write(
+            project,
+            "extra.ts",
+            "import { graphql } from './codegen/gql';\nexport const extra = graphql(`query Extra { extra }`);\n",
+        );
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mori"));
         command
@@ -731,7 +741,7 @@ fn startup_repairs_stale_and_reverse_pending_graphs_without_a_source_worker() {
     assert_eq!(callers.len(), 1);
     assert_eq!(secondary_callers.len(), 2);
 
-    fixture.write(UNRELATED, "extra.ts", "export const extra = 1;\n");
+    fixture.unanswered_query(UNRELATED);
     {
         // The source can publish its new generation, but the daemon cannot
         // clear the staged reverse marker while this shared lease is held.
@@ -939,7 +949,7 @@ fn startup_retries_a_locked_current_generation_reverse_marker() {
         fixture.publish(project);
     }
     fixture.link(CLIENT, &names(&[FIRST])).unwrap();
-    fixture.write(CLIENT, "extra.ts", "export const extra = 1;\n");
+    fixture.unanswered_query(CLIENT);
     {
         let _lease = fixture.hold_shared_project_set_lease();
         fixture.publish(CLIENT);
