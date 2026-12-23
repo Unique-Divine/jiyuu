@@ -190,6 +190,7 @@ typedef struct {
     const char *strategy;     /* "pending" | "git" | "tree" | "none" (set when watched) */
     int poll_interval_ms;     /* current adaptive cadence (when watched) */
     int64_t last_scan_unix_s; /* last completed scan, wall clock; 0 = none yet */
+    int index_failures;       /* failed index runs since the last good one */
 } cbm_mcp_watch_status_t;
 typedef void (*cbm_mcp_watch_status_fn)(void *context, const char *project,
                                         cbm_mcp_watch_status_t *out);

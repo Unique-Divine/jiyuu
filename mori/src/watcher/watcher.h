@@ -91,6 +91,11 @@ void cbm_watcher_unwatch(cbm_watcher_t *w, const char *project_name);
 /* Refresh a project's timestamp (resets adaptive backoff). */
 void cbm_watcher_touch(cbm_watcher_t *w, const char *project_name);
 
+/* Report a good index run of the project, whoever started it. Clears the count
+ * of failed runs and their wait. When inputs moved during the run, the watch
+ * runs one more, because a new watch takes the checkout as already indexed. */
+void cbm_watcher_indexed(cbm_watcher_t *w, const char *project_name, bool inputs_moved);
+
 /* ── Polling ────────────────────────────────────────────────────── */
 
 /* Run a single poll cycle — check each watched project for changes.
@@ -163,6 +168,7 @@ typedef struct {
     cbm_watcher_strategy_t strategy;
     int poll_interval_ms;     /* current adaptive cadence */
     int64_t last_scan_unix_s; /* wall clock of the last completed scan; 0 = none */
+    int index_failures;       /* failed index runs since the last good one */
 } cbm_watcher_project_info_t;
 
 /* Return true when project_name is physically watched and fill *out with its

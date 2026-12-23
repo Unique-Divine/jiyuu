@@ -1979,6 +1979,14 @@ void cbm_pipeline_mark_semantic_manifest_written(const cbm_file_hash_t *manifest
 bool cbm_pipeline_semantic_manifests_equal(const cbm_file_hash_t *left, int left_count,
                                            const cbm_file_hash_t *right, int right_count);
 
+/* Decide whether an index may be published after its inputs moved during the
+ * run. On true, `fresh` holds the rows to store: they never claim more than
+ * the run read, so the next run handles every input that moved. On false, a
+ * setting or one of the `fixed` paths moved, and `fresh` is unchanged. */
+bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                                  int fixed_count);
+
 /* Re-run discovery and hash its exact semantic inputs. Used at the publication
  * boundary so late additions/deletions cannot escape a frozen file list. */
 int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *project,

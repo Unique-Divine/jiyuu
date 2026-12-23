@@ -12042,10 +12042,10 @@ TEST(pipeline_publish_destination_order) {
     PASS();
 }
 
-/* A graph and its exact manifest are one generation. If source bytes change
- * after extraction but before publication, the mixed generation must be
- * rejected and the previous live DB preserved. */
-TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) {
+/* If source bytes change after extraction but before publication, the run is
+ * published, but the saved hash must not claim the new bytes: the next run
+ * reads the file again. */
+TEST(pipeline_source_mutation_before_publication_publishes_what_was_read) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_generation_race_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -12064,10 +12064,9 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
     cbm_pipeline_free(baseline);
-    size_t before_len = 0, after_len = 0;
-    unsigned char *before = read_file_bytes(db_path, &before_len);
 
-    ASSERT_EQ(th_write_file(source_path, "def ExtractedGeneration():\n    return 2\n"), 0);
+    const char *extracted_source = "def ExtractedGeneration():\n    return 2\n";
+    ASSERT_EQ(th_write_file(source_path, extracted_source), 0);
     manifest_race_mutation_t mutation = {
         .path = source_path,
         .replacement = final_source,
@@ -12075,18 +12074,14 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
     };
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
-    final_manifest_trace_t rejected = {.mutation = &mutation};
-    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &rejected);
+    final_manifest_trace_t raced_steps = {.mutation = &mutation};
+    cbm_pipeline_test_final_manifest_observe_once(final_manifest_trace_step, &raced_steps);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
     cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
     cbm_pipeline_incremental_test_reset_faults();
-    unsigned char *after = read_file_bytes(db_path, &after_len);
-    bool preserved =
-        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
-    free(before);
-    free(after);
-    bool raced_hash = final_manifest_saved_hash(db_path, project, stable_source);
+    bool raced_hash = final_manifest_saved_hash(db_path, project, extracted_source) ||
+                      final_manifest_saved_hash(db_path, project, final_source);
     int raced_stable = -1;
     int raced_extracted = -1;
     observe_named_generation(db_path, project, "StableGeneration", "ExtractedGeneration",
@@ -12110,12 +12105,11 @@ TEST(pipeline_source_mutation_before_publication_preserves_previous_generation) 
     th_rmtree(tmp);
 
     ASSERT_EQ(mutation.write_rc, 0);
-    ASSERT_EQ(raced_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
-    ASSERT_STR_EQ(rejected.steps, "HBOLR");
-    ASSERT_TRUE(preserved);
-    ASSERT_TRUE(raced_hash);
-    ASSERT_EQ(raced_stable, 1);
-    ASSERT_EQ(raced_extracted, 0);
+    ASSERT_EQ(raced_rc, 0);
+    ASSERT_STR_EQ(raced_steps.steps, "HBODW");
+    ASSERT_FALSE(raced_hash);
+    ASSERT_EQ(raced_stable, 0);
+    ASSERT_EQ(raced_extracted, 1);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
     ASSERT_STR_EQ(accepted.steps, "HBODW");
@@ -12889,12 +12883,9 @@ TEST(pipeline_fresh_index_never_reports_invalid_existing_db) {
     PASS();
 }
 
-/* Discovery and extraction must describe the same immutable generation. A
- * source file created after extraction is not present in the original file
- * list, so merely re-hashing that list cannot detect the race. Publication
- * must abort, leave the old DB intact, and let a clean retry discover both
- * files. */
-TEST(pipeline_source_addition_before_publication_preserves_previous_generation) {
+/* A source file created after extraction is not present in the original file
+ * list. The run is published without it, and the next run discovers it. */
+TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_publish_addition_race_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -12961,9 +12952,9 @@ TEST(pipeline_source_addition_before_publication_preserves_previous_generation) 
     th_rmtree(tmp);
 
     ASSERT_EQ(mutation.write_rc, 0);
-    ASSERT_EQ(raced_rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
-    ASSERT_EQ(raced_stable, 1);
-    ASSERT_EQ(raced_extracted, 0);
+    ASSERT_EQ(raced_rc, 0);
+    ASSERT_EQ(raced_stable, 0);
+    ASSERT_EQ(raced_extracted, 1);
     ASSERT_EQ(raced_late, 0);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
@@ -38265,6 +38256,10 @@ TEST(pipeline_semantic_real_inputs) {
 /* A Git repository, its index, and an index built from scratch to compare. */
 typedef struct {
     char root[256], repo[512], db[512], full_db[512];
+    /* Runs once in the next index run, just before it checks its inputs. */
+    cbm_pipeline_test_hook_fn during;
+    /* The same, but before a repair reads the Git history. */
+    cbm_pipeline_test_hook_fn early;
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -38276,11 +38271,24 @@ static int commit_git(const commit_fixture_t *f, const char *args) {
     return run_cmd(cmd);
 }
 
+static void commit_early_step(void *data, char step, int result, cbm_store_t *staging) {
+    const commit_fixture_t *f = data;
+    (void)result;
+    (void)staging;
+    if (step == 'a') {
+        f->early(data);
+    }
+}
+
 static int commit_index(const commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
     if (!p) {
         return -1;
+    }
+    cbm_pipeline_incremental_test_before_final_manifest_once(f->during, (void *)f);
+    if (f->early) {
+        cbm_pipeline_incremental_test_patch_once(commit_early_step, (void *)f);
     }
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
@@ -38362,6 +38370,8 @@ static int commit_fixture_setup(commit_fixture_t *f) {
     if (!created) {
         return -1;
     }
+    f->during = NULL;
+    f->early = NULL;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -38526,6 +38536,97 @@ TEST(pipeline_commit_of_markdown_repairs) {
         ASSERT_EQ(commit_graph_differences(&f, ""), 0);
     }
     th_rmtree(f.root);
+    PASS();
+}
+
+static void during_commit(void *data) {
+    (void)commit_git(data, "commit --allow-empty -m during");
+}
+/* The file was edited before the run started. */
+static void during_edit_commit(void *data) {
+    (void)commit_git(data, "commit -am during");
+}
+static void during_note(void *data) {
+    const commit_fixture_t *f = data;
+    (void)th_append_file(TH_PATH(f->repo, "docs/guide.md"), "\nSee `WriteMailConfig`.\n");
+}
+static void during_new_note(void *data) {
+    const commit_fixture_t *f = data;
+    (void)th_write_file(TH_PATH(f->repo, "docs/late.md"), "# Late\n\nSee `ParseMailConfig`.\n");
+}
+static void during_removed_note(void *data) {
+    const commit_fixture_t *f = data;
+    (void)cbm_unlink(TH_PATH(f->repo, "docs/late.md"));
+}
+static void during_code(void *data) {
+    const commit_fixture_t *f = data;
+    (void)th_append_file(TH_PATH(f->repo, "Mail_config.go"),
+                         "\nfunc duringRun() int { return 1 }\n");
+}
+
+/* A long run used to be thrown away when anything moved before it ended. It
+ * is published now, and the next run brings the index up to date. */
+TEST(pipeline_change_during_a_run_keeps_the_run) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const struct {
+        const char *name;
+        cbm_pipeline_test_hook_fn during;
+        const char *undo; /* Git command that takes the change back before the next run */
+        const char *skip_type;
+    } moves[] = {
+        {"commit", during_commit, NULL, ""},
+        {"commit, undone", during_edit_commit, "reset --soft HEAD~1", ""},
+        {"note", during_note, NULL, ""},
+        {"note, undone", during_note, "checkout docs/guide.md", ""},
+        {"new note", during_new_note, NULL, ""},
+        {"removed note", during_removed_note, NULL, ""},
+        {"code", during_code, NULL, "SEMANTICALLY_RELATED"},
+    };
+    enum { MOVES = sizeof(moves) / sizeof(moves[0]) };
+    int raced[2 * MOVES], next[2 * MOVES], noop[2 * MOVES], differences[2 * MOVES];
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    for (int i = 0; i < 2 * MOVES; i++) {
+        bool full = i < MOVES;
+        size_t move = (size_t)(i % MOVES);
+        if (full) {
+            cbm_unlink(f.db);
+            cbm_remove_db_sidecars(f.db);
+        } else {
+            ASSERT_EQ(th_append_file(TH_PATH(f.repo, "README.md"), "\nOne more line.\n"), 0);
+        }
+        if (moves[move].during == during_edit_commit) {
+            ASSERT_EQ(th_append_file(TH_PATH(f.repo, "docs/setup.md"), "\nEdited.\n"), 0);
+        }
+        bool early = !full && moves[move].during == during_edit_commit;
+        f.during = early ? NULL : moves[move].during;
+        f.early = early ? moves[move].during : NULL;
+        raced[i] = commit_index(&f, f.db, NULL);
+        f.during = NULL;
+        f.early = NULL;
+        if (moves[move].undo) {
+            ASSERT_EQ(commit_git(&f, moves[move].undo), 0);
+        }
+        next[i] = commit_index(&f, f.db, NULL);
+        differences[i] = commit_graph_differences(&f, moves[move].skip_type);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        noop[i] = (int)route;
+        printf("  %s, %s: run %d, next %d, differences %d\n", full ? "full" : "repair",
+               moves[move].name, raced[i], next[i], differences[i]);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        (void)commit_git(&f, "commit -m after");
+        ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    }
+    th_rmtree(f.root);
+    for (int i = 0; i < 2 * MOVES; i++) {
+        ASSERT_EQ(raced[i], 0);
+        ASSERT_EQ(next[i], 0);
+        ASSERT_EQ(differences[i], 0);
+        ASSERT_EQ(noop[i], CBM_INCREMENTAL_ROUTE_NOOP);
+    }
     PASS();
 }
 #endif
@@ -40649,6 +40750,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_of_markdown_repairs);
     RUN_TEST(pipeline_commit_of_code_repairs);
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
+    RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
@@ -40807,8 +40909,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_source_commit_order);
     RUN_TEST(pipeline_publish_destination_order);
     RUN_TEST(pipeline_full_final_manifest_gate_order);
-    RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
-    RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
+    RUN_TEST(pipeline_source_mutation_before_publication_publishes_what_was_read);
+    RUN_TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run);
     RUN_TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_exact_inputs_migrate_coverage_metadata_and_index_mode);
     RUN_TEST(pipeline_semantic_version_8_index_is_rebuilt_once);

@@ -802,11 +802,22 @@ TEST(daemon_application_mcp_notification_has_no_response) {
     PASS();
 }
 
+static int app_test_index_fails(const char *project_name, const char *root_path, void *context) {
+    (void)project_name;
+    (void)root_path;
+    (void)context;
+    return -1;
+}
+
+static atomic_int app_test_index_runs;
+static atomic_int app_test_index_result;
+
 static int app_test_index_noop(const char *project_name, const char *root_path, void *context) {
     (void)project_name;
     (void)root_path;
     (void)context;
-    return 0;
+    atomic_fetch_add(&app_test_index_runs, 1);
+    return atomic_load(&app_test_index_result);
 }
 
 static bool app_test_create_empty_file(const char *path) {
@@ -1172,7 +1183,7 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
                   app_test_seed_project_db(cache, other_project, other_root, other_db_path,
                                            sizeof(other_db_path));
     cbm_store_t *store = cbm_store_open_memory();
-    cbm_watcher_t *watcher = cbm_watcher_new(store, app_test_index_noop, NULL);
+    cbm_watcher_t *watcher = cbm_watcher_new(store, app_test_index_fails, NULL);
     cbm_daemon_application_config_t config = {.watcher = watcher, .config = NULL};
     cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
     cbm_daemon_runtime_application_callbacks_t callbacks =
@@ -1208,6 +1219,22 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     bool other_unwatched = app_test_response_has(other, "watched", "false") &&
                            app_test_response_has(other, "reason", "\\\"not_session_project\\\"");
 
+    /* A failed automatic run shows up here, not only in the daemon log. */
+    char git_init[APP_TEST_PATH_CAP + 32];
+    snprintf(git_init, sizeof(git_init), "git -C \"%s\" init -q", root);
+    bool failing = registered && system(git_init) == 0;
+    (void)cbm_watcher_poll_once(watcher);
+    failing = failing && th_write_file(TH_PATH(root, "late.py"), "x = 1\n") == 0;
+    for (int i = 0; failing && i < 20 && cbm_watcher_index_failure_count(watcher, project) < 1;
+         i++) {
+        cbm_watcher_touch(watcher, project);
+        (void)cbm_watcher_poll_once(watcher);
+    }
+    char *failed = failing ? app_test_index_status(&callbacks, session, project) : NULL;
+    bool good_is_quiet = own && !strstr(own, "index_failures");
+    bool failure_shown = app_test_response_has(failed, "index_failures", "1");
+    free(failed);
+
     callbacks.session_cancel(callbacks.context, session);
     callbacks.session_close(callbacks.context, session);
     cbm_daemon_application_free(application);
@@ -1222,7 +1249,7 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     free(other_project);
     app_test_unlink_project_db(db_path);
     app_test_unlink_project_db(other_db_path);
-    (void)cbm_rmdir(root);
+    th_rmtree(root);
     (void)cbm_rmdir(other_root);
     (void)cbm_rmdir(cache);
     if (saved_cache) {
@@ -1237,6 +1264,8 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     ASSERT_TRUE(registered);
     ASSERT_TRUE(own_watched);
     ASSERT_TRUE(other_unwatched);
+    ASSERT_TRUE(good_is_quiet);
+    ASSERT_TRUE(failure_shown);
     PASS();
 }
 
@@ -2294,6 +2323,78 @@ TEST(daemon_application_retries_own_reverse_snapshot_after_publication) {
 
 TEST(daemon_application_retries_own_reverse_snapshot_after_noop) {
     ASSERT_TRUE(app_own_reverse_probe_case(false));
+    PASS();
+}
+
+/* Run index_repository in the session. The fake worker leaves `digest` as the
+ * saved hash of one file. */
+static bool app_index_with_digest(app_watch_race_fixture_t *fixture, const char *digest) {
+    cbm_store_t *store = cbm_store_open_path(fixture->db_path);
+    bool ok =
+        store && cbm_store_upsert_project(store, fixture->project, fixture->root) == CBM_STORE_OK &&
+        cbm_store_upsert_file_hash(store, fixture->project, "a.py", digest, 1, 1) == CBM_STORE_OK;
+    cbm_store_close(store);
+    char args[APP_TEST_PATH_CAP * 2];
+    (void)snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", fixture->root);
+    uint8_t *tool = NULL;
+    uint32_t tool_length = 0;
+    uint8_t *response = NULL;
+    uint32_t response_length = 0;
+    ok = ok && app_test_tool_request("index_repository", args, &tool, &tool_length) &&
+         app_test_request(&fixture->callbacks, fixture->session, tool, tool_length, &response,
+                          &response_length) == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
+         response && strstr((char *)response, "indexed");
+    free(tool);
+    free(response);
+    return ok;
+}
+
+/* Poll until the watch has nothing left to do. Returns the index runs. */
+static int app_watch_index_runs(app_watch_race_fixture_t *fixture) {
+    atomic_store(&app_test_index_runs, 0);
+    for (int i = 0; i < 4; i++) {
+        cbm_watcher_touch(fixture->watcher, fixture->project);
+        (void)cbm_watcher_poll_once(fixture->watcher);
+    }
+    return atomic_load(&app_test_index_runs);
+}
+
+/* The watch of a project starts after its first index and takes the checkout as
+ * indexed, so it has to be told about a commit that landed during that run. */
+TEST(daemon_application_follows_up_on_an_index_whose_inputs_moved) {
+    static const char read_digest[] =
+        "1111111111111111111111111111111111111111111111111111111111111111";
+    app_watch_race_fixture_t fixture;
+    bool ready = app_watch_race_fixture_init(&fixture, 4301);
+    atomic_store(&fixture.fake.allow_completion, true);
+    char git_init[APP_TEST_PATH_CAP + 32];
+    snprintf(git_init, sizeof(git_init), "git -C \"%s\" init -q", fixture.root);
+    ready = ready && system(git_init) == 0;
+
+    bool indexed = ready && app_index_with_digest(&fixture, read_digest);
+    int after_quiet_run = app_watch_index_runs(&fixture);
+    indexed = indexed && app_index_with_digest(&fixture, CBM_FILE_HASH_MOVED);
+    int after_moved_run = app_watch_index_runs(&fixture);
+
+    /* A good manual run also ends the count of failed automatic ones. */
+    indexed = indexed && th_write_file(TH_PATH(fixture.root, "late.py"), "x = 1\n") == 0;
+    atomic_store(&app_test_index_result, -1);
+    (void)app_watch_index_runs(&fixture);
+    atomic_store(&app_test_index_result, 0);
+    int failures = cbm_watcher_index_failure_count(fixture.watcher, fixture.project);
+    indexed = indexed && app_index_with_digest(&fixture, read_digest);
+    int failures_after = cbm_watcher_index_failure_count(fixture.watcher, fixture.project);
+    (void)cbm_unlink(TH_PATH(fixture.root, "late.py"));
+    th_rmtree(TH_PATH(fixture.root, ".git"));
+    bool clean = app_watch_race_fixture_finish(&fixture);
+
+    ASSERT_TRUE(ready);
+    ASSERT_TRUE(indexed);
+    ASSERT_EQ(after_quiet_run, 0);
+    ASSERT_EQ(after_moved_run, 1);
+    ASSERT_TRUE(failures > 0);
+    ASSERT_EQ(failures_after, 0);
+    ASSERT_TRUE(clean);
     PASS();
 }
 
@@ -8443,6 +8544,7 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_worker_boundary_is_sole_os_project_lock_owner);
     RUN_TEST(daemon_application_retries_own_reverse_snapshot_after_publication);
     RUN_TEST(daemon_application_retries_own_reverse_snapshot_after_noop);
+    RUN_TEST(daemon_application_follows_up_on_an_index_whose_inputs_moved);
     RUN_TEST(daemon_application_worker_lock_serializes_external_mutation);
     RUN_TEST(daemon_application_final_unsubscribe_cancels_external_lock_wait);
     RUN_TEST(daemon_application_cancels_mutation_wait_without_cancelling_shared_job);
