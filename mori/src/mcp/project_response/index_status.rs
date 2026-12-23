@@ -639,7 +639,7 @@ const _: () = {
 
     assert!(size_of::<NativeGit>() == 80);
     assert!(size_of::<NativeWorktree>() == 48);
-    assert!(size_of::<NativeWatch>() == 40);
+    assert!(size_of::<NativeWatch>() == 48);
 };
 
 #[allow(clashing_extern_declarations)]
