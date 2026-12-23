@@ -87,9 +87,6 @@ void replyf(ui_response_t *response, int status, const char *headers, const char
 void http_appendf(char *buf, size_t bufsz, int *pos, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
 void db_path_for_project(const char *project, char *buf, size_t bufsz);
-cbm_store_t *atlas_open_project(ui_response_t *c, const cbm_http_req_t *req, char *project,
-                                size_t project_cap);
-void atlas_reply_json(ui_response_t *c, char *json, int missing_status, const char *missing_body);
 
 /* ── logs.rs ──────────────────────────────────────────────────── */
 
@@ -104,19 +101,6 @@ void mori_ui_config_reply(const char *version, const cbm_http_req_t *req,
                           int deadline_ms);
 void mori_ui_runtime_config_reply(int port, const cbm_http_req_t *req, cbm_ui_http_reply_fn reply,
                                   void *context, int deadline_ms);
-
-/* ── http_handlers_atlas.c ────────────────────────────────────── */
-
-void handle_atlas_tree(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_symbol(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_repository(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_trace(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_impact(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_blast(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_bridges(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_scent(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_flows(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_flow(ui_response_t *c, const cbm_http_req_t *req);
 
 /* ── source_routes.rs ─────────────────────────────────────────── */
 

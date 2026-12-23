@@ -270,6 +270,10 @@ mod ui_activity_replies_test;
 mod ui_config;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas/mod.rs"]
+mod ui_atlas_graph;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/atlas.rs"]
 mod ui_atlas;
 
