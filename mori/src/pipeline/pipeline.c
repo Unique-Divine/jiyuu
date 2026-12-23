@@ -2054,6 +2054,17 @@ static void create_folder_chain(cbm_pipeline_t *p, const cbm_stem_marks_t *marks
     free(walk);
 }
 
+static const char *pipeline_branch_name(const cbm_pipeline_t *p) {
+    return p->git_ctx.branch ? p->git_ctx.branch : "working-tree";
+}
+
+static const char *pipeline_branch_props(const cbm_pipeline_t *p, char *buf, int size) {
+    if (p->frozen) {
+        return p->frozen->git_props;
+    }
+    return cbm_git_context_props_json(&p->git_ctx, buf, size) > 0 ? buf : "{}";
+}
+
 static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
                           const cbm_file_info_t *files, int file_count) {
     cbm_log_info("pass.start", "pass", "structure", "files", itoa_buf(file_count));
@@ -2061,16 +2072,11 @@ static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
     /* Project node */
     cbm_gbuf_upsert_node(p->gbuf, "Project", p->project_name, p->project_name, NULL, 0, 0, "{}");
     const char *branch_qn = p->branch_qn ? p->branch_qn : p->project_name;
-    const char *branch_name = p->git_ctx.branch ? p->git_ctx.branch : "working-tree";
     char branch_props[CBM_SZ_2K];
-    const char *branch_props_json = p->frozen ? p->frozen->git_props : "{}";
-    if (!p->frozen &&
-        cbm_git_context_props_json(&p->git_ctx, branch_props, sizeof(branch_props)) > 0) {
-        branch_props_json = branch_props;
-    }
+    const char *branch_props_json = pipeline_branch_props(p, branch_props, sizeof(branch_props));
     if (p->branch_qn) {
-        int64_t branch_id = cbm_gbuf_upsert_node(p->gbuf, "Branch", branch_name, branch_qn, NULL, 0,
-                                                 0, branch_props_json);
+        int64_t branch_id = cbm_gbuf_upsert_node(p->gbuf, "Branch", pipeline_branch_name(p),
+                                                 branch_qn, NULL, 0, 0, branch_props_json);
         const cbm_gbuf_node_t *project_node = cbm_gbuf_find_by_qn(p->gbuf, p->project_name);
         if (project_node && branch_id > 0) {
             cbm_gbuf_insert_edge(p->gbuf, project_node->id, branch_id, "HAS_BRANCH",
@@ -4379,8 +4385,8 @@ static int final_manifest_build(cbm_final_manifest_gate_t *run) {
 
 static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'O');
-    return cbm_pipeline_semantic_manifests_equal(run->baseline, run->baseline_count, run->manifest,
-                                                 run->manifest_count);
+    return cbm_pipeline_settle_manifest(run->baseline, run->baseline_count, &run->manifest,
+                                        &run->manifest_count, NULL, 0);
 }
 
 static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
@@ -4659,6 +4665,31 @@ static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     };
     cbm_githistory_run_t run = {.pipeline = p, .ctx = ctx};
     return cbm_rust_githistory_run(&run, &ops, p->frozen != NULL, p->mode == CBM_MODE_FAST);
+}
+
+int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store) {
+    cbm_gbuf_t *files = cbm_gbuf_new(p->project_name, p->repo_path);
+    if (!files) {
+        return CBM_NOT_FOUND;
+    }
+    int rc = cbm_delta_load_files(store, p->project_name, files);
+    if (rc == 0) {
+        cbm_pipeline_ctx_t ctx = {
+            .project_name = p->project_name,
+            .repo_path = p->repo_path,
+            .gbuf = files,
+            .cancelled = p->cancelled,
+            .pipeline = p,
+        };
+        rc = run_githistory(p, &ctx);
+    }
+    if (rc == 0) {
+        char props[CBM_SZ_2K];
+        rc = cbm_delta_write_git(store, p->project_name, files, pipeline_branch_name(p),
+                                 p->branch_qn, pipeline_branch_props(p, props, sizeof(props)));
+    }
+    cbm_gbuf_free(files);
+    return rc;
 }
 
 /* ── Pipeline run ────────────────────────────────────────────────── */
@@ -5725,10 +5756,16 @@ static int source_publish_finish_noop(cbm_source_publish_t *run) {
     return finish_live_noop(run->pipeline, run->final_path);
 }
 
-static bool source_publish_relink(cbm_source_publish_t *run) {
+static bool source_publish_carry_links(cbm_source_publish_t *run) {
+    return cbm_cross_repo_carry_links(run->final_path, run->staging_path,
+                                      run->pipeline->project_name) == CBM_STORE_OK;
+}
+
+static void source_publish_link(cbm_source_publish_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    return cbm_cross_repo_relink_stage(run->final_path, run->staging_path, p->project_name,
-                                       p->cancelled) == CBM_STORE_OK;
+    if (!cbm_cross_repo_link_published(run->final_path, p->project_name, p->cancelled)) {
+        cbm_log_warn("cross_repo.link_pending", "project", p->project_name);
+    }
 }
 
 static bool source_publish_seal(cbm_source_publish_t *run) {
@@ -5862,12 +5899,13 @@ static int run_source_publish(cbm_source_publish_t *run, int rc, bool live_noop)
         .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
         .cancelled = source_publish_cancelled,
         .finish_noop = source_publish_finish_noop,
-        .relink = source_publish_relink,
+        .carry_links = source_publish_carry_links,
         .seal = source_publish_seal,
         .before_publish = source_publish_before_hook,
         .source_matches = source_publish_config_matches,
         .claim_lease = source_publish_claim_lease,
         .commit = source_publish_commit,
+        .link = source_publish_link,
     };
     cbm_log_info("pipeline.source_publish", "implementation", "rust", "staged_rc", itoa_buf(rc));
     return cbm_rust_source_publish(run, &ops, rc, live_noop, run->final_existed);

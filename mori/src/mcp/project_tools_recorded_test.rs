@@ -173,6 +173,7 @@ struct NativeWatch {
     strategy: *const c_char,
     poll_interval_ms: c_int,
     last_scan_unix_s: i64,
+    index_failures: c_int,
 }
 
 struct Observer {
@@ -264,6 +265,7 @@ unsafe extern "C" fn watch_status(
             strategy: text(&status.strategy),
             poll_interval_ms: status.watch.poll_interval_ms,
             last_scan_unix_s: status.watch.last_scan_unix_s,
+            index_failures: 0,
         });
     }
 }

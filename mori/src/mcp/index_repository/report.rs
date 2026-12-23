@@ -97,6 +97,11 @@ impl Report<'_> {
                 out.put("parse_partial_pct", tenths as f64 / 10.0);
             }
         }
+        if store.as_ref().is_some_and(|store| {
+            native::inputs_moved(store.as_ptr(), self.project)
+        }) {
+            out.put("changed_during_run", "Files or commits changed while this run was reading. A watched project is indexed again soon; otherwise run index_repository again.");
+        }
         let is_degraded = self.put_counts(out, store.as_ref());
 
         let has_adr = native::has_adr(

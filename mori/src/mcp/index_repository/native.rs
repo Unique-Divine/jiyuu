@@ -656,6 +656,12 @@ pub(super) fn checkpoint(store: *mut c_void) {
     unsafe { cbm_store_checkpoint(store) };
 }
 
+/// Whether files changed while the run that made this index read them.
+pub(super) fn inputs_moved(store: *mut c_void, project: &CStr) -> bool {
+    // SAFETY: The caller holds the live store.
+    unsafe { cbm_store_inputs_moved(store, c_str(project)) }
+}
+
 /// How many files the index of `project` has.
 pub(super) fn indexed_files(
     store: *mut c_void,
@@ -1300,6 +1306,7 @@ unsafe extern "C" {
     fn cbm_project_free_fields(project: *mut StoredProject);
     fn cbm_store_count_nodes(store: *mut c_void, project: Text) -> c_int;
     fn cbm_store_count_edges(store: *mut c_void, project: Text) -> c_int;
+    fn cbm_store_inputs_moved(store: *mut c_void, project: Text) -> bool;
     fn cbm_store_checkpoint(store: *mut c_void) -> c_int;
     fn cbm_store_get_file_hashes(
         store: *mut c_void,

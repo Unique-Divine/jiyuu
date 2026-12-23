@@ -770,6 +770,13 @@ int cbm_store_get_file_hash(cbm_store_t *s, const char *project, const char *rel
 /* Free heap-owned fields in one exact file-hash record and zero it. */
 void cbm_store_clear_file_hash(cbm_file_hash_t *hash);
 
+/* The digest of an input that moved while a run read it. No content has it, so
+ * the next run reads the input again. */
+#define CBM_FILE_HASH_MOVED "0000000000000000000000000000000000000000000000000000000000000000"
+
+/* Did an input move during the run that wrote this index? */
+bool cbm_store_inputs_moved(cbm_store_t *s, const char *project);
+
 int cbm_store_delete_file_hash(cbm_store_t *s, const char *project, const char *rel_path);
 
 int cbm_store_delete_file_hashes(cbm_store_t *s, const char *project);

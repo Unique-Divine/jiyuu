@@ -7,6 +7,7 @@
 
 #include "foundation/compat.h"
 #include "foundation/compat_thread.h"
+#include "foundation/log.h"
 #include "foundation/mem_core.h"
 #include "pipeline/pass_cross_repo.h"
 #include "pipeline/pipeline.h"
@@ -597,6 +598,45 @@ TEST(cross_repo_matches_calls_past_4096_rows) {
     ASSERT_FALSE(result.failed);
     ASSERT_EQ(result.projects_scanned, 1);
     ASSERT_EQ(result.http_edges, 1);
+    PASS();
+}
+
+static atomic_llong cross_repo_scanned_rows;
+
+static int cross_repo_count_scan(unsigned kind, void *context, void *stmt, void *elapsed) {
+    (void)kind;
+    (void)context;
+    (void)elapsed;
+    atomic_fetch_add(&cross_repo_scanned_rows,
+                     sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
+    return 0;
+}
+
+static int cross_repo_watch_scans(sqlite3 *db, char **error,
+                                  const struct sqlite3_api_routines *api) {
+    (void)error;
+    (void)api;
+    return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, cross_repo_count_scan, NULL);
+}
+
+/* Each call was looked up by reading every node of both projects. */
+TEST(cross_repo_lookups_do_not_scan_the_graph) {
+    cross_repo_fixture_t fixture;
+    if (!cross_repo_fixture_begin(&fixture) ||
+        !cross_repo_seed_bounded_scan(&fixture, "bounded-source", "bounded-target")) {
+        cross_repo_fixture_end(&fixture);
+        FAIL("failed to seed a project with thousands of nodes");
+    }
+    const char *target = "bounded-target";
+    atomic_store(&cross_repo_scanned_rows, 0);
+    int watched = sqlite3_auto_extension((void (*)(void))cross_repo_watch_scans);
+    cbm_cross_repo_result_t result = cbm_cross_repo_match("bounded-source", &target, 1);
+    (void)sqlite3_cancel_auto_extension((void (*)(void))cross_repo_watch_scans);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_EQ(watched, SQLITE_OK);
+    ASSERT_EQ(result.http_edges, 1);
+    ASSERT_TRUE(atomic_load(&cross_repo_scanned_rows) < 1000);
     PASS();
 }
 
@@ -1727,6 +1767,20 @@ TEST(cross_repo_graphql_resolved_target_beats_ambiguous_in_one_run) {
     PASS();
 }
 
+/* What an index run does to its replacement, before and after publishing it.
+ * Matches every target, as after an upgrade from an index without a surface. */
+static int cross_repo_link_stage(const char *live, const char *stage, const char *project) {
+    int rc = cbm_cross_repo_carry_links(live, stage, project);
+    cbm_store_t *store = rc == CBM_STORE_OK ? cbm_store_open_path_existing(stage) : NULL;
+    bool forgotten =
+        store && sqlite3_exec(cbm_store_get_db(store),
+                              "DELETE FROM store_meta WHERE k LIKE 'cross_repo_surface:%'", NULL,
+                              NULL, NULL) == SQLITE_OK;
+    cbm_store_close(store);
+    return forgotten && cbm_cross_repo_link_published(stage, project, NULL) ? CBM_STORE_OK
+                                                                            : CBM_STORE_ERR;
+}
+
 TEST(cross_repo_stage_rebuilds_from_legacy_selection_without_writing_provider) {
     cross_repo_fixture_t fixture;
     char live[512], stage[512];
@@ -1749,8 +1803,7 @@ TEST(cross_repo_stage_rebuilds_from_legacy_selection_without_writing_provider) {
          cross_repo_exec(&fixture, "provider", "DELETE FROM edges WHERE type='CROSS_HTTP_CALLS'");
     cbm_cross_repo_result_free(&linked);
 
-    int relinked =
-        ok ? cbm_cross_repo_relink_stage(live, stage, "linked-source", NULL) : CBM_STORE_ERR;
+    int relinked = ok ? cross_repo_link_stage(live, stage, "linked-source") : CBM_STORE_ERR;
     cbm_store_t *staged = cbm_store_open_path_query(stage);
     int staged_links =
         staged ? cbm_store_count_edges_by_type(staged, "linked-source", "CROSS_HTTP_CALLS") : -1;
@@ -1796,7 +1849,7 @@ TEST(cross_repo_cancel_repair_rolls_back_peer_and_keeps_pending) {
     const char *target = "cancel-target-b";
     cbm_cross_repo_result_t linked = cbm_cross_repo_match("cancel-source", &target, 1);
     ok = !linked.failed && cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-         cbm_cross_repo_relink_stage(live, stage, "cancel-source", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "cancel-source") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, live) == CBM_STORE_OK &&
          cross_repo_exec(&fixture, target,
                          "UPDATE edges SET properties=json_set(properties, '$.target_function',"
@@ -1865,7 +1918,7 @@ TEST(cross_repo_repair_defers_on_busy_open_and_write) {
     const char *target = "busy-api";
     cbm_cross_repo_result_t linked = cbm_cross_repo_match("busy-client", &target, 1);
     ok = !linked.failed && cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-         cbm_cross_repo_relink_stage(live, stage, "busy-client", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "busy-client") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, live) == CBM_STORE_OK;
     cbm_cross_repo_result_free(&linked);
 
@@ -2030,7 +2083,7 @@ TEST(cross_repo_pending_snapshot_survives_first_access_contention) {
     const char *target = "api";
     cbm_cross_repo_result_t linked = cbm_cross_repo_match("client", &target, 1);
     bool staged = !linked.failed && cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-                  cbm_cross_repo_relink_stage(live, stage, "client", NULL) == CBM_STORE_OK &&
+                  cross_repo_link_stage(live, stage, "client") == CBM_STORE_OK &&
                   cbm_store_backup_path(stage, live) == CBM_STORE_OK;
     cbm_cross_repo_result_free(&linked);
     cbm_store_t *source = staged ? cbm_store_open_path_query(live) : NULL;
@@ -2233,7 +2286,7 @@ TEST(cross_repo_channel_repair_preserves_other_emitters_and_forward_link) {
 
     ok = ok && cbm_store_backup_path(first, stage) == CBM_STORE_OK &&
          cross_repo_exec(&fixture, "_stage", "DELETE FROM edges WHERE type='EMITS'") &&
-         cbm_cross_repo_relink_stage(first, stage, "emitter-a", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(first, stage, "emitter-a") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, first) == CBM_STORE_OK &&
          cbm_cross_repo_reconcile_published("emitter-a", NULL);
     int remaining_callers = cross_repo_query_int(&fixture, "provider", count_callers);
@@ -2316,7 +2369,7 @@ static bool cross_repo_legacy_dual_role(bool valid_forward, bool long_identity) 
                              "'$.callers', '$.channel_forward') WHERE type='CROSS_CHANNEL'") &&
              cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
              cross_repo_exec(&fixture, "_stage", "DELETE FROM edges WHERE type='EMITS'") &&
-             cbm_cross_repo_relink_stage(live, stage, "caller", NULL) == CBM_STORE_OK &&
+             cross_repo_link_stage(live, stage, "caller") == CBM_STORE_OK &&
              cbm_store_backup_path(stage, live) == CBM_STORE_OK &&
              cbm_cross_repo_reconcile_published("caller", NULL);
     }
@@ -2389,7 +2442,7 @@ TEST(cross_repo_wildcard_replay_marks_missing_provider_until_return) {
     cbm_cross_repo_result_t linked = cbm_cross_repo_match("client", &target, 1);
     ok = !linked.failed && linked.http_edges == 1 && cbm_rename_replace(provider, withheld) == 0 &&
          cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-         cbm_cross_repo_relink_stage(live, stage, "client", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "client") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, live) == CBM_STORE_OK;
     cbm_cross_repo_result_free(&linked);
 
@@ -2398,7 +2451,7 @@ TEST(cross_repo_wildcard_replay_marks_missing_provider_until_return) {
     ok = ok && cbm_rename_replace(withheld, provider) == 0;
     char *returned = cross_repo_status_json(&fixture, "client");
     ok = ok && cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-         cbm_cross_repo_relink_stage(live, stage, "client", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "client") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, live) == CBM_STORE_OK;
     char *replayed = cross_repo_status_json(&fixture, "client");
     int after_replay = cross_repo_count_edges(&fixture, "client", "CROSS_HTTP_CALLS");
@@ -2440,7 +2493,7 @@ TEST(cross_repo_explicit_wildcard_keeps_missing_peer_with_online_provider) {
     ok = !initial.failed && initial.http_edges == 2 &&
          cbm_rename_replace(provider, withheld) == 0 &&
          cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
-         cbm_cross_repo_relink_stage(live, stage, "client", NULL) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "client") == CBM_STORE_OK &&
          cbm_store_backup_path(stage, live) == CBM_STORE_OK;
     cbm_cross_repo_result_free(&initial);
     cbm_cross_repo_result_t partial = cbm_cross_repo_match("client", &target, 1);
@@ -2485,6 +2538,282 @@ static int cross_repo_watch_index(const char *project, const char *root, void *c
                                                               : CBM_STORE_ERR;
     cbm_pipeline_free(pipeline);
     return rc;
+}
+
+typedef struct {
+    const cross_repo_fixture_t *fixture;
+    int calls;
+    int published; /* the new function, as the serving index shows it */
+} cross_repo_publish_probe_t;
+
+static void cross_repo_probe_published(const char *project, const char *edge_type, void *context) {
+    (void)project;
+    (void)edge_type;
+    cross_repo_publish_probe_t *probe = context;
+    probe->calls++;
+    probe->published = cross_repo_query_int(probe->fixture, "app",
+                                            "SELECT COUNT(*) FROM nodes WHERE name='changed'");
+}
+
+/* A finished index waited for its links, and a peer that could not be matched
+ * threw it away. */
+TEST(cross_repo_index_is_published_before_it_is_linked) {
+    cross_repo_fixture_t fixture;
+    char app[512], api[512], caller_file[1024];
+    bool ok = cross_repo_fixture_begin(&fixture);
+    snprintf(app, sizeof(app), "%s/app-src", fixture.cache);
+    snprintf(api, sizeof(api), "%s/api-src", fixture.cache);
+    snprintf(caller_file, sizeof(caller_file), "%s/app.ts", app);
+    const char *target = "*";
+    ok = ok &&
+         th_write_file(caller_file, "export function known(): Promise<Response> {"
+                                    " return fetch(\"/api/known\"); }\n") == 0 &&
+         th_write_file(TH_PATH(api, "app.ts"), "import express from \"express\";\n"
+                                               "const app = express();\n"
+                                               "function provideKnown(): void {}\n"
+                                               "app.get(\"/api/known\", provideKnown);\n") == 0 &&
+         cross_repo_watch_index("app", app, NULL) == 0 &&
+         cross_repo_watch_index("api", api, NULL) == 0;
+    if (!ok) {
+        cross_repo_fixture_end(&fixture);
+        FAIL("cannot index two linked projects");
+    }
+    cbm_cross_repo_result_t linked = cbm_cross_repo_match("app", &target, 1);
+    ok = !linked.failed && linked.http_edges == 1;
+    cbm_cross_repo_result_free(&linked);
+
+    cross_repo_publish_probe_t probe = {.fixture = &fixture};
+    ok = ok &&
+         th_append_file(TH_PATH(api, "app.ts"), "function provideMore(): void {}\n") == 0 &&
+         cross_repo_watch_index("api", api, NULL) == 0 &&
+         th_append_file(caller_file, "export function changed(): number { return 1; }\n") == 0;
+    cbm_cross_repo_set_after_insert_hook_for_tests(cross_repo_probe_published, &probe);
+    int indexed = cross_repo_watch_index("app", app, NULL);
+    cbm_cross_repo_set_after_insert_hook_for_tests(NULL, NULL);
+    char *status = cross_repo_status_json(&fixture, "app");
+    bool fresh = status && strstr(status, "\"status\":\"ran\"");
+    free(status);
+
+    /* A peer that every match query fails on. */
+    ok = ok &&
+         cross_repo_exec(&fixture, "api",
+                         "UPDATE store_meta SET v=CAST(v+1 AS TEXT) WHERE k='mutation_gen'; "
+                         "ALTER TABLE nodes RENAME COLUMN file_path TO broken") &&
+         th_append_file(caller_file, "export function again(): number { return 2; }\n") == 0;
+    int with_broken_peer = cross_repo_watch_index("app", app, NULL);
+    int again =
+        cross_repo_query_int(&fixture, "app", "SELECT COUNT(*) FROM nodes WHERE name='again'");
+    int kept = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    status = cross_repo_status_json(&fixture, "app");
+    bool stale = status && strstr(status, "\"status\":\"stale\"");
+    free(status);
+
+    /* A run without a change finishes the links once the peer is back. */
+    ok = ok &&
+         cross_repo_exec(&fixture, "api", "ALTER TABLE nodes RENAME COLUMN broken TO file_path") &&
+         cross_repo_watch_index("app", app, NULL) == 0;
+    status = cross_repo_status_json(&fixture, "app");
+    bool finished = status && strstr(status, "\"status\":\"ran\"");
+    free(status);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(indexed, 0);
+    ASSERT_TRUE(probe.calls > 0);
+    ASSERT_EQ(probe.published, 1);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(with_broken_peer, 0);
+    ASSERT_EQ(again, 1);
+    ASSERT_EQ(kept, 1);
+    ASSERT_TRUE(stale);
+    ASSERT_TRUE(finished);
+    PASS();
+}
+
+static atomic_int cross_repo_matched_pairs;
+
+static void cross_repo_count_pairs(const char *line) {
+    if (strstr(line, "cross_repo.pair_start")) {
+        atomic_fetch_add(&cross_repo_matched_pairs, 1);
+    }
+}
+
+/* Replace the index of `project` as a run does, after `change` to its rows.
+ * Returns the number of peers matched, or -1. */
+static int cross_repo_republish(const cross_repo_fixture_t *fixture, const char *project,
+                                const char *change) {
+    char live[512], stage[512], sql[1024];
+    snprintf(sql, sizeof(sql),
+             "UPDATE store_meta SET v=CAST(v+1 AS TEXT) WHERE k='mutation_gen'; %s", change);
+    atomic_store(&cross_repo_matched_pairs, 0);
+    cbm_log_set_sink(cross_repo_count_pairs);
+    bool ok = cross_repo_project_path(fixture, project, live, sizeof(live)) &&
+              cross_repo_project_path(fixture, "_stage", stage, sizeof(stage)) &&
+              cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
+              cross_repo_exec(fixture, "_stage", sql) &&
+              cbm_cross_repo_carry_links(live, stage, project) == CBM_STORE_OK &&
+              cbm_store_backup_path(stage, live) == CBM_STORE_OK &&
+              cbm_cross_repo_link_published(live, project, NULL);
+    cbm_log_set_sink(NULL);
+    return ok ? atomic_load(&cross_repo_matched_pairs) : -1;
+}
+
+/* A note in one project cannot change its links, so only what changed is
+ * matched again: nothing, one peer without links, or everything. */
+TEST(cross_repo_links_only_what_changed) {
+    cross_repo_fixture_t fixture;
+    bool ok = cross_repo_fixture_begin(&fixture) &&
+              cross_repo_seed_http_pair(&fixture, "app", "api", "/a", "a") &&
+              cross_repo_seed_http_pair(&fixture, "app", "other", "/unused", "u") &&
+              cross_repo_exec(&fixture, "other", "DELETE FROM edges") &&
+              cross_repo_create_project(&fixture, "third");
+    const char *target = "*";
+    cbm_cross_repo_result_t linked = cbm_cross_repo_match("app", &target, 1);
+    ok = ok && linked.projects_scanned == 3 && linked.http_edges == 1;
+    cbm_cross_repo_result_free(&linked);
+    static const char note[] =
+        "INSERT INTO nodes(project,label,name,qualified_name) "
+        "SELECT name,'Section','Note','note'||hex(randomblob(8)) FROM projects";
+
+    int by_note = cross_repo_republish(&fixture, "app", note);
+    int kept = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    bool reverse_kept = cbm_cross_repo_reverse_pending("app");
+    int peer_republished = cross_repo_republish(&fixture, "third", note);
+    int by_unlinked_peer = cross_repo_republish(&fixture, "app", note);
+    /* `other` starts to serve a call that no peer served. */
+    peer_republished += cross_repo_republish(
+        &fixture, "other",
+        "INSERT INTO edges(project,source_id,target_id,type) SELECT 'other',f.id,r.id,'HANDLES' "
+        "FROM nodes f, nodes r WHERE f.label='Function' AND r.label='Route'");
+    int by_new_handler = cross_repo_republish(&fixture, "app", note);
+    int two = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    char *status = cross_repo_status_json(&fixture, "app");
+    bool counted_once = status && strstr(status, "\"total_cross_edges\":2,");
+    free(status);
+    int by_own_call =
+        cross_repo_republish(&fixture, "app", "DELETE FROM edges WHERE type='HTTP_CALLS'");
+    int none = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(by_note, 0);
+    ASSERT_EQ(kept, 1);
+    ASSERT_FALSE(reverse_kept);
+    ASSERT_EQ(peer_republished, 0);
+    ASSERT_EQ(by_unlinked_peer, 1);
+    ASSERT_EQ(by_new_handler, 4); /* the peer alone, then all three */
+    ASSERT_EQ(two, 2);
+    ASSERT_TRUE(counted_once);
+    ASSERT_EQ(by_own_call, 3);
+    ASSERT_EQ(none, 0);
+    PASS();
+}
+
+/* A run that was stopped halfway had cleared the links already. The next index
+ * run has to bring them back, although no call and no peer changed. */
+TEST(cross_repo_index_restores_links_of_a_stopped_run) {
+    cross_repo_fixture_t fixture;
+    bool ok = cross_repo_fixture_begin(&fixture) &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-a", "/a", "a") &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-b", "/b", "b") &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-c", "/c", "c");
+    const char *targets[] = {"api-a", "api-b", "api-c"};
+    cbm_cross_repo_result_t linked = cbm_cross_repo_match("app", targets, 3);
+    ok = ok && linked.http_edges == 3;
+    cbm_cross_repo_result_free(&linked);
+
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cross_repo_cancel_hook_t hook = {.cancelled = &cancelled, .project = "api-a"};
+    cbm_cross_repo_set_after_insert_hook_for_tests(cross_repo_cancel_after_write, &hook);
+    cbm_cross_repo_result_t stopped =
+        cbm_cross_repo_match_cancellable("app", targets, 3, &cancelled);
+    cbm_cross_repo_set_after_insert_hook_for_tests(NULL, NULL);
+    bool was_cancelled = stopped.cancelled;
+    cbm_cross_repo_result_free(&stopped);
+    int partial = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    char *status = cross_repo_status_json(&fixture, "app");
+    bool stale = status && strstr(status, "\"status\":\"stale\"");
+    free(status);
+
+    int matched = cross_repo_republish(&fixture, "app", "");
+    int restored = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    status = cross_repo_status_json(&fixture, "app");
+    bool ran = status && strstr(status, "\"status\":\"ran\"");
+    free(status);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_TRUE(ok);
+    ASSERT_TRUE(was_cancelled);
+    ASSERT_TRUE(partial < 3);
+    ASSERT_TRUE(stale);
+    ASSERT_EQ(matched, 3);
+    ASSERT_EQ(restored, 3);
+    ASSERT_TRUE(ran);
+    PASS();
+}
+
+/* A run with named targets erased the callers other projects had recorded. */
+TEST(cross_repo_named_run_keeps_other_callers) {
+    cross_repo_fixture_t fixture;
+    bool ok = cross_repo_fixture_begin(&fixture) &&
+              cross_repo_seed_http_pair(&fixture, "client", "api", "/a", "a") &&
+              cross_repo_seed_http_pair(&fixture, "api", "db", "/b", "b");
+    const char *api = "api";
+    const char *db = "db";
+    cbm_cross_repo_result_t in = cbm_cross_repo_match("client", &api, 1);
+    cbm_cross_repo_result_t out = cbm_cross_repo_match("api", &db, 1);
+    ok = ok && in.http_edges == 1 && out.http_edges == 1;
+    cbm_cross_repo_result_free(&in);
+    cbm_cross_repo_result_free(&out);
+    int links = cross_repo_count_edges(&fixture, "api", "CROSS_HTTP_CALLS");
+    int callers = cross_repo_query_int(&fixture, "api",
+                                       "SELECT COUNT(*) FROM edges, "
+                                       "json_each(edges.properties, '$.callers') c "
+                                       "WHERE json_extract(c.value, '$.project')='client'");
+    cross_repo_fixture_end(&fixture);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(links, 2);
+    ASSERT_EQ(callers, 1);
+    PASS();
+}
+
+TEST(cross_repo_wildcard_skips_projects_without_a_folder) {
+    cross_repo_fixture_t fixture;
+    char live[512], stage[512];
+    bool ok = cross_repo_fixture_begin(&fixture) &&
+              cross_repo_seed_http_pair(&fixture, "client", "api", "/a", "a") &&
+              cross_repo_seed_http_pair(&fixture, "client", "old-copy", "/b", "b") &&
+              cross_repo_project_path(&fixture, "client", live, sizeof(live)) &&
+              cross_repo_project_path(&fixture, "_stage", stage, sizeof(stage));
+    const char *target = "*";
+    cbm_cross_repo_result_t linked = cbm_cross_repo_match("client", &target, 1);
+    ok = ok && linked.projects_scanned == 2;
+    cbm_cross_repo_result_free(&linked);
+
+    ok = ok &&
+         cross_repo_exec(&fixture, "old-copy", "UPDATE projects SET root_path='/no/such/folder'") &&
+         cbm_store_backup_path(live, stage) == CBM_STORE_OK &&
+         cross_repo_link_stage(live, stage, "client") == CBM_STORE_OK &&
+         cbm_store_backup_path(stage, live) == CBM_STORE_OK;
+    int links = cross_repo_count_edges(&fixture, "client", "CROSS_HTTP_CALLS");
+    char *status = cross_repo_status_json(&fixture, "client");
+    bool reported = status && strstr(status, "\"status\":\"ran\"") &&
+                    strstr(status, "\"projects_scanned\":1") &&
+                    strstr(status, "\"skipped_projects\":1");
+    free(status);
+    linked = cbm_cross_repo_match("client", &target, 1);
+    bool named = linked.projects_scanned == 1 && linked.skipped_count == 1 &&
+                 strcmp(linked.skipped_projects[0].project, "old-copy") == 0 &&
+                 strcmp(linked.skipped_projects[0].reason, "root_missing") == 0;
+    cbm_cross_repo_result_free(&linked);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(links, 1);
+    ASSERT_TRUE(reported);
+    ASSERT_TRUE(named);
+    PASS();
 }
 
 TEST(cross_repo_watcher_publication_keeps_caller_link) {
@@ -2548,6 +2877,11 @@ TEST(cross_repo_watcher_publication_keeps_caller_link) {
 
 SUITE(cross_repo) {
     RUN_TEST(cross_repo_watcher_publication_keeps_caller_link);
+    RUN_TEST(cross_repo_index_is_published_before_it_is_linked);
+    RUN_TEST(cross_repo_wildcard_skips_projects_without_a_folder);
+    RUN_TEST(cross_repo_links_only_what_changed);
+    RUN_TEST(cross_repo_index_restores_links_of_a_stopped_run);
+    RUN_TEST(cross_repo_named_run_keeps_other_callers);
     RUN_TEST(cross_repo_stage_rebuilds_from_legacy_selection_without_writing_provider);
     RUN_TEST(cross_repo_status_reports_stale_after_provider_changes);
     RUN_TEST(cross_repo_cancel_repair_rolls_back_peer_and_keeps_pending);
@@ -2584,6 +2918,7 @@ SUITE(cross_repo) {
     RUN_TEST(cross_repo_status_distinguishes_never_run_from_ran_without_links);
     RUN_TEST(cross_repo_wildcard_reports_skipped_pre768_store);
     RUN_TEST(cross_repo_matches_calls_past_4096_rows);
+    RUN_TEST(cross_repo_lookups_do_not_scan_the_graph);
     RUN_TEST(cross_repo_propagates_delete_failure);
     RUN_TEST(cross_repo_failed_bidirectional_insert_is_not_counted);
     RUN_TEST(cross_repo_cancel_mid_run_keeps_completed_target_and_stops_before_later_target);

@@ -159,10 +159,15 @@ fn body(project: &CStr, result: &CrossRepo) -> Object<'static> {
     let skipped: Vec<_> = result
         .skipped()
         .map(|(name, reason)| {
+            let hint = if reason == c"root_missing" {
+                "its folder is gone; remove the index with delete_project"
+            } else {
+                "reindex this project"
+            };
             Object::default()
                 .with("name", text(name))
                 .with("reason", text(reason))
-                .with("hint", "reindex this project")
+                .with("hint", hint)
         })
         .collect();
     if !skipped.is_empty() {

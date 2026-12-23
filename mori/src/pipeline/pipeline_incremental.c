@@ -929,6 +929,86 @@ static int frozen_fresh_manifest(cbm_pipeline_t *p, cbm_file_hash_t **out, int *
     return rc;
 }
 
+static bool closure_is_alias_config(const cbm_path_alias_collection_t *aliases,
+                                    const char *rel_path);
+
+/* May the index be published although this input moved during the run? Settings
+ * decide how other files resolve, so the run may have mixed two states of them. */
+static bool settle_allows(const char *path, char *const *fixed, int fixed_count) {
+    const char *slash = strrchr(path, '/');
+    char dir[CBM_SZ_4K];
+    int n = snprintf(dir, sizeof(dir), "%.*s", slash ? (int)(slash - path) : 0, path);
+    if (n < 0 || (size_t)n >= sizeof(dir) || semantic_manifest_is_virtual_path(path) ||
+        semantic_manifest_control_name(dir, slash ? slash + SKIP_ONE : path) ||
+        closure_is_alias_config(NULL, path)) {
+        return false;
+    }
+    for (int i = 0; i < fixed_count; i++) {
+        if (strcmp(fixed[i], path) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool settle_copy_row(cbm_file_hash_t *out, const cbm_file_hash_t *row, const char *sha256) {
+    *out = (cbm_file_hash_t){.project = strdup(row->project),
+                             .rel_path = strdup(row->rel_path),
+                             .sha256 = strdup(sha256),
+                             .mtime_ns = row->mtime_ns,
+                             .size = row->size};
+    return out->project && out->rel_path && out->sha256;
+}
+
+bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                                  int fixed_count) {
+    if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
+        return true;
+    }
+    CBMHashTable *before = cbm_ht_create((uint32_t)baseline_count + SKIP_ONE);
+    CBMHashTable *after = cbm_ht_create((uint32_t)*fresh_count + SKIP_ONE);
+    cbm_file_hash_t *rows = calloc((size_t)baseline_count + SKIP_ONE, sizeof(*rows));
+    bool ok = before && after && rows;
+    for (int i = 0; ok && i < baseline_count; i++) {
+        (void)cbm_ht_set(before, baseline[i].rel_path, (void *)&baseline[i]);
+    }
+    int moved = 0;
+    for (int i = 0; ok && i < *fresh_count; i++) {
+        const char *path = (*fresh)[i].rel_path;
+        (void)cbm_ht_set(after, path, &(*fresh)[i]);
+        /* A new file is left out: the next run finds it. */
+        if (!cbm_ht_get(before, path)) {
+            ok = settle_allows(path, fixed, fixed_count);
+            moved++;
+        }
+    }
+    for (int i = 0; ok && i < baseline_count; i++) {
+        const cbm_file_hash_t *old = &baseline[i];
+        const cbm_file_hash_t *now = cbm_ht_get(after, old->rel_path);
+        const char *digest = old->sha256;
+        if (!now || strcmp(now->sha256, digest) != 0) {
+            ok = strcmp(old->rel_path, CBM_SEMANTIC_INPUT_GIT_CONTEXT) == 0 ||
+                 settle_allows(old->rel_path, fixed, fixed_count);
+            /* Not the old digest: the change can be undone before the next run. */
+            digest = CBM_FILE_HASH_MOVED;
+            moved++;
+        }
+        ok = settle_copy_row(&rows[i], old, digest) && ok;
+    }
+    cbm_ht_free(before);
+    cbm_ht_free(after);
+    if (!ok) {
+        cbm_pipeline_free_semantic_manifest(rows, baseline_count);
+        return false;
+    }
+    cbm_pipeline_free_semantic_manifest(*fresh, *fresh_count);
+    *fresh = rows;
+    *fresh_count = baseline_count;
+    cbm_log_info("pipeline.inputs_moved", "files", itoa_buf(moved), "next_run", "reads_them_again");
+    return true;
+}
+
 int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *project,
                                                cbm_file_hash_t **out, int *out_count) {
     const char *repo_path = cbm_pipeline_repo_path(p);
@@ -3358,6 +3438,7 @@ static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *
 typedef struct {
     const cbm_file_hash_t *stored, *fresh;
     const char *semantic_input_prefix;
+    const char *git_context_path;
     char **paths; /* capacity stored_count + fresh_count */
     int stored_count, fresh_count;
     int changed_count, deleted_count;
@@ -3484,6 +3565,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .stored = run->stored,
         .fresh = run->fresh,
         .semantic_input_prefix = CBM_SEMANTIC_INPUT_PREFIX,
+        .git_context_path = CBM_SEMANTIC_INPUT_GIT_CONTEXT,
         .paths = run->changed_paths,
         .stored_count = run->stored_count,
         .fresh_count = run->fresh_count,
@@ -4249,6 +4331,14 @@ static bool closure_refresh_project(cbm_pipeline_t *p, cbm_store_t *staging, con
     return cbm_store_upsert_project(staging, project, cbm_pipeline_repo_path(p)) == CBM_STORE_OK;
 }
 
+/* A file that the repair itself read must not have moved: the plan compared
+ * its declarations before the repair read it again. */
+static bool closure_settle_manifest(const closure_publish_t *run, const cbm_file_hash_t *baseline,
+                                    int baseline_count, cbm_file_hash_t **fresh, int *count) {
+    return cbm_pipeline_settle_manifest(baseline, baseline_count, fresh, count,
+                                        (char *const *)run->purge_paths, run->purge_count);
+}
+
 static bool closure_publish_cancelled(cbm_pipeline_t *p) {
     return atomic_load(cbm_pipeline_cancelled_ptr(p)) != 0;
 }
@@ -4272,6 +4362,8 @@ typedef struct {
     int resource_limit;
     void (*before_manifest)(void);
     bool (*cancelled)(cbm_pipeline_t *);
+    bool (*settle)(const closure_publish_t *, const cbm_file_hash_t *, int, cbm_file_hash_t **,
+                   int *);
     bool (*replace_surfaces)(const closure_publish_t *, cbm_store_t *);
     bool (*refresh_project)(cbm_pipeline_t *, cbm_store_t *, const char *);
     int (*install)(const closure_publish_t *, char *, const cbm_file_hash_t *, int);
@@ -4293,6 +4385,7 @@ static const closure_publish_ops_t closure_publish_ops = {
     .before_manifest = cbm_pipeline_persist_test_run_before_final_manifest,
 #endif
     .cancelled = closure_publish_cancelled,
+    .settle = closure_settle_manifest,
     .replace_surfaces = closure_replace_surfaces,
     .refresh_project = closure_refresh_project,
     .install = closure_install_stage,
@@ -5043,6 +5136,7 @@ typedef struct {
     int (*prune_process)(void *);
     int (*prune_image)(void *);
     int (*prune_route)(void *);
+    int (*refresh_git)(void *);
     int (*complexity)(void *);
     int (*importance)(void *);
 } closure_patch_ops_t;
@@ -5115,6 +5209,10 @@ static int closure_patch_graph(void *data) {
     int rc = cbm_delta_patch(run->staging, run->project, run->gbuf, run->max_db_id, run->snapshot,
                              run->snapshot_count);
     if (rc == 0) {
+        rc = cbm_delta_refresh_decorator_tags(run->staging, run->project,
+                                              cbm_pipeline_repo_path(run->pipeline));
+    }
+    if (rc == 0) {
         cbm_log_info("delta.patch_done", "elapsed_ms", itoa_buf((int)elapsed_ms(started)));
     }
     return closure_patch_result(run, 'A', rc);
@@ -5138,6 +5236,17 @@ static int closure_patch_prune_route(void *data) {
     closure_run_t *run = data;
     int rc = cbm_delta_drop_edgeless(run->staging, run->project, "Route");
     return closure_patch_result(run, 'R', rc);
+}
+
+/* The purge dropped the history of every re-read file, and a commit moves the
+ * history of files it did not touch, so the whole layer is recomputed. */
+static int closure_patch_git(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_pipeline_refresh_git(run->pipeline, run->staging);
+    if (rc != 0) {
+        cbm_log_error("delta.err", "phase", "git_refresh");
+    }
+    return closure_patch_result(run, 'G', rc);
 }
 
 /* After patching and restoring inbound edges, scoring sees the complete graph. */
@@ -5179,7 +5288,7 @@ typedef struct {
 
 static int closure_patch_record(void *data, char step) {
     closure_patch_trace_t *trace = data;
-    if (trace->count == 10) {
+    if (trace->count == 11) {
         trace->trace[0] = '!';
         return CBM_NOT_FOUND;
     }
@@ -5200,11 +5309,12 @@ TRACE_PATCH(patch_graph, 'A')
 TRACE_PATCH(prune_process, 'P')
 TRACE_PATCH(prune_image, 'M')
 TRACE_PATCH(prune_route, 'R')
+TRACE_PATCH(refresh_git, 'G')
 TRACE_PATCH(complexity, 'C')
 TRACE_PATCH(importance, 'S')
 #undef TRACE_PATCH
 
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]) {
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]) {
     static const closure_patch_ops_t ops = {
         .image_guard = trace_patch_image_guard,
         .doc_merge = trace_patch_doc_merge,
@@ -5214,10 +5324,11 @@ bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trac
         .prune_process = trace_patch_prune_process,
         .prune_image = trace_patch_prune_image,
         .prune_route = trace_patch_prune_route,
+        .refresh_git = trace_patch_refresh_git,
         .complexity = trace_patch_complexity,
         .importance = trace_patch_importance,
     };
-    memset(trace, 0, 11);
+    memset(trace, 0, 12);
     closure_patch_trace_t run = {.fault = fault, .status = status, .trace = trace};
     return mori_closure_patch(&run, &ops);
 }
@@ -5233,6 +5344,7 @@ static bool closure_execute_patch(closure_run_t *run) {
         .prune_process = closure_patch_prune_process,
         .prune_image = closure_patch_prune_image,
         .prune_route = closure_patch_prune_route,
+        .refresh_git = closure_patch_git,
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };

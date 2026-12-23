@@ -4297,6 +4297,20 @@ void cbm_store_clear_file_hash(cbm_file_hash_t *hash) {
     memset(hash, 0, sizeof(*hash));
 }
 
+bool cbm_store_inputs_moved(cbm_store_t *s, const char *project) {
+    sqlite3_stmt *stmt = NULL;
+    bool moved =
+        s && project &&
+        sqlite3_prepare_v2(s->db,
+                           "SELECT 1 FROM file_hashes WHERE project = ?1 AND sha256 = "
+                           "'" CBM_FILE_HASH_MOVED "' LIMIT 1",
+                           CBM_NOT_FOUND, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(stmt, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return moved;
+}
+
 int cbm_store_get_file_hash(cbm_store_t *s, const char *project, const char *rel_path,
                             cbm_file_hash_t *out) {
     if (!out) {

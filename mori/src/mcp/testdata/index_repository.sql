@@ -21,3 +21,5 @@ INSERT INTO nodes(project,id,label,name,qualified_name,file_path,start_line,end_
 ('server',2,'Function','handle_once','server.handle_once','server.c',1,2,'{}');
 INSERT INTO edges(project,source_id,target_id,type,properties) VALUES
 ('server',2,1,'HANDLES','{}');
+-- graph: vanished
+INSERT INTO projects VALUES ('vanished','2026-12-22T16:13:52Z','@ROOT@/vanished');

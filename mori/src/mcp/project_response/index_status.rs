@@ -404,6 +404,7 @@ struct NativeWatch {
     strategy: *const c_char,
     poll_interval_ms: c_int,
     last_scan_unix_s: i64,
+    index_failures: c_int,
 }
 
 /// Whether the background watcher keeps the project fresh.
@@ -416,6 +417,10 @@ enum Watch {
         poll_interval_ms: c_int,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_scan_at: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        index_failures: Option<c_int>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hint: Option<&'static str>,
     },
     Off {
         watched: bool,
@@ -425,6 +430,7 @@ enum Watch {
 }
 
 const WATCH_HINT: &str = "To register this project for auto-sync, successfully re-index it from an active MCP session with auto_watch enabled.";
+const FAILURES_HINT: &str = "The last automatic index runs failed, so this index is older than the files. Run index_repository to see the error.";
 
 impl Watch {
     fn read(request: &Request<'_>, project: &CStr) -> Self {
@@ -438,12 +444,15 @@ impl Watch {
                 lend_mut(&mut status),
             );
             if status.watched {
+                let failed = status.index_failures > 0;
                 Self::On {
                     watched: true,
                     strategy: text(optional(status.strategy).unwrap_or(c"")),
                     poll_interval_ms: status.poll_interval_ms,
                     last_scan_at: (status.last_scan_unix_s > 0)
                         .then(|| utc(status.last_scan_unix_s)),
+                    index_failures: failed.then_some(status.index_failures),
+                    hint: failed.then_some(FAILURES_HINT),
                 }
             } else {
                 Self::Off {
@@ -630,7 +639,7 @@ const _: () = {
 
     assert!(size_of::<NativeGit>() == 80);
     assert!(size_of::<NativeWorktree>() == 48);
-    assert!(size_of::<NativeWatch>() == 40);
+    assert!(size_of::<NativeWatch>() == 48);
 };
 
 #[allow(clashing_extern_declarations)]

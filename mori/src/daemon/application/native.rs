@@ -179,6 +179,7 @@ pub(super) struct WatchStatus {
     pub(super) strategy: *const c_char,
     pub(super) poll_interval_ms: c_int,
     pub(super) last_scan_unix_s: i64,
+    pub(super) index_failures: c_int,
 }
 
 /// `cbm_watcher_project_info_t`.
@@ -188,6 +189,7 @@ pub(super) struct WatchInfo {
     pub(super) strategy: c_int,
     pub(super) poll_interval_ms: c_int,
     pub(super) last_scan_unix_s: i64,
+    pub(super) index_failures: c_int,
 }
 
 pub(super) type MutationBegin =
@@ -280,6 +282,8 @@ unsafe extern "C" {
         project: *const c_char,
         pending: *mut bool,
     ) -> bool;
+    fn cbm_store_inputs_moved(store: *mut Store, project: *const c_char)
+    -> bool;
     fn cbm_cross_repo_read_generation(
         project: *const c_char,
         out: *mut c_char,
@@ -389,6 +393,11 @@ unsafe extern "C" {
         project: *const c_char,
         root: *const c_char,
     ) -> bool;
+    pub(super) fn cbm_watcher_indexed(
+        watcher: *mut Watcher,
+        project: *const c_char,
+        inputs_moved: bool,
+    );
     pub(super) fn cbm_watcher_watch_named(
         watcher: *mut Watcher,
         project: *const c_char,
@@ -1225,6 +1234,12 @@ impl Snapshot {
             )
         }
         .then_some(pending)
+    }
+
+    /// Whether an input moved during the run that wrote this graph.
+    pub(super) fn inputs_moved(&self, project: &CStr) -> bool {
+        // SAFETY: the store is open.
+        unsafe { cbm_store_inputs_moved(self.store, lend(project)) }
     }
 
     pub(super) fn generation(&self) -> Option<CString> {

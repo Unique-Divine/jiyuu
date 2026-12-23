@@ -75,7 +75,7 @@ _Static_assert(sizeof(cbm_file_hash_t) == 40, "cbm_file_hash_t layout");
 _Static_assert(sizeof(cbm_sb_t) == 32, "cbm_sb_t layout");
 _Static_assert(sizeof(cbm_git_context_t) == 80, "cbm_git_context_t layout");
 _Static_assert(sizeof(cbm_worktree_status_t) == 48, "cbm_worktree_status_t layout");
-_Static_assert(sizeof(cbm_mcp_watch_status_t) == 40, "cbm_mcp_watch_status_t layout");
+_Static_assert(sizeof(cbm_mcp_watch_status_t) == 48, "cbm_mcp_watch_status_t layout");
 _Static_assert(sizeof(cbm_doc_link_reason_count_t) == 16, "cbm_doc_link_reason_count_t layout");
 _Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104, "cbm_doc_link_preview_row_t layout");
 _Static_assert(sizeof(cbm_adr_heading_t) == 40, "cbm_adr_heading_t layout");
