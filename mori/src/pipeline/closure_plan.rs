@@ -20,6 +20,7 @@ struct ManifestDelta {
     stored: *const FileHash,
     fresh: *const FileHash,
     semantic_input_prefix: *const c_char,
+    git_context_path: *const c_char,
     paths: *mut *mut c_char,
     stored_count: c_int,
     fresh_count: c_int,
@@ -49,12 +50,13 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     }
     // SAFETY: each nonempty manifest array stays live and initialized, and
     // the output buffer is disjoint from them and sized by the caller.
-    let (stored, fresh, paths, semantic_input_prefix) = unsafe {
+    let (stored, fresh, paths, semantic_input_prefix, git_context) = unsafe {
         (
             manifest_rows(delta.stored, delta.stored_count),
             manifest_rows(delta.fresh, delta.fresh_count),
             slice::from_raw_parts_mut(delta.paths, capacity as usize),
             CStr::from_ptr(delta.semantic_input_prefix).to_bytes(),
+            CStr::from_ptr(delta.git_context_path).to_bytes(),
         )
     };
 
@@ -78,6 +80,7 @@ unsafe extern "C" fn mori_closure_classify_manifest(
 
     let mut changed = 0;
     let mut governed_seeded = false;
+    let mut git_moved = false;
     for row in fresh {
         // SAFETY: both strings belong to a validated, live manifest row.
         let path = unsafe { CStr::from_ptr(row.path).to_bytes() };
@@ -85,6 +88,12 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         fresh_paths.insert(path);
         let old_digest = old_digests.get(path).copied();
         if old_digest == Some(digest) {
+            continue;
+        }
+        // A commit or a branch switch changes no file by itself. The repair
+        // refreshes the Branch node and the file history from Git.
+        if path == git_context {
+            git_moved = true;
             continue;
         }
         if path.starts_with(semantic_input_prefix) {
@@ -124,7 +133,7 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         }
     }
 
-    if end == 0 && !governed_seeded {
+    if end == 0 && !governed_seeded && !git_moved {
         return c"no_file_delta".as_ptr();
     }
     delta.changed_count = changed as c_int;

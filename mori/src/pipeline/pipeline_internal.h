@@ -2239,6 +2239,19 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
 #define SH_PROCESS_EDGES ((const char *const[]){"SPAWNS", NULL})
 /* An Image a release DEPLOYS (pass_k8s.c release images) may have no other edge. */
 #define DK_IMAGE_EDGES ((const char *const[]){"DEPENDS_ON", "USAGE", "DEPLOYS", NULL})
+/* Load every File node into `files` under its database id, without the
+ * properties the Git history pass writes. 0 on success. */
+int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
+
+/* Write the Git layer: the File properties and FILE_CHANGES_WITH edges of
+ * `files`, and the Branch node with its HAS_BRANCH edge. 0 on success. */
+int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
+                        const char *branch_name, const char *branch_qn, const char *branch_props);
+
+/* Bring the Branch node and the file history in a repaired staging store to
+ * the pipeline's Git state, as a full build would write them. */
+int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store);
+
 /* Pre-seed proxy nodes with their REAL database ids and move the gbuf id
  * watermark above MAX(id); returns that max id, or -1 on failure. */
 int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
@@ -2661,7 +2674,7 @@ typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int r
                                                 cbm_store_t *staging);
 void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
                                               void *userdata);
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]);
 
 /* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
 typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);

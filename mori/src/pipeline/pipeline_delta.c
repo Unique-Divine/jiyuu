@@ -1066,3 +1066,120 @@ int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, i
     cbm_log_info("delta.patch", "nodes", nodes_buf, "edges", edges_buf, "remapped", remap_buf);
     return 0;
 }
+
+int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files) {
+    sqlite3 *db = cbm_store_get_db(store);
+    sqlite3_stmt *stmt = NULL;
+    if (!db ||
+        sqlite3_prepare_v2(db,
+                           "SELECT id, name, qualified_name, file_path,"
+                           " CASE WHEN instr(properties, '\"change_count\"') > 0"
+                           " THEN json_remove(properties, '$.last_modified', '$.change_count')"
+                           " ELSE properties END"
+                           " FROM nodes WHERE project = ?1 AND label = 'File' ORDER BY id",
+                           CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        int64_t id = sqlite3_column_int64(stmt, 0);
+        cbm_gbuf_set_next_id(files, id);
+        if (cbm_gbuf_upsert_node(files, "File", (const char *)sqlite3_column_text(stmt, 1),
+                                 (const char *)sqlite3_column_text(stmt, 2),
+                                 (const char *)sqlite3_column_text(stmt, 3), 0, 0,
+                                 (const char *)sqlite3_column_text(stmt, 4)) != id) {
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
+}
+
+typedef struct {
+    sqlite3_stmt *stmt;
+    const char *project;
+    bool failed;
+} delta_git_ctx_t;
+
+static void delta_write_file_props(const cbm_gbuf_node_t *node, void *userdata) {
+    delta_git_ctx_t *ctx = userdata;
+    sqlite3_reset(ctx->stmt);
+    sqlite3_bind_int64(ctx->stmt, DELTA_BIND_1, node->id);
+    sqlite3_bind_text(ctx->stmt, DELTA_BIND_2, node->properties_json, CBM_NOT_FOUND,
+                      DELTA_SQLITE_TRANSIENT);
+    ctx->failed = ctx->failed || sqlite3_step(ctx->stmt) != SQLITE_DONE;
+}
+
+static void delta_write_coupling(const cbm_gbuf_edge_t *edge, void *userdata) {
+    delta_git_ctx_t *ctx = userdata;
+    sqlite3_reset(ctx->stmt);
+    sqlite3_bind_text(ctx->stmt, DELTA_BIND_1, ctx->project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    sqlite3_bind_int64(ctx->stmt, DELTA_BIND_2, edge->source_id);
+    sqlite3_bind_int64(ctx->stmt, DELTA_BIND_3, edge->target_id);
+    sqlite3_bind_text(ctx->stmt, DELTA_BIND_4, edge->type, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    sqlite3_bind_text(ctx->stmt, DELTA_BIND_5, edge->properties_json, CBM_NOT_FOUND,
+                      DELTA_SQLITE_TRANSIENT);
+    ctx->failed = ctx->failed || sqlite3_step(ctx->stmt) != SQLITE_DONE;
+}
+
+/* Run one statement that binds `count` texts from ?1. */
+static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        sqlite3_bind_text(stmt, i + 1, texts[i], CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    }
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
+                        const char *branch_name, const char *branch_qn, const char *branch_props) {
+    sqlite3 *db = cbm_store_get_db(store);
+    if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    const char *branch[] = {project, branch_name, branch_qn, branch_props};
+    const char *branch_edge[] = {project, branch_props};
+    bool ok = delta_exec_texts(db,
+                               "UPDATE nodes SET name = ?2, qualified_name = ?3, properties = ?4"
+                               " WHERE project = ?1 AND label = 'Branch'",
+                               branch, DELTA_BIND_4) &&
+              delta_exec_texts(db,
+                               "UPDATE edges SET properties = ?2"
+                               " WHERE project = ?1 AND type = 'HAS_BRANCH'",
+                               branch_edge, DELTA_BIND_2) &&
+              delta_exec_texts(db,
+                               "DELETE FROM edges WHERE project = ?1"
+                               " AND type = 'FILE_CHANGES_WITH'",
+                               &project, DELTA_BIND_1);
+    delta_git_ctx_t ctx = {.project = project};
+    if (ok && sqlite3_prepare_v2(db,
+                                 "UPDATE nodes SET properties = ?2"
+                                 " WHERE id = ?1 AND properties <> ?2",
+                                 CBM_NOT_FOUND, &ctx.stmt, NULL) == SQLITE_OK) {
+        cbm_gbuf_foreach_node(files, delta_write_file_props, &ctx);
+    } else {
+        ok = false;
+    }
+    sqlite3_finalize(ctx.stmt);
+    ctx.stmt = NULL;
+    if (ok && sqlite3_prepare_v2(db,
+                                 "INSERT INTO edges (project, source_id, target_id, type,"
+                                 " properties) VALUES (?1,?2,?3,?4,?5)",
+                                 CBM_NOT_FOUND, &ctx.stmt, NULL) == SQLITE_OK) {
+        cbm_gbuf_foreach_edge(files, delta_write_coupling, &ctx);
+    } else {
+        ok = false;
+    }
+    sqlite3_finalize(ctx.stmt);
+    if (!ok || ctx.failed) {
+        cbm_store_rollback(store);
+        return CBM_NOT_FOUND;
+    }
+    return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
+}
