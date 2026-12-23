@@ -1132,8 +1132,12 @@ int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     if (!db || sqlite3_prepare_v2(db,
+                                  /* A full build adds the variants when it saves the graph,
+                                   * so its passes do not see them. */
                                   "SELECT id, label, name, qualified_name, file_path, start_line,"
-                                  " end_line, properties FROM nodes WHERE project = ?1 ORDER BY id",
+                                  " end_line, CASE WHEN instr(properties, '\"variants\":') > 0"
+                                  " THEN json_remove(properties, '$.variants') ELSE properties END"
+                                  " FROM nodes WHERE project = ?1 ORDER BY id",
                                   CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
         return CBM_NOT_FOUND;
     }
@@ -1253,8 +1257,13 @@ static void delta_update_tags(const cbm_gbuf_node_t *node, void *userdata) {
 static bool delta_write_decorator_tags(sqlite3 *db, const cbm_gbuf_t *gbuf) {
     delta_tags_t tags = {0};
     tags.ok = sqlite3_prepare_v2(db,
-                                 "UPDATE nodes SET properties = ?1 WHERE id = ?2"
-                                 " AND properties IS NOT ?1",
+                                 "UPDATE nodes SET properties = CASE"
+                                 " WHEN json_extract(?1, '$.decorator_tags') IS NULL"
+                                 " THEN json_remove(properties, '$.decorator_tags')"
+                                 " ELSE json_set(properties, '$.decorator_tags',"
+                                 " json(json_extract(?1, '$.decorator_tags'))) END"
+                                 " WHERE id = ?2 AND json_extract(properties, '$.decorator_tags')"
+                                 " IS NOT json_extract(?1, '$.decorator_tags')",
                                  CBM_NOT_FOUND, &tags.stmt, NULL) == SQLITE_OK;
     cbm_gbuf_foreach_node(gbuf, delta_update_tags, &tags);
     sqlite3_finalize(tags.stmt);
@@ -1277,11 +1286,11 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
                                "DELETE FROM edges WHERE project = ?1"
                                " AND type IN ('SIMILAR_TO', 'SEMANTICALLY_RELATED')",
                                &project, DELTA_BIND_1) &&
-              /* Go's come from its own pass (closure_plan_find_edge_writers). */
+              /* Go and Kubernetes have their own passes for these. */
               delta_exec_texts(db,
                                "DELETE FROM edges WHERE project = ?1 AND type = 'OVERRIDE'"
                                " AND source_id IN (SELECT id FROM nodes WHERE project = ?1"
-                               " AND file_path NOT LIKE '%.go')",
+                               " AND label = 'Method' AND file_path NOT LIKE '%.go')",
                                &project, DELTA_BIND_1) &&
               delta_exec_texts(db, "DELETE FROM node_vectors WHERE project = ?1", &project,
                                DELTA_BIND_1) &&

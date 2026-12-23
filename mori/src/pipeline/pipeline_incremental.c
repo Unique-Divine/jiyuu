@@ -3743,7 +3743,7 @@ typedef struct {
     closure_plan_check_fn probe_surfaces_and_dependents;
     closure_plan_check_fn find_name_users;
     closure_plan_check_fn find_edge_writers;
-    closure_plan_check_fn check_ansible_dependents;
+    closure_plan_check_fn check_infra_dependents;
     closure_plan_check_fn expand_members;
     int (*member_count)(const closure_plan_run_t *);
     const char *(*materialize)(closure_plan_run_t *, int);
@@ -4617,7 +4617,15 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
     return ok ? NULL : "edge_writer_query_failed";
 }
 
-static const char *closure_plan_check_ansible_dependents(closure_plan_run_t *run) {
+static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) {
+    /* These get their edges from a pass over all files of their kind. */
+    if (closure_k8s_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                            run->dependents, run->dependent_count, 0)) {
+        return "k8s_dependent";
+    }
+    if (closure_terraform_decline(run->dependents, run->dependent_count)) {
+        return "terraform_dependent";
+    }
     return closure_ansible_dependent_decline(run->store, run->project, run->dependents,
                                              run->dependent_count);
 }
@@ -4912,7 +4920,7 @@ static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *p
         .probe_surfaces_and_dependents = closure_plan_probe_surfaces_and_dependents,
         .find_name_users = closure_plan_find_name_users,
         .find_edge_writers = closure_plan_find_edge_writers,
-        .check_ansible_dependents = closure_plan_check_ansible_dependents,
+        .check_infra_dependents = closure_plan_check_infra_dependents,
         .expand_members = closure_plan_expand_members,
         .member_count = closure_plan_member_count,
         .materialize = closure_plan_materialize,

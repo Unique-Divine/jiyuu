@@ -173,7 +173,7 @@ struct PlanOps {
     probe_surfaces_and_dependents: PlanCheck,
     find_name_users: PlanCheck,
     find_edge_writers: PlanCheck,
-    check_ansible_dependents: PlanCheck,
+    check_infra_dependents: PlanCheck,
     expand_members: PlanCheck,
     member_count: unsafe extern "C" fn(*const PlanRun) -> c_int,
     materialize: unsafe extern "C" fn(*mut PlanRun, c_int) -> *const c_char,
@@ -203,7 +203,7 @@ unsafe extern "C" fn mori_closure_plan(
                 ops.probe_surfaces_and_dependents,
                 ops.find_name_users,
                 ops.find_edge_writers,
-                ops.check_ansible_dependents,
+                ops.check_infra_dependents,
                 ops.expand_members,
             ] {
                 let reason = check(run);

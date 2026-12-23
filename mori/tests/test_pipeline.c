@@ -38532,7 +38532,7 @@ TEST(pipeline_new_files_repair) {
         {"web/kit/package.json", "{\"name\": \"@bench/kit\", \"main\": \"src/entry.ts\"}\n"},
         {"web/kit/src/other.ts", "export function other(): number {\n  return 1;\n}\n"},
         {"svc/shape.go",
-         "package svc\n\ntype Shape interface {\n\tArea() int\n\tName() string\n}\n"},
+         "package svc\n\ntype Shape interface {\n\tArea() int\n\tTitle() string\n}\n"},
         {"svc/square.go", "package svc\n\ntype Square struct{ side int }\n\n"
                           "func (s Square) Area() int { return s.side * s.side }\n"},
         {"svc/use.go", "package svc\n\nfunc Use() int { return lateGo(2) }\n"},
@@ -38545,6 +38545,18 @@ TEST(pipeline_new_files_repair) {
                                "        &self.options\n    }\n}\n"},
         {"rs/src/strict_test.rs", "#[test]\nfn strict() {\n    options();\n}\n\n"
                                   "fn options() -> u32 {\n    1\n}\n"},
+        /* Two bodies of one function, one of them with a decorator. */
+        {"py/twins.py", "import functools\n\n\nif functools:\n    @functools.cache\n"
+                        "    def twin_body(first_word):\n        \"\"\"Return the alpha.\"\"\"\n"
+                        "        return first_word.upper()\nelse:\n    @functools.cache\n"
+                        "    def twin_body(second_word, more):\n        return more\n"},
+        {"py/cached.py", "import functools\n\n\n@functools.lru_cache\ndef cached():\n"
+                         "    return 1\n"},
+        {"k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+                         "spec:\n  replicas: 1\n"},
+        {"k8s/patch.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+                           "spec:\n  replicas: 2\n"},
+        {"k8s/kustomization.yaml", "resources:\n  - app.yaml\npatches:\n  - path: patch.yaml\n"},
         /* A module node that two files share. */
         {"web/twin.ts", "import { other } from './kit/src/other';\n"
                         "export function twin(): number {\n  return other();\n}\ntwin();\n"},
@@ -38606,7 +38618,7 @@ TEST(pipeline_new_files_repair) {
          REPAIR},
         {"Go method that completes an interface",
          {{"svc/square_name.go",
-           "package svc\n\nfunc (s Square) Name() string { return \"square\" }\n"}},
+           "package svc\n\nfunc (s Square) Title() string { return \"square\" }\n"}},
          NULL,
          REPAIR},
         {"Rust module",
@@ -38665,6 +38677,10 @@ TEST(pipeline_new_files_repair) {
                                   "        check(&strings(options), None);\n    }\n}\n"}},
          NULL,
          REPAIR},
+        {"name that a Kubernetes file writes",
+         {{"tools/scale.py", "def replicas():\n    return 1\n"}},
+         NULL,
+         FULL},
         {"edited caller of a folder index",
          {{"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
                          "import { entry } from '@bench/kit';\n"
