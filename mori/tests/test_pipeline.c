@@ -38546,7 +38546,7 @@ TEST(pipeline_commit_keeps_decorator_tags) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
-        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
     th_rmtree(f.root);
