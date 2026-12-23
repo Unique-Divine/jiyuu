@@ -16,7 +16,8 @@ const CONNECT_ACCEPTED: u32 = 1;
 const CONNECT_CONFLICT: u32 = 2;
 const CONNECT_REJECTED: u32 = 3;
 const HELLO_VERSION_CONFLICT: u32 = 2;
-const HELLO_FEATURE_ABI_CONFLICT: u32 = 6;
+const HELLO_PROTOCOL_CONFLICT: u32 = 4;
+const HELLO_CACHE_CONFLICT: u32 = 7;
 
 const CANCEL_ERROR: c_int = -1;
 const CANCEL_STALE: c_int = 0;
@@ -69,7 +70,7 @@ pub struct ActivationResult {
 }
 
 const _: () = {
-    assert!(size_of::<ConnectResult>() == 936);
+    assert!(size_of::<ConnectResult>() == 944);
     assert!(size_of::<Status>() == 136);
     assert!(size_of::<StopResult>() == 40);
     assert!(size_of::<ActivationResult>() == 24);
@@ -102,13 +103,14 @@ pub unsafe fn hello_request(
     let identity = identity?;
     let (version, build) =
         (identity.semantic_version, identity.build_fingerprint);
-    // SAFETY: C checks both strings within their capacities. Only a compatible
-    // result proves that they are terminated.
+    // SAFETY: The comparison checks both strings within their capacities. Only
+    // a compatible result proves that they are terminated.
     unsafe {
-        if compare(version, build, version, build).status != HELLO_COMPATIBLE {
+        if compare(identity, identity).status != HELLO_COMPATIBLE {
             return None;
         }
         wire::encode_hello_request(
+            identity.protocol_abi,
             CStr::from_ptr(version).to_bytes(),
             CStr::from_ptr(build).to_bytes(),
         )
@@ -162,11 +164,11 @@ impl ConnectResult {
                     && self.authenticated_process_id != 0
             }
             CONNECT_CONFLICT => {
-                (HELLO_VERSION_CONFLICT..=HELLO_FEATURE_ABI_CONFLICT)
+                (HELLO_VERSION_CONFLICT..=HELLO_PROTOCOL_CONFLICT)
                     .contains(&self.hello_status)
                     && answer.conflict_status == self.hello_status
                     && anonymous
-                    && self.conflict.message() == Some(self.message)
+                    && self.word_conflict()
             }
             CONNECT_REJECTED => {
                 self.hello_status == HELLO_INVALID
@@ -175,6 +177,53 @@ impl ConnectResult {
             }
             _ => false,
         }
+    }
+
+    /// Only the daemon knows its protocol number, so its own sentence stands.
+    /// A daemon older than the protocol version refuses every other build and
+    /// does not name the command that fixes it, so the client words that
+    /// refusal.
+    fn word_conflict(&mut self) -> bool {
+        let Some(message) = self.conflict.message() else {
+            return false;
+        };
+        if self.hello_status != HELLO_PROTOCOL_CONFLICT {
+            self.message = message;
+            return true;
+        }
+        // It reaches a terminal.
+        let sentence = wire::text(&self.message);
+        !sentence.is_empty()
+            && sentence.iter().all(|byte| (0x20..=0x7e).contains(byte))
+    }
+
+    /// An accepting daemon returns its cache fingerprint as the message, and
+    /// one older than the protocol version returns nothing. Turns the result
+    /// into a conflict when the daemon serves another cache.
+    ///
+    /// # Safety
+    ///
+    /// As in [`compare`], for `identity`.
+    unsafe fn cache_matches(&mut self, identity: &Identity) -> bool {
+        let active = Identity {
+            semantic_version: self.conflict.active_version.as_ptr().cast(),
+            build_fingerprint: self.conflict.active_build.as_ptr().cast(),
+            cache_fingerprint: self.message.as_ptr().cast(),
+            protocol_abi: identity.protocol_abi,
+        };
+        // SAFETY: The decoded fields are terminated and outlive the call.
+        let conflict = unsafe { compare(&active, identity) };
+        self.message = [0; MESSAGE_CAP];
+        if conflict.status != HELLO_CACHE_CONFLICT {
+            return true;
+        }
+        self.status = CONNECT_CONFLICT;
+        self.hello_status = conflict.status;
+        self.client_id = 0;
+        self.authenticated_process_id = 0;
+        self.message = conflict.message().unwrap_or([0; MESSAGE_CAP]);
+        self.conflict = conflict;
+        false
     }
 }
 
@@ -230,6 +279,11 @@ unsafe extern "C" fn cbm_daemon_runtime_request_activation_shutdown(
         if endpoint.is_null() || timeout_ms == WAIT_FOREVER {
             return false;
         }
+        // Install must be able to stop a daemon of any protocol.
+        let identity = identity.as_ref().map(|identity| Identity {
+            protocol_abi: wire::RENDEZVOUS_ABI,
+            ..*identity
+        });
         let (Some(action), Some(hello)) = (
             Activation::from_wire(action),
             hello_request(identity.as_ref()),
@@ -682,20 +736,22 @@ unsafe extern "C" fn cbm_daemon_runtime_client_connect(
     result_out: *mut ConnectResult,
 ) -> *mut Client {
     // SAFETY: C lends the endpoint, identity and output for the call.
-    let (result, connection, request) = unsafe {
+    let (result, connection, identity, request) = unsafe {
         let Some(result) = cleared(result_out) else {
             return null_mut();
         };
         if endpoint.is_null() || timeout_ms == WAIT_FOREVER {
             return null_mut();
         }
-        let Some(request) = hello_request(identity.as_ref()) else {
+        let identity = identity.as_ref();
+        let Some((identity, request)) = identity.zip(hello_request(identity))
+        else {
             return null_mut();
         };
         let Some(connection) = Connection::connect(endpoint, timeout_ms) else {
             return null_mut();
         };
-        (result, connection, request)
+        (result, connection, identity, request)
     };
     hello_point(HelloPoint::ClientConnected);
     let sent = connection.send(wire::REQUEST, op::HELLO, &request);
@@ -724,7 +780,11 @@ unsafe extern "C" fn cbm_daemon_runtime_client_connect(
         // the caller would otherwise report that no daemon is running.
         result.muted_endpoint_holder_pid = connection.peer_pid();
     }
-    if !valid || result.status != CONNECT_ACCEPTED {
+    // SAFETY: hello_request accepted the identity's texts.
+    if !valid
+        || result.status != CONNECT_ACCEPTED
+        || !unsafe { result.cache_matches(identity) }
+    {
         connection.close();
         return null_mut();
     }
@@ -914,5 +974,67 @@ unsafe extern "C" fn cbm_daemon_runtime_client_close(
     unsafe {
         cbm_daemon_runtime_client_close_begin(client)
             && cbm_daemon_runtime_client_close_finish(client, timeout_ms)
+    }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+mod tests {
+    use super::*;
+
+    fn refusal(hello_status: u32, message: &[u8]) -> wire::HelloResponse {
+        wire::HelloResponse {
+            connect_status: CONNECT_CONFLICT,
+            hello_status,
+            client_id: 0,
+            process_id: 0,
+            conflict_status: hello_status,
+            active_version: wire::text_field(b"0.14.6").unwrap(),
+            active_build: wire::text_field(&[b'a'; 64]).unwrap(),
+            requested_version: wire::text_field(b"0.14.8").unwrap(),
+            requested_build: wire::text_field(&[b'b'; 64]).unwrap(),
+            message: wire::text_field(message).unwrap(),
+        }
+    }
+
+    fn load(payload: &[u8]) -> (bool, u32, String) {
+        // SAFETY: Zero is a valid result.
+        let mut result: ConnectResult = unsafe { std::mem::zeroed() };
+        let valid = result.load(payload);
+        let message = wire::text(&result.message).to_vec();
+        (valid, result.status, String::from_utf8(message).unwrap())
+    }
+
+    #[test]
+    fn a_refusal_names_both_sides_and_the_fix() {
+        let sentence = "this client (Mori 0.14.8, daemon protocol 2) cannot \
+            use the running daemon (Mori 0.14.6, daemon protocol 1). Run \
+            `mori daemon stop`, then retry.";
+        let refused = refusal(HELLO_PROTOCOL_CONFLICT, sentence.as_bytes());
+        assert_eq!(
+            load(&refused.encode()),
+            (true, CONNECT_CONFLICT, sentence.into())
+        );
+
+        // A daemon from before the protocol version does not name the command.
+        for status in [HELLO_VERSION_CONFLICT, 3] {
+            let (valid, connect, message) =
+                load(&refusal(status, b"close all sessions").encode());
+            assert!(valid && connect == CONNECT_CONFLICT);
+            for part in ["0.14.8", "0.14.6", "`mori daemon stop`"] {
+                assert!(message.contains(part), "{part} not in {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_refusal_is_not_shown() {
+        for message in [b"".as_slice(), b"\x1b[2J"] {
+            let refused = refusal(HELLO_PROTOCOL_CONFLICT, message);
+            assert!(!load(&refused.encode()).0);
+        }
+        assert!(!load(&refusal(5, b"store").encode()).0);
+        let mut unterminated = refusal(HELLO_PROTOCOL_CONFLICT, b"x").encode();
+        unterminated[286..].fill(b'x');
+        assert_eq!(load(&unterminated), (false, 0, String::new()));
     }
 }

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::client::hello_request;
 use super::native::{
-    self, Callbacks, Connection, Coordinator, LOG_ERROR, LOG_INFO, Listener,
-    ParticipantGuard, PeerImages, Reservation, ServiceConfig, Thread,
+    self, Callbacks, Connection, Coordinator, Identity, LOG_ERROR, LOG_INFO,
+    Listener, ParticipantGuard, Reservation, ServiceConfig, Thread,
     WAIT_FOREVER, deadline_after, lock, log, now_ms, wait_tick,
 };
 use super::seams::{self, HelloPoint, hello_point};
@@ -132,9 +132,11 @@ pub struct Service {
     pub state: Mutex<State>,
     accept_done: AtomicBool,
     pub coordinator: *mut Coordinator,
-    pub images: *mut PeerImages,
     pub version: CString,
     pub build: CString,
+    /// Empty when unknown.
+    pub cache: CString,
+    protocol: u32,
     pub conflict_log_path: CString,
     pub conflict_log_cap: usize,
     pub request_timeout_ms: u32,
@@ -143,22 +145,29 @@ pub struct Service {
     pub permanent: bool,
 }
 
-// SAFETY: The coordinator and the peer images lock themselves, and C declares
-// the application callbacks thread-safe.
+// SAFETY: The coordinator locks itself, and C declares the application
+// callbacks thread-safe.
 unsafe impl Send for Service {}
 unsafe impl Sync for Service {}
 
 impl Drop for Service {
     fn drop(&mut self) {
-        // SAFETY: The last owner is gone, so no thread uses either handle.
-        unsafe {
-            native::cbm_daemon_coordinator_free(self.coordinator);
-            native::mori_daemon_peer_images_free(self.images);
-        }
+        // SAFETY: The last owner is gone, so no thread uses the handle.
+        unsafe { native::cbm_daemon_coordinator_free(self.coordinator) };
     }
 }
 
 impl Service {
+    /// Borrows the texts of this service.
+    pub fn identity(&self) -> Identity {
+        Identity {
+            semantic_version: self.version.as_ptr(),
+            build_fingerprint: self.build.as_ptr(),
+            cache_fingerprint: self.cache.as_ptr(),
+            protocol_abi: self.protocol,
+        }
+    }
+
     fn begin_stopping(&self, timeout_ms: u32, emergency: bool, reason: &CStr) {
         let deadline = deadline_after(timeout_ms);
         lock(&self.state).begin_stopping(deadline, emergency, reason);
@@ -595,11 +604,14 @@ unsafe fn start(
             return Err(INVALID);
         }
         let application = callbacks(config).ok_or(INVALID)?;
-        // Checks that this process runs the build it claims to be.
-        let images = native::mori_daemon_peer_images_new(
-            config.identity.build_fingerprint,
-        );
-        if images.is_null() {
+        // Status and conflicts name this build, so it must be the real one.
+        let mut running = [0u8; BUILD_CAP];
+        if !native::cbm_daemon_runtime_process_build_fingerprint(
+            std::process::id().into(),
+            running.as_mut_ptr().cast(),
+        ) || CStr::from_bytes_until_nul(&running)
+            != Ok(CStr::from_ptr(config.identity.build_fingerprint))
+        {
             return Err(c"active_image_identity");
         }
         // From here on, dropping the service releases what it holds.
@@ -622,9 +634,10 @@ unsafe fn start(
             coordinator: native::cbm_daemon_coordinator_new(
                 config.lease_timeout_ms,
             ),
-            images,
             version: CString::default(),
             build: CString::default(),
+            cache: CString::default(),
+            protocol: config.identity.protocol_abi,
             conflict_log_path: CString::default(),
             conflict_log_cap: config.conflict_log_cap_bytes,
             request_timeout_ms: config.request_timeout_ms,
@@ -642,6 +655,11 @@ unsafe fn start(
         };
         service.version = version;
         service.build = build;
+        if !config.identity.cache_fingerprint.is_null() {
+            // hello_request checked its length.
+            service.cache =
+                CStr::from_ptr(config.identity.cache_fingerprint).to_owned();
+        }
         service.conflict_log_path = path;
         if config.permanent {
             native::cbm_daemon_coordinator_set_permanent(

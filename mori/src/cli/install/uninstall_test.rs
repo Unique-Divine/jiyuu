@@ -127,9 +127,9 @@ impl Indexes {
 
 // C: cli_suite_uses_private_activation_runtime
 // The C suite pointed the real guard at a private runtime directory. A Rust
-// test build has no real guard: without a fake cohort the command stops.
+// test build has no real guard: without a fake daemon the command stops.
 #[test]
-fn a_command_without_a_fake_cohort_cannot_reach_a_guard() {
+fn a_command_without_a_fake_daemon_cannot_reach_a_guard() {
     isolated(CACHE, |home| {
         write(&binary(home), "binary");
         let reached = std::panic::catch_unwind(|| run(&[b"--yes"]).status);
@@ -141,7 +141,7 @@ fn a_command_without_a_fake_cohort_cannot_reach_a_guard() {
 #[test]
 fn malformed_and_unknown_flags_fail_before_the_guard() {
     isolated(CACHE, |_home| {
-        fake::install(0);
+        fake::install(false);
         for option in [b"--dir=/tmp/x".as_slice(), b"--skip-config=value"] {
             assert!(parse_bytes(&[b"install", option]).is_err());
         }
@@ -152,13 +152,13 @@ fn malformed_and_unknown_flags_fail_before_the_guard() {
 
 // C: cli_uninstall_quiesces_active_cohort_before_removing_binary_and_index
 #[test]
-fn uninstall_stops_the_cohort_before_removing_binary_and_index() {
+fn uninstall_stops_the_daemon_before_removing_binary_and_index() {
     isolated(CACHE, |home| {
         let index = format!("{home}/cache/project.db");
         write(&index, "index must survive active-daemon refusal");
         write(&binary(home), "binary must survive active-daemon refusal");
 
-        fake::install(0);
+        fake::install(false);
         let run = run(&[b"--yes", b"--delete-indexes"]);
         let guard = fake::take();
 
@@ -170,11 +170,13 @@ fn uninstall_stops_the_cohort_before_removing_binary_and_index() {
             guard.events,
             [
                 "requested",
+                "lock",
+                "unlock",
                 "shutdown",
-                "reserve",
+                "lock",
                 "daemon_stopped",
                 "mutation",
-                "release",
+                "unlock",
                 "completed"
             ]
         );
@@ -184,13 +186,13 @@ fn uninstall_stops_the_cohort_before_removing_binary_and_index() {
 
 // C: cli_uninstall_preserves_binary_and_index_when_cohort_does_not_drain
 #[test]
-fn uninstall_keeps_binary_and_index_when_the_cohort_stays_busy() {
+fn uninstall_keeps_binary_and_index_when_the_daemon_will_not_stop() {
     isolated(CACHE, |home| {
         let index = format!("{home}/cache/project.db");
         write(&index, "index must survive uninstall race");
         write(&binary(home), "binary must survive uninstall race");
 
-        fake::install(1);
+        fake::install(true);
         let run = run(&[b"--yes", b"--delete-indexes"]);
         let guard = fake::take();
 
@@ -199,7 +201,7 @@ fn uninstall_keeps_binary_and_index_when_the_cohort_stays_busy() {
         assert_eq!(read(&binary(home)), "binary must survive uninstall race");
         assert_eq!(
             guard.events,
-            ["requested", "shutdown", "reserve", "release", "failed"]
+            ["requested", "lock", "unlock", "shutdown", "failed"]
         );
         assert_eq!(guard.diagnostics, [Diagnostic::Busy]);
     });
@@ -211,7 +213,7 @@ fn auto_answers_keep_the_indexes() {
     isolated(CACHE, |home| {
         for answer in [b"--yes".as_slice(), b"-y", b"--no", b"-n"] {
             let indexes = Indexes::new(home, "keep");
-            fake::install(0);
+            fake::install(false);
             let run = run(&[answer]);
             fake::take();
             assert_eq!(run.status, 0, "{}{}", run.out, run.err);
@@ -234,7 +236,7 @@ fn delete_indexes_is_explicit_and_overrides_no() {
         ];
         for args in cases {
             let indexes = Indexes::new(home, "delete");
-            fake::install(0);
+            fake::install(false);
             let run = run(args);
             let guard = fake::take();
             assert_eq!(run.status, 0, "{}{}", run.out, run.err);
@@ -251,7 +253,7 @@ fn delete_indexes_is_explicit_and_overrides_no() {
 fn delete_indexes_dry_run_keeps_files() {
     isolated(CACHE, |home| {
         let indexes = Indexes::new(home, "dry");
-        fake::install(0);
+        fake::install(false);
         let run = run(&[b"--dry-run", b"--delete-indexes", b"--no"]);
         let guard = fake::take();
         assert_eq!(run.status, 0, "{}{}", run.out, run.err);
@@ -269,7 +271,7 @@ fn affirmative_input_without_a_terminal_keeps_indexes() {
     isolated(CACHE, |home| {
         let indexes = Indexes::new(home, "notty");
         let mut input = &b"y\n"[..];
-        fake::install(0);
+        fake::install(false);
         let run = run_with(&[], &mut input);
         fake::take();
         assert_eq!(run.status, 0, "{}{}", run.out, run.err);
@@ -297,7 +299,7 @@ fn help_and_invalid_options_change_nothing() {
         ];
         for (args, status) in cases {
             let indexes = Indexes::new(home, "early");
-            fake::install(0);
+            fake::install(false);
             let run = run(args);
             let guard = fake::take();
             assert_eq!(run.status, status, "{}{}", run.out, run.err);
@@ -329,7 +331,7 @@ fn a_config_that_cannot_be_cleaned_does_not_keep_binary_and_index() {
         )
         .unwrap();
 
-        fake::install(0);
+        fake::install(false);
         let run = run(&[b"--yes", b"--delete-indexes"]);
         fake::take();
 
@@ -345,7 +347,7 @@ fn a_config_that_cannot_be_cleaned_does_not_keep_binary_and_index() {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn run_bytes(args: &[&[u8]]) -> (i32, Vec<u8>, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    fake::install(0);
+    fake::install(false);
     let status = uninstall(args, &mut &b""[..], &mut out, &mut err);
     fake::take();
     (status, out, String::from_utf8_lossy(&err).into_owned())
@@ -423,7 +425,7 @@ fn delete_indexes_reaches_a_cache_directory_that_is_not_utf8() {
         // The listing prints the cache path as bytes, so `run` cannot
         // hold this output as text.
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        fake::install(0);
+        fake::install(false);
         let status = uninstall(
             &[b"--yes", b"--delete-indexes"],
             &mut &b""[..],

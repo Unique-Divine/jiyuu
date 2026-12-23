@@ -5,8 +5,8 @@ use std::slice;
 
 use super::{
     ANCHOR_NAME_CAPACITY, FRAME_HEADER_SIZE, FrameHeader, FrameKind,
-    INSTANCE_KEY_SIZE, SOCKET_RECORD_SIZE, SocketRecord, SocketRecordKind,
-    valid_instance_key,
+    INSTANCE_KEY_SIZE, MAX_FRAME_PAYLOAD, SOCKET_RECORD_SIZE, SocketRecord,
+    SocketRecordKind, valid_instance_key,
 };
 
 #[unsafe(no_mangle)]
@@ -20,8 +20,17 @@ unsafe extern "C" fn mori_ipc_instance_key_valid(
     valid_instance_key(unsafe { &*key })
 }
 
+/// `cbm_daemon_frame_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NativeFrame {
+    kind: c_int,
+    flags: u16,
+    length: u32,
+}
+
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ipc_frame_header_encode(
+unsafe extern "C" fn cbm_daemon_frame_header_encode(
     out: *mut [u8; FRAME_HEADER_SIZE],
     kind: c_int,
     flags: u16,
@@ -45,36 +54,31 @@ unsafe extern "C" fn mori_ipc_frame_header_encode(
         return false;
     };
     // SAFETY: C supplies writable space for one header.
-    unsafe { out.write(header) };
+    unsafe { crate::ffi_output::write(out, header) };
     true
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ipc_frame_header_decode(
+unsafe extern "C" fn cbm_daemon_frame_header_decode(
     header: *const [u8; FRAME_HEADER_SIZE],
-    max_payload_length: u32,
-    kind_out: *mut u8,
-    flags_out: *mut u16,
-    length_out: *mut u32,
+    out: *mut NativeFrame,
 ) -> bool {
-    if header.is_null()
-        || kind_out.is_null()
-        || flags_out.is_null()
-        || length_out.is_null()
-    {
+    if header.is_null() || out.is_null() {
         return false;
     }
-    // SAFETY: C supplies a complete initialized header and valid output slots.
+    // SAFETY: C supplies a complete initialized header.
     let Some(frame) =
-        FrameHeader::decode(unsafe { &*header }, max_payload_length)
+        FrameHeader::decode(unsafe { &*header }, MAX_FRAME_PAYLOAD)
     else {
         return false;
     };
-    unsafe {
-        kind_out.write(frame.kind as u8);
-        flags_out.write(frame.flags);
-        length_out.write(frame.length);
-    }
+    let frame = NativeFrame {
+        kind: c_int::from(frame.kind as u8),
+        flags: frame.flags,
+        length: frame.length,
+    };
+    // SAFETY: C supplies a writable frame.
+    unsafe { crate::ffi_output::write(out, frame) };
     true
 }
 
@@ -173,29 +177,27 @@ mod tests {
     #[test]
     fn frame_adapter_rejects_kind_and_length_without_publishing_outputs() {
         let mut wire = [0xaa; FRAME_HEADER_SIZE];
-        let (mut kind, mut flags, mut length) = (0xaa, 0xbbbb, 0xcccc_cccc);
+        let untouched = NativeFrame {
+            kind: 0xaa,
+            flags: 0xbbbb,
+            length: 0xcccc_cccc,
+        };
+        let mut frame = untouched;
         // SAFETY: All pointers refer to initialized locals with the declared layout.
         unsafe {
-            assert!(!mori_ipc_frame_header_encode(&mut wire, 257, 0, 3));
+            assert!(!cbm_daemon_frame_header_encode(&mut wire, 257, 0, 3));
             assert_eq!(wire, [0xaa; FRAME_HEADER_SIZE]);
-            assert!(mori_ipc_frame_header_encode(&mut wire, 1, 0x1234, 3));
-            assert!(!mori_ipc_frame_header_decode(
-                &wire,
-                2,
-                &mut kind,
-                &mut flags,
-                &mut length
-            ));
-            assert_eq!((kind, flags, length), (0xaa, 0xbbbb, 0xcccc_cccc));
-            assert!(mori_ipc_frame_header_decode(
-                &wire,
-                3,
-                &mut kind,
-                &mut flags,
-                &mut length
-            ));
+            assert!(!cbm_daemon_frame_header_decode(&wire, &mut frame));
+            assert_eq!(frame, untouched);
+            assert!(cbm_daemon_frame_header_encode(&mut wire, 1, 0x1234, 3));
+            assert!(cbm_daemon_frame_header_decode(&wire, &mut frame));
         }
-        assert_eq!((kind, flags, length), (1, 0x1234, 3));
+        let expected = NativeFrame {
+            kind: 1,
+            flags: 0x1234,
+            length: 3,
+        };
+        assert_eq!(frame, expected);
     }
 
     #[test]

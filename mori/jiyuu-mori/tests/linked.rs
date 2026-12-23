@@ -896,6 +896,124 @@ fn mcp_method_dispatch_matches_c() {
     assert_eq!(replies[7]["error"]["code"], -32700);
 }
 
+/// A daemon serves one cache directory. The refusal also covers a daemon that
+/// speaks another protocol, which one build cannot play against itself.
+#[test]
+fn clients_print_a_daemon_refusal_once() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("refusal");
+    let start = run_in(mori, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    let other = Scratch::new("refusal-other");
+    let refused = [&["cli", "list_projects"][..], &[]].map(|args| {
+        command_in(mori, &scratch)
+            .env("CBM_CACHE_DIR", other.0.join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    });
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    let refusal = "uses a different cache directory";
+    for output in &refused {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches(refusal).count(), 1, "{stderr}");
+    }
+    let reply: serde_json::Value =
+        serde_json::from_slice(&refused[1].stdout).unwrap();
+    assert_eq!(reply["error"]["code"], -32001);
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains(refusal), "{message}");
+}
+
+/// An upgrade can remove the version a daemon runs from. The daemon keeps
+/// serving, but it has no binary to start an index worker with.
+#[test]
+fn indexing_names_a_daemon_whose_binary_is_gone() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("gone");
+    let repo = scratch.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("app.py"), "def app(): return 1\n").unwrap();
+    let old = scratch.0.join("mori");
+    fs::copy(mori, &old).unwrap();
+    let start = run_in(&old, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    fs::remove_file(&old).unwrap();
+
+    let index = run_in(
+        mori,
+        &scratch,
+        &[
+            "cli",
+            "index_repository",
+            "--repo-path",
+            repo.to_str().unwrap(),
+        ],
+    );
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    assert_eq!(index.status.code(), Some(1), "{index:?}");
+    let stderr = String::from_utf8_lossy(&index.stderr);
+    for part in ["its own binary was removed", "`mori daemon stop`"] {
+        assert!(stderr.contains(part), "{part} not in {stderr}");
+    }
+}
+
+/// An upgrade removed the binary of an open session, and its daemon is gone.
+/// The next request needs a new daemon, which that session cannot start.
+#[test]
+fn session_whose_binary_is_gone_fails_at_once() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let scratch = Scratch::new("lost");
+    let old = scratch.0.join("mori");
+    fs::copy(MORI, &old).unwrap();
+    let mut session = command_in(&old, &scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = session.stdin.take().unwrap();
+    let mut replies = BufReader::new(session.stdout.take().unwrap());
+    let mut reply = String::new();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize"}}"#)
+        .unwrap();
+    replies.read_line(&mut reply).unwrap();
+    assert!(reply.contains("result"), "{reply}");
+
+    fs::remove_file(&old).unwrap();
+    let status = run_in(Path::new(MORI), &scratch, &["daemon", "status"]);
+    let status = String::from_utf8(status.stdout).unwrap();
+    let daemon: libc::pid_t = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid: "))
+        .and_then(|pid| pid.parse().ok())
+        .expect("daemon pid");
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGTERM) }, 0);
+    while unsafe { libc::kill(daemon, 0) } == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked = std::time::Instant::now();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#)
+        .unwrap();
+    // A closed input would end the session before it needs a daemon.
+    session.wait().unwrap();
+    let waited = asked.elapsed();
+    drop(input);
+    let output = session.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(waited.as_secs() < 10, "{waited:?}: {stderr}");
+    assert!(!output.status.success(), "{output:?}");
+    let reason = "its own binary was removed";
+    assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot
@@ -2120,10 +2238,19 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     let c = c_binary();
     let rust = Path::new(MORI);
+    // The C reference refuses to start while a daemon without cohort locks is
+    // still retiring. Share the graph cache, with one runtime per binary.
+    let rust_runtime = Scratch::new("snippet-window-rust");
+    let command = |bin: &Path| {
+        let runtime = if bin == rust { &rust_runtime } else { &scratch };
+        let mut command = command_in(bin, runtime);
+        command.env("CBM_CACHE_DIR", scratch.0.join("cache"));
+        command
+    };
     let index = index_fixture(&c, &scratch, repo.to_str().unwrap());
     let project = index["project"].as_str().unwrap();
     let stop = |bin: &Path| {
-        let output = run_in(bin, &scratch, &["daemon", "stop"]);
+        let output = command(bin).args(["daemon", "stop"]).output().unwrap();
         assert!(output.status.success(), "{output:?}");
     };
     stop(&c);
@@ -2182,11 +2309,10 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         args
     });
     let read = |bin: &Path, args: &serde_json::Value| {
-        run_in(
-            bin,
-            &scratch,
-            &["cli", "--quiet", "get_code_snippet", &args.to_string()],
-        )
+        command(bin)
+            .args(["cli", "--quiet", "get_code_snippet", &args.to_string()])
+            .output()
+            .unwrap()
     };
     let assert_parity = |args| {
         let reference = read(&c, args);
@@ -2244,7 +2370,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     // Repeat a successful request through MCP stdio. The debug marker is
     // written by the daemon after Rust assembles the response.
-    let startup = command_in(rust, &scratch)
+    let startup = command(rust)
         .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
         .output()
@@ -2264,7 +2390,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         ),
     )
     .unwrap();
-    let forwarded = command_in(rust, &scratch)
+    let forwarded = command(rust)
         .stdin(Stdio::from(fs::File::open(rpc).unwrap()))
         .output()
         .unwrap();

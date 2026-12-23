@@ -1,8 +1,8 @@
 //! The daemon protocol: a client half and a service half that exchange framed
 //! messages over the authenticated local socket.
 //!
-//! `src/daemon/runtime.h` declares the C functions. The checks of a peer's
-//! executable image are still C, in `src/daemon/runtime.c`.
+//! `src/daemon/runtime.h` declares the C functions. The build fingerprint of a
+//! running process is still C, in `src/daemon/runtime.c`.
 
 // Most of the layouts serve only the FFI halves below.
 #[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]

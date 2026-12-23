@@ -63,23 +63,6 @@ pub(super) fn ui_flags(ui: &[OsString], port: &[OsString]) -> UiFlags {
     flags
 }
 
-fn semver_triple(input: &[u8]) -> Option<[c_long; 3]> {
-    if input.is_empty() {
-        return None;
-    }
-    let (major, remaining) = decimal_prefix(input);
-    let (minor, remaining) = decimal_prefix(remaining.strip_prefix(b".")?);
-    let (patch, remaining) = decimal_prefix(remaining.strip_prefix(b".")?);
-    remaining.is_empty().then_some([major, minor, patch])
-}
-
-pub(super) fn semver_newer(candidate: &[u8], active: &[u8]) -> bool {
-    match (semver_triple(candidate), semver_triple(active)) {
-        (Some(candidate), Some(active)) => candidate > active,
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,13 +95,5 @@ mod tests {
                 explicitly_enabled: true
             }
         );
-    }
-
-    #[test]
-    fn compares_numeric_triples_and_keeps_empty_components() {
-        assert!(semver_newer(b"1.10.2", b"1.9.99"));
-        assert!(!semver_newer(b"2.0.0-rc", b"1.0.0"));
-        assert!(!semver_newer(b"1.0.0", b"1.0.0"));
-        assert!(semver_newer(b"2..", b"1.9.9"));
     }
 }

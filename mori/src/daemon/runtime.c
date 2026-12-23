@@ -1,57 +1,15 @@
 /*
- * runtime.c — The version and process image checks of the daemon protocol. The
- * protocol itself is Rust, in src/daemon/runtime/.
+ * runtime.c — The build fingerprint of a running process. The daemon protocol
+ * is Rust, in src/daemon/runtime/.
  */
 #include "daemon/runtime.h"
-#include "daemon/runtime_peer.h"
 
 #include "daemon/service_internal.h"
-
-#include "foundation/compat_thread.h"
-#include "foundation/log.h"
 
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* #1383 test seam: force peer-image verification to fail so the rejection
- * -response path is reachable from the in-process harness — the peer pid is
- * OS-authenticated socket credentials, so a same-process peer always verifies
- * against the service's own active image. */
-static atomic_bool runtime_force_peer_image_unverified_seam;
-void cbm_daemon_runtime_force_peer_image_unverified_for_testing(bool force) {
-    atomic_store(&runtime_force_peer_image_unverified_seam, force);
-}
-/* The two failure modes are NOT interchangeable and must be testable apart:
- * an image that cannot be examined at all is admitted (the peer already proved
- * build compatibility in the HELLO), while one that CAN be examined and differs
- * is rejected. One seam per mode keeps each contract honest. */
-static atomic_bool runtime_force_peer_image_mismatch_seam;
-void cbm_daemon_runtime_force_peer_image_mismatch_for_testing(bool force) {
-    atomic_store(&runtime_force_peer_image_mismatch_seam, force);
-}
-/* #1955 test seam: make the active-image comparison miss, exactly as when the
- * peer runs a DIFFERENT file with identical bytes (a second install path, a
- * package-manager cache copy). Everything after that comparison - the full
- * fingerprint fallback and the verified-image cache - still runs for real. The
- * counter records every full-image fingerprint the HELLO path computes, so a
- * test asserts how often the O(image size) hash runs instead of timing it. */
-static atomic_bool runtime_force_peer_image_distinct_copy_seam;
-static atomic_uint_fast64_t runtime_peer_image_hash_count_seam;
-void cbm_daemon_runtime_force_peer_image_distinct_copy_for_testing(bool force) {
-    atomic_store(&runtime_force_peer_image_distinct_copy_seam, force);
-}
-uint64_t cbm_daemon_runtime_peer_image_hashes_for_testing(void) {
-    return (uint64_t)atomic_load(&runtime_peer_image_hash_count_seam);
-}
-static void runtime_note_peer_image_hash(void) {
-    (void)atomic_fetch_add(&runtime_peer_image_hash_count_seam, 1);
-}
-#else
-static void runtime_note_peer_image_hash(void) {}
-#endif
 
 #if defined(__APPLE__)
 #include <fcntl.h>
@@ -70,20 +28,12 @@ static void runtime_note_peer_image_hash(void) {}
 #endif
 #endif
 
-enum {
-    /* Distinct peer image files (install paths / identical copies) whose full
-     * fingerprint already matched this daemon. Each held entry pins one image
-     * inode, so the bound is small; a full table only means later copies are
-     * hashed per admission, exactly as before the table existed. */
-    RUNTIME_VERIFIED_PEER_IMAGE_CAPACITY = 8,
-};
-
 /* src/daemon/runtime/ mirrors these layouts and values. */
-_Static_assert(sizeof(cbm_daemon_build_identity_t) == 40 && sizeof(cbm_daemon_conflict_t) == 392 &&
-                   sizeof(cbm_daemon_runtime_service_config_t) == 144 &&
+_Static_assert(sizeof(cbm_daemon_build_identity_t) == 32 && sizeof(cbm_daemon_conflict_t) == 400 &&
+                   sizeof(cbm_daemon_runtime_service_config_t) == 136 &&
                    sizeof(cbm_daemon_frame_t) == 12,
                "daemon runtime input layouts changed");
-_Static_assert(sizeof(cbm_daemon_runtime_connect_result_t) == 936 &&
+_Static_assert(sizeof(cbm_daemon_runtime_connect_result_t) == 944 &&
                    sizeof(cbm_daemon_runtime_status_t) == 136 &&
                    sizeof(cbm_daemon_runtime_stop_result_t) == 40 &&
                    sizeof(cbm_daemon_runtime_activation_result_t) == 24,
@@ -101,8 +51,7 @@ _Static_assert(CBM_DAEMON_RUNTIME_CONNECT_ERROR == 0 && CBM_DAEMON_RUNTIME_CONNE
 _Static_assert(CBM_DAEMON_HELLO_INVALID == 0 && CBM_DAEMON_HELLO_COMPATIBLE == 1 &&
                    CBM_DAEMON_HELLO_VERSION_CONFLICT == 2 && CBM_DAEMON_HELLO_BUILD_CONFLICT == 3 &&
                    CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT == 4 &&
-                   CBM_DAEMON_HELLO_STORE_ABI_CONFLICT == 5 &&
-                   CBM_DAEMON_HELLO_FEATURE_ABI_CONFLICT == 6,
+                   CBM_DAEMON_HELLO_CACHE_CONFLICT == 7,
                "rendezvous hello status values changed");
 _Static_assert(CBM_DAEMON_RENDEZVOUS_FRAME_VERSION == 1 && CBM_DAEMON_RENDEZVOUS_ABI == 1 &&
                    CBM_DAEMON_FRAME_REQUEST == 1 && CBM_DAEMON_FRAME_RESPONSE == 2 &&
@@ -113,11 +62,7 @@ _Static_assert(CBM_DAEMON_RENDEZVOUS_FRAME_VERSION == 1 && CBM_DAEMON_RENDEZVOUS
                    CBM_DAEMON_RUNTIME_ACTIVATION_UNINSTALL == 3,
                "rendezvous framing values changed");
 
-/* The service keeps the exact native image object whose bytes were hashed at
- * startup.  HELLO can then prove that a peer maps this same, still-stable file
- * object without reading the executable again.  A different file identity is
- * not a rejection by itself: identical copies remain supported through the
- * full fingerprint fallback. */
+/* The open image file of one process, held while it is hashed and checked. */
 typedef struct {
     bool held;
 #if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
@@ -125,50 +70,6 @@ typedef struct {
     struct stat status;
 #endif
 } runtime_process_image_reference_t;
-
-struct mori_daemon_peer_images {
-    cbm_mutex_t mutex;
-    char build_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    runtime_process_image_reference_t active_image;
-    /* Guarded by mutex. Retained references keep each verified inode alive,
-     * so its stat identity cannot be reused by a different file. */
-    runtime_process_image_reference_t verified_peer_images[RUNTIME_VERIFIED_PEER_IMAGE_CAPACITY];
-    size_t verified_peer_image_count;
-};
-
-/* Reuse the service layer's canonical printable-version and lowercase-SHA256
- * validation without importing detailed ABI values into rendezvous. Fixed
- * nonzero sentinels on both sides make only version/build ordering observable. */
-cbm_daemon_hello_status_t mori_daemon_rendezvous_compare(const char *active_version,
-                                                         const char *active_build,
-                                                         const char *requested_version,
-                                                         const char *requested_build,
-                                                         cbm_daemon_conflict_t *conflict_out) {
-    cbm_daemon_build_identity_t active = {
-        .semantic_version = active_version,
-        .build_fingerprint = active_build,
-        .protocol_abi = 1,
-        .store_abi = 1,
-        .feature_abi = 1,
-    };
-    cbm_daemon_build_identity_t requested = {
-        .semantic_version = requested_version,
-        .build_fingerprint = requested_build,
-        .protocol_abi = 1,
-        .store_abi = 1,
-        .feature_abi = 1,
-    };
-    cbm_daemon_hello_status_t status = cbm_daemon_hello_compare(&active, &requested, conflict_out);
-    if (status != CBM_DAEMON_HELLO_INVALID && status != CBM_DAEMON_HELLO_COMPATIBLE &&
-        status != CBM_DAEMON_HELLO_VERSION_CONFLICT && status != CBM_DAEMON_HELLO_BUILD_CONFLICT) {
-        if (conflict_out) {
-            memset(conflict_out, 0, sizeof(*conflict_out));
-            conflict_out->status = CBM_DAEMON_HELLO_INVALID;
-        }
-        return CBM_DAEMON_HELLO_INVALID;
-    }
-    return status;
-}
 
 static uint64_t runtime_current_process_id(void) {
 #if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
@@ -289,14 +190,12 @@ static bool runtime_posix_stat_same_image(const struct stat *first, const struct
  * supervisor's startup capture, then the runtime service's active-image check),
  * so the digest of this process's OWN image is cached, keyed by the file
  * identity the acquire path verifies as stable across the hash: device, inode,
- * size, mtime and change time. A peer's image is never cached: it is hashed on every fingerprinting
- * acquire (re-hashing of a verified peer copy is avoided separately, #1955).
+ * size, mtime and change time. Another process's image is never cached.
  *
  * Limiting the cache to the own image is what makes that key sufficient. The
  * change time moves on every write and cannot be set back. A rebuilt or
  * replaced binary rolls the key and misses, so the cache never returns a stale
- * digest and build-cohort admission keeps its exact meaning. One entry suffices: a process has one
- * own image.
+ * digest. One entry suffices: a process has one own image.
  *
  * The cache is process-local: a fresh process (a hook, a CLI call) still hashes
  * its own image once. A hit does not weaken the identity proof: the acquire
@@ -526,20 +425,17 @@ bool cbm_daemon_runtime_fingerprint_cache_resolve_for_testing(
 
 #endif /* supported platform: executable-image fingerprint cache */
 
-/* Acquire one process instance's mapped image as a native object. Supplying a
- * fingerprint hashes that same held object; NULL performs metadata-only
- * acquisition for the HELLO fast path. Every platform brackets the process
- * identity/image lookup before returning the retained reference. */
+/* Acquire one process instance's mapped image as a native object and hash that
+ * same held object. Every platform brackets the process identity/image lookup
+ * before returning the retained reference. */
 static bool runtime_process_image_reference_acquire(
     uint64_t process_id, runtime_process_image_reference_t *reference,
     char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]) {
-    if (!reference || process_id == 0) {
+    if (!reference || !fingerprint || process_id == 0) {
         return false;
     }
     runtime_process_image_reference_init(reference);
-    if (fingerprint) {
-        fingerprint[0] = '\0';
-    }
+    fingerprint[0] = '\0';
 #if defined(__APPLE__)
     if (process_id > INT_MAX) {
         return false;
@@ -562,18 +458,16 @@ static bool runtime_process_image_reference_acquire(
     bool fingerprint_cached = false;
     ok = ok && fd >= 0 && fstat(fd, &file_before) == 0 && S_ISREG(file_before.st_mode) &&
          runtime_mac_process_maps_file_executable(pid, &file_before) &&
-         (!fingerprint || runtime_build_fingerprint_resolve_posix(
+         runtime_build_fingerprint_resolve_posix(
                               (uintptr_t)fd, process_id, &file_before, fingerprint,
-                              &fingerprint_key, &fingerprint_cached)) &&
+                              &fingerprint_key, &fingerprint_cached) &&
          fstat(fd, &file_after) == 0 && runtime_mac_stat_same(&file_before, &file_after) &&
          runtime_mac_process_maps_file_executable(pid, &file_after) &&
          runtime_mac_process_instance(pid, &process_after) &&
          runtime_mac_process_instance_same(&process_before, &process_after);
     if (ok) {
-        if (fingerprint) {
-            runtime_fingerprint_cache_commit_posix(&file_after, &fingerprint_key,
+        runtime_fingerprint_cache_commit_posix(&file_after, &fingerprint_key,
                                                    fingerprint_cached, fingerprint);
-        }
         reference->held = true;
         reference->fd = fd;
         reference->status = file_after;
@@ -595,9 +489,9 @@ static bool runtime_process_image_reference_acquire(
     bool fingerprint_cached = false;
     bool ok = image_fd >= 0 && fstat(image_fd, &image_before) == 0 &&
               S_ISREG(image_before.st_mode) &&
-              (!fingerprint || runtime_build_fingerprint_resolve_posix(
+              runtime_build_fingerprint_resolve_posix(
                                    (uintptr_t)image_fd, process_id, &image_before, fingerprint,
-                                   &fingerprint_key, &fingerprint_cached)) &&
+                                   &fingerprint_key, &fingerprint_cached) &&
               fstat(image_fd, &image_after) == 0 &&
               runtime_posix_stat_same_image(&image_before, &image_after);
     int verify_fd = ok ? openat(process_fd, "exe", O_RDONLY | O_CLOEXEC) : -1;
@@ -611,10 +505,8 @@ static bool runtime_process_image_reference_acquire(
         ok = false;
     }
     if (ok) {
-        if (fingerprint) {
-            runtime_fingerprint_cache_commit_posix(&image_after, &fingerprint_key,
+        runtime_fingerprint_cache_commit_posix(&image_after, &fingerprint_key,
                                                    fingerprint_cached, fingerprint);
-        }
         reference->held = true;
         reference->fd = image_fd;
         reference->status = image_after;
@@ -643,16 +535,14 @@ static bool runtime_process_image_reference_acquire(
     runtime_fingerprint_key_t fingerprint_key = {0};
     bool fingerprint_cached = false;
     ok = image_fd >= 0 && fstat(image_fd, &image_before) == 0 && S_ISREG(image_before.st_mode) &&
-         (!fingerprint || runtime_build_fingerprint_resolve_posix(
+         runtime_build_fingerprint_resolve_posix(
                               (uintptr_t)image_fd, process_id, &image_before, fingerprint,
-                              &fingerprint_key, &fingerprint_cached)) &&
+                              &fingerprint_key, &fingerprint_cached) &&
          fstat(image_fd, &image_after) == 0 &&
          runtime_posix_stat_same_image(&image_before, &image_after);
     if (ok) {
-        if (fingerprint) {
-            runtime_fingerprint_cache_commit_posix(&image_after, &fingerprint_key,
+        runtime_fingerprint_cache_commit_posix(&image_after, &fingerprint_key,
                                                    fingerprint_cached, fingerprint);
-        }
         reference->held = true;
         reference->fd = image_fd;
         reference->status = image_after;
@@ -663,46 +553,10 @@ static bool runtime_process_image_reference_acquire(
     (void)process_id;
     bool ok = false;
 #endif
-    if (!ok && fingerprint) {
+    if (!ok) {
         fingerprint[0] = '\0';
     }
     return ok;
-}
-
-/* True when a retained reference is still the unchanged image it captured AND
- * the freshly acquired peer maps that same image. Metadata only: no hashing. */
-static bool runtime_process_image_reference_same(const runtime_process_image_reference_t *held,
-                                                 const runtime_process_image_reference_t *peer) {
-    if (!held || !held->held || !peer || !peer->held) {
-        return false;
-    }
-#if defined(__APPLE__)
-    struct stat held_now;
-    return fstat(held->fd, &held_now) == 0 && runtime_mac_stat_same(&held->status, &held_now) &&
-           runtime_mac_stat_same(&held->status, &peer->status);
-#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
-    struct stat held_now;
-    return fstat(held->fd, &held_now) == 0 &&
-           runtime_posix_stat_same_image(&held->status, &held_now) &&
-           runtime_posix_stat_same_image(&held->status, &peer->status);
-#else
-    return false;
-#endif
-}
-
-/* A false result means only "not proven identical". The caller must use the
- * full fingerprint fallback before rejecting the peer. */
-static bool runtime_process_image_reference_matches_process(
-    const runtime_process_image_reference_t *active, uint64_t process_id) {
-    if (!active || !active->held || process_id == 0) {
-        return false;
-    }
-    runtime_process_image_reference_t peer;
-    runtime_process_image_reference_init(&peer);
-    bool same = runtime_process_image_reference_acquire(process_id, &peer, NULL) &&
-                runtime_process_image_reference_same(active, &peer);
-    bool released = runtime_process_image_reference_release(&peer);
-    return same && released;
 }
 
 bool cbm_daemon_runtime_process_build_fingerprint(uint64_t process_id,
@@ -721,175 +575,4 @@ bool cbm_daemon_runtime_process_build_fingerprint(uint64_t process_id,
         out[0] = '\0';
     }
     return ok;
-}
-
-typedef enum {
-    RUNTIME_PEER_IMAGE_VERIFIED,
-    RUNTIME_PEER_IMAGE_UNVERIFIABLE,
-    RUNTIME_PEER_IMAGE_MISMATCH,
-} runtime_peer_image_verdict_t;
-
-static bool runtime_verified_peer_image_known_locked(
-    const mori_daemon_peer_images_t *images, const runtime_process_image_reference_t *peer) {
-    for (size_t i = 0; i < images->verified_peer_image_count; i++) {
-        if (runtime_process_image_reference_same(&images->verified_peer_images[i], peer)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* #1955: the HELLO must prove the peer runs this daemon's build. The cheap
- * proof is "same image file as the daemon"; a peer running a DIFFERENT file
- * with identical bytes (a second install path, a package-manager copy) needs
- * the full fingerprint, i.e. hashing the whole (~300 MB) image. That hash is
- * slower than the client's HELLO budget, so the client abandoned it and every
- * re-probe started it again - admission never completed against a healthy
- * daemon. A copy is now hashed once: its verified reference is retained and
- * later admissions of the same unchanged file match it by metadata, exactly
- * like the active image. The accepted set of images is unchanged. */
-static runtime_peer_image_verdict_t runtime_peer_image_verify(mori_daemon_peer_images_t *images,
-                                                              uint64_t process_id,
-                                                              const char *requested_build) {
-    runtime_process_image_reference_t peer;
-    runtime_process_image_reference_init(&peer);
-    bool peer_held = runtime_process_image_reference_acquire(process_id, &peer, NULL);
-    bool known = false;
-    if (peer_held) {
-        known = runtime_process_image_reference_same(&images->active_image, &peer);
-#ifdef CBM_ENABLE_TEST_SEAMS
-        if (atomic_load(&runtime_force_peer_image_distinct_copy_seam)) {
-            known = false;
-        }
-#endif
-        if (!known) {
-            cbm_mutex_lock(&images->mutex);
-            known = runtime_verified_peer_image_known_locked(images, &peer);
-            cbm_mutex_unlock(&images->mutex);
-        }
-    }
-    bool released = runtime_process_image_reference_release(&peer);
-    if (known && released) {
-        return RUNTIME_PEER_IMAGE_VERIFIED;
-    }
-
-    char fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    runtime_process_image_reference_t hashed;
-    runtime_process_image_reference_init(&hashed);
-    runtime_note_peer_image_hash();
-    bool fingerprinted = runtime_process_image_reference_acquire(process_id, &hashed, fingerprint);
-    bool verified = fingerprinted && strcmp(fingerprint, requested_build) == 0 &&
-                    strcmp(fingerprint, images->build_fingerprint) == 0;
-    if (verified) {
-        cbm_mutex_lock(&images->mutex);
-        if (images->verified_peer_image_count < RUNTIME_VERIFIED_PEER_IMAGE_CAPACITY &&
-            !runtime_verified_peer_image_known_locked(images, &hashed)) {
-            images->verified_peer_images[images->verified_peer_image_count++] = hashed;
-            runtime_process_image_reference_init(&hashed);
-        }
-        cbm_mutex_unlock(&images->mutex);
-    }
-    (void)runtime_process_image_reference_release(&hashed);
-    if (verified) {
-        return RUNTIME_PEER_IMAGE_VERIFIED;
-    }
-    return fingerprinted ? RUNTIME_PEER_IMAGE_MISMATCH : RUNTIME_PEER_IMAGE_UNVERIFIABLE;
-}
-
-static void runtime_verified_peer_images_release(mori_daemon_peer_images_t *images) {
-    for (size_t i = 0; i < images->verified_peer_image_count; i++) {
-        (void)runtime_process_image_reference_release(&images->verified_peer_images[i]);
-    }
-    images->verified_peer_image_count = 0;
-}
-
-bool mori_daemon_peer_image_matches_claim(mori_daemon_peer_images_t *images, uint64_t process_id,
-                                          const char *claimed_build) {
-    if (!images || process_id == 0 || !claimed_build) {
-        return false;
-    }
-    bool active_image =
-        runtime_process_image_reference_matches_process(&images->active_image, process_id);
-    if (active_image) {
-        return strcmp(claimed_build, images->build_fingerprint) == 0;
-    }
-    char peer_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    return cbm_daemon_runtime_process_build_fingerprint(process_id, peer_fingerprint) &&
-           strcmp(peer_fingerprint, claimed_build) == 0;
-}
-
-bool mori_daemon_peer_image_admit(mori_daemon_peer_images_t *images, uint64_t process_id,
-                                  const char *requested_build) {
-    runtime_peer_image_verdict_t peer_image =
-        runtime_peer_image_verify(images, process_id, requested_build);
-    bool peer_image_verified = peer_image == RUNTIME_PEER_IMAGE_VERIFIED;
-    bool peer_image_fingerprinted = peer_image != RUNTIME_PEER_IMAGE_UNVERIFIABLE;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&runtime_force_peer_image_unverified_seam)) {
-        peer_image_verified = false;
-        peer_image_fingerprinted = false;
-    }
-    if (atomic_load(&runtime_force_peer_image_mismatch_seam)) {
-        peer_image_verified = false;
-        peer_image_fingerprinted = true;
-    }
-#endif
-    /* Two different failures wear the same "unverified" flag, and treating them
-     * alike broke every ephemeral-path client (#1539/#1383):
-     *
-     *   fingerprint_mismatch — the peer's image WAS read and hashes differently
-     *     than the running daemon. That is the tamper/skew case the gate exists
-     *     for. Still rejected, hard.
-     *   image_unverifiable — the peer's image could not be examined at all
-     *     (ephemeral npx cache paths, ptrace_scope restrictions, sandboxed
-     *     hosts). Nothing was contradicted; we simply could not look. The peer
-     *     ALREADY proved semantic version, build fingerprint, protocol/store/
-     *     feature ABI and cache root in the HELLO exchange above — rejecting on
-     *     top of that traded a real compatibility proof for an unavailable one,
-     *     and made `npx codebase-memory-mcp` unusable with the daemon. Admit,
-     *     and say so out loud so the weaker check is never invisible. */
-    if (!peer_image_verified && !peer_image_fingerprinted) {
-        cbm_log_warn("daemon.client_image_unverifiable_admitted", "reason", "image_unverifiable",
-                     "basis", "rendezvous_hello_verified");
-        peer_image_verified = true;
-    }
-    if (!peer_image_verified) {
-        cbm_log_error("daemon.client_image_rejected", "reason", "fingerprint_mismatch");
-    }
-    return peer_image_verified;
-}
-
-mori_daemon_peer_images_t *mori_daemon_peer_images_new(const char *build_fingerprint) {
-    char active_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    runtime_process_image_reference_t active_image;
-    runtime_process_image_reference_init(&active_image);
-    /* WHY: cppcheck evaluates the unsupported-platform fail-closed branch
-     * because its invocation defines no host OS macro. Production compilers
-     * select one of the macOS/Linux/BSD native-image implementations. */
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!runtime_process_image_reference_acquire(runtime_current_process_id(), &active_image,
-                                                 active_fingerprint) ||
-        strcmp(active_fingerprint, build_fingerprint) != 0) {
-        (void)runtime_process_image_reference_release(&active_image);
-        return NULL;
-    }
-    mori_daemon_peer_images_t *images = calloc(1, sizeof(*images));
-    if (!images) {
-        (void)runtime_process_image_reference_release(&active_image);
-        return NULL;
-    }
-    cbm_mutex_init(&images->mutex);
-    memcpy(images->build_fingerprint, active_fingerprint, sizeof(images->build_fingerprint));
-    images->active_image = active_image;
-    return images;
-}
-
-void mori_daemon_peer_images_free(mori_daemon_peer_images_t *images) {
-    if (!images) {
-        return;
-    }
-    (void)runtime_process_image_reference_release(&images->active_image);
-    runtime_verified_peer_images_release(images);
-    cbm_mutex_destroy(&images->mutex);
-    free(images);
 }

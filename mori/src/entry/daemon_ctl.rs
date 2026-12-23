@@ -1,6 +1,6 @@
 //! Native daemon control commands and their terminal output.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
 
@@ -10,6 +10,8 @@ use crate::startup::ProcessRole;
 use crate::ui_config;
 
 type Handle = *mut c_void;
+/// `CBM_DAEMON_HELLO_CACHE_CONFLICT`. Another daemon would not help.
+pub(super) const CACHE_CONFLICT: c_int = 7;
 const PROBE_MS: u32 = 3000;
 const START_MS: u32 = 30000;
 const STOP_MS: u32 = 10000;
@@ -48,6 +50,8 @@ pub(super) struct Conflict {
     requested_build: [u8; 65],
     active_cache: [u8; 65],
     requested_cache: [u8; 65],
+    active_protocol: u32,
+    requested_protocol: u32,
 }
 
 #[repr(C)]
@@ -383,11 +387,7 @@ impl Control {
         // initializes a native-layout result, transferring its client on success.
         let (mut result, status) = unsafe {
             let mut result = std::mem::zeroed();
-            let status = cbm_entry_client_bootstrap_with_upgrade(
-                &config,
-                &mut result,
-                true,
-            );
+            let status = client_bootstrap(&config, &mut result);
             (result, status)
         };
         if status != 2 || result.client.is_null() {
@@ -399,9 +399,6 @@ impl Control {
                 message
             });
             let _ = self.err.write_all(b"\n");
-            if status == 3 {
-                let _ = self.err.write_all(b"hint: a daemon of a different build is active; `mori daemon stop` retires it.\n");
-            }
             return 1;
         }
         let mut ui_configured = false;
@@ -499,13 +496,6 @@ unsafe extern "C" fn cbm_rust_run_daemon_ctl(
     }
 }
 
-#[repr(C)]
-struct ActivationResult {
-    accepted: bool,
-    active_clients: u64,
-    active_connections: u64,
-}
-
 unsafe extern "C" {
     fn cbm_daemon_bootstrap_execute(
         config: *const BootstrapConfig,
@@ -516,13 +506,6 @@ unsafe extern "C" {
         out: *mut c_char,
         size: usize,
     ) -> bool;
-    fn cbm_daemon_runtime_request_activation_shutdown(
-        endpoint: *const c_void,
-        identity: *const c_void,
-        action: c_int,
-        timeout: u32,
-        result: *mut ActivationResult,
-    ) -> bool;
     fn cbm_rust_startup_timeout_ms() -> u32;
 }
 
@@ -531,142 +514,38 @@ fn diagnostic(bytes: &[u8]) {
     crate::config_cli::c_stdio_write(true, bytes);
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_conflict_remedy_probe(
-    endpoint: *const c_void,
-    identity: *const c_void,
-    known: *const Status,
-    out: *mut c_char,
-    size: usize,
-) {
-    if out.is_null() || size == 0 {
-        return;
-    }
-    let mut active = known;
-    // SAFETY: the native status probe initializes a local native-layout result.
-    // The known-status pointer, when provided, is borrowed from the caller.
-    unsafe {
-        let mut probed = std::mem::zeroed();
-        if active.is_null()
-            && !endpoint.is_null()
-            && !identity.is_null()
-            && cbm_daemon_runtime_request_status(
-                endpoint,
-                identity,
-                PROBE_MS,
-                &mut probed,
-            )
-        {
-            active = &probed;
-        }
-        if !cbm_daemon_conflict_remedy_format(active, out, size) {
-            crate::ffi_output::write(out, 0);
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_entry_client_bootstrap_with_upgrade(
-    config: *const BootstrapConfig,
-    result: *mut BootstrapResult,
-    report_lifecycle: bool,
+/// Connect to the daemon, starting one when there is none. A conflict comes
+/// back with a remedy that describes the running daemon, which stays up: other
+/// sessions may be using it.
+///
+/// # Safety
+/// The config and everything it points to must be live.
+pub(super) unsafe fn client_bootstrap(
+    config: &BootstrapConfig,
+    result: &mut BootstrapResult,
 ) -> c_int {
-    if config.is_null() || result.is_null() {
-        return 0;
-    }
-    // SAFETY: the native caller supplies these live records; bootstrap initializes result.
-    let mut status = unsafe { cbm_daemon_bootstrap_execute(config, result) };
-    if status != 3 {
+    // SAFETY: the caller lends the config; bootstrap initializes the result.
+    let status = unsafe { cbm_daemon_bootstrap_execute(config, result) };
+    if status != 3 || result.connect_result.hello_status == CACHE_CONFLICT {
         return status;
     }
-    // SAFETY: the checked config pointer is live and contains the C entry's identity.
-    let config_ref = unsafe { &*config };
-    let Some(identity) =
-        (unsafe { config_ref.identity.cast::<BuildIdentity>().as_ref() })
-    else {
-        return status;
-    };
-    // SAFETY: the identity's version points at the process's static C version string.
-    let version =
-        unsafe { CStr::from_ptr(identity.semantic_version) }.to_bytes();
-    // SAFETY: the status probe initializes the local record.
-    let (active, known) = unsafe {
+    // SAFETY: the status probe borrows the config's endpoint and identity and
+    // initializes the local record, and the remedy buffer is writable.
+    unsafe {
         let mut active = std::mem::zeroed();
         let known = cbm_daemon_runtime_request_status(
-            config_ref.endpoint,
-            config_ref.identity,
-            CONNECT_MS,
+            config.endpoint,
+            config.identity,
+            PROBE_MS,
             &mut active,
         );
-        (active, known)
-    };
-    // SAFETY: bootstrap initialized the result; its remedy buffer is writable.
-    let remedy = unsafe { &mut (*result).remedy };
-    if !known
-        || !active.permanent
-        || !super::options::semver_newer(version, c_bytes(&active.version))
-    {
-        // SAFETY: all pointers remain live during the probe.
-        unsafe {
-            cbm_rust_conflict_remedy_probe(
-                config_ref.endpoint,
-                config_ref.identity,
-                if known { &active } else { ptr::null() },
-                remedy.as_mut_ptr().cast(),
-                remedy.len(),
-            )
-        };
-        return status;
-    }
-    if report_lifecycle {
-        diagnostic(b"mori: retiring the active permanent daemon (");
-        diagnostic(c_bytes(&active.version));
-        diagnostic(
-            format!(", pid {}) for this newer build (", active.daemon_pid)
-                .as_bytes(),
-        );
-        diagnostic(version);
-        diagnostic(b")\n");
-    }
-    // SAFETY: the authenticated update-drain request borrows the current native identity.
-    let accepted = unsafe {
-        let mut drain: ActivationResult = std::mem::zeroed();
-        cbm_daemon_runtime_request_activation_shutdown(
-            config_ref.endpoint,
-            config_ref.identity,
-            2,
-            cbm_rust_startup_timeout_ms(),
-            &mut drain,
-        ) && drain.accepted
-    };
-    if !accepted {
-        diagnostic(b"mori: the active daemon did not accept the upgrade drain; run `mori daemon stop`\n");
-        // SAFETY: the known active status and result buffer remain live.
-        unsafe {
-            cbm_rust_conflict_remedy_probe(
-                config_ref.endpoint,
-                config_ref.identity,
-                &active,
-                remedy.as_mut_ptr().cast(),
-                remedy.len(),
-            )
-        };
-        return status;
-    }
-    // SAFETY: the native bootstrap reinitializes the result for the single retry.
-    status = unsafe { cbm_daemon_bootstrap_execute(config, result) };
-    if status == 3 {
-        // SAFETY: result is initialized again and the remedy buffer is writable.
-        let remedy = unsafe { &mut (*result).remedy };
-        unsafe {
-            cbm_rust_conflict_remedy_probe(
-                config_ref.endpoint,
-                config_ref.identity,
-                ptr::null(),
-                remedy.as_mut_ptr().cast(),
-                remedy.len(),
-            )
-        };
+        if !cbm_daemon_conflict_remedy_format(
+            if known { &active } else { ptr::null() },
+            result.remedy.as_mut_ptr().cast(),
+            result.remedy.len(),
+        ) {
+            result.remedy[0] = 0;
+        }
     }
     status
 }
@@ -702,7 +581,6 @@ unsafe extern "C" {
 pub(crate) unsafe fn local_cli_daemon_execute(
     tool_name: *const c_char,
     args_json: *const c_char,
-    quiet: bool,
 ) -> *mut c_char {
     // SAFETY: endpoint creation and executable/identity resolution return
     // native-owned resources. The local buffers are live through bootstrap.
@@ -739,23 +617,15 @@ pub(crate) unsafe fn local_cli_daemon_execute(
             spawn_permanent: false,
         };
         let mut bootstrap = std::mem::zeroed();
-        let status = cbm_entry_client_bootstrap_with_upgrade(
-            &config,
-            &mut bootstrap,
-            !quiet,
-        );
+        let status = client_bootstrap(&config, &mut bootstrap);
         cbm_entry_daemon_endpoint_free(endpoint);
         (bootstrap, status)
     };
     if status != 2 || bootstrap.client.is_null() {
-        let message = c_bytes(&bootstrap.message);
-        diagnostic(b"error: ");
-        diagnostic(if message.is_empty() {
-            b"no CBM daemon connection for CLI execution"
-        } else {
-            message
-        });
-        diagnostic(b"\n");
+        // Bootstrap has already printed the message of a failure it explains.
+        if bootstrap.message[0] == 0 {
+            diagnostic(b"error: no CBM daemon connection for CLI execution\n");
+        }
         let remedy = c_bytes(&bootstrap.remedy);
         if !remedy.is_empty() {
             diagnostic(b"hint: ");

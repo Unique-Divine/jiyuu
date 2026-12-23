@@ -11,14 +11,6 @@ pub(crate) fn mcp_result_is_error(result: Option<&[u8]>) -> bool {
         .is_some_and(|value| value["isError"].as_bool() == Some(true))
 }
 
-pub(crate) fn after_maintenance(status: i32, cancelled: bool) -> i32 {
-    if cancelled && status == OK {
-        FAILURE
-    } else {
-        status
-    }
-}
-
 fn threshold(value: Option<&str>, default: i128) -> i128 {
     value
         .filter(|value| value.len() < 64)

@@ -36,6 +36,7 @@ except ImportError:  # Windows reaches the explicit platform skip in main().
 
 RENDEZVOUS_KEY = "c888acc3ae367a1e"
 RENDEZVOUS_REQUEST_SIZE = 133
+FUTURE_PROTOCOL = 1000
 RENDEZVOUS_RESPONSE_SIZE = 798
 RENDEZVOUS_VERSION_CAP = 64
 RENDEZVOUS_BUILD_CAP = 65
@@ -295,7 +296,7 @@ def probe_future_generation_rendezvous(
 ):
     """Use only the permanent envelope; future detailed wire bytes never run."""
     request = (
-        struct.pack(">I", 1)
+        struct.pack(">I", FUTURE_PROTOCOL)
         + fixed_wire_text(requested_version, RENDEZVOUS_VERSION_CAP)
         + fixed_wire_text(requested_build, RENDEZVOUS_BUILD_CAP)
     )
@@ -321,7 +322,7 @@ def probe_future_generation_rendezvous(
         ">IIQQI", response, 0
     )
     check(connect_status == 2, "future generation was not rejected as a conflict")
-    check(hello_status == 2 and conflict_status == 2, "future version conflict reason was lost")
+    check(hello_status == 4 and conflict_status == 4, "protocol conflict reason was lost")
     check(client_id == 0 and process_id == 0, "rejected generation received an identity")
     check(
         decode_fixed_wire_text(response, 28, RENDEZVOUS_VERSION_CAP) == active_version,
@@ -340,10 +341,9 @@ def probe_future_generation_rendezvous(
         "future probe requested build mismatch",
     )
     expected_message = (
-        "CBM could not start because a conflicting CBM process is active "
-        "(version; active version {}, build {}; requested version {}, build {}). "
-        "Close all CBM sessions and commands, then retry."
-    ).format(active_version, active_build, requested_version, requested_build)
+        "this client (Mori {}, daemon protocol {}) cannot use the running daemon "
+        "(Mori {}, daemon protocol 1). Run `mori daemon stop`, then retry."
+    ).format(requested_version, FUTURE_PROTOCOL, active_version)
     check(
         decode_fixed_wire_text(response, 286, RENDEZVOUS_MESSAGE_CAP) == expected_message,
         "future probe explicit diagnostic mismatch",
@@ -659,7 +659,7 @@ def copy_different_build(binary, destination):
                 "--sign",
                 "-",
                 "--identifier",
-                "com.deusdata.cbm.daemon-smoke-conflict",
+                "com.deusdata.cbm.daemon-smoke-other-build",
                 str(destination),
             ],
             stdout=subprocess.PIPE,
@@ -670,13 +670,13 @@ def copy_different_build(binary, destination):
         )
         check(
             signed.returncode == 0,
-            "could not ad-hoc sign conflict binary: " + signed.stderr,
+            "could not ad-hoc sign the other build: " + signed.stderr,
         )
     else:
         # ELF permits trailing bytes, giving the fixture a different
         # exact build fingerprint while preserving executability.
         with destination.open("ab") as stream:
-            stream.write(b"\x00cbm-daemon-smoke-conflicting-build")
+            stream.write(b"\x00cbm-daemon-smoke-other-build")
 
 
 def run_legacy_uninstall_smoke(binary):
@@ -703,10 +703,6 @@ def run_legacy_uninstall_smoke(binary):
         locks = (
             (socket_path.with_suffix(".lock"), False),
             (socket_path.with_suffix(".lifetime.lock"), True),
-            (runtime_dir / "cbm-version-cohort-admission-v1.lock", True),
-            (runtime_dir / "cbm-version-cohort-lifetime-v1.lock", True),
-            (runtime_dir / "cbm-version-cohort-maintenance-v1.lock", True),
-            (runtime_dir / "cbm-version-cohort-daemon-v1.lock", True),
         )
         daemon_log = cache / "logs/cbm-daemon.log"
         activation_log = cache / "logs/activation-events.ndjson"
@@ -778,7 +774,9 @@ def run_legacy_uninstall_smoke(binary):
                 all("target_build" not in record for record in records),
                 "uninstall audit claimed a replacement target build",
             )
-            check(client.wait(timeout=15) >= 0, "uninstall killed the MCP client with a signal")
+            check(client.process.poll() is None, "uninstall ended the MCP client's session")
+            client.close_input()
+            check(client.wait(timeout=15) == 0, "MCP client did not close cleanly")
             wait_until(
                 lambda: process_gone_or_zombie(descendant_pid),
                 SHUTDOWN_TIMEOUT,
@@ -837,17 +835,9 @@ def main():
     socket_path = runtime_dir / ("cbm-" + RENDEZVOUS_KEY + ".sock")
     startup_lock = runtime_dir / ("cbm-" + RENDEZVOUS_KEY + ".lock")
     lifetime_lock = runtime_dir / ("cbm-" + RENDEZVOUS_KEY + ".lifetime.lock")
-    cohort_admission_lock = runtime_dir / "cbm-version-cohort-admission-v1.lock"
-    cohort_lifetime_lock = runtime_dir / "cbm-version-cohort-lifetime-v1.lock"
-    cohort_maintenance_lock = runtime_dir / "cbm-version-cohort-maintenance-v1.lock"
-    cohort_daemon_lock = runtime_dir / "cbm-version-cohort-daemon-v1.lock"
     coordination_locks = (
         (startup_lock, False),
         (lifetime_lock, True),
-        (cohort_admission_lock, True),
-        (cohort_lifetime_lock, True),
-        (cohort_maintenance_lock, True),
-        (cohort_daemon_lock, True),
     )
 
     coordination_before = [
@@ -1133,7 +1123,7 @@ def main():
             # A process must keep using the canonical cache root it admitted,
             # even if the original CBM_CACHE_DIR symlink is retargeted later.
             # Otherwise a daemon worker can silently move storage while the
-            # cohort still advertises the old root fingerprint.
+            # daemon still advertises the old root fingerprint.
             cache_alias.unlink()
             cache_alias.symlink_to(retargeted_cache, target_is_directory=True)
 
@@ -1249,7 +1239,7 @@ def main():
             )
             wait_until(
                 lambda: any(
-                    item.get("reason") == "version"
+                    item.get("reason") == "protocol_abi"
                     and item.get("requested_version") == future_version
                     and item.get("requested_build") == future_fingerprint
                     for item in json_events(conflict_log, "daemon.version_conflict")
@@ -1258,112 +1248,31 @@ def main():
                 "future-generation stable-envelope conflict log",
             )
 
-            conflict_binary = tmpdir / "codebase-memory-mcp-conflict"
-            copy_different_build(binary, conflict_binary)
-            requested_fingerprint = sha256_file(conflict_binary)
+            # Another build of the same protocol shares the daemon.
+            other_binary = tmpdir / "codebase-memory-mcp-other-build"
+            copy_different_build(binary, other_binary)
             check(
-                active_fingerprint != requested_fingerprint,
-                "conflict fixture hash did not change",
+                active_fingerprint != sha256_file(other_binary),
+                "other-build fixture hash did not change",
             )
-            expected_conflict = (
-                "CBM could not start because a conflicting CBM process is active "
-                "(build; active version {}, build {}; requested version {}, build {}). "
-                "Close all CBM sessions and commands, then retry."
-            ).format(
-                semantic_version,
-                active_fingerprint,
-                semantic_version,
-                requested_fingerprint,
-            )
-            conflicts_before_cli = len(
-                [
-                    item
-                    for item in json_events(conflict_log, "daemon.version_conflict")
-                    if item.get("reason") == "build"
-                    and item.get("requested_build") == requested_fingerprint
-                ]
-            )
-            conflict_cli_result = subprocess.run(
-                [str(conflict_binary), "cli", "--progress", "--json", "list_projects"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                timeout=15,
-                check=False,
-            )
-            check(
-                conflict_cli_result.returncode != 0,
-                "conflicting one-shot CLI unexpectedly ran beside the active daemon",
-            )
-            check(
-                "mori: " + expected_conflict
-                in conflict_cli_result.stderr,
-                "conflicting one-shot CLI did not emit the exact visible diagnostic: "
-                + repr(conflict_cli_result.stderr),
-            )
-            wait_until(
-                lambda: len(
-                    [
-                        item
-                        for item in json_events(conflict_log, "daemon.version_conflict")
-                        if item.get("reason") == "build"
-                        and item.get("requested_build") == requested_fingerprint
-                    ]
+            for arguments in (["cli", "--progress", "--json", "list_projects"], []):
+                shared = subprocess.run(
+                    [str(other_binary), *arguments],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    timeout=15,
+                    check=False,
                 )
-                > conflicts_before_cli,
-                10,
-                "one-shot CLI durable conflict log",
-            )
-            conflicts_before_mcp = len(
-                [
-                    item
-                    for item in json_events(conflict_log, "daemon.version_conflict")
-                    if item.get("reason") == "build"
-                    and item.get("requested_build") == requested_fingerprint
-                ]
-            )
-            conflict_result = subprocess.run(
-                [str(conflict_binary)],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                timeout=15,
-                check=False,
-            )
-            check(conflict_result.returncode != 0, "conflicting build unexpectedly connected")
-            check(
-                expected_conflict in conflict_result.stderr,
-                "conflicting build did not emit exact visible diagnostic: "
-                + repr(conflict_result.stderr),
-            )
-            wait_until(
-                lambda: len(
-                    [
-                        item
-                        for item in json_events(
-                            conflict_log, "daemon.version_conflict"
-                        )
-                        if item.get("reason") == "build"
-                        and item.get("requested_build") == requested_fingerprint
-                    ]
+                check(
+                    shared.returncode == 0,
+                    "another build could not use the active daemon: " + repr(shared.stderr),
                 )
-                > conflicts_before_mcp,
-                10,
-                "MCP durable conflict log increment",
-            )
-            conflict_records = json_events(conflict_log, "daemon.version_conflict")
             check(
-                any(
-                    item.get("reason") == "build"
-                    and item.get("active_build") == active_fingerprint
-                    and item.get("requested_build") == requested_fingerprint
-                    for item in conflict_records
-                ),
-                "conflict log did not bind the exact active/requested builds",
+                len(json_events(daemon_log, "daemon.start")) == 1,
+                "another build started a second daemon",
             )
             conflict_status = os.stat(conflict_log)
             check(conflict_status.st_uid == os.geteuid(), "conflict log has wrong owner")
@@ -1582,11 +1491,7 @@ def main():
                 "cancelled worker tree survived daemon shutdown",
             )
 
-            # Reverse the version-admission order: a one-shot CLI and its
-            # supervised worker own the exact-build cohort first. A different
-            # ordinary executable must fail before it can spawn/connect a
-            # daemon. Native activation is exercised separately below because
-            # it deliberately publishes maintenance and cancels this work.
+            # A one-shot CLI and its supervised worker run without a daemon.
             cli_first_pid_path = tmpdir / "cli-first-worker-descendant.pid"
             cli_first_lock_owner_path = (
                 tmpdir / "cli-first-worker-project-lock.pid"
@@ -1658,50 +1563,6 @@ def main():
                 "CLI-first operation did not retain the daemon-start transition",
             )
 
-            cli_first_conflicts_before = len(
-                [
-                    item
-                    for item in json_events(conflict_log, "daemon.version_conflict")
-                    if item.get("requested_build") == requested_fingerprint
-                ]
-            )
-            cli_first_conflict = subprocess.run(
-                [str(conflict_binary)],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                timeout=15,
-                check=False,
-            )
-            check(
-                cli_first_conflict.returncode != 0,
-                "conflicting MCP started while a different CLI build was active",
-            )
-            check(
-                "CBM could not start because a conflicting CBM process is active"
-                in cli_first_conflict.stderr,
-                "CLI-first conflict did not emit a visible diagnostic: "
-                + repr(cli_first_conflict.stderr),
-            )
-            check(
-                not socket_path.exists() and lock_status(lifetime_lock, True) == "free",
-                "rejected CLI-first conflict spawned a daemon generation",
-            )
-            wait_until(
-                lambda: len(
-                    [
-                        item
-                        for item in json_events(conflict_log, "daemon.version_conflict")
-                        if item.get("reason") == "build"
-                        and item.get("requested_build") == requested_fingerprint
-                    ]
-                )
-                > cli_first_conflicts_before,
-                10,
-                "CLI-first durable conflict log",
-            )
             # A same-build MCP session must still be able to start the shared
             # daemon while an unrelated one-shot CLI operation is active. The
             # daemon then stops with its final MCP session; the one-shot CLI
@@ -1948,10 +1809,9 @@ def main():
                 "CLI-first daemon-start transition to release",
             )
 
-            # Once the final participant exits, the cohort is crash-released
-            # and a different exact build may become the next generation.
+            # A different build may become the next generation.
             turnover = subprocess.run(
-                [str(conflict_binary), "cli", "--json", "list_projects"],
+                [str(other_binary), "cli", "--json", "list_projects"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1962,7 +1822,7 @@ def main():
             )
             check(
                 turnover.returncode == 0,
-                "exact-build cohort did not turn over after CLI exit: "
+                "another build could not run after the CLI exit: "
                 + turnover.stderr,
             )
             try:

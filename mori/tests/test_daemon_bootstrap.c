@@ -44,8 +44,6 @@ typedef struct {
 } bootstrap_endpoint_fixture_t;
 
 typedef struct {
-    atomic_int cohort_acquire_count;
-    atomic_int cohort_release_count;
     atomic_int lock_held;
     atomic_int spawn_count;
     atomic_int probe_count;
@@ -58,7 +56,6 @@ typedef struct {
     atomic_bool connect_after_reserved;
     atomic_bool connect_requires_unlocked;
     cbm_daemon_bootstrap_probe_status_t forced_probe;
-    cbm_version_cohort_status_t forced_cohort;
     char diagnostic[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
 } bootstrap_fake_ops_t;
 
@@ -77,8 +74,6 @@ static cbm_daemon_build_identity_t bootstrap_identity(const char *version, const
         .build_fingerprint = build,
         .cache_fingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
     };
     return identity;
 }
@@ -154,7 +149,7 @@ static cbm_daemon_bootstrap_probe_status_t bootstrap_fake_probe(
     }
     if (fake->forced_probe == CBM_DAEMON_BOOTSTRAP_PROBE_CONFLICT) {
         result_out->status = CBM_DAEMON_RUNTIME_CONNECT_CONFLICT;
-        result_out->hello_status = CBM_DAEMON_HELLO_BUILD_CONFLICT;
+        result_out->hello_status = CBM_DAEMON_HELLO_PROTOCOL_ABI_CONFLICT;
         snprintf(result_out->message, sizeof(result_out->message),
                  "CBM daemon could not start: conflicting versions");
         return fake->forced_probe;
@@ -174,35 +169,6 @@ static cbm_daemon_bootstrap_probe_status_t bootstrap_fake_probe(
         return CBM_DAEMON_BOOTSTRAP_PROBE_CONNECTED;
     }
     return CBM_DAEMON_BOOTSTRAP_PROBE_UNAVAILABLE;
-}
-
-static cbm_version_cohort_status_t bootstrap_fake_cohort_acquire(
-    void *opaque, const cbm_daemon_ipc_endpoint_t *endpoint,
-    const cbm_daemon_build_identity_t *identity, uint64_t deadline_ms,
-    cbm_daemon_bootstrap_cohort_t *cohort_out, cbm_daemon_conflict_t *conflict_out) {
-    (void)endpoint;
-    (void)deadline_ms;
-    bootstrap_fake_ops_t *fake = opaque;
-    atomic_fetch_add(&fake->cohort_acquire_count, 1);
-    *cohort_out = NULL;
-    memset(conflict_out, 0, sizeof(*conflict_out));
-    if (fake->forced_cohort == CBM_VERSION_COHORT_CONFLICT) {
-        cbm_daemon_build_identity_t active = bootstrap_identity("2.3.0", BOOTSTRAP_BUILD_A);
-        (void)cbm_daemon_hello_compare(&active, identity, conflict_out);
-        return fake->forced_cohort;
-    }
-    if (fake->forced_cohort != CBM_VERSION_COHORT_OK) {
-        return fake->forced_cohort;
-    }
-    *cohort_out = fake;
-    return CBM_VERSION_COHORT_OK;
-}
-
-static void bootstrap_fake_cohort_release(void *opaque, cbm_daemon_bootstrap_cohort_t cohort) {
-    bootstrap_fake_ops_t *fake = opaque;
-    if (cohort == fake) {
-        atomic_fetch_add(&fake->cohort_release_count, 1);
-    }
 }
 
 static int bootstrap_fake_lock(void *opaque, const cbm_daemon_ipc_endpoint_t *endpoint,
@@ -262,8 +228,6 @@ static void bootstrap_fake_diagnostic(void *opaque, const char *message) {
 static cbm_daemon_bootstrap_ops_t bootstrap_fake_callbacks(bootstrap_fake_ops_t *fake) {
     cbm_daemon_bootstrap_ops_t ops = {
         .context = fake,
-        .cohort_acquire = bootstrap_fake_cohort_acquire,
-        .cohort_release = bootstrap_fake_cohort_release,
         .probe = bootstrap_fake_probe,
         .startup_lock_try_acquire = bootstrap_fake_lock,
         .startup_lock_prepare_handoff = bootstrap_fake_handoff,
@@ -542,41 +506,9 @@ TEST(daemon_bootstrap_stateless_roles_bypass_every_daemon_operation) {
     ASSERT_EQ(cbm_daemon_bootstrap_execute_with_ops(&config, &ops, &result),
               CBM_DAEMON_BOOTSTRAP_BYPASSED);
     ASSERT_EQ(result.status, CBM_DAEMON_BOOTSTRAP_BYPASSED);
-    ASSERT_EQ(atomic_load(&fake.cohort_acquire_count), 0);
     ASSERT_EQ(atomic_load(&fake.probe_count), 0);
     ASSERT_EQ(atomic_load(&fake.spawn_count), 0);
     ASSERT_EQ(atomic_load(&fake.diagnostic_count), 0);
-    PASS();
-}
-
-TEST(daemon_bootstrap_cohort_conflict_is_visible_before_probe_or_spawn) {
-    bootstrap_endpoint_fixture_t fixture;
-    ASSERT_TRUE(bootstrap_endpoint_fixture_start(&fixture, "cohort-conflict"));
-    bootstrap_fake_ops_t fake = {0};
-    fake.forced_cohort = CBM_VERSION_COHORT_CONFLICT;
-    cbm_daemon_bootstrap_ops_t ops = bootstrap_fake_callbacks(&fake);
-    cbm_daemon_build_identity_t identity = bootstrap_identity("2.4.0", BOOTSTRAP_BUILD_B);
-    cbm_daemon_bootstrap_config_t config = {
-        .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
-        .endpoint = fixture.endpoint,
-        .identity = &identity,
-        .executable_path = "/tmp/cbm",
-        .connect_timeout_ms = 50,
-        .startup_timeout_ms = BOOTSTRAP_TEST_TIMEOUT_MS,
-    };
-    cbm_daemon_bootstrap_result_t result;
-    ASSERT_EQ(cbm_daemon_bootstrap_execute_with_ops(&config, &ops, &result),
-              CBM_DAEMON_BOOTSTRAP_CONFLICT);
-    ASSERT_EQ(result.status, CBM_DAEMON_BOOTSTRAP_CONFLICT);
-    ASSERT_EQ(atomic_load(&fake.cohort_acquire_count), 1);
-    ASSERT_EQ(atomic_load(&fake.cohort_release_count), 0);
-    ASSERT_EQ(atomic_load(&fake.probe_count), 0);
-    ASSERT_EQ(atomic_load(&fake.lock_attempt_count), 0);
-    ASSERT_EQ(atomic_load(&fake.spawn_count), 0);
-    ASSERT_EQ(atomic_load(&fake.diagnostic_count), 1);
-    ASSERT_NOT_NULL(strstr(fake.diagnostic, "conflicting CBM process is active"));
-    ASSERT_NOT_NULL(strstr(fake.diagnostic, "Close all CBM sessions and commands"));
-    bootstrap_endpoint_fixture_finish(&fixture);
     PASS();
 }
 
@@ -1087,7 +1019,7 @@ static bool bootstrap_refusing_spawn(void *opaque, const cbm_daemon_bootstrap_la
 }
 
 /* Every failed wait names its cause once, in the result and the diagnostic,
- * and gives back the startup lock and the cohort. */
+ * and gives back the startup lock. */
 TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
     static const struct {
         cbm_daemon_bootstrap_probe_status_t probe;
@@ -1108,9 +1040,7 @@ TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
          "CBM daemon endpoint is held by pid 4242 but that process answered no rendezvous within "
          "20 ms; the daemon runtime is likely dead — stop that process, then retry"},
         {CBM_DAEMON_BOOTSTRAP_PROBE_CONFLICT, 0, CBM_DAEMON_BOOTSTRAP_CONFLICT, 0,
-         "CBM could not start because a conflicting CBM process is active; close all CBM sessions "
-         "and commands, then retry. If a permanent daemon from another build is running, `mori "
-         "daemon stop` retires it"},
+         "the running daemon cannot serve this client. Run `mori daemon stop`, then retry"},
     };
     bootstrap_endpoint_fixture_t fixture;
     ASSERT_TRUE(bootstrap_endpoint_fixture_start(&fixture, "wait-causes"));
@@ -1119,7 +1049,7 @@ TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
         .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
         .endpoint = fixture.endpoint,
         .identity = &identity,
-        .executable_path = "/tmp/cbm",
+        .executable_path = "/bin/sh",
         .connect_timeout_ms = 1,
         .startup_timeout_ms = BOOTSTRAP_TEST_SHORT_TIMEOUT_MS,
     };
@@ -1139,7 +1069,6 @@ TEST(daemon_bootstrap_failed_waits_report_exact_causes) {
         ASSERT_EQ(atomic_load(&steady.fake.diagnostic_count), 1);
         ASSERT_EQ(atomic_load(&steady.fake.spawn_count), cases[i].spawns);
         ASSERT_EQ(atomic_load(&steady.fake.lock_held), 0);
-        ASSERT_EQ(atomic_load(&steady.fake.cohort_release_count), 1);
     }
     bootstrap_endpoint_fixture_finish(&fixture);
     PASS();
@@ -1435,7 +1364,6 @@ SUITE(daemon_bootstrap) {
     RUN_TEST(daemon_bootstrap_daemon_ctl_token_routes_after_cli);
     RUN_TEST(daemon_bootstrap_permanent_launch_spec_is_exact);
     RUN_TEST(daemon_bootstrap_stateless_roles_bypass_every_daemon_operation);
-    RUN_TEST(daemon_bootstrap_cohort_conflict_is_visible_before_probe_or_spawn);
     RUN_TEST(daemon_bootstrap_existing_exact_daemon_connects_without_spawn);
     RUN_TEST(daemon_bootstrap_conflict_is_visible_and_never_spawns);
     RUN_TEST(daemon_bootstrap_terminal_generation_that_never_exits_is_not_replaced);

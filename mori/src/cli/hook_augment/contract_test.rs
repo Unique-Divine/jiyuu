@@ -52,11 +52,11 @@ fn admission_notice(reason: c_int, dialect: Option<&CStr>) -> Option<&str> {
 fn conflict_emits_stdout_notice_issue1388() {
     // cbm_hook_admission_t in cli/cli.h.
     const DAEMON_ABSENT: c_int = 0;
-    const BUILD_CONFLICT: c_int = 1;
+    const DAEMON_CONFLICT: c_int = 1;
 
-    let conflict = admission_notice(BUILD_CONFLICT, None).unwrap();
+    let conflict = admission_notice(DAEMON_CONFLICT, None).unwrap();
     assert!(conflict.contains("systemMessage"));
-    assert!(conflict.contains("different build"));
+    assert!(conflict.contains("cannot serve this binary"));
     // A conflicted daemon must be stopped, not started.
     assert!(conflict.contains("daemon stop"));
 
@@ -66,7 +66,7 @@ fn conflict_emits_stdout_notice_issue1388() {
     assert!(!conflict.contains("no CBM daemon is running"));
 
     // Other dialects do not consume a bare stdout JSON object.
-    assert_eq!(admission_notice(BUILD_CONFLICT, Some(c"codex")), None);
+    assert_eq!(admission_notice(DAEMON_CONFLICT, Some(c"codex")), None);
     assert_eq!(admission_notice(DAEMON_ABSENT, Some(c"codex")), None);
 }
 

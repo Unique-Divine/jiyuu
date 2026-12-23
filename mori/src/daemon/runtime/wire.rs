@@ -2,7 +2,8 @@
 //! fields are NUL-terminated and zero-padded.
 //!
 //! The rendezvous, activation, status and stop layouts are frozen: binaries of
-//! different builds exchange them.
+//! different builds exchange them. A change to the others may need a higher
+//! `daemon_service::PROTOCOL_VERSION`.
 
 use std::fmt::Write as _;
 
@@ -32,7 +33,9 @@ pub mod application {
     pub const CANCELLED: u32 = 6;
 }
 
-const RENDEZVOUS_ABI: u32 = 1;
+/// The first field of an activation request and answer, which must reach a
+/// daemon of any protocol version.
+pub const RENDEZVOUS_ABI: u32 = 1;
 pub const VERSION_CAP: usize = 64;
 pub const BUILD_CAP: usize = 65;
 pub const MESSAGE_CAP: usize = 512;
@@ -96,6 +99,7 @@ fn checked_field<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
 }
 
 pub fn encode_hello_request(
+    protocol: u32,
     version: &[u8],
     build: &[u8],
 ) -> Option<[u8; HELLO_REQUEST_SIZE]> {
@@ -103,21 +107,22 @@ pub fn encode_hello_request(
         return None;
     }
     let mut out = [0; HELLO_REQUEST_SIZE];
-    put(&mut out, 0, &RENDEZVOUS_ABI.to_be_bytes());
+    put(&mut out, 0, &protocol.to_be_bytes());
     put(&mut out, 4, &text_field::<VERSION_CAP>(version)?);
     put(&mut out, 68, &text_field::<BUILD_CAP>(build)?);
     Some(out)
 }
 
-pub fn decode_hello_request(payload: &[u8]) -> Option<(Version, Build)> {
-    if payload.len() != HELLO_REQUEST_SIZE
-        || get_u32(payload, 0)? != RENDEZVOUS_ABI
-    {
+/// A well-formed request decodes whatever protocol it names, so the daemon can
+/// answer a client that speaks another one.
+pub fn decode_hello_request(payload: &[u8]) -> Option<(u32, Version, Build)> {
+    if payload.len() != HELLO_REQUEST_SIZE {
         return None;
     }
+    let protocol = get_u32(payload, 0)?;
     let version = checked_field::<VERSION_CAP>(payload, 4)?;
     let build = checked_field::<BUILD_CAP>(payload, 68)?;
-    (version[0] != 0 && build[0] != 0).then_some((version, build))
+    (version[0] != 0 && build[0] != 0).then_some((protocol, version, build))
 }
 
 /// The HELLO answer. Every text field may be empty.
@@ -209,8 +214,8 @@ pub fn decode_activation_request(
     payload: &[u8],
 ) -> Option<(Activation, Version, Build)> {
     let action = Activation::from_wire(get_u32(payload, 0)?)?;
-    let (version, build) = decode_hello_request(payload.get(4..)?)?;
-    Some((action, version, build))
+    let (abi, version, build) = decode_hello_request(payload.get(4..)?)?;
+    (abi == RENDEZVOUS_ABI).then_some((action, version, build))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

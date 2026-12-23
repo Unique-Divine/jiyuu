@@ -13,11 +13,7 @@ internal/cbm/macro_table.c	1
 internal/cbm/sqlite_writer.c	74
 src/cypher/cypher.c	125
 src/daemon/application.c	107
-src/daemon/daemon.c	31
 src/daemon/ipc.c	146
-src/daemon/runtime.c	2
-src/daemon/service.c	6
-src/daemon/version_cohort.c	9
 src/discover/discover.c	31
 src/discover/gitignore.c	12
 src/discover/userconfig.c	15

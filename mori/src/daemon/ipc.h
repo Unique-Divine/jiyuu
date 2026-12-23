@@ -207,7 +207,7 @@ int cbm_daemon_ipc_stale_generation_cleanup(const cbm_daemon_ipc_endpoint_t *end
                                             const cbm_daemon_ipc_startup_lock_t *startup_lock);
 
 /* Migration-only observation of transport/startup primitives used by builds
- * that predate version-cohort coordination. This never connects to the old
+ * older than the startup-v2 and participant locks. This never connects to the old
  * endpoint and never claims a legacy primitive as ownership authority.
  * Returns 1 when a legacy generation is present or starting, 0 when absent,
  * and -1 when ownership/safety cannot be proven. */
@@ -289,7 +289,7 @@ int cbm_daemon_ipc_participant_guard_touch(const cbm_daemon_ipc_endpoint_t *endp
  * frozen-legacy SH. After the transition-aware presence check,
  * begin_work commits the decision by releasing startup-v2 while keeping the
  * participant claim through local work. Multiple local participants and a
- * same-build modern daemon may then overlap, while a pre-cohort startup stays
+ * current daemon may then overlap, while a legacy startup stays
  * excluded. POSIX sealing also removes only a provably current-generation
  * crash-left socket identity. Tri-state operations return 1 on success, 0
  * when another transition or legacy/unknown generation won, and -1 on an

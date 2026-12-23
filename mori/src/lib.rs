@@ -353,6 +353,9 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/coordinator.rs"]
+mod coordinator;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/bootstrap/mod.rs"]
 mod daemon_bootstrap;
@@ -362,6 +365,9 @@ mod daemon_host;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/host/named_watch.rs"]
 mod daemon_host_named_watch;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/service/mod.rs"]
+mod daemon_service;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
