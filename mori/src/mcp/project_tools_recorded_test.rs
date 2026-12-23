@@ -111,6 +111,9 @@ struct Scenario {
     /// The cache directory refuses changes during the calls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     readonly: bool,
+    /// What `adr.md` of the project "legacy" is a link to during the calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adr_link: Option<String>,
     steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     events: Vec<String>,
@@ -565,6 +568,15 @@ fn run(dir: &Path, index: usize, app: &str, mut next: Scenario) -> Scenario {
         Cache::Unindexed => ("empty", Some(c"missing")),
     };
     copy(&dir.join(source), &cache);
+    let adr = dir.join("legacy/.codebase-memory/adr.md");
+    let aside = dir.join("adr.md");
+    if let Some(target) = &next.adr_link {
+        fs::rename(&adr, &aside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &adr).unwrap();
+        #[cfg(not(unix))]
+        let _ = target;
+    }
     let native = |text: &Option<String>| {
         text.as_deref().map(|text| CString::new(text).unwrap())
     };
@@ -635,6 +647,11 @@ fn run(dir: &Path, index: usize, app: &str, mut next: Scenario) -> Scenario {
         cbm_store_close(watched);
     }
     set_readonly(&cache, false);
+    if next.adr_link.is_some() {
+        #[cfg(unix)]
+        fs::remove_file(&adr).unwrap();
+        fs::rename(&aside, &adr).unwrap();
+    }
     next.state.extend(state(&cache));
     fs::remove_dir_all(&cache).unwrap();
     next
@@ -714,6 +731,16 @@ fn delete_waits_for_a_running_pipeline(dir: &Path) {
 fn responses_match_the_recorded_c_responses() {
     if let Some(dir) = env::var_os(CHILD) {
         let dir = PathBuf::from(dir);
+        // A read of /dev/zero without a bound fails here, not on the machine.
+        #[cfg(target_os = "linux")]
+        // SAFETY: The call only reads the limit.
+        unsafe {
+            let limit = libc::rlimit {
+                rlim_cur: 4 << 30,
+                rlim_max: 4 << 30,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limit), 0);
+        }
         thread::Builder::new()
             .stack_size(REQUEST_STACK)
             .spawn(move || {

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::ffi_output::{c_str, rows};
 use crate::project_response::text;
-use crate::request::project::read_file;
+use crate::request::project::read_regular_text;
 use crate::request::{
     Arguments, Reply, Request, Store, native, optional, serve, string, to_json,
 };
@@ -218,10 +218,7 @@ fn legacy_file(store: &Store<'_>, project: &CStr) -> Option<CString> {
     };
     path.extend(b"/.codebase-memory/adr.md");
     let path = CString::new(path).expect("a C string has no NUL");
-    let mut content = Vec::new();
-    if !read_file(&path, c"r", |chunk| content.extend_from_slice(chunk)) {
-        return None;
-    }
+    let mut content = read_regular_text(&path)?;
     content.truncate(
         content
             .iter()

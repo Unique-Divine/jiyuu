@@ -206,14 +206,13 @@ pub(crate) fn lease_refused() -> Reply {
 }
 
 /// Read a file through C, which maps long Windows paths. Returns whether the
-/// chunks are the whole file. Mode "r" translates line ends on Windows.
-pub(crate) fn read_file(
-    path: &CStr,
-    mode: &CStr,
-    mut chunk: impl FnMut(&[u8]),
-) -> bool {
+/// chunks are the whole file.
+///
+/// The read ends where the file does, and a device has no end. Check that the
+/// path is an indexed file inside the project first.
+pub(crate) fn read_file(path: &CStr, mut chunk: impl FnMut(&[u8])) -> bool {
     // SAFETY: Both strings are terminated.
-    let file = unsafe { cbm_fopen(c_str(path), c_str(mode)) };
+    let file = unsafe { cbm_fopen(c_str(path), c"rb".as_ptr()) };
     if file.is_null() {
         return false;
     }
@@ -233,6 +232,51 @@ pub(crate) fn read_file(
         let valid = libc::ferror(file) == 0;
         libc::fclose(file) == 0 && valid
     }
+}
+
+/// The text of a regular file, up to the size it has when it is opened. `None`
+/// when that is zero, as it is for devices and files in `/proc`.
+///
+/// Like C, this keeps what it read before an error.
+pub(crate) fn read_regular_text(path: &CStr) -> Option<Vec<u8>> {
+    // SAFETY: Both strings are terminated. This function owns the open file and
+    // closes it once.
+    unsafe {
+        let file = cbm_fopen(c_str(path), c"r".as_ptr());
+        if file.is_null() {
+            return None;
+        }
+        let text = regular_size(file).and_then(|size| {
+            let mut text = Vec::<u8>::new();
+            text.try_reserve_exact(size).ok()?;
+            let read = libc::fread(text.as_mut_ptr().cast(), 1, size, file);
+            text.set_len(read);
+            Some(text)
+        });
+        libc::fclose(file);
+        text
+    }
+}
+
+/// The size of an open regular file that is not empty.
+///
+/// # Safety
+/// The file must be open.
+unsafe fn regular_size(file: *mut libc::FILE) -> Option<usize> {
+    // SAFETY: Zero is a valid record, which fstat fills for the open file.
+    let info = unsafe {
+        let mut info: libc::stat = std::mem::zeroed();
+        if libc::fstat(libc::fileno(file), &raw mut info) != 0 {
+            return None;
+        }
+        info
+    };
+    // The width of both values differs by platform.
+    let kind = i64::from(info.st_mode) & i64::from(libc::S_IFMT);
+    if kind != i64::from(libc::S_IFREG) {
+        return None;
+    }
+    usize::try_from(info.st_size).ok().filter(|&size| size > 0)
 }
 
 /// Log a line with two pairs of a key and a value.

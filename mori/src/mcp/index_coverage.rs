@@ -443,7 +443,7 @@ impl Freshness {
         if capture || recorded.is_some() {
             let mut captured = Vec::new();
             let mut sha = Sha256::new();
-            let complete = read_file(&absolute, c"rb", |chunk| {
+            let complete = read_file(&absolute, |chunk| {
                 sha.update(chunk);
                 if capture {
                     captured.extend_from_slice(chunk);
