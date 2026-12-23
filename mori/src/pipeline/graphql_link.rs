@@ -67,12 +67,14 @@ pub(crate) fn find_handler(
 ) -> Result<(i64, bool)> {
     // Bind SQLite TEXT without validating or rewriting its bytes.
     let qn = ToSqlOutput::Borrowed(ValueRef::Text(route_qn.to_bytes()));
-    let id: Option<i64> = db.query_row(
-        "SELECT id FROM nodes WHERE project IN (SELECT name FROM projects)
+    let id: Option<i64> = db
+        .query_row(
+            "SELECT id FROM nodes WHERE project IN (SELECT name FROM projects)
          AND qualified_name = ?1 AND label = 'Route' LIMIT 1",
-        (&qn,),
-        |row| row.get(0),
-    ).optional()?;
+            (&qn,),
+            |row| row.get(0),
+        )
+        .optional()?;
     let Some(id) = id.filter(|&id| id != 0) else {
         return Ok((0, false));
     };
