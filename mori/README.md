@@ -453,9 +453,12 @@ failed indexes register no watch. `index_status` reports the watch in its
 `watch` object.
 
 After a successful cross-repo link run, the watcher reuses the project's
-target selection when it reindexes. The caller's `index_status` reports
-`cross_repo.status` as `stale` when a provider changes or disappears, or
-when the stored link run predates provider generation tracking. Run
+target selection when it reindexes. It publishes the new index with the
+links of the previous one, then links again. A provider that cannot be
+matched does not hold back the index. The caller's `index_status` reports
+`cross_repo.status` as `stale` until that link run finishes, when a provider
+changes or disappears, or when the stored link run predates provider
+generation tracking. Run
 cross-repo linking again to refresh those links. The field
 `cross_repo.reverse_pending` indicates that the daemon still needs to
 update the target graphs' references to this caller.
@@ -817,8 +820,9 @@ echo '{"repo_path":"/path/to/client-repo","mode":"cross-repo-intelligence","targ
   project's earlier links, so a client that calls two servers lists both in
   `target_projects`.
 - **Name the target** when two servers share field or route names.
-  `["*"]` works when names are unique across projects; it skips indexes too
-  old to link and lists them under `skipped_projects`.
+  `["*"]` works when names are unique across projects; it skips indexes that
+  are too old to link or whose folder is gone, and lists them under
+  `skipped_projects`.
 - **Check the result.** `index_status` reports `cross_repo.status` as
   `never_run` before the first link run and `ran` after a link run. It also
   reports the targets, outcome, and edge count. A client reindex recomputes
