@@ -6557,7 +6557,10 @@ int cbm_store_get_dependent_files(cbm_store_t *s, const char *project,
          * decline on a "dependent" no discovery can ever produce. */
         ") AND src.file_path <> '' AND src.file_path IS NOT NULL"
         " AND src.label NOT IN ('Folder','Project')"
-        " AND e.type NOT IN ('CONTAINS_FILE','CONTAINS_FOLDER')"};
+        " AND e.type NOT IN ('CONTAINS_FILE','CONTAINS_FOLDER')"
+        /* Every repair makes the edges of the env join again (envjoin.rs). */
+        " AND NOT (e.type = 'CONFIGURES' AND"
+        " instr(e.properties, '\"strategy\":\"env_read\"') > 0)"};
     return file_query(s, parts, 2, "dependent_files prepare", project, target_files, target_count,
                       out, out_count);
 }
