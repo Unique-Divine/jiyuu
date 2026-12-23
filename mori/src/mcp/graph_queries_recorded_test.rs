@@ -284,7 +284,13 @@ fn replay(dir: &Path) -> Vec<Call> {
 #[test]
 fn responses_match_the_recorded_c_responses() {
     if let Some(dir) = env::var_os(CHILD) {
-        let calls = replay(Path::new(&dir));
+        // A request thread of the daemon has this much stack.
+        let calls = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || replay(Path::new(&dir)))
+            .unwrap()
+            .join()
+            .unwrap();
         assert!(!calls.is_empty());
         if env::var_os(RECORD).is_some() {
             let lines: String = calls

@@ -859,3 +859,31 @@ extern "C" fn cbm_mcp_render_semantic_paging_for_testing(
     // SAFETY: C copies the terminated string with malloc.
     unsafe { libc::strdup(crate::ffi_output::c_str(&text)) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_lists_fit_the_stack_of_a_request_thread() {
+        let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let json = format!(
+            r#"{{"fields":["a",{nested},"qn","fp"],
+                "semantic_query":["a",{nested}]}}"#
+        );
+        let json = CString::new(json).unwrap();
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let arguments = Arguments::parse(&json).ok().unwrap();
+                let (names, core_requested) = field_names(&arguments);
+                assert_eq!(names, [c"a".to_owned()]);
+                assert!(core_requested);
+                let keywords = arguments.get("semantic_query").unwrap();
+                assert_eq!(parse_keywords(keywords), None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
