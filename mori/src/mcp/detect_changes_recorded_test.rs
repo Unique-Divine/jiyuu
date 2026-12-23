@@ -9,6 +9,7 @@
 //! Git repositories with fixed commits and time stamps. The cursors in the
 //! responses are therefore the same in every run.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
 use std::fmt::Write as _;
@@ -16,7 +17,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, ptr, thread};
 
 use rusqlite::Connection;
@@ -117,12 +118,15 @@ fn create_graph(path: &Path, sql: &str) {
     }
 }
 
-struct Repo(PathBuf);
+/// A repository, and the modification time of the next file. Git compares
+/// times in seconds: without a new time, it takes a file of the same size for
+/// unchanged.
+struct Repo(PathBuf, Cell<u64>);
 
 impl Repo {
     fn new(path: PathBuf, branch: &str) -> Self {
         fs::create_dir_all(&path).unwrap();
-        let repo = Self(path);
+        let repo = Self(path, Cell::new(WRITTEN));
         repo.git(&["init", "-q", "--template=", "-b", branch]);
         repo
     }
@@ -141,7 +145,9 @@ impl Repo {
     }
 
     fn write(&self, path: impl AsRef<OsStr>, text: impl AsRef<[u8]>) {
-        write(&self.0.join(path.as_ref()), text.as_ref());
+        let time = UNIX_EPOCH + Duration::from_secs(self.1.get());
+        self.1.set(self.1.get() + 1);
+        write(&self.0.join(path.as_ref()), text.as_ref(), time);
     }
 
     fn commit(&self, message: &str) {
@@ -150,14 +156,14 @@ impl Repo {
     }
 }
 
-fn write(path: &Path, text: &[u8]) {
+fn write(path: &Path, text: &[u8], time: SystemTime) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
     fs::File::options()
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_secs(WRITTEN))
+        .set_modified(time)
         .unwrap();
 }
 
@@ -215,7 +221,6 @@ fn write_app(dir: &Path) {
     app.write("docs/with space.md", "# Notes\n\nnew text\n");
     app.write("binary.dat", b"\0\x01\x03");
     app.git(&["mv", "api/old_name.go", "api/new_name.go"]);
-    app.write("api/new_name.go", go(&[("Legacy", "Close()")]));
     fs::remove_file(dir.join("app/api/removed.go")).unwrap();
     app.write("new/deep/util.py", "def util():\n    return größe()\n");
     app.write("new/line\nbreak.py", "def broken():\n    pass\n");
@@ -472,12 +477,13 @@ fn replay(dir: &Path, shard: usize, shards: usize) -> Vec<Call> {
             let edited = next.edit.as_ref().map(|(path, text)| {
                 let path = dir.join(path);
                 let before = fs::read(&path).unwrap();
-                write(&path, text.as_bytes());
-                (path, before)
+                let time = fs::metadata(&path).unwrap().modified().unwrap();
+                write(&path, text.as_bytes(), time);
+                (path, before, time)
             });
             let result = run(&next, dir, &mut cursors);
-            if let Some((path, before)) = edited {
-                write(&path, &before);
+            if let Some((path, before, time)) = edited {
+                write(&path, &before, time);
             }
             let logs = fs::read_dir(cache.join("logs"));
             let left = logs.map_or(0, Iterator::count);
