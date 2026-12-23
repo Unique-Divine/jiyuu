@@ -17,10 +17,10 @@ use crate::ffi_output::{self, c_str};
 use crate::snippet_window::response::JsonFormatter;
 
 /// A string allocated by C and released with `free`.
-struct Owned(*mut c_char);
+pub(crate) struct Owned(pub(crate) *mut c_char);
 
 impl Owned {
-    fn text(&self) -> Option<CString> {
+    pub(crate) fn text(&self) -> Option<CString> {
         // SAFETY: C returns a terminated string or NULL.
         unsafe { optional(self.0) }.map(CStr::to_owned)
     }
@@ -201,6 +201,17 @@ impl<'de> Deserialize<'de> for Arguments<'de> {
         }
         json.deserialize_map(Members)
     }
+}
+
+/// A document that yyjson accepts.
+pub(crate) fn document(json: &CStr) -> Option<&RawValue> {
+    let value: &RawValue = serde_json::from_slice(json.to_bytes()).ok()?;
+    scalars_decode(value.get()).then_some(value)
+}
+
+/// The items of a JSON array.
+pub(crate) fn elements(value: &RawValue) -> Option<Vec<&RawValue>> {
+    serde_json::from_str(value.get()).ok()
 }
 
 pub(crate) fn string(value: &RawValue) -> Option<String> {

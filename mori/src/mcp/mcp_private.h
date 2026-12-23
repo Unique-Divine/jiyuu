@@ -335,14 +335,12 @@ const char *cbm_mcp_coverage_path_freshness_capture(cbm_store_t *store, const ch
                                                     bool *outside, bool *content_verified,
                                                     cbm_sb_t *captured, bool *captured_ok);
 
-/* ── mcp_trace_tools.c ── */
+/* ── trace_tools/ and snippet_window/ (Rust) ── */
 
 int cbm_mcp_tree_hop_cmp_qn(const void *pa, const void *pb);
 int cbm_mcp_clamp_depth(int depth, const char *tool);
-char *cbm_mcp_handle_trace_call_path(cbm_mcp_server_t *srv, const char *args);
 size_t cbm_mcp_utf8_sequence_len(const unsigned char *p, const unsigned char *end);
 char *cbm_mcp_sanitize_utf8_lossy(const char *s);
-char *cbm_mcp_handle_get_code_snippet(cbm_mcp_server_t *srv, const char *args);
 
 /* ── search_code_request/scan.rs ── */
 

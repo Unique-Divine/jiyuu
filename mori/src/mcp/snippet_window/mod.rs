@@ -2,6 +2,10 @@
 
 use std::ffi::c_int;
 
+#[cfg(feature = "native-engine-abi")]
+mod candidates;
+#[cfg(feature = "native-engine-abi")]
+mod request;
 #[cfg(any(feature = "native-engine-abi", test))]
 pub(crate) mod response;
 mod source;
@@ -10,10 +14,7 @@ const DEFAULT_LINES: c_int = 50;
 const MAX_LINES: c_int = 500;
 const OUTLINE_THRESHOLD: c_int = 200;
 
-// The request and result match the C structs in mcp/mcp.h. The planner does
-// not receive the path, source bytes, store, or response document.
-#[repr(C)]
-pub(crate) struct Request {
+struct WindowRequest {
     node_start: c_int,
     node_end: c_int,
     requested_start: c_int,
@@ -24,7 +25,6 @@ pub(crate) struct Request {
     container: bool,
 }
 
-#[repr(C)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     original_start: c_int,
@@ -36,7 +36,7 @@ pub(crate) struct Window {
     clipped: bool,
 }
 
-fn plan(request: &Request) -> Window {
+fn plan(request: &WindowRequest) -> Window {
     let original_start = request.node_start.max(1);
     let original_end = if request.node_end >= original_start {
         request.node_end
@@ -77,22 +77,12 @@ fn plan(request: &Request) -> Window {
     }
 }
 
-/// # Safety
-/// The caller must provide a readable, initialized request for this call.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_snippet_plan(
-    request: *const Request,
-) -> Window {
-    // SAFETY: The caller borrows one initialized request for the call.
-    plan(unsafe { &*request })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn request() -> Request {
-        Request {
+    fn request() -> WindowRequest {
+        WindowRequest {
             node_start: 1,
             node_end: 603,
             requested_start: 0,

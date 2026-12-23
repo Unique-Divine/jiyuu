@@ -8,6 +8,7 @@
 // operations
 
 #include "mcp/mcp_private.h"
+#include "mcp/trace_abi.h"
 
 /* ── Constants ────────────────────────────────────────────────── */
 
@@ -2217,6 +2218,12 @@ void cbm_mcp_server_set_snippet_capture_test_hook(cbm_mcp_server_t *srv,
     srv->snippet_capture_test_context = context;
 }
 
+void cbm_mcp_run_snippet_capture_test_hook(cbm_mcp_server_t *srv, const char *rel_path) {
+    if (srv->snippet_capture_test_hook) {
+        srv->snippet_capture_test_hook(srv->snippet_capture_test_context, rel_path);
+    }
+}
+
 void cbm_mcp_server_set_project_scan_test_hook(cbm_mcp_server_t *srv,
                                                cbm_mcp_project_scan_test_hook_fn hook,
                                                void *context) {
@@ -3637,7 +3644,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_rust_mcp_delete_project(srv, args_json);
     }
     if (strcmp(tool_name, "trace_path") == 0 || strcmp(tool_name, "trace_call_path") == 0) {
-        return cbm_mcp_handle_trace_call_path(srv, args_json);
+        return cbm_rust_mcp_trace_path(srv, args_json);
     }
     if (strcmp(tool_name, "get_architecture") == 0) {
         return cbm_rust_mcp_get_architecture(srv, args_json);
@@ -3648,7 +3655,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_mcp_handle_index_repository(srv, args_json);
     }
     if (strcmp(tool_name, "get_code_snippet") == 0) {
-        return cbm_mcp_handle_get_code_snippet(srv, args_json);
+        return cbm_rust_mcp_get_code_snippet(srv, args_json);
     }
     if (strcmp(tool_name, "get_file_outline") == 0) {
         return cbm_rust_mcp_get_file_outline(srv, args_json);

@@ -146,6 +146,9 @@ pub(super) enum Fallback {
     RunnerReached = 15,
 }
 
+// Other modules declare some of these with their own names for the same C
+// types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub fn te_oom(context: *mut Context) -> bool;
     pub fn te_fallback(

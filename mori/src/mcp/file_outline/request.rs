@@ -333,6 +333,22 @@ const _: () = {
     assert!(offset_of!(TreeBuffer, oom) == 24);
 };
 
+impl TreeBuffer {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        if self.data.is_null() {
+            return &[];
+        }
+        // SAFETY: The emitter wrote `len` bytes into the live allocation.
+        unsafe { slice::from_raw_parts(self.data.cast(), self.len) }
+    }
+
+    /// The text so far, or `None` when memory ran out.
+    pub(crate) fn text(&self) -> Option<&CStr> {
+        // SAFETY: The emitter terminates the text after every append.
+        (!self.oom).then(|| unsafe { optional_text(self.data) }.unwrap_or(c""))
+    }
+}
+
 impl Drop for TreeBuffer {
     fn drop(&mut self) {
         // SAFETY: The compact emitter owns the allocation.
