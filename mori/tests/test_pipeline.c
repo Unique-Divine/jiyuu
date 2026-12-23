@@ -38539,6 +38539,17 @@ TEST(pipeline_new_files_repair) {
         {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\nfn main() {\n    late::late_rs();\n}\n"},
         {"c/main.c", "#include \"late.h\"\n\nint main(void) {\n  return late_c(1);\n}\n"},
         {"sh/run.sh", "#!/bin/sh\n. ./late.sh\nlate_sh\n"},
+        /* A field and a method with one name, and a trait of another file. */
+        {"rs/src/argument.rs", "pub struct Launch {\n    options: Vec<String>,\n}\n\n"
+                               "impl Launch {\n    pub fn options(&self) -> &[String] {\n"
+                               "        &self.options\n    }\n}\n"},
+        {"rs/src/strict_test.rs", "#[test]\nfn strict() {\n    options();\n}\n\n"
+                                  "fn options() -> u32 {\n    1\n}\n"},
+        {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
+        {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
+                                "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
+                                "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
+                                "        check(&strings(options), None);\n    }\n}\n"},
     };
     enum {
         REPAIR = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
@@ -38614,6 +38625,14 @@ TEST(pipeline_new_files_repair) {
                             "func (s Square) Area() int { return s.side * s.side }\n"},
           {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\n// Its trait is in late.rs.\n"
                              "fn main() {\n    late::late_rs();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited users of a shared name and of a trait",
+         {{"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
+                                  "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
+                                  "// One more line.\n"
+                                  "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
+                                  "        check(&strings(options), None);\n    }\n}\n"}},
          NULL,
          REPAIR},
         {"edited caller of a folder index",

@@ -5898,6 +5898,7 @@ static int closure_patch_relatedness(void *data) {
     int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
                                       : CBM_NOT_FOUND;
     if (rc == 0 && defines) {
+        (void)mori_pipeline_pass_decorator_tags(ctx.gbuf, run->project);
         if (ctx.mode != CBM_MODE_FAST) {
             rc = cbm_pipeline_pass_similarity(&ctx);
         }
@@ -5905,6 +5906,8 @@ static int closure_patch_relatedness(void *data) {
             rc = cbm_pipeline_pass_semantic_edges(&ctx);
         }
         if (rc == 0) {
+            /* A method and the one it overrides can be in two files. */
+            (void)cbm_pipeline_override_explicit(&ctx);
             rc = cbm_delta_write_related(run->staging, run->project, ctx.gbuf);
         }
     } else if (rc == 0) {

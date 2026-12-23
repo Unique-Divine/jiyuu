@@ -176,8 +176,13 @@ static void process_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def, const
         } else {
             bool is_test = def->is_test || cbm_is_test_file(def_rel, lang) ||
                            cbm_registry_test_double_path(def_rel);
+            bool shared = cbm_registry_label_of(ctx->registry, def->qualified_name) != NULL;
             cbm_registry_add_lang_in_module(ctx->registry, def->name, def->qualified_name,
                                             def->label, lang, module_prefix_len, is_test);
+            const cbm_gbuf_node_t *kept = shared ? cbm_gbuf_find_by_id(ctx->gbuf, node_id) : NULL;
+            if (kept && strcmp(kept->file_path, def_rel) == 0) {
+                cbm_registry_follow_node(ctx->registry, kept, lang);
+            }
         }
         if (def->qn_sig_off) {
             cbm_registry_set_swift_signature(ctx->registry, def->qualified_name,

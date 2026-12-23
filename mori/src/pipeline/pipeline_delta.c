@@ -1155,7 +1155,8 @@ int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *
     if (rc != SQLITE_DONE ||
         sqlite3_prepare_v2(db,
                            "SELECT source_id, target_id, type FROM edges WHERE project = ?1"
-                           " AND type IN ('CALLS', 'DEFINES', 'MENTIONS') ORDER BY id",
+                           " AND type IN ('CALLS', 'DEFINES', 'MENTIONS', 'DEFINES_METHOD',"
+                           " 'IMPLEMENTS', 'INHERITS') ORDER BY id",
                            CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
         return CBM_NOT_FOUND;
     }
@@ -1169,7 +1170,7 @@ int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *
 }
 
 static bool delta_insert_related_edges(sqlite3 *db, const char *project, const cbm_gbuf_t *gbuf) {
-    static const char *const types[] = {"SIMILAR_TO", "SEMANTICALLY_RELATED"};
+    static const char *const types[] = {"SIMILAR_TO", "SEMANTICALLY_RELATED", "OVERRIDE"};
     sqlite3_stmt *stmt = NULL;
     bool ok = sqlite3_prepare_v2(db,
                                  "INSERT INTO edges (project, source_id, target_id, type,"
@@ -1232,6 +1233,34 @@ static bool delta_insert_vectors(sqlite3 *db, const char *project, const cbm_gbu
 }
 
 /* Replace what the similarity and semantic passes store, as a whole. */
+typedef struct {
+    sqlite3_stmt *stmt;
+    bool ok;
+} delta_tags_t;
+
+static void delta_update_tags(const cbm_gbuf_node_t *node, void *userdata) {
+    delta_tags_t *tags = userdata;
+    if (!tags->ok || !node->properties_json || !strstr(node->properties_json, "\"decorators\":")) {
+        return;
+    }
+    sqlite3_reset(tags->stmt);
+    sqlite3_bind_text(tags->stmt, 1, node->properties_json, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+    sqlite3_bind_int64(tags->stmt, 2, node->id);
+    tags->ok = sqlite3_step(tags->stmt) == SQLITE_DONE;
+}
+
+/* The tags of a node count the words of all others (decorator_tags/mod.rs). */
+static bool delta_write_decorator_tags(sqlite3 *db, const cbm_gbuf_t *gbuf) {
+    delta_tags_t tags = {0};
+    tags.ok = sqlite3_prepare_v2(db,
+                                 "UPDATE nodes SET properties = ?1 WHERE id = ?2"
+                                 " AND properties IS NOT ?1",
+                                 CBM_NOT_FOUND, &tags.stmt, NULL) == SQLITE_OK;
+    cbm_gbuf_foreach_node(gbuf, delta_update_tags, &tags);
+    sqlite3_finalize(tags.stmt);
+    return tags.ok;
+}
+
 int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
@@ -1248,12 +1277,18 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
                                "DELETE FROM edges WHERE project = ?1"
                                " AND type IN ('SIMILAR_TO', 'SEMANTICALLY_RELATED')",
                                &project, DELTA_BIND_1) &&
+              /* Go's come from its own pass (closure_plan_find_edge_writers). */
+              delta_exec_texts(db,
+                               "DELETE FROM edges WHERE project = ?1 AND type = 'OVERRIDE'"
+                               " AND source_id IN (SELECT id FROM nodes WHERE project = ?1"
+                               " AND file_path NOT LIKE '%.go')",
+                               &project, DELTA_BIND_1) &&
               delta_exec_texts(db, "DELETE FROM node_vectors WHERE project = ?1", &project,
                                DELTA_BIND_1) &&
               delta_exec_texts(db, "DELETE FROM token_vectors WHERE project = ?1", &project,
                                DELTA_BIND_1) &&
               delta_insert_related_edges(db, project, gbuf) &&
-              delta_insert_vectors(db, project, gbuf);
+              delta_write_decorator_tags(db, gbuf) && delta_insert_vectors(db, project, gbuf);
     if (!ok) {
         cbm_store_rollback(store);
         return CBM_NOT_FOUND;

@@ -708,6 +708,10 @@ CBMFileResult *cbm_pipeline_result_acquire(const cbm_pipeline_ctx_t *ctx, CBMFil
  * give the registry the same verdict for the same symbol. */
 bool cbm_node_is_test(const cbm_gbuf_node_t *n);
 
+/* Give the entry of a QN that several definitions share the label and the test
+ * verdict of the node that the graph kept. `lang`: the language of its file. */
+void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
+
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
 /* Log the store counters, close and delete the store, drop the latch. */
