@@ -71,6 +71,7 @@ pub(crate) enum Status {
 }
 
 impl Status {
+    #[cfg(feature = "native-engine-abi")]
     pub(crate) fn text(self) -> &'static str {
         match self {
             Self::OutsideProject => "outside_project",
