@@ -2852,13 +2852,16 @@ static bool cr_link_changed_peers(cbm_store_t *source, const char *project, char
 
 bool cbm_cross_repo_link_published(const char *db_path, const char *project,
                                    const atomic_int *cancelled) {
-    cbm_store_t *source = cbm_store_open_path_existing(db_path);
+    /* A writable open moves the index to WAL, so look first. */
+    cbm_store_t *source = cbm_store_open_path_query(db_path);
+    bool settled = source && !cr_links_pending(source, project);
+    cbm_store_close(source);
+    if (settled) {
+        return true;
+    }
+    source = cbm_store_open_path_existing(db_path);
     if (!source) {
         return false;
-    }
-    if (!cr_links_pending(source, project)) {
-        cbm_store_close(source);
-        return true;
     }
     char **targets = NULL;
     int target_count = cr_read_targets(source, project, &targets);
