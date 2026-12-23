@@ -82,7 +82,8 @@ impl Jobs {
             .enumerate()
             .find(|(_, job)| job.as_ref().is_none_or(Job::finished))
             .ok_or(HttpError(429, "all index slots busy"))?;
-        if !slot.take().is_none_or(|mut job| job.join()) {
+        // A run that cannot be joined stays listed.
+        if !slot.as_mut().is_none_or(Job::join) {
             return Err(HttpError(503, "index worker unavailable"));
         }
         let status = Arc::new(AtomicI32::new(RUNNING));
@@ -165,5 +166,71 @@ fn index(executor: Executor, root: &CStr, project: &CStr, status: &AtomicI32) {
         log::info(c"ui.index.done", &[project, path, (c"rc", c"ok")]);
     } else {
         log::error(c"ui.index.done", &[project, path, (c"rc", c"err")]);
+    }
+}
+
+/// glibc refuses to join a detached thread with an error. Other systems leave
+/// that undefined.
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod tests {
+    use std::os::unix::thread::JoinHandleExt;
+    use std::ptr;
+    use std::sync::atomic::AtomicBool;
+    use std::thread::yield_now;
+
+    use super::*;
+
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+
+    /// Keeps its thread alive after std reports the thread finished.
+    struct Linger;
+
+    impl Drop for Linger {
+        fn drop(&mut self) {
+            while !RELEASED.load(Ordering::SeqCst) {
+                yield_now();
+            }
+        }
+    }
+
+    thread_local!(static LINGER: Linger = const { Linger });
+
+    unsafe extern "C" fn run(
+        _: *mut c_void,
+        _: *const c_char,
+        _: *const c_char,
+    ) -> c_int {
+        LINGER.with(|_| ());
+        0
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_joined_stays_listed() {
+        let context = ptr::null_mut();
+        let mut jobs = Jobs::default();
+        let start = |jobs: &mut Jobs, root: &CStr| {
+            jobs.start(Executor { run, context }, root.into(), c"name".into())
+        };
+        assert_eq!(start(&mut jobs, c"/first"), Ok(0));
+        let job = jobs.0[0].as_ref().unwrap();
+        while !job.finished() {
+            yield_now();
+        }
+        let thread = job.thread.as_ref().unwrap().as_pthread_t();
+        // SAFETY: the thread lives until RELEASED, and nothing joined it.
+        assert_eq!(unsafe { libc::pthread_detach(thread) }, 0);
+        assert_eq!(
+            start(&mut jobs, c"/second"),
+            Err(HttpError(503, "index worker unavailable"))
+        );
+        RELEASED.store(true, Ordering::SeqCst);
+        assert_eq!(
+            String::from_utf8(jobs.status_json()).unwrap(),
+            r#"[{"slot":0,"status":"done","path":"/first","error":""}]"#
+        );
+        assert_eq!(start(&mut jobs, c"/third"), Ok(0));
+        while !jobs.join() {
+            yield_now();
+        }
     }
 }
