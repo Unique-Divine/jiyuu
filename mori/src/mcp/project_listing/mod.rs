@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 #[cfg(feature = "native-engine-abi")]
-mod native;
+pub(crate) mod native;
 
 struct ListOptions {
     metadata_only: bool,

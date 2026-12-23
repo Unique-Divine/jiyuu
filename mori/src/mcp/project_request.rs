@@ -99,11 +99,16 @@ impl<'a> Request<'a> {
         &self,
         project: &CStr,
     ) -> Result<Store<'a>, Reply> {
+        self.find_store(project)
+            .ok_or_else(|| self.no_store(Some(project)))
+    }
+
+    /// `unverified_store` without a reply.
+    pub(crate) fn find_store(&self, project: &CStr) -> Option<Store<'a>> {
         // SAFETY: As in `store`.
         let handle =
             unsafe { cbm_mcp_resolve_store(self.server, c_str(project)) };
         self.cached(handle)
-            .ok_or_else(|| self.no_store(Some(project)))
     }
 
     /// The store of a tool that may set a corrupt database aside. `leased`

@@ -1,8 +1,8 @@
 /*
  * mcp_project_tools.c: the server state that the Rust project tools change.
  *
- * check_index_coverage, index_status, delete_project, manage_adr and
- * ingest_traces are in Rust. The server struct is private to C.
+ * check_index_coverage, index_status, delete_project, manage_adr,
+ * ingest_traces and index_repository are in Rust. The server struct is private to C.
  */
 #include "mcp/mcp_private.h"
 
@@ -35,8 +35,35 @@ void cbm_mcp_release_project_store(cbm_mcp_server_t *srv, const char *project) {
     srv->current_project = NULL;
 }
 
+void cbm_mcp_read_index_host(cbm_mcp_server_t *srv, cbm_mcp_index_host_t *out) {
+    *out = (cbm_mcp_index_host_t){0};
+    if (!srv) {
+        return;
+    }
+    *out = (cbm_mcp_index_host_t){
+        .session_root = srv->session_root,
+        .allowed_root = srv->allowed_root,
+        .config = srv->config,
+        .executor = srv->index_executor,
+        .executor_context = srv->index_executor_context,
+        .status = srv->index_status_provider,
+        .status_context = srv->index_status_context,
+        .named_owner = srv->index_named_owner,
+        .named_owner_context = srv->index_named_owner_context,
+        .log = srv->index_log_callback,
+        .log_context = srv->index_log_context,
+        .cancelled = &srv->pipeline_cancel_requested,
+        .has_policy = srv->allowed_root_policy_set,
+    };
+}
+
+void cbm_mcp_set_active_pipeline(cbm_mcp_server_t *srv, cbm_pipeline_t *pipeline) {
+    srv->active_pipeline = pipeline;
+}
+
 /* Rust reads these structs. Keep the sizes in sync with
- * mcp/index_coverage.rs and mcp/project_response. */
+ * mcp/index_coverage.rs, mcp/index_repository/native.rs and
+ * mcp/project_response. */
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(cbm_project_t) == 24, "cbm_project_t layout");
 _Static_assert(sizeof(cbm_coverage_meta_t) == 64, "cbm_coverage_meta_t layout");
@@ -52,4 +79,17 @@ _Static_assert(sizeof(cbm_mcp_watch_status_t) == 40, "cbm_mcp_watch_status_t lay
 _Static_assert(sizeof(cbm_doc_link_reason_count_t) == 16, "cbm_doc_link_reason_count_t layout");
 _Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104, "cbm_doc_link_preview_row_t layout");
 _Static_assert(sizeof(cbm_adr_heading_t) == 40, "cbm_adr_heading_t layout");
+_Static_assert(sizeof(cbm_mcp_index_host_t) == 104, "cbm_mcp_index_host_t layout");
+_Static_assert(sizeof(cbm_index_resource_policy_t) == 64, "cbm_index_resource_policy_t layout");
+_Static_assert(sizeof(cbm_index_worker_result_t) == 4288 &&
+                   offsetof(cbm_index_worker_result_t, resource_violation) == 4248 &&
+                   offsetof(cbm_index_worker_result_t, response) == 4280,
+               "cbm_index_worker_result_t layout");
+_Static_assert(sizeof(cbm_mcp_index_request_facts_t) == 2, "cbm_mcp_index_request_facts_t layout");
+_Static_assert(sizeof(cbm_cross_repo_result_t) == 64 &&
+                   offsetof(cbm_cross_repo_result_t, skipped_projects) == 48,
+               "cbm_cross_repo_result_t layout");
+_Static_assert(sizeof(cbm_cross_repo_skip_t) == 16, "cbm_cross_repo_skip_t layout");
+_Static_assert(sizeof(cbm_ignored_file_t) == 16, "cbm_ignored_file_t layout");
+_Static_assert(sizeof(cbm_file_error_t) == 24, "cbm_file_error_t layout");
 #endif

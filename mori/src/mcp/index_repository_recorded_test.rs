@@ -41,6 +41,8 @@ type NamedOwner =
 type GuardBegin = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
 type GuardEnd = unsafe extern "C" fn(*mut c_void, *const c_char);
 
+// Other modules declare the same C functions with their own types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_alloc_init();
     fn cbm_mcp_server_new(store_path: *const c_char) -> *mut HookServer;
@@ -414,11 +416,13 @@ fn run(call: &mut Call, dir: &Path) {
         |text: &str| text.replace("@ROOT@", root).replace("@NAME@", &name);
     let c_text = |text: &str| CString::new(local(text)).unwrap();
     let depth = |text: String| {
-        ["1600", "100000"].iter().fold(text, |text, levels| {
-            let count = levels.parse().unwrap();
-            let deep = format!("{}{}", "[".repeat(count), "]".repeat(count));
-            text.replace(&format!("@DEEP{levels}@"), &deep)
-        })
+        ["126", "127", "1600", "100000"]
+            .iter()
+            .fold(text, |text, levels| {
+                let count = levels.parse().unwrap();
+                let deep = format!("{}{}", "[".repeat(count), "]".repeat(count));
+                text.replace(&format!("@DEEP{levels}@"), &deep)
+            })
     };
     let args = CString::new(depth(local(&call.args))).unwrap();
     let mut session = Session {

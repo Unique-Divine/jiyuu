@@ -20,7 +20,7 @@ const CANCELLED: c_int = 3;
 // C-owned strings. The C destructor frees them using their original allocator.
 #[derive(Default)]
 #[repr(C)]
-struct NativeRecord {
+pub(crate) struct NativeRecord {
     name: *const c_char,
     root_path: *const c_char,
     db_file: *const c_char,
@@ -32,7 +32,7 @@ struct NativeRecord {
 }
 
 impl NativeRecord {
-    fn identity(&self) -> (&CStr, &CStr, &CStr) {
+    pub(crate) fn identity(&self) -> (&CStr, &CStr, &CStr) {
         // SAFETY: successful native reads populate all three identity strings.
         unsafe {
             (

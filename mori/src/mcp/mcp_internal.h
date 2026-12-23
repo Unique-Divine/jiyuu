@@ -48,6 +48,7 @@ cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_detect_changes(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_index_repository(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_trace_path(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_code_snippet(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_graph_schema(cbm_mcp_server_t *server, const char *args_json);
@@ -142,10 +143,7 @@ bool cbm_mcp_server_release_pristine_memory_store(cbm_mcp_server_t *srv);
  * On success replaces and frees *response_io; on failure it is unchanged. */
 bool cbm_mcp_jsonrpc_response_prepend_notice(char **response_io, const char *notice);
 
-/* Encode the complete trusted policy on an internal worker request. Callers
- * must remove any untrusted field with the same name before invoking this. */
-bool cbm_mcp_index_policy_add_to_args(yyjson_mut_doc *doc, yyjson_mut_val *root,
-                                      const cbm_index_resource_policy_t *policy);
+/* Read the complete trusted policy of an internal worker request. */
 bool cbm_mcp_index_policy_from_internal_args(const char *args, cbm_index_resource_policy_t *policy,
                                              char *error, size_t error_size);
 
@@ -169,12 +167,6 @@ void cbm_mcp_index_request_facts_record(cbm_mcp_index_request_facts_t *facts,
 char *cbm_mcp_index_worker_resource_response(const char *args,
                                              const cbm_index_worker_result_t *worker_result,
                                              const cbm_mcp_index_request_facts_t *facts);
-
-/* Encode a doc_candidates setting the user set to a boolean on an internal
- * worker request (the worker reads no config). Unset or unparseable adds no
- * key, so the worker's index mode decides. False only when encoding fails. */
-bool cbm_mcp_index_doc_candidates_add_to_args(yyjson_mut_doc *doc, yyjson_mut_val *root,
-                                              struct cbm_config *config);
 
 enum { CBM_MCP_DEFAULT_AUTO_INDEX_LIMIT = 50000 };
 
