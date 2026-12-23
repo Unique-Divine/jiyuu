@@ -115,6 +115,8 @@ const _: () = {
 type IndexFn =
     unsafe extern "C" fn(Native, *const c_char, *const c_char) -> c_int;
 
+// The application declares the config calls with a typed handle.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_safe_getenv(
         name: *const c_char,

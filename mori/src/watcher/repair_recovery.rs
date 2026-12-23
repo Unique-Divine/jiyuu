@@ -1,11 +1,11 @@
 //! Schedule startup and deferred provider repair on the daemon recovery thread.
 
-const STOPPING: u8 = 1 << 0;
-const REQUESTED: u8 = 1 << 1;
-const SETTLED: u8 = 1 << 2;
+pub(crate) const STOPPING: u8 = 1 << 0;
+pub(crate) const REQUESTED: u8 = 1 << 1;
+pub(crate) const SETTLED: u8 = 1 << 2;
 
-#[derive(Debug, PartialEq, Eq)]
-enum Decision {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
     Finish,
     Rescan,
     Wait,
@@ -23,162 +23,137 @@ fn decide(flags: u8) -> Decision {
     }
 }
 
-#[repr(C)]
-struct Recovery {
-    _opaque: [u8; 0],
+pub(crate) trait Recovery {
+    fn stopping(&self) -> bool;
+    /// Returns whether there is a project list to retry from.
+    fn run_batch(&mut self, full_scan: bool) -> bool;
+    fn retry_deadline(&self) -> u64;
+    /// Take the pending request and act on the decision in one critical
+    /// section. If it is to finish, the next request must see a completed
+    /// thread and start a new one, so nothing may follow it.
+    fn check(&mut self, decide: fn(u8) -> Decision) -> Decision;
+    /// Wait a little. Returns true once the deadline has passed.
+    fn wait_tick(&self, retry_at: u64) -> bool;
+    fn finish(&mut self);
 }
 
-#[repr(C)]
-struct RecoveryOps {
-    stopping: unsafe extern "C" fn(*const Recovery) -> bool,
-    run_batch: unsafe extern "C" fn(*mut Recovery, bool) -> bool,
-    retry_deadline: unsafe extern "C" fn() -> u64,
-    begin_check: unsafe extern "C" fn(*mut Recovery) -> u8,
-    end_check: unsafe extern "C" fn(*mut Recovery, bool),
-    wait_tick: unsafe extern "C" fn(u64) -> bool,
-    finish: unsafe extern "C" fn(*mut Recovery),
-}
-
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-unsafe extern "C" fn mori_daemon_recovery_run(
-    run: *mut Recovery,
-    ops: *const RecoveryOps,
-) {
-    // SAFETY: C lends the context and operations on its recovery thread.
-    // Each begin_check locks the application until its matching end_check.
-    // No application operation follows a finished check.
-    unsafe {
-        let ops = &*ops;
-        let mut rescan = true;
-        let mut have_projects = false;
-        while !(ops.stopping)(run) {
-            have_projects = (ops.run_batch)(run, rescan || !have_projects);
-            let retry_at = (ops.retry_deadline)();
-            loop {
-                let action = decide((ops.begin_check)(run));
-                (ops.end_check)(run, action == Decision::Finish);
-                match action {
-                    Decision::Finish => return,
-                    Decision::Rescan => {
-                        rescan = true;
-                        break;
-                    }
-                    Decision::Wait if (ops.wait_tick)(retry_at) => {
-                        rescan = false;
-                        break;
-                    }
-                    Decision::Wait => {}
-                }
+pub(crate) fn run(run: &mut impl Recovery) {
+    let mut rescan = true;
+    let mut have_projects = false;
+    while !run.stopping() {
+        have_projects = run.run_batch(rescan || !have_projects);
+        let retry_at = run.retry_deadline();
+        rescan = loop {
+            match run.check(decide) {
+                Decision::Finish => return,
+                Decision::Rescan => break true,
+                Decision::Wait if run.wait_tick(retry_at) => break false,
+                Decision::Wait => {}
             }
-        }
-        (ops.finish)(run);
+        };
     }
+    run.finish();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
         Stopping,
         Scan(bool),
-        BeginCheck,
-        EndCheck(bool),
+        Check(Decision),
+        Wait,
         Finish,
     }
 
-    #[derive(Default)]
     struct Harness {
-        checks: Cell<usize>,
+        flags: Vec<u8>,
+        stop: bool,
         calls: RefCell<Vec<Call>>,
     }
 
-    unsafe extern "C" fn stopping(run: *const Recovery) -> bool {
-        // SAFETY: The test lends a live Harness to each operation.
-        let harness = unsafe { &*run.cast::<Harness>() };
-        harness.calls.borrow_mut().push(Call::Stopping);
-        harness.checks.get() >= 2
-    }
-
-    unsafe extern "C" fn run_batch(run: *mut Recovery, full_scan: bool) -> bool {
-        // SAFETY: The test lends a live Harness to each operation.
-        let harness = unsafe { &*run.cast::<Harness>() };
-        harness.calls.borrow_mut().push(Call::Scan(full_scan));
-        true
-    }
-
-    unsafe extern "C" fn begin_check(run: *mut Recovery) -> u8 {
-        // SAFETY: The test lends a live Harness to each operation.
-        let harness = unsafe { &*run.cast::<Harness>() };
-        harness.calls.borrow_mut().push(Call::BeginCheck);
-        let check = harness.checks.get();
-        harness.checks.set(check + 1);
-        if check == 0 {
-            REQUESTED | SETTLED
-        } else {
-            STOPPING | REQUESTED | SETTLED
+    impl Harness {
+        fn drive(flags: &[u8], stop: bool) -> Vec<Call> {
+            let mut harness = Harness {
+                flags: flags.to_vec(),
+                stop,
+                calls: RefCell::default(),
+            };
+            run(&mut harness);
+            harness.calls.into_inner()
         }
     }
 
-    unsafe extern "C" fn end_check(run: *mut Recovery, done: bool) {
-        // SAFETY: The test lends a live Harness to each operation.
-        let harness = unsafe { &*run.cast::<Harness>() };
-        harness.calls.borrow_mut().push(Call::EndCheck(done));
-    }
+    impl Recovery for Harness {
+        fn stopping(&self) -> bool {
+            self.calls.borrow_mut().push(Call::Stopping);
+            self.stop
+        }
 
-    unsafe extern "C" fn finish(run: *mut Recovery) {
-        // SAFETY: The test lends a live Harness to each operation.
-        let harness = unsafe { &*run.cast::<Harness>() };
-        harness.calls.borrow_mut().push(Call::Finish);
-    }
+        fn run_batch(&mut self, full_scan: bool) -> bool {
+            self.calls.borrow_mut().push(Call::Scan(full_scan));
+            true
+        }
 
-    unsafe extern "C" fn retry_deadline() -> u64 {
-        1
-    }
+        fn retry_deadline(&self) -> u64 {
+            1
+        }
 
-    thread_local! {
-        static WAIT_TICKS: Cell<usize> = const { Cell::new(0) };
-    }
+        fn check(&mut self, decide: fn(u8) -> Decision) -> Decision {
+            let decision = decide(self.flags.remove(0));
+            self.calls.borrow_mut().push(Call::Check(decision));
+            decision
+        }
 
-    unsafe extern "C" fn wait_tick(_: u64) -> bool {
-        WAIT_TICKS.with(|ticks| ticks.set(ticks.get() + 1));
-        true
+        fn wait_tick(&self, _: u64) -> bool {
+            self.calls.borrow_mut().push(Call::Wait);
+            true
+        }
+
+        fn finish(&mut self) {
+            self.calls.borrow_mut().push(Call::Finish);
+        }
     }
 
     #[test]
     fn driver_rescans_settled_batch_then_finishes_under_the_final_check() {
-        let mut harness = Harness::default();
-        let ops = RecoveryOps {
-            stopping,
-            run_batch,
-            retry_deadline,
-            begin_check,
-            end_check,
-            wait_tick,
-            finish,
-        };
-        WAIT_TICKS.with(|ticks| ticks.set(0));
-        // SAFETY: All operations receive the live Harness for this call.
-        unsafe {
-            mori_daemon_recovery_run((&mut harness as *mut Harness).cast(), &ops)
-        };
-        assert_eq!(WAIT_TICKS.with(Cell::get), 0);
         assert_eq!(
-            harness.calls.into_inner(),
+            Harness::drive(
+                &[REQUESTED | SETTLED, STOPPING | REQUESTED | SETTLED],
+                false
+            ),
             [
                 Call::Stopping,
                 Call::Scan(true),
-                Call::BeginCheck,
-                Call::EndCheck(false),
+                Call::Check(Decision::Rescan),
                 Call::Stopping,
                 Call::Scan(true),
-                Call::BeginCheck,
-                Call::EndCheck(true),
+                Call::Check(Decision::Finish),
             ]
         );
+    }
+
+    #[test]
+    fn a_retry_reuses_the_pending_list() {
+        assert_eq!(
+            Harness::drive(&[0, SETTLED], false)[2..],
+            [
+                Call::Check(Decision::Wait),
+                Call::Wait,
+                Call::Stopping,
+                Call::Scan(false),
+                Call::Check(Decision::Finish),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stopped_daemon_finishes_without_a_scan() {
+        assert_eq!(Harness::drive(&[], true), [Call::Stopping, Call::Finish]);
     }
 
     #[test]

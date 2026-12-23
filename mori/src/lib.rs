@@ -356,6 +356,9 @@ mod route_writer;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/coordinator.rs"]
 mod coordinator;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/application/mod.rs"]
+mod daemon_application;
 #[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/bootstrap/mod.rs"]
 mod daemon_bootstrap;

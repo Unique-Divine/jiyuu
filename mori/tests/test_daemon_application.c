@@ -8010,7 +8010,362 @@ TEST(daemon_application_unnamed_async_and_status_refuse_ambiguous_root_issue2134
     PASS();
 }
 
+/* ── Exact text and frame contract ─────────────────────────────────────────
+ *
+ * What a client, a worker or a later request reads byte for byte. */
+
+TEST(daemon_application_index_args_equality_contract) {
+    static const struct {
+        const char *left;
+        const char *right;
+        bool equal;
+    } cases[] = {
+        /* Values the handler reads as its defaults do not count. */
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":\"full\"}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":7}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":\"fast\"}", false},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":false}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":\"yes\"}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":true}", false},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":\"\"}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":null}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":\"n\"}", false},
+        {"{\"repo_path\":\"/r\"}", "{\"_cbm_background\":true,\"repo_path\":\"/r\"}", true},
+        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"doc_candidates\":false}", false},
+        /* Member order never matters, element order does. */
+        {"{\"a\":{\"x\":1,\"y\":[1,2]},\"b\":null}", "{\"b\":null,\"a\":{\"y\":[1,2],\"x\":1}}",
+         true},
+        {"{\"a\":[1,2]}", "{\"a\":[2,1]}", false},
+        /* Values, not spellings, except between number kinds. */
+        {"{\"a\":\"\\u0041\"}", "{\"a\":\"A\"}", true},
+        {"{\"\\u0061\":1}", "{\"a\":1}", true},
+        {"{\"a\":1}", "{\"a\":1.0}", false},
+        {"{\"a\":1.50}", "{\"a\":1.5}", true},
+        {"{\"a\":-0}", "{\"a\":0}", true},
+        {"{\"a\":1}", "{\"a\":true}", false},
+        {"{\"a\":true}", "{\"a\":false}", false},
+        {"{\"repo_path\":5}", "{\"repo_path\":5}", true},
+        {" {\"a\":1} ", "{\"a\":1}\n", true},
+        /* Only two readable objects can be equal. */
+        {"{}", "{}", true},
+        {"[]", "[]", false},
+        {"{\"a\":1", "{\"a\":1", false},
+        {"", "", false},
+        {"{\"a\":1}", NULL, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool forward =
+            cbm_daemon_application_index_args_equal_for_test(cases[i].left, cases[i].right);
+        bool backward =
+            cbm_daemon_application_index_args_equal_for_test(cases[i].right, cases[i].left);
+        if (forward != cases[i].equal || backward != cases[i].equal) {
+            printf("  case %zu: %s vs %s: %d/%d\n", i, cases[i].left,
+                   cases[i].right ? cases[i].right : "NULL", forward, backward);
+        }
+        ASSERT_EQ(forward, cases[i].equal);
+        ASSERT_EQ(backward, cases[i].equal);
+    }
+    PASS();
+}
+
+/* Replace each RFC 3339 second with a fixed one. */
+static void app_mask_times(char *text) {
+    static const char shape[] = "dddd-dd-ddTdd:dd:ddZ";
+    size_t width = sizeof(shape) - 1U;
+    for (size_t at = 0; text && strlen(text + at) >= width; at++) {
+        bool match = true;
+        for (size_t i = 0; match && i < width; i++) {
+            char c = text[at + i];
+            match = shape[i] == 'd' ? c >= '0' && c <= '9' : c == shape[i];
+        }
+        for (size_t i = 0; match && i < width; i++) {
+            text[at + i] = shape[i];
+        }
+    }
+}
+
+#define APP_TIME "dddd-dd-ddTdd:dd:ddZ"
+
+/* Compare a tool reply with the whole result C builds around this text: a
+ * JSON object it reports, or the reason for an error. */
+static bool app_reply_is(char *reply, bool error, const char *format, const char *project) {
+    char text[APP_TEST_PATH_CAP];
+    char quoted[APP_TEST_PATH_CAP * 2];
+    char expected[APP_TEST_PATH_CAP * 4];
+    (void)snprintf(text, sizeof(text), format, project);
+    size_t used = 0;
+    for (const char *c = text; *c; c++) {
+        if (*c == '"') {
+            quoted[used++] = '\\';
+        }
+        quoted[used++] = *c;
+    }
+    quoted[used] = '\0';
+    (void)snprintf(expected, sizeof(expected),
+                   error ? "{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],"
+                           "\"structuredContent\":{\"error\":\"%s\"},\"isError\":true}"
+                         : "{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],"
+                           "\"structuredContent\":%s,\"isError\":false}",
+                   quoted, error ? quoted : text);
+    app_mask_times(reply);
+    bool same = reply && strcmp(reply, expected) == 0;
+    if (!same) {
+        printf("  reply:    %s\n  expected: %s\n", reply ? reply : "NULL", expected);
+    }
+    free(reply);
+    return same;
+}
+
+TEST(daemon_application_async_and_status_exact_text) {
+    app_async_fixture_t fixture;
+    bool setup = app_async_fixture_init(&fixture, "async-text", true);
+    cbm_daemon_runtime_application_session_t *session =
+        setup ? app_async_session(&fixture, 7901) : NULL;
+    ASSERT_NOT_NULL(session);
+    const char *project = fixture.project;
+
+    bool unknown = app_reply_is(
+        app_async_call_now(&fixture, session, ",\"status\":true"),
+        true,
+        "no index job or index is known for project '%s'; start one with "
+        "index_repository(repo_path=..., async: true)",
+        project);
+    cbm_daemon_application_hold_job_before_start_for_test(true);
+    bool started = app_reply_is(
+        app_async_call_now(&fixture, session, ",\"async\":true"),
+        false,
+        "{\"project\":\"%s\",\"state\":\"queued\",\"async\":true,"
+        "\"joined\":false,\"poll\":\"call index_repository with the same "
+        "repo_path and status: true until state is succeeded, failed or "
+        "cancelled\"}",
+        project);
+    bool queued = app_reply_is(
+        app_async_call_now(&fixture, session, ",\"status\":true"),
+        false,
+        "{\"project\":\"%s\",\"state\":\"queued\",\"async\":true,"
+        "\"started_at\":\"" APP_TIME "\",\"poll\":\"call again with "
+        "status: true until state is succeeded, failed or cancelled\"}",
+        project);
+    bool conflict = app_reply_is(
+        app_async_call_now(&fixture, session, ",\"async\":true,\"mode\":\"fast\""),
+        true,
+        "another index operation for this project is active with different options",
+        project);
+    cbm_daemon_application_hold_job_before_start_for_test(false);
+    bool running = app_wait_for_atomic_int(&fixture.fake.starts, 1);
+    atomic_store(&fixture.fake.allow_completion, true);
+    bool drained = app_wait_for_active_jobs(fixture.application, 0);
+    bool succeeded = app_reply_is(
+        app_async_call_now(&fixture, session, ",\"status\":true"),
+        false,
+        "{\"project\":\"%s\",\"state\":\"succeeded\",\"async\":true,"
+        "\"started_at\":\"" APP_TIME "\",\"finished_at\":\"" APP_TIME
+        "\"}",
+        project);
+
+    /* A failed job's status carries at most 511 bytes of its text and never
+     * half a character: 510 bytes, then a two-byte character. */
+    static char failure[1024];
+    char text[600];
+    memset(text, 'x', 510);
+    memcpy(text + 510, "\xC3\xA9tail", sizeof("\xC3\xA9tail"));
+    (void)snprintf(failure, sizeof(failure),
+                   "{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],\"isError\":true}", text);
+    int attempt = atomic_load(&fixture.fake.starts);
+    fixture.fake.outcomes[attempt] = CBM_PROC_CLEAN;
+    fixture.fake.responses[attempt] = failure;
+    atomic_store(&fixture.fake.scripted, true);
+    char *second = app_async_call_now(&fixture, session, ",\"async\":true");
+    bool failed_drained = second && app_wait_for_active_jobs(fixture.application, 0);
+    free(second);
+    char failed_format[1200];
+    text[510] = '\0';
+    (void)snprintf(failed_format, sizeof(failed_format),
+                   "{\"project\":\"%%s\",\"state\":\"failed\","
+                   "\"async\":true,\"started_at\":\"" APP_TIME
+                   "\",\"finished_at\":\"" APP_TIME
+                   "\",\"error\":\"%s\"}",
+                   text);
+    bool failed = app_reply_is(app_async_call_now(&fixture, session, ",\"status\":true"),
+                               false, failed_format, project);
+
+    /* A crash with nothing to blame stops recovery and names the outcome. */
+    attempt = atomic_load(&fixture.fake.starts);
+    fixture.fake.outcomes[attempt] = CBM_PROC_CRASH;
+    fixture.fake.outcomes[attempt + 1] = CBM_PROC_CRASH;
+    bool crashed = app_reply_is(
+        app_async_call_now(&fixture, session, ""),
+        true,
+        "index worker ended with crash (exit=-1, signal=0); inspect log: "
+        "/tmp/cbm-fake-worker.log",
+        project);
+
+    fixture.callbacks.session_close(fixture.callbacks.context, session);
+    bool stopped = app_async_fixture_finish(&fixture);
+    ASSERT_TRUE(unknown);
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(queued);
+    ASSERT_TRUE(conflict);
+    ASSERT_TRUE(running);
+    ASSERT_TRUE(drained);
+    ASSERT_TRUE(succeeded);
+    ASSERT_TRUE(failed_drained);
+    ASSERT_TRUE(failed);
+    ASSERT_TRUE(crashed);
+    ASSERT_TRUE(stopped);
+    PASS();
+}
+
+TEST(daemon_application_worker_args_exact_text) {
+    app_fake_worker_context_t fake;
+    app_fake_worker_context_init(&fake);
+    atomic_store(&fake.allow_completion, true);
+    cbm_daemon_application_worker_ops_t worker_ops = {
+        .context = &fake,
+        .start = app_fake_worker_start,
+        .poll = app_fake_worker_poll,
+        .cancel = app_fake_worker_cancel,
+        .log_path = app_fake_worker_log_path,
+        .destroy = app_fake_worker_destroy,
+    };
+    char *made = th_mktempdir("cbm_app_args_cache");
+    char *cache = made ? strdup(made) : NULL;
+    made = th_mktempdir("cbm_app_args_root");
+    char *root = made ? strdup(made) : NULL;
+    ASSERT_TRUE(cache && root);
+    /* A quote, a control byte and a non-ASCII letter in the path. */
+    char odd[APP_TEST_PATH_CAP];
+    char odd_json[APP_TEST_PATH_CAP];
+    (void)snprintf(odd, sizeof(odd), "%s/q\"\x1f\xC3\xA9", root);
+    (void)snprintf(odd_json, sizeof(odd_json), "%s/q\\\"\\u001F\xC3\xA9", root);
+    bool made_odd = cbm_mkdir_p(odd, 0700);
+    cbm_config_t *stored = cbm_config_open(cache);
+    bool configured = stored && cbm_config_set(stored, CBM_CONFIG_DOC_CANDIDATES, "true") == 0 &&
+                      cbm_config_set(stored, CBM_INDEX_CONFIG_MAX_FILES, "5") == 0;
+    cbm_daemon_application_config_t config = {.config = stored, .worker_ops = &worker_ops};
+    cbm_daemon_application_t *application = configured ? cbm_daemon_application_new(&config) : NULL;
+    int rc = application && made_odd ? cbm_daemon_application_index(application, "custom", odd) : -1;
+    char expected[APP_FAKE_ARGS_CAP];
+    (void)snprintf(expected, sizeof(expected),
+                   "{\"repo_path\":\"%s\",\"doc_candidates\":true,\"_cbm_index_policy\":{"
+                   "\"index_max_files\":\"5\",\"index_max_source_mb\":\"off\","
+                   "\"index_max_rss_mb\":\"off\",\"index_max_duration_seconds\":\"off\"},"
+                   "\"_cbm_background\":true,\"name\":\"custom\"}",
+                   odd_json);
+    if (strcmp(fake.args_json[0], expected) != 0) {
+        printf("  args:     %s\n  expected: %s\n", fake.args_json[0], expected);
+    }
+    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
+    cbm_daemon_application_free(application);
+    cbm_config_close(stored);
+    th_cleanup(root);
+    th_cleanup(cache);
+    free(root);
+    free(cache);
+    ASSERT_EQ(rc, 0);
+    ASSERT_STR_EQ(fake.args_json[0], expected);
+    ASSERT_TRUE(stopped);
+    PASS();
+}
+
+/* Every malformed frame is refused without a reply and leaves the session
+ * usable. */
+TEST(daemon_application_malformed_frames_are_rejected) {
+    app_async_fixture_t fixture;
+    bool setup = app_async_fixture_init(&fixture, "frames", true);
+    ASSERT_TRUE(setup);
+    cbm_daemon_runtime_application_session_t *session = app_test_open(&fixture.callbacks, 7951);
+    ASSERT_NOT_NULL(session);
+#define APP_FRAME(bytes) {(const uint8_t *)(bytes), sizeof(bytes) - 1U}
+    static const struct {
+        const uint8_t *bytes;
+        uint32_t length;
+    } before_context[] = {
+        APP_FRAME("\x00"),
+        APP_FRAME("\x07" "abc"),
+        APP_FRAME("\xff"),
+        APP_FRAME("\x02{}"),
+        APP_FRAME("\x03\x00\x00\x00\x01" "a{}"),
+        APP_FRAME("\x04{}"),
+        APP_FRAME("\x05\x01\x01\x00\x00\x00\x00"),
+        APP_FRAME("\x06" "0123456789abcdef0123456789abcdef"),
+        /* Short header, empty root, wrong total, flag 2, length without the
+         * flag, unknown profile, NUL in the root, restricted with an event. */
+        APP_FRAME("\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
+        APP_FRAME("\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
+        APP_FRAME("\x01\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/"),
+        APP_FRAME("\x01\x00\x00\x00\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/"),
+        APP_FRAME("\x01\x00\x00\x00\x01\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00//"),
+        APP_FRAME("\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00/"),
+        APP_FRAME("\x01\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/\x00"),
+        APP_FRAME("\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00/x"),
+        APP_FRAME("\x01\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/"),
+        APP_FRAME("\x01\xff\xff\xff\xff\x01\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff/"),
+    };
+    static const struct {
+        const uint8_t *bytes;
+        uint32_t length;
+    } after_context[] = {
+        APP_FRAME("\x02"),
+        APP_FRAME("\x02{\x00}"),
+        APP_FRAME("\x03\x00\x00\x00\x01"),
+        APP_FRAME("\x03\x00\x00\x00\x00" "a{}"),
+        APP_FRAME("\x03\x00\x00\x00\x03" "a{}"),
+        APP_FRAME("\x03\xff\xff\xff\xff" "a{}"),
+        APP_FRAME("\x03\x00\x00\x00\x01" "a{\x00"),
+        APP_FRAME("\x04"),
+        APP_FRAME("\x04{\x00}"),
+        APP_FRAME("\x05\x01\x01\x00\x00\x00"),
+        APP_FRAME("\x07"),
+    };
+#undef APP_FRAME
+    bool rejected = true;
+    for (size_t i = 0; i < sizeof(before_context) / sizeof(before_context[0]); i++) {
+        uint8_t *response = NULL;
+        uint32_t length = 0;
+        cbm_daemon_runtime_application_status_t status =
+            app_test_request(&fixture.callbacks, session, before_context[i].bytes,
+                             before_context[i].length, &response, &length);
+        if (status != CBM_DAEMON_RUNTIME_APPLICATION_REJECTED || response || length) {
+            printf("  before context, frame %zu: status %d\n", i, (int)status);
+            rejected = false;
+        }
+        free(response);
+    }
+    uint8_t *response = NULL;
+    uint32_t length = 0;
+    bool context_set = app_test_request(&fixture.callbacks, session, fixture.context,
+                                        fixture.context_length, &response,
+                                        &length) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
+    for (size_t i = 0; i < sizeof(after_context) / sizeof(after_context[0]); i++) {
+        cbm_daemon_runtime_application_status_t status =
+            app_test_request(&fixture.callbacks, session, after_context[i].bytes,
+                             after_context[i].length, &response, &length);
+        if (status != CBM_DAEMON_RUNTIME_APPLICATION_REJECTED || response || length) {
+            printf("  after context, frame %zu: status %d\n", i, (int)status);
+            rejected = false;
+        }
+        free(response);
+    }
+    static const uint8_t ping[] = "\x02{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+    bool usable = app_test_request(&fixture.callbacks, session, ping, sizeof(ping) - 1U, &response,
+                                   &length) == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
+                  response;
+    free(response);
+    fixture.callbacks.session_close(fixture.callbacks.context, session);
+    bool stopped = app_async_fixture_finish(&fixture);
+    ASSERT_TRUE(rejected);
+    ASSERT_TRUE(context_set);
+    ASSERT_TRUE(usable);
+    ASSERT_TRUE(stopped);
+    PASS();
+}
+
 SUITE(daemon_application) {
+    RUN_TEST(daemon_application_index_args_equality_contract);
+    RUN_TEST(daemon_application_async_and_status_exact_text);
+    RUN_TEST(daemon_application_worker_args_exact_text);
+    RUN_TEST(daemon_application_malformed_frames_are_rejected);
     RUN_TEST(daemon_application_oversized_reply_is_a_jsonrpc_error_not_a_death);
     RUN_TEST(daemon_application_new_session_does_not_retain_initial_store);
     RUN_TEST(daemon_application_request_cancel_is_scoped_to_exact_token);

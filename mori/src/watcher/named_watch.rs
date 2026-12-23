@@ -1,72 +1,62 @@
 //! Reconcile a complete named watch snapshot under the daemon application mutex.
 
-use std::ffi::c_void;
-
-#[repr(C)]
-struct NamedWatchRun {
-    _opaque: [u8; 0],
+/// One requested watch.
+pub(crate) struct Check {
+    pub(crate) valid: bool,
+    pub(crate) present: bool,
+    /// An earlier snapshot already accepted it and waits for its checkout.
+    pub(crate) was_pending: bool,
 }
 
-#[repr(C)]
-struct NamedWatchStage {
-    present: bool,
-    deferred: bool,
-    added: *mut c_void,
+pub(crate) enum Added<W> {
+    /// It was named before, so an undo leaves it alone.
+    Kept,
+    Deferred,
+    New(W),
 }
 
-#[repr(C)]
-struct NamedWatchOps {
-    check: unsafe extern "C" fn(
-        *mut NamedWatchRun,
-        usize,
-        *mut bool,
-        *mut bool,
-    ) -> bool,
-    add: unsafe extern "C" fn(
-        *mut NamedWatchRun,
-        usize,
-        *mut NamedWatchStage,
-    ) -> bool,
-    undo: unsafe extern "C" fn(*mut NamedWatchRun, *mut c_void),
-    commit: unsafe extern "C" fn(*mut NamedWatchRun, *const NamedWatchStage),
+pub(crate) trait Registry {
+    type Watch: Copy;
+    fn check(&mut self, index: usize) -> Check;
+    /// `None` rejects the whole snapshot.
+    fn add(&mut self, index: usize, present: bool)
+    -> Option<Added<Self::Watch>>;
+    fn undo(&mut self, watch: Self::Watch);
+    /// `deferred` has one entry for each requested watch.
+    fn commit(&mut self, deferred: &[bool]);
 }
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-unsafe extern "C" fn mori_daemon_named_watch_reconcile(
-    run: *mut NamedWatchRun,
-    ops: *const NamedWatchOps,
-    stage: *mut NamedWatchStage,
-    count: usize,
-) -> bool {
-    // SAFETY: C holds the application mutex, lends the context and operations,
-    // and supplies a separate, initialized staging buffer sized for count.
-    unsafe {
-        let ops = &*ops;
-        let stage = std::slice::from_raw_parts_mut(stage, count);
-        for (index, entry) in stage.iter_mut().enumerate() {
-            let mut was_pending = false;
-            if !(ops.check)(run, index, &mut entry.present, &mut was_pending) {
-                if !was_pending {
-                    return false;
-                }
-                entry.deferred = true;
-            }
+/// Apply all requested watches, or none. The caller holds the mutex.
+pub(crate) fn reconcile<R: Registry>(registry: &mut R, count: usize) -> bool {
+    let mut present = Vec::with_capacity(count);
+    let mut deferred = Vec::with_capacity(count);
+    for index in 0..count {
+        let check = registry.check(index);
+        if !check.valid && !check.was_pending {
+            return false;
         }
-
-        for index in 0..stage.len() {
-            let entry = &mut stage[index];
-            if !entry.deferred && !(ops.add)(run, index, entry) {
-                for applied in stage[..index].iter().rev() {
-                    if !applied.added.is_null() {
-                        (ops.undo)(run, applied.added);
-                    }
+        present.push(check.present);
+        deferred.push(!check.valid);
+    }
+    let mut applied = Vec::new();
+    for index in 0..count {
+        if deferred[index] {
+            continue;
+        }
+        match registry.add(index, present[index]) {
+            Some(Added::Kept) => {}
+            Some(Added::Deferred) => deferred[index] = true,
+            Some(Added::New(watch)) => applied.push(watch),
+            None => {
+                for watch in applied.into_iter().rev() {
+                    registry.undo(watch);
                 }
                 return false;
             }
         }
-        (ops.commit)(run, stage.as_ptr());
-        true
     }
+    registry.commit(&deferred);
+    true
 }
 
 #[cfg(test)]
@@ -76,99 +66,87 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
         Check(usize),
-        Add(usize),
+        Add(usize, bool),
         Undo(usize),
-        Commit,
+        Commit(Vec<bool>),
     }
 
     #[derive(Default)]
     struct Harness {
+        invalid: Option<usize>,
+        rejected: Option<usize>,
         calls: Vec<Call>,
     }
 
-    unsafe extern "C" fn check(
-        run: *mut NamedWatchRun,
-        index: usize,
-        present: *mut bool,
-        was_pending: *mut bool,
-    ) -> bool {
-        // SAFETY: The test lends the harness and the driver lends both flags.
-        unsafe {
-            (*run.cast::<Harness>()).calls.push(Call::Check(index));
-            *present = index != 1;
-            *was_pending = index == 1;
+    impl Registry for Harness {
+        type Watch = usize;
+
+        fn check(&mut self, index: usize) -> Check {
+            self.calls.push(Call::Check(index));
+            Check {
+                valid: index != 1 && self.invalid != Some(index),
+                present: index != 2,
+                was_pending: index == 1,
+            }
         }
-        index != 1
-    }
 
-    unsafe extern "C" fn add(
-        run: *mut NamedWatchRun,
-        index: usize,
-        entry: *mut NamedWatchStage,
-    ) -> bool {
-        // SAFETY: The test lends the harness and the driver lends this slot.
-        unsafe { (*run.cast::<Harness>()).calls.push(Call::Add(index)) };
-        if index == 3 {
-            return false;
+        fn add(&mut self, index: usize, present: bool) -> Option<Added<usize>> {
+            self.calls.push(Call::Add(index, present));
+            match index {
+                _ if self.rejected == Some(index) => None,
+                2 => Some(Added::Deferred),
+                4 => Some(Added::Kept),
+                _ => Some(Added::New(index)),
+            }
         }
-        // SAFETY: The callback only returns a non-null token. No code dereferences it.
-        unsafe { (*entry).added = std::ptr::without_provenance_mut(index + 1) };
-        true
-    }
 
-    unsafe extern "C" fn undo(run: *mut NamedWatchRun, added: *mut c_void) {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness
-            .calls
-            .push(Call::Undo(added.addr().saturating_sub(1)));
-    }
+        fn undo(&mut self, watch: usize) {
+            self.calls.push(Call::Undo(watch));
+        }
 
-    unsafe extern "C" fn commit(
-        run: *mut NamedWatchRun,
-        _: *const NamedWatchStage,
-    ) {
-        // SAFETY: The test lends a live Harness to every operation.
-        unsafe { (*run.cast::<Harness>()).calls.push(Call::Commit) };
+        fn commit(&mut self, deferred: &[bool]) {
+            self.calls.push(Call::Commit(deferred.to_vec()));
+        }
     }
 
     #[test]
     fn failed_registration_rolls_back_in_reverse_without_committing() {
-        let mut harness = Harness::default();
-        let mut stage: [_; 4] = std::array::from_fn(|_| NamedWatchStage {
-            present: false,
-            deferred: false,
-            added: std::ptr::null_mut(),
-        });
-        let ops = NamedWatchOps {
-            check,
-            add,
-            undo,
-            commit,
+        let mut harness = Harness {
+            rejected: Some(5),
+            ..Harness::default()
         };
-        // SAFETY: All operations receive a valid harness and the stage has four slots.
-        let accepted = unsafe {
-            mori_daemon_named_watch_reconcile(
-                (&mut harness as *mut Harness).cast(),
-                &ops,
-                stage.as_mut_ptr(),
-                stage.len(),
-            )
-        };
-        assert!(!accepted);
+        assert!(!reconcile(&mut harness, 6));
         assert_eq!(
-            harness.calls,
+            harness.calls[6..],
             [
-                Call::Check(0),
-                Call::Check(1),
-                Call::Check(2),
-                Call::Check(3),
-                Call::Add(0),
-                Call::Add(2),
-                Call::Add(3),
-                Call::Undo(2),
+                Call::Add(0, true),
+                Call::Add(2, false),
+                Call::Add(3, true),
+                Call::Add(4, true),
+                Call::Add(5, true),
+                Call::Undo(3),
                 Call::Undo(0),
             ]
         );
+    }
+
+    #[test]
+    fn pending_and_absent_watches_are_deferred() {
+        let mut harness = Harness::default();
+        assert!(reconcile(&mut harness, 4));
+        assert_eq!(
+            harness.calls.last(),
+            Some(&Call::Commit(vec![false, true, true, false]))
+        );
+    }
+
+    #[test]
+    fn a_new_invalid_watch_rejects_the_snapshot_before_any_change() {
+        let mut harness = Harness {
+            invalid: Some(3),
+            ..Harness::default()
+        };
+        assert!(!reconcile(&mut harness, 5));
+        assert_eq!(harness.calls, [0, 1, 2, 3].map(Call::Check));
     }
 }
