@@ -238,6 +238,13 @@ impl PollState {
         self.next_poll_ns.store(0, Relaxed);
     }
 
+    /// A run that the watch did not start ended well.
+    fn indexed(&self) {
+        if self.failures.swap(0, Relaxed) > 0 {
+            self.touch();
+        }
+    }
+
     fn schedule(&self, anchor_ns: i64, delay_ms: i32) {
         let delay_ns = i64::from(delay_ms) * NS_PER_MS;
         self.next_poll_ns
@@ -328,12 +335,17 @@ impl PollState {
         }
         let index_start = watch.now_ns();
         let mut failures = self.failures.load(Relaxed);
-        match watch.index(data.strategy) {
+        // Cleared before the run, because the run can ask for another one.
+        if flags.catch_up {
+            watch.set_catch_up(false);
+        }
+        let result = watch.index(data.strategy);
+        if flags.catch_up && result != Some(0) {
+            watch.set_catch_up(true);
+        }
+        match result {
             Some(0) => {
                 self.failures.store(0, Relaxed);
-                if flags.catch_up {
-                    watch.set_catch_up(false);
-                }
                 // Commit only the observations that preceded the index.
                 // Changes arriving during the callback remain visible.
                 if let Some(head) = observation.head {

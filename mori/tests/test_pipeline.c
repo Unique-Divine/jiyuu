@@ -38460,6 +38460,43 @@ TEST(pipeline_commit_of_code_repairs) {
     PASS();
 }
 
+/* Two definitions share a decorator word, and a repair reads only one file. */
+TEST(pipeline_commit_keeps_decorator_tags) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const struct {
+        const char *path, *text;
+    } edits[] = {
+        {"b.py", "@cached_result\ndef parse_rows(text):\n    return text.split()\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path)\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path) + 1\n"},
+        /* now the word is used once, so the other file loses its tags too */
+        {"a.py", "@other_name\ndef load_total(path):\n    return len(path) + 1\n"},
+    };
+    enum { EDITS = sizeof(edits) / sizeof(edits[0]), BODY_EDIT = 2 };
+    int routes[EDITS], differences[EDITS];
+    for (size_t i = 0; i < EDITS; i++) {
+        printf("  edit %zu\n", i);
+        ASSERT_EQ(th_write_file(TH_PATH(f.repo, edits[i].path), edits[i].text), 0);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        ASSERT_EQ(commit_git(&f, "commit -m decorated"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        printf("  route %d differences %d\n", routes[i], differences[i]);
+    }
+    th_rmtree(f.root);
+    ASSERT_EQ(routes[BODY_EDIT], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    for (size_t i = 0; i < EDITS; i++) {
+        ASSERT_EQ(differences[i], 0);
+    }
+    PASS();
+}
+
 TEST(pipeline_commit_of_markdown_repairs) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -38490,6 +38527,10 @@ TEST(pipeline_commit_of_markdown_repairs) {
 static void during_commit(void *data) {
     (void)commit_git(data, "commit --allow-empty -m during");
 }
+/* The file was edited before the run started. */
+static void during_edit_commit(void *data) {
+    (void)commit_git(data, "commit -am during");
+}
 static void during_note(void *data) {
     const commit_fixture_t *f = data;
     (void)th_append_file(TH_PATH(f->repo, "docs/guide.md"), "\nSee `WriteMailConfig`.\n");
@@ -38517,15 +38558,16 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
     static const struct {
         const char *name;
         cbm_pipeline_test_hook_fn during;
-        bool undo; /* the file is back to its old text before the next run */
+        const char *undo; /* Git command that takes the change back before the next run */
         const char *skip_type;
     } moves[] = {
-        {"commit", during_commit, false, ""},
-        {"note", during_note, false, ""},
-        {"note, undone", during_note, true, ""},
-        {"new note", during_new_note, false, ""},
-        {"removed note", during_removed_note, false, ""},
-        {"code", during_code, false, "SEMANTICALLY_RELATED"},
+        {"commit", during_commit, NULL, ""},
+        {"commit, undone", during_edit_commit, "reset --soft HEAD~1", ""},
+        {"note", during_note, NULL, ""},
+        {"note, undone", during_note, "checkout docs/guide.md", ""},
+        {"new note", during_new_note, NULL, ""},
+        {"removed note", during_removed_note, NULL, ""},
+        {"code", during_code, NULL, "SEMANTICALLY_RELATED"},
     };
     enum { MOVES = sizeof(moves) / sizeof(moves[0]) };
     int raced[2 * MOVES], next[2 * MOVES], noop[2 * MOVES], differences[2 * MOVES];
@@ -38540,11 +38582,14 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
         } else {
             ASSERT_EQ(th_append_file(TH_PATH(f.repo, "README.md"), "\nOne more line.\n"), 0);
         }
+        if (moves[move].during == during_edit_commit) {
+            ASSERT_EQ(th_append_file(TH_PATH(f.repo, "docs/setup.md"), "\nEdited.\n"), 0);
+        }
         f.during = moves[move].during;
         raced[i] = commit_index(&f, f.db, NULL);
         f.during = NULL;
         if (moves[move].undo) {
-            ASSERT_EQ(commit_git(&f, "checkout docs/guide.md"), 0);
+            ASSERT_EQ(commit_git(&f, moves[move].undo), 0);
         }
         next[i] = commit_index(&f, f.db, NULL);
         differences[i] = commit_graph_differences(&f, moves[move].skip_type);
@@ -40686,6 +40731,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_without_file_change_repairs);
     RUN_TEST(pipeline_commit_of_markdown_repairs);
     RUN_TEST(pipeline_commit_of_code_repairs);
+    RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);

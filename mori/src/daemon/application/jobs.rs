@@ -812,6 +812,14 @@ impl<'a> Run<'a> {
                 (c"status", status),
             ],
         );
+        let inputs_moved = successful
+            && db_path(&spec.project)
+                .and_then(|path| Snapshot::open(&path).ok())
+                .is_some_and(|snapshot| {
+                    let moved = snapshot.inputs_moved(&spec.project);
+                    snapshot.close();
+                    moved
+                });
         let mut state = app.lock();
         let mut watch_owners = Vec::new();
         if let Some(job) = state.job(self.id) {
@@ -855,6 +863,16 @@ impl<'a> Run<'a> {
             state.unsubscribe(self.id);
             if successful {
                 app.refresh_watch(&mut state, owner);
+            }
+        }
+        if successful && !app.watcher.is_null() {
+            // SAFETY: the watcher lives as long as the application.
+            unsafe {
+                cbm_watcher_indexed(
+                    app.watcher,
+                    lend(&spec.project),
+                    inputs_moved,
+                );
             }
         }
         app.retry_automatic_indexes(&mut state);

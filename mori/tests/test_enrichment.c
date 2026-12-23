@@ -235,7 +235,7 @@ TEST(decorator_tags_rerun) {
     cbm_gbuf_t *twice = en_graph(nodes, 3);
     ASSERT_EQ(mori_pipeline_pass_decorator_tags(once, "p"), 3);
     ASSERT_EQ(mori_pipeline_pass_decorator_tags(twice, "p"), 3);
-    ASSERT_EQ(mori_pipeline_pass_decorator_tags(twice, "p"), 3);
+    ASSERT_EQ(mori_pipeline_pass_decorator_tags(twice, "p"), 0);
     ASSERT_EQ(tg_dumps_differ(once, twice, "second run"), 0);
     const cbm_gbuf_node_t *b = cbm_gbuf_find_by_qn(twice, "p.mod.b");
     ASSERT_NOT_NULL(b);

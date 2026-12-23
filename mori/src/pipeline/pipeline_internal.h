@@ -1468,7 +1468,7 @@ int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
                                  const cbm_githistory_result_t *result);
 
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
- * pipeline/decorator_tags. Returns how many nodes it tagged. */
+ * pipeline/decorator_tags. Returns how many nodes it changed. */
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
@@ -2265,6 +2265,10 @@ int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store);
 int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
 int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
                     const cbm_delta_saved_edge_t *snapshot, int snapshot_count);
+/* A tag is a decorator word that two definitions share, and a repair reads only
+ * one of them. Tags the decorated definitions of the whole patched graph. */
+int cbm_delta_refresh_decorator_tags(cbm_store_t *store, const char *project,
+                                     const char *repo_path);
 /* discard helper shared with the delta executor (unlink stage + sidecars). */
 void cbm_pipeline_discard_stage(const char *stage_path);
 /* Hand the pipeline the per-file LSP-surface rows serialized at the

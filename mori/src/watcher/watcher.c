@@ -1250,6 +1250,21 @@ void cbm_watcher_touch(cbm_watcher_t *w, const char *project_name) {
     cbm_mutex_unlock(&w->projects_lock);
 }
 
+void cbm_watcher_indexed(cbm_watcher_t *w, const char *project_name, bool inputs_moved) {
+    if (!w || !project_name) {
+        return;
+    }
+    cbm_mutex_lock(&w->projects_lock);
+    project_state_t *s = cbm_ht_get(w->projects, project_name);
+    if (s) {
+        cbm_rust_watcher_indexed(s->poll_state);
+        if (inputs_moved) {
+            atomic_store(&s->catch_up, true);
+        }
+    }
+    cbm_mutex_unlock(&w->projects_lock);
+}
+
 cbm_watcher_project_status_t cbm_watcher_project_status(cbm_watcher_t *w,
                                                         const char *project_name) {
     cbm_watcher_project_status_t status = {0};
