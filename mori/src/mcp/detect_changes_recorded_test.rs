@@ -442,6 +442,8 @@ fn replay(dir: &Path, shard: usize, shards: usize) -> Vec<Call> {
     fs::write(dir.join("one/broken.db"), "not a database ".repeat(600)).unwrap();
     fs::create_dir(dir.join("fake")).unwrap();
     let fake = dir.join("fake/git");
+    // A project without a root path makes git use the working directory.
+    env::set_current_dir(dir.join("clean")).unwrap();
 
     let mut cursors = BTreeMap::new();
     let mut calls: Vec<Call> = CALLS
