@@ -3,6 +3,7 @@
 //! that owns the callback.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::{Builder, JoinHandle};
@@ -55,6 +56,13 @@ impl Job {
     fn finished(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
+
+    /// Join the thread, if there is one. std panics when the system refuses.
+    fn join(&mut self) -> bool {
+        self.thread.take().is_none_or(|thread| {
+            catch_unwind(AssertUnwindSafe(|| thread.join())).is_ok()
+        })
+    }
 }
 
 #[derive(Default)]
@@ -74,8 +82,8 @@ impl Jobs {
             .enumerate()
             .find(|(_, job)| job.as_ref().is_none_or(Job::finished))
             .ok_or(HttpError(429, "all index slots busy"))?;
-        if let Some(thread) = slot.take().and_then(|job| job.thread) {
-            let _ = thread.join();
+        if !slot.take().is_none_or(|mut job| job.join()) {
+            return Err(HttpError(503, "index worker unavailable"));
         }
         let status = Arc::new(AtomicI32::new(RUNNING));
         let thread = Builder::new().stack_size(STACK).spawn({
@@ -125,15 +133,13 @@ impl Jobs {
         out
     }
 
-    /// Join every finished run. False when one is still running.
+    /// Join every finished run. False when one is still running, or could not
+    /// be joined.
     pub(super) fn join(&mut self) -> bool {
-        self.0.iter_mut().flatten().all(|job| {
-            let finished = job.finished();
-            if finished && let Some(thread) = job.thread.take() {
-                let _ = thread.join();
-            }
-            finished
-        })
+        self.0
+            .iter_mut()
+            .flatten()
+            .all(|job| job.finished() && job.join())
     }
 }
 
