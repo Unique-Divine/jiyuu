@@ -466,7 +466,28 @@ fn call(server: *mut HookServer, step: &Step, dir: &Path) -> String {
     };
     let reply = reply.replace(dir.to_str().unwrap(), "{DIR}");
     let reply = reply.replace(&project_name(dir), "{NAME}");
-    short(&without_generation(&reply))
+    short(&without_generation(&sorted_projects(&reply)))
+}
+
+/// C lists the projects in directory order, which the filesystem chooses.
+fn sorted_projects(reply: &str) -> String {
+    let mut parts = reply.split("available_projects");
+    let mut sorted = parts.next().unwrap().to_owned();
+    for part in parts {
+        sorted.push_str("available_projects");
+        let list = part.split_once('[').and_then(|(before, rest)| {
+            rest.split_once(']')
+                .map(|(names, after)| (before, names, after))
+        });
+        let Some((before, names, after)) = list else {
+            sorted.push_str(part);
+            continue;
+        };
+        let mut names: Vec<_> = names.split(',').collect();
+        names.sort_unstable();
+        write!(sorted, "{before}[{}]{after}", names.join(",")).unwrap();
+    }
+    sorted
 }
 
 /// The project name that C derives from a path.
