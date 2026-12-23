@@ -157,8 +157,7 @@ impl<'a> Names<'a> {
             return true;
         }
         // `a-b` can also be a subtraction.
-        word.contains(&b'-')
-            && word.split(|&b| b == b'-').any(|part| known(part))
+        word.contains(&b'-') && word.split(|&b| b == b'-').any(known)
     }
 
     /// The file name that ends in the word at `start..end`, if it is one.

@@ -291,7 +291,7 @@ fn build_files<'a>(
     let mut files = Vec::new();
     let mut by_path = HashMap::new();
     // The index breaks a tie of two scores, so it must not follow the node ids.
-    let mut file_nodes: Vec<_> = graph.nodes(c"File").into_iter().collect();
+    let mut file_nodes: Vec<_> = graph.nodes(c"File").collect();
     file_nodes
         .sort_unstable_by(|a, b| path_bytes(a.path()).cmp(path_bytes(b.path())));
     for node in file_nodes {
