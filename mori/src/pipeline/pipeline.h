@@ -663,7 +663,7 @@ const char *cbm_confidence_band(double score);
 
 /* ── Git diff hunks (git_diff.rs) ─────────────────────────────────
  * Public (unlike the rest of pipeline_internal.h) because detect_changes
- * (src/mcp/mcp_detect_changes.c) scopes seed detection to changed line ranges, not just
+ * (src/mcp/detect_changes/) scopes seed detection to changed line ranges, not just
  * changed files. */
 
 typedef struct {

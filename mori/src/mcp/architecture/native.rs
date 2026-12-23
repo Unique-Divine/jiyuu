@@ -80,18 +80,32 @@ impl Schema {
         project: &CStr,
         path: Option<&CStr>,
     ) -> Self {
+        Self::fill(store, project, path).1
+    }
+
+    /// As `read`, or `None` when the index cannot be read.
+    pub(crate) fn try_read(store: &Store<'_>, project: &CStr) -> Option<Self> {
+        let (status, schema) = Self::fill(store, project, None);
+        (status == OK).then_some(schema)
+    }
+
+    fn fill(
+        store: &Store<'_>,
+        project: &CStr,
+        path: Option<&CStr>,
+    ) -> (c_int, Self) {
         // SAFETY: Zero is a valid empty value of every field. C fills the
         // struct or leaves it empty.
         unsafe {
             let mut info: SchemaInfo = std::mem::zeroed();
             ffi_output::written(&info, 1);
-            cbm_store_get_schema_counts_scoped(
+            let status = cbm_store_get_schema_counts_scoped(
                 store.as_ptr(),
                 c_str(project),
                 path.map_or(ptr::null(), c_str),
                 &mut info,
             );
-            Self(info)
+            (status, Self(info))
         }
     }
 

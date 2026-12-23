@@ -2203,6 +2203,11 @@ void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
     srv->snapshot_read_test_context = context;
 }
 
+bool cbm_mcp_run_snapshot_read_test_hook(cbm_mcp_server_t *srv, const char *absolute_path) {
+    return !srv->snapshot_read_test_hook ||
+           srv->snapshot_read_test_hook(srv->snapshot_read_test_context, absolute_path);
+}
+
 void cbm_mcp_server_set_snippet_capture_test_hook(cbm_mcp_server_t *srv,
                                                   cbm_mcp_snippet_capture_test_hook_fn hook,
                                                   void *context) {
@@ -3659,7 +3664,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_rust_mcp_search_code(srv, args_json);
     }
     if (strcmp(tool_name, "detect_changes") == 0) {
-        return cbm_mcp_handle_detect_changes(srv, args_json);
+        return cbm_rust_mcp_detect_changes(srv, args_json);
     }
     if (strcmp(tool_name, "manage_adr") == 0) {
         return cbm_rust_mcp_manage_adr(srv, args_json);

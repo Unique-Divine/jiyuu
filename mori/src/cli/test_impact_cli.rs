@@ -1,6 +1,6 @@
 //! Command line for the native test-impact engine.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -37,12 +37,12 @@ struct PublishRequest {
 
 #[repr(C)]
 #[derive(Default)]
-struct SelectRequest {
-    repo_root: *const c_char,
-    base_ref: *const c_char,
-    work_parent: *const c_char,
-    config_path: *const c_char,
-    deadline_ms: u64,
+pub(crate) struct SelectRequest {
+    pub(crate) repo_root: *const c_char,
+    pub(crate) base_ref: *const c_char,
+    pub(crate) work_parent: *const c_char,
+    pub(crate) config_path: *const c_char,
+    pub(crate) deadline_ms: u64,
     artifact_dir: *const c_char,
     artifact_commit: *const c_char,
     artifact_verified: bool,
@@ -107,17 +107,45 @@ impl Stream {
     }
 }
 
-struct NativeResult(NonNull<c_void>);
+/// The answer of the engine.
+pub(crate) struct NativeResult(NonNull<c_void>);
 
 impl NativeResult {
-    fn write_json(&self, stream: Stream) -> bool {
+    pub(crate) fn json(&self) -> Option<&[u8]> {
         let mut length = 0;
         // SAFETY: The JSON remains borrowed from this owned result until drop.
         unsafe {
             let json = cbm_test_result_json(self.0.as_ptr(), &mut length);
-            !json.is_null()
-                && stream.line(slice::from_raw_parts(json.cast(), length))
+            (!json.is_null()).then(|| slice::from_raw_parts(json.cast(), length))
         }
+    }
+
+    fn write_json(&self, stream: Stream) -> bool {
+        self.json().is_some_and(|json| stream.line(json))
+    }
+}
+
+/// Run a selection. The status is a `cbm_test_impact_status_t`, and the text
+/// says why there is no answer or why every test runs.
+///
+/// # Safety
+/// The strings of the request are terminated and live for the call.
+pub(crate) unsafe fn select_tests(
+    request: &SelectRequest,
+) -> (c_int, Option<NativeResult>, CString) {
+    let mut result = ptr::null_mut();
+    let mut note = [0; 512];
+    // SAFETY: The request, the note and the result slot live until the native
+    // job joins. NativeResult releases any returned result.
+    unsafe {
+        let status = cbm_test_impact_run(
+            request,
+            &mut result,
+            note.as_mut_ptr(),
+            note.len(),
+        );
+        let note = CStr::from_ptr(note.as_ptr()).to_owned();
+        (status, NonNull::new(result).map(NativeResult), note)
     }
 }
 
@@ -303,25 +331,14 @@ fn select<'a>(
     request.work_parent = parent;
     request.deadline_ms = deadline(seconds);
 
-    let (mut result, mut vetoed) = (ptr::null_mut(), ptr::null_mut());
+    let mut vetoed = ptr::null_mut();
     if !vetoed_path.is_null() {
         request.vetoed_out = &mut vetoed;
     }
-    let mut diagnostic = [0; 512];
-    // SAFETY: The request, diagnostic and both result slots live until the
-    // native job joins. Any returned result is released by NativeResult.
-    let status = unsafe {
-        cbm_test_impact_run(
-            &request,
-            &mut result,
-            diagnostic.as_mut_ptr(),
-            diagnostic.len(),
-        )
-    };
-    let result = NonNull::new(result).map(NativeResult);
+    // SAFETY: The request borrows live argv strings and the vetoed slot.
+    let (status, result, note) = unsafe { select_tests(&request) };
     let vetoed = NonNull::new(vetoed).map(NativeResult);
-    // SAFETY: The initialized buffer contains a native NUL-terminated diagnostic.
-    let note = unsafe { CStr::from_ptr(diagnostic.as_ptr()) }.to_bytes();
+    let note = note.to_bytes();
     if !note.is_empty() {
         stderr.write(b"test-impact select: ");
         stderr.line(note);

@@ -33,6 +33,26 @@ pub struct Node {
     pub properties_json: Text,
 }
 
+// The store row owns its strings. An absent one reads as empty.
+impl Node {
+    fn text(&self, field: Text) -> &CStr {
+        // SAFETY: C terminated the string and frees it with the row.
+        unsafe { crate::request::optional(field) }.unwrap_or(c"")
+    }
+
+    pub fn label(&self) -> &CStr {
+        self.text(self.label)
+    }
+
+    pub fn qualified_name(&self) -> &CStr {
+        self.text(self.qualified_name)
+    }
+
+    pub fn file_path(&self) -> &CStr {
+        self.text(self.file_path)
+    }
+}
+
 #[repr(C)]
 pub struct WalkPolicy {
     pub project: Text,
