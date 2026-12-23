@@ -571,14 +571,16 @@ impl Search<'_> {
     fn tree(&self, plan: &Plan) -> Option<CString> {
         let mut out = Tree::new();
         let rows = &self.rows[..plan.rows];
-        if self.ids {
+        if self.semantic_only {
+            // No results section: "results: 0" would read as no match.
+        } else if self.ids {
             out.header(c"results", rows.len(), &[c"qn".as_ptr()]);
             for row in rows {
                 out.append("  ");
                 out.text(row.qualified_name, true);
                 out.append("\n");
             }
-        } else if !self.semantic_only {
+        } else {
             let mut table = self.grouped_tree(plan)?;
             if plan.names == 0 && !plan.connected {
                 // Group headers cost more than they save for scattered rows.
