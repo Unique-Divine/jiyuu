@@ -1661,8 +1661,14 @@ POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/cal
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
 POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 8201 bytes
     (the same)
-POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 10201 bytes
     (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 800201 bytes
+    (the same)
+POST /rpc [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... 1048586 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
 # rpc-standalone
 POST /rpc 
     HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid request size\"},\"id\":null}
@@ -1744,8 +1750,14 @@ POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/cal
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
 POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 8201 bytes
     (the same)
-POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 10201 bytes
     (the same)
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 800201 bytes
+    (the same)
+POST /rpc [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... 1048586 bytes
+    HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"UI RPC method is not allowed\"},\"id\":null}
+POST /rpc {\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"get_graph_schema\\\",\\\"arguments\\\":{\... 190 bytes
+    HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"project not found or not indexed\\\",\\\"hint\\\":\\\"No projects indexed yet. Call index_repository first.\\\"}\"}],\"structuredContent\":{\"error\":\"project not found or not indexed\",\"hint\":\"No projects indexed yet. Call index_repository first.\"},\"isError\":true}}
 # processes
 GET /api/processes
     HTTP/1.1 200 OK | Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS | Access-Control-Allow-Headers: Content-Type | Content-Type: application/json | Connection: close | {\"self_pid\":0,\"self_rss_mb\":0.0,\"self_user_cpu_s\":0.0,\"self_sys_cpu_s\":0.0,\"cpu_unit\":\"percent\",\"memory_kind\":\"resident\",\"self_memory_kind\":\"peak_resident\",\"self_memory_available\":true,

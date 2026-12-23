@@ -767,6 +767,9 @@ fn rpc(out: &mut String, root: &Path) {
     bodies.push(b"{\"jsonrpc\":\"2.0\"}\0".into());
     bodies.push(deep(500).into());
     bodies.push(deep(4000).into());
+    bodies.push(deep(5000).into());
+    bodies.push(deep(400_000).into());
+    bodies.push("[".repeat(1024 * 1024).into());
     let mut large = tool("get_graph_schema", r#"{"project":"none"}"#);
     large.push_str(&" ".repeat(1024 * 1024 - large.len()));
     bodies.push(large.into());
