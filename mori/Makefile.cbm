@@ -479,8 +479,7 @@ MCP_SRCS = src/mcp/mcp.c src/mcp/index_supervisor.c src/mcp/compact_out.c src/mc
 ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
     src/daemon/runtime.c \
-    src/daemon/application.c \
-    src/daemon/ipc.c
+    src/daemon/application.c
 endif
 
 # Discover module (new)
