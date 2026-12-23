@@ -1,6 +1,6 @@
 //! Trace cursor identity, validation, and paging in canonical (hop, node ID) order.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::CStr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Leg {
@@ -9,9 +9,9 @@ enum Leg {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct Watermark {
-    hop: i32,
-    node_id: i64,
+pub(crate) struct Watermark {
+    pub(crate) hop: i32,
+    pub(crate) node_id: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,25 +50,24 @@ impl CursorError {
     }
 }
 
-#[repr(C)]
-struct Params {
-    project: *const c_char,
-    function_name: *const c_char,
-    direction: *const c_char,
-    mode: *const c_char,
-    parameter_name: *const c_char,
-    depth: c_int,
-    limit: c_int,
-    include_tests: bool,
-    risk_labels: bool,
-    include_evidence: bool,
-    include_overrides: bool,
+/// The arguments a cursor belongs to. An absent string counts as empty.
+pub(crate) struct Params<'a> {
+    pub(crate) project: &'a CStr,
+    pub(crate) function_name: &'a CStr,
+    pub(crate) direction: &'a CStr,
+    pub(crate) mode: Option<&'a CStr>,
+    pub(crate) parameter_name: Option<&'a CStr>,
+    pub(crate) depth: i32,
+    pub(crate) limit: i32,
+    pub(crate) include_tests: bool,
+    pub(crate) risk_labels: bool,
+    pub(crate) include_evidence: bool,
+    pub(crate) include_overrides: bool,
 }
 
-fn hash_params(
-    fields: [&[u8]; 5],
+fn hash_params<'a>(
     params: &Params,
-    edges: impl Iterator<Item = impl AsRef<[u8]>>,
+    edges: impl Iterator<Item = &'a CStr>,
 ) -> u64 {
     let mut hash = 0xcbf29ce484222325_u64;
     let mut add = |bytes: &[u8]| {
@@ -77,8 +76,14 @@ fn hash_params(
             hash = hash.wrapping_mul(0x100000001b3);
         }
     };
-    for field in fields {
-        add(field);
+    for field in [
+        params.project,
+        params.function_name,
+        params.direction,
+        params.mode.unwrap_or_default(),
+        params.parameter_name.unwrap_or_default(),
+    ] {
+        add(field.to_bytes());
         add(b"|");
     }
     let numbers = format!(
@@ -95,7 +100,7 @@ fn hash_params(
     }
     add(b"|edge_types=");
     for kind in edges {
-        add(kind.as_ref());
+        add(kind.to_bytes());
         add(b";");
     }
     hash
@@ -170,224 +175,126 @@ impl Cursor {
     }
 }
 
-#[repr(C)]
-struct Pagination {
+/// The identity of one query, and the row its cursor resumes after.
+pub(crate) struct Pagination {
     hash: u64,
-    node_id: i64,
-    hop: c_int,
-    leg: c_char,
+    cursor: Option<Cursor>,
 }
 
-impl Pagination {
-    fn cursor(&self) -> Option<Cursor> {
-        let leg = match self.leg.to_ne_bytes()[0] {
-            b'o' => Leg::Outbound,
-            b'i' => Leg::Inbound,
-            _ => return None,
-        };
-        Some(Cursor {
-            leg,
-            watermark: Watermark {
-                hop: self.hop,
-                node_id: self.node_id,
-            },
-        })
-    }
+/// The first row of a page in each leg.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Start {
+    pub(crate) outbound: usize,
+    pub(crate) inbound: usize,
 }
 
-type NextEdge = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+/// The number of rows a page takes from each leg.
+pub(crate) struct Page {
+    pub(crate) outbound: usize,
+    pub(crate) inbound: usize,
+    pub(crate) has_more: bool,
+    /// The cursor of the next page, when the index can detect a stale one.
+    pub(crate) next: Option<String>,
+}
 
-fn generation(stamp: &str) -> Option<&str> {
+/// A stamp that identifies a generation. An old index has none.
+fn stamp(generation: &CStr) -> Option<&str> {
+    let stamp = generation.to_str().unwrap_or_default();
     (stamp != "legacy").then_some(stamp)
 }
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-unsafe extern "C" fn mori_trace_cursor(
-    params: &Params,
-    stamp: *const c_char,
-    token: *const c_char,
-    next_edge: NextEdge,
-    edges: *mut c_void,
-    state: &mut Pagination,
-) -> *const c_char {
-    // SAFETY: C lends normalized request strings, the generation, and an
-    // iterator over the original edge_types array for the duration of this call.
-    let fields = [
-        params.project,
-        params.function_name,
-        params.direction,
-        params.mode,
-        params.parameter_name,
-    ]
-    .map(|ptr| {
-        if ptr.is_null() {
-            b"".as_slice()
-        } else {
-            unsafe { CStr::from_ptr(ptr) }.to_bytes()
-        }
-    });
-    let edge_types = std::iter::from_fn(|| {
-        let ptr = unsafe { next_edge(edges) };
-        (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr) }.to_bytes())
-    });
-    state.hash = hash_params(fields, params, edge_types);
-    if token.is_null() {
-        return std::ptr::null();
-    }
-    let token = unsafe { CStr::from_ptr(token) };
-    if token.is_empty() {
-        return std::ptr::null();
-    }
-    let stamp = unsafe { CStr::from_ptr(stamp) }
-        .to_str()
-        .unwrap_or_default();
-    let Some(stamp) = generation(stamp) else {
-        return CursorError::Unsupported.message().as_ptr();
-    };
-    match token
-        .to_str()
-        .ok()
-        .ok_or(CursorError::Invalid)
-        .and_then(|token| Cursor::decode(token, stamp, state.hash))
-    {
-        Ok(cursor) => {
-            state.node_id = cursor.watermark.node_id;
-            state.hop = cursor.watermark.hop;
-            state.leg = match cursor.leg {
-                Leg::Outbound => c_char::from_ne_bytes(*b"o"),
-                Leg::Inbound => c_char::from_ne_bytes(*b"i"),
-            };
-            std::ptr::null()
-        }
-        Err(error) => error.message().as_ptr(),
-    }
-}
-
-#[repr(C)]
-struct LegRows {
-    context: *const c_void,
-    count: c_int,
-}
-
-#[repr(C)]
-struct PageStart {
-    outbound: c_int,
-    inbound: c_int,
-}
-
-#[repr(C)]
-struct Page {
-    outbound: c_int,
-    inbound: c_int,
-    has_more: bool,
-    next: [c_char; 192],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct WatermarkRow {
-    node_id: i64,
-    hop: c_int,
-}
-
-type ReadRow = unsafe extern "C" fn(*const c_void, c_int) -> WatermarkRow;
-
 fn after_watermark(
-    count: c_int,
+    rows: &[Watermark],
     watermark: Watermark,
-    mut read: impl FnMut(c_int) -> Watermark,
-) -> Result<c_int, CursorError> {
-    let (mut low, mut high) = (0, count);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        match read(mid).cmp(&watermark) {
-            std::cmp::Ordering::Less => low = mid + 1,
-            std::cmp::Ordering::Greater => high = mid,
-            std::cmp::Ordering::Equal => return Ok(mid + 1),
-        }
-    }
-    Err(CursorError::MissingWatermark)
+) -> Result<usize, &'static CStr> {
+    rows.binary_search(&watermark)
+        .map(|index| index + 1)
+        .map_err(|_| CursorError::MissingWatermark.message())
 }
 
-impl LegRows {
-    fn watermark(&self, read: ReadRow, index: c_int) -> Watermark {
-        // SAFETY: The caller keeps the leg alive through the call and supplies
-        // its exact visible count. All indices are checked by the page logic.
-        let row = unsafe { read(self.context, index) };
-        Watermark {
-            hop: row.hop,
-            node_id: row.node_id,
-        }
+impl Pagination {
+    /// Check `token` against the query and the generation. `edges` are the
+    /// edge types as the client sent them.
+    pub(crate) fn decode<'a>(
+        params: &Params,
+        edges: impl Iterator<Item = &'a CStr>,
+        generation: &CStr,
+        token: Option<&CStr>,
+    ) -> Result<Self, &'static CStr> {
+        let hash = hash_params(params, edges);
+        let cursor = token
+            .filter(|token| !token.is_empty())
+            .map(|token| {
+                let stamp = stamp(generation).ok_or(CursorError::Unsupported)?;
+                let token = token.to_str().map_err(|_| CursorError::Invalid)?;
+                Cursor::decode(token, stamp, hash)
+            })
+            .transpose()
+            .map_err(CursorError::message)?;
+        Ok(Self { hash, cursor })
     }
-}
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-extern "C" fn mori_trace_page_start(
-    state: &Pagination,
-    out: &LegRows,
-    inbound: &LegRows,
-    read: ReadRow,
-    start: &mut PageStart,
-) -> *const c_char {
-    let Some(cursor) = state.cursor() else {
-        return std::ptr::null();
-    };
-    let rows = match cursor.leg {
-        Leg::Outbound => out,
-        Leg::Inbound => inbound,
-    };
-    let index = after_watermark(rows.count, cursor.watermark, |index| {
-        rows.watermark(read, index)
-    });
-    match (cursor.leg, index) {
-        (Leg::Outbound, Ok(index)) => start.outbound = index,
-        (Leg::Inbound, Ok(index)) => {
-            start.outbound = out.count;
-            start.inbound = index;
-        }
-        (_, Err(error)) => return error.message().as_ptr(),
+    /// Whether the query still requests the leg of the cursor.
+    pub(crate) fn fits(&self, outbound: bool, inbound: bool) -> bool {
+        self.cursor.is_none_or(|cursor| match cursor.leg {
+            Leg::Outbound => outbound,
+            Leg::Inbound => inbound,
+        })
     }
-    std::ptr::null()
-}
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-unsafe extern "C" fn mori_trace_page(
-    state: &Pagination,
-    stamp: *const c_char,
-    out: &LegRows,
-    inbound: &LegRows,
-    read: ReadRow,
-    start: &PageStart,
-    budget: c_int,
-    page: &mut Page,
-) {
-    // SAFETY: The store lends a NUL-terminated generation for this call.
-    let stamp = unsafe { CStr::from_ptr(stamp) }
-        .to_str()
-        .unwrap_or_default();
-    let out_remaining = out.count - start.outbound;
-    let in_remaining = inbound.count - start.inbound;
-    page.outbound = out_remaining.min(budget);
-    page.inbound = in_remaining.min(budget - page.outbound);
-    page.has_more = page.outbound < out_remaining || page.inbound < in_remaining;
-    page.next[0] = 0;
-    let Some(stamp) = generation(stamp).filter(|_| page.has_more) else {
-        return;
-    };
-    let (leg, rows, end) = if page.inbound > 0 {
-        (Leg::Inbound, inbound, start.inbound + page.inbound)
-    } else if page.outbound > 0 {
-        (Leg::Outbound, out, start.outbound + page.outbound)
-    } else {
-        return;
-    };
-    let cursor = Cursor {
-        leg,
-        watermark: rows.watermark(read, end - 1),
-    };
-    let encoded = cursor.encode(stamp, state.hash);
-    for (slot, byte) in page.next.iter_mut().zip(encoded.bytes().chain([0])) {
-        *slot = c_char::from_ne_bytes([byte]);
+    pub(crate) fn start(
+        &self,
+        outbound: &[Watermark],
+        inbound: &[Watermark],
+    ) -> Result<Start, &'static CStr> {
+        Ok(match self.cursor {
+            None => Start::default(),
+            Some(Cursor {
+                leg: Leg::Outbound,
+                watermark,
+            }) => Start {
+                outbound: after_watermark(outbound, watermark)?,
+                inbound: 0,
+            },
+            Some(Cursor {
+                leg: Leg::Inbound,
+                watermark,
+            }) => Start {
+                outbound: outbound.len(),
+                inbound: after_watermark(inbound, watermark)?,
+            },
+        })
+    }
+
+    /// Up to `budget` rows from `start`, outbound rows first.
+    pub(crate) fn page(
+        &self,
+        generation: &CStr,
+        outbound: &[Watermark],
+        inbound: &[Watermark],
+        start: Start,
+        budget: usize,
+    ) -> Page {
+        let out_rest = &outbound[start.outbound..];
+        let in_rest = &inbound[start.inbound..];
+        let out_count = out_rest.len().min(budget);
+        let in_count = in_rest.len().min(budget - out_count);
+        let has_more = out_count < out_rest.len() || in_count < in_rest.len();
+        let last = in_rest[..in_count]
+            .last()
+            .map(|row| (Leg::Inbound, row))
+            .or(out_rest[..out_count].last().map(|row| (Leg::Outbound, row)));
+        let next = stamp(generation).filter(|_| has_more).zip(last).map(
+            |(stamp, (leg, &watermark))| {
+                Cursor { leg, watermark }.encode(stamp, self.hash)
+            },
+        );
+        Page {
+            outbound: out_count,
+            inbound: in_count,
+            has_more,
+            next,
+        }
     }
 }
 
@@ -398,13 +305,13 @@ mod tests {
     const STAMP: &CStr = c"u0001020304050607g4";
     const HASH: u64 = 0x2e36648389ed6960;
 
-    fn params() -> Params {
+    fn params() -> Params<'static> {
         Params {
-            project: c"p".as_ptr(),
-            function_name: c"p.app.run".as_ptr(),
-            direction: c"both".as_ptr(),
-            mode: std::ptr::null(),
-            parameter_name: std::ptr::null(),
+            project: c"p",
+            function_name: c"p.app.run",
+            direction: c"both",
+            mode: None,
+            parameter_name: None,
             depth: 3,
             limit: 2,
             include_tests: false,
@@ -414,175 +321,101 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn next_edge(context: *mut c_void) -> *const c_char {
-        // SAFETY: The caller lends the local iterator.
-        unsafe { &mut *context.cast::<std::slice::Iter<'_, &CStr>>() }
-            .next()
-            .map_or_else(std::ptr::null, |edge| edge.as_ptr())
-    }
-
-    fn decode(
-        params: &Params,
-        stamp: &CStr,
-        token: &CStr,
-        edges: &[&CStr],
-    ) -> Result<Pagination, &'static CStr> {
-        let mut state = Pagination {
-            hash: 0,
-            node_id: 0,
-            hop: 0,
-            leg: 0,
-        };
-        let mut edges = edges.iter();
-        // SAFETY: All strings and the edge iterator remain valid through the call.
-        let error = unsafe {
-            mori_trace_cursor(
-                params,
-                stamp.as_ptr(),
-                token.as_ptr(),
-                next_edge,
-                std::ptr::from_mut(&mut edges).cast(),
-                &mut state,
-            )
-        };
-        if error.is_null() {
-            Ok(state)
-        } else {
-            // SAFETY: Errors borrow static, terminated strings.
-            Err(unsafe { CStr::from_ptr(error) })
-        }
+    fn hash(params: &Params, edges: &[&CStr]) -> u64 {
+        hash_params(params, edges.iter().copied())
     }
 
     #[test]
     fn cursor_identity_preserves_raw_edge_order_and_overrides() {
         let mut request = params();
         let edges = [c"CALLS", c"IMPORTS"];
-        assert_eq!(decode(&request, STAMP, c"", &edges).unwrap().hash, HASH);
+        assert_eq!(hash(&request, &edges), HASH);
         assert_eq!(
-            decode(
-                &request,
-                STAMP,
-                c"",
-                &[c"CALLS", c"<non-string>", c"IMPORTS"]
-            )
-            .unwrap()
-            .hash,
+            hash(&request, &[c"CALLS", c"<non-string>", c"IMPORTS"]),
             0x75e5f6d6908eae5e,
         );
         request.include_overrides = true;
-        assert_eq!(
-            decode(&request, STAMP, c"", &edges).unwrap().hash,
-            0x58a2f0a0814c57de,
-        );
-        assert_ne!(
-            decode(&request, STAMP, c"", &[c"IMPORTS", c"CALLS"])
-                .unwrap()
-                .hash,
-            0x58a2f0a0814c57de,
-        );
+        assert_eq!(hash(&request, &edges), 0x58a2f0a0814c57de);
+        assert_ne!(hash(&request, &[c"IMPORTS", c"CALLS"]), 0x58a2f0a0814c57de,);
     }
 
-    unsafe extern "C" fn read_row(
-        context: *const c_void,
-        index: c_int,
-    ) -> WatermarkRow {
-        // SAFETY: The caller checks bounds and lends an initialized row array.
-        unsafe { *context.cast::<WatermarkRow>().add(index as usize) }
-    }
-
-    fn leg(rows: &[WatermarkRow]) -> LegRows {
-        LegRows {
-            context: rows.as_ptr().cast(),
-            count: rows.len() as c_int,
-        }
+    const fn row(hop: i32, node_id: i64) -> Watermark {
+        Watermark { hop, node_id }
     }
 
     fn page(
         stamp: &CStr,
-        token: &CStr,
-        budget: c_int,
-    ) -> Result<(PageStart, Page), &'static CStr> {
-        let state = decode(&params(), stamp, token, &[c"CALLS", c"IMPORTS"])?;
-        let outbound = leg(&[row(1, 7), row(1, 9)]);
-        let inbound = leg(&[row(1, 4), row(2, 3), row(2, 5)]);
-        let mut start = PageStart {
-            outbound: 0,
-            inbound: 0,
-        };
-        let error = mori_trace_page_start(
-            &state, &outbound, &inbound, read_row, &mut start,
-        );
-        if !error.is_null() {
-            // SAFETY: Errors borrow static, terminated strings.
-            return Err(unsafe { CStr::from_ptr(error) });
-        }
-        let mut page = Page {
-            outbound: 0,
-            inbound: 0,
-            has_more: false,
-            next: [0; 192],
-        };
-        // SAFETY: The stamp is terminated and the two borrowed legs are alive.
-        unsafe {
-            mori_trace_page(
-                &state,
-                stamp.as_ptr(),
-                &outbound,
-                &inbound,
-                read_row,
-                &start,
-                budget,
-                &mut page,
-            )
-        };
-        Ok((start, page))
-    }
-
-    const fn row(hop: c_int, node_id: i64) -> WatermarkRow {
-        WatermarkRow { node_id, hop }
-    }
-
-    impl Page {
-        fn token(&self) -> &CStr {
-            // SAFETY: The pager always terminates its next token.
-            unsafe { CStr::from_ptr(self.next.as_ptr()) }
-        }
+        token: &str,
+        budget: usize,
+    ) -> Result<(Start, Page), &'static CStr> {
+        let token = std::ffi::CString::new(token).unwrap();
+        let state = Pagination::decode(
+            &params(),
+            [c"CALLS", c"IMPORTS"].into_iter(),
+            stamp,
+            Some(&token),
+        )?;
+        let outbound = [row(1, 7), row(1, 9)];
+        let inbound = [row(1, 4), row(2, 3), row(2, 5)];
+        let start = state.start(&outbound, &inbound)?;
+        Ok((start, state.page(stamp, &outbound, &inbound, start, budget)))
     }
 
     #[test]
     fn exact_leg_boundary_and_trimmed_page_use_last_emitted_row() {
-        let (_, first) = page(STAMP, c"", 2).unwrap();
+        let (_, first) = page(STAMP, "", 2).unwrap();
         assert_eq!((first.outbound, first.inbound), (2, 0));
-        assert_eq!(
-            first.token(),
-            c"c1.o.u0001020304050607g4.2e36648389ed6960.1.9"
-        );
-        let (_, trimmed) = page(STAMP, first.token(), 1).unwrap();
+        let token = first.next.unwrap();
+        assert_eq!(token, "c1.o.u0001020304050607g4.2e36648389ed6960.1.9");
+        let (_, trimmed) = page(STAMP, &token, 1).unwrap();
         assert_eq!((trimmed.outbound, trimmed.inbound), (0, 1));
-        assert_eq!(
-            trimmed.token(),
-            c"c1.i.u0001020304050607g4.2e36648389ed6960.1.4"
-        );
-        let (start, last) = page(STAMP, trimmed.token(), 2).unwrap();
+        let token = trimmed.next.unwrap();
+        assert_eq!(token, "c1.i.u0001020304050607g4.2e36648389ed6960.1.4");
+        let (start, last) = page(STAMP, &token, 2).unwrap();
         assert_eq!((start.outbound, start.inbound), (2, 1));
         assert_eq!((last.outbound, last.inbound), (0, 2));
         assert!(!last.has_more);
-        assert!(last.token().is_empty());
+        assert!(last.next.is_none());
+    }
+
+    #[test]
+    fn a_cursor_needs_its_leg() {
+        let fits = |leg, outbound, inbound| {
+            let watermark = row(1, 7);
+            let cursor = Some(Cursor { leg, watermark });
+            Pagination { hash: HASH, cursor }.fits(outbound, inbound)
+        };
+        assert!(fits(Leg::Outbound, true, false));
+        assert!(!fits(Leg::Outbound, false, true));
+        assert!(fits(Leg::Inbound, false, true));
+        assert!(!fits(Leg::Inbound, true, false));
     }
 
     #[test]
     fn rejects_bad_replays_and_never_mints_a_legacy_cursor() {
-        let token = c"c1.o.u0001020304050607g4.2e36648389ed6960.1.7";
-        let (_, legacy) = page(c"legacy", c"", 1).unwrap();
+        let token = "c1.o.u0001020304050607g4.2e36648389ed6960.1.7";
+        let (_, legacy) = page(c"legacy", "", 1).unwrap();
         assert!(legacy.has_more);
-        assert!(legacy.token().is_empty());
+        assert!(legacy.next.is_none());
         for (stamp, token, error) in [
             (c"legacy", token, CursorError::Unsupported),
             (c"u0001020304050607g5", token, CursorError::Stale),
-            (STAMP, c"c1.o.u0001020304050607g4.3e36648389ed6960.1.7", CursorError::ParamsMismatch),
-            (STAMP, c"c1.o.u0001020304050607g4.2e36648389ed6960.1.6", CursorError::MissingWatermark),
-            (STAMP, c"c1.o", CursorError::Invalid),
-            (STAMP, c"c1.o.u0001020304050607g4.2e36648389ed6960.1.9223372036854775808", CursorError::Invalid),
+            (
+                STAMP,
+                "c1.o.u0001020304050607g4.3e36648389ed6960.1.7",
+                CursorError::ParamsMismatch,
+            ),
+            (
+                STAMP,
+                "c1.o.u0001020304050607g4.2e36648389ed6960.1.6",
+                CursorError::MissingWatermark,
+            ),
+            (STAMP, "c1.o", CursorError::Invalid),
+            (
+                STAMP,
+                "c1.o.u0001020304050607g4.2e36648389ed6960.1.9223372036854775808",
+                CursorError::Invalid,
+            ),
         ] {
             assert_eq!(page(stamp, token, 1).err(), Some(error.message()));
         }

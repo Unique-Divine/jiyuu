@@ -341,25 +341,6 @@ typedef struct {
 void cbm_mcp_set_search_code_attribution(const cbm_mcp_search_code_attribution_t *reader);
 
 typedef struct {
-    int64_t id;
-    int hop;
-    int edge_index; /* -1 when no captured edge precedes the row */
-} cbm_mcp_trace_hop_t;
-
-typedef struct {
-    int64_t source_id;
-    int64_t target_id;
-    const char *type;
-} cbm_mcp_trace_edge_t;
-
-/* Borrow the visible hops, roots, and captured edges of one trace leg. On
- * success the planner fills edge_index and sorts hops by id for lookup. */
-typedef bool (*cbm_mcp_trace_predecessor_planner_fn)(
-    bool inbound, const int64_t *roots, size_t root_count, cbm_mcp_trace_hop_t *hops,
-    size_t hop_count, const cbm_mcp_trace_edge_t *edges, size_t edge_count);
-void cbm_mcp_set_trace_predecessor_planner(cbm_mcp_trace_predecessor_planner_fn planner);
-
-typedef struct {
     int limit;
     int offset;
     bool include_properties;
@@ -449,34 +430,6 @@ typedef coverage_path_result_t (*cbm_mcp_coverage_path_normalizer_fn)(const char
                                                                       bool allow_root, char *out,
                                                                       size_t out_size);
 void cbm_mcp_set_coverage_path_normalizer(cbm_mcp_coverage_path_normalizer_fn normalizer);
-
-typedef struct {
-    int node_start;
-    int node_end;
-    int requested_start;
-    int max_lines;
-    int max_output_tokens;
-    bool explicit_full;
-    bool explicit_outline;
-    bool container;
-} cbm_mcp_snippet_window_request_t;
-
-typedef struct {
-    int original_start;
-    int original_end;
-    int start;
-    int end;
-    int max_output_tokens;
-    bool outline;
-    bool clipped;
-} cbm_mcp_snippet_window_t;
-
-cbm_mcp_snippet_window_t mori_snippet_plan(const cbm_mcp_snippet_window_request_t *request);
-/* The source functions return NULL or a UTF-8 string owned by Rust. */
-char *mori_snippet_captured_source(const cbm_mcp_snippet_window_t *window, bool source_drift,
-                                  const uint8_t *bytes, size_t len);
-char *mori_snippet_source_text(const char *source);
-void mori_snippet_free_source(char *source);
 
 typedef bool (*cbm_mcp_ingest_trace_normalizer_fn)(const char *const *hops, size_t hop_count,
                                                    int64_t *count);

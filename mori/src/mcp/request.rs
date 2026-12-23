@@ -17,10 +17,10 @@ use crate::ffi_output::{self, c_str};
 use crate::snippet_window::response::JsonFormatter;
 
 /// A string allocated by C and released with `free`.
-struct Owned(*mut c_char);
+pub(crate) struct Owned(pub(crate) *mut c_char);
 
 impl Owned {
-    fn text(&self) -> Option<CString> {
+    pub(crate) fn text(&self) -> Option<CString> {
         // SAFETY: C returns a terminated string or NULL.
         unsafe { optional(self.0) }.map(CStr::to_owned)
     }
@@ -160,6 +160,17 @@ impl<'de> Deserialize<'de> for Arguments<'de> {
     }
 }
 
+/// A document that yyjson accepts.
+pub(crate) fn document(json: &CStr) -> Option<&RawValue> {
+    let value: &RawValue = serde_json::from_slice(json.to_bytes()).ok()?;
+    scalars_decode(value.get()).then_some(value)
+}
+
+/// The items of a JSON array.
+pub(crate) fn elements(value: &RawValue) -> Option<Vec<&RawValue>> {
+    serde_json::from_str(value.get()).ok()
+}
+
 pub(crate) fn string(value: &RawValue) -> Option<String> {
     serde_json::from_str(value.get()).ok()
 }
@@ -223,15 +234,28 @@ impl<'a> Request<'a> {
         &self,
         project: Option<&CStr>,
     ) -> Result<Store<'a>, Reply> {
+        self.resolve(project, cbm_mcp_resolve_tool_store)
+    }
+
+    /// As `store`, for a tool that gives a missing project argument the same
+    /// reply as an unknown project.
+    pub(crate) fn read_store(
+        &self,
+        project: Option<&CStr>,
+    ) -> Result<Store<'a>, Reply> {
+        self.resolve(project, cbm_mcp_resolve_read_store)
+    }
+
+    fn resolve(
+        &self,
+        project: Option<&CStr>,
+        resolve: ResolveStore,
+    ) -> Result<Store<'a>, Reply> {
         let mut error = ptr::null_mut();
         // SAFETY: The dispatcher owns the server for this request. C accepts a
         // NULL project and writes an owned result when it returns NULL.
         let handle = unsafe {
-            cbm_mcp_resolve_tool_store(
-                self.server,
-                project.map_or(ptr::null(), c_str),
-                &mut error,
-            )
+            resolve(self.server, project.map_or(ptr::null(), c_str), &mut error)
         };
         ptr::NonNull::new(handle)
             .map(|handle| Store {
@@ -288,7 +312,18 @@ pub(crate) fn lend<T>(rows: &[T]) -> (*const T, c_int) {
     (rows.as_ptr(), count)
 }
 
+type ResolveStore = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    *mut *mut c_char,
+) -> *mut c_void;
+
 unsafe extern "C" {
+    fn cbm_mcp_resolve_read_store(
+        server: *mut c_void,
+        project: *const c_char,
+        error: *mut *mut c_char,
+    ) -> *mut c_void;
     fn cbm_mcp_resolve_project_arg(arguments: *const c_char) -> *mut c_char;
     fn cbm_mcp_resolve_tool_store(
         server: *mut c_void,

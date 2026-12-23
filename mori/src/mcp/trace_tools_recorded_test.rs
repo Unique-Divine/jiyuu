@@ -28,6 +28,9 @@ const RECORD: &str = "MORI_RECORD_RESPONSES";
 /// A longer response is recorded by its size and digest.
 const MAX_RECORDED: usize = 6_000;
 
+// Other modules declare some of these with their own names for the same C
+// types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_mcp_server_new(store_path: *const c_char) -> *mut HookServer;
     fn cbm_mcp_server_free(server: *mut HookServer);

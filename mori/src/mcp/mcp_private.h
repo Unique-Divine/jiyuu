@@ -353,14 +353,12 @@ char *cbm_mcp_handle_delete_project(cbm_mcp_server_t *srv, const char *args);
 char *cbm_mcp_handle_manage_adr(cbm_mcp_server_t *srv, const char *args);
 char *cbm_mcp_handle_ingest_traces(cbm_mcp_server_t *srv, const char *args);
 
-/* ── mcp_trace_tools.c ── */
+/* ── trace_tools/ and snippet_window/ (Rust) ── */
 
 int cbm_mcp_tree_hop_cmp_qn(const void *pa, const void *pb);
 int cbm_mcp_clamp_depth(int depth, const char *tool);
-char *cbm_mcp_handle_trace_call_path(cbm_mcp_server_t *srv, const char *args);
 size_t cbm_mcp_utf8_sequence_len(const unsigned char *p, const unsigned char *end);
 char *cbm_mcp_sanitize_utf8_lossy(const char *s);
-char *cbm_mcp_handle_get_code_snippet(cbm_mcp_server_t *srv, const char *args);
 
 /* ── mcp_search_code.c ── */
 

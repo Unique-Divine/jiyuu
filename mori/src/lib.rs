@@ -216,6 +216,12 @@ mod test_impact_cli;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/trace_page.rs"]
 mod trace_page;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "mcp/trace_predecessor.rs"]
+mod trace_predecessor;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/trace_tools/mod.rs"]
+mod trace_tools;
 #[cfg(all(feature = "c-backend", test))]
 #[path = "mcp/trace_tools_recorded_test.rs"]
 mod trace_tools_recorded_test;
