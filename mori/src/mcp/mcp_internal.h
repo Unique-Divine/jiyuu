@@ -48,6 +48,11 @@ cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_detect_changes(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_check_index_coverage(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_index_status(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_delete_project(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_manage_adr(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_ingest_traces(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_search_code(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
 

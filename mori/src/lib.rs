@@ -245,8 +245,21 @@ mod project_listing;
 #[path = "mcp/project_response/mod.rs"]
 mod project_response;
 
-#[cfg(feature = "c-backend")]
-pub use project_response::register_index_status_renderer;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/delete_project.rs"]
+mod delete_project;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/index_coverage.rs"]
+mod index_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "traces/ingest_trace.rs"]
+mod ingest_trace;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/manage_adr.rs"]
+mod manage_adr;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "discover/path_verdict.rs"]
+mod path_verdict;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/args/mod.rs"]
@@ -1448,6 +1461,9 @@ mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "mcp/project_tools_recorded_test.rs"]
+mod project_tools_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/request.rs"]
 mod request;
