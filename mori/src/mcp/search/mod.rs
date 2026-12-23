@@ -395,9 +395,10 @@ pub(crate) unsafe fn first_text(
         // SAFETY: As above.
         unsafe { statement.bind_text(index, c_str(value)) };
     }
-    let found = statement.step() == ffi::SQLITE_ROW;
-    let text = found.then(|| statement.text(0)).unwrap_or_default();
-    Some(text.into_bytes())
+    if statement.step() != ffi::SQLITE_ROW {
+        return Some(Vec::new());
+    }
+    Some(statement.text(0).into_bytes())
 }
 
 /// Rank the full-text matches. `None` when the index has no full-text table.
