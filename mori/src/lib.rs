@@ -1455,6 +1455,12 @@ mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/graph_queries/mod.rs"]
+mod graph_queries;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/graph_queries_recorded_test.rs"]
+mod graph_queries_recorded_test;
 #[cfg(all(feature = "c-backend", test))]
 #[path = "mcp/graph_tools_recorded_test.rs"]
 mod graph_tools_recorded_test;

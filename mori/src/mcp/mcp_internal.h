@@ -49,6 +49,9 @@ char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_jso
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_trace_path(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_code_snippet(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_get_graph_schema(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_search_graph(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_query_graph(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_check_index_coverage(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_index_status(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_delete_project(cbm_mcp_server_t *server, const char *args_json);
@@ -56,27 +59,6 @@ char *cbm_rust_mcp_manage_adr(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_ingest_traces(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_search_code(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
-
-typedef struct {
-    const char *fts_query;
-    const char *project;
-    const char *file_like;
-    const char *label;
-    const char *kind;
-    const char *ns;
-    double label_weight;
-} cbm_rank_search_filters_t;
-typedef struct {
-    const cbm_rank_search_filters_t *filters;
-    const char *exact_query;
-    int limit;
-    int offset;
-    int candidate_limit;
-} cbm_rank_search_request_t;
-typedef void (*cbm_rank_search_row_fn)(void *context, struct sqlite3_stmt *row);
-/* False means FTS is unavailable and the caller can use the pattern path. */
-bool mori_rank_search(struct sqlite3 *db, const cbm_rank_search_request_t *request, int *total,
-                      bool *window_saturated, void *context, cbm_rank_search_row_fn emit);
 
 /* One end of a doc <-> code candidate. A sink borrows it during its call. */
 typedef struct {

@@ -119,14 +119,14 @@ impl Request {
 }
 
 #[repr(C)]
-pub(super) struct NodeHop {
-    pub(super) node: Node,
+pub(crate) struct NodeHop {
+    pub(crate) node: Node,
     hop: c_int,
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(super) struct Traversal {
+pub(crate) struct Traversal {
     root: Node,
     visited: *mut NodeHop,
     visited_count: c_int,
@@ -134,6 +134,13 @@ pub(super) struct Traversal {
     edge_count: c_int,
     truncated: bool,
     edges_truncated: bool,
+}
+
+impl Traversal {
+    pub(crate) fn rows(&self) -> &[NodeHop] {
+        // SAFETY: Native BFS populated this result, and Drop frees it.
+        unsafe { view(self.visited, self.visited_count as usize) }
+    }
 }
 
 impl Drop for Traversal {
@@ -174,9 +181,7 @@ impl Impact {
     pub(super) fn rows(&self) -> &[NodeHop] {
         match self {
             Self::Empty => &[],
-            Self::Bounded(result, _) => unsafe {
-                view(result.visited, result.visited_count as usize)
-            },
+            Self::Bounded(result, _) => result.rows(),
             Self::Walk(rows, _) => &rows.0,
         }
     }
