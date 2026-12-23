@@ -40,6 +40,14 @@ pub(crate) unsafe fn optional<'a>(text: *const c_char) -> Option<&'a CStr> {
     (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) })
 }
 
+/// Copy and release a string that C allocated.
+///
+/// # Safety
+/// `text` is NULL or a terminated string that the caller owns.
+pub(crate) unsafe fn take(text: *mut c_char) -> Option<CString> {
+    Owned(text).text()
+}
+
 /// An MCP result owned by C. The dispatcher returns it to the client.
 pub(crate) struct Reply(*mut c_char);
 
@@ -50,6 +58,24 @@ impl Reply {
 
     pub(crate) fn error(text: &CStr) -> Self {
         Self::new(text, true)
+    }
+
+    /// # Safety
+    /// `result` is NULL or an MCP result that the caller owns.
+    pub(crate) unsafe fn owned(result: *mut c_char) -> Option<Self> {
+        (!result.is_null()).then_some(Self(result))
+    }
+
+    /// The reply in the format that the arguments ask for. No JSON means that
+    /// memory ran out.
+    pub(crate) fn from_json(arguments: &CStr, json: Option<&CStr>) -> Self {
+        // SAFETY: C reads both strings and returns an owned result.
+        Self(unsafe {
+            cbm_mcp_result_from_json(
+                c_str(arguments),
+                json.map_or(ptr::null(), c_str),
+            )
+        })
     }
 
     /// A complete MCP result, already in JSON.
@@ -138,6 +164,17 @@ impl<'a> Arguments<'a> {
     /// `cbm_mcp_get_string_arg`: `None` when absent or not a string.
     pub(crate) fn string(&self, key: &str) -> Option<CString> {
         self.get(key).and_then(string).map(|text| native(&text))
+    }
+
+    /// `cbm_mcp_get_int_arg`: anything but an integer in range is `default`.
+    pub(crate) fn int(&self, key: &str, default: c_int) -> c_int {
+        let digits = self.get(key).map(RawValue::get);
+        digits.and_then(|text| text.parse().ok()).unwrap_or(default)
+    }
+
+    /// `cbm_mcp_get_bool_arg`: only `true` is set.
+    pub(crate) fn flag(&self, key: &str) -> bool {
+        self.get(key).and_then(boolean).unwrap_or(false)
     }
 }
 
@@ -229,15 +266,28 @@ impl<'a> Request<'a> {
         &self,
         project: Option<&CStr>,
     ) -> Result<Store<'a>, Reply> {
+        self.resolve(cbm_mcp_resolve_tool_store, project)
+    }
+
+    /// As [`Request::store`], but every store that does not open has the reply
+    /// "project not found or not indexed".
+    pub(crate) fn read_store(
+        &self,
+        project: Option<&CStr>,
+    ) -> Result<Store<'a>, Reply> {
+        self.resolve(cbm_mcp_resolve_read_store, project)
+    }
+
+    fn resolve(
+        &self,
+        resolve: ResolveStore,
+        project: Option<&CStr>,
+    ) -> Result<Store<'a>, Reply> {
         let mut error = ptr::null_mut();
         // SAFETY: The dispatcher owns the server for this request. C accepts a
         // NULL project and writes an owned result when it returns NULL.
         let handle = unsafe {
-            cbm_mcp_resolve_tool_store(
-                self.server,
-                project.map_or(ptr::null(), c_str),
-                &mut error,
-            )
+            resolve(self.server, project.map_or(ptr::null(), c_str), &mut error)
         };
         ptr::NonNull::new(handle)
             .map(|handle| Store {
@@ -294,7 +344,22 @@ pub(crate) fn lend<T>(rows: &[T]) -> (*const T, c_int) {
     (rows.as_ptr(), count)
 }
 
+type ResolveStore = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    *mut *mut c_char,
+) -> *mut c_void;
+
 unsafe extern "C" {
+    fn cbm_mcp_resolve_read_store(
+        server: *mut c_void,
+        project: *const c_char,
+        error: *mut *mut c_char,
+    ) -> *mut c_void;
+    fn cbm_mcp_result_from_json(
+        arguments: *const c_char,
+        json: *const c_char,
+    ) -> *mut c_char;
     fn cbm_mcp_resolve_project_arg(arguments: *const c_char) -> *mut c_char;
     fn cbm_mcp_resolve_tool_store(
         server: *mut c_void,
