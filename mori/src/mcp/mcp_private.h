@@ -83,7 +83,6 @@ enum {
 #include "foundation/sha256.h"
 #include "mcp/index_supervisor.h"
 #include "mcp/compact_out.h"
-#include "mcp/search_code_abi.h"
 #include "foundation/str_util.h"
 #include "foundation/workspace.h"
 #include "foundation/dump_verify.h"
@@ -361,12 +360,11 @@ size_t cbm_mcp_utf8_sequence_len(const unsigned char *p, const unsigned char *en
 char *cbm_mcp_sanitize_utf8_lossy(const char *s);
 char *cbm_mcp_handle_get_code_snippet(cbm_mcp_server_t *srv, const char *args);
 
-/* ── mcp_search_code.c ── */
+/* ── search_code_request/scan.rs ── */
 
 mcp_scan_cause_t cbm_mcp_search_scan_in_process(cbm_mcp_server_t *srv, const char *filelist_path,
                                                 const char *pattern, bool use_regex, FILE *out,
                                                 size_t output_limit, uint64_t deadline_ms);
-char *cbm_mcp_handle_search_code(cbm_mcp_server_t *srv, const char *args);
 
 /* ── mcp_child_process.c ── */
 

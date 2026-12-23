@@ -52,6 +52,12 @@ impl Reply {
         Self::new(text, true)
     }
 
+    /// A complete MCP result, already in JSON.
+    pub(crate) fn ready(result: &CStr) -> Self {
+        // SAFETY: C copies the terminated string.
+        Self(unsafe { cbm_mcp_heap_strdup(c_str(result)) })
+    }
+
     fn new(text: &CStr, error: bool) -> Self {
         // SAFETY: C copies the text into the result.
         Self(unsafe { cbm_mcp_text_result(c_str(text), error) })
@@ -337,6 +343,7 @@ unsafe extern "C" {
         project: *const c_char,
     ) -> *mut c_void;
     fn cbm_mcp_read_request_cancelled(server: *mut c_void) -> bool;
+    fn cbm_mcp_heap_strdup(text: *const c_char) -> *mut c_char;
     fn cbm_mcp_text_result(text: *const c_char, error: bool) -> *mut c_char;
     fn cbm_result_free(block: *mut c_void);
     fn cbm_store_close(store: *mut c_void);
