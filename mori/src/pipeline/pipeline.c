@@ -5725,10 +5725,16 @@ static int source_publish_finish_noop(cbm_source_publish_t *run) {
     return finish_live_noop(run->pipeline, run->final_path);
 }
 
-static bool source_publish_relink(cbm_source_publish_t *run) {
+static bool source_publish_carry_links(cbm_source_publish_t *run) {
+    return cbm_cross_repo_carry_links(run->final_path, run->staging_path,
+                                      run->pipeline->project_name) == CBM_STORE_OK;
+}
+
+static void source_publish_link(cbm_source_publish_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    return cbm_cross_repo_relink_stage(run->final_path, run->staging_path, p->project_name,
-                                       p->cancelled) == CBM_STORE_OK;
+    if (!cbm_cross_repo_link_published(run->final_path, p->project_name, p->cancelled)) {
+        cbm_log_warn("cross_repo.link_pending", "project", p->project_name);
+    }
 }
 
 static bool source_publish_seal(cbm_source_publish_t *run) {
@@ -5862,12 +5868,13 @@ static int run_source_publish(cbm_source_publish_t *run, int rc, bool live_noop)
         .persist_failed = CBM_PIPELINE_PERSIST_FAILED,
         .cancelled = source_publish_cancelled,
         .finish_noop = source_publish_finish_noop,
-        .relink = source_publish_relink,
+        .carry_links = source_publish_carry_links,
         .seal = source_publish_seal,
         .before_publish = source_publish_before_hook,
         .source_matches = source_publish_config_matches,
         .claim_lease = source_publish_claim_lease,
         .commit = source_publish_commit,
+        .link = source_publish_link,
     };
     cbm_log_info("pipeline.source_publish", "implementation", "rust", "staged_rc", itoa_buf(rc));
     return cbm_rust_source_publish(run, &ops, rc, live_noop, run->final_existed);

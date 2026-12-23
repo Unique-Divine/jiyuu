@@ -49,7 +49,8 @@ void cbm_cross_repo_set_graphql_backend(cbm_graphql_link_policy_fn policy,
 /* A store the ["*"] enumeration skipped instead of linking. */
 typedef struct {
     char *project;      /* heap-owned */
-    const char *reason; /* static, e.g. "pre_768_schema" (reindex required) */
+    const char *reason; /* static: "pre_768_schema" (reindex required), "root_missing" (the
+                         * project's folder is gone) or "target_unavailable" */
 } cbm_cross_repo_skip_t;
 
 /* Result of a cross-repo matching run. */
@@ -92,10 +93,17 @@ bool cbm_cross_repo_add_status_json(struct yyjson_mut_doc *doc, struct yyjson_mu
  * Release with cbm_free(CBM_MEM_CLASS_OTHER, ...). */
 char *cbm_cross_repo_status_json(cbm_store_t *store, const char *project);
 
-/* Restore the last successful selection into a private staging graph. Only
- * the staged store is writable; peer graphs are used as matching inputs. */
-int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, const char *project,
-                                const atomic_int *cancelled);
+/* Copy the saved selection and the links of the published index at live_path
+ * into its replacement at stage_path, and mark the links as pending. Opens no
+ * other project, so its cost does not depend on them. */
+int cbm_cross_repo_carry_links(const char *live_path, const char *stage_path, const char *project);
+
+/* Replace carried links with a match against the saved selection, in one
+ * transaction on the published index. Returns true at once when no links are
+ * pending. On failure or cancellation the carried links stay, still pending.
+ * Only this index is written; peers are matching inputs. */
+bool cbm_cross_repo_link_published(const char *db_path, const char *project,
+                                   const atomic_int *cancelled);
 
 /* Read the current indexed generation into a CBM_GRAPH_COMPARE_GENERATION_SIZE
  * buffer. A missing, busy, or unreadable graph returns false. */
