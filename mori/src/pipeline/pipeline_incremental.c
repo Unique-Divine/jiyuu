@@ -966,12 +966,6 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
     if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
         return true;
     }
-    /* No file has this digest, so the next run reads the file again, even when
-     * its text is back to what the run started with. */
-    char unknown[CBM_SHA256_HEX_LEN + SKIP_ONE];
-    memset(unknown, '0', CBM_SHA256_HEX_LEN);
-    unknown[CBM_SHA256_HEX_LEN] = '\0';
-
     CBMHashTable *before = cbm_ht_create((uint32_t)baseline_count + SKIP_ONE);
     CBMHashTable *after = cbm_ht_create((uint32_t)*fresh_count + SKIP_ONE);
     cbm_file_hash_t *rows = calloc((size_t)baseline_count + SKIP_ONE, sizeof(*rows));
@@ -993,10 +987,11 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
         const cbm_file_hash_t *old = &baseline[i];
         const cbm_file_hash_t *now = cbm_ht_get(after, old->rel_path);
         const char *digest = old->sha256;
-        if ((!now || strcmp(now->sha256, digest) != 0) &&
-            strcmp(old->rel_path, CBM_SEMANTIC_INPUT_GIT_CONTEXT) != 0) {
-            ok = settle_allows(old->rel_path, fixed, fixed_count);
-            digest = unknown;
+        if (!now || strcmp(now->sha256, digest) != 0) {
+            ok = strcmp(old->rel_path, CBM_SEMANTIC_INPUT_GIT_CONTEXT) == 0 ||
+                 settle_allows(old->rel_path, fixed, fixed_count);
+            /* Not the old digest: the change can be undone before the next run. */
+            digest = CBM_FILE_HASH_MOVED;
             moved++;
         }
         ok = settle_copy_row(&rows[i], old, digest) && ok;

@@ -4,12 +4,17 @@
 //! and collects rows on the same connection used for other request reads.
 //! Pattern search still uses the native predicates and regex functions.
 
-use std::ffi::{c_char, c_int, c_void};
+#[cfg(any(feature = "c-backend", test))]
+use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_int};
 #[cfg(any(feature = "c-backend", test))]
 use std::panic;
 use std::ptr;
 
 use rusqlite::ffi::{self, sqlite3, sqlite3_stmt};
+
+use crate::ffi_output::c_str;
+use crate::request::optional;
 
 mod ranked_sql;
 
@@ -18,6 +23,7 @@ const STORE_OK: c_int = 0;
 #[cfg(any(feature = "c-backend", test))]
 const STORE_ERR: c_int = -1;
 
+#[cfg(any(feature = "c-backend", test))]
 type EmitRow = unsafe extern "C" fn(*mut c_void, *mut sqlite3_stmt);
 #[cfg(any(feature = "c-backend", test))]
 type ReportError = unsafe extern "C" fn(*mut c_void, *const c_char);
@@ -34,24 +40,51 @@ type PatternReader = unsafe extern "C" fn(
     ReportError,
 ) -> c_int;
 
-#[repr(C)]
-struct RankFilters {
-    fts_query: *const c_char,
-    project: *const c_char,
-    file_like: *const c_char,
-    label: *const c_char,
-    kind: *const c_char,
-    namespace: *const c_char,
-    label_weight: f64,
+pub(crate) struct RankFilters<'a> {
+    pub(crate) fts_query: &'a CStr,
+    pub(crate) project: &'a CStr,
+    pub(crate) file_like: Option<&'a CStr>,
+    pub(crate) label: Option<&'a CStr>,
+    pub(crate) kind: Option<&'a CStr>,
+    pub(crate) namespace: Option<&'a CStr>,
+    pub(crate) label_weight: f64,
 }
 
-#[repr(C)]
-struct RankRequest {
-    filters: *const RankFilters,
-    exact_query: *const c_char,
-    limit: c_int,
-    offset: c_int,
-    candidate_limit: c_int,
+pub(crate) struct RankRequest<'a> {
+    pub(crate) filters: RankFilters<'a>,
+    pub(crate) exact_query: &'a CStr,
+    pub(crate) limit: c_int,
+    pub(crate) offset: c_int,
+    pub(crate) candidate_limit: c_int,
+}
+
+pub(crate) struct RankedRow {
+    #[cfg(test)]
+    id: i64,
+    label: CString,
+    qualified_name: CString,
+    file: CString,
+    start_line: c_int,
+    end_line: c_int,
+    pub(crate) rank: f64,
+}
+
+impl RankedRow {
+    /// Qualified name, label and file.
+    pub(crate) fn texts(&self) -> [&CStr; 3] {
+        [&self.qualified_name, &self.label, &self.file]
+    }
+
+    pub(crate) fn lines(&self) -> CString {
+        crate::graph_queries::lines(self.start_line, self.end_line)
+    }
+}
+
+pub(crate) struct RankedPage {
+    pub(crate) rows: Vec<RankedRow>,
+    pub(crate) total: c_int,
+    /// The window cut the matches, so the total is a lower bound.
+    pub(crate) saturated: bool,
 }
 
 struct Statement(*mut sqlite3_stmt);
@@ -186,27 +219,23 @@ const LABEL_WEIGHT: c_int = 11;
 const ALL_CANDIDATES: c_int = -1;
 const PAGE_TOTAL_COLUMN: c_int = 8;
 
-unsafe fn present(value: *const c_char) -> bool {
-    // SAFETY: The native plan stores either NULL or a valid C string.
-    !value.is_null() && unsafe { *value != 0 }
+fn present(value: Option<&CStr>) -> Option<&CStr> {
+    value.filter(|text| !text.is_empty())
 }
 
-impl RankFilters {
-    unsafe fn bind(&self, stmt: &Statement) {
-        // SAFETY: The request lends these strings through finalization.
-        unsafe {
-            stmt.bind_text(QUERY, self.fts_query);
-            stmt.bind_text(PROJECT, self.project);
-            for (index, value) in [
-                (FILE, self.file_like),
-                (LABEL, self.label),
-                (KIND, self.kind),
-                (NAMESPACE, self.namespace),
-            ] {
-                stmt.bind_text(
-                    index,
-                    if present(value) { value } else { ptr::null() },
-                );
+impl RankFilters<'_> {
+    fn bind(&self, stmt: &Statement) {
+        for (index, value) in [
+            (QUERY, Some(self.fts_query)),
+            (PROJECT, Some(self.project)),
+            (FILE, present(self.file_like)),
+            (LABEL, present(self.label)),
+            (KIND, present(self.kind)),
+            (NAMESPACE, present(self.namespace)),
+        ] {
+            // SAFETY: SQLite copies the terminated string, or binds NULL.
+            unsafe {
+                stmt.bind_text(index, value.map_or(ptr::null(), c_str));
             }
         }
     }
@@ -214,9 +243,9 @@ impl RankFilters {
 
 unsafe fn count_all_candidates(
     db: *mut sqlite3,
-    filters: &RankFilters,
+    filters: &RankFilters<'_>,
 ) -> c_int {
-    // SAFETY: The native request lends the connection and filters.
+    // SAFETY: The caller lends the connection.
     unsafe {
         let Some(count) = Statement::prepare_rank_sql(db, ranked_sql::COUNT)
         else {
@@ -231,48 +260,95 @@ unsafe fn count_all_candidates(
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_rank_search(
+impl Statement {
+    /// A text column of the current row, cut at a NUL as C reads it.
+    fn text(&self, column: c_int) -> CString {
+        // SAFETY: SQLite terminates the text and keeps it until the next step.
+        unsafe {
+            optional(ffi::sqlite3_column_text(self.0, column).cast())
+                .unwrap_or_default()
+                .to_owned()
+        }
+    }
+
+    fn ranked_row(&self) -> RankedRow {
+        // SAFETY: Self owns a live statement, which has a current row.
+        let int = |column| unsafe { ffi::sqlite3_column_int(self.0, column) };
+        RankedRow {
+            #[cfg(test)]
+            // SAFETY: As above.
+            id: unsafe { ffi::sqlite3_column_int64(self.0, 0) },
+            label: self.text(1),
+            qualified_name: self.text(3),
+            file: self.text(4),
+            start_line: int(5),
+            end_line: int(6),
+            // SAFETY: As above.
+            rank: unsafe { ffi::sqlite3_column_double(self.0, 7) },
+        }
+    }
+}
+
+/// The first column of the first row, empty without a row. `None` when the
+/// statement does not compile.
+///
+/// # Safety
+/// `db` is a live connection.
+pub(crate) unsafe fn first_text(
     db: *mut sqlite3,
-    request: *const RankRequest,
-    total: *mut c_int,
-    window_saturated: *mut bool,
-    context: *mut c_void,
-    emit: EmitRow,
-) -> bool {
-    // SAFETY: The native caller provides a live connection, request, output
-    // pointers, and bounded row collector. We finalize before returning.
+    sql: &str,
+    binds: [&CStr; 2],
+) -> Option<Vec<u8>> {
+    // SAFETY: The caller lends the connection, and SQLite copies the binds.
+    let statement = unsafe { Statement::prepare_rank_sql(db, sql) }?;
+    for (index, value) in (1..).zip(binds) {
+        // SAFETY: As above.
+        unsafe { statement.bind_text(index, c_str(value)) };
+    }
+    if statement.step() != ffi::SQLITE_ROW {
+        return Some(Vec::new());
+    }
+    Some(statement.text(0).into_bytes())
+}
+
+/// Rank the full-text matches. `None` when the index has no full-text table.
+///
+/// # Safety
+/// `db` is a live connection.
+pub(crate) unsafe fn rank(
+    db: *mut sqlite3,
+    request: &RankRequest<'_>,
+) -> Option<RankedPage> {
+    let filters = &request.filters;
+    // SAFETY: The caller lends the connection. SQLite copies each bound
+    // string, and the statements are finalized before returning.
     unsafe {
-        let request = &*request;
-        let filters = &*request.filters;
         let saturated = Statement::prepare_rank_sql(db, ranked_sql::PROBE)
             .is_none_or(|probe| {
-                probe.bind_text(QUERY, filters.fts_query);
+                probe.bind_text(QUERY, c_str(filters.fts_query));
                 probe.bind_int(2, request.candidate_limit);
                 probe.step() != ffi::SQLITE_DONE
             });
-        let has_post_filter = !filters.file_like.is_null()
-            || present(filters.kind)
-            || present(filters.namespace);
+        let has_post_filter = filters.file_like.is_some()
+            || present(filters.kind).is_some()
+            || present(filters.namespace).is_some();
         let mut window = if saturated && has_post_filter {
             ALL_CANDIDATES
         } else {
             request.candidate_limit
         };
-        let (ranked, first_row) = loop {
+        let (ranked, first_row, total) = loop {
             let sql = if window == ALL_CANDIDATES {
                 ranked_sql::PAGE
             } else {
                 ranked_sql::PAGE_WITH_COUNT
             };
-            let Some(ranked) = Statement::prepare_rank_sql(db, sql) else {
-                // Older or lean databases can lack the FTS table.
-                return false;
-            };
+            // Older or lean databases can lack the FTS table.
+            let ranked = Statement::prepare_rank_sql(db, sql)?;
             filters.bind(&ranked);
             ranked.bind_int(LIMIT, request.limit);
             ranked.bind_int(OFFSET, request.offset);
-            ranked.bind_text(EXACT, request.exact_query);
+            ranked.bind_text(EXACT, c_str(request.exact_query));
             ffi::sqlite3_bind_double(
                 ranked.0,
                 LABEL_WEIGHT,
@@ -281,24 +357,24 @@ unsafe extern "C" fn mori_rank_search(
 
             if window == ALL_CANDIDATES {
                 // Do not materialize the potentially unbounded fallback.
-                *total = count_all_candidates(db, filters);
+                let total = count_all_candidates(db, filters);
                 let first_row = ranked.step();
-                break (ranked, first_row);
+                break (ranked, first_row, total);
             }
             ranked.bind_int(WINDOW, window);
             let first_row = ranked.step();
-            *total = if first_row == ffi::SQLITE_ROW {
+            let total = if first_row == ffi::SQLITE_ROW {
                 ffi::sqlite3_column_int(ranked.0, PAGE_TOTAL_COLUMN)
             } else {
                 0
             };
-            if !saturated || *total != 0 {
-                break (ranked, first_row);
+            if !saturated || total != 0 {
+                break (ranked, first_row, total);
             }
             window = ALL_CANDIDATES;
         };
-        *window_saturated = saturated && window != ALL_CANDIDATES;
 
+        let mut rows = Vec::new();
         for index in 0..request.limit {
             let status = if index == 0 { first_row } else { ranked.step() };
             if status != ffi::SQLITE_ROW
@@ -306,9 +382,13 @@ unsafe extern "C" fn mori_rank_search(
             {
                 break;
             }
-            emit(context, ranked.0);
+            rows.push(ranked.ranked_row());
         }
-        true
+        Some(RankedPage {
+            rows,
+            total,
+            saturated: saturated && window != ALL_CANDIDATES,
+        })
     }
 }
 
@@ -331,8 +411,6 @@ pub unsafe fn register_search_readers() {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
-
     use rusqlite::Connection;
 
     use super::*;
@@ -393,6 +471,10 @@ mod tests {
         assert!(output.error.is_empty());
     }
 
+    fn ids(page: &RankedPage) -> Vec<i64> {
+        page.rows.iter().map(|row| row.id).collect()
+    }
+
     #[test]
     fn ranked_reader_reports_a_window_and_expands_it_for_file_filters() {
         let db = Connection::open_in_memory().unwrap();
@@ -413,14 +495,20 @@ mod tests {
                  SELECT id,name,qualified_name,label,file_path FROM nodes;",
         )
         .unwrap();
-        let mut filters = RankFilters {
-            fts_query: c"needle".as_ptr(),
-            project: c"test".as_ptr(),
-            file_like: ptr::null(),
-            label: ptr::null(),
-            kind: ptr::null(),
-            namespace: ptr::null(),
-            label_weight: 1.0,
+        let mut request = RankRequest {
+            filters: RankFilters {
+                fts_query: c"needle",
+                project: c"test",
+                file_like: None,
+                label: None,
+                kind: None,
+                namespace: None,
+                label_weight: 1.0,
+            },
+            exact_query: c"needle",
+            limit: 5,
+            offset: 0,
+            candidate_limit: 2,
         };
         for (
             path,
@@ -430,40 +518,21 @@ mod tests {
             expected_total,
             expected_window,
         ) in [
-            (ptr::null(), ptr::null(), 0, &[4, 2][..], 2, true),
-            (ptr::null(), ptr::null(), 2, &[][..], 2, true),
-            (c"c".as_ptr(), ptr::null(), 0, &[1][..], 1, false),
-            (c"c".as_ptr(), ptr::null(), 1, &[][..], 1, false),
-            (c"%".as_ptr(), ptr::null(), 1, &[2, 1][..], 3, false),
-            (ptr::null(), c"File".as_ptr(), 0, &[3][..], 1, false),
+            (None, None, 0, &[4, 2][..], 2, true),
+            (None, None, 2, &[][..], 2, true),
+            (Some(c"c"), None, 0, &[1][..], 1, false),
+            (Some(c"c"), None, 1, &[][..], 1, false),
+            (Some(c"%"), None, 1, &[2, 1][..], 3, false),
+            (None, Some(c"File"), 0, &[3][..], 1, false),
         ] {
-            filters.file_like = path;
-            filters.label = label;
-            let request = RankRequest {
-                filters: &filters,
-                exact_query: c"needle".as_ptr(),
-                limit: 5,
-                offset,
-                candidate_limit: 2,
-            };
-            let mut total = 0;
-            let mut saturated = false;
-            let mut output = ResultRows::default();
-            // SAFETY: The connection, request, and outputs stay live until return.
-            let handled = unsafe {
-                mori_rank_search(
-                    db.handle(),
-                    &request,
-                    &mut total,
-                    &mut saturated,
-                    ptr::from_mut(&mut output).cast(),
-                    capture,
-                )
-            };
-            assert!(handled);
-            assert_eq!(output.ids, expected_ids);
-            assert_eq!(total, expected_total);
-            assert_eq!(saturated, expected_window);
+            request.filters.file_like = path;
+            request.filters.label = label;
+            request.offset = offset;
+            // SAFETY: The connection stays open.
+            let page = unsafe { rank(db.handle(), &request) }.unwrap();
+            assert_eq!(ids(&page), expected_ids);
+            assert_eq!(page.total, expected_total);
+            assert_eq!(page.saturated, expected_window);
         }
     }
     #[test]
@@ -497,46 +566,35 @@ mod tests {
         )
         .unwrap();
         // Give every row the same lexical score to test boosts and qualified names.
-        let mut filters = RankFilters {
-            fts_query: c"needle".as_ptr(),
-            project: c"test".as_ptr(),
-            file_like: ptr::null(),
-            label: ptr::null(),
-            kind: ptr::null(),
-            namespace: ptr::null(),
-            label_weight: 1.0,
+        let mut request = RankRequest {
+            filters: RankFilters {
+                fts_query: c"needle",
+                project: c"test",
+                file_like: None,
+                label: None,
+                kind: None,
+                namespace: None,
+                label_weight: 1.0,
+            },
+            exact_query: c"needle",
+            limit: 0,
+            offset: 0,
+            candidate_limit: 20,
         };
         for (offset, limit, label, expected_total, expected_ids) in [
-            (0, 2, ptr::null(), 10, &[60, 21][..]),
-            (2, 2, ptr::null(), 10, &[45, 1][..]),
-            (4, 10, ptr::null(), 10, &[2, 3, 4, 5, 7, 8][..]),
-            (0, 10, c"File".as_ptr(), 1, &[9][..]),
+            (0, 2, None, 10, &[60, 21][..]),
+            (2, 2, None, 10, &[45, 1][..]),
+            (4, 10, None, 10, &[2, 3, 4, 5, 7, 8][..]),
+            (0, 10, Some(c"File"), 1, &[9][..]),
         ] {
-            filters.label = label;
-            let request = RankRequest {
-                filters: &filters,
-                exact_query: c"needle".as_ptr(),
-                limit,
-                offset,
-                candidate_limit: 20,
-            };
-            let mut total = 0;
-            let mut saturated = false;
-            let mut output = ResultRows::default();
-            // SAFETY: The connection, request, and outputs stay live until return.
-            assert!(unsafe {
-                mori_rank_search(
-                    db.handle(),
-                    &request,
-                    &mut total,
-                    &mut saturated,
-                    ptr::from_mut(&mut output).cast(),
-                    capture,
-                )
-            });
-            assert_eq!(output.ids, expected_ids);
-            assert_eq!(total, expected_total);
-            assert!(!saturated);
+            request.filters.label = label;
+            request.offset = offset;
+            request.limit = limit;
+            // SAFETY: The connection stays open.
+            let page = unsafe { rank(db.handle(), &request) }.unwrap();
+            assert_eq!(ids(&page), expected_ids);
+            assert_eq!(page.total, expected_total);
+            assert!(!page.saturated);
         }
     }
 }

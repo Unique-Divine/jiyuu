@@ -2687,6 +2687,9 @@ TEST(cross_repo_links_only_what_changed) {
         "FROM nodes f, nodes r WHERE f.label='Function' AND r.label='Route'");
     int by_new_handler = cross_repo_republish(&fixture, "app", note);
     int two = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    char *status = cross_repo_status_json(&fixture, "app");
+    bool counted_once = status && strstr(status, "\"total_cross_edges\":2,");
+    free(status);
     int by_own_call =
         cross_repo_republish(&fixture, "app", "DELETE FROM edges WHERE type='HTTP_CALLS'");
     int none = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
@@ -2700,8 +2703,53 @@ TEST(cross_repo_links_only_what_changed) {
     ASSERT_EQ(by_unlinked_peer, 1);
     ASSERT_EQ(by_new_handler, 4); /* the peer alone, then all three */
     ASSERT_EQ(two, 2);
+    ASSERT_TRUE(counted_once);
     ASSERT_EQ(by_own_call, 3);
     ASSERT_EQ(none, 0);
+    PASS();
+}
+
+/* A run that was stopped halfway had cleared the links already. The next index
+ * run has to bring them back, although no call and no peer changed. */
+TEST(cross_repo_index_restores_links_of_a_stopped_run) {
+    cross_repo_fixture_t fixture;
+    bool ok = cross_repo_fixture_begin(&fixture) &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-a", "/a", "a") &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-b", "/b", "b") &&
+              cross_repo_seed_http_pair(&fixture, "app", "api-c", "/c", "c");
+    const char *targets[] = {"api-a", "api-b", "api-c"};
+    cbm_cross_repo_result_t linked = cbm_cross_repo_match("app", targets, 3);
+    ok = ok && linked.http_edges == 3;
+    cbm_cross_repo_result_free(&linked);
+
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cross_repo_cancel_hook_t hook = {.cancelled = &cancelled, .project = "api-a"};
+    cbm_cross_repo_set_after_insert_hook_for_tests(cross_repo_cancel_after_write, &hook);
+    cbm_cross_repo_result_t stopped =
+        cbm_cross_repo_match_cancellable("app", targets, 3, &cancelled);
+    cbm_cross_repo_set_after_insert_hook_for_tests(NULL, NULL);
+    bool was_cancelled = stopped.cancelled;
+    cbm_cross_repo_result_free(&stopped);
+    int partial = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    char *status = cross_repo_status_json(&fixture, "app");
+    bool stale = status && strstr(status, "\"status\":\"stale\"");
+    free(status);
+
+    int matched = cross_repo_republish(&fixture, "app", "");
+    int restored = cross_repo_count_edges(&fixture, "app", "CROSS_HTTP_CALLS");
+    status = cross_repo_status_json(&fixture, "app");
+    bool ran = status && strstr(status, "\"status\":\"ran\"");
+    free(status);
+    cross_repo_fixture_end(&fixture);
+
+    ASSERT_TRUE(ok);
+    ASSERT_TRUE(was_cancelled);
+    ASSERT_TRUE(partial < 3);
+    ASSERT_TRUE(stale);
+    ASSERT_EQ(matched, 3);
+    ASSERT_EQ(restored, 3);
+    ASSERT_TRUE(ran);
     PASS();
 }
 
@@ -2832,6 +2880,7 @@ SUITE(cross_repo) {
     RUN_TEST(cross_repo_index_is_published_before_it_is_linked);
     RUN_TEST(cross_repo_wildcard_skips_projects_without_a_folder);
     RUN_TEST(cross_repo_links_only_what_changed);
+    RUN_TEST(cross_repo_index_restores_links_of_a_stopped_run);
     RUN_TEST(cross_repo_named_run_keeps_other_callers);
     RUN_TEST(cross_repo_stage_rebuilds_from_legacy_selection_without_writing_provider);
     RUN_TEST(cross_repo_status_reports_stale_after_provider_changes);

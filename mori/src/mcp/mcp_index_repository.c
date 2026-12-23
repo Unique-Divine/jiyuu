@@ -664,6 +664,12 @@ static bool build_index_success_response(cbm_mcp_server_t *srv, yyjson_mut_doc *
             }
             cbm_store_free_file_hashes(hashes, hash_count);
         }
+        if (cbm_store_inputs_moved(store, project_name)) {
+            yyjson_mut_obj_add_str(doc, root, "changed_during_run",
+                                   "Files or commits changed while this run was reading. A watched "
+                                   "project is indexed again soon; otherwise run "
+                                   "index_repository again.");
+        }
     }
     int nodes = 0;
     int edges = 0;

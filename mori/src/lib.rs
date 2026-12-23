@@ -219,6 +219,15 @@ mod test_impact_cli;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/trace_page.rs"]
 mod trace_page;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "mcp/trace_predecessor.rs"]
+mod trace_predecessor;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/trace_tools/mod.rs"]
+mod trace_tools;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/trace_tools_recorded_test.rs"]
+mod trace_tools_recorded_test;
 
 #[cfg(all(feature = "c-backend", not(test)))]
 pub use search::register_search_readers;
@@ -1449,6 +1458,12 @@ mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/graph_queries/mod.rs"]
+mod graph_queries;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/graph_queries_recorded_test.rs"]
+mod graph_queries_recorded_test;
 #[cfg(all(feature = "c-backend", test))]
 #[path = "mcp/graph_tools_recorded_test.rs"]
 mod graph_tools_recorded_test;
