@@ -265,14 +265,12 @@ unsafe extern "C" fn cbm_daemon_host_state_prepare_for_test(
     }
 }
 
-/// Run the lifetime loop over claims that the test holds. The daemon is not
+/// Run the lifetime loop over a guard that the test holds. The daemon is not
 /// permanent, so a loop that misses a loss still ends.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_daemon_host_wait_for_lifetime_for_test(
     service: Native,
     endpoint: *const c_void,
-    lease: Native,
-    claim: Native,
     guard: Native,
 ) -> bool {
     // The test keeps the UI off, as a daemon without assets does.
@@ -281,13 +279,7 @@ unsafe extern "C" fn cbm_daemon_host_wait_for_lifetime_for_test(
         config_load: no_ui,
         ..fake.ops()
     });
-    let coordination = Coordination {
-        endpoint,
-        manager: null_mut(),
-        lease,
-        guard,
-        claim,
-    };
+    let coordination = Coordination { endpoint, guard };
     unsafe { wait_for_lifetime(service, None, &mut state, false, &coordination) }
 }
 

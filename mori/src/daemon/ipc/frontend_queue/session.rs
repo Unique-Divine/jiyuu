@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use super::message::{
     Request, cancelled_response, cbm_mcp_cancel_request_matches,
 };
-use super::monitor::Monitor;
 use super::{
     CancellationRoute, Item, Queue, mori_frontend_queue_cancel,
     mori_frontend_queue_finish, mori_frontend_queue_is_empty,
@@ -36,10 +35,8 @@ const TRANSPORT_ERROR: c_int = 0;
 const APPLICATION_OK: c_int = 1;
 const APPLICATION_CANCELLED: c_int = 6;
 const CANCEL_ERROR: c_int = -1;
-const CANCEL_ACCEPTED: c_int = 1;
 
-pub(super) type Native = *mut c_void;
-pub(super) type CancelFn = unsafe extern "C" fn(Native) -> bool;
+type Native = *mut c_void;
 
 /// cbm_daemon_frontend_session_config_t
 #[repr(C)]
@@ -196,8 +193,6 @@ impl Session<'_> {
                     return Some((item, client));
                 }
                 0 => {
-                    #[cfg(feature = "native-engine-test-seams")]
-                    super::test_seams::note_worker_idle();
                     state = self.changed.wait(state).unwrap();
                 }
                 _ => {
@@ -350,23 +345,10 @@ impl Session<'_> {
             || unsafe { cbm_daemon_runtime_client_close_begin(state.client) }
     }
 
-    fn run(&self, manager: Native, input: Native) -> c_int {
-        // SAFETY: The manager and this session outlive both threads.
-        let Some(mut monitor) = (unsafe {
-            Monitor::start(
-                manager,
-                Some(cancel_maintenance),
-                self.context(),
-                0,
-                true,
-            )
-        }) else {
-            self.close_before_work();
-            return -1;
-        };
+    fn run(&self, input: Native) -> c_int {
+        // SAFETY: This session outlives the thread.
         let Ok(worker) = (unsafe { NativeThread::start(work, self.context()) })
         else {
-            stop_monitor(&mut monitor);
             self.close_before_work();
             return -1;
         };
@@ -387,7 +369,6 @@ impl Session<'_> {
             stop_begun = self.stop_begin();
         }
         self.join_worker(worker);
-        stop_monitor(&mut monitor);
 
         let state = self.state.lock().unwrap();
         if stop_begun && !state.client.is_null() {
@@ -480,12 +461,6 @@ fn join(mut thread: NativeThread) {
     }
 }
 
-fn stop_monitor(monitor: &mut Monitor) {
-    if !monitor.stop() {
-        fail_stop();
-    }
-}
-
 unsafe extern "C" fn work(context: Native) -> Native {
     // Session stays live until the caller joins this native thread.
     unsafe { &*context.cast::<Session>() }.work();
@@ -509,17 +484,6 @@ unsafe extern "C" fn watch_join(context: Native) -> Native {
         fail_stop();
     }
     null_mut()
-}
-
-unsafe extern "C" fn cancel_maintenance(context: Native) -> bool {
-    let session = unsafe { &*context.cast::<Session>() };
-    let mut state = session.state.lock().unwrap();
-    state.stopping = true;
-    session.changed.notify_all();
-    if let Some(active) = &mut state.active {
-        active.cancelled = true;
-    }
-    state.cancel_active() == Some(CANCEL_ACCEPTED)
 }
 
 unsafe extern "C" fn stop_begin(context: *mut FrontendState) -> bool {
@@ -664,7 +628,6 @@ impl SessionConfig {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_daemon_frontend_mcp_run(
     client: Native,
-    manager: Native,
     config: *const SessionConfig,
     input: Native,
     output: Native,
@@ -679,7 +642,7 @@ unsafe extern "C" fn cbm_daemon_frontend_mcp_run(
     let Some(config) = config else {
         return -1;
     };
-    if [client, manager, input, output]
+    if [client, input, output]
         .iter()
         .any(|pointer| pointer.is_null())
     {
@@ -700,5 +663,5 @@ unsafe extern "C" fn cbm_daemon_frontend_mcp_run(
         config,
         output,
     }
-    .run(manager, input)
+    .run(input)
 }

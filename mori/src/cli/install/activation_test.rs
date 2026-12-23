@@ -30,7 +30,7 @@ impl Operations for Fake {
 }
 
 #[test]
-fn cli_activation_refuses_unsafe_cohort_reservation() {
+fn cli_activation_refuses_an_unsafe_reservation() {
     let mut fake = Fake {
         reserve_status: -1,
         ..Fake::default()
@@ -119,20 +119,6 @@ fn cli_activation_refusal_shows_the_detail_it_points_at_issue1537() {
 }
 
 #[test]
-fn only_confirmed_cache_can_quiesce() {
-    assert_eq!(scope(false, 0, "", "ours"), Scope::NothingToReplace);
-    assert_eq!(scope(true, 0, "", "ours"), Scope::Active);
-    assert_eq!(scope(true, 1, "ours", "ours"), Scope::Active);
-    assert_eq!(scope(true, 1, "other", "ours"), Scope::Foreign);
-    assert!(matches!(scope(true, 1, "", "ours"), Scope::Unconfirmed(_)));
-    assert!(matches!(
-        scope(true, 2, "ours", "ours"),
-        Scope::Unconfirmed(_)
-    ));
-    assert_eq!(scope(true, 4, "", "ours"), Scope::Error);
-}
-
-#[test]
 fn bounded_deadlines_and_shutdown_counts() {
     assert_eq!(deadline_after(u64::MAX - 1, 2000), u64::MAX - 1);
     assert_eq!(remaining_timeout(10, 9), 1);
@@ -159,16 +145,18 @@ fn bounded_deadlines_and_shutdown_counts() {
     assert!(state.accepted);
 }
 
+/// A daemon that answers each probe in turn, then is gone.
 struct Coordinated {
     scope: Scope,
-    generation: i32,
+    startup: i32,
+    generations: Vec<i32>,
+    retries: usize,
     events: Vec<&'static str>,
 }
 
 impl Coordination for Coordinated {
-    type Lease = ();
     fn resolve_scope(&mut self) -> Scope {
-        std::mem::replace(&mut self.scope, Scope::Error)
+        std::mem::replace(&mut self.scope, Scope::NothingToReplace)
     }
     fn report_scope(&mut self, _: &Scope) {}
     fn log(&mut self, phase: &str, _: &str) -> bool {
@@ -183,113 +171,110 @@ impl Coordination for Coordinated {
         String::new()
     }
     fn stop_message(&mut self) {}
-    fn eager_shutdown(&mut self) {
-        self.events.push("shutdown");
-    }
-    fn reserve_cohort(&mut self) -> (i32, Option<()>) {
-        self.events.push("cohort");
-        (0, Some(()))
-    }
-    fn release_cohort(&mut self, _: ()) {
-        self.events.push("release_cohort");
-    }
-    fn acquire_startup(&mut self) -> bool {
-        self.events.push("startup");
-        true
+    fn acquire_startup(&mut self) -> i32 {
+        self.events.push("lock");
+        self.startup
     }
     fn release_startup(&mut self) {
-        self.events.push("release_startup");
+        self.events.push("unlock");
     }
     fn probe_generation(&mut self) -> i32 {
         self.events.push("probe");
-        self.generation
+        if self.generations.is_empty() {
+            0
+        } else {
+            self.generations.remove(0)
+        }
+    }
+    fn request_shutdown(&mut self) {
+        self.events.push("shutdown");
+    }
+    fn retry(&mut self) -> bool {
+        self.retries -= 1;
+        self.retries > 0
     }
     fn shutdown_requested(&self) -> bool {
         true
     }
-    fn diagnostic(&mut self, _: Diagnostic) {
-        self.events.push("diagnostic");
+    fn diagnostic(&mut self, diagnostic: Diagnostic) {
+        self.events.push(match diagnostic {
+            Diagnostic::Busy => "busy",
+            Diagnostic::Refused => "refused",
+            _ => "diagnostic",
+        });
     }
     fn close(&mut self) -> bool {
         true
     }
 }
 
-#[test]
-fn cli_activation_quiesces_active_cohort_before_mutation() {
+/// Runs the guard and returns its status and everything it did in order.
+fn run(
+    scope: Scope,
+    startup: i32,
+    generations: &[i32],
+) -> (i32, Vec<&'static str>) {
     let mut ops = ProductionGuard {
         backend: Coordinated {
-            scope: Scope::Active,
-            generation: 0,
+            scope,
+            startup,
+            generations: generations.to_vec(),
+            retries: 3,
             events: vec![],
         },
         authorized: false,
     };
-    assert_eq!(
-        guard(&mut ops, |ops| {
-            ops.backend.events.push("mutation");
-            0
-        }),
+    let status = guard(&mut ops, |ops| {
+        ops.backend.events.push("mutation");
         0
-    );
+    });
+    (status, ops.backend.events)
+}
+
+#[test]
+fn cli_activation_holds_the_startup_lock_while_it_changes_files() {
+    let (status, events) = run(Scope::Active, 1, &[]);
+    assert_eq!(status, 0);
     assert_eq!(
-        ops.backend.events,
-        [
-            "shutdown",
-            "cohort",
-            "startup",
-            "probe",
-            "daemon_stopped",
-            "mutation",
-            "release_startup",
-            "release_cohort"
-        ]
+        events,
+        ["lock", "probe", "daemon_stopped", "mutation", "unlock"]
     );
 }
 
 #[test]
-fn cli_activation_refuses_when_cohort_does_not_drain() {
-    let mut ops = ProductionGuard {
-        backend: Coordinated {
-            scope: Scope::Active,
-            generation: 1,
-            events: vec![],
-        },
-        authorized: false,
-    };
-    assert_eq!(guard(&mut ops, |_| panic!("mutation after refusal")), 1);
+fn cli_activation_stops_a_daemon_that_a_session_started_again() {
+    let (status, events) = run(Scope::Active, 1, &[1, 1]);
+    assert_eq!(status, 0);
+    let stop = ["lock", "probe", "unlock", "shutdown"];
+    let change = ["lock", "probe", "daemon_stopped", "mutation", "unlock"];
+    assert_eq!(events, [&stop[..], &stop, &change].concat());
+}
+
+#[test]
+fn cli_activation_changes_nothing_under_a_daemon_it_cannot_stop() {
+    let (status, events) = run(Scope::Active, 1, &[1; 9]);
+    assert_eq!(status, 1);
+    assert_eq!(events.last(), Some(&"busy"));
     assert_eq!(
-        ops.backend.events,
-        [
-            "shutdown",
-            "cohort",
-            "startup",
-            "probe",
-            "release_startup",
-            "release_cohort",
-            "diagnostic"
-        ]
+        events.iter().filter(|event| **event == "shutdown").count(),
+        3
     );
+    assert!(!events.contains(&"mutation"));
+
+    let (status, events) = run(Scope::Active, 1, &[-1]);
+    assert_eq!(status, 1);
+    assert_eq!(events, ["lock", "probe", "unlock", "refused"]);
+    assert_eq!(run(Scope::Active, 0, &[]), (1, vec!["lock", "busy"]));
+    assert_eq!(run(Scope::Active, -1, &[]), (1, vec!["lock", "refused"]));
 }
 
 #[test]
 fn foreign_cache_holds_no_claims() {
-    let mut ops = ProductionGuard {
-        backend: Coordinated {
-            scope: Scope::Foreign,
-            generation: 0,
-            events: vec![],
-        },
-        authorized: false,
-    };
-    assert_eq!(
-        guard(&mut ops, |ops| {
-            ops.backend.events.push("mutation");
-            0
-        }),
-        0
-    );
-    assert_eq!(ops.backend.events, ["quiesce_skipped", "mutation"]);
+    for scope in [Scope::Foreign, Scope::NothingToReplace] {
+        let (status, events) = run(scope, 1, &[1]);
+        assert_eq!(status, 0);
+        assert_eq!(events, ["quiesce_skipped", "mutation"]);
+    }
 }
 
 #[test]

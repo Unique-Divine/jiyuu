@@ -478,12 +478,7 @@ MCP_SRCS = src/mcp/mcp.c src/mcp/index_supervisor.c src/mcp/compact_out.c src/mc
 # daemon/ipc.h stops every target that needs the daemon with an #error.
 ifneq ($(IS_MINGW),yes)
 DAEMON_SRCS = \
-    src/daemon/daemon.c \
-    src/daemon/version_cohort.c \
-    src/daemon/service.c \
-    src/daemon/runtime.c \
-    src/daemon/application.c \
-    src/daemon/ipc.c
+    src/daemon/runtime.c
 endif
 
 # Discover module (new)
@@ -804,7 +799,6 @@ TEST_MCP_SRCS = \
 TEST_DAEMON_SRCS = \
     tests/test_daemon.c \
     tests/test_project_lock.c \
-    tests/test_version_cohort.c \
     tests/test_daemon_version.c \
     tests/test_daemon_runtime.c \
     tests/test_daemon_application.c \

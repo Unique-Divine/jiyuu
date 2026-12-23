@@ -207,7 +207,7 @@ int cbm_daemon_ipc_stale_generation_cleanup(const cbm_daemon_ipc_endpoint_t *end
                                             const cbm_daemon_ipc_startup_lock_t *startup_lock);
 
 /* Migration-only observation of transport/startup primitives used by builds
- * that predate version-cohort coordination. This never connects to the old
+ * older than the startup-v2 and participant locks. This never connects to the old
  * endpoint and never claims a legacy primitive as ownership authority.
  * Returns 1 when a legacy generation is present or starting, 0 when absent,
  * and -1 when ownership/safety cannot be proven. */
@@ -285,11 +285,11 @@ int cbm_daemon_ipc_participant_guard_touch(const cbm_daemon_ipc_endpoint_t *endp
 
 /* Standalone CLI work joins the legacy-compatible current participant group
  * without becoming a daemon client. Acquisition retains startup-v2 only for
- * the seal/presence decision. Sealing also retains a participant claim:
- * frozen-legacy SH. After the transition-aware presence check,
- * begin_work commits the decision by releasing startup-v2 while keeping the
+ * the seal decision. Sealing also retains a participant claim:
+ * frozen-legacy SH. After sealing, begin_work
+ * commits the decision by releasing startup-v2 while keeping the
  * participant claim through local work. Multiple local participants and a
- * same-build modern daemon may then overlap, while a pre-cohort startup stays
+ * current daemon may then overlap, while a legacy startup stays
  * excluded. POSIX sealing also removes only a provably current-generation
  * crash-left socket identity. Tri-state operations return 1 on success, 0
  * when another transition or legacy/unknown generation won, and -1 on an
@@ -297,15 +297,9 @@ int cbm_daemon_ipc_participant_guard_touch(const cbm_daemon_ipc_endpoint_t *endp
 int cbm_daemon_ipc_local_transition_try_acquire(const cbm_daemon_ipc_endpoint_t *endpoint,
                                                 cbm_daemon_ipc_local_transition_t **transition_out);
 int cbm_daemon_ipc_local_transition_seal_legacy(cbm_daemon_ipc_local_transition_t *transition);
-/* Observe daemon lifetime only through a successfully sealed, matching,
- * retained transition. Returns 1 while a daemon lifetime is active, 0 when
- * its absence is authoritative under the transition, and -1 when the guard,
- * endpoint, or underlying primitive cannot be verified. */
-int cbm_daemon_ipc_local_transition_lifetime_probe(
-    const cbm_daemon_ipc_endpoint_t *endpoint, const cbm_daemon_ipc_local_transition_t *transition);
 /* Commit the classified transition and begin standalone work. This releases
  * startup-v2 but retains the participant claim. It is valid exactly once after
- * sealing/presence classification. */
+ * sealing. */
 bool cbm_daemon_ipc_local_transition_begin_work(cbm_daemon_ipc_local_transition_t *transition);
 /* Release ends protection after the caller has stopped all local work.
  * Success consumes and clears *transition_io; a retryable native cleanup

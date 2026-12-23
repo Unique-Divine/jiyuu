@@ -6,7 +6,7 @@ mod test_seams;
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::sleep;
@@ -15,12 +15,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::daemon_bootstrap::{
-    BuildIdentity, COHORT_BUSY, COHORT_CONFLICT, COHORT_IO, COHORT_OK, Conflict,
-    MESSAGE_SIZE, Native, cbm_daemon_conflict_format,
-    cbm_version_cohort_acquire, cbm_version_cohort_lease_release,
-    cbm_version_cohort_log_conflict, cbm_version_cohort_manager_free,
-    cbm_version_cohort_manager_new, deadline_after, diagnostic, now_ms,
-    record_current, released_in_time,
+    BuildIdentity, Native, deadline_after, diagnostic, now_ms, record_current,
+    released_in_time,
 };
 use crate::daemon_host_named_watch::{
     self as named_watch, NamedWatch, Snapshot,
@@ -38,10 +34,10 @@ const REQUEST_TIMEOUT_MS: u32 = 5_000;
 const RUNTIME_SHUTDOWN_MS: u32 = 10_000;
 const APPLICATION_SHUTDOWN_MS: u32 = 10_000;
 const INITIAL_CLIENT_TIMEOUT_MS: u32 = 10_000;
-/// The previous daemon stops serving clients before it releases its claim, and
-/// the next one can start in between. Wait for that release. Clients allow
-/// 30 s for a daemon to start.
-const CLAIM_TIMEOUT_MS: u32 = 12_000;
+/// The previous daemon stops serving clients before it releases its lifetime
+/// reservation, and the next one can start in between. Wait for that release.
+/// Clients allow 30 s for a daemon to start.
+const RESERVATION_TIMEOUT_MS: u32 = 12_000;
 const TICK_MS: u32 = 100;
 const WATCH_INTERVAL_MS: c_int = 5_000;
 const NAMED_WATCH_POLL_MS: u64 = 1_000;
@@ -111,14 +107,16 @@ struct SystemInfo {
 
 // Compiled only for 64-bit Unix. The headers assert the same sizes.
 const _: () = {
-    assert!(size_of::<HostConfig>() == 72);
-    assert!(size_of::<ServiceConfig>() == 144);
+    assert!(size_of::<HostConfig>() == 64);
+    assert!(size_of::<ServiceConfig>() == 136);
     assert!(size_of::<ApplicationConfig>() == 64);
 };
 
 type IndexFn =
     unsafe extern "C" fn(Native, *const c_char, *const c_char) -> c_int;
 
+// The application declares the config calls with a typed handle.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_safe_getenv(
         name: *const c_char,
@@ -231,13 +229,6 @@ unsafe extern "C" {
         application: Native,
     ) -> usize;
 
-    fn cbm_version_cohort_lease_touch(lease: Native) -> c_int;
-    fn cbm_version_cohort_daemon_claim_acquire(
-        manager: Native,
-        claim: *mut Native,
-    ) -> c_int;
-    fn cbm_version_cohort_daemon_claim_release(claim: *mut Native) -> c_int;
-    fn cbm_version_cohort_daemon_claim_touch(claim: Native) -> c_int;
     fn cbm_daemon_ipc_participant_guard_try_join(
         endpoint: *const c_void,
         guard: *mut Native,
@@ -963,14 +954,11 @@ unsafe fn stop_service(service: Native) -> bool {
     true
 }
 
-/// The claims that tell other processes about this daemon. It holds them for
-/// its whole life.
+/// The claim that tells other processes about this daemon. It holds it for its
+/// whole life.
 struct Coordination {
     endpoint: *const c_void,
-    manager: Native,
-    lease: Native,
     guard: Native,
-    claim: Native,
 }
 
 #[derive(Default)]
@@ -989,15 +977,6 @@ impl Touched {
             _ => return,
         };
     }
-
-    fn note_cohort(&mut self, file: &'static CStr, status: c_int) {
-        let status = match status {
-            COHORT_OK => 1,
-            COHORT_IO => -1,
-            _ => 0,
-        };
-        self.note(file, status);
-    }
 }
 
 impl Coordination {
@@ -1008,14 +987,6 @@ impl Coordination {
         let mut touched = Touched::default();
         // SAFETY: The handles stay live until close.
         unsafe {
-            touched.note_cohort(
-                c"cohort_daemon_claim",
-                cbm_version_cohort_daemon_claim_touch(self.claim),
-            );
-            touched.note_cohort(
-                c"cohort_lease",
-                cbm_version_cohort_lease_touch(self.lease),
-            );
             touched.note(
                 c"participant_guard",
                 cbm_daemon_ipc_participant_guard_touch(
@@ -1031,36 +1002,13 @@ impl Coordination {
         touched
     }
 
-    /// Release the claims, the build lease last. An installer that gets the
-    /// lease for itself takes that as proof that this daemon cleaned up.
     fn close(mut self) {
-        // SAFETY: Each handle is released once and may already be NULL.
+        // SAFETY: The handle is released once and may already be NULL.
         release_handle(
             &mut self.guard,
             c"participant_guard_cleanup",
             |guard| unsafe {
                 cbm_daemon_ipc_participant_guard_release(guard);
-            },
-        );
-        release_handle(
-            &mut self.claim,
-            c"daemon_claim_cleanup",
-            |claim| unsafe {
-                cbm_version_cohort_daemon_claim_release(claim);
-            },
-        );
-        release_handle(
-            &mut self.lease,
-            c"cohort_lease_cleanup",
-            |lease| unsafe {
-                cbm_version_cohort_lease_release(lease);
-            },
-        );
-        release_handle(
-            &mut self.manager,
-            c"cohort_manager_cleanup",
-            |manager| unsafe {
-                cbm_version_cohort_manager_free(manager);
             },
         );
     }
@@ -1162,84 +1110,51 @@ fn start_failed(component: &CStr) {
     log_component(ERROR, c"daemon.start_failed", component);
 }
 
-/// Join the build cohort and claim the account's daemon role.
+/// Join the processes that use this account's runtime directory.
 unsafe fn coordinate(config: &HostConfig) -> Option<Coordination> {
-    // SAFETY: The config lends the endpoint and identity for the daemon's life.
-    unsafe {
-        let mut held = Coordination {
-            endpoint: config.endpoint,
-            manager: cbm_version_cohort_manager_new(config.endpoint.cast_mut()),
-            lease: null_mut(),
-            guard: null_mut(),
-            claim: null_mut(),
-        };
-        let mut conflict: Conflict = zeroed();
-        let status = if held.manager.is_null() {
-            COHORT_IO
-        } else {
-            cbm_version_cohort_acquire(
-                held.manager,
-                &config.identity,
-                deadline_after(INITIAL_CLIENT_TIMEOUT_MS),
-                lend_mut(&mut held.lease),
-                lend_mut(&mut conflict),
-            )
-        };
-        if status != COHORT_OK {
-            start_failed(c"cohort");
-            cohort_refused(status, &conflict);
-            held.close();
-            return None;
-        }
-        if cbm_daemon_ipc_participant_guard_try_join(
+    let mut held = Coordination {
+        endpoint: config.endpoint,
+        guard: null_mut(),
+    };
+    // SAFETY: The config lends the endpoint for the daemon's life.
+    let joined = unsafe {
+        cbm_daemon_ipc_participant_guard_try_join(
             config.endpoint,
             lend_mut(&mut held.guard),
-        ) != 1
-        {
-            start_failed(c"participant");
-            diagnostic(b"daemon participant admission failed");
-            held.close();
-            return None;
-        }
-        let deadline = deadline_after(CLAIM_TIMEOUT_MS);
-        let mut claim = || {
-            cbm_version_cohort_daemon_claim_acquire(
-                held.manager,
-                lend_mut(&mut held.claim),
-            )
-        };
-        let mut status = claim();
-        while status == COHORT_BUSY && now_ms() < deadline {
-            sleep(Duration::from_millis(u64::from(TICK_MS)));
-            status = claim();
-        }
-        if status != COHORT_OK {
-            start_failed(c"claim");
-            held.close();
-            return None;
-        }
-        Some(held)
+        )
+    };
+    if joined != 1 {
+        start_failed(c"participant");
+        diagnostic(b"daemon participant admission failed");
+        held.close();
+        return None;
     }
+    Some(held)
 }
 
-unsafe fn cohort_refused(status: c_int, conflict: &Conflict) {
-    let mut message = [0u8; MESSAGE_SIZE];
-    let formatted = status == COHORT_CONFLICT
-        && unsafe {
-            cbm_daemon_conflict_format(
-                conflict,
-                message.as_mut_ptr().cast(),
-                MESSAGE_SIZE,
+/// Claim the account's daemon role, waiting for a daemon that is leaving.
+unsafe fn reserve_lifetime(
+    config: &HostConfig,
+    reservation: &mut Native,
+) -> bool {
+    let deadline = deadline_after(RESERVATION_TIMEOUT_MS);
+    loop {
+        // SAFETY: The config lends the endpoint and the stop flag.
+        let (status, stop) = unsafe {
+            (
+                cbm_daemon_ipc_lifetime_reservation_try_acquire(
+                    config.endpoint,
+                    lend_mut(reservation),
+                ),
+                config.stop_requested.as_ref(),
             )
         };
-    if status == COHORT_CONFLICT {
-        unsafe { cbm_version_cohort_log_conflict(conflict) };
+        let stopping = stop.is_some_and(|stop| stop.load(Ordering::SeqCst) != 0);
+        if status != 0 || stopping || now_ms() >= deadline {
+            return status == 1;
+        }
+        sleep(Duration::from_millis(u64::from(TICK_MS)));
     }
-    let text = CStr::from_bytes_until_nul(&message)
-        .ok()
-        .filter(|_| formatted)
-        .unwrap_or(c"daemon exact-build admission failed");
-    diagnostic(text.to_bytes());
 }
 
 fn log_start(config: &HostConfig, application: Native) {
@@ -1283,11 +1198,7 @@ unsafe fn serve(
     // the order that the comments give.
     unsafe {
         let mut reservation = null_mut();
-        if cbm_daemon_ipc_lifetime_reservation_try_acquire(
-            config.endpoint,
-            lend_mut(&mut reservation),
-        ) != 1
-        {
+        if !reserve_lifetime(config, &mut reservation) {
             start_failed(c"lifetime");
             cbm_daemon_ipc_lifetime_reservation_release(reservation);
             coordination.close();

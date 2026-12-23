@@ -4,25 +4,26 @@ const BUILD: &[u8; 64] = &[b'a'; 64];
 
 #[test]
 fn hello_request_layout() {
-    let request = encode_hello_request(b"1.2.3", BUILD).unwrap();
+    let request = encode_hello_request(1, b"1.2.3", BUILD).unwrap();
     assert_eq!(request[..9], *b"\0\0\0\x011.2.3");
     assert!(request[9..68].iter().all(|byte| *byte == 0));
     assert_eq!(request[68..132], *BUILD);
     assert_eq!(request[132], 0);
-    let (version, build) = decode_hello_request(&request).unwrap();
+    let (protocol, version, build) = decode_hello_request(&request).unwrap();
+    assert_eq!(protocol, 1);
     assert_eq!(text(&version), b"1.2.3");
     assert_eq!(text(&build), BUILD);
 }
 
 #[test]
 fn hello_request_refuses_bad_fields() {
-    assert!(encode_hello_request(b"", BUILD).is_none());
-    assert!(encode_hello_request(b"1", b"").is_none());
-    assert!(encode_hello_request(&[b'1'; 63], BUILD).is_some());
-    assert!(encode_hello_request(&[b'1'; 64], BUILD).is_none());
-    assert!(encode_hello_request(b"1", &[b'a'; 65]).is_none());
+    assert!(encode_hello_request(1, b"", BUILD).is_none());
+    assert!(encode_hello_request(1, b"1", b"").is_none());
+    assert!(encode_hello_request(1, &[b'1'; 63], BUILD).is_some());
+    assert!(encode_hello_request(1, &[b'1'; 64], BUILD).is_none());
+    assert!(encode_hello_request(1, b"1", &[b'a'; 65]).is_none());
 
-    let request = encode_hello_request(b"1", BUILD).unwrap();
+    let request = encode_hello_request(1, b"1", BUILD).unwrap();
     for length in 0..request.len() {
         assert!(decode_hello_request(&request[..length]).is_none());
     }
@@ -31,7 +32,7 @@ fn hello_request_refuses_bad_fields() {
         request[at] = byte;
         decode_hello_request(&request)
     };
-    assert!(with(3, 2).is_none(), "another ABI");
+    assert_eq!(with(3, 2).unwrap().0, 2, "another protocol still decodes");
     assert!(with(4, 0).is_none(), "empty version");
     assert!(with(67, b'x').is_none(), "bytes after the terminator");
     assert!(with(132, b'x').is_none(), "no terminator");
@@ -66,7 +67,7 @@ fn hello_response_round_trip() {
 
 #[test]
 fn activation_layout() {
-    let hello = encode_hello_request(b"1", BUILD).unwrap();
+    let hello = encode_hello_request(1, b"1", BUILD).unwrap();
     let mut request = encode_activation_request(Activation::Update, &hello);
     assert_eq!(request[..4], [0, 0, 0, 2]);
     assert_eq!(
@@ -75,6 +76,9 @@ fn activation_layout() {
     );
     assert!(decode_activation_request(&hello).is_none());
     assert!(decode_activation_request(&[]).is_none());
+    request[7] = 2;
+    assert!(decode_activation_request(&request).is_none(), "another ABI");
+    request[7] = 1;
     for action in [0, 4] {
         request[3] = action;
         assert!(decode_activation_request(&request).is_none());

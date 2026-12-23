@@ -14,11 +14,6 @@ use crate::ffi_output::{lend, lend_mut, written};
 use crate::project_lock::Endpoint;
 use crate::startup::ProcessRole;
 
-pub(crate) use production::{
-    cbm_version_cohort_acquire, cbm_version_cohort_lease_release,
-    cbm_version_cohort_log_conflict, cbm_version_cohort_manager_free,
-    cbm_version_cohort_manager_new,
-};
 pub(crate) use start_failure::{
     StartFailure, log_directory, record_current, write_line,
 };
@@ -54,18 +49,12 @@ const PROBE_CONNECTED: c_int = 3;
 const PROBE_CONFLICT: c_int = 4;
 const PROBE_TERMINAL: c_int = 5;
 
-// cbm_version_cohort_status_t
-pub(crate) const COHORT_OK: c_int = 0;
-pub(crate) const COHORT_CONFLICT: c_int = 1;
-pub(crate) const COHORT_BUSY: c_int = 2;
-pub(crate) const COHORT_IO: c_int = 4;
-
 // cbm_daemon_runtime_connect_status_t
 const CONNECT_ERROR: c_int = 0;
 const CONNECT_CONFLICT: c_int = 2;
 const CONNECT_REJECTED: c_int = 3;
 
-pub(crate) const MESSAGE_SIZE: usize = 512;
+const MESSAGE_SIZE: usize = 512;
 const REMEDY_SIZE: usize = 640;
 
 #[repr(C)]
@@ -75,14 +64,12 @@ pub(crate) struct BuildIdentity {
     pub(crate) build_fingerprint: *const c_char,
     pub(crate) cache_fingerprint: *const c_char,
     protocol_abi: u32,
-    store_abi: u32,
-    feature_abi: u32,
 }
 
-/// The two builds of a refused HELLO. Only C reads the text fields.
+/// The two sides of a refused HELLO. Only the conflict log reads the fields.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct Conflict {
+struct Conflict {
     status: c_int,
     active_version: [u8; 64],
     active_build: [u8; 65],
@@ -90,6 +77,8 @@ pub(crate) struct Conflict {
     requested_build: [u8; 65],
     active_cache: [u8; 65],
     requested_cache: [u8; 65],
+    active_protocol: u32,
+    requested_protocol: u32,
 }
 
 #[repr(C)]
@@ -150,17 +139,6 @@ type Probe = unsafe extern "C" fn(
 #[repr(C)]
 struct Ops {
     context: Native,
-    cohort_acquire: Option<
-        unsafe extern "C" fn(
-            Native,
-            *const c_void,
-            *const BuildIdentity,
-            u64,
-            *mut Native,
-            *mut Conflict,
-        ) -> c_int,
-    >,
-    cohort_release: Option<unsafe extern "C" fn(Native, Native)>,
     probe: Option<Probe>,
     startup_lock_try_acquire: Option<
         unsafe extern "C" fn(Native, *const c_void, *mut Native) -> c_int,
@@ -184,13 +162,13 @@ struct Ops {
 
 // Compiled only for 64-bit Unix. The header asserts the same sizes.
 const _: () = {
-    assert!(size_of::<BuildIdentity>() == 40);
-    assert!(size_of::<Conflict>() == 392);
-    assert!(size_of::<ConnectResult>() == 936);
+    assert!(size_of::<BuildIdentity>() == 32);
+    assert!(size_of::<Conflict>() == 400);
+    assert!(size_of::<ConnectResult>() == 944);
     assert!(size_of::<BootstrapConfig>() == 48);
-    assert!(size_of::<BootstrapResult>() == 2112);
+    assert!(size_of::<BootstrapResult>() == 2120);
     assert!(size_of::<LaunchSpec>() == 56);
-    assert!(size_of::<Ops>() == 80);
+    assert!(size_of::<Ops>() == 64);
 };
 
 unsafe extern "C" {
@@ -206,11 +184,6 @@ unsafe extern "C" {
         key: *const c_char,
         runtime_parent: *const c_char,
     ) -> *mut Endpoint;
-    pub(crate) fn cbm_daemon_conflict_format(
-        conflict: *const Conflict,
-        out: *mut c_char,
-        size: usize,
-    ) -> bool;
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -441,8 +414,6 @@ impl<'a> Calls<'a> {
             && unsafe { *config.executable_path } != 0
             && config.connect_timeout_ms > 0
             && config.startup_timeout_ms > 0
-            && ops.cohort_acquire.is_some()
-            && ops.cohort_release.is_some()
             && ops.probe.is_some()
             && ops.startup_lock_try_acquire.is_some()
             && ops.startup_lock_prepare_handoff.is_some()
@@ -455,12 +426,6 @@ impl<'a> Calls<'a> {
     fn show(&self, message: &[u8; MESSAGE_SIZE]) {
         if let Some(show) = self.ops.visible_diagnostic {
             unsafe { show(self.ops.context, message.as_ptr().cast()) };
-        }
-    }
-
-    fn release_cohort(&self, cohort: Native) {
-        unsafe {
-            self.ops.cohort_release.unwrap()(self.ops.context, cohort);
         }
     }
 
@@ -506,7 +471,8 @@ impl Drop for StartupLock<'_> {
 
 enum Outcome {
     Probe(c_int),
-    /// The daemon recorded why it could not start, and the result has the text.
+    /// The daemon could not start for a known reason, and the result has the
+    /// text.
     StartFailed,
 }
 
@@ -601,6 +567,23 @@ impl Attempt<'_> {
         }
     }
 
+    /// An upgrade or uninstall can remove the binary of an open session.
+    fn launch_failed(&mut self) -> Outcome {
+        // SAFETY: The validated config lends a nonempty executable path.
+        let path = unsafe { CStr::from_ptr(self.calls.config.executable_path) }
+            .to_string_lossy();
+        if !matches!(std::fs::exists(&*path), Ok(false)) {
+            return Outcome::Probe(PROBE_ERROR);
+        }
+        let message = format!(
+            "this Mori process cannot start a daemon because its own binary \
+             was removed or replaced, usually by an upgrade or uninstall. \
+             Restart the session with an installed Mori. Missing file: {path}"
+        );
+        put(&mut self.result.message, message.as_bytes());
+        Outcome::StartFailed
+    }
+
     /// Wait for a daemon, launching one when the endpoint is free. A
     /// generation that goes away during the wait can be replaced, and the
     /// lock and second probe keep two clients from both replacing it.
@@ -640,7 +623,7 @@ impl Attempt<'_> {
                 return Outcome::StartFailed;
             }
             if !self.launch(&lock) {
-                return Outcome::Probe(PROBE_ERROR);
+                return self.launch_failed();
             }
             self.result.daemon_spawned = true;
 
@@ -680,10 +663,8 @@ impl Attempt<'_> {
         put(
             &mut self.result.message,
             if reason.is_empty() {
-                b"CBM could not start because a conflicting CBM process is \
-                  active; close all CBM sessions and commands, then retry. If \
-                  a permanent daemon from another build is running, `mori \
-                  daemon stop` retires it"
+                b"the running daemon cannot serve this client. Run `mori \
+                  daemon stop`, then retry"
             } else {
                 reason
             },
@@ -730,37 +711,6 @@ impl Attempt<'_> {
     }
 }
 
-/// Fill the result for a cohort that refused this build.
-fn cohort_refused(
-    calls: &Calls<'_>,
-    status: c_int,
-    conflict: &Conflict,
-    result: &mut BootstrapResult,
-) {
-    let conflicting = status == COHORT_CONFLICT;
-    result.status = if conflicting { CONFLICT } else { FAILED };
-    let formatted = conflicting
-        && unsafe {
-            cbm_daemon_conflict_format(
-                conflict,
-                result.message.as_mut_ptr().cast(),
-                MESSAGE_SIZE,
-            )
-        };
-    if !formatted {
-        let reason = if status == COHORT_BUSY {
-            "another CBM activation is in progress"
-        } else {
-            "exact-build admission could not be verified"
-        };
-        put(
-            &mut result.message,
-            format!("CBM daemon could not start: {reason}").as_bytes(),
-        );
-    }
-    calls.show(&result.message);
-}
-
 fn execute_with(
     config: Option<&BootstrapConfig>,
     ops: Option<&Ops>,
@@ -779,26 +729,6 @@ fn execute_with(
         return;
     };
     let deadline = deadline_after(calls.config.startup_timeout_ms);
-    let mut cohort = null_mut();
-    // SAFETY: Every field is valid when zeroed.
-    let mut conflict: Conflict = unsafe { zeroed() };
-    let status = unsafe {
-        calls.ops.cohort_acquire.unwrap()(
-            calls.ops.context,
-            calls.config.endpoint,
-            calls.config.identity,
-            deadline,
-            lend_mut(&mut cohort),
-            lend_mut(&mut conflict),
-        )
-    };
-    if status != COHORT_OK {
-        cohort_refused(&calls, status, &conflict, result);
-        if !cohort.is_null() {
-            calls.release_cohort(cohort);
-        }
-        return;
-    }
     Attempt {
         calls,
         result,
@@ -811,7 +741,6 @@ fn execute_with(
         next_failure_check_ms: 0,
     }
     .run();
-    calls.release_cohort(cohort);
 }
 
 #[unsafe(no_mangle)]

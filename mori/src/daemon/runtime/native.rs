@@ -27,19 +27,17 @@ opaque!(
     IpcConnection,
     Listener,
     ParticipantGuard,
-    PeerImages,
     Reservation,
 );
 
 /// Matches cbm_daemon_build_identity_t.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Identity {
     pub semantic_version: *const c_char,
     pub build_fingerprint: *const c_char,
     pub cache_fingerprint: *const c_char,
     pub protocol_abi: u32,
-    pub store_abi: u32,
-    pub feature_abi: u32,
 }
 
 /// Matches cbm_daemon_conflict_t.
@@ -52,6 +50,8 @@ pub struct Conflict {
     pub requested_build: [u8; BUILD_CAP],
     pub active_cache: [u8; BUILD_CAP],
     pub requested_cache: [u8; BUILD_CAP],
+    pub active_protocol: u32,
+    pub requested_protocol: u32,
 }
 
 impl Conflict {
@@ -63,6 +63,8 @@ impl Conflict {
         requested_build: [0; BUILD_CAP],
         active_cache: [0; BUILD_CAP],
         requested_cache: [0; BUILD_CAP],
+        active_protocol: 0,
+        requested_protocol: 0,
     };
 
     /// The canonical conflict text, or `None` for an incomplete record.
@@ -76,29 +78,17 @@ impl Conflict {
     }
 }
 
-/// Compares two versions and builds. The result's status is INVALID when any
-/// text breaks the service's rules.
+/// Decides whether two sides can work together. The result's status is INVALID
+/// when an identity breaks the service's rules.
 ///
 /// # Safety
 ///
-/// Each pointer is null or readable up to its terminator or field capacity.
-pub unsafe fn compare(
-    active_version: *const c_char,
-    active_build: *const c_char,
-    requested_version: *const c_char,
-    requested_build: *const c_char,
-) -> Conflict {
+/// Each text is null or readable up to its terminator or field capacity.
+pub unsafe fn compare(active: &Identity, requested: &Identity) -> Conflict {
     let mut conflict = Conflict::EMPTY;
-    // SAFETY: C checks each text within its capacity and fills the record.
-    unsafe {
-        mori_daemon_rendezvous_compare(
-            active_version,
-            active_build,
-            requested_version,
-            requested_build,
-            &mut conflict,
-        );
-    }
+    // SAFETY: The service checks each text within its capacity and fills the
+    // record.
+    unsafe { cbm_daemon_hello_compare(active, requested, &mut conflict) };
     conflict
 }
 
@@ -175,12 +165,11 @@ struct NativeThread {
     handle: libc::pthread_t,
 }
 
-// The mori_daemon_* functions live in daemon/runtime.c, whose size checks match
-// the ones below.
+// The C headers check the same sizes.
 const _: () = {
-    assert!(size_of::<Identity>() == 40);
-    assert!(size_of::<Conflict>() == 392);
-    assert!(size_of::<ServiceConfig>() == 144);
+    assert!(size_of::<Identity>() == 32);
+    assert!(size_of::<Conflict>() == 400);
+    assert!(size_of::<ServiceConfig>() == 136);
     assert!(size_of::<Frame>() == 12);
 };
 
@@ -199,26 +188,14 @@ unsafe extern "C" {
         cap: usize,
     ) -> bool;
 
-    fn mori_daemon_rendezvous_compare(
-        active_version: *const c_char,
-        active_build: *const c_char,
-        requested_version: *const c_char,
-        requested_build: *const c_char,
+    fn cbm_daemon_hello_compare(
+        active: *const Identity,
+        requested: *const Identity,
         conflict: *mut Conflict,
     ) -> u32;
-    pub fn mori_daemon_peer_images_new(
-        build_fingerprint: *const c_char,
-    ) -> *mut PeerImages;
-    pub fn mori_daemon_peer_images_free(images: *mut PeerImages);
-    pub fn mori_daemon_peer_image_admit(
-        images: *mut PeerImages,
+    pub fn cbm_daemon_runtime_process_build_fingerprint(
         process_id: u64,
-        requested_build: *const c_char,
-    ) -> bool;
-    pub fn mori_daemon_peer_image_matches_claim(
-        images: *mut PeerImages,
-        process_id: u64,
-        claimed_build: *const c_char,
+        out: *mut c_char,
     ) -> bool;
 
     pub fn cbm_daemon_coordinator_new(lease_timeout_ms: u64)

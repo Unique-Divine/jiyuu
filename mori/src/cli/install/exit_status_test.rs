@@ -28,14 +28,6 @@ fn cli_raw_mcp_result_preserves_tool_error_status() {
     assert!(!mcp_result_is_error(None));
 }
 
-#[test]
-fn cli_maintenance_cancellation_forces_failure_status() {
-    assert_eq!(after_maintenance(0, false), 0);
-    assert_eq!(after_maintenance(7, false), 7);
-    assert_eq!(after_maintenance(0, true), 1);
-    assert_eq!(after_maintenance(7, true), 7);
-}
-
 // C: cli_index_exit_codes_are_a_stable_contract,
 // cli_index_exit_clean_run_stays_zero,
 // cli_index_exit_unusable_file_is_a_quality_failure,

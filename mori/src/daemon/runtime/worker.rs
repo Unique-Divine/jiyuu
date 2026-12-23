@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::native::{
     self, Callbacks, Conflict, Connection, HELLO_COMPATIBLE, HELLO_INVALID,
-    LOG_ERROR, LOG_INFO, NativeBytes, Session, Thread, WAIT_FOREVER,
+    Identity, LOG_ERROR, LOG_INFO, NativeBytes, Session, Thread, WAIT_FOREVER,
     deadline_after, decimal, fail_stop, lock, log, now_ms, wait_tick,
 };
 use super::seams;
@@ -25,10 +25,6 @@ const CONNECT_REJECTED: u32 = 3;
 /// How long a worker waits for its peer to read the last answer.
 const DRAIN_TIMEOUT_MS: u32 = 2000;
 
-const IMAGE_REJECTED: &CStr = c"CBM daemon rejected this client: \
-    fingerprint_mismatch. The client binary must match the running daemon's \
-    build; close CBM sessions (or run 'daemon stop') and retry with one \
-    consistent install.";
 const STOPPING: &CStr = c"CBM daemon is stopping";
 
 impl HelloResponse {
@@ -222,9 +218,9 @@ impl Worker {
             op::STOP => return self.stop(first.payload()),
             op::STATUS => self.status(first.payload()),
             op::HELLO => {
-                if let Some((version, build)) =
+                if let Some((protocol, version, build)) =
                     wire::decode_hello_request(first.payload())
-                    && self.hello(&version, &build)
+                    && self.hello(&identity(protocol, &version, &build))
                 {
                     self.serve_session();
                 }
@@ -235,18 +231,12 @@ impl Worker {
     }
 
     /// Admits the client and reports whether its session may start.
-    fn hello(&mut self, version: &[u8; VERSION_CAP], build: &Build) -> bool {
+    fn hello(&mut self, requested: &Identity) -> bool {
         let service = self.service.clone();
         let connection = self.peer.connection;
         // SAFETY: Every string is terminated.
-        let conflict = unsafe {
-            native::compare(
-                service.version.as_ptr(),
-                service.build.as_ptr(),
-                version.as_ptr().cast(),
-                build.as_ptr().cast(),
-            )
-        };
+        let conflict =
+            unsafe { native::compare(&service.identity(), requested) };
         if conflict.status == HELLO_INVALID {
             return false;
         }
@@ -269,19 +259,6 @@ impl Worker {
             let mut answer = HelloResponse::new(CONNECT_CONFLICT, conflict);
             answer.message = message;
             answer.send(connection);
-            return false;
-        }
-
-        // SAFETY: The images live as long as the service and lock themselves.
-        if !unsafe {
-            native::mori_daemon_peer_image_admit(
-                service.images,
-                self.peer.process_id,
-                build.as_ptr().cast(),
-            )
-        } {
-            // Without an answer the client would take this for a slow start.
-            rejection(IMAGE_REJECTED).send(connection);
             return false;
         }
 
@@ -319,6 +296,9 @@ impl Worker {
         let mut answer = HelloResponse::new(CONNECT_ACCEPTED, conflict);
         answer.client_id = client_id;
         answer.process_id = self.peer.process_id;
+        // The client compares caches, because its HELLO cannot carry one.
+        answer.message = wire::text_field(service.cache.as_bytes())
+            .unwrap_or([0; MESSAGE_CAP]);
         answer.send(connection)
     }
 
@@ -522,25 +502,6 @@ impl Worker {
         self.service.finish_connection(self.index);
     }
 
-    /// Whether the peer process runs the build that its request names. That
-    /// build may differ from this daemon's.
-    fn matches_claim(&self, build: &Build) -> bool {
-        // SAFETY: The images live as long as the service, and the build is
-        // terminated.
-        unsafe {
-            native::mori_daemon_peer_image_matches_claim(
-                self.service.images,
-                self.peer.process_id,
-                build.as_ptr().cast(),
-            )
-        }
-    }
-
-    fn control_build(&self, payload: &[u8]) -> Option<Build> {
-        wire::decode_control_request(payload)
-            .filter(|build| self.matches_claim(build))
-    }
-
     fn clients(&self, state: &State) -> Clients {
         Clients::collect(state.committed_clients, state.client_pids(self.index))
     }
@@ -548,7 +509,7 @@ impl Worker {
     fn status(&self, payload: &[u8]) {
         let service = &self.service;
         let mut answer = [0; wire::STATUS_RESPONSE_SIZE];
-        if self.control_build(payload).is_some() {
+        if wire::decode_control_request(payload).is_some() {
             let state = lock(&service.state);
             let version = service.version.as_bytes();
             let shown = version.len().min(wire::STATUS_VERSION_CAP - 1);
@@ -583,7 +544,7 @@ impl Worker {
     fn stop(&self, payload: &[u8]) -> bool {
         let mut answer = [0; wire::STOP_RESPONSE_SIZE];
         let mut accepted = false;
-        if let Some(build) = self.control_build(payload) {
+        if let Some(build) = wire::decode_control_request(payload) {
             {
                 let mut state = lock(&self.service.state);
                 let clients = self.clients(&state);
@@ -618,8 +579,7 @@ impl Worker {
 
     fn activation(&self, payload: &[u8]) -> bool {
         let request = wire::decode_activation_request(payload)
-            .filter(|(_, version, build)| valid_identity(version, build))
-            .filter(|(_, _, build)| self.matches_claim(build));
+            .filter(|(_, version, build)| valid_identity(version, build));
         let mut answer = ActivationResponse::default();
         if request.is_some() {
             let mut state = lock(&self.service.state);
@@ -673,10 +633,23 @@ fn c_text(field: &[u8]) -> &CStr {
     CStr::from_bytes_until_nul(field).unwrap_or_default()
 }
 
+/// Borrows the fields of a decoded request.
+fn identity(
+    protocol: u32,
+    version: &[u8; VERSION_CAP],
+    build: &Build,
+) -> Identity {
+    Identity {
+        semantic_version: version.as_ptr().cast(),
+        build_fingerprint: build.as_ptr().cast(),
+        cache_fingerprint: null(),
+        protocol_abi: protocol,
+    }
+}
+
 /// Applies the service's text rules to a decoded identity.
 fn valid_identity(version: &[u8; VERSION_CAP], build: &Build) -> bool {
-    let (version, build) = (version.as_ptr().cast(), build.as_ptr().cast());
+    let identity = identity(wire::RENDEZVOUS_ABI, version, build);
     // SAFETY: Both fields are terminated.
-    unsafe { native::compare(version, build, version, build) }.status
-        == HELLO_COMPATIBLE
+    unsafe { native::compare(&identity, &identity) }.status == HELLO_COMPATIBLE
 }

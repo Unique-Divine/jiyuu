@@ -63,6 +63,8 @@ struct WatchStatus {
     running: bool,
 }
 
+// The daemon application declares some of these with its own handle types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_json_escape(
         out: *mut c_char,

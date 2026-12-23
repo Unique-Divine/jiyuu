@@ -19,13 +19,10 @@ src/main.c:fork:test-only parent-death containment descendant; inert unless the 
 # transport and scope are semantic policy, not documentation: the source audit
 # rejects entries whose exact enclosing helper and call shape do not prove the
 # declared local-only transport.
-NETWORK:src/daemon/ipc.c:socket:1:unix:local_socket_new:single owner-only AF_UNIX stream constructor
-NETWORK:src/daemon/ipc.c:connect:1:unix:local_socket_connect:single sockaddr_un-typed connect wrapper used only with the stable owner-only daemon endpoint
 
 # ── Reviewed count-bounded file writes: private or caller-selected paths ───
 # Format: WRITE:file:expected-count:justification
 WRITE:src/main.c:1:test-seam-only browser-open marker at the caller-supplied test path
-WRITE:src/daemon/application.c:1:recovery truncates only its private uniquely-created per-job marker file
 WRITE:src/foundation/compat_fs.c:1:stream-copy fallback writes only the clone/copy destination selected by its caller
 WRITE:src/foundation/mem.c:1:opt-in allocator diagnostics write to the explicit CBM_MEM_STATS_OUT destination
 WRITE:src/mcp/test_impact_artifact.c:1:receipt staging file in the caller-selected artifact bundle before atomic replacement

@@ -61,6 +61,8 @@ typedef struct {
     size_t ui_readiness_secret_length;
 } cbm_daemon_application_config_t;
 
+/* A new kind, or a change to the payload of one, may need a higher
+ * CBM_DAEMON_PROTOCOL_VERSION (service.h). */
 typedef enum {
     CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT = 1,
     CBM_DAEMON_APPLICATION_REQUEST_MCP = 2,
@@ -140,10 +142,6 @@ cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_ui_con
 cbm_daemon_runtime_application_status_t cbm_daemon_application_client_ui_readiness_proof(
     cbm_daemon_runtime_client_t *client, const uint8_t challenge[32], uint8_t proof_out[32],
     uint32_t timeout_ms);
-
-cbm_daemon_runtime_application_status_t cbm_daemon_application_client_mcp(
-    cbm_daemon_runtime_client_t *client, const char *message, uint8_t **response_out,
-    uint32_t *response_length_out, uint32_t timeout_ms);
 
 /* Cancellable frontend variant using a token reserved on the runtime client.
  * request_sent_out preserves the runtime's application-frame delivery fact. */

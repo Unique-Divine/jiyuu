@@ -160,7 +160,6 @@ unsafe extern "C" fn mori_frontend_queue_cancel(
 }
 
 mod message;
-mod monitor;
 mod session;
 #[cfg(feature = "native-engine-test-seams")]
 mod test_seams;

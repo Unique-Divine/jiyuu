@@ -206,8 +206,8 @@ jobs:
           for symbol in mori_fts_write \
             mori_complexity_buffer mori_complexity_stage mori_similarity_buffer \
             mori_explicit_override mori_doc_file_links_run mori_pdf_links_resolve \
-            cbm_rust_watcher_poll mori_ipc_send mori_ipc_receive mori_daemon_job_recover \
-            mori_ui_atlas_reply; do
+            cbm_rust_watcher_poll cbm_daemon_ipc_connect cbm_daemon_ipc_listen_reserved \
+            cbm_daemon_application_new mori_ui_atlas_reply; do
             if ! grep -Fxq "$symbol" <<< "$defined_symbols"; then
               echo "::error::release executable is missing $symbol"
               exit 1

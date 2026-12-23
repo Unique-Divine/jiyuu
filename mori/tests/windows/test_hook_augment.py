@@ -76,7 +76,7 @@ def main():
 
         # The CLI and hooks share the mandatory daemon. Start the supported
         # permanent mode before indexing so every product-surface command uses
-        # the same isolated cache and daemon cohort.
+        # the same isolated cache and daemon.
         # Retry once: a cold runner's daemon startup latency (#1952) is setup
         # noise, not the surface under test.
         start_out = ""

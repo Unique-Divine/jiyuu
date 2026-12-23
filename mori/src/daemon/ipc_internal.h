@@ -32,6 +32,7 @@ int cbm_daemon_ipc_receive_frame_after_failed_send(cbm_daemon_ipc_connection_t *
                                                    cbm_daemon_frame_t *frame_out,
                                                    uint8_t **payload_out);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Narrow crash/fault seams for publication-state and retry-state tests. They
  * are inert unless a test installs a hook/failure count in its own process. */
 typedef enum {
@@ -56,5 +57,6 @@ void cbm_daemon_ipc_posix_publication_hook_set_for_test(
  * filesystem (tmpfs ENOSPC): the socket binds, the record file is created,
  * and only its data write is refused -- exactly the reporter's failure shape. */
 void cbm_daemon_ipc_posix_record_write_failure_set_for_test(int errno_value);
+#endif
 
 #endif /* CBM_DAEMON_IPC_INTERNAL_H */

@@ -1,33 +1,17 @@
 //! The real operations behind a client's startup attempt.
 
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 use std::ffi::{CStr, c_int, c_void};
 use std::ptr::null_mut;
 
 use super::*;
 
-// cbm_version_cohort_daemon_presence_t
-const DAEMON_ABSENT: c_int = 0;
-const DAEMON_COORDINATED: c_int = 1;
+/// `CBM_DAEMON_HELLO_CACHE_CONFLICT`.
+const CACHE_CONFLICT: c_int = 7;
 
 unsafe extern "C" {
-    pub(crate) fn cbm_version_cohort_manager_new(
-        endpoint: *mut c_void,
-    ) -> Native;
-    pub(crate) fn cbm_version_cohort_acquire(
-        manager: Native,
-        identity: *const BuildIdentity,
-        deadline_ms: u64,
-        lease: *mut Native,
-        conflict: *mut Conflict,
-    ) -> c_int;
-    pub(crate) fn cbm_version_cohort_log_conflict(
-        conflict: *const Conflict,
-    ) -> bool;
-    pub(crate) fn cbm_version_cohort_lease_release(lease: *mut Native) -> c_int;
-    pub(crate) fn cbm_version_cohort_manager_free(manager: *mut Native)
-    -> c_int;
-    fn cbm_version_cohort_daemon_claim_presence(manager: Native) -> c_int;
+    fn cbm_daemon_conflict_log(conflict: *const Conflict) -> bool;
     fn cbm_daemon_ipc_lifetime_reservation_probe(
         endpoint: *const c_void,
     ) -> c_int;
@@ -45,27 +29,11 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_startup_lock_release(lock: *mut Native) -> bool;
 }
 
-struct Cohort {
-    manager: Native,
-    lease: Native,
-}
-
 /// Lives for one execute call on one thread. The callbacks borrow it.
+#[derive(Default)]
 pub(super) struct Context {
-    /// Manager of the cohort that this attempt holds.
-    manager: Cell<Native>,
     #[cfg(target_os = "macos")]
     spawn_error: Cell<c_int>,
-}
-
-impl Default for Context {
-    fn default() -> Self {
-        Self {
-            manager: Cell::new(null_mut()),
-            #[cfg(target_os = "macos")]
-            spawn_error: Cell::new(0),
-        }
-    }
 }
 
 pub(super) fn ops(context: &Context) -> Ops {
@@ -75,8 +43,6 @@ pub(super) fn ops(context: &Context) -> Ops {
     let spawn_daemon = spawn;
     Ops {
         context: (&raw const *context).cast_mut().cast(),
-        cohort_acquire: Some(cohort_acquire),
-        cohort_release: Some(cohort_release),
         probe: Some(probe),
         startup_lock_try_acquire: Some(lock_try_acquire),
         startup_lock_prepare_handoff: Some(lock_prepare_handoff),
@@ -87,107 +53,26 @@ pub(super) fn ops(context: &Context) -> Ops {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn context<'a>(context: Native) -> &'a Context {
     // SAFETY: ops() stored a Context that outlives every callback.
     unsafe { &*context.cast::<Context>() }
 }
 
-fn free_manager(mut manager: Native) -> c_int {
-    let mut status = 0;
-    if !manager.is_null()
-        && !released_in_time(|| {
-            status = unsafe {
-                cbm_version_cohort_manager_free(lend_mut(&mut manager))
-            };
-            manager.is_null()
-        })
-    {
-        cleanup_fail_stop("cohort_manager_cleanup");
-    }
-    status
-}
-
-unsafe extern "C" fn cohort_acquire(
-    opaque: Native,
-    endpoint: *const c_void,
-    identity: *const BuildIdentity,
-    deadline_ms: u64,
-    cohort_out: *mut Native,
-    conflict_out: *mut Conflict,
-) -> c_int {
-    // SAFETY: The state machine supplies live arguments and output slots.
-    unsafe {
-        let manager = cbm_version_cohort_manager_new(endpoint.cast_mut());
-        if manager.is_null() {
-            return COHORT_IO;
-        }
-        let mut lease = null_mut();
-        let status = cbm_version_cohort_acquire(
-            manager,
-            identity,
-            deadline_ms,
-            lend_mut(&mut lease),
-            conflict_out,
-        );
-        if status == COHORT_CONFLICT {
-            cbm_version_cohort_log_conflict(conflict_out);
-        }
-        if status == COHORT_OK || !lease.is_null() {
-            context(opaque).manager.set(manager);
-            let cohort = Box::new(Cohort { manager, lease });
-            cohort_out.write(Box::into_raw(cohort).cast());
-            return status;
-        }
-        if free_manager(manager) == 0 {
-            status
-        } else {
-            COHORT_IO
-        }
-    }
-}
-
-unsafe extern "C" fn cohort_release(opaque: Native, cohort: Native) {
-    // SAFETY: cohort_acquire created this box, and it is released once.
-    let mut cohort = unsafe { Box::from_raw(cohort.cast::<Cohort>()) };
-    if !cohort.lease.is_null()
-        && !released_in_time(|| {
-            unsafe {
-                cbm_version_cohort_lease_release(lend_mut(&mut cohort.lease))
-            };
-            cohort.lease.is_null()
-        })
-    {
-        cleanup_fail_stop("cohort_lease_cleanup");
-    }
-    free_manager(cohort.manager);
-    unsafe { context(opaque) }.manager.set(null_mut());
-}
-
 unsafe extern "C" fn probe(
-    opaque: Native,
+    _context: Native,
     endpoint: *const c_void,
     identity: *const BuildIdentity,
     timeout_ms: u32,
     client_out: *mut Native,
     result_out: *mut ConnectResult,
 ) -> c_int {
-    // SAFETY: The state machine holds the cohort and lends live arguments.
+    // SAFETY: The state machine lends live arguments.
     unsafe {
-        let manager = context(opaque).manager.get();
-        if manager.is_null() {
-            return PROBE_ERROR;
-        }
-        match cbm_version_cohort_daemon_claim_presence(manager) {
-            DAEMON_COORDINATED => {}
-            // Two independent signals prove absence, so do not spend the
-            // connect timeout on it.
-            DAEMON_ABSENT => {
-                match cbm_daemon_ipc_lifetime_reservation_probe(endpoint) {
-                    0 => return PROBE_UNAVAILABLE,
-                    1 => {}
-                    _ => return PROBE_ERROR,
-                }
-            }
+        match cbm_daemon_ipc_lifetime_reservation_probe(endpoint) {
+            // Do not spend the connect timeout on an absent daemon.
+            0 => return PROBE_UNAVAILABLE,
+            1 => {}
             _ => return PROBE_ERROR,
         }
         let client = cbm_daemon_runtime_client_connect(
@@ -200,14 +85,16 @@ unsafe extern "C" fn probe(
         if !client.is_null() {
             return PROBE_CONNECTED;
         }
+        if (*result_out).hello_status == CACHE_CONFLICT {
+            // The daemon accepted this client and cannot log what it never saw.
+            cbm_daemon_conflict_log(&(*result_out).conflict);
+        }
         // The owner may have changed during the connect, so look again before
         // deciding between a daemon that is cleaning up and no daemon.
-        let lifetime = match cbm_version_cohort_daemon_claim_presence(manager) {
-            DAEMON_COORDINATED => 1,
-            DAEMON_ABSENT => cbm_daemon_ipc_lifetime_reservation_probe(endpoint),
-            _ => return PROBE_ERROR,
-        };
-        classify_failed_connect(&*result_out, lifetime)
+        classify_failed_connect(
+            &*result_out,
+            cbm_daemon_ipc_lifetime_reservation_probe(endpoint),
+        )
     }
 }
 
@@ -287,6 +174,11 @@ unsafe extern "C" fn spawn(_context: Native, spec: *const LaunchSpec) -> bool {
     let Some(spec) = (unsafe { detached_spec(spec) }) else {
         return false;
     };
+    // The children cannot report a failed exec, so look before the fork.
+    // SAFETY: The spec lends a C string.
+    if unsafe { libc::access(spec.executable_path, libc::X_OK) } != 0 {
+        return false;
+    }
     // SAFETY: Another thread may hold any lock at fork, so both children make
     // only system calls on memory that is already set up. They never return.
     let child = unsafe {

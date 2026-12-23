@@ -1,5 +1,5 @@
 /*
- * test_daemon_frontend.c — Exact JSON-RPC cancellation and maintenance.
+ * test_daemon_frontend.c — Exact JSON-RPC cancellation and session recovery.
  */
 #include "test_framework.h"
 #include "test_helpers.h"
@@ -8,7 +8,6 @@
 #include "daemon/frontend.h"
 #include "daemon/ipc.h"
 #include "daemon/service.h"
-#include "daemon/version_cohort.h"
 #include "foundation/compat.h"
 #include "foundation/compat_thread.h"
 #include "foundation/platform.h"
@@ -27,188 +26,6 @@
 
 enum { FRONTEND_TEST_PATH_CAP = 1024 };
 
-typedef struct {
-    char parent[FRONTEND_TEST_PATH_CAP];
-    cbm_daemon_ipc_endpoint_t *endpoint;
-    cbm_version_cohort_manager_t *manager;
-} frontend_maintenance_fixture_t;
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    frontend_maintenance_fixture_t maintenance;
-    char conflict_log[FRONTEND_TEST_PATH_CAP];
-    char build_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-    cbm_daemon_build_identity_t identity;
-    cbm_daemon_runtime_service_t *service;
-    cbm_daemon_runtime_client_t *client;
-} frontend_idle_fixture_t;
-
-typedef struct {
-    cbm_daemon_runtime_client_t *client;
-    cbm_version_cohort_manager_t *manager;
-    const cbm_daemon_frontend_session_config_t *session;
-    FILE *input;
-    FILE *output;
-    int result;
-} frontend_idle_run_t;
-#endif
-
-static bool frontend_maintenance_fixture_start(frontend_maintenance_fixture_t *fixture,
-                                               const char *tag) {
-    memset(fixture, 0, sizeof(*fixture));
-    /* Endpoint parents need production-shaped ancestry. */
-    if (!th_secure_runtime_parent_new(fixture->parent, sizeof(fixture->parent), tag)) {
-        return false;
-    }
-    fixture->endpoint = cbm_daemon_ipc_endpoint_new("0123456789abcdef", fixture->parent);
-    fixture->manager = fixture->endpoint ? cbm_version_cohort_manager_new(fixture->endpoint) : NULL;
-    return fixture->endpoint && fixture->manager;
-}
-
-static void frontend_maintenance_fixture_finish(frontend_maintenance_fixture_t *fixture) {
-    while (fixture->manager &&
-           cbm_version_cohort_manager_free(&fixture->manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    cbm_daemon_ipc_endpoint_free(fixture->endpoint);
-    if (fixture->parent[0]) {
-        (void)th_rmtree(fixture->parent);
-    }
-    memset(fixture, 0, sizeof(*fixture));
-}
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cbm_daemon_runtime_application_session_t *frontend_idle_session_open(
-    void *context, cbm_daemon_client_id_t client_id, uint64_t authenticated_process_id) {
-    return context && client_id != CBM_DAEMON_CLIENT_ID_INVALID && authenticated_process_id != 0
-               ? (cbm_daemon_runtime_application_session_t *)context
-               : NULL;
-}
-
-static cbm_daemon_runtime_application_status_t frontend_idle_request(
-    void *context, cbm_daemon_runtime_application_session_t *session,
-    cbm_daemon_runtime_application_token_t request_token, const uint8_t *request,
-    uint32_t request_length, uint8_t **response_out, uint32_t *response_length_out) {
-    (void)request_token;
-    if (!context || session != (cbm_daemon_runtime_application_session_t *)context ||
-        !response_out || !response_length_out || (request_length > 0 && !request)) {
-        return CBM_DAEMON_RUNTIME_APPLICATION_HANDLER_ERROR;
-    }
-    *response_out = NULL;
-    *response_length_out = 0;
-    return CBM_DAEMON_RUNTIME_APPLICATION_OK;
-}
-
-static void frontend_idle_request_cancel(void *context,
-                                         cbm_daemon_runtime_application_session_t *session,
-                                         cbm_daemon_runtime_application_token_t request_token) {
-    (void)context;
-    (void)session;
-    (void)request_token;
-}
-
-static void frontend_idle_session_cancel(void *context,
-                                         cbm_daemon_runtime_application_session_t *session) {
-    (void)context;
-    (void)session;
-}
-
-static void frontend_idle_session_close(void *context,
-                                        cbm_daemon_runtime_application_session_t *session) {
-    (void)context;
-    (void)session;
-}
-
-static uint64_t frontend_test_process_id(void) {
-    return (uint64_t)getpid();
-}
-
-static bool frontend_idle_fixture_start(frontend_idle_fixture_t *fixture) {
-    static const char cache[] = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-    memset(fixture, 0, sizeof(*fixture));
-    if (!frontend_maintenance_fixture_start(&fixture->maintenance, "idle-observer")) {
-        return false;
-    }
-    int log_written = snprintf(fixture->conflict_log, sizeof(fixture->conflict_log),
-                               "%s/conflicts.ndjson", fixture->maintenance.parent);
-    if (log_written <= 0 || log_written >= (int)sizeof(fixture->conflict_log) ||
-        !cbm_daemon_runtime_process_build_fingerprint(frontend_test_process_id(),
-                                                      fixture->build_fingerprint)) {
-        return false;
-    }
-    fixture->identity = (cbm_daemon_build_identity_t){
-        .semantic_version = "2.4.0",
-        .build_fingerprint = fixture->build_fingerprint,
-        .cache_fingerprint = cache,
-        .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
-    };
-    cbm_daemon_runtime_application_callbacks_t callbacks = {
-        .context = fixture,
-        .session_open = frontend_idle_session_open,
-        .request = frontend_idle_request,
-        .request_cancel = frontend_idle_request_cancel,
-        .session_cancel = frontend_idle_session_cancel,
-        .session_close = frontend_idle_session_close,
-    };
-    cbm_daemon_runtime_service_config_t config = {
-        .endpoint = fixture->maintenance.endpoint,
-        .identity = fixture->identity,
-        .conflict_log_path = fixture->conflict_log,
-        .conflict_log_cap_bytes = 64U * 1024U,
-        .max_clients = 2,
-        .lease_timeout_ms = 5000,
-        .request_timeout_ms = 30000,
-        .shutdown_timeout_ms = 30000,
-        .application = callbacks,
-    };
-    fixture->service = cbm_daemon_runtime_service_start(&config);
-    cbm_daemon_runtime_connect_result_t connect_result = {0};
-    fixture->client =
-        fixture->service
-            ? cbm_daemon_runtime_client_connect(fixture->maintenance.endpoint, &fixture->identity,
-                                                30000, &connect_result)
-            : NULL;
-    return fixture->client && connect_result.status == CBM_DAEMON_RUNTIME_CONNECT_ACCEPTED;
-}
-
-static bool frontend_idle_fixture_finish(frontend_idle_fixture_t *fixture) {
-    bool ok = true;
-    if (fixture->client) {
-        ok = cbm_daemon_runtime_client_close(fixture->client, 30000) && ok;
-        fixture->client = NULL;
-    }
-    if (fixture->service) {
-        if (cbm_daemon_runtime_service_state(fixture->service) !=
-            CBM_DAEMON_RUNTIME_SERVICE_EXITED) {
-            ok = cbm_daemon_runtime_service_stop(fixture->service, 30000) && ok;
-        }
-        ok = cbm_daemon_runtime_service_free(fixture->service) && ok;
-        fixture->service = NULL;
-    }
-    frontend_maintenance_fixture_finish(&fixture->maintenance);
-    return ok;
-}
-
-static FILE *frontend_test_fdopen_read(int fd) {
-    return fdopen(fd, "rb");
-}
-
-static int frontend_test_close_fd(int fd) {
-    return close(fd);
-}
-
-static void *frontend_idle_run(void *opaque) {
-    frontend_idle_run_t *run = opaque;
-    run->result = cbm_daemon_frontend_mcp_run(run->client, run->manager, run->session, run->input,
-                                              run->output);
-    return NULL;
-}
-#endif
-
-static const char FRONTEND_TEST_BUILD[] =
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char FRONTEND_TEST_CACHE[] =
     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
@@ -285,23 +102,10 @@ typedef struct {
     char build_fingerprint[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
     cbm_daemon_ipc_endpoint_t *endpoint;
     cbm_daemon_build_identity_t identity;
-    cbm_version_cohort_manager_t *manager;
     cbm_daemon_runtime_service_t *service;
     cbm_daemon_runtime_client_t *client;
     frontend_eof_application_context_t application;
 } frontend_eof_fixture_t;
-
-static cbm_daemon_build_identity_t frontend_test_identity(void) {
-    cbm_daemon_build_identity_t identity = {
-        .semantic_version = "2.4.0",
-        .build_fingerprint = FRONTEND_TEST_BUILD,
-        .cache_fingerprint = FRONTEND_TEST_CACHE,
-        .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
-    };
-    return identity;
-}
 
 static cbm_daemon_runtime_application_session_t *frontend_eof_application_session_open(
     void *opaque, cbm_daemon_client_id_t client_id, uint64_t authenticated_process_id) {
@@ -581,16 +385,13 @@ static bool frontend_eof_fixture_start(frontend_eof_fixture_t *fixture, const ch
         return false;
     }
     fixture->endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
-    fixture->manager = fixture->endpoint ? cbm_version_cohort_manager_new(fixture->endpoint) : NULL;
     fixture->identity = (cbm_daemon_build_identity_t){
         .semantic_version = "2.4.0",
         .build_fingerprint = fixture->build_fingerprint,
         .cache_fingerprint = FRONTEND_TEST_CACHE,
         .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
     };
-    fixture->service = fixture->manager ? frontend_eof_service_start(fixture) : NULL;
+    fixture->service = fixture->endpoint ? frontend_eof_service_start(fixture) : NULL;
     cbm_daemon_runtime_connect_result_t connect_result = {0};
     fixture->client = fixture->service
                           ? cbm_daemon_runtime_client_connect(fixture->endpoint, &fixture->identity,
@@ -625,9 +426,6 @@ static bool frontend_eof_fixture_finish(frontend_eof_fixture_t *fixture) {
         }
         ok = cbm_daemon_runtime_service_free(fixture->service) && ok;
         fixture->service = NULL;
-    }
-    if (fixture->manager) {
-        ok = cbm_version_cohort_manager_free(&fixture->manager) == CBM_PRIVATE_FILE_LOCK_OK && ok;
     }
     cbm_daemon_ipc_endpoint_free(fixture->endpoint);
     fixture->endpoint = NULL;
@@ -686,13 +484,20 @@ static int frontend_eof_child_run(const char *parent, bool overflow) {
         .session_root = parent,
         .tool_profile = CBM_MCP_TOOL_PROFILE_ALL,
     };
-    int result =
-        cbm_daemon_frontend_mcp_run(frontend_client, fixture.manager, &session, input, output);
+    int result = cbm_daemon_frontend_mcp_run(frontend_client, &session, input, output);
     bool joined = cbm_thread_join(&writer_thread) == 0;
     bool writer_ok = atomic_load_explicit(&writer.finished, memory_order_acquire) &&
                      atomic_load_explicit(&writer.succeeded, memory_order_acquire);
     bool request_started =
         atomic_load_explicit(&fixture.application.first_request_started, memory_order_acquire);
+    /* The daemon cancels the session on its own thread once it sees the close,
+     * which can be just after the frontend returns. */
+    uint64_t cancel_deadline = cbm_now_ms() + FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS;
+    while (!overflow &&
+           atomic_load_explicit(&fixture.application.session_cancels, memory_order_acquire) == 0 &&
+           cbm_now_ms() < cancel_deadline) {
+        cbm_usleep(1000);
+    }
     bool session_cancelled =
         atomic_load_explicit(&fixture.application.session_cancels, memory_order_acquire) > 0;
     int requests_observed =
@@ -812,9 +617,8 @@ static int frontend_recovery_child_run(const char *parent, frontend_recovery_mod
         .session_root = parent,
         .tool_profile = CBM_MCP_TOOL_PROFILE_ALL,
     };
-    int result = request_ready ? cbm_daemon_frontend_mcp_run(stale_client, fixture.manager,
-                                                             &session, input, output)
-                               : -1;
+    int result =
+        request_ready ? cbm_daemon_frontend_mcp_run(stale_client, &session, input, output) : -1;
     stale_client = NULL; /* the frontend consumes the stale or replacement handle */
     bool writer_joined = writer_started && cbm_thread_join(&writer_thread) == 0;
     bool writer_ok = writer_joined &&
@@ -881,26 +685,6 @@ static bool frontend_recovery_run_isolated(frontend_recovery_mode_t recovery_mod
     return child_ok && cleaned;
 }
 
-static void frontend_test_release_lease(cbm_version_cohort_lease_t **lease) {
-    while (lease && *lease && cbm_version_cohort_lease_release(lease) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-}
-
-static bool frontend_test_release_lease_until(cbm_version_cohort_lease_t **lease,
-                                              uint64_t deadline_ms) {
-    while (lease && *lease) {
-        if (cbm_version_cohort_lease_release(lease) == CBM_PRIVATE_FILE_LOCK_OK) {
-            continue;
-        }
-        if (cbm_now_ms() >= deadline_ms) {
-            return false;
-        }
-        cbm_usleep(1000);
-    }
-    return !lease || !*lease;
-}
-
 static bool frontend_test_read_byte(int fd, char *observed, uint64_t deadline_ms) {
     if (!observed) {
         return false;
@@ -925,18 +709,11 @@ static bool frontend_test_read_byte(int fd, char *observed, uint64_t deadline_ms
     }
 }
 
-static bool frontend_test_wait_byte(int fd, char expected, uint64_t deadline_ms) {
-    char observed = '\0';
-    return frontend_test_read_byte(fd, &observed, deadline_ms) && observed == expected;
-}
-
 typedef struct {
     int fd;
     atomic_bool finished;
     atomic_bool succeeded;
 } frontend_backpressure_writer_t;
-
-static cbm_version_cohort_quiesce_result_t frontend_test_quiesce_requested(void *context);
 
 static bool frontend_backpressure_identity(cbm_daemon_build_identity_t *identity,
                                            const char build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]) {
@@ -948,8 +725,6 @@ static bool frontend_backpressure_identity(cbm_daemon_build_identity_t *identity
         .build_fingerprint = build,
         .cache_fingerprint = FRONTEND_TEST_CACHE,
         .protocol_abi = 3,
-        .store_abi = 11,
-        .feature_abi = 7,
     };
     return true;
 }
@@ -1080,8 +855,7 @@ static int frontend_backpressure_daemon_run(const char *parent, int ready_fd, in
 
 static int frontend_backpressure_frontend_run(const char *parent, int input_fd, int input_write_fd,
                                               int output_fd,
-                                              const char build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE],
-                                              bool keep_input_open) {
+                                              const char build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE]) {
     (void)alarm(FRONTEND_BACKPRESSURE_FRONTEND_TIMEOUT_S);
     char key[CBM_DAEMON_KEY_SIZE];
     cbm_daemon_build_identity_t identity = {0};
@@ -1089,23 +863,13 @@ static int frontend_backpressure_frontend_run(const char *parent, int input_fd, 
         cbm_daemon_rendezvous_key(key) && frontend_backpressure_identity(&identity, build)
             ? cbm_daemon_ipc_endpoint_new(key, parent)
             : NULL;
-    cbm_version_cohort_manager_t *manager =
-        endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-    cbm_version_cohort_lease_t *participant = NULL;
-    cbm_daemon_conflict_t conflict;
-    cbm_version_cohort_status_t admitted =
-        manager ? cbm_version_cohort_acquire(manager, &identity, cbm_now_ms() + 2000U, &participant,
-                                             &conflict)
-                : CBM_VERSION_COHORT_IO;
     cbm_daemon_runtime_connect_result_t connect_result = {0};
     cbm_daemon_runtime_client_t *client =
-        admitted == CBM_VERSION_COHORT_OK
-            ? cbm_daemon_runtime_client_connect(
-                  endpoint, &identity, FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS, &connect_result)
-            : NULL;
+        endpoint ? cbm_daemon_runtime_client_connect(
+                       endpoint, &identity, FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS, &connect_result)
+                 : NULL;
     FILE *input = client ? fdopen(input_fd, "rb") : NULL;
     FILE *output = input ? fdopen(output_fd, "wb") : NULL;
-    int input_hold_fd = keep_input_open && output ? dup(input_write_fd) : -1;
     frontend_backpressure_writer_t writer = {
         .fd = input_write_fd,
     };
@@ -1113,8 +877,7 @@ static int frontend_backpressure_frontend_run(const char *parent, int input_fd, 
     atomic_init(&writer.succeeded, false);
     cbm_thread_t writer_thread;
     bool writer_started =
-        output && (!keep_input_open || input_hold_fd >= 0) &&
-        cbm_thread_create(&writer_thread, 0, frontend_backpressure_writer, &writer) == 0;
+        output && cbm_thread_create(&writer_thread, 0, frontend_backpressure_writer, &writer) == 0;
     if (!writer_started) {
         if (client) {
             (void)cbm_daemon_runtime_client_close(client, FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS);
@@ -1130,13 +893,6 @@ static int frontend_backpressure_frontend_run(const char *parent, int input_fd, 
             (void)close(output_fd);
         }
         (void)close(input_write_fd);
-        if (input_hold_fd >= 0) {
-            (void)close(input_hold_fd);
-        }
-        frontend_test_release_lease(&participant);
-        if (manager) {
-            (void)cbm_version_cohort_manager_free(&manager);
-        }
         cbm_daemon_ipc_endpoint_free(endpoint);
         return 81;
     }
@@ -1154,29 +910,21 @@ static int frontend_backpressure_frontend_run(const char *parent, int input_fd, 
         .session_root = parent,
         .tool_profile = CBM_MCP_TOOL_PROFILE_ALL,
     };
-    int result = cbm_daemon_frontend_mcp_run(client, manager, &session, input, output);
+    int result = cbm_daemon_frontend_mcp_run(client, &session, input, output);
     bool joined = cbm_thread_join(&writer_thread) == 0;
     bool writer_ok = atomic_load_explicit(&writer.finished, memory_order_acquire) &&
                      atomic_load_explicit(&writer.succeeded, memory_order_acquire);
     bool input_closed = fclose(input) == 0;
     bool output_closed = fclose(output) == 0;
-    bool input_hold_closed = input_hold_fd < 0 || close(input_hold_fd) == 0;
-    frontend_test_release_lease(&participant);
-    bool manager_closed = cbm_version_cohort_manager_free(&manager) == CBM_PRIVATE_FILE_LOCK_OK;
     cbm_daemon_ipc_endpoint_free(endpoint);
-    return result < 0 && joined && writer_ok && input_closed && output_closed &&
-                   input_hold_closed && manager_closed
-               ? 47
-               : 82;
+    return result < 0 && joined && writer_ok && input_closed && output_closed ? 47 : 82;
 }
 
-static bool frontend_backpressure_run_isolated(bool maintenance) {
+static bool frontend_backpressure_run_isolated(void) {
     char parent[FRONTEND_TEST_PATH_CAP];
     char build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE] = {0};
-    int path_written = snprintf(parent, sizeof(parent),
-                                maintenance ? "%s/cbm-frontend-maintenance-backpressure-XXXXXX"
-                                            : "%s/cbm-frontend-backpressure-XXXXXX",
-                                cbm_tmpdir());
+    int path_written =
+        snprintf(parent, sizeof(parent), "%s/cbm-frontend-backpressure-XXXXXX", cbm_tmpdir());
     int ready_pipe[2] = {-1, -1};
     int cancel_pipe[2] = {-1, -1};
     int control_pipe[2] = {-1, -1};
@@ -1219,8 +967,8 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
     }
     char announced_marker = '\0';
     /* The daemon child runs cbm_daemon_runtime_service_start before it can
-     * announce, and that includes the cohort-claim path whose own internal
-     * budget is HOST_DAEMON_CLAIM_TIMEOUT_MS (12s). An announce deadline
+     * announce, and that includes the lifetime reservation whose own internal
+     * budget is HOST_LIFETIME_RESERVATION_TIMEOUT_MS (12s). An announce deadline
      * below that budget SIGKILLs a slow-but-legitimate startup — on
      * oversubscribed CI runners this fired every round (announced=0,
      * daemon_signal=9) while fast local machines never saw it. Keep the
@@ -1246,9 +994,8 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
                                               cbm_now_ms() + announce_backstop_ms);
     bool announced = announced_read && announced_marker == 'R';
 
-    /* This raw runtime client intentionally owns no cohort lease. It is a
-     * sentinel for session isolation: maintenance must remove the target
-     * frontend without touching this independently authenticated session. Its
+    /* A sentinel for session isolation: the target frontend's exit must not
+     * touch this independently authenticated session. Its
      * completed admission precedes the target fork, so the daemon fixture can
      * attribute session-cancel callbacks to sentinel index 0 and target index
      * 1 rather than relying on a global callback count. */
@@ -1289,7 +1036,7 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
         (void)close(cancel_pipe[0]);
         (void)close(control_pipe[1]);
         _exit(frontend_backpressure_frontend_run(parent, input_pipe[0], input_pipe[1],
-                                                 output_pipe[1], build, maintenance));
+                                                 output_pipe[1], build));
     }
     if (frontend_pipes) {
         (void)close(input_pipe[0]);
@@ -1301,33 +1048,6 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
     bool request_read = frontend > 0 && frontend_test_read_byte(ready_pipe[0], &request_marker,
                                                                 cbm_now_ms() + 4000U);
     bool request_observed = request_read && request_marker == 'Q';
-    char output_marker = '\0';
-    bool output_observed =
-        !maintenance || (request_observed && frontend_test_read_byte(output_pipe[0], &output_marker,
-                                                                     cbm_now_ms() + 4000U));
-
-    cbm_daemon_ipc_endpoint_t *mutation_endpoint = NULL;
-    cbm_version_cohort_manager_t *mutation_manager = NULL;
-    cbm_version_cohort_lease_t *mutation = NULL;
-    cbm_version_cohort_quiesce_result_t quiesce = CBM_VERSION_COHORT_QUIESCE_NOT_NEEDED;
-    cbm_version_cohort_status_t mutation_status = CBM_VERSION_COHORT_OK;
-    if (maintenance) {
-        char mutation_key[CBM_DAEMON_KEY_SIZE];
-        mutation_endpoint = output_observed && cbm_daemon_rendezvous_key(mutation_key)
-                                ? cbm_daemon_ipc_endpoint_new(mutation_key, parent)
-                                : NULL;
-        mutation_manager =
-            mutation_endpoint ? cbm_version_cohort_manager_new(mutation_endpoint) : NULL;
-        mutation_status = mutation_manager
-                              ? cbm_version_cohort_reserve_for_mutation(
-                                    mutation_manager, cbm_now_ms() + 8000U,
-                                    frontend_test_quiesce_requested, NULL, &quiesce, &mutation)
-                              : CBM_VERSION_COHORT_IO;
-        if (mutation_status != CBM_VERSION_COHORT_OK && frontend > 0) {
-            (void)kill(frontend, SIGKILL);
-        }
-    }
-
     int frontend_status = 0;
     pid_t frontend_waited;
     if (frontend > 0) {
@@ -1371,18 +1091,6 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
         daemon_waited = daemon > 0 ? waitpid(daemon, &daemon_status, 0) : -1;
     } while (daemon_waited < 0 && errno == EINTR);
 
-    uint64_t cleanup_now = cbm_now_ms();
-    uint64_t cleanup_deadline = cleanup_now > UINT64_MAX - FRONTEND_BACKPRESSURE_CLEANUP_TIMEOUT_MS
-                                    ? UINT64_MAX
-                                    : cleanup_now + FRONTEND_BACKPRESSURE_CLEANUP_TIMEOUT_MS;
-    bool mutation_released = frontend_test_release_lease_until(&mutation, cleanup_deadline);
-    while (mutation_released && mutation_manager && cbm_now_ms() < cleanup_deadline &&
-           cbm_version_cohort_manager_free(&mutation_manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-        cbm_usleep(1000);
-    }
-    bool mutation_manager_closed = mutation_manager == NULL;
-    cbm_daemon_ipc_endpoint_free(mutation_endpoint);
-
     if (output_pipe[0] >= 0) {
         (void)close(output_pipe[0]);
     }
@@ -1396,20 +1104,15 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
         (void)close(control_pipe[1]);
     }
     bool cleaned = prepared && th_rmtree(parent) == 0;
-    bool frontend_exited_boundedly = frontend_waited == frontend && WIFEXITED(frontend_status) &&
-                                     (maintenance ? WEXITSTATUS(frontend_status) == EXIT_SUCCESS
-                                                  : (WEXITSTATUS(frontend_status) == EXIT_FAILURE ||
-                                                     WEXITSTATUS(frontend_status) == 47));
+    bool frontend_exited_boundedly =
+        frontend_waited == frontend && WIFEXITED(frontend_status) &&
+        (WEXITSTATUS(frontend_status) == EXIT_FAILURE || WEXITSTATUS(frontend_status) == 47);
     bool daemon_clean =
         daemon_waited == daemon && WIFEXITED(daemon_status) && WEXITSTATUS(daemon_status) == 0;
-    bool maintenance_completed =
-        !maintenance || (output_observed && mutation_status == CBM_VERSION_COHORT_OK &&
-                         quiesce == CBM_VERSION_COHORT_QUIESCE_REQUESTED);
     bool passed = prepared && announced && sentinel_ready && frontend_pipes && frontend > 0 &&
-                  request_observed && maintenance_completed && frontend_exited_boundedly &&
-                  cancelled && target_cancelled_exactly_once && sentinel_usable &&
-                  sentinel_closed && shutdown_sent && daemon_done && daemon_clean &&
-                  mutation_released && mutation_manager_closed && cleaned;
+                  request_observed && frontend_exited_boundedly && cancelled &&
+                  target_cancelled_exactly_once && sentinel_usable && sentinel_closed &&
+                  shutdown_sent && daemon_done && daemon_clean && cleaned;
     if (!passed) {
         bool frontend_reaped = frontend > 0 && frontend_waited == frontend;
         bool daemon_reaped = daemon > 0 && daemon_waited == daemon;
@@ -1422,46 +1125,25 @@ static bool frontend_backpressure_run_isolated(bool maintenance) {
         int daemon_signal =
             daemon_reaped && WIFSIGNALED(daemon_status) ? WTERMSIG(daemon_status) : 0;
         fprintf(stderr,
-                "frontend backpressure fixture failed: maintenance=%d prepared=%d daemon_pid=%ld "
+                "frontend backpressure fixture failed: prepared=%d daemon_pid=%ld "
                 "announced=%d announced_marker=0x%02x sentinel_ready=%d frontend_pipes=%d "
                 "frontend_pid=%ld frontend_reaped=%d frontend_status=0x%x "
                 "frontend_exit=%d frontend_signal=%d request_read=%d "
-                "request_marker=0x%02x output_observed=%d output_marker=0x%02x "
-                "mutation_status=%d quiesce=%d cancel_read=%d cancel_marker=0x%02x "
+                "request_marker=0x%02x cancel_read=%d cancel_marker=0x%02x "
                 "checkpoint_read=%d checkpoint_marker=0x%02x sentinel_usable=%d "
                 "sentinel_closed=%d shutdown_sent=%d "
                 "done_read=%d done_marker=0x%02x daemon_reaped=%d "
-                "daemon_status=0x%x daemon_exit=%d daemon_signal=%d "
-                "mutation_released=%d mutation_manager_closed=%d cleaned=%d\n",
-                maintenance, prepared, (long)daemon, announced,
-                (unsigned int)(unsigned char)announced_marker, sentinel_ready, frontend_pipes,
-                (long)frontend, frontend_reaped, frontend_status, frontend_exit, frontend_signal,
-                request_read, (unsigned int)(unsigned char)request_marker, output_observed,
-                (unsigned int)(unsigned char)output_marker, mutation_status, quiesce, cancel_read,
+                "daemon_status=0x%x daemon_exit=%d daemon_signal=%d cleaned=%d\n",
+                prepared, (long)daemon, announced, (unsigned int)(unsigned char)announced_marker,
+                sentinel_ready, frontend_pipes, (long)frontend, frontend_reaped, frontend_status,
+                frontend_exit, frontend_signal, request_read,
+                (unsigned int)(unsigned char)request_marker, cancel_read,
                 (unsigned int)(unsigned char)cancel_marker, checkpoint_read,
                 (unsigned int)(unsigned char)checkpoint_marker, sentinel_usable, sentinel_closed,
                 shutdown_sent, done_read, (unsigned int)(unsigned char)done_marker, daemon_reaped,
-                daemon_status, daemon_exit, daemon_signal, mutation_released,
-                mutation_manager_closed, cleaned);
+                daemon_status, daemon_exit, daemon_signal, cleaned);
     }
     return passed;
-}
-
-static cbm_version_cohort_quiesce_result_t frontend_test_quiesce_requested(void *context) {
-    (void)context;
-    return CBM_VERSION_COHORT_QUIESCE_REQUESTED;
-}
-
-static bool frontend_test_cancel_active(void *context) {
-    int fd = *(int *)context;
-    const char marker = 'C';
-    return write(fd, &marker, 1) == 1;
-}
-
-static bool frontend_test_cancel_and_mark(void *context) {
-    atomic_bool *cancelled = context;
-    atomic_store_explicit(cancelled, true, memory_order_release);
-    return true;
 }
 
 TEST(daemon_frontend_recognizes_exact_cancellation_notification) {
@@ -1554,356 +1236,6 @@ TEST(daemon_frontend_rejects_non_notification_cancellation_shapes) {
     PASS();
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* An idle frontend has one independent maintenance observer. Hold that
- * observer before its first secure presence read, then require the real worker
- * to complete an idle cycle. Any worker-side presence read is therefore an
- * exact duplicate, independent of elapsed time or scheduler cadence. */
-TEST(daemon_frontend_idle_uses_one_maintenance_observer) {
-    frontend_idle_fixture_t fixture;
-    bool fixture_ready = frontend_idle_fixture_start(&fixture);
-    int input_pipe[2] = {-1, -1};
-    bool pipe_ready = fixture_ready && cbm_pipe(input_pipe) == 0;
-    FILE *input = pipe_ready ? frontend_test_fdopen_read(input_pipe[0]) : NULL;
-    FILE *output = input ? tmpfile() : NULL;
-    cbm_daemon_frontend_session_config_t session = {
-        .bootstrap = {.role = CBM_DAEMON_PROCESS_MCP_CLIENT,
-                      .endpoint = fixture.maintenance.endpoint,
-                      .identity = &fixture.identity,
-                      .executable_path = "unused",
-                      .connect_timeout_ms = 30000,
-                      .startup_timeout_ms = 30000},
-        .session_root = fixture.maintenance.parent,
-        .tool_profile = CBM_MCP_TOOL_PROFILE_ALL,
-    };
-    frontend_idle_run_t run = {
-        .client = fixture.client,
-        .manager = fixture.maintenance.manager,
-        .session = &session,
-        .input = input,
-        .output = output,
-        .result = -1,
-    };
-    if (output) {
-        fixture.client = NULL; /* cbm_daemon_frontend_mcp_run consumes it. */
-    }
-    cbm_daemon_frontend_test_observer_reset(true);
-    cbm_thread_t frontend_thread;
-    bool thread_started =
-        output && cbm_thread_create(&frontend_thread, 0, frontend_idle_run, &run) == 0;
-    uint64_t deadline = cbm_now_ms() + 10000U;
-    while (thread_started && cbm_now_ms() < deadline &&
-           (!cbm_daemon_frontend_test_monitor_waiting() ||
-            cbm_daemon_frontend_test_worker_idle_cycles() == 0)) {
-        cbm_usleep(1000);
-    }
-    bool monitor_waiting = cbm_daemon_frontend_test_monitor_waiting();
-    uint64_t monitor_observations = cbm_daemon_frontend_test_monitor_observations();
-    uint64_t worker_observations = cbm_daemon_frontend_test_worker_observations();
-    uint64_t idle_cycles = cbm_daemon_frontend_test_worker_idle_cycles();
-    cbm_daemon_frontend_test_observer_release();
-    bool input_closed = !pipe_ready || frontend_test_close_fd(input_pipe[1]) == 0;
-    bool joined = thread_started && cbm_thread_join(&frontend_thread) == 0;
-    bool input_stream_closed = !input || fclose(input) == 0;
-    bool output_closed = !output || fclose(output) == 0;
-    bool fixture_closed = frontend_idle_fixture_finish(&fixture);
-
-    ASSERT_TRUE(fixture_ready);
-    ASSERT_TRUE(pipe_ready);
-    ASSERT_TRUE(thread_started);
-    ASSERT_TRUE(monitor_waiting);
-    ASSERT_EQ(monitor_observations, 1);
-    ASSERT_TRUE(idle_cycles > 0);
-    ASSERT_EQ(worker_observations, 0);
-    ASSERT_TRUE(input_closed);
-    ASSERT_TRUE(joined);
-    ASSERT_EQ(run.result, 0);
-    ASSERT_TRUE(input_stream_closed);
-    ASSERT_TRUE(output_closed);
-    ASSERT_TRUE(fixture_closed);
-    PASS();
-}
-
-/* An idle monitor must not repeatedly perform the expensive presence probe
- * while no maintenance request exists (#2093). The monitor records the exact
- * value it sleeps on in its no-maintenance branch; once recorded that value is
- * stable, so the verdict depends on neither elapsed time nor scheduler cadence.
- * The deadline below is only a hang guard. */
-TEST(daemon_frontend_idle_maintenance_probe_is_bounded) {
-    frontend_maintenance_fixture_t fixture;
-    ASSERT_TRUE(frontend_maintenance_fixture_start(&fixture, "idle-cadence"));
-
-    cbm_daemon_frontend_test_observer_reset(false);
-    cbm_daemon_maintenance_monitor_t *monitor = cbm_daemon_maintenance_monitor_start(
-        fixture.manager, NULL, NULL, EXIT_SUCCESS, "idle cadence test");
-    ASSERT_TRUE(monitor != NULL);
-    uint64_t deadline = cbm_now_ms() + 10000U;
-    while (cbm_now_ms() < deadline && cbm_daemon_frontend_test_monitor_idle_sleep_ms() == 0) {
-        cbm_usleep(1000);
-    }
-    uint32_t idle_sleep_ms = cbm_daemon_frontend_test_monitor_idle_sleep_ms();
-    ASSERT_TRUE(cbm_daemon_maintenance_monitor_stop(&monitor));
-    frontend_maintenance_fixture_finish(&fixture);
-
-    ASSERT_TRUE(idle_sleep_ms != 0);
-    ASSERT_GTE(idle_sleep_ms, 250);
-    PASS();
-}
-#endif
-
-/* RED: an MCP frontend's main thread can remain blocked forever in stdio while
- * install/update/uninstall owns maintenance intent. The already-present
- * frontend worker must observe that native intent and terminate this stateless
- * child, releasing its cohort lease and kernel IPC ownership. A deliberately
- * invalid client pointer is safe only if the maintenance path exits before
- * ordinary EOF/session-close handling, which also pins that exact path. */
-TEST(daemon_frontend_maintenance_exits_while_stdio_reader_is_blocked) {
-    frontend_maintenance_fixture_t fixture;
-    ASSERT_TRUE(frontend_maintenance_fixture_start(&fixture, "blocked-stdio"));
-    int input_pipe[2] = {-1, -1};
-    int ready_pipe[2] = {-1, -1};
-    bool pipes_ready = pipe(input_pipe) == 0 && pipe(ready_pipe) == 0;
-    pid_t child = pipes_ready ? fork() : -1;
-    if (child == 0) {
-        (void)close(input_pipe[1]);
-        (void)close(ready_pipe[0]);
-        cbm_daemon_ipc_endpoint_t *endpoint =
-            cbm_daemon_ipc_endpoint_new("0123456789abcdef", fixture.parent);
-        cbm_version_cohort_manager_t *manager =
-            endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-        cbm_version_cohort_lease_t *participant = NULL;
-        cbm_daemon_conflict_t conflict;
-        cbm_daemon_build_identity_t identity = frontend_test_identity();
-        cbm_version_cohort_status_t admitted =
-            manager ? cbm_version_cohort_acquire(manager, &identity, cbm_now_ms() + 2000U,
-                                                 &participant, &conflict)
-                    : CBM_VERSION_COHORT_IO;
-        FILE *input = admitted == CBM_VERSION_COHORT_OK ? fdopen(input_pipe[0], "rb") : NULL;
-        FILE *output = input ? tmpfile() : NULL;
-        const char ready = 'R';
-        bool announced = output && write(ready_pipe[1], &ready, 1) == 1;
-        (void)close(ready_pipe[1]);
-        if (!announced) {
-            _exit(70);
-        }
-        cbm_daemon_frontend_session_config_t session = {
-            .bootstrap =
-                {
-                    .role = CBM_DAEMON_PROCESS_MCP_CLIENT,
-                    .endpoint = endpoint,
-                    .identity = &identity,
-                    .executable_path = "unused",
-                    .connect_timeout_ms = FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS,
-                    .startup_timeout_ms = FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS,
-                },
-            .session_root = fixture.parent,
-            .tool_profile = CBM_MCP_TOOL_PROFILE_ALL,
-        };
-        int result = cbm_daemon_frontend_mcp_run((cbm_daemon_runtime_client_t *)(uintptr_t)1,
-                                                 manager, &session, input, output);
-        (void)result;
-        _exit(71);
-    }
-
-    if (pipes_ready) {
-        (void)close(input_pipe[0]);
-        (void)close(ready_pipe[1]);
-    }
-    bool announced = child > 0 && frontend_test_wait_byte(ready_pipe[0], 'R', cbm_now_ms() + 2000U);
-    cbm_version_cohort_lease_t *mutation = NULL;
-    cbm_version_cohort_quiesce_result_t quiesce = CBM_VERSION_COHORT_QUIESCE_NOT_NEEDED;
-    cbm_version_cohort_status_t status =
-        announced ? cbm_version_cohort_reserve_for_mutation(fixture.manager, cbm_now_ms() + 3000U,
-                                                            frontend_test_quiesce_requested, NULL,
-                                                            &quiesce, &mutation)
-                  : CBM_VERSION_COHORT_IO;
-    if (status != CBM_VERSION_COHORT_OK && child > 0) {
-        (void)kill(child, SIGKILL);
-    }
-    int child_status = 0;
-    bool waited = child > 0 && waitpid(child, &child_status, 0) == child;
-    if (pipes_ready) {
-        (void)close(input_pipe[1]);
-        (void)close(ready_pipe[0]);
-    }
-    frontend_test_release_lease(&mutation);
-    frontend_maintenance_fixture_finish(&fixture);
-
-    ASSERT_TRUE(pipes_ready);
-    ASSERT_TRUE(child > 0);
-    ASSERT_TRUE(announced);
-    ASSERT_EQ(status, CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(quiesce, CBM_VERSION_COHORT_QUIESCE_REQUESTED);
-    ASSERT_TRUE(waited);
-    ASSERT_TRUE(WIFEXITED(child_status));
-    ASSERT_EQ(WEXITSTATUS(child_status), 0);
-    PASS();
-}
-
-/* RED: local CLI/worker work has no standing daemon session to interrupt. Its
- * command-lifetime monitor must request cooperative cancellation once, allow a
- * bounded grace, then hard-exit the isolated process so SQLite/native locks
- * roll back and the mutation barrier can prove that every lifetime participant
- * is gone. */
-TEST(daemon_local_participant_monitor_cancels_then_bounds_active_operation) {
-    frontend_maintenance_fixture_t fixture;
-    ASSERT_TRUE(frontend_maintenance_fixture_start(&fixture, "local-monitor"));
-    int ready_pipe[2] = {-1, -1};
-    int cancel_pipe[2] = {-1, -1};
-    bool pipes_ready = pipe(ready_pipe) == 0 && pipe(cancel_pipe) == 0;
-    pid_t child = pipes_ready ? fork() : -1;
-    if (child == 0) {
-        (void)close(ready_pipe[0]);
-        (void)close(cancel_pipe[0]);
-        cbm_daemon_ipc_endpoint_t *endpoint =
-            cbm_daemon_ipc_endpoint_new("0123456789abcdef", fixture.parent);
-        cbm_version_cohort_manager_t *manager =
-            endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-        cbm_version_cohort_lease_t *participant = NULL;
-        cbm_daemon_conflict_t conflict;
-        cbm_daemon_build_identity_t identity = frontend_test_identity();
-        cbm_version_cohort_status_t admitted =
-            manager ? cbm_version_cohort_acquire(manager, &identity, cbm_now_ms() + 2000U,
-                                                 &participant, &conflict)
-                    : CBM_VERSION_COHORT_IO;
-        cbm_daemon_maintenance_monitor_t *monitor =
-            admitted == CBM_VERSION_COHORT_OK
-                ? cbm_daemon_maintenance_monitor_start(manager, frontend_test_cancel_active,
-                                                       &cancel_pipe[1], 37, "test-local-operation")
-                : NULL;
-        const char ready = 'R';
-        bool announced = monitor && write(ready_pipe[1], &ready, 1) == 1;
-        (void)close(ready_pipe[1]);
-        if (!announced) {
-            _exit(72);
-        }
-        for (;;) {
-            cbm_usleep(100000);
-        }
-    }
-
-    if (pipes_ready) {
-        (void)close(ready_pipe[1]);
-        (void)close(cancel_pipe[1]);
-    }
-    bool announced = child > 0 && frontend_test_wait_byte(ready_pipe[0], 'R', cbm_now_ms() + 2000U);
-    cbm_version_cohort_lease_t *mutation = NULL;
-    cbm_version_cohort_quiesce_result_t quiesce = CBM_VERSION_COHORT_QUIESCE_NOT_NEEDED;
-    cbm_version_cohort_status_t status =
-        announced ? cbm_version_cohort_reserve_for_mutation(fixture.manager, cbm_now_ms() + 5000U,
-                                                            frontend_test_quiesce_requested, NULL,
-                                                            &quiesce, &mutation)
-                  : CBM_VERSION_COHORT_IO;
-    bool cancelled = status == CBM_VERSION_COHORT_OK &&
-                     frontend_test_wait_byte(cancel_pipe[0], 'C', cbm_now_ms() + 1000U);
-    if (status != CBM_VERSION_COHORT_OK && child > 0) {
-        (void)kill(child, SIGKILL);
-    }
-    int child_status = 0;
-    bool waited = child > 0 && waitpid(child, &child_status, 0) == child;
-    if (pipes_ready) {
-        (void)close(ready_pipe[0]);
-        (void)close(cancel_pipe[0]);
-    }
-    frontend_test_release_lease(&mutation);
-    frontend_maintenance_fixture_finish(&fixture);
-
-    ASSERT_TRUE(pipes_ready);
-    ASSERT_TRUE(child > 0);
-    ASSERT_TRUE(announced);
-    ASSERT_EQ(status, CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(quiesce, CBM_VERSION_COHORT_QUIESCE_REQUESTED);
-    ASSERT_TRUE(cancelled);
-    ASSERT_TRUE(waited);
-    ASSERT_TRUE(WIFEXITED(child_status));
-    ASSERT_EQ(WEXITSTATUS(child_status), 37);
-    PASS();
-}
-
-/* RED: supervised process-tree cancellation permits one second of graceful
- * shutdown followed by one second of forced containment. The maintenance
- * observer must not _Exit the owning process before that bounded supervisor
- * window can finish and join the observer normally. */
-TEST(daemon_local_participant_monitor_allows_supervisor_containment_window) {
-    frontend_maintenance_fixture_t fixture;
-    ASSERT_TRUE(frontend_maintenance_fixture_start(&fixture, "monitor-window"));
-    int ready_pipe[2] = {-1, -1};
-    bool pipe_ready = pipe(ready_pipe) == 0;
-    pid_t child = pipe_ready ? fork() : -1;
-    if (child == 0) {
-        (void)close(ready_pipe[0]);
-        cbm_daemon_ipc_endpoint_t *endpoint =
-            cbm_daemon_ipc_endpoint_new("0123456789abcdef", fixture.parent);
-        cbm_version_cohort_manager_t *manager =
-            endpoint ? cbm_version_cohort_manager_new(endpoint) : NULL;
-        cbm_version_cohort_lease_t *participant = NULL;
-        cbm_daemon_conflict_t conflict;
-        cbm_daemon_build_identity_t identity = frontend_test_identity();
-        cbm_version_cohort_status_t admitted =
-            manager ? cbm_version_cohort_acquire(manager, &identity, cbm_now_ms() + 2000U,
-                                                 &participant, &conflict)
-                    : CBM_VERSION_COHORT_IO;
-        atomic_bool cancelled;
-        atomic_init(&cancelled, false);
-        cbm_daemon_maintenance_monitor_t *monitor =
-            admitted == CBM_VERSION_COHORT_OK
-                ? cbm_daemon_maintenance_monitor_start(manager, frontend_test_cancel_and_mark,
-                                                       &cancelled, 38, "test-supervisor-window")
-                : NULL;
-        const char ready = 'R';
-        bool announced = monitor && write(ready_pipe[1], &ready, 1) == 1;
-        (void)close(ready_pipe[1]);
-        if (!announced) {
-            _exit(72);
-        }
-        while (!atomic_load_explicit(&cancelled, memory_order_acquire)) {
-            cbm_usleep(1000);
-        }
-
-        /* Model the maximum graceful + forced-settle supervisor bounds. */
-        cbm_usleep(2100U * 1000U);
-        bool stopped = cbm_daemon_maintenance_monitor_stop(&monitor);
-        frontend_test_release_lease(&participant);
-        while (manager && cbm_version_cohort_manager_free(&manager) != CBM_PRIVATE_FILE_LOCK_OK) {
-            cbm_usleep(1000);
-        }
-        cbm_daemon_ipc_endpoint_free(endpoint);
-        _exit(stopped ? 0 : 73);
-    }
-
-    if (pipe_ready) {
-        (void)close(ready_pipe[1]);
-    }
-    bool announced = child > 0 && frontend_test_wait_byte(ready_pipe[0], 'R', cbm_now_ms() + 2000U);
-    cbm_version_cohort_lease_t *mutation = NULL;
-    cbm_version_cohort_quiesce_result_t quiesce = CBM_VERSION_COHORT_QUIESCE_NOT_NEEDED;
-    cbm_version_cohort_status_t status =
-        announced ? cbm_version_cohort_reserve_for_mutation(fixture.manager, cbm_now_ms() + 5000U,
-                                                            frontend_test_quiesce_requested, NULL,
-                                                            &quiesce, &mutation)
-                  : CBM_VERSION_COHORT_IO;
-    if (status != CBM_VERSION_COHORT_OK && child > 0) {
-        (void)kill(child, SIGKILL);
-    }
-    int child_status = 0;
-    bool waited = child > 0 && waitpid(child, &child_status, 0) == child;
-    if (pipe_ready) {
-        (void)close(ready_pipe[0]);
-    }
-    frontend_test_release_lease(&mutation);
-    frontend_maintenance_fixture_finish(&fixture);
-
-    ASSERT_TRUE(pipe_ready);
-    ASSERT_TRUE(child > 0);
-    ASSERT_TRUE(announced);
-    ASSERT_EQ(status, CBM_VERSION_COHORT_OK);
-    ASSERT_EQ(quiesce, CBM_VERSION_COHORT_QUIESCE_REQUESTED);
-    ASSERT_TRUE(waited);
-    ASSERT_TRUE(WIFEXITED(child_status));
-    ASSERT_EQ(WEXITSTATUS(child_status), 0);
-    PASS();
-}
-
 /* RED: once a long request is active, a buffered writer can fill the bounded
  * frontend queue and close its pipe. Waiting indefinitely for queue capacity
  * prevents the sole reader from observing that already-pending EOF, so neither
@@ -1951,32 +1283,7 @@ TEST(daemon_frontend_eof_drain_timeout_cancels_and_returns_success) {
  * terminal watchdog closes a real kernel connection; the daemon must observe
  * that close, cancel the exact session, and shut down normally. */
 TEST(daemon_frontend_stdout_backpressure_eof_fail_stops_and_cancels_session) {
-    ASSERT_TRUE(frontend_backpressure_run_isolated(false));
-    PASS();
-}
-
-/* Maintenance must not depend on either MCP stdio thread making progress.
- * Keep stdin open, fill stdout with a completed daemon response, then publish
- * activation intent. The independent monitor must release the cohort lease and
- * kernel session within its bound; the daemon must cancel that exact session. */
-TEST(daemon_frontend_stdout_backpressure_maintenance_stops_and_cancels_session) {
-    ASSERT_TRUE(frontend_backpressure_run_isolated(true));
-    PASS();
-}
-
-TEST(daemon_local_participant_monitor_joins_before_manager_teardown) {
-    frontend_maintenance_fixture_t fixture;
-    ASSERT_TRUE(frontend_maintenance_fixture_start(&fixture, "monitor-join"));
-    cbm_daemon_maintenance_monitor_t *monitor = cbm_daemon_maintenance_monitor_start(
-        fixture.manager, NULL, NULL, EXIT_FAILURE, "test-idle-command");
-    bool started = monitor != NULL;
-    bool stopped = started && cbm_daemon_maintenance_monitor_stop(&monitor);
-    bool consumed = monitor == NULL;
-    frontend_maintenance_fixture_finish(&fixture);
-
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(stopped);
-    ASSERT_TRUE(consumed);
+    ASSERT_TRUE(frontend_backpressure_run_isolated());
     PASS();
 }
 
@@ -1986,13 +1293,6 @@ SUITE(daemon_frontend) {
     RUN_TEST(daemon_frontend_cancelled_index_reply_offers_async_issue2144);
     RUN_TEST(daemon_frontend_ignores_cancellation_text_in_string_content);
     RUN_TEST(daemon_frontend_rejects_non_notification_cancellation_shapes);
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(daemon_frontend_idle_uses_one_maintenance_observer);
-    RUN_TEST(daemon_frontend_idle_maintenance_probe_is_bounded);
-#endif
-    RUN_TEST(daemon_frontend_maintenance_exits_while_stdio_reader_is_blocked);
-    RUN_TEST(daemon_local_participant_monitor_cancels_then_bounds_active_operation);
-    RUN_TEST(daemon_local_participant_monitor_allows_supervisor_containment_window);
     RUN_TEST(daemon_frontend_over_capacity_input_backpressures_without_loss);
     RUN_TEST(daemon_frontend_recovers_one_unsent_request_after_daemon_replacement);
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -2001,6 +1301,4 @@ SUITE(daemon_frontend) {
     RUN_TEST(daemon_frontend_clean_eof_during_recovery_preserves_client_ownership);
     RUN_TEST(daemon_frontend_eof_drain_timeout_cancels_and_returns_success);
     RUN_TEST(daemon_frontend_stdout_backpressure_eof_fail_stops_and_cancels_session);
-    RUN_TEST(daemon_frontend_stdout_backpressure_maintenance_stops_and_cancels_session);
-    RUN_TEST(daemon_local_participant_monitor_joins_before_manager_teardown);
 }
