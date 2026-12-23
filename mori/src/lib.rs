@@ -1441,6 +1441,9 @@ mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "mcp/project_tools_recorded_test.rs"]
+mod project_tools_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/request.rs"]
 mod request;
