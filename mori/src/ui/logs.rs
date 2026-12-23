@@ -2,10 +2,10 @@
 //! log lines that feed them.
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::catch_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{
@@ -20,9 +20,9 @@ use crate::ui_activity::{
 };
 use crate::ui_config::{cache_dir, cache_or_temp_dir};
 use crate::ui_handler::{
-    Answer, MAX_PROJECT_NAME, Query, Responder, cache_path, error_answer,
+    Answer, MAX_PROJECT_NAME, Query, cache_path, error_answer,
 };
-use crate::ui_http_transport::{NativeRequest, Reply};
+use crate::ui_http_transport::NativeRequest;
 
 const RING_LINES: usize = 500;
 const RING_LINE_MAX: usize = 511;
@@ -41,8 +41,8 @@ const IMPORT_MAX: u64 = 256 * 1024;
 const JOURNAL_PATH_MAX: usize = 2047;
 const EXPORT_PATH_MAX: usize = 1023;
 
-const SETTINGS_HEADERS: &CStr =
-    c"Content-Type: application/json\r\nCache-Control: no-store\r\n";
+pub(super) const SETTINGS_HEADERS: &str =
+    "Content-Type: application/json\r\nCache-Control: no-store\r\n";
 /// The callout for missed coverage links here. The UI security audit forbids
 /// external URLs in the frontend source, so the backend supplies it.
 const ISSUES_URL: &str = "https://github.com/Unique-Divine/jiyuu/issues/new";
@@ -199,7 +199,7 @@ unsafe extern "C" fn cbm_ui_log_append(line: *const c_char) {
 
 /// Close the journal. A later line opens it again.
 #[unsafe(no_mangle)]
-extern "C" fn cbm_ui_log_close() {
+pub(super) extern "C" fn cbm_ui_log_close() {
     let _ = catch_unwind(|| lock().journal = None);
 }
 
@@ -224,7 +224,7 @@ fn ring_reply(ring: &VecDeque<Vec<u8>>, count: usize) -> Vec<u8> {
     out
 }
 
-fn get_logs(query: Query<'_>) -> Answer {
+pub(super) fn get_logs(query: Query<'_>) -> Answer {
     let limit = query
         .number(b"lines", 15)
         .map(|lines| lines as i32)
@@ -284,7 +284,7 @@ fn get_logs(query: Query<'_>) -> Answer {
     (200, ring_reply(&logs.ring, limit as usize))
 }
 
-fn agent_events(request: &NativeRequest) -> Answer {
+pub(super) fn agent_events(request: &NativeRequest) -> Answer {
     let mut logs = lock();
     let journal = logs.journal();
     let reply = if request.is_post() {
@@ -372,7 +372,7 @@ impl Export {
 
 /// Escape text the way `cbm_json_escape` does: other control characters
 /// become `\u00xx` in lowercase.
-fn push_escaped(out: &mut Vec<u8>, text: &[u8]) {
+pub(super) fn push_escaped(out: &mut Vec<u8>, text: &[u8]) {
     for &byte in text {
         match byte {
             b'"' | b'\\' => out.extend([b'\\', byte]),
@@ -565,7 +565,7 @@ fn get_ui_log(query: Query<'_>) -> Answer {
 }
 
 /// The interface language and build facts the frontend starts with.
-fn ui_config(accept_language: &[u8], version: &str) -> Answer {
+pub(super) fn ui_config(accept_language: &[u8], version: &str) -> Answer {
     let pinned =
         settings::open_default_store().and_then(|store| store.get(b"ui-lang"));
     let lang = match pinned.as_deref() {
@@ -580,7 +580,8 @@ fn ui_config(accept_language: &[u8], version: &str) -> Answer {
     (200, body.into())
 }
 
-fn runtime_config(request: &NativeRequest) -> Answer {
+pub(super) fn runtime_config(port: c_int, request: &NativeRequest) -> Answer {
+    settings::note_http_port(port);
     let cache = cache_dir();
     let (status, json) = if request.is_post() {
         settings::apply_json(cache.as_deref(), Some(request.body()))
@@ -593,131 +594,10 @@ fn runtime_config(request: &NativeRequest) -> Answer {
     }
 }
 
-/// Run a handler for the C dispatcher.
-///
-/// # Safety
-/// `request` and the reply context are live until this returns, and `headers`
-/// is a C string that is.
-unsafe fn serve(
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-    handler: impl FnOnce(&NativeRequest) -> Answer,
-) {
-    // SAFETY: the caller upholds the contract of Responder::new and supplies
-    // a live request.
-    let (responder, request) = unsafe {
-        (
-            Responder::new(reply, context, headers, deadline_ms),
-            &*request,
-        )
-    };
-    let on_panic = error_answer(500, "request failed");
-    responder.answer(on_panic, AssertUnwindSafe(|| handler(request)));
-}
-
-/// # Safety
-/// The dispatcher supplies the pointers `serve` requires.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_logs_reply(
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    // SAFETY: the dispatcher upholds the contract of serve.
-    unsafe {
-        serve(request, reply, context, headers, deadline_ms, |request| {
-            get_logs(Query(request.query()))
-        });
-    }
-}
-
-/// # Safety
-/// The dispatcher supplies the pointers `serve` requires.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_agent_events_reply(
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    // SAFETY: the dispatcher upholds the contract of serve.
-    unsafe {
-        serve(request, reply, context, headers, deadline_ms, agent_events);
-    }
-}
-
-/// # Safety
-/// The dispatcher supplies the pointers `serve` requires.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_log_reply(
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    // SAFETY: the dispatcher upholds the contract of serve.
-    unsafe {
-        serve(request, reply, context, headers, deadline_ms, |request| {
-            if request.is_post() {
-                post_ui_log(request.body())
-            } else {
-                get_ui_log(Query(request.query()))
-            }
-        });
-    }
-}
-
-/// # Safety
-/// The dispatcher supplies the pointers `serve` requires, and `version` is a
-/// C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_config_reply(
-    version: *const c_char,
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    // SAFETY: the dispatcher upholds the contract of serve, and the version
-    // is a string literal.
-    unsafe {
-        let version = CStr::from_ptr(version).to_string_lossy();
-        serve(request, reply, context, headers, deadline_ms, |request| {
-            ui_config(request.accept_language(), &version)
-        });
-    }
-}
-
-/// # Safety
-/// The dispatcher supplies the pointers `serve` requires.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_runtime_config_reply(
-    port: c_int,
-    request: *const NativeRequest,
-    reply: Reply,
-    context: *mut c_void,
-    deadline_ms: c_int,
-) {
-    settings::note_http_port(port);
-    let headers = SETTINGS_HEADERS.as_ptr();
-    // SAFETY: the dispatcher upholds the contract of serve, and the headers
-    // are static.
-    unsafe {
-        serve(
-            request,
-            reply,
-            context,
-            headers,
-            deadline_ms,
-            runtime_config,
-        );
+pub(super) fn ui_log(request: &NativeRequest) -> Answer {
+    if request.is_post() {
+        post_ui_log(request.body())
+    } else {
+        get_ui_log(Query(request.query()))
     }
 }

@@ -17,7 +17,7 @@ new_fixture() {
     cp "$ROOT/scripts/security-ui.sh" "$FIXTURE/scripts/security-ui.sh"
     printf 'socket.bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())?;\n' \
         > "$FIXTURE/src/ui/http_transport.rs"
-    printf '// Local request handlers.\n' > "$FIXTURE/src/ui/http_server.c"
+    printf '// Local request handlers.\n' > "$FIXTURE/src/ui/http_server.rs"
 }
 
 source_url() {
