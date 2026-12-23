@@ -1293,6 +1293,12 @@ static void add_watch_status_json(cbm_mcp_server_t *srv, yyjson_mut_doc *doc, yy
                 yyjson_mut_obj_add_strcpy(doc, watch, "last_scan_at", when);
             }
         }
+        if (status.index_failures > 0) {
+            yyjson_mut_obj_add_int(doc, watch, "index_failures", status.index_failures);
+            yyjson_mut_obj_add_str(doc, watch, "hint",
+                                   "The last automatic index runs failed, so this index is older "
+                                   "than the files. Run index_repository to see the error.");
+        }
     } else {
         yyjson_mut_obj_add_str(doc, watch, "reason", status.reason ? status.reason : "unknown");
         yyjson_mut_obj_add_str(doc, watch, "hint",

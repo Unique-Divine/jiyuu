@@ -375,3 +375,25 @@ fn sustained_failure_emits_once_until_the_streak_resets() {
         300_000 * NS_PER_MS
     );
 }
+
+#[test]
+fn a_long_failing_run_waits_longer_each_time() {
+    const MINUTE: i64 = 60_000;
+    let watch = FakeWatch::new(true, false, false);
+    let state = PollState::new();
+    assert!(!watch.poll_at_ms(&state, 0));
+    watch.dirty.set(Probe::Observed(1));
+    watch.index_result.set(Some(-1));
+    watch.index_time_ms.set(15 * MINUTE);
+    for expected in [30, 60, 60] {
+        assert!(!watch.poll_when_due(&state));
+        // Counted from the end of the failed run, not from its start.
+        assert_eq!(
+            state.next_poll_ns.load(Relaxed) - watch.now_ns(),
+            expected * MINUTE * NS_PER_MS
+        );
+    }
+    watch.index_result.set(Some(0));
+    assert!(watch.poll_when_due(&state));
+    assert_eq!(state.failures.load(Relaxed), 0);
+}

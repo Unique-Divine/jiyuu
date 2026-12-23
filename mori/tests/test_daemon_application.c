@@ -802,6 +802,13 @@ TEST(daemon_application_mcp_notification_has_no_response) {
     PASS();
 }
 
+static int app_test_index_fails(const char *project_name, const char *root_path, void *context) {
+    (void)project_name;
+    (void)root_path;
+    (void)context;
+    return -1;
+}
+
 static int app_test_index_noop(const char *project_name, const char *root_path, void *context) {
     (void)project_name;
     (void)root_path;
@@ -1172,7 +1179,7 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
                   app_test_seed_project_db(cache, other_project, other_root, other_db_path,
                                            sizeof(other_db_path));
     cbm_store_t *store = cbm_store_open_memory();
-    cbm_watcher_t *watcher = cbm_watcher_new(store, app_test_index_noop, NULL);
+    cbm_watcher_t *watcher = cbm_watcher_new(store, app_test_index_fails, NULL);
     cbm_daemon_application_config_t config = {.watcher = watcher, .config = NULL};
     cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
     cbm_daemon_runtime_application_callbacks_t callbacks =
@@ -1208,6 +1215,22 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     bool other_unwatched = app_test_response_has(other, "watched", "false") &&
                            app_test_response_has(other, "reason", "\\\"not_session_project\\\"");
 
+    /* A failed automatic run shows up here, not only in the daemon log. */
+    char git_init[APP_TEST_PATH_CAP + 32];
+    snprintf(git_init, sizeof(git_init), "git -C \"%s\" init -q", root);
+    bool failing = registered && system(git_init) == 0;
+    (void)cbm_watcher_poll_once(watcher);
+    failing = failing && th_write_file(TH_PATH(root, "late.py"), "x = 1\n") == 0;
+    for (int i = 0; failing && i < 20 && cbm_watcher_index_failure_count(watcher, project) < 1;
+         i++) {
+        cbm_watcher_touch(watcher, project);
+        (void)cbm_watcher_poll_once(watcher);
+    }
+    char *failed = failing ? app_test_index_status(&callbacks, session, project) : NULL;
+    bool good_is_quiet = own && !strstr(own, "index_failures");
+    bool failure_shown = app_test_response_has(failed, "index_failures", "1");
+    free(failed);
+
     callbacks.session_cancel(callbacks.context, session);
     callbacks.session_close(callbacks.context, session);
     cbm_daemon_application_free(application);
@@ -1222,7 +1245,7 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     free(other_project);
     app_test_unlink_project_db(db_path);
     app_test_unlink_project_db(other_db_path);
-    (void)cbm_rmdir(root);
+    th_rmtree(root);
     (void)cbm_rmdir(other_root);
     (void)cbm_rmdir(cache);
     if (saved_cache) {
@@ -1237,6 +1260,8 @@ TEST(daemon_application_index_status_reports_watch_issue2167) {
     ASSERT_TRUE(registered);
     ASSERT_TRUE(own_watched);
     ASSERT_TRUE(other_unwatched);
+    ASSERT_TRUE(good_is_quiet);
+    ASSERT_TRUE(failure_shown);
     PASS();
 }
 

@@ -306,6 +306,7 @@ pub(super) unsafe extern "C" fn status(
         .as_ptr();
         out.poll_interval_ms = info.poll_interval_ms;
         out.last_scan_unix_s = info.last_scan_unix_s;
+        out.index_failures = info.index_failures;
         return;
     }
     let reason = if name.is_none() || handle.project() != name {

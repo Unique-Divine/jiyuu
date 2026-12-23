@@ -450,7 +450,8 @@ successful `index_repository` call from that session. A watch lasts while at
 least one owning session is connected; under a daemon started with
 `mori daemon start`, it lasts until that daemon stops. CLI indexing and
 failed indexes register no watch. `index_status` reports the watch in its
-`watch` object.
+`watch` object. After failed automatic runs, `watch.index_failures` counts
+them, and the watcher waits longer each time, up to one hour.
 
 After a successful cross-repo link run, the watcher reuses the project's
 target selection when it reindexes. It publishes the new index with the

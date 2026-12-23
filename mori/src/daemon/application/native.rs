@@ -179,6 +179,7 @@ pub(super) struct WatchStatus {
     pub(super) strategy: *const c_char,
     pub(super) poll_interval_ms: c_int,
     pub(super) last_scan_unix_s: i64,
+    pub(super) index_failures: c_int,
 }
 
 /// `cbm_watcher_project_info_t`.
@@ -188,6 +189,7 @@ pub(super) struct WatchInfo {
     pub(super) strategy: c_int,
     pub(super) poll_interval_ms: c_int,
     pub(super) last_scan_unix_s: i64,
+    pub(super) index_failures: c_int,
 }
 
 pub(super) type MutationBegin =

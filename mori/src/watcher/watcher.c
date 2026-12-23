@@ -1290,6 +1290,7 @@ bool cbm_watcher_project_info(cbm_watcher_t *w, const char *project_name,
         out->strategy = (cbm_watcher_strategy_t)atomic_load(&s->status_strategy);
         out->poll_interval_ms = atomic_load(&s->status_interval_ms);
         out->last_scan_unix_s = atomic_load(&s->status_last_scan_s);
+        out->index_failures = cbm_rust_watcher_failures(s->poll_state);
     }
     cbm_mutex_unlock(&w->projects_lock);
     return s != NULL;
