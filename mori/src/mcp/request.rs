@@ -242,6 +242,32 @@ impl<'a> Request<'a> {
             .ok_or(Reply(error))
     }
 
+    /// The directory of `project` and the server's store for it. Unlike
+    /// [`Request::store`], this does not check that the project has nodes.
+    pub(crate) fn root(
+        &self,
+        project: Option<&CStr>,
+    ) -> Result<(CString, Store<'a>), Reply> {
+        let project = project.map_or(ptr::null(), c_str);
+        // SAFETY: The dispatcher owns the server for this request. C accepts a
+        // NULL project and returns owned strings. The server keeps the store.
+        unsafe {
+            let root = Owned(cbm_mcp_get_project_root(self.server, project));
+            let store = ptr::NonNull::new(cbm_mcp_server_store(self.server));
+            if let (Some(root), Some(handle)) = (root.text(), store) {
+                let store = Store {
+                    handle,
+                    owned: false,
+                    server: PhantomData,
+                };
+                return Ok((root, store));
+            }
+            let error =
+                cbm_mcp_build_no_store_error_checked(self.server, project);
+            Err(Reply::error(&Owned(error).text().unwrap_or_default()))
+        }
+    }
+
     /// A second handle on `project`, for a tool that reads two projects.
     pub(crate) fn open_store(&self, project: &CStr) -> Option<Store<'a>> {
         // SAFETY: C reads the name and returns a handle this guard owns.
@@ -288,7 +314,18 @@ pub(crate) fn lend<T>(rows: &[T]) -> (*const T, c_int) {
     (rows.as_ptr(), count)
 }
 
+// Other modules declare the same C handles with their own opaque types.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
+    fn cbm_mcp_get_project_root(
+        server: *mut c_void,
+        project: *const c_char,
+    ) -> *mut c_char;
+    fn cbm_mcp_server_store(server: *mut c_void) -> *mut c_void;
+    fn cbm_mcp_build_no_store_error_checked(
+        server: *mut c_void,
+        project: *const c_char,
+    ) -> *mut c_char;
     fn cbm_mcp_resolve_project_arg(arguments: *const c_char) -> *mut c_char;
     fn cbm_mcp_resolve_tool_store(
         server: *mut c_void,

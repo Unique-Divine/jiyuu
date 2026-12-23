@@ -14,10 +14,10 @@ const MAX_CALL_EDGES: c_int = 400_000;
 
 /// A string that a C row owns. Only C creates one.
 #[repr(transparent)]
-pub(super) struct Text(*const c_char);
+pub(crate) struct Text(*const c_char);
 
 impl Text {
-    pub(super) fn get(&self) -> &CStr {
+    pub(crate) fn get(&self) -> &CStr {
         // SAFETY: The row that owns the string is borrowed with it.
         unsafe { optional(self.0) }.unwrap_or(c"")
     }
@@ -39,8 +39,8 @@ unsafe fn view<'a, T>(data: *const T, count: c_int) -> &'a [T] {
 }
 
 #[repr(C)]
-pub(super) struct CountRow {
-    pub(super) name: Text,
+pub(crate) struct CountRow {
+    pub(crate) name: Text,
     pub(super) count: c_int,
     properties: *const c_void,
     property_count: c_int,
@@ -63,7 +63,7 @@ struct SchemaInfo {
     sample_qn_count: c_int,
 }
 
-pub(super) struct Schema(SchemaInfo);
+pub(crate) struct Schema(SchemaInfo);
 
 impl Schema {
     /// Label and type counts, without the property keys: finding those reads
@@ -73,18 +73,32 @@ impl Schema {
         project: &CStr,
         path: Option<&CStr>,
     ) -> Self {
+        Self::fill(store, project, path).1
+    }
+
+    /// As `read`, or `None` when the index cannot be read.
+    pub(crate) fn try_read(store: &Store<'_>, project: &CStr) -> Option<Self> {
+        let (status, schema) = Self::fill(store, project, None);
+        (status == OK).then_some(schema)
+    }
+
+    fn fill(
+        store: &Store<'_>,
+        project: &CStr,
+        path: Option<&CStr>,
+    ) -> (c_int, Self) {
         // SAFETY: Zero is a valid empty value of every field. C fills the
         // struct or leaves it empty.
         unsafe {
             let mut info: SchemaInfo = std::mem::zeroed();
             ffi_output::written(&info, 1);
-            cbm_store_get_schema_counts_scoped(
+            let status = cbm_store_get_schema_counts_scoped(
                 store.as_ptr(),
                 c_str(project),
                 path.map_or(ptr::null(), c_str),
                 &mut info,
             );
-            Self(info)
+            (status, Self(info))
         }
     }
 
@@ -93,7 +107,7 @@ impl Schema {
         unsafe { view(self.0.node_labels, self.0.node_label_count) }
     }
 
-    pub(super) fn edge_types(&self) -> &[CountRow] {
+    pub(crate) fn edge_types(&self) -> &[CountRow] {
         // SAFETY: C allocated the rows, and Drop frees them.
         unsafe { view(self.0.edge_types, self.0.edge_type_count) }
     }
