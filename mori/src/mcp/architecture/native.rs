@@ -41,9 +41,16 @@ unsafe fn view<'a, T>(data: *const T, count: c_int) -> &'a [T] {
 #[repr(C)]
 pub(crate) struct CountRow {
     pub(crate) name: Text,
-    pub(super) count: c_int,
-    properties: *const c_void,
+    pub(crate) count: c_int,
+    properties: *const Text,
     property_count: c_int,
+}
+
+impl CountRow {
+    pub(crate) fn properties(&self) -> &[Text] {
+        // SAFETY: The schema owns the keys with the row.
+        unsafe { view(self.properties, self.property_count) }
+    }
 }
 
 /// Mirrors cbm_schema_info_t.
@@ -68,7 +75,7 @@ pub(crate) struct Schema(SchemaInfo);
 impl Schema {
     /// Label and type counts, without the property keys: finding those reads
     /// every row.
-    pub(super) fn read(
+    pub(crate) fn read(
         store: &Store<'_>,
         project: &CStr,
         path: Option<&CStr>,
@@ -102,7 +109,21 @@ impl Schema {
         }
     }
 
-    pub(super) fn node_labels(&self) -> &[CountRow] {
+    /// Counts with the property keys of each label and type.
+    pub(crate) fn read_with_properties(
+        store: &Store<'_>,
+        project: &CStr,
+    ) -> Self {
+        // SAFETY: As in `read`.
+        unsafe {
+            let mut info: SchemaInfo = std::mem::zeroed();
+            ffi_output::written(&info, 1);
+            cbm_store_get_schema(store.as_ptr(), c_str(project), &mut info);
+            Self(info)
+        }
+    }
+
+    pub(crate) fn node_labels(&self) -> &[CountRow] {
         // SAFETY: C allocated the rows, and Drop frees them.
         unsafe { view(self.0.node_labels, self.0.node_label_count) }
     }
@@ -527,6 +548,11 @@ pub(super) fn system_structure(
 }
 
 unsafe extern "C" {
+    fn cbm_store_get_schema(
+        store: *mut c_void,
+        project: *const c_char,
+        out: *mut SchemaInfo,
+    ) -> c_int;
     fn cbm_store_get_schema_counts_scoped(
         store: *mut c_void,
         project: *const c_char,

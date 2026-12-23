@@ -11,14 +11,6 @@ impl<'a> Arguments<'a> {
     pub(crate) fn members(&self) -> impl Iterator<Item = (&str, &'a RawValue)> {
         self.0.iter().map(|(key, value)| (key.as_str(), *value))
     }
-
-    /// `cbm_mcp_get_int_arg`: a value outside `i32` gives the default.
-    pub(crate) fn int(&self, key: &str, default: i32) -> i32 {
-        self.get(key)
-            .and_then(|value| value.get().parse::<i64>().ok())
-            .and_then(|value| value.try_into().ok())
-            .unwrap_or(default)
-    }
 }
 
 /// The exclusive right to change one project. An index of the project waits

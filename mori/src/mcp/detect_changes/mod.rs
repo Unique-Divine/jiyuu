@@ -7,7 +7,7 @@ mod arguments;
 mod cursor;
 mod git;
 mod handler;
-mod native;
+pub(crate) mod native;
 mod render;
 mod snapshot;
 

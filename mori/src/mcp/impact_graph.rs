@@ -25,7 +25,7 @@ pub struct Node {
     pub id: Id,
     _project: Text,
     pub label: Text,
-    _name: Text,
+    pub name: Text,
     pub qualified_name: Text,
     pub file_path: Text,
     pub start_line: Index,
