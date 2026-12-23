@@ -3358,6 +3358,7 @@ static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *
 typedef struct {
     const cbm_file_hash_t *stored, *fresh;
     const char *semantic_input_prefix;
+    const char *git_context_path;
     char **paths; /* capacity stored_count + fresh_count */
     int stored_count, fresh_count;
     int changed_count, deleted_count;
@@ -3484,6 +3485,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .stored = run->stored,
         .fresh = run->fresh,
         .semantic_input_prefix = CBM_SEMANTIC_INPUT_PREFIX,
+        .git_context_path = CBM_SEMANTIC_INPUT_GIT_CONTEXT,
         .paths = run->changed_paths,
         .stored_count = run->stored_count,
         .fresh_count = run->fresh_count,
@@ -5043,6 +5045,7 @@ typedef struct {
     int (*prune_process)(void *);
     int (*prune_image)(void *);
     int (*prune_route)(void *);
+    int (*refresh_git)(void *);
     int (*complexity)(void *);
     int (*importance)(void *);
 } closure_patch_ops_t;
@@ -5115,6 +5118,10 @@ static int closure_patch_graph(void *data) {
     int rc = cbm_delta_patch(run->staging, run->project, run->gbuf, run->max_db_id, run->snapshot,
                              run->snapshot_count);
     if (rc == 0) {
+        rc = cbm_delta_refresh_decorator_tags(run->staging, run->project,
+                                              cbm_pipeline_repo_path(run->pipeline));
+    }
+    if (rc == 0) {
         cbm_log_info("delta.patch_done", "elapsed_ms", itoa_buf((int)elapsed_ms(started)));
     }
     return closure_patch_result(run, 'A', rc);
@@ -5138,6 +5145,17 @@ static int closure_patch_prune_route(void *data) {
     closure_run_t *run = data;
     int rc = cbm_delta_drop_edgeless(run->staging, run->project, "Route");
     return closure_patch_result(run, 'R', rc);
+}
+
+/* The purge dropped the history of every re-read file, and a commit moves the
+ * history of files it did not touch, so the whole layer is recomputed. */
+static int closure_patch_git(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_pipeline_refresh_git(run->pipeline, run->staging);
+    if (rc != 0) {
+        cbm_log_error("delta.err", "phase", "git_refresh");
+    }
+    return closure_patch_result(run, 'G', rc);
 }
 
 /* After patching and restoring inbound edges, scoring sees the complete graph. */
@@ -5179,7 +5197,7 @@ typedef struct {
 
 static int closure_patch_record(void *data, char step) {
     closure_patch_trace_t *trace = data;
-    if (trace->count == 10) {
+    if (trace->count == 11) {
         trace->trace[0] = '!';
         return CBM_NOT_FOUND;
     }
@@ -5200,11 +5218,12 @@ TRACE_PATCH(patch_graph, 'A')
 TRACE_PATCH(prune_process, 'P')
 TRACE_PATCH(prune_image, 'M')
 TRACE_PATCH(prune_route, 'R')
+TRACE_PATCH(refresh_git, 'G')
 TRACE_PATCH(complexity, 'C')
 TRACE_PATCH(importance, 'S')
 #undef TRACE_PATCH
 
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]) {
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]) {
     static const closure_patch_ops_t ops = {
         .image_guard = trace_patch_image_guard,
         .doc_merge = trace_patch_doc_merge,
@@ -5214,10 +5233,11 @@ bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trac
         .prune_process = trace_patch_prune_process,
         .prune_image = trace_patch_prune_image,
         .prune_route = trace_patch_prune_route,
+        .refresh_git = trace_patch_refresh_git,
         .complexity = trace_patch_complexity,
         .importance = trace_patch_importance,
     };
-    memset(trace, 0, 11);
+    memset(trace, 0, 12);
     closure_patch_trace_t run = {.fault = fault, .status = status, .trace = trace};
     return mori_closure_patch(&run, &ops);
 }
@@ -5233,6 +5253,7 @@ static bool closure_execute_patch(closure_run_t *run) {
         .prune_process = closure_patch_prune_process,
         .prune_image = closure_patch_prune_image,
         .prune_route = closure_patch_prune_route,
+        .refresh_git = closure_patch_git,
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };

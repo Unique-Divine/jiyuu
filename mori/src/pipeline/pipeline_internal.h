@@ -1468,7 +1468,7 @@ int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
                                  const cbm_githistory_result_t *result);
 
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
- * pipeline/decorator_tags. Returns how many nodes it tagged. */
+ * pipeline/decorator_tags. Returns how many nodes it changed. */
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
@@ -2239,11 +2239,28 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
 #define SH_PROCESS_EDGES ((const char *const[]){"SPAWNS", NULL})
 /* An Image a release DEPLOYS (pass_k8s.c release images) may have no other edge. */
 #define DK_IMAGE_EDGES ((const char *const[]){"DEPENDS_ON", "USAGE", "DEPLOYS", NULL})
+/* Load every File node into `files` under its database id, without the
+ * properties the Git history pass writes. 0 on success. */
+int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
+
+/* Write the Git layer: the File properties and FILE_CHANGES_WITH edges of
+ * `files`, and the Branch node with its HAS_BRANCH edge. 0 on success. */
+int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
+                        const char *branch_name, const char *branch_qn, const char *branch_props);
+
+/* Bring the Branch node and the file history in a repaired staging store to
+ * the pipeline's Git state, as a full build would write them. */
+int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store);
+
 /* Pre-seed proxy nodes with their REAL database ids and move the gbuf id
  * watermark above MAX(id); returns that max id, or -1 on failure. */
 int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
 int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
                     const cbm_delta_saved_edge_t *snapshot, int snapshot_count);
+/* A tag is a decorator word that two definitions share, and a repair reads only
+ * one of them. Tags the decorated definitions of the whole patched graph. */
+int cbm_delta_refresh_decorator_tags(cbm_store_t *store, const char *project,
+                                     const char *repo_path);
 /* discard helper shared with the delta executor (unlink stage + sidecars). */
 void cbm_pipeline_discard_stage(const char *stage_path);
 /* Hand the pipeline the per-file LSP-surface rows serialized at the
@@ -2661,7 +2678,7 @@ typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int r
                                                 cbm_store_t *staging);
 void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
                                               void *userdata);
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]);
 
 /* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
 typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);

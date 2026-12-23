@@ -9824,7 +9824,7 @@ TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
 }
 
 TEST(pipeline_closure_patch_callback_order) {
-    static const char order[] = "IDBEAPMRCS";
+    static const char order[] = "IDBEAPMRGCS";
     char trace[sizeof(order)];
     ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(0, 0, trace));
     ASSERT_STR_EQ(trace, order);
@@ -9888,7 +9888,7 @@ typedef struct {
     int patch_rc;
     int publications;
     int count;
-    char steps[12];
+    char steps[16];
 } closure_patch_fault_t;
 
 static void patch_fixture_record_relink(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
@@ -10039,7 +10039,7 @@ TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
 
     ASSERT_EQ(retry_rc, 0);
     ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRCS");
+    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRGCS");
     ASSERT_EQ(retry.patch_rc, 0);
     ASSERT_EQ(retry.helper_after, 2);
     ASSERT_EQ(retry.refs_after, 1);
@@ -31548,7 +31548,7 @@ static int branch_head_match_count(cbm_store_t *store, const char *project, cons
  * then re-index C after an empty commit. Each successful run publishes its
  * run-start HEAD. Construct the final pipeline before moving HEAD to also
  * cover refreshing the snapshot captured by cbm_pipeline_new(). */
-TEST(pipeline_git_context_change_forces_full_and_refreshes_branch) {
+TEST(pipeline_git_context_change_refreshes_branch) {
     if (!git_available()) {
         FAIL("git unavailable");
     }
@@ -31670,7 +31670,7 @@ TEST(pipeline_git_context_change_forces_full_and_refreshes_branch) {
     th_rmtree(tmp);
 
     ASSERT_EQ(changed_rc, 0);
-    ASSERT_EQ(changed_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(changed_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(changed_branch_matches, 1);
     ASSERT_EQ(stale_branch_matches, 0);
     ASSERT_EQ(git_input_rc, CBM_STORE_OK);
@@ -38261,6 +38261,275 @@ TEST(pipeline_semantic_real_inputs) {
     PASS();
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* A Git repository, its index, and an index built from scratch to compare. */
+typedef struct {
+    char root[256], repo[512], db[512], full_db[512];
+} commit_fixture_t;
+
+static int commit_git(const commit_fixture_t *f, const char *args) {
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd),
+             "git -C \"%s\" -c user.name=\"CBM Test\" -c user.email=\"cbm@example.invalid\" "
+             "-c commit.gpgsign=false %s >%s 2>&1",
+             f->repo, args, test_null_dev());
+    return run_cmd(cmd);
+}
+
+static int commit_index(const commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
+    if (!p) {
+        return -1;
+    }
+    /* 0.3 admits the near-duplicates, as in the semantic tests above. */
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    int rc = cbm_pipeline_run(p);
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    cbm_pipeline_free(p);
+    if (route) {
+        *route = cbm_pipeline_incremental_test_last_route();
+    }
+    return rc;
+}
+
+/* Rows of `rows` that only one of two indexes has. Prints the first ones. */
+static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const char *lacks,
+                         const char *skip_type) {
+    char left[1024], right[1024], sql[2200];
+    snprintf(left, sizeof(left), rows, has, has, has, skip_type);
+    snprintf(right, sizeof(right), rows, lacks, lacks, lacks, skip_type);
+    snprintf(sql, sizeof(sql), "%s EXCEPT %s", left, right);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        printf("  %s\n", sqlite3_errmsg(db));
+        return -1;
+    }
+    int count = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        if (count++ < 12) {
+            printf("  only %s: %s\n", has, (const char *)sqlite3_column_text(stmt, 0));
+        }
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+/* Properties by key: the sequential and the parallel call pass write the same
+ * keys in a different order. */
+#define COMMIT_PROPS(row)                                           \
+    "(SELECT json_group_array(json_array(key, type, value)) FROM (" \
+    "SELECT key, type, value FROM json_each(" row ".properties) "   \
+    "ORDER BY key, value))"
+
+/* Rows that differ between the updated index and a full build of the tree as
+ * it is now, over every node and edge with all properties, except edges of
+ * `skip_type`; -1 on an error. */
+static int commit_graph_differences(const commit_fixture_t *f, const char *skip_type) {
+    static const char *const rows[] = {
+        "SELECT printf('%%s|%%s|%%s|%%s|%%d|%%d|%%s', label, name, qualified_name, file_path, "
+        "start_line, end_line, " COMMIT_PROPS("n") ") FROM %s.nodes n",
+        "SELECT printf('%%s|%%s|%%s|%%s', s.qualified_name, e.type, "
+        "t.qualified_name, " COMMIT_PROPS(
+            "e") ") FROM %s.edges e JOIN %s.nodes s ON s.id = e.source_id "
+                 "JOIN %s.nodes t ON t.id = e.target_id WHERE e.type <> '%s'",
+    };
+    cbm_unlink(f->full_db);
+    cbm_remove_db_sidecars(f->full_db);
+    if (commit_index(f, f->full_db, NULL) != 0) {
+        return -1;
+    }
+    sqlite3 *db = NULL;
+    char sql[1200];
+    snprintf(sql, sizeof(sql), "ATTACH '%s' AS updated; ATTACH '%s' AS rebuilt;", f->db,
+             f->full_db);
+    int total = -1;
+    if (sqlite3_open(":memory:", &db) == SQLITE_OK &&
+        sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK) {
+        total = 0;
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]) && total >= 0; i++) {
+            int stale = graph_only_in(db, rows[i], "updated", "rebuilt", skip_type);
+            int missing = graph_only_in(db, rows[i], "rebuilt", "updated", skip_type);
+            total = stale < 0 || missing < 0 ? -1 : total + stale + missing;
+        }
+    }
+    sqlite3_close(db);
+    return total;
+}
+
+static int commit_fixture_setup(commit_fixture_t *f) {
+    char *created = th_mktempdir("cbm_commit_incremental");
+    if (!created) {
+        return -1;
+    }
+    snprintf(f->root, sizeof(f->root), "%s", created);
+    snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
+    snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
+    snprintf(f->full_db, sizeof(f->full_db), "%s/rebuilt.db", f->root);
+    if (th_mkdir_p(TH_PATH(f->repo, "docs")) != 0) {
+        return -1;
+    }
+    write_sem_family(f->repo, "User_config.go", "User");
+    write_sem_family(f->repo, "Mail_config.go", "Mail");
+    if (commit_git(f, "init -b main") != 0) {
+        return -1;
+    }
+    /* Three shared commits make each pair of files a FILE_CHANGES_WITH edge. */
+    for (int i = 0; i < 3; i++) {
+        char text[256];
+        snprintf(text, sizeof(text), "# Guide\n\nRevision %d of `LoadUserConfig`.\n", i);
+        if (th_write_file(TH_PATH(f->repo, "docs/guide.md"), text) != 0 ||
+            th_write_file(TH_PATH(f->repo, "docs/setup.md"), text) != 0 ||
+            th_write_file(TH_PATH(f->repo, "README.md"), text) != 0 ||
+            commit_git(f, "add -A") != 0 || commit_git(f, "commit -m shared") != 0) {
+            return -1;
+        }
+    }
+    return commit_index(f, f->db, NULL);
+}
+
+/* A commit moves HEAD, the Branch node and the file history. None of those
+ * needs a file read again, and the result must equal a full build. */
+TEST(pipeline_commit_without_file_change_repairs) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const char *const moves[] = {
+        "commit --allow-empty -m empty",
+        "checkout -b feature/same-files",
+        "checkout --detach",
+        /* the same files with less history */
+        "reset --soft HEAD~2",
+    };
+    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+        ASSERT_EQ(commit_git(&f, moves[i]), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        printf("  %s\n", moves[i]);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
+    }
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* Edits that keep every signature. The last ones change what a function calls,
+ * and one body of a near-duplicate pair.
+ * shortcut: SEMANTICALLY_RELATED is not compared. Its scores come from the
+ * words of the whole project, and a repair scores only the files it read. */
+TEST(pipeline_commit_of_code_repairs) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const struct {
+        const char *from, *to;
+    } edits[] = {
+        {"package main\n", "package main\n\n// A remark that moves every line.\n"},
+        {"return cfg != nil\n", "return cfg != nil && cfg.Name != \"\"\n"},
+        {"\tcfg := &UserConfig{}\n\tValidateUserConfig(cfg)\n\treturn cfg, nil\n",
+         "\tfor i := 0; i < len(path); i++ {\n\t\tif path[i] == '#' {\n\t\t\treturn nil, nil\n"
+         "\t\t}\n\t}\n\treturn &UserConfig{Name: path}, nil\n"},
+    };
+    int routes[3] = {0};
+    int differences[3] = {0};
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        printf("  edit %zu\n", i);
+        char before[8192], after[9216];
+        FILE *in = fopen(TH_PATH(f.repo, "User_config.go"), "rb");
+        ASSERT_NOT_NULL(in);
+        before[fread(before, 1, sizeof(before) - 1, in)] = '\0';
+        fclose(in);
+        char *at = strstr(before, edits[i].from);
+        ASSERT_NOT_NULL(at);
+        snprintf(after, sizeof(after), "%.*s%s%s", (int)(at - before), before, edits[i].to,
+                 at + strlen(edits[i].from));
+        ASSERT_EQ(th_write_file(TH_PATH(f.repo, "User_config.go"), after), 0);
+        ASSERT_EQ(commit_git(&f, "commit -am code"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        printf("  route %d differences %d\n", routes[i], differences[i]);
+    }
+    th_rmtree(f.root);
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_EQ(routes[i], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(differences[i], 0);
+    }
+    PASS();
+}
+
+/* Two definitions share a decorator word, and a repair reads only one file. */
+TEST(pipeline_commit_keeps_decorator_tags) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const struct {
+        const char *path, *text;
+    } edits[] = {
+        {"b.py", "@cached_result\ndef parse_rows(text):\n    return text.split()\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path)\n"},
+        {"a.py", "@cached_result\ndef load_total(path):\n    return len(path) + 1\n"},
+        /* now the word is used once, so the other file loses its tags too */
+        {"a.py", "@other_name\ndef load_total(path):\n    return len(path) + 1\n"},
+    };
+    enum { EDITS = sizeof(edits) / sizeof(edits[0]), BODY_EDIT = 2 };
+    int routes[EDITS], differences[EDITS];
+    for (size_t i = 0; i < EDITS; i++) {
+        printf("  edit %zu\n", i);
+        ASSERT_EQ(th_write_file(TH_PATH(f.repo, edits[i].path), edits[i].text), 0);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        ASSERT_EQ(commit_git(&f, "commit -m decorated"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        printf("  route %d differences %d\n", routes[i], differences[i]);
+    }
+    th_rmtree(f.root);
+    ASSERT_EQ(routes[BODY_EDIT], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    for (size_t i = 0; i < EDITS; i++) {
+        ASSERT_EQ(differences[i], 0);
+    }
+    PASS();
+}
+
+TEST(pipeline_commit_of_markdown_repairs) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    static const struct {
+        const char *path, *text;
+    } edits[] = {
+        {"docs/guide.md", "# Guide\n\nNow about `LoadMailConfig`.\n"},
+        {"docs/guide.md", "# Guide\n\nNow about `LoadMailConfig`.\n\n## Added\n\nMore.\n"},
+        {"docs/guide.md", "# Renamed\n\nSee `WriteMailConfig` and [setup](setup.md).\n"},
+        {"README.md", "# Guide\n\nThe root file, about `LoadUserConfig`.\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        printf("  edit %zu\n", i);
+        ASSERT_EQ(th_write_file(TH_PATH(f.repo, edits[i].path), edits[i].text), 0);
+        ASSERT_EQ(commit_git(&f, "commit -am note"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+    }
+    th_rmtree(f.root);
+    PASS();
+}
+#endif
+
 /* Doc -> code candidates end to end: a full index publishes a section's
  * calibrated candidates (the best match first, a test function never, a
  * changelog section none), and a delta-route reindex keeps them -- its proxy
@@ -40375,6 +40644,12 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_semantic_edges_carry_p);
     RUN_TEST(pipeline_semantic_edge_bounds);
     RUN_TEST(pipeline_semantic_real_inputs);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(pipeline_commit_without_file_change_repairs);
+    RUN_TEST(pipeline_commit_of_markdown_repairs);
+    RUN_TEST(pipeline_commit_of_code_repairs);
+    RUN_TEST(pipeline_commit_keeps_decorator_tags);
+#endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
     RUN_TEST(pipeline_doc_candidates_off_clears_rows_on_delta);
@@ -40486,7 +40761,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_manifest_source_dispatch_and_assembly);
     RUN_TEST(pipeline_closure_rehydrate_retains_order_after_start_failure);
     RUN_TEST(pipeline_publication_stamps_full_and_delta_generations);
-    RUN_TEST(pipeline_git_context_change_forces_full_and_refreshes_branch);
+    RUN_TEST(pipeline_git_context_change_refreshes_branch);
     RUN_TEST(pipeline_global_extension_config_change_forces_full);
     RUN_TEST(pipeline_publication_never_uses_a_predictable_staging_path);
     RUN_TEST(pipeline_stage_names_never_nest);

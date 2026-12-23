@@ -262,10 +262,15 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
 /// as the C string copy did, or `None` when the member is missing, not an
 /// array, or holds no strings.
 pub(super) fn decorators(props: &[u8]) -> Option<Vec<Vec<u8>>> {
+    strings(props, "decorators")
+}
+
+/// The same for the array member `name`.
+pub(super) fn strings(props: &[u8], name: &str) -> Option<Vec<Vec<u8>>> {
     let Value::Object(members) = parse(props)? else {
         return None;
     };
-    let (_, value) = members.iter().find(|(key, _)| key == "decorators")?;
+    let (_, value) = members.iter().find(|(key, _)| key == name)?;
     let Value::Array(items) = value else {
         return None;
     };
@@ -283,7 +288,7 @@ pub(super) fn decorators(props: &[u8]) -> Option<Vec<Vec<u8>>> {
     (!strings.is_empty()).then_some(strings)
 }
 
-/// `props` without its `decorator_tags` members and with `tags` appended,
+/// `props` without its `decorator_tags` members and with `tags`, if any, appended,
 /// or `None` where yyjson refused to write: a tag that is not UTF-8.
 pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
     let members = match parse(props) {
@@ -297,6 +302,13 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
         out.push(b':');
         write_value(&mut out, value);
         out.push(b',');
+    }
+    if tags.is_empty() {
+        if out.len() > 1 {
+            out.pop();
+        }
+        out.push(b'}');
+        return Some(out);
     }
     write_str(&mut out, b"decorator_tags");
     out.extend_from_slice(b":[");
