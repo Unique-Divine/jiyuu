@@ -8812,7 +8812,7 @@ TEST(incremental_env_join_repair_keeps_unchanged_pairs) {
         tmp, "web/Dockerfile",
         "FROM node:20\nCOPY src ./src\nCOPY lib ./lib\nCMD [\"node\", \"src/server.js\"]\n");
     write_temp_file(tmp, "web/src/server.js",
-                    "const port = process.env.PORT;\nconst mode = process.env.MODE;\n");
+                    "const port = process.env.PORT;\nconst level = process.env.MODE;\n");
     write_temp_file(tmp, "web/lib/conf.js", "module.exports = process.env.MODE;\n");
     write_temp_file(tmp, "web/lib/more.js", "module.exports = process.env.PORT;\n");
     write_temp_file(tmp, "misc/other.sh", "#!/bin/sh\nother() {\n  echo other\n}\n");

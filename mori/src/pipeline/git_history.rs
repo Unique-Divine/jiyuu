@@ -68,11 +68,6 @@ unsafe extern "C" {
         path: *const c_char,
         name: *const c_char,
     ) -> *mut c_char;
-    fn cbm_json_escape(
-        out: *mut c_char,
-        size: c_int,
-        text: *const c_char,
-    ) -> c_int;
 }
 
 fn read_commits(repo: &CStr) -> Vec<Commit> {
