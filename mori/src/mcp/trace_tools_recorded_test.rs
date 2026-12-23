@@ -187,8 +187,24 @@ fn call(server: *mut HookServer, tool: &str, args: &str) -> String {
         assert!(!reply.is_null(), "{tool:?} {args:?}");
         let text = CStr::from_ptr(reply).to_str().unwrap().to_owned();
         libc::free(reply.cast());
-        text
+        sort_projects(&text)
     }
+}
+
+/// Sort each list of indexed projects. It has the order of the directory, which
+/// differs between file systems.
+fn sort_projects(reply: &str) -> String {
+    let mut parts = reply.split("available_projects");
+    let mut sorted = parts.next().unwrap().to_owned();
+    for part in parts {
+        let (start, rest) = part.split_once('[').expect("a list");
+        let (list, end) = rest.split_once(']').expect("the end of the list");
+        let mut names: Vec<_> = list.split(',').collect();
+        names.sort_unstable();
+        let names = names.join(",");
+        write!(sorted, "available_projects{start}[{names}]{end}").unwrap();
+    }
+    sorted
 }
 
 /// The cursor of the next page, from a JSON or a tree response.
