@@ -1284,8 +1284,7 @@ bool cbm_index_is_quarantined(const char *rel_path) {
     }
     int state = atomic_load(&g_quarantine_state);
     if (state != CBM_QSET_INITED) {
-        /* First caller wins the CAS and loads; racers spin until INITED.
-         * Same once-init pattern as cbm_ui_log_init (http_server.c). */
+        /* First caller wins the CAS and loads; racers spin until INITED. */
         state = CBM_QSET_UNINIT;
         if (atomic_compare_exchange_strong(&g_quarantine_state, &state, CBM_QSET_INITING)) {
             cbm_quarantine_load();

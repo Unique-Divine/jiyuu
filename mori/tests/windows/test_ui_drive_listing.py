@@ -1,8 +1,8 @@
 r"""GREEN regression guard — the UI directory picker enumerates all logical drives.
 
-Guards the fix for issue #548 (landed on main). `handle_browse`
-(src/ui/http_server.c) appends a `"roots"` array to every `/api/browse`
-response; on Windows `append_roots_json` fills it from `GetLogicalDrives()` as
+Guards the fix for issue #548 (landed on main). `browse`
+(src/ui/server_handlers.rs) appends a `"roots"` array to every `/api/browse`
+response; on Windows `roots` lists the drives that can be browsed, as
 `"C:/"`, `"D:/"`, … so the directory picker can reach every drive (POSIX emits
 a single `"/"`). This test asserts that user-level invariant against the running
 embedded HTTP UI.

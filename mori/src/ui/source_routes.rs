@@ -1,7 +1,7 @@
 //! The routes that read git or source files as well as the graph: metrics,
 //! who, symbol-history, impact-analysis, why and handout.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString};
 use std::panic;
 use std::path::Path;
 
@@ -11,9 +11,8 @@ use crate::ui_atlas_impact::request_json;
 use crate::ui_atlas_metrics::{metrics_json, symbol_history_json, who_json};
 use crate::ui_atlas_why::{Selector, why_json};
 use crate::ui_handler::{
-    HttpError, MAX_PROJECT_NAME, Query, QueryStore, Responder, cache_path,
+    HttpError, MAX_PROJECT_NAME, Query, QueryStore, cache_path,
 };
-use crate::ui_http_transport::Reply;
 
 const MISSING_PROJECT: HttpError = HttpError(400, "missing project parameter");
 const MAX_FILE: usize = 1023;
@@ -21,10 +20,8 @@ const MAX_NUMBER: usize = 31;
 /// Impact paths and names have larger buffers.
 const MAX_SELECTION: usize = 2047;
 
-/// The routes, numbered as `mori_ui_source_route_t` in
-/// `http_server_internal.h`.
-#[derive(Clone, Copy)]
-enum Route {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Route {
     Metrics,
     Who,
     SymbolHistory,
@@ -34,16 +31,9 @@ enum Route {
 }
 
 impl Route {
-    fn from_c(route: c_int) -> Option<Self> {
-        Some(match route {
-            0 => Self::Metrics,
-            1 => Self::Who,
-            2 => Self::SymbolHistory,
-            3 => Self::ImpactAnalysis,
-            4 => Self::Why,
-            5 => Self::Handout,
-            _ => return None,
-        })
+    /// Whether the body is an HTML page. An error is JSON all the same.
+    pub(super) fn is_page(self) -> bool {
+        self == Self::Handout
     }
 
     /// The reply when the producer has none.
@@ -144,38 +134,15 @@ impl Route {
     }
 }
 
-/// Serve one of the routes above.
-///
-/// The dispatcher passes live NUL-terminated strings, and the reply context
-/// of the request, through this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_source_reply(
-    route: c_int,
-    cache: *const c_char,
-    query: *const c_char,
-    reply: Reply,
-    context: *mut c_void,
-    json_headers: *const c_char,
-    html_headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    let Some(route) = Route::from_c(route) else {
-        return;
-    };
-    // SAFETY: both strings are live through this call.
-    let (cache, query) =
-        unsafe { (CStr::from_ptr(cache), CStr::from_ptr(query)) };
-    let result = panic::catch_unwind(|| {
+/// The body of one of the routes above.
+pub(super) fn serve(
+    route: Route,
+    cache: &CStr,
+    query: Query<'_>,
+) -> Result<Vec<u8>, HttpError> {
+    panic::catch_unwind(|| {
         let cache = cache_path(cache).ok_or(route.failure())?;
-        route.reply(cache, Query(query.to_bytes()))
+        route.reply(cache, query)
     })
-    .unwrap_or(Err(route.failure()));
-    // Only the page itself is HTML. Its errors are JSON.
-    let headers = match (route, &result) {
-        (Route::Handout, Ok(_)) => html_headers,
-        _ => json_headers,
-    };
-    // SAFETY: the context and headers are live through this call.
-    unsafe { Responder::new(reply, context, headers, deadline_ms) }
-        .run(route.failure(), || result);
+    .unwrap_or(Err(route.failure()))
 }
