@@ -388,7 +388,7 @@ pub(crate) fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
 /// A finite real the way yyjson writes it: the shortest digits that read
 /// back to the same value, laid out like ECMAScript's Number#toString, with
 /// the sign of -0.0, a `.0` on whole numbers, and no `+` in exponents.
-fn write_real(out: &mut Vec<u8>, x: f64) {
+pub(crate) fn write_real(out: &mut Vec<u8>, x: f64) {
     if x.is_sign_negative() {
         out.push(b'-');
     }

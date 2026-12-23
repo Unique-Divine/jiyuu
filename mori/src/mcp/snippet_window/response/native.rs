@@ -1,57 +1,54 @@
 use super::*;
 use crate::ffi_output;
+use crate::request::{Owned, Reply};
+use crate::snippet_window::candidates;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::{ptr, slice};
+use std::ptr;
 
 pub(crate) const CANDIDATES_NOTE: &[u8] =
     b"doc<->code candidates by shared terms or the doc's folder, not links: p is the judged probability the section is about the target; verify";
 
 #[repr(C)]
 pub(crate) struct Node {
-    id: i64,
-    project: *const c_char,
-    label: *const c_char,
-    name: *const c_char,
+    pub(crate) id: i64,
+    pub(crate) project: *const c_char,
+    pub(crate) label: *const c_char,
+    pub(crate) name: *const c_char,
     pub(crate) qualified_name: *const c_char,
     pub(crate) file_path: *const c_char,
     pub(crate) start_line: c_int,
-    end_line: c_int,
-    properties_json: *const c_char,
+    pub(crate) end_line: c_int,
+    pub(crate) properties_json: *const c_char,
 }
 
 #[repr(C)]
-struct CoverageRow {
-    path: *const c_char,
+pub(crate) struct CoverageRow {
+    pub(crate) path: *const c_char,
     kind: *const c_char,
-    detail: *const c_char,
+    pub(crate) detail: *const c_char,
 }
 
-// C retains all strings and arrays for the synchronous call.
-#[repr(C)]
-pub(super) struct Input {
-    node: *const Node,
-    window: *const Window,
-    store: *mut c_void,
-    display_path: *const c_char,
-    generation: *const c_char,
-    source: *const c_char,
-    freshness: *const c_char,
-    match_method: *const c_char,
-    members: *const Node,
-    coverage: *const CoverageRow,
-    caller_names: *const *const c_char,
-    callee_names: *const *const c_char,
-    member_count: c_int,
-    coverage_count: c_int,
-    caller_count: c_int,
-    callee_count: c_int,
-    member_offset: c_int,
-    member_limit: c_int,
-    callers: c_int,
-    callees: c_int,
-    content_verified: bool,
-    source_drift: bool,
-    json_format: bool,
+/// What the response shows. The handler reads all of it first.
+pub(in crate::snippet_window) struct Input<'a> {
+    pub(in crate::snippet_window) node: &'a Node,
+    pub(in crate::snippet_window) window: &'a Window,
+    pub(in crate::snippet_window) store: *mut c_void,
+    pub(in crate::snippet_window) display_path: &'a [u8],
+    pub(in crate::snippet_window) generation: &'a [u8],
+    pub(in crate::snippet_window) source: Option<&'a [u8]>,
+    pub(in crate::snippet_window) freshness: &'a [u8],
+    pub(in crate::snippet_window) match_method: Option<&'a [u8]>,
+    pub(in crate::snippet_window) members: &'a [Node],
+    pub(in crate::snippet_window) coverage: &'a [CoverageRow],
+    pub(in crate::snippet_window) caller_names: Vec<&'a [u8]>,
+    pub(in crate::snippet_window) callee_names: Vec<&'a [u8]>,
+    pub(in crate::snippet_window) member_offset: c_int,
+    pub(in crate::snippet_window) member_limit: c_int,
+    pub(in crate::snippet_window) callers: c_int,
+    pub(in crate::snippet_window) callees: c_int,
+    pub(in crate::snippet_window) content_verified: bool,
+    pub(in crate::snippet_window) source_drift: bool,
+    pub(in crate::snippet_window) json_format: bool,
 }
 
 #[repr(C)]
@@ -60,10 +57,10 @@ pub(crate) struct Candidate {
     pub(crate) probability: f64,
     pub(crate) kind: *const c_char,
     pub(crate) position: *const c_char,
-    shared_terms: c_int,
-    name_tokens: c_int,
-    has_shared_terms: bool,
-    has_name_tokens: bool,
+    pub(crate) shared_terms: c_int,
+    pub(crate) name_tokens: c_int,
+    pub(crate) has_shared_terms: bool,
+    pub(crate) has_name_tokens: bool,
 }
 
 // Keep in sync with the file-outline ABI assertions in mcp.c.
@@ -95,19 +92,11 @@ const _: () = {
     assert!(offset_of!(Candidate, has_name_tokens) == 41);
 };
 
-type CandidateSink = unsafe extern "C" fn(*mut c_void, *const Candidate);
+pub(crate) type CandidateSink =
+    unsafe extern "C" fn(*mut c_void, *const Candidate);
 
 unsafe extern "C" {
     fn cbm_json_to_tree(json: *const c_char) -> *mut c_char;
-    fn cbm_mcp_snippet_free_tree(tree: *mut c_char);
-    fn cbm_mcp_text_result(text: *const c_char, is_error: bool) -> *mut c_char;
-    fn cbm_mcp_snippet_visit_candidates(
-        store: *mut c_void,
-        node: *const Node,
-        by_section: bool,
-        emit: CandidateSink,
-        context: *mut c_void,
-    );
 }
 
 // SAFETY: every caller has a C-owned string live for the requested borrow.
@@ -121,38 +110,19 @@ unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
     unsafe { optional_bytes(text) }.unwrap_or_default()
 }
 
-unsafe fn array<'a, T>(ptr: *const T, count: c_int) -> &'a [T] {
-    if count <= 0 {
-        return &[];
-    }
-    // SAFETY: A positive native count describes that many live entries.
-    unsafe { slice::from_raw_parts(ptr, count as usize) }
-}
-
 fn tree_payload(json: Vec<u8>) -> Option<Vec<u8>> {
     let json = CString::new(json).expect("serialized JSON contains no NUL");
     // SAFETY: The shared compact renderer borrows the JSON during this call.
-    let tree = unsafe { cbm_json_to_tree(ffi_output::c_str(&json)) };
-    // SAFETY: The renderer returns a live C string or null. Use the C
-    // destructor for its allocation, including on Windows.
-    unsafe {
-        let output = optional_bytes(tree).map(<[u8]>::to_vec);
-        cbm_mcp_snippet_free_tree(tree);
-        output
-    }
+    let tree = Owned(unsafe { cbm_json_to_tree(ffi_output::c_str(&json)) });
+    tree.text().map(CString::into_bytes)
 }
 
-fn wrap(payload: Option<Vec<u8>>) -> *mut c_char {
-    // SAFETY: The shared MCP wrapper copies a live C string and returns a
-    // C-owned result, freed by the caller using its usual allocator.
-    unsafe {
-        if let Some(payload) = payload {
-            let text =
-                CString::new(payload).expect("rendered payload contains no NUL");
-            cbm_mcp_text_result(ffi_output::c_str(&text), false)
-        } else {
-            cbm_mcp_text_result(ffi_output::c_str(c"out of memory"), true)
-        }
+fn wrap(payload: Option<Vec<u8>>) -> Reply {
+    match payload {
+        Some(payload) => Reply::text(
+            &CString::new(payload).expect("rendered payload contains no NUL"),
+        ),
+        None => Reply::error(c"out of memory"),
     }
 }
 
@@ -265,7 +235,7 @@ fn append_candidates(result: &mut Object<'_>, store: *mut c_void, node: &Node) {
     // SAFETY: The native query uses the request's store and borrows the
     // accumulator only while invoking the synchronous callback.
     unsafe {
-        cbm_mcp_snippet_visit_candidates(
+        candidates::cbm_mcp_snippet_visit_candidates(
             store,
             node,
             by_section,
@@ -338,33 +308,26 @@ fn append_outline<'a>(
     outline
 }
 
-/// # Safety
-/// Input, window, node and all non-null fields must remain live for this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_snippet_response(input: *const Input) -> *mut c_char {
-    // SAFETY: C supplies the borrowed input and its initialized records.
-    let (input, node, window) = unsafe {
-        let input = &*input;
-        (input, &*input.node, &*input.window)
-    };
+pub(in crate::snippet_window) fn respond(input: &Input<'_>) -> Reply {
+    let Input { node, window, .. } = *input;
     let mut result = Object::default();
-    // SAFETY: All strings are borrowed from C or from the live source buffer.
-    let source = unsafe {
+    // SAFETY: The node owns its strings while the input borrows it.
+    unsafe {
         result.text("name", bytes(node.name));
         result.text("qualified_name", bytes(node.qualified_name));
         result.text("label", bytes(node.label));
-        result.text("file_path", bytes(input.display_path));
-        result.int("start_line", window.start);
-        result.int("end_line", window.end);
-        result.text("store_generation", bytes(input.generation));
-        result.boolean("content_verified", input.content_verified);
-        if input.source_drift {
-            result.boolean("source_drift", true);
-            result.text("freshness", bytes(input.freshness));
-            result.text("recommended_action", b"reindex_then_retry".as_slice());
-        }
-        optional_bytes(input.source)
-    };
+    }
+    result.text("file_path", input.display_path);
+    result.int("start_line", window.start);
+    result.int("end_line", window.end);
+    result.text("store_generation", input.generation);
+    result.boolean("content_verified", input.content_verified);
+    if input.source_drift {
+        result.boolean("source_drift", true);
+        result.text("freshness", input.freshness);
+        result.text("recommended_action", b"reindex_then_retry".as_slice());
+    }
+    let source = input.source;
     if window.clipped {
         result.boolean("source_truncated", true);
         result.boolean("source_clipped", true);
@@ -372,11 +335,9 @@ unsafe extern "C" fn mori_snippet_response(input: *const Input) -> *mut c_char {
         result.int("original_end_line", window.original_end);
     }
     let outline = if window.outline {
-        // SAFETY: The file query's borrowed array has member_count records.
-        let members = unsafe { array(input.members, input.member_count) };
         Some(append_outline(
             &mut result,
-            members,
+            input.members,
             node.id,
             window,
             input.member_limit,
@@ -387,31 +348,26 @@ unsafe extern "C" fn mori_snippet_response(input: *const Input) -> *mut c_char {
         result.text("source", source.unwrap_or(b"(source not available)"));
         None
     };
-    // SAFETY: Strings and arrays below are borrowed until response assembly finishes.
-    unsafe {
-        if let Some(method) = optional_bytes(input.match_method) {
-            result.text("match_method", method);
-        }
-        result.int("callers", input.callers);
-        result.int("callees", input.callees);
-        if let Some(note) = coverage_note(
-            bytes(node.file_path),
-            array(input.coverage, input.coverage_count),
-        ) {
-            result.text("coverage_note", note);
-        }
-        for (key, ptr, count) in [
-            ("caller_names", input.caller_names, input.caller_count),
-            ("callee_names", input.callee_names, input.callee_count),
-        ] {
-            if count > 0 {
-                let names = array(ptr, count)
-                    .iter()
-                    .filter_map(|name| optional_bytes(*name))
-                    .map(|name| Text(Cow::Borrowed(name)))
-                    .collect();
-                result.0.push((key, Field::Names(names)));
-            }
+    if let Some(method) = input.match_method {
+        result.text("match_method", method);
+    }
+    result.int("callers", input.callers);
+    result.int("callees", input.callees);
+    // SAFETY: The node owns its path while the input borrows it.
+    let path = unsafe { bytes(node.file_path) };
+    if let Some(note) = coverage_note(path, input.coverage) {
+        result.text("coverage_note", note);
+    }
+    for (key, names) in [
+        ("caller_names", &input.caller_names),
+        ("callee_names", &input.callee_names),
+    ] {
+        if !names.is_empty() {
+            let names = names
+                .iter()
+                .map(|name| Text(Cow::Borrowed(*name)))
+                .collect();
+            result.0.push((key, Field::Names(names)));
         }
     }
     append_candidates(&mut result, input.store, node);
@@ -431,35 +387,29 @@ unsafe extern "C" fn mori_snippet_response(input: *const Input) -> *mut c_char {
     ))
 }
 
-/// # Safety
-/// C supplies a terminated input and count live nodes for this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_snippet_suggestions(
-    input: *const c_char,
-    nodes: *const Node,
-    count: c_int,
-) -> *mut c_char {
+/// The reply that lists every match of an ambiguous name.
+pub(crate) fn suggestions(input: &CStr, nodes: &[Node]) -> Reply {
     let mut result = Object::default();
     result.text("status", b"ambiguous".as_slice());
-    let mut message = format!("{count} matches for \"").into_bytes();
-    // SAFETY: The caller keeps the input string and all node fields alive.
-    unsafe {
-        message.extend_from_slice(bytes(input));
-        message.extend_from_slice(b"\". Pick a qualified_name from suggestions below, or use search_graph(name_pattern=\"...\") to narrow results.");
-        message.truncate(511); // legacy snprintf buffer including its NUL
-        result.text("message", message);
-        let rows = array(nodes, count)
-            .iter()
-            .map(|node| {
-                let mut row = Object::default();
+    let mut message = format!("{} matches for \"", nodes.len()).into_bytes();
+    message.extend_from_slice(input.to_bytes());
+    message.extend_from_slice(b"\". Pick a qualified_name from suggestions below, or use search_graph(name_pattern=\"...\") to narrow results.");
+    message.truncate(511); // legacy snprintf buffer including its NUL
+    result.text("message", message);
+    let rows = nodes
+        .iter()
+        .map(|node| {
+            let mut row = Object::default();
+            // SAFETY: Each node owns its strings while it is borrowed.
+            unsafe {
                 row.text("qualified_name", bytes(node.qualified_name));
                 row.text("name", bytes(node.name));
                 row.text("label", bytes(node.label));
                 row.text("file_path", bytes(node.file_path));
-                row
-            })
-            .collect();
-        result.0.push(("suggestions", Field::Rows(rows)));
-    }
+            }
+            row
+        })
+        .collect();
+    result.0.push(("suggestions", Field::Rows(rows)));
     wrap(Some(result.json()))
 }

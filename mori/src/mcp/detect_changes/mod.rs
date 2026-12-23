@@ -1,6 +1,6 @@
 //! Select changed definitions and materialize impact from the request's store.
 
-mod native;
+pub(crate) mod native;
 
 use crate::mcp_impact_graph::{
     ImpactWalk, Node, bytes, mark_written, ptr_or_null,

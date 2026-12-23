@@ -8,6 +8,7 @@
 // operations
 
 #include "mcp/mcp_private.h"
+#include "mcp/trace_abi.h"
 
 /* ── Constants ────────────────────────────────────────────────── */
 
@@ -2212,6 +2213,12 @@ void cbm_mcp_server_set_snippet_capture_test_hook(cbm_mcp_server_t *srv,
     srv->snippet_capture_test_context = context;
 }
 
+void cbm_mcp_run_snippet_capture_test_hook(cbm_mcp_server_t *srv, const char *rel_path) {
+    if (srv->snippet_capture_test_hook) {
+        srv->snippet_capture_test_hook(srv->snippet_capture_test_context, rel_path);
+    }
+}
+
 void cbm_mcp_server_set_project_scan_test_hook(cbm_mcp_server_t *srv,
                                                cbm_mcp_project_scan_test_hook_fn hook,
                                                void *context) {
@@ -3573,6 +3580,24 @@ _Static_assert(sizeof(cbm_language_count_t) == 16 && sizeof(cbm_package_summary_
                    offsetof(cbm_architecture_info_t, language_count) == 80 &&
                    offsetof(cbm_architecture_info_t, file_tree_count) == 116,
                "Rust get_architecture layout");
+/* Keep in sync with graph_queries/{native,query,schema}.rs. */
+_Static_assert(sizeof(cbm_search_params_t) == 120 &&
+                   offsetof(cbm_search_params_t, min_degree) == 56 &&
+                   offsetof(cbm_search_params_t, exclude_entry_points) == 72 &&
+                   offsetof(cbm_search_params_t, kind) == 104 &&
+                   sizeof(cbm_search_result_t) == 88 &&
+                   offsetof(cbm_search_result_t, in_degree) == 64 &&
+                   sizeof(cbm_search_output_t) == 16 &&
+                   offsetof(cbm_search_output_t, total) == 12 && sizeof(cbm_node_hop_t) == 72 &&
+                   sizeof(cbm_traverse_result_t) == 96 &&
+                   offsetof(cbm_traverse_result_t, visited) == 64 &&
+                   sizeof(cbm_vector_result_t) == 48 && offsetof(cbm_vector_result_t, score) == 40,
+               "Rust search_graph layout");
+_Static_assert(sizeof(cbm_cypher_result_t) == 48 && offsetof(cbm_cypher_result_t, truncated) == 28 &&
+                   offsetof(cbm_cypher_result_t, error) == 32 && sizeof(cbm_cypher_budget_t) == 24 &&
+                   sizeof(cbm_mcp_cypher_cell_t) == 16 && sizeof(cbm_mcp_cypher_sink_t) == 32 &&
+                   sizeof(cbm_mcp_graph_schema_options_t) == 12,
+               "Rust query_graph layout");
 #endif
 
 /* ── Tool dispatch ────────────────────────────────────────────── */
@@ -3593,16 +3618,16 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_rust_mcp_list_projects(srv, args_json);
     }
     if (strcmp(tool_name, "get_graph_schema") == 0) {
-        return cbm_mcp_handle_get_graph_schema(srv, args_json);
+        return cbm_rust_mcp_get_graph_schema(srv, args_json);
     }
     if (strcmp(tool_name, "compare_graphs") == 0) {
         return cbm_rust_mcp_compare_graphs(srv, args_json);
     }
     if (strcmp(tool_name, "search_graph") == 0) {
-        return cbm_mcp_handle_search_graph(srv, args_json);
+        return cbm_rust_mcp_search_graph(srv, args_json);
     }
     if (strcmp(tool_name, "query_graph") == 0) {
-        return cbm_mcp_handle_query_graph(srv, args_json);
+        return cbm_rust_mcp_query_graph(srv, args_json);
     }
     if (strcmp(tool_name, "index_status") == 0) {
         return cbm_rust_mcp_index_status(srv, args_json);
@@ -3614,7 +3639,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_rust_mcp_delete_project(srv, args_json);
     }
     if (strcmp(tool_name, "trace_path") == 0 || strcmp(tool_name, "trace_call_path") == 0) {
-        return cbm_mcp_handle_trace_call_path(srv, args_json);
+        return cbm_rust_mcp_trace_path(srv, args_json);
     }
     if (strcmp(tool_name, "get_architecture") == 0) {
         return cbm_rust_mcp_get_architecture(srv, args_json);
@@ -3625,7 +3650,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
         return cbm_mcp_handle_index_repository(srv, args_json);
     }
     if (strcmp(tool_name, "get_code_snippet") == 0) {
-        return cbm_mcp_handle_get_code_snippet(srv, args_json);
+        return cbm_rust_mcp_get_code_snippet(srv, args_json);
     }
     if (strcmp(tool_name, "get_file_outline") == 0) {
         return cbm_rust_mcp_get_file_outline(srv, args_json);
