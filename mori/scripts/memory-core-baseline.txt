@@ -12,8 +12,6 @@ internal/cbm/lsp/c_lsp.c	4
 internal/cbm/macro_table.c	1
 internal/cbm/sqlite_writer.c	74
 src/cypher/cypher.c	125
-src/daemon/application.c	107
-src/daemon/ipc.c	146
 src/discover/discover.c	31
 src/discover/gitignore.c	12
 src/discover/userconfig.c	15
