@@ -31,8 +31,7 @@ fn index_backoff_ms(interval_ms: i32, failures: i32) -> i32 {
 /// stays finite: the cause can be a full disk or a lock, and then no file
 /// changes when it is gone.
 fn failure_delay_ms(interval_ms: i32, failures: i32, elapsed_ms: i64) -> i32 {
-    let wait = elapsed_ms.clamp(0, MAX_FAILURE_WAIT_MS)
-        << failures.clamp(0, 6);
+    let wait = elapsed_ms.clamp(0, MAX_FAILURE_WAIT_MS) << failures.clamp(0, 6);
     let wait = wait.min(MAX_FAILURE_WAIT_MS) as i32;
     wait.max(index_backoff_ms(interval_ms, failures))
 }
