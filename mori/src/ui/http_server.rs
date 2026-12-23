@@ -771,6 +771,25 @@ extern "C" fn cbm_http_server_new_read_only(port: c_int) -> *mut Server {
     boxed(port, true)
 }
 
+impl Server {
+    /// Join the index runs and clear the secret where it lies, because the
+    /// allocator keeps the bytes of a freed server. False while the loop or a
+    /// run still uses the server.
+    fn retire(&self) -> bool {
+        let state = self.run_state.load(Ordering::Acquire);
+        if matches!(state, SCHEDULED | RUNNING) || !lock(&self.jobs).join() {
+            return false;
+        }
+        if let Some(secret) = &mut lock(&self.hooks).secret {
+            // SAFETY: the buffer is writable for its length.
+            unsafe {
+                cbm_secure_zero(secret.as_mut_ptr().cast(), secret.len());
+            }
+        }
+        true
+    }
+}
+
 /// Free a server. False, with the server untouched, while its loop is
 /// scheduled or running or an index run has not ended.
 ///
@@ -782,26 +801,16 @@ unsafe extern "C" fn cbm_http_server_free(server: *mut Server) -> bool {
     let Some(borrowed) = (unsafe { server.as_ref() }) else {
         return true;
     };
-    let state = borrowed.run_state.load(Ordering::Acquire);
-    if matches!(state, SCHEDULED | RUNNING) || !lock(&borrowed.jobs).join() {
+    if !borrowed.retire() {
         return false;
     }
     // SAFETY: the loop and the index runs were the only other users.
-    let Server {
-        transport,
-        mcp,
-        hooks,
-        ..
-    } = *unsafe { Box::from_raw(server) };
+    let Server { transport, mcp, .. } = *unsafe { Box::from_raw(server) };
     drop(transport);
     cbm_atlas_impact_analysis_shutdown();
     // SAFETY: this server owned the MCP server, and nothing sends to it now.
     unsafe { cbm_mcp_server_free(mcp) };
     ui_logs::cbm_ui_log_close();
-    if let Some(secret) = &mut lock(&hooks).secret {
-        // SAFETY: the buffer is writable for its length.
-        unsafe { cbm_secure_zero(secret.as_mut_ptr().cast(), secret.len()) };
-    }
     true
 }
 
@@ -1027,6 +1036,22 @@ unsafe extern "C" fn cbm_http_server_set_readiness_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Free calls `retire` before it gives the server back to the allocator.
+    #[test]
+    fn retire_clears_the_secret_in_place() {
+        let server = new_server(0, false).unwrap();
+        // SAFETY: the server is live, and the secret has 32 bytes.
+        unsafe { cbm_http_server_set_readiness_secret(&server, &[0x5a; 32]) };
+        server.run_state.store(RUNNING, Ordering::SeqCst);
+        assert!(!server.retire());
+        assert_eq!(lock(&server.hooks).secret, Some([0x5a; 32]));
+        server.run_state.store(COMPLETED, Ordering::SeqCst);
+        assert!(server.retire());
+        assert_eq!(lock(&server.hooks).secret, Some([0; 32]));
+        // SAFETY: this server owned the MCP server, and nothing uses it now.
+        unsafe { cbm_mcp_server_free(server.mcp) };
+    }
 
     #[test]
     fn json_content_types() {
