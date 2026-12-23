@@ -118,13 +118,15 @@ void handle_atlas_scent(ui_response_t *c, const cbm_http_req_t *req);
 void handle_atlas_flows(ui_response_t *c, const cbm_http_req_t *req);
 void handle_atlas_flow(ui_response_t *c, const cbm_http_req_t *req);
 
-/* ── http_handlers_source.c ───────────────────────────────────── */
+/* ── source_routes.rs ─────────────────────────────────────────── */
 
-void handle_atlas_metrics(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_who(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_symbol_history(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_impact_analysis(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_why(ui_response_t *c, const cbm_http_req_t *req);
-void handle_atlas_handout(ui_response_t *c, const cbm_http_req_t *req);
+typedef enum {
+    MORI_UI_SOURCE_METRICS = 0,
+    MORI_UI_SOURCE_WHO = 1,
+    MORI_UI_SOURCE_SYMBOL_HISTORY = 2,
+    MORI_UI_SOURCE_IMPACT_ANALYSIS = 3,
+    MORI_UI_SOURCE_WHY = 4,
+    MORI_UI_SOURCE_HANDOUT = 5,
+} mori_ui_source_route_t;
 
 #endif /* CBM_UI_HTTP_SERVER_INTERNAL_H */

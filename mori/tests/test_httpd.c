@@ -3214,7 +3214,8 @@ TEST(ui_server_atlas_routes_are_wired) {
      * because req->path carries no query string. */
     static const char *const routes[] = {
         "/api/tree",  "/api/symbol",  "/api/flows", "/api/flow",    "/api/metrics", "/api/trace",
-        "/api/scent", "/api/bridges", "/api/blast", "/api/handout", "/api/why"};
+        "/api/scent", "/api/bridges", "/api/blast", "/api/handout", "/api/why",
+        "/api/who",   "/api/symbol-history",         "/api/impact-analysis"};
     char req[256];
     char resp[4096];
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {

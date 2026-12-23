@@ -270,6 +270,26 @@ mod ui_activity_replies_test;
 mod ui_config;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas.rs"]
+mod ui_atlas;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_handout.rs"]
+mod ui_atlas_handout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_impact.rs"]
+mod ui_atlas_impact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_metrics.rs"]
+mod ui_atlas_metrics;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_why.rs"]
+mod ui_atlas_why;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "ui/handler.rs"]
 mod ui_handler;
 
@@ -300,6 +320,14 @@ mod ui_layout_regions;
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/logs.rs"]
 mod ui_logs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/source_routes.rs"]
+mod ui_source_routes;
+
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "ui/source_routes_test.rs"]
+mod ui_source_routes_test;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
