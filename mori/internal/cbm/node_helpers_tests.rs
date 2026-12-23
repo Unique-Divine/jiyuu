@@ -8,7 +8,7 @@ use std::ptr::{NonNull, null, null_mut};
 
 unsafe extern "C" {
     fn cbm_result_alloc() -> *mut ExtractResult;
-    fn cbm_free_result(result: *mut ExtractResult);
+    fn cbm_free_result(result: *mut std::ffi::c_void);
     fn cbm_arena_init(arena: *mut Arena);
     fn cbm_arena_rewind(arena: *mut Arena);
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
@@ -208,7 +208,7 @@ fn node_text_copies_multibyte_span_and_terminator_to_live_arena() {
             assert_eq!(copied.as_ptr().cast::<u8>(), initial);
             copied.as_ptr().cast::<[u8; 3]>().read()
         });
-        cbm_free_result(result);
+        cbm_free_result(result.cast());
         text
     };
     assert_eq!(
