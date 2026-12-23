@@ -290,7 +290,11 @@ fn build_files<'a>(
 ) -> Option<Vec<File<'a>>> {
     let mut files = Vec::new();
     let mut by_path = HashMap::new();
-    for node in graph.nodes(c"File") {
+    // The index breaks a tie of two scores, so it must not follow the node ids.
+    let mut file_nodes: Vec<_> = graph.nodes(c"File").into_iter().collect();
+    file_nodes
+        .sort_unstable_by(|a, b| path_bytes(a.path()).cmp(path_bytes(b.path())));
+    for node in file_nodes {
         let path = path_bytes(node.path());
         if path.is_empty() || test_path(path) || by_path.contains_key(path) {
             continue;

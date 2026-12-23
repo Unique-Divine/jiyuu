@@ -3918,7 +3918,26 @@ static const char *closure_image_gains_file(closure_plan_run_t *run) {
     return NULL;
 }
 
+/* A full build makes these Routes from the URLs of all configuration files. */
+static bool closure_infra_routes(closure_plan_run_t *run, char **paths, int n_present, int n) {
+    for (int i = 0; i < n; i++) {
+        if ((i < n_present &&
+             cbm_pipeline_may_declare_route(cbm_pipeline_repo_path(run->pipeline), paths[i])) ||
+            closure_gql_store_count(run->store,
+                                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 AND"
+                                    " file_path = ?2 AND label = 'Route' AND"
+                                    " json_extract(properties, '$.source') = 'infra')",
+                                    run->project, paths[i]) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
 static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
+    if (closure_infra_routes(run, run->changed_paths, run->n_changed,
+                             run->n_changed + run->n_deleted)) {
+        return "infra_route_changed";
+    }
     const char *gains = closure_image_gains_file(run);
     if (gains) {
         return gains;
@@ -4666,6 +4685,9 @@ static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) 
     }
     if (closure_terraform_decline(run->dependents, run->dependent_count)) {
         return "terraform_dependent";
+    }
+    if (closure_infra_routes(run, run->dependents, run->dependent_count, run->dependent_count)) {
+        return "infra_route_dependent";
     }
     return closure_ansible_dependent_decline(run->store, run->project, run->dependents,
                                              run->dependent_count);
@@ -5998,6 +6020,13 @@ static int closure_patch_relatedness(void *data) {
     };
     int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
                                       : CBM_NOT_FOUND;
+    if (rc == 0) {
+        /* A Route can join two files, and some have no edge that would bring
+         * them back with the file. */
+        int64_t first_new_id = cbm_gbuf_next_id(ctx.gbuf);
+        cbm_pipeline_create_route_nodes(ctx.gbuf);
+        rc = cbm_delta_write_routes(run->staging, run->project, ctx.gbuf, first_new_id);
+    }
     if (rc == 0 && defines) {
         (void)mori_pipeline_pass_decorator_tags(ctx.gbuf, run->project);
         if (ctx.mode != CBM_MODE_FAST) {

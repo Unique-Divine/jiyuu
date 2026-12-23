@@ -2276,6 +2276,9 @@ int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *fi
  * and write back the edges and vectors they made. 0 on success. */
 int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
 int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf);
+int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
+                           int64_t first_new_id);
+bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
 
 /* 1 if the file holds a node that the semantic passes weigh words from, 0 if
  * not, -1 on an error. *stored: the index has the file. */

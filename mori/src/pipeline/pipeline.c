@@ -2425,6 +2425,44 @@ static bool route_sr_denied(const CBMStringRef *sr) {
     return !is_exposed_endpoint_key(sr->key_path);
 }
 
+/* Could this file give cbm_pipeline_extract_infra_routes a Route? Reads the
+ * text, so it can say yes without one, and never no with one. */
+bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel) {
+    if (!is_infra_file(rel) || is_ci_tooling_config(rel) || infra_values_file(rel)) {
+        return false;
+    }
+    char path[CBM_SZ_4K];
+    snprintf(path, sizeof(path), "%s/%s", repo_path, rel);
+    FILE *f = cbm_fopen(path, "rb");
+    if (!f) {
+        return true;
+    }
+    /* The words of is_exposed_endpoint_key, compared as it does. */
+    static const char *const words[] = {"pushendpoint", "posturl", "callback", "webhook"};
+    size_t at[sizeof(words) / sizeof(words[0])] = {0};
+    static const char scheme[] = "://";
+    size_t url = 0;
+    bool found = false;
+    for (int c = fgetc(f); c != EOF && !(found && !scheme[url]); c = fgetc(f)) {
+        if (scheme[url]) {
+            url = c == scheme[url] ? url + SKIP_ONE : c == scheme[0];
+        }
+        if (c == '_' || c == '-') {
+            continue;
+        }
+        for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+            char low = (char)tolower(c);
+            if (!words[w][at[w]]) {
+                continue;
+            }
+            at[w] = low == words[w][at[w]] ? at[w] + SKIP_ONE : low == words[w][0];
+            found = found || !words[w][at[w]];
+        }
+    }
+    (void)fclose(f);
+    return found && !scheme[url];
+}
+
 static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
                                               const cbm_file_info_t *files,
                                               CBMFileResult **result_cache, int file_count) {

@@ -38615,6 +38615,17 @@ TEST(pipeline_new_files_repair) {
                           "func Use2(h *Holder2) int { return h.store.Load() }\n"
                           "func Use3(h *Holder3) int { return h.store.Load() }\n"
                           "func Use4(h *Holder4) int { return h.store.Load() }\n"},
+        {"rpc/shop.proto",
+         "syntax = \"proto3\";\npackage shop;\n\nmessage Ask {\n  string id = 1;\n}\n\nmessage "
+         "Reply {}\n\nservice Orders {\n  rpc Place(Ask) returns (Reply);\n}\n\nservice Carts { "
+         "rpc Fill(Ask) returns (Reply); }\n"},
+        {"http/server.py",
+         "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/api/stock/list\")\ndef "
+         "stock_list():\n    return []\n"},
+        {"http/client.py", "import requests\n\n\ndef read_stock():\n    return "
+                           "requests.get(\"/api/stock/list\")\n"},
+        {"site/src/routes/api/health/+server.ts",
+         "export async function GET() {\n  return new Response(\"ok\");\n}\n"},
         {"libs/pubsub/query.go",
          "package pubsub\n\nfunc MustParse(text string) int { return len(text) }\n"},
         {"libs/pubsub/use.go", "package pubsub\n\nfunc UseQuery() int {\n"
@@ -38758,6 +38769,29 @@ TEST(pipeline_new_files_repair) {
                             "func Use4(h *Holder4) int { return h.store.Load() }\n"}},
          NULL,
          REPAIR},
+        {"edited gRPC services",
+         {{"rpc/shop.proto",
+           "// Edited.\nsyntax = \"proto3\";\npackage shop;\n\nmessage Ask {\n  string id = "
+           "1;\n}\n\nmessage Reply {}\n\nservice Orders {\n  rpc Place(Ask) returns "
+           "(Reply);\n}\n\nservice Carts { rpc Fill(Ask) returns (Reply); }\n"}},
+         NULL,
+         REPAIR},
+        {"edited HTTP handler",
+         {{"http/server.py",
+           "# Edited.\nfrom fastapi import FastAPI\n\napp = "
+           "FastAPI()\n\n\n@app.get(\"/api/stock/list\")\ndef stock_list():\n    return []\n"}},
+         NULL,
+         REPAIR},
+        {"edited HTTP caller",
+         {{"http/client.py", "# Edited.\nimport requests\n\n\ndef read_stock():\n    return "
+                             "requests.get(\"/api/stock/list\")\n"}},
+         NULL,
+         REPAIR},
+        {"edited SvelteKit endpoint",
+         {{"site/src/routes/api/health/+server.ts",
+           "// Edited.\nexport async function GET() {\n  return new Response(\"ok\");\n}\n"}},
+         NULL,
+         REPAIR},
         {"edited caller of a folder index",
          {{"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
                          "import { entry } from '@bench/kit';\n"
@@ -38789,6 +38823,10 @@ TEST(pipeline_new_files_repair) {
         {"settings file", {{"web/lib/package.json", "{\"name\": \"late\"}\n"}}, NULL, FULL},
         {"folder that takes the name of a file",
          {{"tools/run/part.py", "def part():\n    return 6\n"}},
+         NULL,
+         FULL},
+        {"configured webhook",
+         {{"conf/hooks.yaml", "hooks:\n  webhook_url: https://shop.example.com/api/stock/list\n"}},
          NULL,
          FULL},
     };
