@@ -47,6 +47,8 @@ cbm_store_t *cbm_mcp_open_project_store(cbm_mcp_server_t *server, const char *pr
 cbm_architecture_jobs_t *cbm_mcp_architecture_jobs(cbm_mcp_server_t *server);
 char *cbm_rust_mcp_compare_graphs(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_architecture(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_trace_path(cbm_mcp_server_t *server, const char *args_json);
+char *cbm_rust_mcp_get_code_snippet(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_get_graph_schema(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_search_graph(cbm_mcp_server_t *server, const char *args_json);
 char *cbm_rust_mcp_query_graph(cbm_mcp_server_t *server, const char *args_json);
@@ -58,92 +60,7 @@ char *cbm_rust_mcp_ingest_traces(cbm_mcp_server_t *server, const char *args_json
 char *cbm_rust_mcp_search_code(cbm_mcp_server_t *server, const char *args_json);
 bool cbm_mcp_normalize_read_path(const char *path, char *normalized, size_t capacity);
 
-/* The trace pager borrows the request strings and reads the filtered legs
- * through a row accessor. Rows are in (hop, node ID) order. */
-typedef struct {
-    const char *project;
-    const char *function_name;
-    const char *direction;
-    const char *mode;
-    const char *parameter_name;
-    int depth;
-    int limit;
-    bool include_tests;
-    bool risk_labels;
-    bool include_evidence;
-    bool include_overrides;
-} cbm_trace_params_t;
-
-typedef struct {
-    uint64_t hash;
-    int64_t node_id;
-    int hop;
-    char leg;
-} cbm_trace_pagination_t;
-
-typedef struct {
-    const void *rows;
-    int count;
-} cbm_trace_leg_t;
-
-typedef struct {
-    int outbound;
-    int inbound;
-} cbm_trace_page_start_t;
-
-typedef struct {
-    int outbound;
-    int inbound;
-    bool has_more;
-    char next[192];
-} cbm_trace_page_t;
-
-typedef struct {
-    int64_t node_id;
-    int hop;
-} cbm_trace_watermark_t;
-
-typedef const char *(*cbm_trace_next_edge_fn)(void *context);
-typedef cbm_trace_watermark_t (*cbm_trace_read_row_fn)(const void *rows, int index);
-
-const char *mori_trace_cursor(const cbm_trace_params_t *params, const char *generation,
-                              const char *token, cbm_trace_next_edge_fn next_edge, void *edges,
-                              cbm_trace_pagination_t *state);
-const char *mori_trace_page_start(const cbm_trace_pagination_t *state, const cbm_trace_leg_t *out,
-                                  const cbm_trace_leg_t *in, cbm_trace_read_row_fn read,
-                                  cbm_trace_page_start_t *start);
-void mori_trace_page(const cbm_trace_pagination_t *state, const char *generation,
-                     const cbm_trace_leg_t *out, const cbm_trace_leg_t *in,
-                     cbm_trace_read_row_fn read, const cbm_trace_page_start_t *start, int budget,
-                     cbm_trace_page_t *page);
-
-/* Snippet inputs are borrowed until Rust returns a C-owned MCP result. */
-typedef struct {
-    const cbm_node_t *node;
-    const cbm_mcp_snippet_window_t *window;
-    cbm_store_t *store;
-    const char *display_path;
-    const char *generation;
-    const char *source;
-    const char *freshness;
-    const char *match_method;
-    const cbm_node_t *members;
-    const cbm_coverage_row_t *coverage;
-    char **caller_names;
-    char **callee_names;
-    int member_count;
-    int coverage_count;
-    int caller_count;
-    int callee_count;
-    int member_offset;
-    int member_limit;
-    int callers;
-    int callees;
-    bool content_verified;
-    bool source_drift;
-    bool json_format;
-} cbm_mcp_snippet_input_t;
-
+/* One end of a doc <-> code candidate. A sink borrows it during its call. */
 typedef struct {
     const cbm_node_t *node;
     double probability;
@@ -161,9 +78,6 @@ void cbm_mcp_snippet_visit_candidates(cbm_store_t *store, const cbm_node_t *node
                                       cbm_mcp_snippet_candidate_sink_fn emit, void *context);
 void cbm_mcp_visit_path_candidates(cbm_store_t *store, const char *project, const char *path,
                                    cbm_mcp_snippet_candidate_sink_fn emit, void *context);
-void cbm_mcp_snippet_free_tree(char *tree);
-char *mori_snippet_response(const cbm_mcp_snippet_input_t *input);
-char *mori_snippet_suggestions(const char *input, const cbm_node_t *nodes, int count);
 
 /* Compact table rendering retains the C emitter's escaping and column profiles. */
 void cbm_mcp_render_project_table(cbm_sb_t *sb, const cbm_mcp_project_record_t *records,
@@ -325,6 +239,7 @@ typedef void (*cbm_mcp_snippet_capture_test_hook_fn)(void *context, const char *
 void cbm_mcp_server_set_snippet_capture_test_hook(cbm_mcp_server_t *srv,
                                                   cbm_mcp_snippet_capture_test_hook_fn hook,
                                                   void *context);
+void cbm_mcp_run_snippet_capture_test_hook(cbm_mcp_server_t *srv, const char *rel_path);
 
 /* Runs before a cache-directory scan opens each project database, so a test
  * can cancel the request at an exact point of the scan (#2796). */
