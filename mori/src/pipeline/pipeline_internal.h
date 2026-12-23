@@ -1801,12 +1801,13 @@ typedef struct {
     int persist_failed;
     bool (*cancelled)(cbm_source_publish_t *);
     int (*finish_noop)(cbm_source_publish_t *);
-    bool (*relink)(cbm_source_publish_t *);
+    bool (*carry_links)(cbm_source_publish_t *);
     bool (*seal)(cbm_source_publish_t *);
     void (*before_publish)(cbm_source_publish_t *);
     bool (*source_matches)(cbm_source_publish_t *);
     bool (*claim_lease)(cbm_source_publish_t *);
     int (*commit)(cbm_source_publish_t *);
+    void (*link)(cbm_source_publish_t *);
 } cbm_source_publish_ops_t;
 
 int cbm_rust_source_publish(cbm_source_publish_t *run, const cbm_source_publish_ops_t *ops,

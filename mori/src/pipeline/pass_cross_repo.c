@@ -17,6 +17,7 @@
 #include "foundation/mem_core.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
+#include "foundation/platform.h"
 #include "foundation/str_util.h"
 
 #include <sqlite3/sqlite3.h>
@@ -45,6 +46,9 @@ enum {
     CR_ROUTE_PREFIX_LEN = 9, /* strlen("__route__") */
     CR_ANY_LEN = 3,          /* strlen("ANY") */
 };
+
+/* A wildcard skips a project whose folder is gone: nothing can update it. */
+static const char CR_SKIP_NO_ROOT[] = "root_missing";
 
 #define CR_MS_PER_SEC 1000.0
 #define CR_NS_PER_MS 1000000.0
@@ -119,6 +123,13 @@ static const char *cr_itoa(int v) {
     return cr_ibuf;
 }
 
+static double cr_elapsed_ms(const struct timespec *started) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return ((double)(now.tv_sec - started->tv_sec) * CR_MS_PER_SEC) +
+           ((double)(now.tv_nsec - started->tv_nsec) / CR_NS_PER_MS);
+}
+
 /* ── Helpers ─────────────────────────────────────────────────────── */
 
 static const char *cr_cache_dir(void) {
@@ -177,6 +188,7 @@ typedef enum {
     CR_PROJECT_USABLE = 0,
     CR_PROJECT_MISSING, /* no store, or the store is not exactly this project */
     CR_PROJECT_LEGACY,  /* exact project, but a pre-#768 schema (reindex required) */
+    CR_PROJECT_NO_ROOT, /* usable, but the project's folder is gone */
 } cr_project_state_t;
 
 /* Classify `project` as a cross-repo input: usable when its store holds
@@ -199,12 +211,21 @@ static cr_project_state_t cr_project_state(const char *project) {
                      "pre_768_schema_reindex_required");
         state = CR_PROJECT_LEGACY;
     }
+    cbm_project_t info = {0};
+    if (state == CR_PROJECT_USABLE &&
+        cbm_store_get_project(store, project, &info) == CBM_STORE_OK) {
+        if (info.root_path && info.root_path[0] && !cbm_is_dir(info.root_path)) {
+            state = CR_PROJECT_NO_ROOT;
+        }
+        cbm_project_free_fields(&info);
+    }
     cbm_store_close(store);
     return state;
 }
 
 static bool cr_project_exists(const char *project) {
-    return cr_project_state(project) == CR_PROJECT_USABLE;
+    cr_project_state_t state = cr_project_state(project);
+    return state == CR_PROJECT_USABLE || state == CR_PROJECT_NO_ROOT;
 }
 
 static cbm_store_t *cr_open_existing_project(const char *project, bool wait_for_lock) {
@@ -1737,6 +1758,7 @@ static bool cr_record_skip(cbm_cross_repo_result_t *result, const char *project,
     grown[result->skipped_count].project = name;
     grown[result->skipped_count].reason = reason;
     result->skipped_count++;
+    cbm_log_info("cross_repo.project_skipped", "project", project, "reason", reason);
     return true;
 }
 
@@ -1797,7 +1819,10 @@ static int collect_all_projects(char ***out, cr_run_context_t *ctx,
         }
         if (result) {
             cr_project_state_t state = cr_project_state(project);
-            if (state == CR_PROJECT_LEGACY && !cr_record_skip(result, project, "pre_768_schema")) {
+            const char *reason = state == CR_PROJECT_LEGACY    ? "pre_768_schema"
+                                 : state == CR_PROJECT_NO_ROOT ? CR_SKIP_NO_ROOT
+                                                               : NULL;
+            if (reason && !cr_record_skip(result, project, reason)) {
                 failed = true;
                 break;
             }
@@ -2332,6 +2357,21 @@ static bool cr_record_last_run(cbm_store_t *src_store, const char *project, cons
     return ok;
 }
 
+static bool cr_links_pending_key(const char *project, char *buf, size_t size) {
+    int written = snprintf(buf, size, "cross_repo_links_pending:%s", project);
+    return written > 0 && (size_t)written < size;
+}
+
+static bool cr_links_pending(cbm_store_t *store, const char *project) {
+    char key[CR_QN_BUF];
+    char *value = NULL;
+    bool pending = cr_links_pending_key(project, key, sizeof(key)) &&
+                   cbm_store_meta_get(store, key, &value) == CBM_STORE_OK &&
+                   strcmp(value, "1") == 0;
+    cbm_free(CBM_MEM_CLASS_STORE, value);
+    return pending;
+}
+
 bool cbm_cross_repo_add_status_json(struct yyjson_mut_doc *doc, struct yyjson_mut_val *parent,
                                     cbm_store_t *store, const char *project) {
     char key[CR_QN_BUF];
@@ -2360,7 +2400,8 @@ bool cbm_cross_repo_add_status_json(struct yyjson_mut_doc *doc, struct yyjson_mu
     /* "never_run" is the honest reading of an absent marker: no run with this
      * project as the source has completed its cleanup since the store was
      * (re)built. A target-side run still leaves its CROSS_* edges here. */
-    bool stale = incomplete || cr_has_stale_peers(store, project, complete);
+    bool stale = incomplete || cr_links_pending(store, project) ||
+                 cr_has_stale_peers(store, project, complete);
     const char *state = stale                             ? "stale"
                         : rc == CBM_STORE_NOT_FOUND       ? "never_run"
                         : yyjson_mut_obj_size(status) > 0 ? "ran"
@@ -2440,6 +2481,10 @@ static cr_run_status_t cr_match_project_pair(cbm_store_t *src_store, const char 
                                              cbm_store_t *tgt_store, const char *tgt,
                                              cr_run_context_t *run,
                                              cbm_cross_repo_result_t *result) {
+    /* The index supervisor ends a worker that logs nothing for too long. */
+    cbm_log_info("cross_repo.pair_start", "project", project, "target", tgt);
+    struct timespec started;
+    clock_gettime(CLOCK_MONOTONIC, &started);
     cr_run_status_t match_status =
         run->staging_store ? CR_RUN_OK
                            : cr_reconcile_reverse(src_store, project, tgt_store, tgt, run);
@@ -2488,7 +2533,19 @@ static cr_run_status_t cr_match_project_pair(cbm_store_t *src_store, const char 
                                                           "CROSS_TRPC_CALLS", true, run));
     }
 
+    cbm_log_info("cross_repo.pair_done", "target", tgt, "elapsed_ms",
+                 cr_itoa((int)cr_elapsed_ms(&started)));
     return match_status;
+}
+
+static bool cr_skipped_no_root(const cbm_cross_repo_result_t *result, const char *project) {
+    for (int i = 0; i < result->skipped_count; i++) {
+        if (result->skipped_projects[i].reason == CR_SKIP_NO_ROOT &&
+            strcmp(result->skipped_projects[i].project, project) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Wildcard enumeration only returns usable projects. Keep unavailable peers
@@ -2504,7 +2561,8 @@ static bool cr_record_unavailable_peers(yyjson_mut_doc *current, yyjson_doc *pre
         if (cr_cancel_requested(run)) {
             return false;
         }
-        if (!cbm_validate_project_name(target) || yyjson_mut_obj_get(observations, target)) {
+        if (!cbm_validate_project_name(target) || yyjson_mut_obj_get(observations, target) ||
+            cr_skipped_no_root(result, target)) {
             continue;
         }
         if (yyjson_mut_obj_size(observations) >= CR_MAX_PROJECTS ||
@@ -2519,10 +2577,65 @@ static bool cr_record_unavailable_peers(yyjson_mut_doc *current, yyjson_doc *pre
     return true;
 }
 
-/* The live generation owns the previous selection. The stage may be a new
- * database, or an incremental copy whose link rows need to be replaced. */
-int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, const char *project,
-                                const atomic_int *cancelled) {
+static int cr_sql_cancel(void *context) {
+    cr_run_context_t *run = context;
+    return cr_cancel_requested(run) ? 1 : 0;
+}
+
+static bool cr_set_links_pending(cbm_store_t *store, const char *project, bool pending) {
+    char key[CR_QN_BUF];
+    return cr_links_pending_key(project, key, sizeof(key)) &&
+           cbm_store_meta_put(store, key, pending ? "1" : "0") == CBM_STORE_OK;
+}
+
+/* Copy one store_meta value; an absent value is not an error. */
+static bool cr_copy_meta(cbm_store_t *from, cbm_store_t *to, const char *key) {
+    char *value = NULL;
+    int rc = cbm_store_meta_get(from, key, &value);
+    bool ok = rc == CBM_STORE_NOT_FOUND ||
+              (rc == CBM_STORE_OK && cbm_store_meta_put(to, key, value) == CBM_STORE_OK);
+    cbm_free(CBM_MEM_CLASS_STORE, value);
+    return ok;
+}
+
+/* Copy the CROSS_* edges whose two endpoints still exist in `to`. */
+static bool cr_copy_links(cbm_store_t *from, cbm_store_t *to, const char *project) {
+    sqlite3_stmt *read = NULL;
+    sqlite3_stmt *write = NULL;
+    bool ok =
+        sqlite3_prepare_v2(cbm_store_get_db(from),
+                           "SELECT s.qualified_name, t.qualified_name, e.type, e.properties "
+                           "FROM edges e JOIN nodes s ON s.id = e.source_id "
+                           "JOIN nodes t ON t.id = e.target_id WHERE e.project = ?1 AND e.type IN "
+                           "('CROSS_HTTP_CALLS', 'CROSS_ASYNC_CALLS', 'CROSS_CHANNEL', "
+                           "'CROSS_GRPC_CALLS', 'CROSS_GRAPHQL_CALLS', 'CROSS_TRPC_CALLS')",
+                           CBM_NOT_FOUND, &read, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(cbm_store_get_db(to),
+                           "INSERT OR IGNORE INTO edges "
+                           "(project, source_id, target_id, type, properties) "
+                           "SELECT ?5, s.id, t.id, ?3, ?4 FROM nodes s, nodes t "
+                           "WHERE s.project = ?5 AND s.qualified_name = ?1 "
+                           "AND t.project = ?5 AND t.qualified_name = ?2",
+                           CBM_NOT_FOUND, &write, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(read, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_text(write, CR_COL_4 + SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) ==
+            SQLITE_OK;
+    int rc = SQLITE_DONE;
+    while (ok && (rc = sqlite3_step(read)) == SQLITE_ROW) {
+        for (int i = 0; ok && i < CR_COL_4; i++) {
+            ok = sqlite3_bind_value(write, i + SKIP_ONE, sqlite3_column_value(read, i)) ==
+                 SQLITE_OK;
+        }
+        ok = ok && sqlite3_step(write) == SQLITE_DONE;
+        ok = sqlite3_reset(write) == SQLITE_OK && ok;
+    }
+    sqlite3_finalize(read);
+    sqlite3_finalize(write);
+    return ok && rc == SQLITE_DONE;
+}
+
+int cbm_cross_repo_carry_links(const char *live_path, const char *stage_path,
+                               const char *project) {
     cbm_store_t *previous = cbm_store_open_path_query(live_path);
     if (!previous) {
         /* Keep the normal recovery path for an unreadable serving index. */
@@ -2530,31 +2643,68 @@ int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, c
     }
     char **targets = NULL;
     int target_count = cr_read_targets(previous, project, &targets);
-    bool wildcard = target_count == 1 && strcmp(targets[0], "*") == 0;
-    yyjson_doc *previous_peers = wildcard ? cr_read_peers(previous, project) : NULL;
-    cbm_store_close(previous);
     if (target_count <= 0) {
+        cbm_store_close(previous);
         return target_count < 0 ? CBM_STORE_ERR : CBM_STORE_OK;
     }
-
+    char peers[CR_QN_BUF];
+    char last_run[CR_QN_BUF];
+    cr_run_context_t run = {0};
+    /* The stage is a new database, or a copy whose links predate its repair. */
     cbm_store_t *staging = cbm_store_open_path_existing(stage_path);
-    if (!staging) {
-        yyjson_doc_free(previous_peers);
-        free_project_list(targets, target_count);
-        return CBM_STORE_ERR;
+    bool ok = staging && cbm_store_begin(staging) == CBM_STORE_OK &&
+              delete_cross_edges(staging, project, &run) == CR_RUN_OK &&
+              cr_copy_links(previous, staging, project) &&
+              cr_peers_key(project, peers, sizeof(peers)) &&
+              cr_copy_meta(previous, staging, peers) &&
+              cr_status_key(project, last_run, sizeof(last_run)) &&
+              cr_copy_meta(previous, staging, last_run) &&
+              cr_record_targets(staging, project, (const char **)targets, target_count) &&
+              cr_set_links_pending(staging, project, true) &&
+              cbm_store_commit(staging) == CBM_STORE_OK;
+    cbm_store_close(staging);
+    cbm_store_close(previous);
+    free_project_list(targets, target_count);
+    return ok ? CBM_STORE_OK : CBM_STORE_ERR;
+}
+
+bool cbm_cross_repo_link_published(const char *db_path, const char *project,
+                                   const atomic_int *cancelled) {
+    /* A writable open moves the index to WAL, so look first. */
+    cbm_store_t *source = cbm_store_open_path_query(db_path);
+    bool settled = source && !cr_links_pending(source, project);
+    cbm_store_close(source);
+    if (settled) {
+        return true;
     }
-    cr_run_context_t run = {.cancelled = cancelled, .staging_store = staging};
+    source = cbm_store_open_path_existing(db_path);
+    if (!source) {
+        return false;
+    }
+    char **targets = NULL;
+    int target_count = cr_read_targets(source, project, &targets);
+    bool wildcard = target_count == 1 && strcmp(targets[0], "*") == 0;
+    yyjson_doc *previous_peers = wildcard ? cr_read_peers(source, project) : NULL;
+    cr_run_context_t run = {.cancelled = cancelled, .staging_store = source};
     cbm_cross_repo_result_t result = {0};
     char **resolved = NULL;
-    int count = wildcard
-                    ? collect_all_projects(&resolved, &run, &result)
-                    : collect_named_projects((const char **)targets, target_count, &resolved, &run);
+    int count = -1;
+    if (target_count > 0) {
+        count = wildcard ? collect_all_projects(&resolved, &run, &result)
+                         : collect_named_projects((const char **)targets, target_count, &resolved,
+                                                  &run);
+    }
     yyjson_mut_doc *peers = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *observations = peers ? yyjson_mut_obj(peers) : NULL;
     if (observations) {
         yyjson_mut_doc_set_root(peers, observations);
     }
-    bool ok = count >= 0 && observations && delete_cross_edges(staging, project, &run) == CR_RUN_OK;
+    sqlite3 *db = cbm_store_get_db(source);
+    bool began = count >= 0 && observations && cbm_store_begin(source) == CBM_STORE_OK;
+    if (began) {
+        sqlite3_progress_handler(db, CR_CANCEL_SQLITE_OPS, cr_sql_cancel, &run);
+    }
+    bool ok = began && delete_cross_edges(source, project, &run) == CR_RUN_OK;
     for (int i = 0; ok && i < count; i++) {
         const char *target = resolved[i];
         if (strcmp(target, project) == 0) {
@@ -2571,7 +2721,7 @@ int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, c
         cbm_store_read_scope_t *scope = NULL;
         ok = cbm_store_read_scope_open(provider, NULL, NULL, &scope) == CBM_STORE_OK &&
              cr_remember_peer(peers, target, provider) &&
-             cr_match_project_pair(staging, project, provider, target, &run, &result) == CR_RUN_OK;
+             cr_match_project_pair(source, project, provider, target, &run, &result) == CR_RUN_OK;
         ok = cbm_store_read_scope_close(scope) == CBM_STORE_OK && ok;
         cbm_store_close(provider);
         if (ok) {
@@ -2580,23 +2730,24 @@ int cbm_cross_repo_relink_stage(const char *live_path, const char *stage_path, c
     }
     result.no_targets = result.projects_scanned == 0;
     ok = ok && cr_record_unavailable_peers(peers, previous_peers, &run, &result, NULL) &&
-         !cr_cancel_requested(&run) &&
-         cr_record_targets(staging, project, (const char **)targets, target_count) &&
-         cr_save_peers(staging, project, peers) &&
-         cr_set_reverse_pending(staging, project, CR_REVERSE_PUBLISHED) &&
-         cr_record_last_run(staging, project, (const char **)targets, target_count, &result);
+         !cr_cancel_requested(&run) && cr_save_peers(source, project, peers) &&
+         cr_set_reverse_pending(source, project, CR_REVERSE_PUBLISHED) &&
+         cr_set_links_pending(source, project, false) &&
+         cr_record_last_run(source, project, (const char **)targets, target_count, &result);
+    if (began) {
+        sqlite3_progress_handler(db, 0, NULL, NULL);
+        ok = ok && cbm_store_commit(source) == CBM_STORE_OK;
+        if (!ok && !sqlite3_get_autocommit(db)) {
+            (void)cbm_store_rollback(source);
+        }
+    }
     yyjson_mut_doc_free(peers);
     yyjson_doc_free(previous_peers);
     cbm_cross_repo_result_free(&result);
-    cbm_store_close(staging);
+    cbm_store_close(source);
     free_project_list(resolved, count);
     free_project_list(targets, target_count);
-    return ok ? CBM_STORE_OK : CBM_STORE_ERR;
-}
-
-static int cr_sql_cancel(void *context) {
-    cr_run_context_t *run = context;
-    return cr_cancel_requested(run) ? 1 : 0;
+    return ok;
 }
 
 static bool cr_cancel_read(void *context) {
@@ -2934,10 +3085,7 @@ cbm_cross_repo_result_t cbm_cross_repo_match_cancellable(const char *project,
 
     free_project_list(resolved, resolved_count);
 
-    struct timespec t1;
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    result.elapsed_ms = ((double)(t1.tv_sec - t0.tv_sec) * CR_MS_PER_SEC) +
-                        ((double)(t1.tv_nsec - t0.tv_nsec) / CR_NS_PER_MS);
+    result.elapsed_ms = cr_elapsed_ms(&t0);
 
     if (result.cancelled) {
         cbm_log_info("cross_repo.cancelled", "project", project, "partial_results",

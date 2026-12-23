@@ -235,7 +235,10 @@ static char *handle_cross_repo_mode(cbm_mcp_server_t *srv, const char *repo_path
             yyjson_mut_val *item = yyjson_mut_obj(doc);
             yyjson_mut_obj_add_strcpy(doc, item, "name", result.skipped_projects[i].project);
             yyjson_mut_obj_add_str(doc, item, "reason", result.skipped_projects[i].reason);
-            yyjson_mut_obj_add_str(doc, item, "hint", "reindex this project");
+            yyjson_mut_obj_add_str(doc, item, "hint",
+                                   strcmp(result.skipped_projects[i].reason, "root_missing") == 0
+                                       ? "its folder is gone; remove the index with delete_project"
+                                       : "reindex this project");
             yyjson_mut_arr_append(skipped, item);
         }
         yyjson_mut_obj_add_val(doc, root, "skipped_projects", skipped);
