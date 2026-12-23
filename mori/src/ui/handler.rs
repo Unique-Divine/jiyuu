@@ -247,7 +247,7 @@ impl Responder {
         self.send(status, &body);
     }
 
-    fn send(&self, status: c_int, body: &[u8]) {
+    pub(super) fn send(&self, status: c_int, body: &[u8]) {
         // SAFETY: new() requires a live reply context and headers. The
         // transport consumes the body before this returns.
         unsafe {
