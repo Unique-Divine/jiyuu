@@ -91,9 +91,8 @@ SQLITE_LOADEXT_NEEDLES=(
 # both UI translation units and are independent of each other, so a refactor of
 # any single one cannot silently disarm the assertion:
 #   'Request Header Fields Too Large'  Rust transport status-text table
-#   '/api/ui-config', '/api/processes' http_server.c route dispatch
-#   'ps -eo …' / '[c]odebase-memory-mcp'  the popen() process enumerator's
-#                                     shell pipeline, both halves
+#   '/api/ui-config', '/api/processes' routes.rs table
+#   'pid,pcpu,rss,etime,comm'         the process list's ps arguments
 # Verified unique to src/ui/ across src/, vendored/ and internal/ — the only
 # other occurrences in the repo are tests/test_httpd.c and scripts/, neither of
 # which is ever linked into a release binary.
@@ -102,8 +101,7 @@ UI_HTTP_NEEDLES=(
     'Request Header Fields Too Large'
     '/api/ui-config'
     '/api/processes'
-    'ps -eo pid,pcpu,rss,etime,comm'
-    '[c]odebase-memory-mcp'
+    'pid,pcpu,rss,etime,comm'
 )
 
 # Canary: proves the needle scan can actually see this file's strings. Without

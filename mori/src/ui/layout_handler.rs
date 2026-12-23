@@ -10,7 +10,6 @@ use serde_json::value::RawValue;
 use crate::ui_handler::{
     HttpError, MAX_PROJECT_NAME, Query, QueryStore, Responder, cache_path,
 };
-use crate::ui_http_transport::Reply;
 use crate::ui_layout::{
     self as layout, EdgeJson, Layout, NodeJson, Raw, connection, read_rows,
     text, to_json,
@@ -298,26 +297,8 @@ fn scope_region(query: Query<'_>) -> Result<Option<usize>, HttpError> {
         .map_err(|_| HttpError(400, "invalid scope"))
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_layout_reply(
-    cache: *const c_char,
-    query: *const c_char,
-    reply_fn: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
-) {
-    // SAFETY: the dispatcher owns the headers and reply context, and lends the
-    // cache path and query as NUL-terminated strings, until this returns.
-    let (responder, cache, query) = unsafe {
-        (
-            Responder::new(reply_fn, context, headers, deadline_ms),
-            CStr::from_ptr(cache),
-            CStr::from_ptr(query),
-        )
-    };
+pub(super) fn serve(responder: &Responder, cache: &CStr, query: Query<'_>) {
     responder.run(LAYOUT_FAILED, || {
-        let cache = cache_path(cache).ok_or(LAYOUT_FAILED)?;
-        reply(cache, Query(query.to_bytes()))
+        reply(cache_path(cache).ok_or(LAYOUT_FAILED)?, query)
     });
 }

@@ -5,7 +5,7 @@
 
 mod api;
 mod flows;
-mod http;
+pub(crate) mod http;
 pub(crate) mod json;
 mod repository;
 

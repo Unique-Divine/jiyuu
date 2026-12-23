@@ -314,6 +314,10 @@ mod ui_handler;
 #[path = "ui/http_host.rs"]
 mod ui_http_host;
 
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/http_server_test.rs"]
+mod ui_http_server_test;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_transport.rs"]
 mod ui_http_transport;
@@ -1595,6 +1599,12 @@ mod python_imports;
 ))]
 #[path = "cli/hook_augment/mod.rs"]
 mod hook_augment;
+
+// After the modules with their own types for the MCP server, because rustc
+// reports the later of two differing declarations.
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/http_server.rs"]
+mod ui_http_server;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/tool_cli/mod.rs"]

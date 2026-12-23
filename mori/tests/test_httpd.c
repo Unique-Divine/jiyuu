@@ -2,12 +2,11 @@
  * test_httpd.c — Tests for the first-party graph-UI HTTP server.
  *
  * Two layers:
- *   1. Request framing and helper tests against the Rust transport and UI router
+ *   1. Request framing and helper tests against the Rust transport
  *      (no sockets): request-line parsing, strict CRLF, Content-Length
- *      edge cases, chunked rejection, NUL/percent-decode rules,
- *      query-param decoding, route pattern matching.
+ *      edge cases, chunked rejection, NUL rules.
  *   2. Live-socket integration tests against the full UI server
- *      (http_server.c) on an ephemeral port: routing, CORS policy,
+ *      (http_server.rs) on an ephemeral port: routing, CORS policy,
  *      RPC dispatch, transport limits, receive deadline, clean shutdown.
  */
 #include "../src/foundation/compat.h"
@@ -26,8 +25,6 @@
 #include "../src/ui/http_server.h"
 #include "test_framework.h"
 #include "test_helpers.h"
-#include "ui/http_query.h"
-#include "ui/http_routes.h"
 #include "ui/activity.h"
 #include "ui/atlas.h"
 #include "ui/layout3d.h"
@@ -386,107 +383,6 @@ TEST(httpd_parse_rejects_oversized_head) {
     int rc = mori_ui_http_parse_head_for_test(raw, big, &req, &body_off, &clen);
     free(raw);
     ASSERT_EQ(rc, 431);
-    PASS();
-}
-
-TEST(httpd_query_param_decode) {
-    char buf[64];
-    ASSERT_TRUE(cbm_ui_http_query_param("a=hello+world&b=%2Ffoo%2F", "a", buf, (int)sizeof(buf)));
-    ASSERT_STR_EQ(buf, "hello world");
-    ASSERT_TRUE(cbm_ui_http_query_param("a=hello+world&b=%2Ffoo%2F", "b", buf, (int)sizeof(buf)));
-    ASSERT_STR_EQ(buf, "/foo/");
-    /* uppercase + lowercase hex */
-    ASSERT_TRUE(cbm_ui_http_query_param("p=%2fTmp%2F", "p", buf, (int)sizeof(buf)));
-    ASSERT_STR_EQ(buf, "/Tmp/");
-    PASS();
-}
-
-TEST(httpd_query_param_edge_cases) {
-    char buf[8];
-    /* missing param */
-    ASSERT_FALSE(cbm_ui_http_query_param("a=1", "b", buf, (int)sizeof(buf)));
-    /* empty value (current server treats it as absent) */
-    ASSERT_FALSE(cbm_ui_http_query_param("a=&b=2", "a", buf, (int)sizeof(buf)));
-    /* value too large for buf */
-    ASSERT_FALSE(cbm_ui_http_query_param("a=123456789", "a", buf, (int)sizeof(buf)));
-    /* decoded NUL rejected */
-    char big[32];
-    ASSERT_FALSE(cbm_ui_http_query_param("a=x%00y", "a", big, (int)sizeof(big)));
-    /* name is a prefix of another name — must not match */
-    ASSERT_FALSE(cbm_ui_http_query_param("abc=1", "ab", buf, (int)sizeof(buf)));
-    /* truncated percent escape */
-    ASSERT_FALSE(cbm_ui_http_query_param("a=%2", "a", buf, (int)sizeof(buf)));
-    PASS();
-}
-
-TEST(httpd_path_match_matrix) {
-    ASSERT_EQ(cbm_ui_route_select("GET", "/", false), UI_ROUTE_HOME);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/x", false), UI_ROUTE_ASSET);
-    ASSERT_EQ(cbm_ui_route_select("POST", "/rpc", false), UI_ROUTE_RPC);
-    ASSERT_EQ(cbm_ui_route_select("POST", "/rpc2", false), UI_ROUTE_ASSET);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout", false), UI_ROUTE_LAYOUT);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout/legacy", false), UI_ROUTE_LAYOUT);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api/layout/legacy", true), UI_ROUTE_ASSET);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/assets/index-abc.js", false), UI_ROUTE_ASSET);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api/browse", false), UI_ROUTE_BROWSE);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api%2Fbrowse", false), UI_ROUTE_ASSET);
-    ASSERT_EQ(cbm_ui_route_select("GET", "/api%2fbrowse", false), UI_ROUTE_ASSET);
-    PASS();
-}
-
-TEST(httpd_route_table_matches_in_both_modes) {
-    static const struct {
-        const char *method;
-        const char *path;
-        cbm_ui_route_t daemon;
-        cbm_ui_route_t standalone;
-    } cases[] = {
-        {"GET", "/", UI_ROUTE_HOME, UI_ROUTE_HOME},
-        {"POST", "/", UI_ROUTE_HOME, UI_ROUTE_NOT_FOUND},
-        {"OPTIONS", "/api/index", UI_ROUTE_PREFLIGHT, UI_ROUTE_PREFLIGHT},
-        {"POST", "/rpc", UI_ROUTE_RPC, UI_ROUTE_RPC},
-        {"POST", "/rpc/", UI_ROUTE_ASSET, UI_ROUTE_NOT_FOUND},
-        {"POST", "/api/index", UI_ROUTE_INDEX, UI_ROUTE_NOT_FOUND},
-        {"GET", "/api/index-status", UI_ROUTE_INDEX_STATUS, UI_ROUTE_INDEX_STATUS},
-        {"POST", "/api/adr", UI_ROUTE_ADR_SAVE, UI_ROUTE_NOT_FOUND},
-        {"GET", "/api/adr", UI_ROUTE_ADR_GET, UI_ROUTE_ADR_GET},
-        {"DELETE", "/api/project-health", UI_ROUTE_DELETE_PROJECT, UI_ROUTE_NOT_FOUND},
-        {"GET", "/api/project-health", UI_ROUTE_PROJECT_HEALTH, UI_ROUTE_PROJECT_HEALTH},
-        {"GET", "/api/config", UI_ROUTE_CONFIG, UI_ROUTE_ASSET},
-        {"POST", "/api/config", UI_ROUTE_CONFIG, UI_ROUTE_NOT_FOUND},
-        {"GET", "/api/ui-config", UI_ROUTE_UI_CONFIG, UI_ROUTE_ASSET},
-        {"GET", "/api/logs", UI_ROUTE_LOGS, UI_ROUTE_ASSET},
-        {"POST", "/api/ui-log", UI_ROUTE_UI_LOG_POST, UI_ROUTE_NOT_FOUND},
-        {"POST", "/api/agent-events", UI_ROUTE_AGENT_EVENTS, UI_ROUTE_NOT_FOUND},
-        {"GET", "/__cbm/ui-readiness", UI_ROUTE_READINESS, UI_ROUTE_ASSET},
-        {"GET", "/api/impact-analysis", UI_ROUTE_IMPACT_ANALYSIS, UI_ROUTE_IMPACT_ANALYSIS},
-        {"GET", "/api/impact-analysis/", UI_ROUTE_IMPACT, UI_ROUTE_ASSET},
-        {"GET", "/api/symbol-history/old", UI_ROUTE_SYMBOL_HISTORY, UI_ROUTE_ASSET},
-        {"GET", "/api/tree/legacy", UI_ROUTE_TREE, UI_ROUTE_ASSET},
-        {"GET", "/api%2Ftree", UI_ROUTE_ASSET, UI_ROUTE_ASSET},
-        {"GET", "/api/xrepo/summary", UI_ROUTE_XREPO_SUMMARY, UI_ROUTE_XREPO_SUMMARY},
-        {"GET", "/api/xrepo/links", UI_ROUTE_XREPO_LINKS, UI_ROUTE_XREPO_LINKS},
-        {"GET", "/api/xrepo/summary/", UI_ROUTE_ASSET, UI_ROUTE_ASSET},
-        {"GET", "/api/xrepo/links/legacy", UI_ROUTE_ASSET, UI_ROUTE_ASSET},
-        {"HEAD", "/api/xrepo/summary", UI_ROUTE_ASSET, UI_ROUTE_NOT_FOUND},
-        {"POST", "/api/xrepo/links", UI_ROUTE_ASSET, UI_ROUTE_NOT_FOUND},
-        {"DELETE", "/api/xrepo/links", UI_ROUTE_ASSET, UI_ROUTE_NOT_FOUND},
-        {"OPTIONS", "/api/xrepo/links", UI_ROUTE_PREFLIGHT, UI_ROUTE_PREFLIGHT},
-        {"GET", "/api/tree", UI_ROUTE_TREE, UI_ROUTE_TREE},
-        {"GET", "/api/flow", UI_ROUTE_FLOW, UI_ROUTE_FLOW},
-        {"GET", "/api/flows", UI_ROUTE_FLOWS, UI_ROUTE_FLOWS},
-        {"GET", "/api/flows/legacy", UI_ROUTE_FLOWS, UI_ROUTE_ASSET},
-        {"GET", "/missing", UI_ROUTE_ASSET, UI_ROUTE_ASSET},
-        {"HEAD", "/assets/graph.js", UI_ROUTE_ASSET, UI_ROUTE_NOT_FOUND},
-    };
-
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        if (cbm_ui_route_select(cases[i].method, cases[i].path, false) != cases[i].daemon ||
-            cbm_ui_route_select(cases[i].method, cases[i].path, true) != cases[i].standalone) {
-            fprintf(stderr, "route mismatch for %s %s\n", cases[i].method, cases[i].path);
-            FAIL("UI route mismatch");
-        }
-    }
     PASS();
 }
 
@@ -2635,40 +2531,6 @@ TEST(ui_log_rotates_at_configured_size) {
     PASS();
 }
 
-/* The UI connections have a fixed allowlist: one optional local inference service and the
- * model host plus its verified download CDN. Browser consent controls model
- * downloads; script sources remain local, with no unrestricted CDN or eval
- * allowance. */
-TEST(ui_csp_connect_src_has_explicit_download_hosts) {
-    const char *csp = CBM_UI_CSP_VALUE;
-    ASSERT_NOT_NULL(strstr(csp, "connect-src 'self' http://127.0.0.1:4141 "
-                                "https://huggingface.co https://us.aws.cdn.hf.co;"));
-    ASSERT_NOT_NULL(strstr(csp, "script-src 'self' 'wasm-unsafe-eval';"));
-    ASSERT_NOT_NULL(strstr(csp, "worker-src 'self' blob:;"));
-    ASSERT_TRUE(strstr(csp, "*") == NULL);
-    ASSERT_TRUE(strstr(csp, "'unsafe-eval'") == NULL);
-    ASSERT_TRUE(strstr(csp, "ws://") == NULL);
-    ASSERT_TRUE(strstr(csp, "wss://") == NULL);
-    int hosts = 0;
-    const char *p = csp;
-    while ((p = strstr(p, "http://")) != NULL) {
-        ASSERT_TRUE(strncmp(p, "http://127.0.0.1:4141", 21) == 0);
-        hosts++;
-        p += 7;
-    }
-    ASSERT_EQ(hosts, 1);
-    int secure_hosts = 0;
-    p = csp;
-    while ((p = strstr(p, "https://")) != NULL) {
-        secure_hosts++;
-        p += 8;
-    }
-    ASSERT_EQ(secure_hosts, 2);
-    ASSERT_NOT_NULL(strstr(csp, "frame-ancestors 'none'"));
-    ASSERT_NOT_NULL(strstr(csp, "object-src 'none'"));
-    PASS();
-}
-
 /* ── POST /api/index carries the resolved root ────────────────── */
 
 /* The route resolves the request's root_path, runs the workspace check on the
@@ -4128,67 +3990,6 @@ TEST(ui_server_stop_interrupts_partial_request_within_one_second) {
     PASS();
 }
 
-/* ── /api/repo-info git-remote URL helpers (distilled from PR #789) ── */
-
-/* The web base must always be https (deep-links can't be downgraded) and must
- * never carry embedded credentials, across scp / ssh / https remote shapes. */
-TEST(repo_info_web_base_normalizes_to_https) {
-    struct {
-        const char *in;
-        const char *want;
-    } cases[] = {
-        {"git@github.com:org/repo.git", "https://github.com/org/repo"},
-        {"git@github.com:org/repo", "https://github.com/org/repo"},
-        {"https://github.com/org/repo.git", "https://github.com/org/repo"},
-        {"ssh://git@github.com/org/repo.git", "https://github.com/org/repo"},
-        {"https://user:token@github.com/org/repo.git", "https://github.com/org/repo"},
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        char *got = cbm_ui_git_web_base(cases[i].in);
-        ASSERT_NOT_NULL(got);
-        ASSERT_STR_EQ(got, cases[i].want);
-        /* Never leak credentials into the web base. */
-        ASSERT_NULL(strstr(got, "token"));
-        ASSERT_NULL(strstr(got, "@"));
-        cbm_free(CBM_MEM_CLASS_OTHER, got);
-    }
-    /* Unrecognized shapes yield NULL, not a bogus link. */
-    ASSERT_NULL(cbm_ui_git_web_base(""));
-    ASSERT_NULL(cbm_ui_git_web_base("not-a-url"));
-    PASS();
-}
-
-/* The remote_url field echoed to the client must have any user:pass@ stripped. */
-TEST(repo_info_strips_credentials_from_remote) {
-    char *safe = cbm_ui_git_strip_credentials("https://alice:s3cr3t@github.com/org/repo.git");
-    ASSERT_NOT_NULL(safe);
-    ASSERT_STR_EQ(safe, "https://github.com/org/repo.git");
-    ASSERT_NULL(strstr(safe, "s3cr3t"));
-    ASSERT_NULL(strstr(safe, "alice"));
-    free(safe);
-
-    /* Credential-free URLs pass through unchanged. */
-    char *plain = cbm_ui_git_strip_credentials("https://github.com/org/repo.git");
-    ASSERT_NOT_NULL(plain);
-    ASSERT_STR_EQ(plain, "https://github.com/org/repo.git");
-    free(plain);
-
-    /* An '@' in the path (not the authority) must not be treated as creds. */
-    char *pathat = cbm_ui_git_strip_credentials("https://github.com/org/repo/@scope");
-    ASSERT_NOT_NULL(pathat);
-    ASSERT_STR_EQ(pathat, "https://github.com/org/repo/@scope");
-    free(pathat);
-
-    /* scp-style carries no secret and is left intact. */
-    char *scp = cbm_ui_git_strip_credentials("git@github.com:org/repo.git");
-    ASSERT_NOT_NULL(scp);
-    ASSERT_STR_EQ(scp, "git@github.com:org/repo.git");
-    free(scp);
-
-    ASSERT_NULL(cbm_ui_git_strip_credentials(NULL));
-    PASS();
-}
-
 /* ── #798 follow-up: full UI-mode hang repro (live sockets) ───── */
 
 /* Like th_http but arms a client-side receive-timeout watchdog. If the
@@ -4902,14 +4703,8 @@ SUITE(httpd) {
     RUN_TEST(httpd_parse_incomplete_head_needs_more);
     RUN_TEST(httpd_parse_rejects_missing_version);
     RUN_TEST(httpd_parse_rejects_oversized_head);
-    RUN_TEST(httpd_query_param_decode);
-    RUN_TEST(httpd_query_param_edge_cases);
-    RUN_TEST(httpd_path_match_matrix);
-    RUN_TEST(httpd_route_table_matches_in_both_modes);
     RUN_TEST(httpd_resolves_bare_binary_path_from_path);
     RUN_TEST(httpd_deleted_self_spawn_path_follows_platform_ruling);
-    RUN_TEST(repo_info_web_base_normalizes_to_https);
-    RUN_TEST(repo_info_strips_credentials_from_remote);
 
     /* Transport */
     RUN_TEST(httpd_listen_ephemeral_port);
@@ -4924,7 +4719,6 @@ SUITE(httpd) {
     RUN_TEST(ui_server_process_measurements_declare_platform_semantics);
     RUN_TEST(ui_server_routes_indexing_through_joinable_daemon_executor);
     RUN_TEST(ui_server_free_never_joins_active_index_worker);
-    RUN_TEST(ui_csp_connect_src_has_explicit_download_hosts);
     RUN_TEST(activity_preserves_severity_and_reports_interrupted_reads);
     RUN_TEST(activity_reply_memory_core_ownership);
     RUN_TEST(activity_pruned_start_events_do_not_resurrect_on_retry);
