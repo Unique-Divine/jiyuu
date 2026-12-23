@@ -1,7 +1,7 @@
 //! Read-only cross-repo views for Repo Galaxy.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, OsString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsString, c_char};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -13,7 +13,6 @@ use crate::ui_handler::{
     CANNOT_OPEN_STORE, HttpError, MAX_PROJECT_NAME, PROJECT_NOT_FOUND, Query,
     QueryStore, Responder, cache_path, decode, valid_project,
 };
-use crate::ui_http_transport::Reply;
 
 const MAX_PROJECTS: usize = 512;
 const MAX_ENTRIES: usize = 20_000;
@@ -427,37 +426,22 @@ fn links_json(cache: &Path, query: Query<'_>) -> Result<Vec<u8>, HttpError> {
     serde_json::to_vec(&result).map_err(|_| LINKS_ERROR)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_xrepo_reply(
-    cache: *const c_char,
-    query: *const c_char,
-    reply: Reply,
-    context: *mut c_void,
-    headers: *const c_char,
-    deadline_ms: c_int,
+/// Serve the links that `query` selects, or without a query the summary.
+pub(super) fn serve(
+    responder: &Responder,
+    cache: &CStr,
+    query: Option<Query<'_>>,
 ) {
-    let is_summary = query.is_null();
-    let on_panic = if is_summary { CACHE_ERROR } else { LINKS_ERROR };
-    // SAFETY: the dispatcher owns the headers and reply context until this
-    // returns.
-    let responder =
-        unsafe { Responder::new(reply, context, headers, deadline_ms) };
-    responder.run(on_panic, || {
-        // SAFETY: the dispatcher supplies the cache and, for the links route,
-        // the query as live NUL-terminated strings through this call.
-        let cache = cache_path(unsafe { CStr::from_ptr(cache) });
-        if is_summary {
-            cache
-                .ok_or(CACHE_ERROR)
-                .and_then(summary)
-                .and_then(|summary| {
-                    serde_json::to_vec(&summary).map_err(|_| CACHE_ERROR)
-                })
-        } else {
-            let query = unsafe { CStr::from_ptr(query) };
-            cache
-                .ok_or(LINKS_ERROR)
-                .and_then(|cache| links_json(cache, Query(query.to_bytes())))
+    let failed = if query.is_some() {
+        LINKS_ERROR
+    } else {
+        CACHE_ERROR
+    };
+    responder.run(failed, || {
+        let cache = cache_path(cache).ok_or(failed)?;
+        match query {
+            Some(query) => links_json(cache, query),
+            None => serde_json::to_vec(&summary(cache)?).map_err(|_| failed),
         }
     });
 }

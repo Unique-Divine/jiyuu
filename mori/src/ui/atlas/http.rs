@@ -455,7 +455,7 @@ fn route_reply(
 
 /// Serve one graph query route, named as the dispatcher names it.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ui_atlas_reply(
+pub(crate) unsafe extern "C" fn mori_ui_atlas_reply(
     route: *const c_char,
     cache: *const c_char,
     query: *const c_char,

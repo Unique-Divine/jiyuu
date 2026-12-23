@@ -193,7 +193,7 @@ covered by `scripts/vendored-checksums.txt`.
 The Graph UI uses Tokio and socket2 for networking. Mori implements HTTP/1
 framing in `src/ui/http_request.rs` and
 `src/ui/http_transport.rs`. Its route handlers live in
-`src/ui/http_server.c`.
+`src/ui/http_server.rs`.
 
 ## Embedded Model Data
 
