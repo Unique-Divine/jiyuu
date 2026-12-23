@@ -1464,6 +1464,9 @@ mod project_tools_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/request.rs"]
 mod request;
+#[cfg(all(feature = "c-backend", unix, test))]
+#[path = "mcp/search_code_recorded_test.rs"]
+mod search_code_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/settings/mod.rs"]
 mod settings;
