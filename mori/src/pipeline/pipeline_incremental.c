@@ -5200,6 +5200,10 @@ static bool closure_build_purge_paths(void *data) {
         for (const char *at = strchr(rel, '/'); at; at = strchr(at + SKIP_ONE, '/')) {
             size_t len = (size_t)(at - rel);
             bool used = false;
+            for (int j = run->changed_count + run->deleted_count; j < run->purge_count; j++) {
+                const char *folder = run->purge_paths[j]; /* already listed */
+                used = used || (strncmp(folder, rel, len) == 0 && !folder[len]);
+            }
             for (int j = 0; j < run->file_count && !used; j++) {
                 const char *other = run->files[j].rel_path;
                 used = strncmp(other, rel, len) == 0 && other[len] == '/';
@@ -5968,7 +5972,7 @@ typedef struct {
 
 static int closure_patch_record(void *data, char step) {
     closure_patch_trace_t *trace = data;
-    if (trace->count == 11) {
+    if (trace->count == 12) {
         trace->trace[0] = '!';
         return CBM_NOT_FOUND;
     }
@@ -5995,7 +5999,7 @@ TRACE_PATCH(complexity, 'C')
 TRACE_PATCH(importance, 'S')
 #undef TRACE_PATCH
 
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]) {
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[13]) {
     static const closure_patch_ops_t ops = {
         .image_guard = trace_patch_image_guard,
         .doc_merge = trace_patch_doc_merge,
@@ -6010,7 +6014,7 @@ bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trac
         .complexity = trace_patch_complexity,
         .importance = trace_patch_importance,
     };
-    memset(trace, 0, 12);
+    memset(trace, 0, 13);
     closure_patch_trace_t run = {.fault = fault, .status = status, .trace = trace};
     return mori_closure_patch(&run, &ops);
 }

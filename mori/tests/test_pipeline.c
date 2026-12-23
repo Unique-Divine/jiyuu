@@ -1429,10 +1429,10 @@ TEST(pipeline_adr_written_during_reindex_survives) {
 
     /* Force a full reindex, writing the ADR from the publication hook. */
     for (int i = 0; i < 4; i++) {
-        snprintf(path, sizeof(path), "%s/extra%d.py", tmp, i);
+        snprintf(path, sizeof(path), "%s/Extra%d.java", tmp, i);
         f = fopen(path, "w");
         ASSERT_NOT_NULL(f);
-        fprintf(f, "def g%d():\n    return %d\n", i, i);
+        fprintf(f, "class Extra%d {}\n", i);
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
@@ -1498,10 +1498,10 @@ TEST(pipeline_adr_migrate_failure_preserves_generation) {
 
     /* Force a full reindex; migrate-before-delete must fail closed. */
     for (int i = 0; i < 4; i++) {
-        snprintf(path, sizeof(path), "%s/extra%d.py", tmp, i);
+        snprintf(path, sizeof(path), "%s/Extra%d.java", tmp, i);
         f = fopen(path, "w");
         ASSERT_NOT_NULL(f);
-        fprintf(f, "def g%d():\n    return %d\n", i, i);
+        fprintf(f, "class Extra%d {}\n", i);
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
@@ -4921,10 +4921,7 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
  * behind -- a full index never makes one without a SPAWNS edge. One script
  * (pass_shell.c) and one Python call (pass_spawns.c) start programs; the
  * program a kept script starts stays.
- * - otherwise in two steps: the script alone goes through closure repair,
- *   then the Python file, whose deletion the Python namespace admission
- *   declines (a deleted module's names leave its importers' namespaces), so
- *   it takes the full route.
+ * - in two steps, each a closure repair: the script, then the Python file.
  * Returns the Process count after the last deletion, or -1. *route: the route
  * of the first (or only) step; *after_script and *python_route: the count and
  * the route after the script-only step and the Python step (two-step mode). */
@@ -4963,7 +4960,7 @@ TEST(incremental_deleted_spawner_drops_its_process) {
     int left = incremental_spawner_delete(&route, &after_script, &python_route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(after_script, 2); /* tool-a gone; tool-b and tool-c stay */
-    ASSERT_EQ(python_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(python_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(left, 1);
     PASS();
 }
@@ -8047,7 +8044,7 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         {.rel_path = "changed.ts", .surface_sha = "old", .defs_json = changed_defs},
         {.rel_path = "deleted.ts", .surface_sha = "old", .defs_json = deleted_defs},
         {.rel_path = "sticky.ts", .surface_sha = "old", .defs_json = scope_old},
-        {.rel_path = "added.ts", .surface_sha = "old", .defs_json = keep},
+        {.rel_path = "Added.java", .surface_sha = "old", .defs_json = keep},
         {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
         {.rel_path = "scope.ts", .surface_sha = "old", .defs_json = scope_old},
         {.rel_path = "missing-fresh.ts", .surface_sha = "old", .defs_json = keep},
@@ -8056,14 +8053,14 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
         {.rel_path = "body.ts", .surface_sha = "new", .defs_json = added_defs},
         {.rel_path = "changed.ts", .surface_sha = "new", .defs_json = keep},
-        {.rel_path = "added.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "Added.java", .surface_sha = "new", .defs_json = added_defs},
         {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
         {.rel_path = "scope.ts", .surface_sha = "new", .defs_json = scope_new},
         {.rel_path = "missing-stored.ts", .surface_sha = "new", .defs_json = keep},
     };
     /* Path storage is distinct from the equally spelled row keys. */
     char body[] = "body.ts", changed[] = "changed.ts", deleted[] = "deleted.ts";
-    char sticky[] = "sticky.ts", added[] = "added.ts", invalid[] = "metadata.py";
+    char sticky[] = "sticky.ts", added[] = "Added.java", invalid[] = "metadata.py";
     char scope[] = "scope.ts", missing_stored[] = "missing-stored.ts";
     char missing_fresh[] = "missing-fresh.ts", missing_deleted[] = "missing-deleted.ts";
     struct {
@@ -8479,7 +8476,7 @@ TEST(pipeline_closure_repair_added_name_declines_to_full) {
     PASS();
 }
 
-TEST(pipeline_closure_repair_new_file_declines_to_full) {
+TEST(pipeline_closure_repair_new_file_repairs) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_newfile_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -8498,7 +8495,7 @@ TEST(pipeline_closure_repair_new_file_declines_to_full) {
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(incr);
     th_rmtree(tmp);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     PASS();
 }
 
@@ -10039,7 +10036,7 @@ TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
 
     ASSERT_EQ(retry_rc, 0);
     ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRGCS");
+    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRGVCS");
     ASSERT_EQ(retry.patch_rc, 0);
     ASSERT_EQ(retry.helper_after, 2);
     ASSERT_EQ(retry.refs_after, 1);
@@ -12958,7 +12955,7 @@ TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
     ASSERT_EQ(raced_late, 0);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
-    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(retry_stable, 0);
     ASSERT_EQ(retry_extracted, 1);
     ASSERT_EQ(retry_late, 1);
@@ -25360,7 +25357,7 @@ TEST(pipeline_python_namespace_admission_deleted_and_empty) {
     }
     for (int i = 0; i < 2; i++) {
         ASSERT_TRUE(setups[i] && removed[i] && healthy[i] && absent[i] && cleaned[i]);
-        ASSERT_EQ(routes[i], CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        ASSERT_EQ(routes[i], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     }
     PASS();
 }
@@ -39100,7 +39097,7 @@ TEST(pipeline_doc_candidates_fast_on_incremental) {
     snprintf(db, sizeof(db), "%s/fast.db", dbdir);
 
     doc_mode_run_t first = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, -1);
-    write_temp_file(tmp, "new.go", "package main\nfunc Unrelated() {}\n");
+    write_temp_file(tmp, "New.java", "class New {}\n"); /* no repair for Java */
     doc_mode_run_t rebuilt = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, 1);
     cbm_incremental_route_t rebuild_route = cbm_pipeline_incremental_test_last_route();
 
@@ -40999,7 +40996,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_root_path_refreshed_across_directories);
     RUN_TEST(pipeline_closure_repair_removed_def_drops_dependent_edge);
     RUN_TEST(pipeline_closure_repair_added_name_declines_to_full);
-    RUN_TEST(pipeline_closure_repair_new_file_declines_to_full);
+    RUN_TEST(pipeline_closure_repair_new_file_repairs);
     RUN_TEST(incremental_stem_mark_deletion_rebuilds);
     RUN_TEST(incremental_env_join_repair_keeps_unchanged_pairs);
     RUN_TEST(pipeline_closure_repair_budget_declines_to_full);
