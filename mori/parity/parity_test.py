@@ -268,6 +268,19 @@ class ParityTest(unittest.TestCase):
         self.assertEqual(report.get("graphql_modes_requested"), requested)
         self.assertEqual("GraphQL modes requested:" in errors.getvalue(), requested is not None)
 
+  def test_ci_keeps_work_tokens_out_of_fixture_project_names(self) -> None:
+    # The release splits bEgVVu at the capital E, masking fx-lib's parameter b.
+    work = os.path.join(self.tmp, "mori-pr-replay.bEgVVu", "w")
+    with (patch.object(parity.fixtures, "write_all", return_value=[]) as write,
+          patch.object(parity, "run", return_value=0)):
+      self.assertEqual(parity.main([
+        "ci", "--work", work, "--rt-prefix", work + "-rt", "--scratch-root", self.tmp,
+      ]), 0)
+    base = Path(write.call_args.args[0])
+    self.assertEqual(base.parent, Path(self.tmp).resolve())
+    self.assertRegex(base.name, r"^mori-fixtures-[0-9a-f]+$")
+    self.assertFalse(base.exists())
+
   def test_ci_reports_only_work_that_survives_cleanup(self) -> None:
     reports: list[str] = []
 
