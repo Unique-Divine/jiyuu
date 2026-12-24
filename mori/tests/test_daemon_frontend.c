@@ -36,7 +36,7 @@ enum {
     FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS = 30000,
     FRONTEND_EOF_TEST_CATASTROPHIC_TIMEOUT_S = 90,
     /* Recovery can spend most of the generic guard restarting an instrumented
-     * daemon before the clean-EOF case enters its deliberate 15s drain. */
+     * daemon before the clean-EOF case enters its deliberate drain. */
     FRONTEND_RECOVERY_TEST_CATASTROPHIC_TIMEOUT_S = 120,
     FRONTEND_BACKPRESSURE_MESSAGE_BYTES = 2 * 1024 * 1024,
     FRONTEND_BACKPRESSURE_FRONTEND_TIMEOUT_S = 90,
@@ -47,10 +47,6 @@ enum {
      * regression black-box: it must remain valid if the exact capacity changes
      * while still proving that overload cannot hide an already-pending EOF. */
     FRONTEND_EOF_TEST_OVERFLOW_MESSAGES = 32,
-    /* Hold replacement context past the production frontend's 15 second
-     * no-progress EOF
-       drain so shutdown deterministically overlaps recovery. */
-    FRONTEND_RECOVERY_EOF_RELEASE_MS = 16000,
     /* Startup budget of the recovery bootstrap. It differs from the connect
      * budget (FRONTEND_EOF_TEST_REQUEST_TIMEOUT_MS) so the recovery tests can
      * tell which one the session replay waited on, and it is the larger one,
@@ -318,7 +314,13 @@ static void *frontend_recovery_writer(void *opaque) {
     if (writer->recovery_mode == FRONTEND_RECOVERY_CLEAN_EOF) {
         ok = close(writer->fd) == 0 && ok;
         writer->fd = -1;
-        cbm_usleep(FRONTEND_RECOVERY_EOF_RELEASE_MS * 1000U);
+        /* Hold replacement context past the EOF drain so shutdown overlaps recovery. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        uint32_t drain_ms = cbm_daemon_frontend_test_eof_drain_ms();
+#else
+        uint32_t drain_ms = 15000;
+#endif
+        cbm_usleep((drain_ms + 1000U) * 1000U);
         atomic_store_explicit(&writer->application->release_first_request, true,
                               memory_order_release);
     }
