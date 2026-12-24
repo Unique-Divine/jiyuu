@@ -40,14 +40,17 @@ with-c-reference +COMMAND:
   "$@"
 
 # Check the Rust-linked binary against the pinned C reference after installing grammars (MORI_MAKE_JOBS defaults to 4).
-check-linked:
-  cargo clippy --locked --all-targets --features c-backend -- -D warnings
+check-linked: lint-linked
   just with-c-reference cargo test --locked --all-targets --features c-backend
   just check-home
 
 # Migration cases need a private account-wide socket directory.
 check-home:
   python3 ../scripts/test_home.py "${CARGO_TARGET_DIR:-../../target}/debug/mori" --auto
+
+# Lint every linked target. CI runs this as its own shard.
+lint-linked:
+  cargo clippy --locked --all-targets --features c-backend -- -D warnings
 
 # CI shard for every linked target except the GraphQL integration binary.
 [positional-arguments]
@@ -59,7 +62,6 @@ check-linked-rest runner="cargo":
     nextest) command=(cargo nextest run --config-file nextest.toml --profile mori-ci) ;;
     *) echo "Expected cargo or nextest" >&2; exit 2 ;;
   esac
-  cargo clippy --locked --all-targets --features c-backend -- -D warnings
   tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
     .packages[] | select(.name == "jiyuu-mori") | .targets[] |
     select(.kind == ["test"] and .name != "graphql_relink") | .name
