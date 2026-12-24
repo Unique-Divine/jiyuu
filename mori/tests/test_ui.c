@@ -1156,7 +1156,6 @@ TEST(layout_coincident_nodes_bounded) {
 
 /* ── Pinned layout output ─────────────────────────────────────── */
 
-#if defined(__x86_64__) && defined(__GLIBC__)
 /* A repeatable graph with every label, flag and edge type the layout reads. */
 static cbm_store_t *layout_pin_fixture(int count) {
     static const char *labels[] = {
@@ -1234,27 +1233,23 @@ static bool layout_pin_matches(const char *what, int count, const char *json,
     fprintf(stderr, "%s of %d nodes: got \"%s\"\n", what, count, hex);
     return false;
 }
-#endif
 
-/* SHA-256 of each JSON document as the C layout engine wrote it. Every float,
- * tie break and escape is in there. Other platforms may round libm results or
- * fuse multiply-adds differently. */
+/* SHA-256 of each JSON document. Every float, tie break and escape is in
+ * there. The layout takes sin, cos and acos from the libm crate, so the bytes
+ * are the same on every platform and C library. */
 TEST(layout_output_bytes_are_pinned) {
-#if !defined(__x86_64__) || !defined(__GLIBC__)
-    SKIP_PLATFORM("the recorded bytes are from x86-64 glibc");
-#else
     static const struct {
         int count;
         const char *layout, *regions, *scoped;
     } pins[] = {
         {12, "b0f0b07103dcd5b4036d2339c072c212a6f902dde44f6f9fb2810b4c2af3ba4f",
-         "3a364e3510d4b98015d4991ba21f329c099939ce886a43226182a08272e1f73e",
+         "3b09270a2c97fb0a85eb76128dd9d957c5beb5f34700d52eb6d7971cd8f1f25a",
          "de27b342af66d2fa13ef3e42d897e986ae4f21af41746702bd12d1e12ebb7aa8"},
-        {300, "c2f79884f7a19e7a8d2b2bd95b4f6c602a826152013323b9643ce2af03ed93bf",
-         "a56037fc496c0f148608dd1dfed1a2d7c45da97199fb2642026d756277897ef5",
+        {300, "43f0e0f267168cbe11a575ddddc4ef68f25b6079e1e4e2fb1b3bdbedb14f4f04",
+         "a395eeee25c45dc6ba0ebe3adde18188346809a398c7b5c8ea3f606debdd4aec",
          "fdcedb01212a35305f3867b7911b34d061780ae9361f1d52c21b38655d6a7a1c"},
-        {2500, "e56de760e7b98c7e8ce90b7c8cc5dd2f6a401011c092ccf185ba35efe1c6b303",
-         "6c1aa248cd969951d22ec319c74a6b37655c2b6cda4a174e12b5a7507c712a3a",
+        {2500, "6e7bd1d1bef5be81b296e5b1cc6d376e6d8873b1012a1eb00892b80d2e77755c",
+         "abee3647d1b2ba3bcb18bf7a2d03c5141b656253fbe8b3d56acaa8fe7c092f02",
          "df3559c2de7c59aa7d11da4de63e0097fc0b55280d97cc24dcb54538e41d21c0"},
     };
     bool ok = true;
@@ -1286,7 +1281,6 @@ TEST(layout_output_bytes_are_pinned) {
     cbm_layout_regions_cache_clear();
     ASSERT_TRUE(ok);
     PASS();
-#endif
 }
 
 /* ── CBM Atlas region level ───────────────────────────────────── */

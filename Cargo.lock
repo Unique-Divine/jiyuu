@@ -1542,6 +1542,7 @@ version = "0.14.5"
 dependencies = [
  "clap",
  "libc",
+ "libm",
  "mori-native-sys",
  "rusqlite",
  "serde",

@@ -270,8 +270,8 @@ fn reply(cache: &Path, query: Query<'_>) -> Result<Vec<u8>, HttpError> {
                     nodes: satellite.layout.nodes_json(),
                     edges: satellite.layout.edges_json(),
                     offset: Offset {
-                        x: satellite.angle.cos() * distance,
-                        y: satellite.angle.sin() * distance,
+                        x: libm::cos(satellite.angle) * distance,
+                        y: libm::sin(satellite.angle) * distance,
                         z: 0.0,
                     },
                     cross_edges: &satellite.cross_edges,
