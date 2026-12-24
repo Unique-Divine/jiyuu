@@ -88,7 +88,7 @@ def select(
         ):
             continue
         if (
-            path.startswith(("mori/src/", "mori/tests/"))
+            path.startswith("mori/tests/")
             and path.endswith(".c")
             and path != "mori/tests/test_main.c"
         ):
@@ -194,7 +194,8 @@ def plan(args: argparse.Namespace, baseline: frozenset[str]) -> Selection:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         labels = event["pull_request"]["labels"]
         if not isinstance(labels, list) or any(
-            label["name"] == "full-ci" for label in labels
+            not isinstance(label["name"], str) or label["name"].lower() == "full-ci"
+            for label in labels
         ):
             return Selection(baseline, "full-ci or invalid labels")
     except (OSError, KeyError, TypeError, ValueError):
@@ -248,6 +249,23 @@ def report(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
+def job_outputs(result: dict) -> str:
+    # Empty outputs keep every job on its normal full path.
+    if result["selection"] != "focused":
+        return ""
+    rust = result["selected_rust_targets"]
+    if rust == "all":
+        return "native=" + " ".join(result["selected_suites"]) + "\n"
+    # GraphQL has its own shard. The stub only builds without c-backend.
+    rest = [name for name in rust if name not in {"graphql_relink", "stub"}]
+    return (
+        "native=none\n"
+        f"rust={' '.join(rust)}\n"
+        f"rest={' '.join(rest) or 'none'}\n"
+        f"graphql={'run' if 'graphql_relink' in rust else 'none'}\n"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path("."))
@@ -264,9 +282,15 @@ def main() -> None:
     args = parser.parse_args()
     if not args.plan_only and (args.log is None or args.outcome is None):
         parser.error("shadow reporting requires --log and --outcome")
-    result = json.dumps(report(args), indent=2, sort_keys=True)
+    decision = report(args)
+    result = json.dumps(decision, indent=2, sort_keys=True)
     print(result)
-    if not args.plan_only and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+    if args.plan_only:
+        if outputs := os.environ.get("GITHUB_OUTPUT"):
+            with Path(outputs).open("a", encoding="utf-8") as output:
+                output.write(job_outputs(decision))
+        return
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as output:
             output.write(
                 "### Mori native suite selection (report only)\n\n"

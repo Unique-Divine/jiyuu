@@ -1,5 +1,5 @@
 import pytest
-from mori_ci_map import native_members
+from mori_ci_map import native_members, verify_map
 
 
 def test_link_membership_includes_shared_runner_and_transitive_cycles():
@@ -45,3 +45,12 @@ build/c/test-obj/src/embedded_stub.o: lookup T
         "mori/tests/test_ui.c": ["ui"],
         "mori/tests/test_httpd.c": ["httpd"],
     }
+
+
+def test_false_entry_with_matching_inputs_fails_verification():
+    generated = {"inputs": "same", "native": {"mori/tests/test_ui.c": ["ui"]}}
+    saved = {**generated, "observed": 123}
+    verify_map(saved, generated)
+    saved["native"] = {**generated["native"], "mori/src/ui/embedded_stub.c": ["ui"]}
+    with pytest.raises(SystemExit, match="native differs"):
+        verify_map(saved, generated)

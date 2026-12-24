@@ -59,6 +59,10 @@ jobs:
             (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||
             (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
              !contains(github.event.pull_request.labels.*.name, 'ci:stack-member')) }}
+      mori_native: ${{ steps.impact.outputs.native }}
+      mori_rust: ${{ steps.impact.outputs.rust }}
+      mori_rest: ${{ steps.impact.outputs.rest }}
+      mori_graphql: ${{ steps.impact.outputs.graphql }}
       mori_arches: >-
         ${{ (github.event_name == 'schedule' ||
              (github.event_name == 'workflow_dispatch' && inputs.mori_both_arches) ||
@@ -82,6 +86,7 @@ jobs:
         if: github.event_name != 'schedule'
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Detect changed projects
         if: github.event_name != 'schedule'
         id: paths
@@ -251,6 +256,27 @@ jobs:
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
             - justfile
+      - name: Select Mori tests from the PR base
+        id: impact
+        if: >-
+          github.event_name == 'pull_request' && steps.paths.outputs.mori == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.MORI_PR_RUNNER != '' && vars.MORI_TEST_IMPACT != 'shadow'
+        continue-on-error: true
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          # Only the base can propose omissions. Missing outputs mean full CI.
+          tools=$(mktemp -d)
+          for file in mori_ci_shadow.py mori_ci_map.py mori_ci_map.json; do
+            git show "$PR_BASE:mori/scripts/ci/$file" > "$tools/$file"
+          done
+          baseline=$(jq -er '.baseline | join(" ")' "$tools/mori_ci_map.json")
+          python3 "$tools/mori_ci_shadow.py" --plan-only --arch x64 \
+            --base "$PR_BASE" --head "$PR_HEAD" --tested "$GITHUB_SHA" \
+            --baseline-suites "$baseline"
   test:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -284,7 +310,7 @@ jobs:
         if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test the graph UI license tree and Mori suite map
         working-directory: mori
-        run: uvx pytest -q scripts/ui_prod_tree_test.py scripts/ci/mori_ci_map_test.py
+        run: uvx pytest -q scripts/ui_prod_tree_test.py scripts/ci/mori_ci_map_test.py scripts/ci/mori_ci_shadow_test.py
         if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test tg-sai
         working-directory: ts-pkg/tg-sai
@@ -877,17 +903,43 @@ jobs:
           bash tests/test_smoke_runtime_isolation_contract.sh
           scripts/security-vendored.sh
           just parity-test
+      - name: Summarize Mori test coverage
+        env:
+          SUITES: ${{ needs.changes.outputs.mori_native }}
+          TARGETS: ${{ needs.changes.outputs.mori_rust }}
+        shell: bash
+        run: |
+          baseline=$(just --justfile mori/justfile --evaluate default_suites)
+          selected=${SUITES:-$baseline}
+          omitted=$(comm -23 <(tr ' ' '\n' <<< "$baseline" | sort) <(tr ' ' '\n' <<< "$selected" | sort) | paste -sd ' ')
+          mode=Full
+          if [[ -n "$SUITES" ]]; then mode=Focused; fi
+          {
+            echo "### $mode Mori Test Plan"
+            echo
+            echo "- Selected native suites: $selected"
+            echo "- Omitted native suites: ${omitted:-none}"
+            echo "- Rust targets: ${TARGETS:-all}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run candidate grammar and extraction suites
         id: mori-native-baseline
+        if: needs.changes.outputs.mori_native != 'none'
         working-directory: mori
         env:
           CBM_TEST_PARALLEL_SUITES: '1'
+          SUITES: ${{ needs.changes.outputs.mori_native }}
         run: |
           set -o pipefail
-          just test-native 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
+          args=()
+          if [[ -n "$SUITES" ]]; then args+=("$SUITES"); fi
+          just test-native "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
+      - name: Verify the suite map against the native build
+        if: matrix.arch == 'x64' && needs.changes.outputs.mori_native == ''
+        run: python3 mori/scripts/ci/mori_ci_map.py --check
       - name: Report shadow native suite selection
         if: >-
-          always() && (steps.mori-native-baseline.outcome == 'success' ||
+          always() && needs.changes.outputs.mori_native == '' &&
+          (steps.mori-native-baseline.outcome == 'success' ||
           steps.mori-native-baseline.outcome == 'failure')
         continue-on-error: true
         env:
@@ -991,7 +1043,11 @@ jobs:
           exit 1
       - name: Check
         if: needs.changes.outputs.jiyuu_mori == 'true'
-        run: just --justfile mori/jiyuu-mori/justfile lint test
+        env:
+          TARGETS: ${{ needs.changes.outputs.mori_rust }}
+        run: |
+          read -ra targets <<< "$TARGETS"
+          just --justfile mori/jiyuu-mori/justfile lint test "${targets[@]}"
     needs: changes
   # The linked candidate is tested against the pinned C executable. This job
   # shares the grammar archive cache with mori-c and falls back to its compiler
@@ -1149,17 +1205,20 @@ jobs:
           tar xzf nextest.tar.gz -C nextest cargo-nextest
           echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
       - name: Check linked
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'rest' && needs.changes.outputs.mori_rest != 'none'
+        env:
+          TARGETS: ${{ needs.changes.outputs.mori_rest }}
         shell: bash
         run: |
           # The cache volume keeps target: drop an earlier run's results.
           rm -rf target/nextest/mori-ci
           mkdir -p target/nextest/mori-ci
-          just --justfile mori/jiyuu-mori/justfile check-linked-tests nextest 2>&1 |
+          read -ra targets <<< "$TARGETS"
+          just --justfile mori/jiyuu-mori/justfile check-linked-tests nextest "${targets[@]}" 2>&1 |
             tee target/nextest/mori-ci/nextest.log
           test -s target/nextest/mori-ci/junit.xml
       - name: Upload linked test results
-        if: always() && matrix.shard == 'rest'
+        if: always() && matrix.shard == 'rest' && needs.changes.outputs.mori_rest != 'none'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mori-linked-${{ matrix.arch }}-${{ github.run_attempt }}
@@ -1171,7 +1230,7 @@ jobs:
         if: matrix.shard == 'lint'
         run: just --justfile mori/jiyuu-mori/justfile lint-linked
       - name: Check linked GraphQL
-        if: matrix.shard == 'graphql'
+        if: matrix.shard == 'graphql' && needs.changes.outputs.mori_graphql != 'none'
         run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
       - name: Verify replay harness against the pinned C reference
         if: matrix.shard == 'replay'

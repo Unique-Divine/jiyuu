@@ -11,8 +11,14 @@ lint:
   cargo clippy --locked --all-targets -- -D warnings
 
 # Run the pure-Rust tests (no C toolchain or grammars needed).
-test:
-  cargo test --locked --all-targets
+[positional-arguments]
+test *targets:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  args=()
+  if (( $# == 0 )); then args+=(--all-targets); fi
+  for target in "$@"; do args+=(--test "$target"); done
+  cargo test --locked "${args[@]}"
 
 # Run every pure-Rust check, as the jiyuu-mori CI job does.
 check: fmt-check lint test
@@ -57,7 +63,7 @@ check-linked-rest runner="cargo": (check-linked-tests runner) check-home
 
 # CI runs home checks on the replay runner.
 [positional-arguments]
-check-linked-tests runner="cargo":
+check-linked-tests runner="cargo" *targets:
   #!/usr/bin/env bash
   set -euo pipefail
   case "$1" in
@@ -70,14 +76,20 @@ check-linked-tests runner="cargo":
       ;;
     *) echo "Expected cargo or nextest" >&2; exit 2 ;;
   esac
-  tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
-    .packages[] | select(.name == "jiyuu-mori") | .targets[] |
-    select(.kind == ["test"] and .name != "graphql_relink") | .name
-  ')"
-  args=(--lib --bins --examples --benches)
-  while IFS= read -r target; do
-    args+=(--test "$target")
-  done <<< "$tests"
+  shift
+  args=()
+  if (( $# == 0 )); then
+    tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+      .packages[] | select(.name == "jiyuu-mori") | .targets[] |
+      select(.kind == ["test"] and .name != "graphql_relink") | .name
+    ')"
+    args=(--lib --bins --examples --benches)
+    while IFS= read -r target; do
+      args+=(--test "$target")
+    done <<< "$tests"
+  else
+    for target in "$@"; do args+=(--test "$target"); done
+  fi
   just with-c-reference "${command[@]}" --locked --features c-backend "${args[@]}"
 
 # CI shard for the complete GraphQL integration binary.

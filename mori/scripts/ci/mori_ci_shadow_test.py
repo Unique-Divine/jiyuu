@@ -5,13 +5,21 @@ import time
 
 import pytest
 from mori_ci_map import MAP, fingerprint
-from mori_ci_shadow import SuiteMap, exact_diff, load_map, observe, report, select
+from mori_ci_shadow import (
+    SuiteMap,
+    exact_diff,
+    job_outputs,
+    load_map,
+    observe,
+    report,
+    select,
+)
 
 BASELINE = frozenset(
     {"edge_types_probe", "pipeline", "pipeline_frozen", "doclinks", "httpd"}
 )
-OPERATOR = b"mori/src/pipeline/pass_operator.c"
-SEMANTIC = b"mori/src/pipeline/pass_semantic_edges.c"
+OPERATOR = b"mori/tests/test_operator.c"
+SEMANTIC = b"mori/tests/test_semantic_edges.c"
 
 
 PIPELINE = ["edge_types_probe", "pipeline", "pipeline_frozen"]
@@ -148,8 +156,13 @@ def test_detects_failure_outside_focused_subset(merge_checkout, tmp_path):
     assert report(args)["comparison_complete"] is False
     args.plan_only = True
     assert report(args)["selected_suites"] == result["selected_suites"]
+    assert (
+        job_outputs(report(args))
+        == "native=edge_types_probe pipeline pipeline_frozen\n"
+    )
     (repo / "event.json").write_text('{"pull_request":{"labels":[{"name":"full-ci"}]}}')
     assert report(args)["selection"] == "full"
+    assert job_outputs(report(args)) == ""
     (repo / "event.json").unlink()
     assert report(args)["selection"] == "full"
 
@@ -222,3 +235,25 @@ def test_docs_and_rust_targets():
         assert (
             select(native + b"M\0" + path + b"\0", BASELINE, MAPPING).suites == BASELINE
         )
+
+
+@pytest.mark.parametrize(
+    ("rust", "rest", "graphql"),
+    [
+        (["linked"], "linked", "none"),
+        (["graphql_relink"], "none", "run"),
+        (["stub"], "none", "none"),
+        (["graphql_relink", "linked", "stub"], "linked", "run"),
+    ],
+)
+def test_rust_shard_outputs(rust, rest, graphql):
+    result = {"selection": "focused", "selected_rust_targets": rust}
+    assert job_outputs(result) == (
+        f"native=none\nrust={' '.join(rust)}\nrest={rest}\ngraphql={graphql}\n"
+    )
+
+
+def test_production_source_cannot_narrow_even_with_an_entry():
+    path = "mori/src/ui/embedded_stub.c"
+    mapping = SuiteMap({path: ["httpd"]}, {}, [])
+    assert select(b"M\0" + path.encode() + b"\0", BASELINE, mapping).suites == BASELINE

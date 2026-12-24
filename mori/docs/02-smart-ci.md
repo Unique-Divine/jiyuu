@@ -12,9 +12,20 @@ to select tests within a job.
 
 This record describes the workflows imported with Mori. In the examples,
 “this repository” refers to those workflows and Mori's C test suites.
-[Jiyuu's workflow](../../.github/workflows/ci-test.yaml) runs the native
-suites and then [reports a proposed selection](../scripts/ci/mori_ci_shadow.py).
-That report does not change which tests run.
+[Jiyuu's workflow](../../.github/workflows/ci-test.yaml) uses the
+[base commit's selector](../scripts/ci/mori_ci_shadow.py) on same-repository
+Linux x64 pull requests. Set the repository variable `MORI_TEST_IMPACT` to
+`shadow` to run all suites and report the proposal. Apply `full-ci` to
+one PR, then push a commit or move the PR from draft to ready. A label
+edit alone does not start a run. **Re-run jobs** uses the original labels.
+
+An edit to a mapped C test file selects its suites and keeps all Rust checks.
+An edit confined to mapped Rust integration roots selects their Cargo
+targets. GraphQL runs separately, and the stub runs without the C backend.
+Lint, smoke, parity, replay and the native GraphQL witness remain independent.
+A missing or stale map, changed build inputs, an unknown path, a change
+other than an in-place edit, or a failed selector leaves the full run intact.
+Other architectures and events keep their existing checks.
 
 ### Jiyuu Suite Map
 
@@ -22,6 +33,9 @@ Run `python3 mori/scripts/ci/mori_ci_map.py` at the repository root in a
 clean Linux x64 checkout of main. Commit the generated JSON. Routine main
 pushes skip the native jobs, so there is no per-commit build artifact to
 download. Regenerate after changes to the build inputs or after a week.
+When the stored fingerprint matches the checkout, full x64 CI verifies
+the native table against the runner objects, Rust roots against Cargo
+metadata and docs against tracked files. A mismatch fails the job.
 
 The generator asks Make for the runner's first-party objects and Rust
 test archive. It follows external references from each compiled `suite_*`

@@ -40,6 +40,12 @@ automation have separate workflows.
 
 ### Mori CI and Stack Landings
 
+Add the `full-ci` label to request all Mori suites and Rust test groups on
+an eligible PR. A label edit alone does not start CI. **Re-run jobs**
+reuses the original event and its labels. Push a new commit or move the PR
+from draft to ready after adding the label. Existing path filters and the
+`ci:stack-member` rule still apply.
+
 A ready PR runs the affected Mori C and linked Rust checks. Five linked
 shards run in parallel. Tests, GraphQL and lint each have their own runner.
 The parity shard also runs smoke tests. The replay shard also checks home
