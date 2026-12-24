@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::ffi::{CString, c_char, c_double};
+use std::mem;
 
 use jiyuu_mori::cypher_scalar::{Scalar, Value, long_from_bytes};
 
@@ -8,13 +9,27 @@ use super::{
     Token, Unsupported, c_string_bytes,
 };
 
-const MAX_DEPTH: usize = 256;
+/// Nested parentheses and NOTs in one WHERE. A daemon request thread has a
+/// 256 KiB stack, and each level takes several frames of it.
+/// `CYPHER_MAX_PARSE_DEPTH` in `cypher.c` is the same limit.
+pub(super) const MAX_DEPTH: usize = 32;
 
 #[derive(Debug)]
 pub(super) enum Expr<'a> {
     Condition(Condition<'a>),
     Not(Box<Self>),
     Chain(Logic, Vec<Self>),
+}
+
+impl Expr<'_> {
+    /// A single operand needs no chain around it.
+    fn chain(logic: Logic, mut operands: Vec<Self>) -> Self {
+        if operands.len() == 1 {
+            operands.remove(0)
+        } else {
+            Self::Chain(logic, operands)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,32 +174,25 @@ impl<'a> Bindings<'a> {
 
 impl<'a> Parser<'a> {
     pub(super) fn where_expr(&mut self) -> Result<Expr<'a>, ParseError> {
-        self.logic_expr(0, Logic::Or)
+        self.logic_expr(0)
     }
 
-    fn logic_expr(
-        &mut self,
-        depth: usize,
-        logic: Logic,
-    ) -> Result<Expr<'a>, ParseError> {
-        let (keyword, next) = match logic {
-            Logic::Or => ("OR", Some(Logic::Xor)),
-            Logic::Xor => ("XOR", Some(Logic::And)),
-            Logic::And => ("AND", None),
-        };
-        let operand = |parser: &mut Self| match next {
-            Some(next) => parser.logic_expr(depth, next),
-            None => parser.where_atom(depth),
-        };
-        let first = operand(self)?;
-        if !self.keyword(keyword) {
-            return Ok(first);
-        }
-        let mut operands = vec![first];
+    /// AND binds tighter than XOR, and XOR tighter than OR. One loop reads all
+    /// three, so a nesting level costs one stack frame here and not three.
+    fn logic_expr(&mut self, depth: usize) -> Result<Expr<'a>, ParseError> {
+        let (mut or, mut xor, mut and) = (Vec::new(), Vec::new(), Vec::new());
         loop {
-            operands.push(operand(self)?);
-            if !self.keyword(keyword) {
-                return Ok(Expr::Chain(logic, operands));
+            and.push(self.where_atom(depth)?);
+            if self.keyword("AND") {
+                continue;
+            }
+            xor.push(Expr::chain(Logic::And, mem::take(&mut and)));
+            if self.keyword("XOR") {
+                continue;
+            }
+            or.push(Expr::chain(Logic::Xor, mem::take(&mut xor)));
+            if !self.keyword("OR") {
+                return Ok(Expr::chain(Logic::Or, or));
             }
         }
     }
@@ -200,7 +208,7 @@ impl<'a> Parser<'a> {
             if depth == MAX_DEPTH {
                 return Err(ParseError::Depth);
             }
-            let expr = self.logic_expr(depth + 1, Logic::Or)?;
+            let expr = self.logic_expr(depth + 1)?;
             self.symbol(b')')?;
             return Ok(expr);
         }
@@ -763,9 +771,9 @@ mod tests {
 
     #[test]
     fn where_scans_long_chains_and_bounds_nesting() {
-        // Match the native worker stack for recursion-heavy debug builds.
+        // A request thread of the daemon has this much stack.
         std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(256 * 1024)
             .spawn(|| {
                 let clause = "n.name = 'one' OR ".repeat(4096);
                 assert_rows(
@@ -783,11 +791,14 @@ mod tests {
                             close.repeat(depth),
                         );
                         if depth == MAX_DEPTH {
-                            assert!(classify(&source).is_ok());
+                            assert_rows(&fixture(), &source, &["one"]);
                         } else {
                             assert_eq!(
-                                classify(&source).unwrap_err(),
-                                ParseError::Depth
+                                classify(&source)
+                                    .unwrap_err()
+                                    .diagnostic()
+                                    .as_deref(),
+                                Some("expression nested deeper than 32 levels")
                             );
                         }
                     }

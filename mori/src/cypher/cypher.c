@@ -442,9 +442,11 @@ void cbm_lex_free(cbm_lex_result_t *r) {
 
 /* The WHERE grammar descends once per nested '(' and once per NOT, so parse
  * depth follows the query text rather than anything bounded. A few tens of KB of
- * either exhausts the stack before any semantic limit applies. 256 is far past
- * any hand-written or generated query while leaving the stack untouched. */
-enum { CYPHER_MAX_PARSE_DEPTH = 256 };
+ * either exhausts the stack before any semantic limit applies. A daemon request
+ * thread has 256 KiB. 32 is far past any hand-written or generated query, and it
+ * is also MAX_DEPTH of the Rust parser (cypher_linear/predicates.rs), so a query
+ * gets the same answer from both. */
+enum { CYPHER_MAX_PARSE_DEPTH = 32 };
 
 typedef struct {
     const cbm_token_t *tokens;
