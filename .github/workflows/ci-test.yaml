@@ -14,8 +14,7 @@ name: CI
         type: string
         default: ''
   schedule:
-    - cron: '53 4 * * 1-6'
-    - cron: '53 4 * * 0'
+    - cron: '53 4 * * *'
   push:
     branches:
       - main
@@ -61,11 +60,15 @@ jobs:
             (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
              !contains(github.event.pull_request.labels.*.name, 'ci:stack-member')) }}
       mori_arches: >-
-        ${{ (github.event_name == 'schedule' && github.event.schedule == '53 4 * * 0') && '["arm64","x64"]' ||
-            github.event_name == 'schedule' && '["x64"]' ||
-            ((github.event_name == 'workflow_dispatch' && inputs.mori_both_arches) ||
+        ${{ (github.event_name == 'schedule' ||
+             (github.event_name == 'workflow_dispatch' && inputs.mori_both_arches) ||
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
-            '["arm64","x64"]' || '["arm64"]' }}
+            '["arm64","x64"]' ||
+            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MORI_PR_RUNNER != '') && '["x64"]' || '["arm64"]' }}
+      # Pull requests from this repository run the heavy Mori jobs on the x64
+      # runner profile named in vars.MORI_PR_RUNNER. Clear the variable to
+      # return them to GitHub's arm64 runners. Forks always use GitHub's.
+      mori_pr_runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MORI_PR_RUNNER || '' }}
     steps:
       - name: Validate benchmark cache namespace
         if: inputs.cache_namespace != ''
@@ -699,13 +702,14 @@ jobs:
   mori-c:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori == 'true'
     name: Mori C / ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || needs.changes.outputs.mori_pr_runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
     env:
+      NAMESPACE_CACHE: ${{ needs.changes.outputs.mori_pr_runner != '' && matrix.arch == 'x64' }}
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
@@ -713,6 +717,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      # A Namespace cache volume is a disk kept between runs. It replaces the
+      # GitHub cache steps below. One volume serves every Mori job, because a
+      # volume reaches more of their machines the more jobs write to it.
+      - &namespace-cache
+        name: Mount the Namespace cache volume
+        if: env.NAMESPACE_CACHE == 'true'
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/jiyuu-mori/grammars
+            ~/.cache/mori-c-reference
+            ~/.cache/sccache
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -730,6 +750,7 @@ jobs:
           toolchain: stable
       # Native suites clean their Cargo target directories between builds.
       - name: Cache Cargo downloads
+        if: env.NAMESPACE_CACHE != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
@@ -746,7 +767,11 @@ jobs:
           if [[ -n "$CACHE_NAMESPACE" ]]; then
             printf 'SCCACHE_GHA_VERSION=benchmark-%s\n' "$CACHE_NAMESPACE" >> "$GITHUB_ENV"
           fi
-          printf '%s\n' SCCACHE_GHA_ENABLED=true RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+          if [[ "$NAMESPACE_CACHE" == true ]]; then
+            printf '%s\n' "SCCACHE_DIR=$HOME/.cache/sccache" RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+          else
+            printf '%s\n' SCCACHE_GHA_ENABLED=true RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+          fi
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Compute cache keys
@@ -766,12 +791,14 @@ jobs:
             echo "toolchain=$toolchain"
           } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
+        if: env.NAMESPACE_CACHE != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Both jobs share a compiler, grammar, and Makefile prefix.
       - name: Restore compiler cache
+        if: env.NAMESPACE_CACHE != 'true'
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -959,7 +986,7 @@ jobs:
   jiyuu-mori-linked:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori_linked == 'true'
     name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || matrix.shard == 'lint' && 'jiyuu-mori linked lint' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || needs.changes.outputs.mori_pr_runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -968,24 +995,26 @@ jobs:
         # Clippy compiles the crate a second time, so it gets its own runner.
         shard: [rest, graphql, lint]
     env:
+      NAMESPACE_CACHE: ${{ needs.changes.outputs.mori_pr_runner != '' && matrix.arch == 'x64' }}
+      # Smaller build output: less to compile, and less for the cache volume.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CCACHE_MAXSIZE: 1G
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
       CCACHE_COMPILERCHECK: content
     steps:
-      - &reference-checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - &reference-dependencies
-        name: Install build dependencies
+      - *namespace-cache
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache jq zlib1g-dev zstd
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo /usr/lib/ccache >> "$GITHUB_PATH"
-      - &reference-bun
-        name: Install bun
+      - name: Install bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
@@ -995,6 +1024,7 @@ jobs:
           toolchain: stable
           components: clippy
       - name: Cache Rust dependencies
+        if: env.NAMESPACE_CACHE != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
@@ -1019,12 +1049,14 @@ jobs:
             echo "toolchain=$toolchain"
           } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
+        if: env.NAMESPACE_CACHE != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Prefer a linked cache, then fall back to the common native prefix.
       - name: Restore compiler cache
+        if: env.NAMESPACE_CACHE != 'true'
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1047,33 +1079,38 @@ jobs:
           done
           ccache --show-stats
           ccache --zero-stats
-      - &reference-key
-        name: Identify the frozen C test reference
+      # Clippy needs no reference.
+      - name: Identify the frozen C test reference
+        if: matrix.shard != 'lint'
         id: c-oracle
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           key="$(python3 mori/scripts/c_reference_cache.py key "linux-$ARCH")"
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-      - &reference-restore
-        name: Restore the frozen C test reference
+      - name: Restore the frozen C test reference
         id: c-cache
+        if: matrix.shard != 'lint' && env.NAMESPACE_CACHE != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &reference-cache
           path: ${{ runner.temp }}/mori-test-c-reference
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-c-reference-${{ steps.c-oracle.outputs.key }}
-      - &reference-ensure
-        name: Verify or build the frozen C test reference
+      - name: Verify or build the frozen C test reference
+        if: matrix.shard != 'lint'
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           reference="$RUNNER_TEMP/mori-test-c-reference"
+          # The volume holds the parent: the script replaces the directory itself.
+          if [[ "${NAMESPACE_CACHE:-}" == true ]]; then
+            reference="$HOME/.cache/mori-c-reference/linux-$ARCH"
+          fi
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
-      # Every shard verifies the reference. The rest shard publishes shared caches.
+      # The rest shard publishes shared caches.
       - name: Save the verified C test reference
-        if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true' && env.NAMESPACE_CACHE != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *reference-cache
       - name: Install cargo-nextest
@@ -1099,6 +1136,8 @@ jobs:
         if: matrix.shard == 'rest'
         shell: bash
         run: |
+          # The cache volume keeps target: drop an earlier run's results.
+          rm -rf target/nextest/mori-ci
           mkdir -p target/nextest/mori-ci
           just --justfile mori/jiyuu-mori/justfile check-linked-rest nextest 2>&1 |
             tee target/nextest/mori-ci/nextest.log
@@ -1179,30 +1218,6 @@ jobs:
           path: ~/.cache/ccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
     needs: changes
-  # PR caches are scoped to their merge ref. Keep an arm64 reference on
-  # main for subsequent PRs, while the daily x64 job runs the full suites.
-  mori-reference-arm64:
-    name: Warm Mori C test reference / arm64
-    if: github.event_name == 'schedule' && github.event.schedule != '53 4 * * 0' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        arch: [arm64]
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - *reference-checkout
-      - *reference-dependencies
-      - *reference-bun
-      - *reference-key
-      - *reference-restore
-      - *reference-ensure
-      - name: Save the verified C test reference
-        if: steps.c-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *reference-cache
   # Publish jobs, one per distributable package. Each runs only on a push to
   # main after the tests pass, and only when its package changed and npm
   # doesn't have its version yet. Releases use npm trusted publishing (OIDC):

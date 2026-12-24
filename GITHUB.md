@@ -41,11 +41,24 @@ automation have separate workflows.
 ### Mori CI and Stack Landings
 
 A ready PR runs the affected Mori C and three linked Rust shards (tests,
-GraphQL and lint) on Ubuntu arm64.
+GraphQL and lint). A PR from a branch of this repository runs them on x64, on
+the Namespace runner profile named in repository variable `MORI_PR_RUNNER`.
+Those jobs keep their compiler caches, Cargo downloads, build output and the
+frozen C reference on a Namespace cache volume and skip the GitHub cache
+steps. A job can start without the volume, and then it builds from scratch.
+A PR from a fork, and every PR while the variable is empty, runs on GitHub's
+Ubuntu arm64 runners with the GitHub caches. To move PRs back to GitHub's
+runners, run `gh variable delete MORI_PR_RUNNER`; a job waiting for a
+Namespace runner that will never come needs this and a new run.
+
+The fork rule covers an unmodified workflow. A fork can edit the workflow in
+its own PR and name the runner label, so the repository setting that requires
+approval before a fork's workflows run is what keeps forks off the runner and
+its cache volume. Read a fork's workflow changes before approving its run.
 Routine pushes to `main` omit those jobs. The daily Tests run at 04:53 UTC
-runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
-against `main`. On Sundays it also runs ARM64 to refresh the compiler caches.
-On the other days a separate ARM64 job warms the frozen C reference.
+runs the Mori C and linked Rust suites on Ubuntu x64 and arm64 and the graph UI
+typecheck against `main`. This is the first arm64 run for a change that landed
+through a PR on x64.
 Manual dispatch runs all project checks. Release branch pushes retain both
 architectures. Tagged releases use the separate Mori release workflow.
 
