@@ -170,7 +170,7 @@ fn log_long_home_creates_no_cut_path() {
     std::fs::create_dir_all(&home).unwrap();
     let cut = cut_name(
         &home,
-        ".cache/codebase-memory-mcp/logs/hook-augment-timeouts.log",
+        ".cache/mori/logs/hook-augment-timeouts.log",
     );
 
     let status = run_hook(&home, None);
@@ -229,7 +229,7 @@ fn log_default_location_unchanged() {
     let root = scratch_root();
     let home = root.join("home");
     let expected =
-        home.join(".cache/codebase-memory-mcp/logs/hook-augment-timeouts.log");
+        home.join(".cache/mori/logs/hook-augment-timeouts.log");
     std::fs::create_dir(&home).unwrap();
 
     let status = run_hook(&home, None);
