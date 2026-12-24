@@ -986,6 +986,9 @@ jobs:
         # Clippy compiles the crate a second time, so it gets its own runner.
         shard: [rest, graphql, lint]
     env:
+      # A small target directory keeps the cache volume quick to commit.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CCACHE_MAXSIZE: 1G
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
       CCACHE_COMPILERCHECK: content
