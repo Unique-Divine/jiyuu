@@ -38611,6 +38611,145 @@ static int tree_write(const commit_fixture_t *f, const char *const files[][2], i
     return 0;
 }
 
+/* Edges of `type` between two files of the updated index. */
+static int commit_edges_between(const commit_fixture_t *f, const char *type, const char *from,
+                                const char *to) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    int count = -1;
+    if (sqlite3_open(f->db, &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db,
+                           "SELECT count(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                           "JOIN nodes t ON t.id = e.target_id "
+                           "WHERE e.type = ?1 AND s.file_path = ?2 AND t.file_path = ?3",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, from, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 3, to, -1, SQLITE_STATIC);
+        count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return count;
+}
+
+/* A repair reads the edited file only. The interface or the parent of its
+ * method is in another file, and the links to it must stay. */
+TEST(pipeline_commit_keeps_override_links) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"run/iface.go", "package run\n\ntype Runner interface {\n\tRun() int\n}\n"},
+        {"run/impl.go",
+         "package run\n\ntype T struct{}\n\nfunc (t T) Run() int { return 1 }\n"},
+        {"py/parent.py", "class Parent:\n    def act(self):\n        return 1\n"},
+        {"py/child.py", "from py.parent import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 2\n"},
+    };
+    static const char *const edited[][2] = {
+        {"run/impl.go",
+         "package run\n\ntype T struct{}\n\nfunc (t T) Run() int { return 2 }\n"},
+        {"py/child.py", "from py.parent import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 3\n"},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, 4), 0);
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m base"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    for (int step = 0; step < 3; step++) {
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+        if (step > 0) {
+            ASSERT_EQ(tree_write(&f, &edited[step - 1], 1), 0);
+            ASSERT_EQ(commit_git(&f, "commit -am body"), 0);
+            ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        }
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "run/impl.go", "run/iface.go"), 1);
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "run/impl.go", "run/iface.go"), 1);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/parent.py"), 1);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    /* Another parent of the same name, which only the import tells apart, and
+     * a parent with an alias, which a full build does not link either. */
+    static const char *const moved[][2] = {
+        {"py/other.py", "class Parent:\n    def act(self):\n        return 9\n"},
+        {"py/child.py", "from py.other import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 3\n"},
+        {"py/child.py", "from py.parent import Parent as Base\n\n\nclass Child(Base):\n"
+                        "    def act(self):\n        return 3\n"},
+    };
+    for (int step = 0; step < 3; step++) {
+        ASSERT_EQ(tree_write(&f, &moved[step], 1), 0);
+        ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/parent.py"), step == 0);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/other.py"), step == 1);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* Notes are indexed before Git knows them, then committed beside an edit. The
+ * run says which route it took, and why it built everything. */
+TEST(pipeline_names_its_route) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char text[] =
+        "# Rule\n\nThe function that loads the user config reads the path, checks each of the "
+        "settings and returns an error when the name of the user is missing from the file.\n";
+    static const struct {
+        const char *path, *text, *git, *route, *reason;
+    } steps[] = {
+        {NULL, NULL, NULL, "unchanged", NULL},
+        {"docs/rule.md", text, NULL, "repair", NULL},
+        {"docs/setup.md", text, "add -A", "repair", NULL},
+        {NULL, NULL, "commit -m notes", "repair", NULL},
+        {"java/a/One.java", "package a;\n\nclass One {\n  int one() { return 1; }\n}\n", NULL,
+         "full", "new_file_language"},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (steps[i].path) {
+            const char *const file[][2] = {{steps[i].path, steps[i].text}};
+            ASSERT_EQ(tree_write(&f, file, 1), 0);
+        }
+        if (steps[i].git) {
+            ASSERT_EQ(commit_git(&f, steps[i].git), 0);
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(f.repo, f.db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+        const char *reason = NULL;
+        const char *route = cbm_pipeline_route(p, &reason);
+        printf("  step %zu: %s %s\n", i, route ? route : "-", reason ? reason : "-");
+        ASSERT_STR_EQ(route, steps[i].route);
+        ASSERT_EQ(reason != NULL, steps[i].reason != NULL);
+        if (reason) {
+            ASSERT_STR_EQ(reason, steps[i].reason);
+        }
+        cbm_pipeline_free(p);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    cbm_pipeline_t *first = cbm_pipeline_new(f.repo, f.full_db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(first);
+    cbm_unlink(f.full_db);
+    cbm_remove_db_sidecars(f.full_db);
+    ASSERT_EQ(cbm_pipeline_run(first), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(first, &reason), "full");
+    ASSERT_STR_EQ(reason, "no_existing_db");
+    cbm_pipeline_free(first);
+    th_rmtree(f.root);
+    PASS();
+}
+
 TEST(pipeline_new_files_repair) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -41137,6 +41276,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
     RUN_TEST(pipeline_new_files_repair);
+    RUN_TEST(pipeline_commit_keeps_override_links);
+    RUN_TEST(pipeline_names_its_route);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
