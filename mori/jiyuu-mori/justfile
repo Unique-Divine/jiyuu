@@ -43,6 +43,11 @@ with-c-reference +COMMAND:
 check-linked:
   cargo clippy --locked --all-targets --features c-backend -- -D warnings
   just with-c-reference cargo test --locked --all-targets --features c-backend
+  just check-home
+
+# Migration cases need a private account-wide socket directory.
+check-home:
+  python3 ../scripts/test_home.py "${CARGO_TARGET_DIR:-../../target}/debug/mori" --auto
 
 # CI shard for every linked target except the GraphQL integration binary.
 [positional-arguments]
@@ -64,6 +69,7 @@ check-linked-rest runner="cargo":
     args+=(--test "$target")
   done <<< "$tests"
   just with-c-reference "${command[@]}" --locked --features c-backend "${args[@]}"
+  just check-home
 
 # CI shard for the complete GraphQL integration binary.
 check-linked-graphql:

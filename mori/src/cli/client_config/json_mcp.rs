@@ -279,6 +279,21 @@ fn upsert_entry(
                 return repair_command(&file, entry, binary_path, document);
             }
             Ownership::Match | Ownership::Missing | Ownership::Stale => {}
+            // An explicit home can upgrade a plain Mori registration.
+            // Never replace custom arguments or additional client fields.
+            Ownership::Mismatch
+                if entry.name == "mori-graph"
+                    && entry
+                        .argument
+                        .is_some_and(|arg| arg.starts_with("--home="))
+                    && snapshot_ownership(
+                        document,
+                        &Entry {
+                            argument: None,
+                            ..*entry
+                        },
+                        Some(binary_path),
+                    ) == Ownership::Match => {}
             Ownership::Mismatch | Ownership::Invalid => {
                 return AgentEdit::Error;
             }

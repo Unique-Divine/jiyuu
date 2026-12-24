@@ -29,6 +29,16 @@ session starts the daemon for the selected version:
 mori daemon stop
 ```
 
+Starting with Mori 0.15.2, leave the cache and runtime variables unset for
+the CLI, MCP server, and hooks. They share `~/.cache/mori`. Mori moves
+`~/.cache/codebase-memory-mcp` there if the destination is missing. If
+both exist, Mori leaves the old directory alone. If the move fails, Mori
+keeps using the old folder and retries on a later start. Hooks never move it.
+On macOS, stop a daemon with its own runtime directory before upgrading.
+To return to 0.15.1 after migration, stop all sessions and daemons and
+rename `~/.cache/mori` back to `~/.cache/codebase-memory-mcp` if that
+path is free.
+
 When upgrading from C 0.13.1, stop its daemon with `codebase-memory-mcp`.
 Keep its mise pin and paths for rollback. After installing the new release,
 update the MCP command and hooks as described below.
@@ -77,7 +87,7 @@ search reminder. Keep the original matcher for rollback.
 ## Build From Source
 
 Fetch the pinned grammars and build the linked `mori` in a Jiyuu checkout.
-Run `target/release/mori` with a separate cache and runtime. See
+Use `target/release/mori --home DIR` for a separate cache and daemon. See
 [tool-source.md](tool-source.md) for the commands.
 
 ## Index a Repo
@@ -90,8 +100,7 @@ mori cli --quiet index_repository --repo_path ~/some-repo
   the repo root. JSON keys alone can outnumber code nodes ten to one. In repos
   you don't own, keep the file out of git with
   `echo /.cbmignore >> "$(git rev-parse --git-path info/exclude)"`.
-- **Map extra extensions** in `~/.config/codebase-memory-mcp/config.json`
-  (the path keeps its imported name), for example
+- **Map extra extensions** in `~/.config/mori/config.json`, for example
   `{"extra_extensions": {".graphqls": "graphql"}}` on builds that don't map it
   already.
 - **Retry a busy repo.** `aborted_previous_preserved` means files changed

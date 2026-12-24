@@ -11,6 +11,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 pub struct Invocation {
     /// `--profile`, before or after the command name.
     pub profile: bool,
+    pub home: Option<OsString>,
     pub command: Parsed,
     /// Unknown options given to the server, which starts without them.
     pub ignored: Vec<OsString>,
@@ -151,6 +152,13 @@ pub fn command(
                 .value_name("analysis|scout")
                 .action(ArgAction::Append)
                 .help("Expose a restricted set of inspection tools"),
+        )
+        .arg(
+            os_value("home")
+                .long("home")
+                .global(true)
+                .value_name("DIR")
+                .help("Keep indexes in DIR and daemon files in DIR/runtime"),
         )
         .arg(
             flag("profile", "Record a runtime profile of this process")
@@ -436,6 +444,28 @@ pub fn parse(
     let mut args: Vec<OsString> = args.into_iter().collect();
     let ignored = drop_unknown_server_options(&command, &mut args);
     let matches = command.try_get_matches_from_mut(&args)?;
+    // Clap replaces repeated global values, including across subcommands.
+    // Leave opaque tool arguments out of the duplicate check.
+    let tail = match matches.subcommand() {
+        Some(("cli" | "test-impact" | "dev" | "ui", sub)) => sub
+            .get_many::<OsString>("args")
+            .map_or(0, |args| args.len()),
+        _ => 0,
+    };
+    if args[..args.len() - tail]
+        .iter()
+        .skip(1)
+        .filter(|arg| {
+            *arg == "--home" || arg.as_encoded_bytes().starts_with(b"--home=")
+        })
+        .nth(1)
+        .is_some()
+    {
+        return Err(command.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "use --home only once",
+        ));
+    }
     let on = |matches: &ArgMatches, name: &str| matches.get_flag(name);
     let server_option = ["ui", "port", "tool-profile"]
         .into_iter()
@@ -526,6 +556,7 @@ pub fn parse(
     };
     Ok(Invocation {
         profile: matches.get_flag("profile"),
+        home: matches.get_one::<OsString>("home").cloned(),
         command: parsed,
         ignored,
     })

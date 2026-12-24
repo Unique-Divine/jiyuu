@@ -139,6 +139,26 @@ fn the_server_starts_from_flags_alone() {
 }
 
 #[test]
+fn home_is_global_but_tool_values_stay_opaque() {
+    for args in [
+        &[b"--home".as_slice(), b"dir"][..],
+        &[b"--home=dir", b"cli", b"list_projects"],
+        &[b"daemon", b"start", b"--home", b"dir"],
+        &[b"install", b"--home=dir"],
+        &[b"--home", b"dir", b"update"],
+    ] {
+        assert_eq!(parsed(args).unwrap().home, Some("dir".into()));
+    }
+    let tool =
+        parsed(&[b"cli", b"search_graph", b"--query", b"--home"]).unwrap();
+    assert_eq!(tool.home, None);
+    assert_eq!(
+        tool.command,
+        Parsed::Cli(words(&["search_graph", "--query", "--home"]))
+    );
+}
+
+#[test]
 fn commands_parse_to_plain_values() {
     let uninstall = |dry_run, delete_indexes, dir: Option<&str>, answer| {
         Parsed::Uninstall(Uninstall {

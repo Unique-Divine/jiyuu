@@ -184,7 +184,7 @@ system temporary directory. Do not assume or construct an old predictable
 `/tmp` filename. Discover the exact `snapshot` and `trajectory` paths from the
 `diagnostics.start` JSON record in
 `${CBM_CACHE_DIR}/logs/cbm-daemon.log` (the default cache directory is
-`~/.cache/codebase-memory-mcp`). The record is emitted even when the configured
+`~/.cache/mori`). The record is emitted even when the configured
 log level suppresses ordinary logging. The README's
 [diagnostics section](../README.md#troubleshooting) explains the
 files and retention behavior.

@@ -304,7 +304,9 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
                 cbm_rust_test_impact_cli(argc, argv, out, err)
             }
         }
-        Parsed::Install { dry_run } => crate::install::install(*dry_run),
+        Parsed::Install { dry_run } => {
+            crate::install::install(*dry_run, invocation.home.is_some())
+        }
         Parsed::Uninstall(options) => crate::install::uninstall(options),
         Parsed::Update { dry_run } => crate::install::update(*dry_run),
         Parsed::Config(command) => crate::config_cli::command(command),

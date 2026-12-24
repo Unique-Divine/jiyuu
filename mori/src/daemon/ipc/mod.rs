@@ -41,3 +41,50 @@ pub fn valid_instance_key(key: &[u8]) -> bool {
             .iter()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
+
+/// Keep starters out until the cache rename commits. Older daemons can
+/// listen without holding a lifetime reservation or publishing an identity.
+#[cfg(all(
+    feature = "native-engine-abi",
+    any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+))]
+pub(crate) fn idle_endpoints(
+    runtime: Option<&std::ffi::CStr>,
+) -> Option<Vec<locks::StartupLock>> {
+    use std::os::fd::AsRawFd;
+    let key = std::ffi::CString::new(format!(
+        "{:016x}",
+        crate::daemon_service::rendezvous_key()
+    ))
+    .ok()?;
+    let default = endpoint::Endpoint::new(&key, None)?;
+    let mut endpoints = vec![default];
+    if let Some(runtime) = runtime {
+        let custom = endpoint::Endpoint::new(&key, Some(runtime))?;
+        if !custom.is_same_namespace(&endpoints[0]) {
+            endpoints.push(custom);
+        }
+    }
+    endpoints
+        .iter()
+        .map(|endpoint| {
+            let startup = locks::StartupLock::try_acquire(endpoint).ok()??;
+            if locks::LifetimeReservation::probe(endpoint).ok()?.is_some() {
+                return None;
+            }
+            let (address, length) = endpoint::socket_address(&endpoint.address)?;
+            let socket = connection::new_socket()?;
+            // SAFETY: the nonblocking socket and address are live for this call.
+            let result = unsafe {
+                libc::connect(
+                    socket.as_raw_fd(),
+                    (&raw const address).cast(),
+                    length,
+                )
+            };
+            (result < 0
+                && matches!(sys::errno(), libc::ENOENT | libc::ECONNREFUSED))
+            .then_some(startup)
+        })
+        .collect()
+}

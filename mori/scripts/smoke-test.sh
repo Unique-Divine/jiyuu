@@ -216,7 +216,7 @@ smoke_dump_worker_log() {
   if [ -z "$log" ] || [ ! -f "$log" ]; then
     # The path is only printed for some failures; fall back to the newest log
     # the run produced.
-    log=$(ls -t "${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}"/logs/.worker-log-* 2>/dev/null | head -1)
+    log=$(ls -t "${CBM_CACHE_DIR:-$HOME/.cache/mori}"/logs/.worker-log-* 2>/dev/null | head -1)
   fi
   if [ -n "$log" ] && [ -f "$log" ]; then
     echo "--- worker log: $log ---"
@@ -1037,7 +1037,7 @@ mcp_dump_diagnostics() {
     echo "--- frontend stderr ---"
     cat "${output_file}.err"
   fi
-  local cache="${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}"
+  local cache="${CBM_CACHE_DIR:-$HOME/.cache/mori}"
   for log in cbm-daemon.log daemon-conflicts.ndjson; do
     if [ -s "$cache/logs/$log" ]; then
       echo "--- $log (tail) ---"
@@ -1157,7 +1157,7 @@ echo ""
 echo "=== Phase 6: CLI subcommands ==="
 
 DRYRUN_HOME=$(smoke_mktemp_dir)
-DRYRUN_CACHE="$DRYRUN_HOME/.cache/codebase-memory-mcp"
+DRYRUN_CACHE="$DRYRUN_HOME/.cache/mori"
 mkdir -p "$DRYRUN_CACHE" \
   "$DRYRUN_HOME/.local/bin" \
   "$DRYRUN_HOME/.config" \

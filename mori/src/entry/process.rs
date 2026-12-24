@@ -11,7 +11,7 @@ use crate::startup::{
 unsafe extern "C" {
     fn cbm_alloc_init();
     fn cbm_log_set_crash_durable(enabled: bool);
-    fn cbm_resolve_cache_dir() -> *const c_char;
+    pub(super) fn cbm_resolve_cache_dir() -> *const c_char;
     fn cbm_runtime_settings_init(cache: *const c_char) -> bool;
     fn cbm_entry_version() -> *const c_char;
     fn cbm_mcp_tools_help_list() -> *mut c_char;
@@ -138,7 +138,7 @@ unsafe extern "C" fn cbm_rust_entry_main(
         unsafe { (argv_bytes(argc, argv), invocation(argc, argv)) };
     let role = match invocation {
         Some(invocation) => command_role(&invocation.command),
-        None => reserved_role(args).unwrap_or(ProcessRole::Invalid),
+        None => reserved_role(args.clone()).unwrap_or(ProcessRole::Invalid),
     };
     let worker = matches!(role, ProcessRole::Worker);
     if worker {
@@ -157,6 +157,16 @@ unsafe extern "C" fn cbm_rust_entry_main(
     let command = invocation.map(|invocation| &invocation.command);
     if let Some(Parsed::Dev(_) | Parsed::Ui(_)) = command {
         error(b"mori: this build does not include that command\n");
+        return 2;
+    }
+    #[cfg(unix)]
+    if !matches!(role, ProcessRole::Worker | ProcessRole::Daemon)
+        && let Err(err) = super::home::prepare(invocation, args)
+    {
+        if matches!(role, ProcessRole::HookClient) {
+            return 0;
+        }
+        eprintln!("mori: {err}");
         return 2;
     }
     if !matches!(role, ProcessRole::Stateless | ProcessRole::HookClient) {

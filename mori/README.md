@@ -401,7 +401,7 @@ mori cli list_projects
 
 Each project gets a name derived from its path; pass that `name` as
 `project` in later queries. Indexes live in
-`${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}` and persist across restarts
+`${CBM_CACHE_DIR:-~/.cache/mori}` and persist across restarts
 (SQLite in WAL mode). Delete one with `delete_project`, or remove the cache
 directory to reset everything.
 
@@ -593,11 +593,11 @@ what changed.
 
 ### The Shared Daemon
 
-Every Mori session on an account shares one coordination daemon: MCP
-servers, hooks, and one-shot CLI commands all connect to it, and the first
-one starts it. The daemon owns watchers, shared indexing jobs, and the graph
-UI. A daemon started by a session stops after the last session closes; one
-started with `mori daemon start` keeps running until `mori daemon stop`.
+By default, the CLI, MCP server, and hooks use `~/.cache/mori` and share
+one daemon at `/tmp/cbm-daemon-<uid>`. The first session starts it.
+The daemon owns watchers, shared indexing jobs, and the graph UI.
+A session daemon stops after the last session closes. A daemon started
+with `mori daemon start` keeps running until `mori daemon stop`.
 `mori daemon status` shows its state.
 
 Sessions and hooks must speak the daemon's protocol version and use its cache
@@ -739,11 +739,12 @@ embedded (needs Bun and Node.js 22 or later):
 ```sh
 cd mori
 just build-ui
-build/c/codebase-memory-mcp daemon start --open --port=9749
+dev_home=$(mktemp -d)
+build/c/codebase-memory-mcp --home "$dev_home" daemon start --open --port=9750
 ```
 
-A running release daemon would serve its own UI, so stop it first, or give
-the dev build its own `CBM_CACHE_DIR` and `CBM_RUNTIME_DIR`.
+Stop the development daemon with
+`build/c/codebase-memory-mcp --home "$dev_home" daemon stop`.
 
 To open a repository, choose **Add project index** in the project menu
 (`Alt+P`), pick a local folder, and name the index. Files stay in place.
@@ -929,12 +930,26 @@ or writes and how settings take precedence.
 
 ### Environment Variables
 
-The variable names and default paths come from the imported code and keep
-its `CBM_` prefix and `codebase-memory-mcp` directory names.
+Use `mori --home DIR` to run a separate daemon with indexes in `DIR` and
+service files under `DIR/runtime`. The flag overrides both directory
+variables. Use the same directory for every command that should share
+that daemon, including `mori --home DIR daemon stop`.
+
+If only `~/.cache/codebase-memory-mcp` exists, Mori renames it to
+`~/.cache/mori` on the next idle start. A running daemon or a failed
+rename leaves the old cache in use for that command. Hooks use the same
+cache silently and never move it. If both directories exist, Mori uses
+`~/.cache/mori` and warns when it has no projects.
+
+Setting only `CBM_RUNTIME_DIR` still allows the move. On macOS, stop any
+daemon with a separate runtime directory before upgrading. To go back to
+0.15.1 after the move, stop the daemon and move the folder back.
+See [Choose a Home](docs/CONFIGURATION.md#choose-a-home).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-mcp` | Where indexes, `_config.db`, logs, and UI settings live. One account uses one cache directory at a time; close running sessions before switching. |
+| `CBM_CACHE_DIR` | `~/.cache/mori` | Where indexes, `_config.db`, logs, and UI settings live. Each daemon serves one cache. |
+| `CBM_RUNTIME_DIR` | `/tmp` | Parent of the daemon's `cbm-daemon-<uid>` directory. |
 | `CBM_ALLOWED_ROOT` | unset | Refuse to index any path that resolves outside this directory, through MCP or the UI. Useful when an untrusted caller drives the server. |
 | `CBM_DIAGNOSTICS` | `false` | Set to `1` to have the daemon write `snapshot.json` and a retained `trajectory.ndjson` of memory counters every 5 seconds to a private directory under the system temp directory. The `diagnostics.start` event in the daemon log names it. |
 | `CBM_LOG_LEVEL` | `warn` for frontends, `info` for the daemon | `debug`, `info`, `warn`, `error`, or `none`. |
@@ -942,9 +957,8 @@ its `CBM_` prefix and `codebase-memory-mcp` directory names.
 | `CBM_MEM_BUDGET_MB` | detected | In-memory graph budget in MiB, clamped to total RAM. |
 | `CBM_DUMP_VERIFY_MIN_RATIO` | `0.5` | After indexing, report `status: "degraded"` when the persisted node count falls below this fraction of the in-memory count. `0` disables the check. |
 
-When running a development build against real repositories, point
-`CBM_CACHE_DIR` and `CBM_RUNTIME_DIR` at scratch directories to keep its
-indexes apart from your release install.
+Use a throwaway directory for a development build, for example
+`target/debug/mori --home "$(mktemp -d)" cli list_projects`.
 
 ### Ignoring Files
 
@@ -972,7 +986,7 @@ Project config overrides global config for the same extension.
 ```
 
 ```json
-// ~/.config/codebase-memory-mcp/config.json (or $XDG_CONFIG_HOME/codebase-memory-mcp/config.json)
+// ~/.config/mori/config.json (or $XDG_CONFIG_HOME/mori/config.json)
 {"extra_extensions": {".twig": "html", ".graphqls": "graphql"}}
 ```
 

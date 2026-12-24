@@ -24,15 +24,20 @@ pub(super) fn escape_failure(detail: &[u8]) -> Vec<u8> {
 pub(super) fn hook_options(
     args: &[&[u8]],
 ) -> Option<(Option<usize>, Option<usize>)> {
-    let mut index = args
-        .iter()
-        .skip(1)
-        .position(|arg| *arg == b"hook-augment")?
-        + 2;
+    let mut index =
+        crate::startup::hook_index(args.iter().skip(1).copied())? + 1;
     let mut event = None;
     let mut dialect = None;
     while let Some(arg) = args.get(index) {
         let slot = match *arg {
+            b"--home" if index + 1 < args.len() => {
+                index += 2;
+                continue;
+            }
+            value if value.starts_with(b"--home=") => {
+                index += 1;
+                continue;
+            }
             b"--event" => &mut event,
             b"--dialect" => &mut dialect,
             _ => return None,

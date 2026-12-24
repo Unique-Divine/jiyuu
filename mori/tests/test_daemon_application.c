@@ -6590,6 +6590,8 @@ TEST(daemon_application_recovers_with_unique_per_job_quarantine_files) {
     (void)cbm_rmdir(root);
     char logs[APP_TEST_PATH_CAP];
     snprintf(logs, sizeof(logs), "%s/logs", cache);
+    ASSERT_TRUE(strstr(fake.marker_paths[1], logs) == fake.marker_paths[1]);
+    ASSERT_TRUE(strstr(fake.quarantine_paths[1], logs) == fake.quarantine_paths[1]);
     (void)cbm_rmdir(logs);
     (void)cbm_rmdir(cache);
     PASS();

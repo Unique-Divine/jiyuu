@@ -21,7 +21,7 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 const RENDEZVOUS_DOMAIN: &[u8] = b"codebase-memory-mcp:coordination-daemon";
 
 /// 64-bit FNV-1a of the rendezvous domain.
-fn rendezvous_key() -> u64 {
+pub(crate) fn rendezvous_key() -> u64 {
     RENDEZVOUS_DOMAIN
         .iter()
         .fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte| {

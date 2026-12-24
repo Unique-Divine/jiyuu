@@ -201,7 +201,7 @@ fn exec_hooks(
 fn install_command(binary: &str, dry_run: bool) -> i32 {
     *SELF_PATH_OVERRIDE.lock().unwrap() = Some(binary.to_owned());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    commands::install(dry_run, &mut System, &mut out, &mut err).unwrap()
+    commands::install(dry_run, &mut System(None), &mut out, &mut err).unwrap()
 }
 
 // C: cli_activation_guard_is_bypassed_for_dry_run_and_plan
@@ -211,7 +211,8 @@ fn install_command(binary: &str, dry_run: bool) -> i32 {
 fn dry_run_commands_finish_without_the_activation_guard() {
     isolated(&[("CBM_CACHE_DIR", "{home}/cache")], |_home| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let installed = commands::install(true, &mut System, &mut out, &mut err);
+        let installed =
+            commands::install(true, &mut System(None), &mut out, &mut err);
         assert_eq!(installed.unwrap(), 0);
         let uninstalled = crate::install::uninstall::uninstall(
             &crate::args::Uninstall {

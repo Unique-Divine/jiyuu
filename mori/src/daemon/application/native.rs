@@ -866,15 +866,9 @@ pub(super) fn file_path(path: &CStr) -> &Path {
 
 /// Create a private, empty file for one recovery run.
 pub(super) fn recovery_file(kind: &str) -> Option<CString> {
-    let cache = match env(c"CBM_CACHE_DIR") {
-        Some(cache) => Some(cache.into_bytes()),
-        None => env(c"HOME").or_else(|| env(c"USERPROFILE")).map(|home| {
-            [home.to_bytes(), b"/.cache/codebase-memory-mcp"].concat()
-        }),
-    };
-    let directory = match cache {
+    let directory = match cache_dir() {
         Some(cache) => {
-            let mut path = normalize_separators(&cache);
+            let mut path = normalize_separators(cache.to_bytes());
             path.extend(b"/logs");
             let path = bounded(path)?;
             // SAFETY: the path is live for the call.

@@ -715,30 +715,37 @@ const char *cbm_errno_name(int error) {
     return fallback;
 }
 
-const char *cbm_resolve_cache_dir(void) {
-    static CBM_TLS char buf[CBM_SZ_4K];
+bool cbm_resolve_cache_dir_into(char *buf, size_t size) {
+    if (!buf || !size) {
+        return false;
+    }
     static const char missing[] = "\x1f"
                                   "CBM_CACHE_DIR_MISSING"
                                   "\x1f";
-    const char *configured = cbm_safe_getenv("CBM_CACHE_DIR", buf, sizeof(buf), missing);
+    const char *configured = cbm_safe_getenv("CBM_CACHE_DIR", buf, size, missing);
     if (!configured) {
         /* Present but not representable in the product path bound. */
-        return NULL;
+        return false;
     }
     if (strcmp(configured, missing) != 0 && configured[0]) {
         cbm_normalize_path_sep(buf);
-        return buf;
+        return true;
     }
     const char *home = cbm_get_home_dir();
     if (!home) {
-        return NULL;
+        return false;
     }
-    int written = snprintf(buf, sizeof(buf), "%s/.cache/codebase-memory-mcp", home);
-    if (written <= 0 || (size_t)written >= sizeof(buf)) {
+    int written = snprintf(buf, size, "%s/.cache/mori", home);
+    if (written <= 0 || (size_t)written >= size) {
         buf[0] = '\0';
-        return NULL;
+        return false;
     }
-    return buf;
+    return true;
+}
+
+const char *cbm_resolve_cache_dir(void) {
+    static CBM_TLS char buf[CBM_SZ_4K];
+    return cbm_resolve_cache_dir_into(buf, sizeof(buf)) ? buf : NULL;
 }
 
 /* ── CPU scheduling priority ────────────────── */

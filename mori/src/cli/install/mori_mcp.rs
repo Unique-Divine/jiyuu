@@ -13,6 +13,7 @@ const BUF_8K: usize = 8192;
 pub(super) fn install_claude(
     binary_path: &str,
     config_path: impl AsRef<std::path::Path>,
+    argument: Option<&str>,
 ) -> AgentEdit {
     upsert_json_named_mcp(
         binary_path,
@@ -20,7 +21,7 @@ pub(super) fn install_claude(
         &["mcpServers"],
         JsonMcpSchema::Standard,
         SERVER_KEY,
-        None,
+        argument,
     )
 }
 
@@ -28,14 +29,24 @@ pub(super) fn install_claude(
 pub(super) fn install_codex(
     binary_path: &str,
     config_path: impl AsRef<std::path::Path>,
+    argument: Option<&str>,
 ) -> AgentEdit {
     let Ok(escaped) = escape_basic_string(binary_path, BUF_8K) else {
         return AgentEdit::Error;
     };
+    let args = match argument {
+        Some(arg) => {
+            let Ok(value) = escape_basic_string(arg, BUF_8K) else {
+                return AgentEdit::Error;
+            };
+            format!("\"{value}\"")
+        }
+        None => String::new(),
+    };
     // Codex forwards only the listed variables to stdio servers. Both decide
     // which cache and daemon the server talks to.
     let block = format!(
-        "[mcp_servers.{SERVER_KEY}]\ncommand = \"{escaped}\"\nargs = []\n\
+        "[mcp_servers.{SERVER_KEY}]\ncommand = \"{escaped}\"\nargs = [{args}]\n\
          env_vars = [\"CBM_CACHE_DIR\", \"CBM_RUNTIME_DIR\"]\n"
     );
     if block.len() >= BUF_8K {
