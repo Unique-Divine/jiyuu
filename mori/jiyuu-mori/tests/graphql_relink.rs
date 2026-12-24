@@ -1,3 +1,4 @@
+//! CI selection probe for the graphql_relink integration target.
 //! Exercises explicit GraphQL relinks through the linked Mori executable.
 #![cfg(feature = "c-backend")]
 
