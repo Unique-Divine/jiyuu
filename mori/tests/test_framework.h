@@ -27,6 +27,7 @@
 #ifndef TEST_FRAMEWORK_H
 #define TEST_FRAMEWORK_H
 
+#include "foundation/platform.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -250,24 +251,27 @@ static inline const char *tf_reset(void) {
 
 /* ── Test runner ───────────────────────────────────────────────── */
 
-#define RUN_TEST(name)                                    \
-    do {                                                  \
-        if (!tf_test_selected(#name)) {                   \
-            break;                                        \
-        }                                                 \
-        printf("  %-55s", #name);                         \
-        fflush(stdout);                                   \
-        TF_COVERAGE_TEST_BEGIN(#name);                    \
-        int _result = test_##name();                      \
-        TF_COVERAGE_TEST_END(#name);                      \
-        if (_result == 0) {                               \
-            printf("%sPASS%s\n", tf_green(), tf_reset()); \
-            tf_pass_count++;                              \
-        } else if (_result == -1) {                       \
-            /* skip — already printed */                  \
-        } else {                                          \
-            tf_fail_count++;                              \
-        }                                                 \
+#define RUN_TEST(name)                                           \
+    do {                                                         \
+        if (!tf_test_selected(#name)) {                          \
+            break;                                               \
+        }                                                        \
+        printf("  %-55s", #name);                                \
+        fflush(stdout);                                          \
+        TF_COVERAGE_TEST_BEGIN(#name);                           \
+        uint64_t _start = cbm_now_ns();                          \
+        int _result = test_##name();                             \
+        double _seconds = (double)(cbm_now_ns() - _start) / 1e9; \
+        TF_COVERAGE_TEST_END(#name);                             \
+        if (_result == 0) {                                      \
+            printf("%sPASS%s\n", tf_green(), tf_reset());        \
+            tf_pass_count++;                                     \
+        } else if (_result == -1) {                              \
+            /* skip — already printed */                         \
+        } else {                                                 \
+            tf_fail_count++;                                     \
+        }                                                        \
+        printf("time %s %.6fs\n", #name, _seconds);              \
     } while (0)
 
 /* ── Suite grouping ────────────────────────────────────────────── */

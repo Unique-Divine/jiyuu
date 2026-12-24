@@ -896,6 +896,13 @@ jobs:
           --arch "$MORI_ARCH" --outcome "$BASELINE_OUTCOME"
           --baseline-suites "$(just --justfile mori/justfile --evaluate default_suites)"
           --log "$RUNNER_TEMP/mori-native-baseline.log"
+      - name: Upload native suite timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mori-native-timings-${{ matrix.arch }}
+          path: mori/build/c/test-logs/results.txt
+          if-no-files-found: warn
       - name: Upload failed candidate suite logs
         if: failure() && steps.mori-native-baseline.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
