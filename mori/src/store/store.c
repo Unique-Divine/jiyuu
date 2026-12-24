@@ -12463,3 +12463,5 @@ int cbm_store_observed_lookup(cbm_store_t *s, const char *project, const char *c
         *count_out = total;
     return CBM_STORE_OK;
 }
+
+/* Namespace cache trial: second run marker. */

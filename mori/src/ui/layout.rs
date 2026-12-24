@@ -1080,3 +1080,5 @@ mod tests {
         assert!(!flags.exported && !flags.route);
     }
 }
+
+// Namespace cache trial: second run marker.
