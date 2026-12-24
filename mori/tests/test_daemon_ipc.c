@@ -517,12 +517,18 @@ TEST(daemon_ipc_listener_touch_detects_lost_runtime_files) {
         struct stat after;
         refreshed[i] = touched_intact[i] == 1 && stat(path, &after) == 0 &&
                        after.st_atime > stale && after.st_mtime > stale;
-        lost[i] = refreshed[i] && unlink(path) == 0;
-        if (lost[i] && cases[i].loss == LOSS_REPLACE_FILE) {
+        /* Keep the original inode allocated until its replacement exists. */
+        bool replace = cases[i].loss == LOSS_REPLACE_FILE;
+        int original = refreshed[i] && replace ? open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW) : -1;
+        lost[i] = refreshed[i] && (!replace || original >= 0) && unlink(path) == 0;
+        if (lost[i] && replace) {
             int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
             lost[i] = fd >= 0 && close(fd) == 0;
         } else if (lost[i] && cases[i].loss == LOSS_REPLACE_SYMLINK) {
             lost[i] = symlink("/dev/null", path) == 0;
+        }
+        if (original >= 0) {
+            lost[i] = close(original) == 0 && lost[i];
         }
         touched_after_loss[i] = lost[i] ? cbm_daemon_ipc_listener_touch(listener, NULL) : -2;
         cbm_daemon_ipc_listener_close(listener);
