@@ -699,7 +699,7 @@ jobs:
   mori-c:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori == 'true'
     name: Mori C / ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'namespace-profile-ud-4cpu-8gbram;overrides.cache-tag=mori-c' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'namespace-profile-ud-4cpu-8gbram' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -713,7 +713,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      # Each job keeps its own volume: a volume is committed whole, last writer wins.
+      # One volume for every Mori job: more jobs on a tag spread it to more nodes.
       - name: Mount the Namespace cache volume
         if: startsWith(runner.name, 'nsc-')
         uses: namespacelabs/nscloud-cache-action@v1
@@ -724,6 +724,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/sccache
+            target
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -977,7 +978,7 @@ jobs:
   jiyuu-mori-linked:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori_linked == 'true'
     name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || matrix.shard == 'lint' && 'jiyuu-mori linked lint' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || format('namespace-profile-ud-4cpu-8gbram;overrides.cache-tag=mori-linked-{0}', matrix.shard) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'namespace-profile-ud-4cpu-8gbram' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -997,7 +998,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Each job keeps its own volume: a volume is committed whole, last writer wins.
+      # One volume for every Mori job: more jobs on a tag spread it to more nodes.
       - name: Mount the Namespace cache volume
         if: startsWith(runner.name, 'nsc-')
         uses: namespacelabs/nscloud-cache-action@v1
@@ -1007,6 +1008,7 @@ jobs:
             ~/.cache/jiyuu-mori/grammars
             ~/.cargo/registry
             ~/.cargo/git
+            ~/.cache/sccache
             target
       - &reference-dependencies
         name: Install build dependencies
