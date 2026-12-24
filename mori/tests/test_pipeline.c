@@ -38779,6 +38779,9 @@ TEST(pipeline_repair_keeps_distant_links) {
          {"api/fair.ts", "import express from 'express';\n"
                          "import { listToys } from './toys';\nconst app = express();\n"}},
         {"registering file deleted", {"api/market.ts", NULL}},
+        {"registering file for a route and handler that exist",
+         {"api/market.ts", "import express from 'express';\nimport { listGoods } from './goods';\n"
+                           "const app = express();\napp.get('/v1/goods', listGoods);\n"}},
         {"import from another package",
          {"kt/near.kt", "package near\n\nimport far.away.*\n\nfun near(): Int = distant() + 1\n"}},
         {"only user of a variable and a channel", {"api/lone.ts", NULL}},

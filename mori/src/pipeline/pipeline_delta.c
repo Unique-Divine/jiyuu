@@ -940,20 +940,9 @@ static void delta_patch_node(const cbm_gbuf_node_t *node, void *userdata) {
     ctx->nodes++;
 }
 
-/* An edge of a class recomputed wholesale on every run (an Image's build
- * edges, the env join's edges): the staging graph dropped its old set, so it
- * is written even between pre-existing nodes. */
-static bool delta_edge_recomputed(const delta_patch_ctx_t *ctx, const cbm_gbuf_edge_t *edge) {
-    const char *want = strcmp(edge->type, CBM_BUILD_EDGE_TYPE) == 0     ? CBM_BUILD_EDGE_SOURCE
-                       : strcmp(edge->type, CBM_ENVJOIN_EDGE_TYPE) == 0 ? CBM_ENVJOIN_EDGE_SOURCE
-                                                                        : NULL;
-    if (!ctx->gbuf || !want) {
-        return false;
-    }
-    const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(ctx->gbuf, edge->source_id);
-    return src && src->label && strcmp(src->label, want) == 0;
-}
-
+/* The buffer holds only what this run wrote: the proxies come without edges. An
+ * edge between two proxies can be new too: a file that registers a route links
+ * the handler of another file to a route that a third file calls. */
 static void delta_patch_edge(const cbm_gbuf_edge_t *edge, void *userdata) {
     delta_patch_ctx_t *ctx = (delta_patch_ctx_t *)userdata;
     if (ctx->failed) {
@@ -961,10 +950,6 @@ static void delta_patch_edge(const cbm_gbuf_edge_t *edge, void *userdata) {
     }
     int64_t src = delta_remap_get(ctx, edge->source_id);
     int64_t tgt = delta_remap_get(ctx, edge->target_id);
-    if (src <= ctx->max_db_id && tgt <= ctx->max_db_id && src == edge->source_id &&
-        tgt == edge->target_id && !delta_edge_recomputed(ctx, edge)) {
-        return; /* both endpoints pre-existed unremapped: already recorded */
-    }
     sqlite3_reset(ctx->edge_stmt);
     sqlite3_bind_text(ctx->edge_stmt, 1, ctx->project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
     sqlite3_bind_int64(ctx->edge_stmt, 2, src);
