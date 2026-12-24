@@ -1,3 +1,4 @@
+/* Temporary CI selection timing probe for the pipeline suite. */
 /*
  * test_pipeline.c — Integration tests for the indexing pipeline.
  *
