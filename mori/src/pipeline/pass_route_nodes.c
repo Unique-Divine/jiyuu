@@ -127,7 +127,8 @@ static void route_edge_visitor(const cbm_gbuf_edge_t *edge, void *userdata) {
     char route_qn[CBM_ROUTE_QN_SIZE];
     if (strcmp(edge->type, "HTTP_CALLS") == 0) {
         char cpath[CBM_SZ_256];
-        snprintf(route_qn, sizeof(route_qn), "__route__%s__%s", method ? method : "ANY",
+        method = method ? method : "ANY";
+        snprintf(route_qn, sizeof(route_qn), "__route__%s__%s", method,
                  cbm_route_canon_path(url, cpath, sizeof(cpath)));
     } else {
         snprintf(route_qn, sizeof(route_qn), "__route__%s__%s", broker ? broker : "async", url);

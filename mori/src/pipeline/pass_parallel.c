@@ -2062,7 +2062,9 @@ static int64_t build_service_route(cbm_gbuf_t *gbuf, const char *arg, const char
     char cpath[CBM_SZ_256];
     const char *qpath = arg;
     if (svc == CBM_SVC_HTTP) {
-        prefix = method ? method : "ANY";
+        /* The properties say ANY as well, or they depend on who comes last. */
+        method = method ? method : "ANY";
+        prefix = method;
         qpath = cbm_route_canon_path(arg, cpath, sizeof(cpath));
     } else {
         prefix = broker ? broker : "async";
