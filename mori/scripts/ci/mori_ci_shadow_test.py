@@ -132,3 +132,16 @@ def test_parallel_results(rc, failures, expected):
     # the comparison incomplete even if a summary was printed.
     assert observe(log.replace(f"  {row}\n", f"  {row}\n  {row}\n"), BASELINE).totals is None
     assert observe(log.replace(f"  {row}\n", ""), BASELINE).totals is None
+
+
+def test_parallel_shard_union():
+    log = (
+        "=== parallel test run: 1 of 1 suites\n"
+        "  pipeline@1-2 rc=0 pass=3 fail=0 skip=0 secs=2\n"
+        "  pipeline@2-2 rc=1 pass=0 fail=1 skip=0 secs=3\n"
+        f"  3 passed, 1 failed, 0 skipped  (1 selected suites, 2 jobs; selection {'a' * 64})\n"
+    )
+    assert observe(log, BASELINE) == ({"pipeline"}, ["pipeline"], (3, 1, 0))
+    for bad in ("1-2", "2-3", "3-2"):
+        assert observe(log.replace("2-2", bad), BASELINE).totals is None
+    assert observe(log.replace("-2 rc", "-3 rc"), BASELINE).totals is None

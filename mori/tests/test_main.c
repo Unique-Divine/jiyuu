@@ -938,9 +938,36 @@ void tf_suite_leave(const char *suite) {
     }
 }
 
+/* One runner process per shard. Count registrations before filtering so
+ * a selection never changes which process owns a test. */
+static unsigned long tf_shard_index = 0;
+static unsigned long tf_shard_count = 1;
+static unsigned long tf_test_index = 0;
+
+static bool tf_parse_shard(char *at) {
+    char *end = NULL;
+    if (at[1] < '1' || at[1] > '9') {
+        return false;
+    }
+    errno = 0;
+    unsigned long index = strtoul(at + 1, &end, 10);
+    if (errno || *end != '/' || end[1] < '1' || end[1] > '9') {
+        return false;
+    }
+    unsigned long count = strtoul(end + 1, &end, 10);
+    if (errno || *end || index > count) {
+        return false;
+    }
+    tf_shard_index = index - 1;
+    tf_shard_count = count;
+    *at = '\0';
+    return true;
+}
+
 bool tf_test_selected(const char *test) {
+    bool assigned = tf_test_index++ % tf_shard_count == tf_shard_index;
     if (!tf_only_active) {
-        return true;
+        return assigned;
     }
     bool selected = false;
     for (size_t i = tf_only_suite_first; i < tf_only_suite_end; i++) {
@@ -949,10 +976,10 @@ bool tf_test_selected(const char *test) {
             selected = true;
         }
     }
-    if (!selected) {
+    if (!selected || !assigned) {
         tf_deselected_count++;
     }
-    return selected;
+    return selected && assigned;
 }
 
 /* The strict half of the selection: every token this process was responsible
@@ -2224,6 +2251,11 @@ int main(int argc, char **argv) {
         g_list_only = true;
         g_suite_argc = 1; /* no suite-name args to match */
     } else {
+        char *at = argc == 2 ? strchr(argv[1], '@') : NULL;
+        if (at && !tf_parse_shard(at)) {
+            fprintf(stderr, "Invalid test shard: %s (expected suite@i/N)\n", argv[1]);
+            return 2;
+        }
         g_suite_argc = argc;
         g_suite_argv = argv;
     }

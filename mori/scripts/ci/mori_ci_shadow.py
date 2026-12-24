@@ -21,7 +21,7 @@ SUITE = re.compile(r"^=== ([a-z_][a-z0-9_]*) ===$")
 TOTALS = re.compile(r"\s*(\d+) passed(?:, (\d+) failed)?(?:, (\d+) skipped)?\s*")
 FAILURE = re.compile(r"\bFAIL\s+\S+:\d+:")
 PARALLEL_RESULT = re.compile(
-    r"  ([a-z_][a-z0-9_]*) rc=(-?\d+) pass=(\d+) fail=(\d+) skip=(\d+) secs=\d+"
+    r"  ([a-z_][a-z0-9_]*)(?:@([1-9]\d*)-([1-9]\d*))? rc=(-?\d+) pass=(\d+) fail=(\d+) skip=(\d+) secs=\d+"
 )
 PARALLEL_TOTALS = re.compile(
     r"\s*(\d+) passed, (\d+) failed, (\d+) skipped  "
@@ -58,19 +58,21 @@ def select(diff: bytes, baseline: frozenset[str]) -> Selection:
 
 
 def observe_parallel(log: str) -> Observation:
-    seen: set[str] = set()
     failed: list[str] = []
     passed = failures = skipped = 0
     totals = None
-    duplicate = False
+    pieces: dict[str, tuple[int, set[int]]] = {}
+    invalid = False
     for line in log.splitlines():
         # The scheduler indents each result once. Its slowest-suite table
         # and failed-suite recap repeat those rows without indentation.
         if result := PARALLEL_RESULT.fullmatch(line):
             suite = result[1]
-            rc, p, f, k = map(int, result.groups()[1:])
-            duplicate |= suite in seen
-            seen.add(suite)
+            index, count = int(result[2] or 1), int(result[3] or 1)
+            rc, p, f, k = map(int, result.groups()[3:])
+            expected, indices = pieces.setdefault(suite, (count, set()))
+            invalid |= index > count or index in indices or expected != count
+            indices.add(index)
             passed += p
             failures += f
             skipped += k
@@ -78,9 +80,10 @@ def observe_parallel(log: str) -> Observation:
             failed.extend([suite] * max(f, int(rc != 0)))
         if counts := PARALLEL_TOTALS.fullmatch(line):
             totals = tuple(map(int, counts.groups()))
-    if duplicate or totals != (passed, failures, skipped):
+    incomplete = any(len(indices) != n for n, indices in pieces.values())
+    if invalid or incomplete or totals != (passed, failures, skipped):
         totals = None
-    return Observation(seen, failed, totals)
+    return Observation(set(pieces), failed, totals)
 
 
 def observe(log: str, baseline: frozenset[str]) -> Observation:

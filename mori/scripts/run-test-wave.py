@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 
 
-SUITE_NAME = re.compile(r"^[a-z0-9_]+$")
+SUITE_NAME = re.compile(r"^[a-z0-9_]+(?:@[1-9][0-9]*/[1-9][0-9]*)?$")
 SUMMARY = re.compile(r"^  (?P<passed>[0-9]+) passed")
 FAILED = re.compile(r"(?:^|, )(?P<failed>[0-9]+) failed")
 SKIPPED = re.compile(r"(?:^|, )(?P<skipped>[0-9]+) skipped")
@@ -172,7 +172,9 @@ def start_suite(
     log_dir: pathlib.Path,
     timeout: int,
 ) -> ActiveSuite | None:
-    log_path = log_dir / f"{suite}.log"
+    # The result key is also the filename stem used by failure collection.
+    key = suite.replace("/", "-")
+    log_path = log_dir / f"{key}.log"
     log_file = log_path.open("wb")
     popen_args: dict[str, object] = {
         "stdout": log_file,
@@ -189,7 +191,7 @@ def start_suite(
         append_log(log_path, f"  FAIL: could not start suite {suite!r}: {exc}")
         return None
     return ActiveSuite(
-        name=suite,
+        name=key,
         process=process,
         log_path=log_path,
         log_file=log_file,
@@ -467,6 +469,7 @@ def record_start_failure(
     log_dir: pathlib.Path,
     results_file: pathlib.Path,
 ) -> None:
+    suite = suite.replace("/", "-")
     result = f"{suite} rc=98 pass=0 fail=0 skip=0 secs=0"
     with results_file.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(result)
@@ -482,13 +485,22 @@ def run_wave(args: argparse.Namespace) -> None:
     args.results_file.parent.mkdir(parents=True, exist_ok=True)
     args.results_file.touch(exist_ok=True)
     pending = list(suites)
+    if os.environ.get("CBM_TEST_SELECTION_FILE") and os.environ.get("CBM_TEST_PARALLEL_SUITES") == "1":
+        # Warm homebox wall seconds. Keep unmeasured suites in input order.
+        seconds = {
+            "daemon_frontend": 63, "c_lsp@1/2": 53, "pipeline@4/4": 48,
+            "pipeline@3/4": 37, "c_lsp@2/2": 28, "extraction": 25,
+            "daemon_runtime": 19, "edge_types_probe": 18,
+            "pipeline@1/4": 16, "pipeline@2/4": 16,
+        }
+        pending.sort(key=lambda name: seconds.get(name, 0), reverse=True)
     active: dict[str, ActiveSuite] = {}
     try:
         while pending or active:
             while pending and len(active) < args.jobs:
                 suite = pending.pop(0)
                 timeout = (
-                    args.slow_timeout if suite in SLOW_SUITES else args.timeout
+                    args.slow_timeout if suite.partition("@")[0] in SLOW_SUITES else args.timeout
                 )
                 started = start_suite(
                     suite,
@@ -517,7 +529,7 @@ def run_wave(args: argparse.Namespace) -> None:
                     returncode = running.process.returncode
                 wait_for_test_post_exit_barrier(
                     args.test_post_exit_barrier_dir,
-                    suite,
+                    running.name,
                 )
                 record_result(
                     running,

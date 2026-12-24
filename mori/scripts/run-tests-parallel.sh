@@ -295,6 +295,21 @@ NSHARD=$(wc -l < "$SHARD_EXPECT" | tr -d ' ')
 } > "$LOGDIR/shard-manifest.txt"
 echo "=== parallel test run: $NSHARD of $NSUITES suites (shard ${SHARD_INDEX}/${SHARD_TOTAL}, $(wc -l < "$SER_FILE" | tr -d ' ') serial-tail), $JOBS jobs ==="
 
+# Expand only the explicit candidate run, after the whole-suite manifest.
+# The union guard and failure collector use the wave runner's flat log keys.
+if [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ]; then
+    awk '
+        $0 == "pipeline" || $0 == "c_lsp" {
+            n = ($0 == "pipeline" ? 4 : 2)
+            for (i = 1; i <= n; i++) print $0 "@" i "/" n
+            next
+        }
+        { print }
+    ' "$PAR_FILE" > "$PAR_FILE.parts" || exit 1
+    mv "$PAR_FILE.parts" "$PAR_FILE" || exit 1
+    cat "$PAR_FILE" "$SER_FILE" | tr / - > "$SHARD_EXPECT" || exit 1
+fi
+
 # Leave the logs of every non-green suite in $LOGDIR/failed for CI to upload
 # when the job fails. An EXIT trap rather than a call next to the summary
 # below, because the run has three ways out — the scheduler giving up, the
