@@ -68,7 +68,7 @@
     "mori/docs/ci-operations.md",
     "mori/docs/images/README.md"
   ],
-  "inputs": "3866ff7c206d854b3273133425a030b55467f96ec626d8f9bc651d37b5c6d1b6",
+  "inputs": "7f59f90adbb2c5addc4ca01820a368127d4085e600be22e32babded6ec112651",
   "native": {
     "mori/src/foundation/dump_verify.c": [
       "pipeline"
@@ -237,7 +237,7 @@
       "yaml"
     ]
   },
-  "observed": 1798151622,
+  "observed": 1798152555,
   "rust": {
     "mori/jiyuu-mori/tests/closure_plan.rs": "closure_plan",
     "mori/jiyuu-mori/tests/discovery_walk.rs": "discovery_walk",
