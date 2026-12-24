@@ -119,6 +119,13 @@ impl Report<'_> {
             out.put("artifact_hint", "Persistent artifact written to .codebase-memory/graph.db.zst. Commit this file to share the index with teammates.");
         }
         out.put("status", if is_degraded { "degraded" } else { "indexed" });
+        let (route, reason) = self.pipeline.route();
+        if let Some(route) = route {
+            out.put("route", text(route));
+        }
+        if let Some(reason) = reason {
+            out.put("route_reason", text(reason));
+        }
         if self.pipeline.migrated_format() {
             out.put("format_migration", true);
         }

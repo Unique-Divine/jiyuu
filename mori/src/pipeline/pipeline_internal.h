@@ -371,6 +371,10 @@ typedef struct {
     CBMHashTable *dir_module_qns; /* Module QNs of Java/Go files: their package dirs */
 } cbm_stem_marks_t;
 
+void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+                                     const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                     int file_count);
+
 void cbm_stem_marks_init(cbm_stem_marks_t *m, const char *project, const cbm_file_info_t *files,
                          int file_count);
 void cbm_stem_marks_free(cbm_stem_marks_t *m);
@@ -517,6 +521,13 @@ typedef struct {
     /* An incremental repair: the env join's inputs held by the unchanged
      * files (envjoin.rs). Borrowed; NULL in a full run. */
     const cbm_envjoin_base_t *envjoin_base;
+
+    /* An incremental repair: every discovered file, in discovery order, and the
+     * namespace its stored surface declares (NULL for none). Borrowed; NULL in a
+     * full run. */
+    const cbm_file_info_t *package_files;
+    const char *const *package_names;
+    int package_count;
 
     /* Sequential cross-LSP registry arena. The lsp_cross pass builds its
      * shared per-language registries here; resolved_calls entries may BORROW
@@ -703,6 +714,10 @@ CBMFileResult *cbm_pipeline_result_acquire(const cbm_pipeline_ctx_t *ctx, CBMFil
  * CBMDefinition the definition passes hand to cbm_registry_add, and both must
  * give the registry the same verdict for the same symbol. */
 bool cbm_node_is_test(const cbm_gbuf_node_t *n);
+
+/* Give the entry of a QN that several definitions share the label and the test
+ * verdict of the node that the graph kept. `lang`: the language of its file. */
+void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
@@ -989,6 +1004,11 @@ CBMHashTable *cbm_pipeline_namespace_map_build(const char *project_name,
 CBMHashTable *cbm_pipeline_namespace_map_build_names(const char *project_name,
                                                      const char *const *namespaces,
                                                      const char *const *rels, int count);
+/* The map of the whole repository: `namespaces` are those of `files`, the files
+ * this run extracted. A repair takes the other files' from ctx->package_names. */
+CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
+                                                 const char *const *namespaces,
+                                                 const cbm_file_info_t *files, int count);
 void cbm_pipeline_namespace_map_free(CBMHashTable *map);
 
 /* Parse a manifest file and collect pkg entries. Returns true if basename matched. */
@@ -1677,6 +1697,20 @@ int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
+/* The files that a repair read again (paths[0..changed_count)) or removed (up
+ * to path_count); stored[i] tells if the index held paths[i] before. */
+typedef struct {
+    const char *const *paths;
+    const bool *stored;
+    int changed_count;
+    int path_count;
+} cbm_semantic_docs_t;
+
+/* Document candidates after a repair that left every definition alone: scores
+ * only the sections of the changed files. False if the number of files moved
+ * the word cutoff, and the rows are those of all sections. */
+bool cbm_pipeline_pass_semantic_docs(cbm_pipeline_ctx_t *ctx, const cbm_semantic_docs_t *docs);
+
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
  * Propagates per-function loop_depth along CALLS edges into a transitive
  * worst-case nested-loop estimate (transitive_loop_depth) and flags call-graph
@@ -2124,9 +2158,8 @@ typedef struct {
     const cbm_doc_candidate_t *doc_candidates;
     int doc_candidate_count;
     /* True when the staging store already holds this generation's
-     * candidates: the delta clone keeps the previous generation's rows (its
-     * proxy buffer has no section text or function tokens to recompute
-     * them); a row whose node is gone resolves to nothing when read. */
+     * candidates: a repair that touched no definition keeps the rows of
+     * every unchanged section (cbm_delta_merge_doc_candidates). */
     bool doc_candidates_in_place;
 } cbm_pipeline_generation_t;
 
@@ -2251,6 +2284,24 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
  * properties the Git history pass writes. 0 on success. */
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
 
+/* Load the staged graph into `gbuf` for the similarity and semantic passes,
+ * and write back the edges and vectors they made. 0 on success. */
+int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
+int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf);
+int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
+                           int64_t first_new_id);
+bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
+
+/* 1 if the file holds a node that the semantic passes weigh words from, 0 if
+ * not, -1 on an error. *stored: the index has the file. */
+int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path, bool *stored);
+
+/* Replace the document candidates of the sections in `paths`, and drop those
+ * of sections that are gone. 0 on success. */
+int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
+                                   const char *const *paths, int path_count,
+                                   const cbm_doc_candidate_t *rows, int row_count);
+
 /* Write the Git layer: the File properties and FILE_CHANGES_WITH edges of
  * `files`, and the Branch node with its HAS_BRANCH edge. 0 on success. */
 int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
@@ -2265,10 +2316,6 @@ int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store);
 int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
 int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
                     const cbm_delta_saved_edge_t *snapshot, int snapshot_count);
-/* A tag is a decorator word that two definitions share, and a repair reads only
- * one of them. Tags the decorated definitions of the whole patched graph. */
-int cbm_delta_refresh_decorator_tags(cbm_store_t *store, const char *project,
-                                     const char *repo_path);
 /* discard helper shared with the delta executor (unlink stage + sidecars). */
 void cbm_pipeline_discard_stage(const char *stage_path);
 /* Hand the pipeline the per-file LSP-surface rows serialized at the
@@ -2686,7 +2733,7 @@ typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int r
                                                 cbm_store_t *staging);
 void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
                                               void *userdata);
-bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[12]);
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[13]);
 
 /* Observe one closure rebuild, optionally faulting Kubernetes or cancellation. */
 typedef void (*cbm_pipeline_test_rebuild_step_fn)(void *userdata, char step, int result);

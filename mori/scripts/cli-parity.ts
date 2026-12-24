@@ -471,7 +471,21 @@ export function invocations(repo: string, project: string): Invocation[] {
     {
       name: "cli index_repository",
       args: ["cli", "--quiet", "index_repository", "--repo-path", repo],
-      expect: { exit: 0, stdout: ['"status":"indexed"'] },
+      differs: {
+        reason: "mori names the route of the run",
+        reference: {
+          exit: 0,
+          stdout: ['"nodes":37,"edges":57', '"status":"indexed"'],
+        },
+        stdoutOnly: true,
+      },
+      expect: {
+        exit: 0,
+        stdout: [
+          '"nodes":37,"edges":57',
+          '"status":"indexed","route":"full","route_reason":"no_existing_db"',
+        ],
+      },
     },
     {
       name: "cli list_projects",

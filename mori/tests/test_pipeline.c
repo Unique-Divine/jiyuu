@@ -1429,10 +1429,10 @@ TEST(pipeline_adr_written_during_reindex_survives) {
 
     /* Force a full reindex, writing the ADR from the publication hook. */
     for (int i = 0; i < 4; i++) {
-        snprintf(path, sizeof(path), "%s/extra%d.py", tmp, i);
+        snprintf(path, sizeof(path), "%s/Extra%d.java", tmp, i);
         f = fopen(path, "w");
         ASSERT_NOT_NULL(f);
-        fprintf(f, "def g%d():\n    return %d\n", i, i);
+        fprintf(f, "class Extra%d {}\n", i);
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
@@ -1498,10 +1498,10 @@ TEST(pipeline_adr_migrate_failure_preserves_generation) {
 
     /* Force a full reindex; migrate-before-delete must fail closed. */
     for (int i = 0; i < 4; i++) {
-        snprintf(path, sizeof(path), "%s/extra%d.py", tmp, i);
+        snprintf(path, sizeof(path), "%s/Extra%d.java", tmp, i);
         f = fopen(path, "w");
         ASSERT_NOT_NULL(f);
-        fprintf(f, "def g%d():\n    return %d\n", i, i);
+        fprintf(f, "class Extra%d {}\n", i);
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
@@ -4921,10 +4921,7 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
  * behind -- a full index never makes one without a SPAWNS edge. One script
  * (pass_shell.c) and one Python call (pass_spawns.c) start programs; the
  * program a kept script starts stays.
- * - otherwise in two steps: the script alone goes through closure repair,
- *   then the Python file, whose deletion the Python namespace admission
- *   declines (a deleted module's names leave its importers' namespaces), so
- *   it takes the full route.
+ * - in two steps, each a closure repair: the script, then the Python file.
  * Returns the Process count after the last deletion, or -1. *route: the route
  * of the first (or only) step; *after_script and *python_route: the count and
  * the route after the script-only step and the Python step (two-step mode). */
@@ -4963,7 +4960,7 @@ TEST(incremental_deleted_spawner_drops_its_process) {
     int left = incremental_spawner_delete(&route, &after_script, &python_route);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(after_script, 2); /* tool-a gone; tool-b and tool-c stay */
-    ASSERT_EQ(python_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(python_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(left, 1);
     PASS();
 }
@@ -6510,6 +6507,52 @@ TEST(incremental_second_build_declarer_keeps_the_edge) {
     PASS();
 }
 
+/* The Git history pass rewrote the properties of a recently committed File, and
+ * with them the mark that a repair must read this Makefile again. */
+TEST(incremental_committed_build_declarer_keeps_its_images) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_gitdecl_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "svc/Dockerfile.web", "FROM golang:1.22\n");
+    write_temp_file(tmp, "svc/Dockerfile.job", "FROM golang:1.22\n");
+    write_temp_file(tmp, "svc/Makefile",
+                    "web:\n\tdocker build . -t acme/app:1-web -f ./Dockerfile.web\n"
+                    "job:\n\tdocker build . -t acme/app:1-job -f ./Dockerfile.job\n");
+    write_temp_file(tmp, "main.go", "package main\n\nfunc main() {}\n");
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "cd \"%s\" && git init -q && git add . && git -c user.name=t -c user.email=t@t "
+             "commit -q -m one",
+             tmp);
+    int git = system(cmd);
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/.git/gitdecl.db", tmp);
+    static const char marked[] =
+        "SELECT COUNT(*) FROM nodes WHERE label='File' AND file_path='svc/Makefile' AND "
+        "json_extract(properties,'$.declares_build')=1 AND "
+        "json_extract(properties,'$.change_count')=1";
+    static const char images[] = "SELECT COUNT(*) FROM nodes WHERE label='Image' AND "
+                                 "json_extract(properties,'$.component') IS NOT NULL";
+    int rc_full = k8s_inc_index(tmp, db_path);
+    int marks = k8s_inc_count(db_path, marked);
+    int before = k8s_inc_count(db_path, images);
+    write_temp_file(tmp, "main.go", "package main\n\nfunc main() { println(1) }\n");
+    int rc_edit = k8s_inc_index(tmp, db_path);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+    int marks_after = k8s_inc_count(db_path, marked);
+    int after = k8s_inc_count(db_path, images);
+    th_rmtree(tmp);
+    ASSERT_EQ(git, 0);
+    ASSERT_EQ(rc_full, 0);
+    ASSERT_EQ(before, 2);
+    ASSERT_EQ(rc_edit, 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(after, 2);
+    ASSERT_EQ(marks, 1);
+    ASSERT_EQ(marks_after, 1);
+    PASS();
+}
+
 TEST(incremental_deleted_dockerfile_drops_its_image) {
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
     int left = incremental_dockerfile_delete(&route);
@@ -8047,7 +8090,7 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         {.rel_path = "changed.ts", .surface_sha = "old", .defs_json = changed_defs},
         {.rel_path = "deleted.ts", .surface_sha = "old", .defs_json = deleted_defs},
         {.rel_path = "sticky.ts", .surface_sha = "old", .defs_json = scope_old},
-        {.rel_path = "added.ts", .surface_sha = "old", .defs_json = keep},
+        {.rel_path = "Added.java", .surface_sha = "old", .defs_json = keep},
         {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
         {.rel_path = "scope.ts", .surface_sha = "old", .defs_json = scope_old},
         {.rel_path = "missing-fresh.ts", .surface_sha = "old", .defs_json = keep},
@@ -8056,14 +8099,14 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         {.rel_path = "body.ts", .surface_sha = "same", .defs_json = keep},
         {.rel_path = "body.ts", .surface_sha = "new", .defs_json = added_defs},
         {.rel_path = "changed.ts", .surface_sha = "new", .defs_json = keep},
-        {.rel_path = "added.ts", .surface_sha = "new", .defs_json = added_defs},
+        {.rel_path = "Added.java", .surface_sha = "new", .defs_json = added_defs},
         {.rel_path = "metadata.py", .surface_sha = "same", .defs_json = "{}"},
         {.rel_path = "scope.ts", .surface_sha = "new", .defs_json = scope_new},
         {.rel_path = "missing-stored.ts", .surface_sha = "new", .defs_json = keep},
     };
     /* Path storage is distinct from the equally spelled row keys. */
     char body[] = "body.ts", changed[] = "changed.ts", deleted[] = "deleted.ts";
-    char sticky[] = "sticky.ts", added[] = "added.ts", invalid[] = "metadata.py";
+    char sticky[] = "sticky.ts", added[] = "Added.java", invalid[] = "metadata.py";
     char scope[] = "scope.ts", missing_stored[] = "missing-stored.ts";
     char missing_fresh[] = "missing-fresh.ts", missing_deleted[] = "missing-deleted.ts";
     struct {
@@ -8479,7 +8522,7 @@ TEST(pipeline_closure_repair_added_name_declines_to_full) {
     PASS();
 }
 
-TEST(pipeline_closure_repair_new_file_declines_to_full) {
+TEST(pipeline_closure_repair_new_file_repairs) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_newfile_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -8498,7 +8541,7 @@ TEST(pipeline_closure_repair_new_file_declines_to_full) {
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(incr);
     th_rmtree(tmp);
-    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     PASS();
 }
 
@@ -8769,7 +8812,7 @@ TEST(incremental_env_join_repair_keeps_unchanged_pairs) {
         tmp, "web/Dockerfile",
         "FROM node:20\nCOPY src ./src\nCOPY lib ./lib\nCMD [\"node\", \"src/server.js\"]\n");
     write_temp_file(tmp, "web/src/server.js",
-                    "const port = process.env.PORT;\nconst mode = process.env.MODE;\n");
+                    "const port = process.env.PORT;\nconst level = process.env.MODE;\n");
     write_temp_file(tmp, "web/lib/conf.js", "module.exports = process.env.MODE;\n");
     write_temp_file(tmp, "web/lib/more.js", "module.exports = process.env.PORT;\n");
     write_temp_file(tmp, "misc/other.sh", "#!/bin/sh\nother() {\n  echo other\n}\n");
@@ -9824,7 +9867,7 @@ TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
 }
 
 TEST(pipeline_closure_patch_callback_order) {
-    static const char order[] = "IDBEAPMRGCS";
+    static const char order[] = "IDBEAPMRGVCS";
     char trace[sizeof(order)];
     ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(0, 0, trace));
     ASSERT_STR_EQ(trace, order);
@@ -10039,7 +10082,7 @@ TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
 
     ASSERT_EQ(retry_rc, 0);
     ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRGCS");
+    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRGVCS");
     ASSERT_EQ(retry.patch_rc, 0);
     ASSERT_EQ(retry.helper_after, 2);
     ASSERT_EQ(retry.refs_after, 1);
@@ -12958,7 +13001,7 @@ TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
     ASSERT_EQ(raced_late, 0);
     ASSERT_EQ(raced_stage_count, 0);
     ASSERT_EQ(retry_rc, 0);
-    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(retry_stable, 0);
     ASSERT_EQ(retry_extracted, 1);
     ASSERT_EQ(retry_late, 1);
@@ -25360,7 +25403,7 @@ TEST(pipeline_python_namespace_admission_deleted_and_empty) {
     }
     for (int i = 0; i < 2; i++) {
         ASSERT_TRUE(setups[i] && removed[i] && healthy[i] && absent[i] && cleaned[i]);
-        ASSERT_EQ(routes[i], CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        ASSERT_EQ(routes[i], CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     }
     PASS();
 }
@@ -38302,11 +38345,10 @@ static int commit_index(const commit_fixture_t *f, const char *db, cbm_increment
 }
 
 /* Rows of `rows` that only one of two indexes has. Prints the first ones. */
-static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const char *lacks,
-                         const char *skip_type) {
+static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const char *lacks) {
     char left[1024], right[1024], sql[2200];
-    snprintf(left, sizeof(left), rows, has, has, has, skip_type);
-    snprintf(right, sizeof(right), rows, lacks, lacks, lacks, skip_type);
+    snprintf(left, sizeof(left), rows, has, has, has);
+    snprintf(right, sizeof(right), rows, lacks, lacks, lacks);
     snprintf(sql, sizeof(sql), "%s EXCEPT %s", left, right);
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
@@ -38331,16 +38373,21 @@ static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const c
     "ORDER BY key, value))"
 
 /* Rows that differ between the updated index and a full build of the tree as
- * it is now, over every node and edge with all properties, except edges of
- * `skip_type`; -1 on an error. */
-static int commit_graph_differences(const commit_fixture_t *f, const char *skip_type) {
+ * it is now, over every node and edge with all properties, the vectors, and the
+ * document candidates; -1 on an error. */
+static int commit_graph_differences(const commit_fixture_t *f) {
     static const char *const rows[] = {
         "SELECT printf('%%s|%%s|%%s|%%s|%%d|%%d|%%s', label, name, qualified_name, file_path, "
         "start_line, end_line, " COMMIT_PROPS("n") ") FROM %s.nodes n",
         "SELECT printf('%%s|%%s|%%s|%%s', s.qualified_name, e.type, "
         "t.qualified_name, " COMMIT_PROPS(
             "e") ") FROM %s.edges e JOIN %s.nodes s ON s.id = e.source_id "
-                 "JOIN %s.nodes t ON t.id = e.target_id WHERE e.type <> '%s'",
+                 "JOIN %s.nodes t ON t.id = e.target_id",
+        "SELECT printf('%%s|%%s', n.qualified_name, hex(v.vector)) FROM %s.node_vectors v "
+        "LEFT JOIN %s.nodes n ON n.id = v.node_id",
+        "SELECT printf('%%s|%%d|%%s', token, idf, hex(vector)) FROM %s.token_vectors",
+        "SELECT printf('%%s|%%s|%%d|%%s', section_qn, target_qn, rank, evidence) "
+        "FROM %s.doc_link_candidates",
     };
     cbm_unlink(f->full_db);
     cbm_remove_db_sidecars(f->full_db);
@@ -38356,8 +38403,8 @@ static int commit_graph_differences(const commit_fixture_t *f, const char *skip_
         sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK) {
         total = 0;
         for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]) && total >= 0; i++) {
-            int stale = graph_only_in(db, rows[i], "updated", "rebuilt", skip_type);
-            int missing = graph_only_in(db, rows[i], "rebuilt", "updated", skip_type);
+            int stale = graph_only_in(db, rows[i], "updated", "rebuilt");
+            int missing = graph_only_in(db, rows[i], "rebuilt", "updated");
             total = stale < 0 || missing < 0 ? -1 : total + stale + missing;
         }
     }
@@ -38419,7 +38466,7 @@ TEST(pipeline_commit_without_file_change_repairs) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         printf("  %s\n", moves[i]);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
     }
@@ -38428,9 +38475,7 @@ TEST(pipeline_commit_without_file_change_repairs) {
 }
 
 /* Edits that keep every signature. The last ones change what a function calls,
- * and one body of a near-duplicate pair.
- * shortcut: SEMANTICALLY_RELATED is not compared. Its scores come from the
- * words of the whole project, and a repair scores only the files it read. */
+ * and one body of a near-duplicate pair. */
 TEST(pipeline_commit_of_code_repairs) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -38464,7 +38509,7 @@ TEST(pipeline_commit_of_code_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
-        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
     th_rmtree(f.root);
@@ -38501,7 +38546,7 @@ TEST(pipeline_commit_keeps_decorator_tags) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
-        differences[i] = commit_graph_differences(&f, "SEMANTICALLY_RELATED");
+        differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
     th_rmtree(f.root);
@@ -38533,9 +38578,614 @@ TEST(pipeline_commit_of_markdown_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-        ASSERT_EQ(commit_graph_differences(&f, ""), 0);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
     }
     th_rmtree(f.root);
+    PASS();
+}
+
+/* Files that come and go. Each step is one commit on top of the last, and the
+ * base tree already names most of what arrives later. */
+typedef struct {
+    const char *name;
+    const char *files[4][2]; /* path and text; no text deletes the file */
+    const char *git;         /* runs instead of writing files */
+    int route;
+} tree_step_t;
+
+static int tree_write(const commit_fixture_t *f, const char *const files[][2], int count) {
+    for (int i = 0; i < count && files[i][0]; i++) {
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/%s", f->repo, files[i][0]);
+        if (!files[i][1]) {
+            if (cbm_unlink(dir) != 0) {
+                return -1;
+            }
+            continue;
+        }
+        *strrchr(dir, '/') = '\0';
+        if (th_mkdir_p(dir) != 0 || th_write_file(TH_PATH(f->repo, files[i][0]), files[i][1])) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Edges of `type` between two files of the updated index. */
+static int commit_edges_between(const commit_fixture_t *f, const char *type, const char *from,
+                                const char *to) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    int count = -1;
+    if (sqlite3_open(f->db, &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db,
+                           "SELECT count(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                           "JOIN nodes t ON t.id = e.target_id "
+                           "WHERE e.type = ?1 AND s.file_path = ?2 AND t.file_path = ?3",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, from, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 3, to, -1, SQLITE_STATIC);
+        count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return count;
+}
+
+/* A repair reads the edited file only. The interface or the parent of its
+ * method is in another file, and the links to it must stay. */
+TEST(pipeline_commit_keeps_override_links) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"run/iface.go", "package run\n\ntype Runner interface {\n\tRun() int\n}\n"},
+        {"run/impl.go",
+         "package run\n\ntype T struct{}\n\nfunc (t T) Run() int { return 1 }\n"},
+        {"py/parent.py", "class Parent:\n    def act(self):\n        return 1\n"},
+        {"py/child.py", "from py.parent import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 2\n"},
+    };
+    static const char *const edited[][2] = {
+        {"run/impl.go",
+         "package run\n\ntype T struct{}\n\nfunc (t T) Run() int { return 2 }\n"},
+        {"py/child.py", "from py.parent import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 3\n"},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, 4), 0);
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m base"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    for (int step = 0; step < 3; step++) {
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+        if (step > 0) {
+            ASSERT_EQ(tree_write(&f, &edited[step - 1], 1), 0);
+            ASSERT_EQ(commit_git(&f, "commit -am body"), 0);
+            ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        }
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "run/impl.go", "run/iface.go"), 1);
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "run/impl.go", "run/iface.go"), 1);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/parent.py"), 1);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    /* Another parent of the same name, which only the import tells apart, and
+     * a parent with an alias, which a full build does not link either. */
+    static const char *const moved[][2] = {
+        {"py/other.py", "class Parent:\n    def act(self):\n        return 9\n"},
+        {"py/child.py", "from py.other import Parent\n\n\nclass Child(Parent):\n"
+                        "    def act(self):\n        return 3\n"},
+        {"py/child.py", "from py.parent import Parent as Base\n\n\nclass Child(Base):\n"
+                        "    def act(self):\n        return 3\n"},
+    };
+    for (int step = 0; step < 3; step++) {
+        ASSERT_EQ(tree_write(&f, &moved[step], 1), 0);
+        ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/parent.py"), step == 0);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "py/child.py", "py/other.py"), step == 1);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* Links and nodes that hang on files a repair does not read. */
+TEST(pipeline_repair_keeps_distant_links) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"shop/server.ts", "import express from 'express';\nconst app = express();\n"
+                           "function listItems(req: any, res: any) {\n  res.json([]);\n}\n"
+                           "app.get(\"/v1/items\", listItems);\n"},
+        {"shop/client.ts", "import axios from 'axios';\nexport function loadItems() {\n"
+                           "  return axios.get(\"/v1/items\");\n}\n"},
+        {"os/open_linux.go", "//go:build linux\n\npackage os\n\n"
+                             "func open() int { return 1 }\n"},
+        {"os/open_windows.go", "//go:build windows\n\npackage os\n\ntype Win struct{}\n\n"
+                               "func (w Win) Read() int { return 2 }\n\n"
+                               "func open() int { return 2 }\n"},
+        {"os/win_close.go", "package os\n\nfunc (w Win) Close() int { return 3 }\n"},
+        {"os/reader.go", "package os\n\ntype Reader interface {\n\tRead() int\n}\n"},
+        {"nest/net/a.py", "def nested():\n    return 1\n"},
+        {"deco/only.py", "import outside\n\n\n@outside.wrapped\ndef wrapped_one():\n"
+                         "    return 1\n"},
+        {"shop/things.go", "package shop\n\nimport \"net/http\"\n\n"
+                           "func things(w http.ResponseWriter, r *http.Request) {}\n\n"
+                           "func Register() { http.HandleFunc(\"/v1/things\", things) }\n"},
+        /* A function that one build variant has, and the other one gets. */
+        {"var/help.go", "package variants\n\nfunc helpWin() int { return 1 }\n\n"
+                        "func helpLin() int { return 2 }\n"},
+        {"var/a_windows.go", "package variants\n\nfunc openA() int { return helpWin() }\n"},
+        {"var/a_linux.go", "package variants\n\nfunc onlyA() int { return 1 }\n"},
+        {"var/b_windows.go", "package variants\n\nfunc onlyB() int { return 1 }\n"},
+        {"var/b_linux.go", "package variants\n\nfunc openB() int { return helpLin() }\n"},
+        /* Handlers that another file registers. */
+        {"api/goods.ts", "export function listGoods(req: any, res: any) {\n"
+                         "  res.json([]);\n}\n"},
+        {"api/toys.ts", "export function listToys(req: any, res: any) {\n"
+                        "  res.json([]);\n}\n"},
+        {"api/market.ts", "import express from 'express';\n"
+                                "import { listGoods } from './goods';\nconst app = express();\n"
+                                "app.get(\"/v1/goods\", listGoods);\n"},
+        {"api/fair.ts", "import express from 'express';\n"
+                               "import { listToys } from './toys';\nconst app = express();\n"
+                               "app.get(\"/v1/toys\", listToys);\n"},
+        {"api/client.ts", "import axios from 'axios';\nexport function loadGoods() {\n"
+                          "  return axios.get(\"/v1/goods\");\n}\n"
+                          "export function loadToys() {\n"
+                          "  return axios.get(\"/v1/toys\");\n}\n"},
+        {"mux/handler.go", "package mux\n\nimport \"net/http\"\n\n"
+                           "func parts(w http.ResponseWriter, r *http.Request) {}\n"},
+        {"kt/far.kt", "package far.away\n\nfun distant(): Int = 1\n"},
+        {"kt/near.kt", "package near\n\nimport far.away.*\n\nfun near(): Int = distant()\n"},
+        {"api/lone.ts", "import { io } from 'socket.io-client';\nconst socket = io();\n\n"
+                        "export function lone() {\n"
+                        "  socket.emit('only_here', process.env.ONLY_HERE);\n}\n"},
+        {"mux/register.go", "package mux\n\nimport \"net/http\"\n\n"
+                            "func Register() { http.HandleFunc(\"/v1/parts\", parts) }\n"},
+    };
+    static const struct {
+        const char *name;
+        const char *file[2];
+    } steps[] = {
+        {"unrelated note", {"README.md", "# Guide\n\nAnother text.\n"}},
+        {"comment beside a build variant",
+         {"os/open_linux.go", "//go:build linux\n\npackage os\n\n// Opens.\n"
+                              "func open() int { return 1 }\n"}},
+        {"first file in a folder of folders", {"nest/b.py", "def beside():\n    return 2\n"}},
+        {"last file in a folder of folders", {"nest/b.py", NULL}},
+        {"only user of a decorator", {"deco/only.py", NULL}},
+        {"client without a method",
+         {"shop/fetch.ts", "export function fetchThings() {\n"
+                           "  return fetch(\"/v1/things\");\n}\n"}},
+        {"function that a Windows file has",
+         {"var/a_linux.go", "package variants\n\nfunc onlyA() int { return 1 }\n\n"
+                            "func openA() int { return helpLin() }\n"}},
+        {"function that a Linux file has",
+         {"var/b_windows.go", "package variants\n\nfunc onlyB() int { return 1 }\n\n"
+                              "func openB() int { return helpWin() }\n"}},
+        {"unrelated note after both", {"README.md", "# Guide\n\nA third text.\n"}},
+        {"body of a handler", {"api/goods.ts", "export function listGoods(req: any, res: any) {\n"
+                                               "  res.json([1]);\n}\n"}},
+        {"body of a Go handler",
+         {"mux/handler.go", "package mux\n\nimport \"net/http\"\n\n"
+                            "func parts(w http.ResponseWriter, r *http.Request) {\n"
+                            "\tw.WriteHeader(204)\n}\n"}},
+        {"registration taken out",
+         {"api/fair.ts", "import express from 'express';\n"
+                         "import { listToys } from './toys';\nconst app = express();\n"}},
+        {"registering file deleted", {"api/market.ts", NULL}},
+        {"registering file for a route and handler that exist",
+         {"api/market.ts", "import express from 'express';\nimport { listGoods } from './goods';\n"
+                           "const app = express();\napp.get('/v1/goods', listGoods);\n"}},
+        {"import from another package",
+         {"kt/near.kt", "package near\n\nimport far.away.*\n\nfun near(): Int = distant() + 1\n"}},
+        {"only user of a variable and a channel", {"api/lone.ts", NULL}},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
+    /* A few files must stay a small part of the repository. */
+    for (int i = 0; i < 60; i++) {
+        char path[64], text[96];
+        snprintf(path, sizeof(path), "fill/part%d.go", i);
+        snprintf(text, sizeof(text), "package fill\n\nfunc filler%d() int { return %d }\n", i, i);
+        const char *const file[][2] = {{path, text}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+    }
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "shop/client.ts", "shop/server.ts"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "os/open_windows.go", "os/reader.go"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "api/client.ts", "api/goods.ts"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "api/client.ts", "api/toys.ts"), 1);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_EQ(tree_write(&f, &steps[i].file, 1), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        int differences = commit_graph_differences(&f);
+        printf("  step %s: route %d, differences %d\n", steps[i].name, (int)route, differences);
+        wrong += differences != 0 || route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "shop/client.ts", "shop/server.ts"), 1);
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* Notes are indexed before Git knows them, then committed beside an edit. The
+ * run says which route it took, and why it built everything. */
+TEST(pipeline_names_its_route) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char text[] =
+        "# Rule\n\nThe function that loads the user config reads the path, checks each of the "
+        "settings and returns an error when the name of the user is missing from the file.\n";
+    static const struct {
+        const char *path, *text, *git, *route, *reason;
+    } steps[] = {
+        {NULL, NULL, NULL, "unchanged", NULL},
+        {"docs/rule.md", text, NULL, "repair", NULL},
+        {"docs/setup.md", text, "add -A", "repair", NULL},
+        {NULL, NULL, "commit -m notes", "repair", NULL},
+        {"java/a/One.java", "package a;\n\nclass One {\n  int one() { return 1; }\n}\n", NULL,
+         "full", "new_file_language"},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (steps[i].path) {
+            const char *const file[][2] = {{steps[i].path, steps[i].text}};
+            ASSERT_EQ(tree_write(&f, file, 1), 0);
+        }
+        if (steps[i].git) {
+            ASSERT_EQ(commit_git(&f, steps[i].git), 0);
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(f.repo, f.db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+        const char *reason = NULL;
+        const char *route = cbm_pipeline_route(p, &reason);
+        printf("  step %zu: %s %s\n", i, route ? route : "-", reason ? reason : "-");
+        ASSERT_STR_EQ(route, steps[i].route);
+        ASSERT_EQ(reason != NULL, steps[i].reason != NULL);
+        if (reason) {
+            ASSERT_STR_EQ(reason, steps[i].reason);
+        }
+        cbm_pipeline_free(p);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    cbm_pipeline_t *first = cbm_pipeline_new(f.repo, f.full_db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(first);
+    cbm_unlink(f.full_db);
+    cbm_remove_db_sidecars(f.full_db);
+    ASSERT_EQ(cbm_pipeline_run(first), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(first, &reason), "full");
+    ASSERT_STR_EQ(reason, "no_existing_db");
+    cbm_pipeline_free(first);
+    th_rmtree(f.root);
+    PASS();
+}
+
+TEST(pipeline_new_files_repair) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"docs/links.md", "# Links\n\nSee [late](late.md), `docs/api/`, [api](api/README.md),\n"
+                          "`late_mod.late_func`, `late_func()` and `tools/late_mod.py`.\n"},
+        {"tools/run.py", "from late_mod import late_func\n\n\ndef start():\n"
+                         "    return late_func()\n"},
+        {"tools/plain.py", "def other():\n    return late_func()\n"},
+        {"tools/star.py", "from kit import *\n\n\ndef use_star():\n    return packed()\n"},
+        {"tools/test_paired.py", "def test_it():\n    assert True\n"},
+        {"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
+                       "import { entry } from '@bench/kit';\n"
+                       "export function app(): number {\n"
+                       "  return lateTs() + inLib() + entry();\n}\n"},
+        {"web/kit/package.json", "{\"name\": \"@bench/kit\", \"main\": \"src/entry.ts\"}\n"},
+        {"web/kit/src/other.ts", "export function other(): number {\n  return 1;\n}\n"},
+        {"svc/shape.go",
+         "package svc\n\ntype Shape interface {\n\tArea() int\n\tTitle() string\n}\n"},
+        {"svc/square.go", "package svc\n\ntype Square struct{ side int }\n\n"
+                          "func (s Square) Area() int { return s.side * s.side }\n"},
+        {"svc/use.go", "package svc\n\nfunc Use() int { return lateGo(2) }\n"},
+        {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\nfn main() {\n    late::late_rs();\n}\n"},
+        {"c/main.c", "#include \"late.h\"\n\nint main(void) {\n  return late_c(1);\n}\n"},
+        {"sh/run.sh", "#!/bin/sh\n. ./late.sh\nlate_sh\n"},
+        /* A field and a method with one name, and a trait of another file. */
+        {"rs/src/argument.rs", "pub struct Launch {\n    options: Vec<String>,\n}\n\n"
+                               "impl Launch {\n    pub fn options(&self) -> &[String] {\n"
+                               "        &self.options\n    }\n}\n"},
+        {"rs/src/strict_test.rs", "#[test]\nfn strict() {\n    options();\n}\n\n"
+                                  "fn options() -> u32 {\n    1\n}\n"},
+        /* Two bodies of one function, one of them with a decorator. */
+        {"py/twins.py", "import functools\n\n\nif functools:\n    @functools.cache\n"
+                        "    def twin_body(first_word):\n        \"\"\"Return the alpha.\"\"\"\n"
+                        "        return first_word.upper()\nelse:\n    @functools.cache\n"
+                        "    def twin_body(second_word, more):\n        return more\n"},
+        {"py/cached.py", "import functools\n\n\n@functools.lru_cache\ndef cached():\n"
+                         "    return 1\n"},
+        {"parts/amethod1.go", "package parts\n\nfunc (h *Holder1) Reset() {}\n"},
+        {"parts/zstruct1.go", "package parts\n\ntype Store1 struct{}\n\nfunc (s *Store1) Load() "
+                              "int { return 1 }\n\ntype Holder1 struct {\n\tstore *Store1\n}\n"},
+        {"parts/zstruct2.go", "package parts\n\ntype Store2 struct{}\n\nfunc (s *Store2) Load() "
+                              "int { return 1 }\n\ntype Holder2 struct {\n\tstore *Store2\n}\n"},
+        {"parts/amethod2.go", "package parts\n\nfunc (h *Holder2) Reset() {}\n"},
+        {"parts/amethod3.go", "package parts\n\nfunc (h *Holder3) Reset() {}\n"},
+        {"parts/zstruct3.go", "package parts\n\ntype Store3 struct{}\n\nfunc (s *Store3) Load() "
+                              "int { return 1 }\n\ntype Holder3 struct {\n\tstore *Store3\n}\n"},
+        {"parts/zstruct4.go", "package parts\n\ntype Store4 struct{}\n\nfunc (s *Store4) Load() "
+                              "int { return 1 }\n\ntype Holder4 struct {\n\tstore *Store4\n}\n"},
+        {"parts/amethod4.go", "package parts\n\nfunc (h *Holder4) Reset() {}\n"},
+        {"parts/muse.go", "package parts\n\n"
+                          "func Use1(h *Holder1) int { return h.store.Load() }\n"
+                          "func Use2(h *Holder2) int { return h.store.Load() }\n"
+                          "func Use3(h *Holder3) int { return h.store.Load() }\n"
+                          "func Use4(h *Holder4) int { return h.store.Load() }\n"},
+        {"rpc/shop.proto",
+         "syntax = \"proto3\";\npackage shop;\n\nmessage Ask {\n  string id = 1;\n}\n\nmessage "
+         "Reply {}\n\nservice Orders {\n  rpc Place(Ask) returns (Reply);\n}\n\nservice Carts { "
+         "rpc Fill(Ask) returns (Reply); }\n"},
+        {"http/server.py",
+         "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/api/stock/list\")\ndef "
+         "stock_list():\n    return []\n"},
+        {"http/client.py", "import requests\n\n\ndef read_stock():\n    return "
+                           "requests.get(\"/api/stock/list\")\n"},
+        {"site/src/routes/api/health/+server.ts",
+         "export async function GET() {\n  return new Response(\"ok\");\n}\n"},
+        {"libs/pubsub/query.go",
+         "package pubsub\n\nfunc MustParse(text string) int { return len(text) }\n"},
+        {"libs/pubsub/use.go", "package pubsub\n\nfunc UseQuery() int {\n"
+                               "\treturn MustParse(`name = \"one\" AND id = \\\\d+`)\n}\n"},
+        {"py/quoted.py", "def quoted(first: \"queue.Queue[str]\", second: int) -> int:\n"
+                         "    \"\"\"Read one line.\"\"\"\n    return second\n"},
+        {"k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+                         "spec:\n  replicas: 1\n"},
+        {"k8s/patch.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+                           "spec:\n  replicas: 2\n"},
+        {"k8s/kustomization.yaml", "resources:\n  - app.yaml\npatches:\n  - path: patch.yaml\n"},
+        /* A module node that two files share. */
+        {"web/twin.ts", "import { other } from './kit/src/other';\n"
+                        "export function twin(): number {\n  return other();\n}\ntwin();\n"},
+        {"web/twin.md", "# Twin\n\nText.\n"},
+        /* Two owners with one name, and a call that only names the owner. */
+        {"rs/src/a_run.rs", "pub struct Run;\n\nimpl Run {\n    pub fn status(&self) {}\n}\n"},
+        {"rs/src/b_run.rs", "pub struct Run;\n\nimpl Run {\n    pub fn status(&self) {}\n}\n"},
+        {"rs/src/call_run.rs", "pub fn call_run() {\n    let run = strange();\n"
+                               "    run.status();\n}\n"},
+        {"py/pick/z_last.py", "class Alpha:\n    def chosen(self):\n        return 1\n"},
+        {"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 2\n"},
+        {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n"
+                         "    return pick.chosen()\n"},
+        {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
+        {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
+                                "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
+                                "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
+                                "        check(&strings(options), None);\n    }\n}\n"},
+    };
+    enum {
+        REPAIR = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
+        FULL = CBM_INCREMENTAL_ROUTE_FORCED_FULL
+    };
+    static const tree_step_t steps[] = {
+        {"linked note", {{"docs/late.md", "# Late\n\nSee `LoadUserConfig`.\n"}}, NULL, REPAIR},
+        {"note in a new folder", {{"docs/api/README.md", "# API\n\nText.\n"}}, NULL, REPAIR},
+        {"imported Python file",
+         {{"tools/late_mod.py", "def late_func():\n    return 1\n"}},
+         NULL,
+         REPAIR},
+        {"second file with that name",
+         {{"tools/again.py", "def late_func():\n    return 2\n"}},
+         NULL,
+         REPAIR},
+        {"Python package",
+         {{"tools/kit/__init__.py", "from .inner import *\n"},
+          {"tools/kit/inner.py", "def packed():\n    return 3\n"}},
+         NULL,
+         REPAIR},
+        {"file with a waiting test",
+         {{"tools/paired.py", "def alone():\n    return 4\n"}},
+         NULL,
+         REPAIR},
+        {"imported TypeScript file",
+         {{"web/late.ts", "export function lateTs(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"TypeScript folder index",
+         {{"web/lib/index.ts", "export function inLib(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"entry of a package",
+         {{"web/kit/src/entry.ts", "export function entry(): number {\n  return 1;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"Go file with a called function",
+         {{"svc/late.go", "package svc\n\nfunc lateGo(n int) int { return n }\n"}},
+         NULL,
+         REPAIR},
+        {"Go method that completes an interface",
+         {{"svc/square_name.go",
+           "package svc\n\nfunc (s Square) Title() string { return \"square\" }\n"}},
+         NULL,
+         REPAIR},
+        {"Rust module",
+         {{"rs/src/late.rs", "use crate::Unit;\n\npub trait Late {\n    fn go(&self);\n}\n\n"
+                             "impl Late for Unit {\n    fn go(&self) {}\n}\n\n"
+                             "pub fn late_rs() {}\n"}},
+         NULL,
+         REPAIR},
+        {"C header and source",
+         {{"c/late.h", "int late_c(int n);\n"},
+          {"c/late.c", "#include \"late.h\"\n\nint late_c(int n) {\n  return n;\n}\n"}},
+         NULL,
+         REPAIR},
+        {"shell file", {{"sh/late.sh", "late_sh() {\n  echo late\n}\n"}}, NULL, REPAIR},
+        {"data files",
+         {{"conf/late.toml", "[late]\nlate_func = \"x\"\n"},
+          {"conf/late.json", "{\"late_func\": 1}\n"},
+          {"conf/late.yaml", "late_func: 1\n"}},
+         NULL,
+         REPAIR},
+        {"new function in an old file",
+         {{"tools/plain.py", "def other():\n    return late_func()\n\n\n"
+                             "def start():\n    return 5\n"}},
+         NULL,
+         FULL},
+        {"edited files whose edges other files write",
+         {{"svc/square.go", "package svc\n\n// Square has a method in another file.\n"
+                            "type Square struct{ side int }\n\n"
+                            "func (s Square) Area() int { return s.side * s.side }\n"},
+          {"rs/src/main.rs", "mod late;\n\nstruct Unit;\n\n// Its trait is in late.rs.\n"
+                             "fn main() {\n    late::late_rs();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited note with the name of a code file",
+         {{"web/twin.md", "# Twin\n\nOther text.\n"}},
+         NULL,
+         REPAIR},
+        {"edited owner of a method that a variable name points to",
+         {{"rs/src/a_run.rs", "pub struct Run;\n\n// One more line.\n"
+                              "impl Run {\n    pub fn status(&self) {}\n}\n"},
+          {"rs/src/call_run.rs", "// One more line.\npub fn call_run() {\n"
+                                 "    let run = strange();\n    run.status();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited caller and first of two candidates",
+         {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
+          {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
+                           "    return len(str(pick.chosen()))\n"}},
+         NULL,
+         REPAIR},
+        {"edited users of a shared name and of a trait",
+         {{"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
+                                  "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
+                                  "// One more line.\n"
+                                  "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
+                                  "        check(&strings(options), None);\n    }\n}\n"}},
+         NULL,
+         REPAIR},
+        {"name that a Kubernetes file writes",
+         {{"tools/scale.py", "def replicas():\n    return 1\n"}},
+         NULL,
+         FULL},
+        {"edited user of split Go types",
+         {{"parts/muse.go", "package parts\n\n// Edited.\n"
+                            "func Use1(h *Holder1) int { return h.store.Load() }\n"
+                            "func Use2(h *Holder2) int { return h.store.Load() }\n"
+                            "func Use3(h *Holder3) int { return h.store.Load() }\n"
+                            "func Use4(h *Holder4) int { return h.store.Load() }\n"}},
+         NULL,
+         REPAIR},
+        {"edited gRPC services",
+         {{"rpc/shop.proto",
+           "// Edited.\nsyntax = \"proto3\";\npackage shop;\n\nmessage Ask {\n  string id = "
+           "1;\n}\n\nmessage Reply {}\n\nservice Orders {\n  rpc Place(Ask) returns "
+           "(Reply);\n}\n\nservice Carts { rpc Fill(Ask) returns (Reply); }\n"}},
+         NULL,
+         REPAIR},
+        {"edited HTTP handler",
+         {{"http/server.py",
+           "# Edited.\nfrom fastapi import FastAPI\n\napp = "
+           "FastAPI()\n\n\n@app.get(\"/api/stock/list\")\ndef stock_list():\n    return []\n"}},
+         NULL,
+         REPAIR},
+        {"edited HTTP caller",
+         {{"http/client.py", "# Edited.\nimport requests\n\n\ndef read_stock():\n    return "
+                             "requests.get(\"/api/stock/list\")\n"}},
+         NULL,
+         REPAIR},
+        {"edited SvelteKit endpoint",
+         {{"site/src/routes/api/health/+server.ts",
+           "// Edited.\nexport async function GET() {\n  return new Response(\"ok\");\n}\n"}},
+         NULL,
+         REPAIR},
+        {"edited caller of a folder index",
+         {{"web/app.ts", "import { lateTs } from './late';\nimport { inLib } from './lib';\n"
+                         "import { entry } from '@bench/kit';\n"
+                         "export function app(): number {\n"
+                         "  // edited\n  return lateTs() + inLib() + entry();\n}\n"}},
+         NULL,
+         REPAIR},
+        {"renamed note", {{0}}, "mv docs/late.md docs/moved.md", REPAIR},
+        {"renamed code", {{0}}, "mv tools/late_mod.py tools/moved_mod.py", REPAIR},
+        {"renamed folder", {{0}}, "mv docs/api docs/api2", REPAIR},
+        {"deleted note", {{"docs/moved.md", NULL}}, NULL, REPAIR},
+        {"deleted Python file", {{"tools/again.py", NULL}}, NULL, REPAIR},
+        {"deleted Python package",
+         {{"tools/kit/__init__.py", NULL}, {"tools/kit/inner.py", NULL}},
+         NULL,
+         REPAIR},
+        {"deleted TypeScript files",
+         {{"web/late.ts", NULL}, {"web/lib/index.ts", NULL}, {"web/kit/src/entry.ts", NULL}},
+         NULL,
+         REPAIR},
+        {"deleted Go method", {{"svc/square_name.go", NULL}}, NULL, REPAIR},
+        {"deleted C files", {{"c/late.h", NULL}, {"c/late.c", NULL}}, NULL, REPAIR},
+        {"deleted Rust module", {{"rs/src/late.rs", NULL}}, NULL, REPAIR},
+        {"new root file", {{"CHANGES.md", "# Changes\n\nSee docs/links.md.\n"}}, NULL, REPAIR},
+        {"Java file, bound by its package",
+         {{"java/a/One.java", "package a;\n\nclass One {\n  int one() { return 1; }\n}\n"}},
+         NULL,
+         FULL},
+        {"settings file", {{"web/lib/package.json", "{\"name\": \"late\"}\n"}}, NULL, FULL},
+        {"folder that takes the name of a file",
+         {{"tools/run/part.py", "def part():\n    return 6\n"}},
+         NULL,
+         FULL},
+        {"configured webhook",
+         {{"conf/hooks.yaml", "hooks:\n  webhook_url: https://shop.example.com/api/stock/list\n"}},
+         NULL,
+         FULL},
+    };
+    enum { STEPS = sizeof(steps) / sizeof(steps[0]) };
+    int routes[STEPS], differences[STEPS];
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
+    /* Enough files for the parallel passes, as in a real repository: a repair
+     * always runs those, and the sequential ones name some strategies
+     * differently. */
+    for (int i = 0; i < 80; i++) {
+        char rel[64], text[128];
+        snprintf(rel, sizeof(rel), "fill/filler%d.py", i);
+        snprintf(text, sizeof(text), "def filler_body%d():\n    return len(str(%d))\n", i, i);
+        const char *const file[][2] = {{rel, text}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+    }
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m base"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    for (int i = 0; i < STEPS; i++) {
+        ASSERT_EQ(steps[i].git ? commit_git(&f, steps[i].git) : tree_write(&f, steps[i].files, 4),
+                  0);
+        ASSERT_EQ(commit_git(&f, "add -A"), 0);
+        ASSERT_EQ(commit_git(&f, "commit -m step"), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        routes[i] = (int)route;
+        printf("  step %s: route %d\n", steps[i].name, routes[i]);
+        differences[i] = commit_graph_differences(&f);
+        printf("  step %s: differences %d\n", steps[i].name, differences[i]);
+        if (differences[i] != 0) { /* judge the next step alone */
+            cbm_unlink(f.db);
+            cbm_remove_db_sidecars(f.db);
+            ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+        }
+    }
+    th_rmtree(f.root);
+    for (int i = 0; i < STEPS; i++) {
+        ASSERT_EQ(differences[i], 0);
+        ASSERT_EQ(routes[i], steps[i].route);
+    }
     PASS();
 }
 
@@ -38574,15 +39224,14 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
         const char *name;
         cbm_pipeline_test_hook_fn during;
         const char *undo; /* Git command that takes the change back before the next run */
-        const char *skip_type;
     } moves[] = {
-        {"commit", during_commit, NULL, ""},
-        {"commit, undone", during_edit_commit, "reset --soft HEAD~1", ""},
-        {"note", during_note, NULL, ""},
-        {"note, undone", during_note, "checkout docs/guide.md", ""},
-        {"new note", during_new_note, NULL, ""},
-        {"removed note", during_removed_note, NULL, ""},
-        {"code", during_code, NULL, "SEMANTICALLY_RELATED"},
+        {"commit", during_commit, NULL},
+        {"commit, undone", during_edit_commit, "reset --soft HEAD~1"},
+        {"note", during_note, NULL},
+        {"note, undone", during_note, "checkout docs/guide.md"},
+        {"new note", during_new_note, NULL},
+        {"removed note", during_removed_note, NULL},
+        {"code", during_code, NULL},
     };
     enum { MOVES = sizeof(moves) / sizeof(moves[0]) };
     int raced[2 * MOVES], next[2 * MOVES], noop[2 * MOVES], differences[2 * MOVES];
@@ -38610,7 +39259,7 @@ TEST(pipeline_change_during_a_run_keeps_the_run) {
             ASSERT_EQ(commit_git(&f, moves[move].undo), 0);
         }
         next[i] = commit_index(&f, f.db, NULL);
-        differences[i] = commit_graph_differences(&f, moves[move].skip_type);
+        differences[i] = commit_graph_differences(&f);
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         noop[i] = (int)route;
@@ -38955,7 +39604,7 @@ TEST(pipeline_doc_candidates_fast_on_incremental) {
     snprintf(db, sizeof(db), "%s/fast.db", dbdir);
 
     doc_mode_run_t first = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, -1);
-    write_temp_file(tmp, "new.go", "package main\nfunc Unrelated() {}\n");
+    write_temp_file(tmp, "New.java", "class New {}\n"); /* no repair for Java */
     doc_mode_run_t rebuilt = doc_candidates_mode_run(tmp, db, CBM_MODE_FAST, 1);
     cbm_incremental_route_t rebuild_route = cbm_pipeline_incremental_test_last_route();
 
@@ -40751,6 +41400,10 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_of_code_repairs);
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
+    RUN_TEST(pipeline_new_files_repair);
+    RUN_TEST(pipeline_commit_keeps_override_links);
+    RUN_TEST(pipeline_names_its_route);
+    RUN_TEST(pipeline_repair_keeps_distant_links);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
@@ -40843,6 +41496,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_compose_dotenv_change_rebuilds);
     RUN_TEST(incremental_dockerfile_edit_keeps_docker_build_edges);
     RUN_TEST(incremental_second_build_declarer_keeps_the_edge);
+    RUN_TEST(incremental_committed_build_declarer_keeps_its_images);
     RUN_TEST(pipeline_sql_lineage_and_relation_isolation);
     RUN_TEST(pipeline_incremental_sql_table_rename_drops_stale_lineage);
     RUN_TEST(pipeline_dbt_jinja_lineage);
@@ -40854,7 +41508,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_root_path_refreshed_across_directories);
     RUN_TEST(pipeline_closure_repair_removed_def_drops_dependent_edge);
     RUN_TEST(pipeline_closure_repair_added_name_declines_to_full);
-    RUN_TEST(pipeline_closure_repair_new_file_declines_to_full);
+    RUN_TEST(pipeline_closure_repair_new_file_repairs);
     RUN_TEST(incremental_stem_mark_deletion_rebuilds);
     RUN_TEST(incremental_env_join_repair_keeps_unchanged_pairs);
     RUN_TEST(pipeline_closure_repair_budget_declines_to_full);

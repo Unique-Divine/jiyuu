@@ -834,6 +834,16 @@ int cbm_gbuf_store_token_vector(cbm_gbuf_t *gb, const char *token, const uint8_t
     return 0;
 }
 
+const CBMDumpVector *cbm_gbuf_vectors(const cbm_gbuf_t *gb, int *count) {
+    *count = gb->dump_vector_count;
+    return gb->dump_vectors;
+}
+
+const CBMDumpTokenVec *cbm_gbuf_token_vectors(const cbm_gbuf_t *gb, int *count) {
+    *count = gb->dump_token_vec_count;
+    return gb->dump_token_vecs;
+}
+
 /* ── ID accessors ────────────────────────────────────────────────── */
 
 int64_t cbm_gbuf_next_id(const cbm_gbuf_t *gb) {

@@ -275,6 +275,9 @@ struct cbm_pipeline {
      * full rebuild, so the MCP response can surface the migration. */
     bool format_migration;
 
+    const char *route; /* see cbm_pipeline_note_route */
+    const char *route_reason;
+
     /* Recorded by cbm_pipeline_run for the staged run beneath it: whether
      * the destination existed, and whether it was copied into the stage so
      * that an incremental route has a real previous generation to work
@@ -837,6 +840,16 @@ void cbm_pipeline_set_nsmap(CBMHashTable *map) {
 
 bool cbm_pipeline_had_format_migration(const cbm_pipeline_t *p) {
     return p && p->format_migration;
+}
+
+void cbm_pipeline_note_route(cbm_pipeline_t *p, const char *route, const char *reason) {
+    p->route = route;
+    p->route_reason = reason;
+}
+
+const char *cbm_pipeline_route(const cbm_pipeline_t *p, const char **reason) {
+    *reason = p->route_reason;
+    return p->route;
 }
 
 /* ── Timing helper ──────────────────────────────────────────────── */
@@ -2011,7 +2024,8 @@ const char *cbm_stem_marks_folder_qn(const cbm_stem_marks_t *m, const char *proj
 
 /* Create Project, Folder/Package, and File nodes in the graph buffer. */
 /* Walk directory chain upward, creating Folder nodes and CONTAINS_FOLDER edges. */
-static void create_folder_chain(cbm_pipeline_t *p, const cbm_stem_marks_t *marks, const char *dir,
+static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+                                const cbm_stem_marks_t *marks, const char *dir,
                                 CBMHashTable *seen_dirs) {
     char *walk = strdup(dir);
     while (walk[0] != '\0' && !cbm_ht_get(seen_dirs, walk)) {
@@ -2021,7 +2035,7 @@ static void create_folder_chain(cbm_pipeline_t *p, const cbm_stem_marks_t *marks
             cbm_stem_marks_folder_qn(marks, p->project_name, walk, folder_buf, sizeof(folder_buf));
         const char *dir_base = strrchr(walk, '/');
         dir_base = dir_base ? dir_base + SKIP_ONE : walk;
-        cbm_gbuf_upsert_node(p->gbuf, "Folder", dir_base, folder_qn, walk, 0, 0, "{}");
+        cbm_gbuf_upsert_node(gbuf, "Folder", dir_base, folder_qn, walk, 0, 0, "{}");
 
         char *pdir = strdup(walk);
         char *ps = strrchr(pdir, '/');
@@ -2034,14 +2048,18 @@ static void create_folder_chain(cbm_pipeline_t *p, const cbm_stem_marks_t *marks
         const char *pqn;
         char pqn_buf[CBM_SZ_8K];
         if (pdir[0] == '\0') {
-            pqn = p->branch_qn ? p->branch_qn : p->project_name;
+            pqn = root_qn;
         } else {
             pqn = cbm_stem_marks_folder_qn(marks, p->project_name, pdir, pqn_buf, sizeof(pqn_buf));
+            /* The edge needs the parent now, whatever file comes first. */
+            const char *parent_base = strrchr(pdir, '/');
+            cbm_gbuf_upsert_node(gbuf, "Folder", parent_base ? parent_base + SKIP_ONE : pdir, pqn,
+                                 pdir, 0, 0, "{}");
         }
-        const cbm_gbuf_node_t *fn = folder_qn ? cbm_gbuf_find_by_qn(p->gbuf, folder_qn) : NULL;
-        const cbm_gbuf_node_t *pn = pqn ? cbm_gbuf_find_by_qn(p->gbuf, pqn) : NULL;
+        const cbm_gbuf_node_t *fn = folder_qn ? cbm_gbuf_find_by_qn(gbuf, folder_qn) : NULL;
+        const cbm_gbuf_node_t *pn = pqn ? cbm_gbuf_find_by_qn(gbuf, pqn) : NULL;
         if (fn && pn) {
-            cbm_gbuf_insert_edge(p->gbuf, pn->id, fn->id, "CONTAINS_FOLDER", "{}");
+            cbm_gbuf_insert_edge(gbuf, pn->id, fn->id, "CONTAINS_FOLDER", "{}");
         }
         char *up = strrchr(walk, '/');
         if (up) {
@@ -2065,25 +2083,12 @@ static const char *pipeline_branch_props(const cbm_pipeline_t *p, char *buf, int
     return cbm_git_context_props_json(&p->git_ctx, buf, size) > 0 ? buf : "{}";
 }
 
-static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
-                          const cbm_file_info_t *files, int file_count) {
-    cbm_log_info("pass.start", "pass", "structure", "files", itoa_buf(file_count));
-
-    /* Project node */
-    cbm_gbuf_upsert_node(p->gbuf, "Project", p->project_name, p->project_name, NULL, 0, 0, "{}");
-    const char *branch_qn = p->branch_qn ? p->branch_qn : p->project_name;
-    char branch_props[CBM_SZ_2K];
-    const char *branch_props_json = pipeline_branch_props(p, branch_props, sizeof(branch_props));
-    if (p->branch_qn) {
-        int64_t branch_id = cbm_gbuf_upsert_node(p->gbuf, "Branch", pipeline_branch_name(p),
-                                                 branch_qn, NULL, 0, 0, branch_props_json);
-        const cbm_gbuf_node_t *project_node = cbm_gbuf_find_by_qn(p->gbuf, p->project_name);
-        if (project_node && branch_id > 0) {
-            cbm_gbuf_insert_edge(p->gbuf, project_node->id, branch_id, "HAS_BRANCH",
-                                 branch_props_json);
-        }
-    }
-
+/* The File nodes of `files`, their folders, and the edges that contain them.
+ * root_qn is the node that holds the top level. A repair passes NULL, and
+ * cbm_delta_write_git links the top level. */
+void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+                                     const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                     int file_count) {
     /* Collect unique directories and create Folder/Package nodes */
     CBMHashTable *seen_dirs = cbm_ht_create(CBM_SZ_256);
 
@@ -2105,7 +2110,7 @@ static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
 
         const char *qualified_name = file_qn;
         const char *file_path = rel;
-        cbm_gbuf_upsert_node(p->gbuf, "File", basename, qualified_name, file_path, 0, 0, props);
+        cbm_gbuf_upsert_node(gbuf, "File", basename, qualified_name, file_path, 0, 0, props);
 
         /* CONTAINS_FILE edge: parent dir -> file */
         char *dir = strdup(rel);
@@ -2122,20 +2127,20 @@ static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
         const char *parent_qn;
         char parent_buf[CBM_SZ_8K];
         if (dir[0] == '\0') {
-            parent_qn = branch_qn;
+            parent_qn = root_qn;
         } else {
             parent_qn = cbm_stem_marks_folder_qn(marks, p->project_name, dir, parent_buf,
                                                  sizeof(parent_buf));
         }
 
         /* Walk up directory chain, creating Folder nodes */
-        create_folder_chain(p, marks, dir, seen_dirs);
+        create_folder_chain(p, gbuf, root_qn, marks, dir, seen_dirs);
 
         /* Now create the CONTAINS_FILE edge */
-        const cbm_gbuf_node_t *fnode = cbm_gbuf_find_by_qn(p->gbuf, file_qn);
-        const cbm_gbuf_node_t *pnode = parent_qn ? cbm_gbuf_find_by_qn(p->gbuf, parent_qn) : NULL;
+        const cbm_gbuf_node_t *fnode = cbm_gbuf_find_by_qn(gbuf, file_qn);
+        const cbm_gbuf_node_t *pnode = parent_qn ? cbm_gbuf_find_by_qn(gbuf, parent_qn) : NULL;
         if (fnode && pnode) {
-            cbm_gbuf_insert_edge(p->gbuf, pnode->id, fnode->id, "CONTAINS_FILE", "{}");
+            cbm_gbuf_insert_edge(gbuf, pnode->id, fnode->id, "CONTAINS_FILE", "{}");
         }
 
         free(file_qn);
@@ -2145,6 +2150,28 @@ static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
     /* Free seen_dirs keys */
     cbm_ht_foreach(seen_dirs, free_seen_dir_key, NULL);
     cbm_ht_free(seen_dirs);
+}
+
+static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
+                          const cbm_file_info_t *files, int file_count) {
+    cbm_log_info("pass.start", "pass", "structure", "files", itoa_buf(file_count));
+
+    /* Project node */
+    cbm_gbuf_upsert_node(p->gbuf, "Project", p->project_name, p->project_name, NULL, 0, 0, "{}");
+    const char *branch_qn = p->branch_qn ? p->branch_qn : p->project_name;
+    char branch_props[CBM_SZ_2K];
+    const char *branch_props_json = pipeline_branch_props(p, branch_props, sizeof(branch_props));
+    if (p->branch_qn) {
+        int64_t branch_id = cbm_gbuf_upsert_node(p->gbuf, "Branch", pipeline_branch_name(p),
+                                                 branch_qn, NULL, 0, 0, branch_props_json);
+        const cbm_gbuf_node_t *project_node = cbm_gbuf_find_by_qn(p->gbuf, p->project_name);
+        if (project_node && branch_id > 0) {
+            cbm_gbuf_insert_edge(p->gbuf, project_node->id, branch_id, "HAS_BRANCH",
+                                 branch_props_json);
+        }
+    }
+
+    cbm_pipeline_add_file_structure(p, p->gbuf, branch_qn, marks, files, file_count);
 
     cbm_log_info("pass.done", "pass", "structure", "nodes", itoa_buf(cbm_gbuf_node_count(p->gbuf)),
                  "edges", itoa_buf(cbm_gbuf_edge_count(p->gbuf)));
@@ -2413,6 +2440,44 @@ static bool route_sr_denied(const CBMStringRef *sr) {
         return true;
     }
     return !is_exposed_endpoint_key(sr->key_path);
+}
+
+/* Could this file give cbm_pipeline_extract_infra_routes a Route? Reads the
+ * text, so it can say yes without one, and never no with one. */
+bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel) {
+    if (!is_infra_file(rel) || is_ci_tooling_config(rel) || infra_values_file(rel)) {
+        return false;
+    }
+    char path[CBM_SZ_4K];
+    snprintf(path, sizeof(path), "%s/%s", repo_path, rel);
+    FILE *f = cbm_fopen(path, "rb");
+    if (!f) {
+        return true;
+    }
+    /* The words of is_exposed_endpoint_key, compared as it does. */
+    static const char *const words[] = {"pushendpoint", "posturl", "callback", "webhook"};
+    size_t at[sizeof(words) / sizeof(words[0])] = {0};
+    static const char scheme[] = "://";
+    size_t url = 0;
+    bool found = false;
+    for (int c = fgetc(f); c != EOF && !(found && !scheme[url]); c = fgetc(f)) {
+        if (scheme[url]) {
+            url = c == scheme[url] ? url + SKIP_ONE : c == scheme[0];
+        }
+        if (c == '_' || c == '-') {
+            continue;
+        }
+        for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+            char low = (char)tolower(c);
+            if (!words[w][at[w]]) {
+                continue;
+            }
+            at[w] = low == words[w][at[w]] ? at[w] + SKIP_ONE : low == words[w][0];
+            found = found || !words[w][at[w]];
+        }
+    }
+    (void)fclose(f);
+    return found && !scheme[url];
 }
 
 static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
@@ -3413,6 +3478,7 @@ static int finish_live_route(void *data) {
                  "outcome", "noop");
     p->stage_backup_pending = false;
     p->live_noop = true;
+    cbm_pipeline_note_route(p, "unchanged", NULL);
     cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
     cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal", "generation", "live");
     return 0;
@@ -3444,8 +3510,9 @@ static bool staged_generation_open(staged_generation_t *stage) {
     if (!p->existing_generation) {
         /* An empty placeholder from a first index or failed backup is not a
          * database. Reserve invalid_existing_db for a failed integrity check. */
-        cbm_log_info("pipeline.route", "path", "full", "reason",
-                     p->final_existed ? "existing_db_backup_failed" : "no_existing_db");
+        const char *reason = p->final_existed ? "existing_db_backup_failed" : "no_existing_db";
+        cbm_log_info("pipeline.route", "path", "full", "reason", reason);
+        cbm_pipeline_note_route(p, "full", reason);
         return false;
     }
     stage->db_path = resolve_db_path(p);
@@ -3460,6 +3527,7 @@ static bool staged_generation_open(staged_generation_t *stage) {
     }
     if (!valid) {
         cbm_log_warn("pipeline.route", "path", "full", "reason", "invalid_existing_db");
+        cbm_pipeline_note_route(p, "full", "invalid_existing_db");
     }
     return valid;
 }
@@ -3478,6 +3546,7 @@ static void staged_generation_mark_format_migration(staged_generation_t *stage, 
     cbm_log_info("pipeline.route", "path", "format_change_reindex", "stored_format",
                  itoa_buf(format));
     stage->route->pipeline->format_migration = true;
+    cbm_pipeline_note_route(stage->route->pipeline, "full", "index_format_changed");
 }
 
 static int staged_generation_run_incremental(staged_generation_t *stage) {
@@ -5143,6 +5212,9 @@ static int staged_run_rediscover(cbm_staged_run_t *run) {
 static int staged_run_build_full(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
     cbm_log_info("pipeline.route", "path", "full");
+    if (!p->route || strcmp(p->route, "full") != 0) {
+        cbm_pipeline_note_route(p, "full", NULL);
+    }
 
     /* Phase 2: Create graph buffer and registry */
     p->gbuf = cbm_gbuf_new(p->project_name, p->repo_path);

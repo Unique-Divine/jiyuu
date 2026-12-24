@@ -9,6 +9,7 @@
 #ifndef CBM_GRAPH_BUFFER_H
 #define CBM_GRAPH_BUFFER_H
 
+#include "sqlite_writer.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -194,6 +195,10 @@ int cbm_gbuf_store_vector(cbm_gbuf_t *gb, int64_t node_id, const uint8_t *vector
  * Token string and vector data are copied. */
 int cbm_gbuf_store_token_vector(cbm_gbuf_t *gb, const char *token, const uint8_t *vector,
                                 int vector_len, float idf);
+
+/* The stored vectors, borrowed from the buffer. */
+const CBMDumpVector *cbm_gbuf_vectors(const cbm_gbuf_t *gb, int *count);
+const CBMDumpTokenVec *cbm_gbuf_token_vectors(const cbm_gbuf_t *gb, int *count);
 
 /* ── Dump to SQLite ──────────────────────────────────────────────── */
 

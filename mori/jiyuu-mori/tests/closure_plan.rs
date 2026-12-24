@@ -183,8 +183,8 @@ fn closure_plan_update_paths_match_clean_full() {
     )
     .unwrap();
     let rebuilt = compare(
-        &["msg=incremental.closure_decline reason=new_file", full],
-        Some("new_file"),
+        &["msg=incremental.route route=closure_repair"],
+        Some("classified"),
     );
     let mut clean = Session::new(fixture.0.join("clean-after-add"));
     assert_eq!(rebuilt, clean.index(&repo, &[full], None));

@@ -102,9 +102,6 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         // SAFETY: the matching callbacks borrow this context and path only
         // during their calls. Alias seeding updates C-owned scratch state.
         if unsafe { discovered(context, row.path) } {
-            if old_digest.is_none() {
-                return c"new_file".as_ptr();
-            }
             paths[changed] = row.path.cast_mut();
             changed += 1;
         } else if unsafe { try_seed_alias(context, row.path) } {
@@ -174,7 +171,9 @@ struct PlanOps {
     check_stem_marks: PlanCheck,
     check_env_join: PlanCheck,
     probe_surfaces_and_dependents: PlanCheck,
-    check_ansible_dependents: PlanCheck,
+    find_name_users: PlanCheck,
+    find_edge_writers: PlanCheck,
+    check_infra_dependents: PlanCheck,
     expand_members: PlanCheck,
     member_count: unsafe extern "C" fn(*const PlanRun) -> c_int,
     materialize: unsafe extern "C" fn(*mut PlanRun, c_int) -> *const c_char,
@@ -202,7 +201,9 @@ unsafe extern "C" fn mori_closure_plan(
                 ops.check_stem_marks,
                 ops.check_env_join,
                 ops.probe_surfaces_and_dependents,
-                ops.check_ansible_dependents,
+                ops.find_name_users,
+                ops.find_edge_writers,
+                ops.check_infra_dependents,
                 ops.expand_members,
             ] {
                 let reason = check(run);
@@ -322,6 +323,8 @@ struct SurfacePartitionRows {
     path: *const c_char,
     stored: *const c_void,
     fresh: *const c_void,
+    /// The previous generation did not have this file.
+    added: bool,
 }
 
 type PartitionRowCheck =
@@ -366,8 +369,14 @@ unsafe extern "C" fn mori_closure_partition_targets(
         }
         for i in 0..changed {
             let rows = (ops.lookup)(state, i, false);
-            if (*rows).stored.is_null() || (*rows).fresh.is_null() {
+            if (*rows).fresh.is_null()
+                || ((*rows).stored.is_null() && !(*rows).added)
+            {
                 return c"missing_surface_row".as_ptr();
+            }
+            if (*rows).added {
+                (ops.append_changed)(state, (*rows).path);
+                continue;
             }
             let decline = (ops.namespace_decline)(state, rows);
             if !decline.is_null() {

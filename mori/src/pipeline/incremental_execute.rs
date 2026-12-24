@@ -128,7 +128,7 @@ impl Execute<'_> {
     fn postpasses(
         &self,
         moderate_or_full: bool,
-        score_importance: bool,
+        whole_graph: bool,
         cancelled: c_int,
     ) -> c_int {
         for phase in [
@@ -143,21 +143,24 @@ impl Execute<'_> {
                 return rc;
             }
         }
-        if moderate_or_full {
+        // A repair holds a part of the graph. It runs the passes that compare
+        // or rank all nodes later, over the staged graph.
+        if whole_graph && moderate_or_full {
             let rc = self.postpass(Phase::Similarity, cancelled);
             if rc != 0 {
                 return rc;
             }
         }
-        if moderate_or_full
-            || unsafe { (self.ops.doc_candidates_enabled)(self.run) }
+        if whole_graph
+            && (moderate_or_full
+                || unsafe { (self.ops.doc_candidates_enabled)(self.run) })
         {
             let rc = self.postpass(Phase::SemanticEdges, cancelled);
             if rc != 0 {
                 return rc;
             }
         }
-        if score_importance {
+        if whole_graph {
             self.step(Phase::Importance);
             unsafe { (self.ops.log_timing)(self.run, Phase::Importance) };
         }
@@ -202,17 +205,13 @@ unsafe extern "C" fn cbm_rust_incremental_postpasses(
     run: *mut FileRun,
     ops: *const Operations,
     moderate_or_full: bool,
-    score_importance: bool,
+    whole_graph: bool,
     cancelled: c_int,
 ) -> c_int {
     // SAFETY: The native coordinator borrows this run and operation table for
     // all graph mutations and checks in this synchronous call.
     let ops = unsafe { &*ops };
-    Execute { run, ops }.postpasses(
-        moderate_or_full,
-        score_importance,
-        cancelled,
-    )
+    Execute { run, ops }.postpasses(moderate_or_full, whole_graph, cancelled)
 }
 
 #[cfg(test)]
@@ -475,17 +474,11 @@ mod tests {
     }
 
     #[test]
-    fn closure_defers_importance_to_the_staged_graph() {
-        let mut trace = Trace::default();
-        assert_eq!(trace.post(true, false), 0);
-        assert!(
-            trace
-                .steps()
-                .ends_with(&[Phase::Similarity, Phase::SemanticEdges])
-        );
-
-        let mut fast = Trace::default();
-        assert_eq!(fast.post(false, false), 0);
-        assert_eq!(fast.steps().last(), Some(&Phase::ProjectDocLinks));
+    fn closure_defers_whole_graph_passes_to_the_staged_graph() {
+        for moderate_or_full in [true, false] {
+            let mut trace = Trace::default();
+            assert_eq!(trace.post(moderate_or_full, false), 0);
+            assert_eq!(trace.steps().last(), Some(&Phase::ProjectDocLinks));
+        }
     }
 }

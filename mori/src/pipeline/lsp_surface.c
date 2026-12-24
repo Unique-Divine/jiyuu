@@ -328,6 +328,74 @@ int cbm_lsp_surface_python_namespace_from_json(CBMArena *arena, const char *json
     return status;
 }
 
+/* A probe has no registry, so it lists a base class as the source spells it.
+ * The stored surface has the qualified name. They name one class when the
+ * spelling ends the qualified name; an alias does not, and counts as changed. */
+static bool surface_same_bases(const char *stored, const char *fresh) {
+    while (stored && fresh) {
+        size_t stored_len = strcspn(stored, "|");
+        size_t fresh_len = strcspn(fresh, "|");
+        if (fresh_len > stored_len ||
+            strncmp(stored + stored_len - fresh_len, fresh, fresh_len) != 0 ||
+            (fresh_len < stored_len && stored[stored_len - fresh_len - 1] != '.') ||
+            stored[stored_len] != fresh[fresh_len]) {
+            return false;
+        }
+        if (!stored[stored_len]) {
+            return true;
+        }
+        stored += stored_len + 1;
+        fresh += fresh_len + 1;
+    }
+    return stored == fresh;
+}
+
+static bool surface_same_but_base_spelling(yyjson_val *stored, yyjson_val *fresh) {
+    yyjson_obj_iter fields = yyjson_obj_iter_with(stored);
+    yyjson_val *key;
+    if (yyjson_obj_size(stored) != yyjson_obj_size(fresh)) {
+        return false;
+    }
+    while ((key = yyjson_obj_iter_next(&fields))) {
+        yyjson_val *value = yyjson_obj_iter_get_val(key);
+        yyjson_val *other = yyjson_obj_get(fresh, yyjson_get_str(key));
+        if (!other) {
+            return false;
+        }
+        if (strcmp(yyjson_get_str(key), "lsp") != 0) {
+            if (!yyjson_equals(value, other)) {
+                return false;
+            }
+            continue;
+        }
+        size_t count = yyjson_arr_size(value);
+        if (yyjson_arr_size(other) != count) {
+            return false;
+        }
+        yyjson_arr_iter defs = yyjson_arr_iter_with(value);
+        yyjson_arr_iter others = yyjson_arr_iter_with(other);
+        for (size_t i = 0; i < count; i++) {
+            yyjson_val *def = yyjson_arr_iter_next(&defs);
+            yyjson_val *match = yyjson_arr_iter_next(&others);
+            yyjson_obj_iter members = yyjson_obj_iter_with(def);
+            yyjson_val *name;
+            if (yyjson_obj_size(def) != yyjson_obj_size(match)) {
+                return false;
+            }
+            while ((name = yyjson_obj_iter_next(&members))) {
+                yyjson_val *left = yyjson_obj_iter_get_val(name);
+                yyjson_val *right = yyjson_obj_get(match, yyjson_get_str(name));
+                if (strcmp(yyjson_get_str(name), "emb") == 0
+                        ? !surface_same_bases(yyjson_get_str(left), yyjson_get_str(right))
+                        : !right || !yyjson_equals(left, right)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 int cbm_lsp_surface_python_change(const char *old_json, const char *new_json) {
     if (!old_json) {
         return -1;
@@ -349,14 +417,32 @@ int cbm_lsp_surface_python_change(const char *old_json, const char *new_json) {
                 : 0;
     int result = -1;
     if (old_state >= 0 && new_state >= 0) {
-        result = (old_state == 0 && new_state == 0)                                         ? 0
-                 : (old_state != new_state || !new_json || strcmp(old_json, new_json) != 0) ? 1
-                                                                                            : 0;
+        bool same = (old_state == 0 && new_state == 0) ||
+                    (old_state == new_state && new_json &&
+                     (strcmp(old_json, new_json) == 0 ||
+                      surface_same_but_base_spelling(yyjson_doc_get_root(old_doc),
+                                                     yyjson_doc_get_root(new_doc))));
+        result = same ? 0 : 1;
     }
     cbm_arena_destroy(&scratch);
     yyjson_doc_free(old_doc);
     yyjson_doc_free(new_doc);
     return result;
+}
+
+const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
+    static const char KEY[] = "\"pkg\":";
+    const char *at = json ? strstr(json, KEY) : NULL;
+    const char *defs = at ? strstr(json, "\"lsp\":") : NULL;
+    if (!at || (defs && defs < at)) {
+        return NULL;
+    }
+    at += sizeof(KEY) - SKIP_ONE;
+    yyjson_doc *doc = yyjson_read(at, strlen(at), YYJSON_READ_STOP_WHEN_DONE);
+    const char *name = yyjson_get_str(yyjson_doc_get_root(doc));
+    name = name ? cbm_arena_strdup(arena, name) : NULL;
+    yyjson_doc_free(doc);
+    return name;
 }
 
 /* Serialize one file's surface: its slice of all_defs plus the registry-only
@@ -373,7 +459,9 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
     yyjson_mut_doc_set_root(doc, root);
     if ((unsigned)language >= CBM_LANG_COUNT ||
         !yyjson_mut_obj_add_int(doc, root, "v", SURFACE_CODEC_VERSION) ||
-        !yyjson_mut_obj_add_int(doc, root, "lang", (int)language)) {
+        !yyjson_mut_obj_add_int(doc, root, "lang", (int)language) ||
+        (result && result->namespace_name &&
+         !yyjson_mut_obj_add_str(doc, root, "pkg", result->namespace_name))) {
         yyjson_mut_doc_free(doc);
         return NULL;
     }

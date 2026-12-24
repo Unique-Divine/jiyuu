@@ -603,6 +603,17 @@ impl Pipeline {
         unsafe { cbm_pipeline_had_format_migration(self.0) }
     }
 
+    /// The route of the run, and why a full build was needed.
+    pub(super) fn route(&self) -> (Option<&CStr>, Option<&CStr>) {
+        let mut reason = ptr::null();
+        // SAFETY: The pipeline is live, and C writes the reason. Both strings
+        // are literals.
+        unsafe {
+            let route = cbm_pipeline_route(self.0, lend_mut(&mut reason));
+            (optional(route), optional(reason))
+        }
+    }
+
     /// Why this run could not export the artifact.
     pub(super) fn export_error(&self) -> &CStr {
         // SAFETY: The pipeline owns the string until it drops.
@@ -1280,6 +1291,7 @@ unsafe extern "C" {
         edges: *mut c_int,
     );
     fn cbm_pipeline_had_format_migration(pipeline: *const c_void) -> bool;
+    fn cbm_pipeline_route(pipeline: *const c_void, reason: *mut Text) -> Text;
     fn cbm_pipeline_export_error(pipeline: *const c_void) -> Text;
 
     fn cbm_dump_verify_min_ratio() -> f64;

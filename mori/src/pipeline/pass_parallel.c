@@ -1520,8 +1520,14 @@ static int register_and_link_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *d
             const char *def_rel = def->file_path ? def->file_path : rel;
             bool is_test = def->is_test || cbm_is_test_file(def_rel, lang) ||
                            cbm_registry_test_double_path(def_rel);
+            bool shared = cbm_registry_label_of(ctx->registry, def->qualified_name) != NULL;
             cbm_registry_add_lang_in_module(ctx->registry, def->name, def->qualified_name,
                                             def->label, lang, module_prefix_len, is_test);
+            const cbm_gbuf_node_t *kept =
+                shared ? cbm_gbuf_find_by_qn(ctx->gbuf, def->qualified_name) : NULL;
+            if (kept && strcmp(kept->file_path, def_rel) == 0) {
+                cbm_registry_follow_node(ctx->registry, kept, lang);
+            }
         }
         if (def->qn_sig_off) {
             cbm_registry_set_swift_signature(ctx->registry, def->qualified_name,
@@ -1642,12 +1648,6 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     /* Namespace/package → File-QN map for namespace imports (C# `using`,
      * Java/Kotlin `import`, PHP `use`). Built from the full result cache so
      * every declaring file is visible regardless of loop order. */
-    const char **rels = (const char **)calloc((size_t)file_count, sizeof(char *));
-    if (rels) {
-        for (int i = 0; i < file_count; i++) {
-            rels[i] = files[i].rel_path;
-        }
-    }
     /* Built from every file, including the ones already parked on disk: their
      * results are NULL in result_cache, and a file absent from this map does
      * not fail to resolve, it resolves through the looser fallback. Spilling
@@ -1661,11 +1661,9 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             namespaces[i] = result_cache[i] ? result_cache[i]->namespace_name
                                             : cbm_result_spill_namespace(ctx->spill, i);
         }
-        namespace_map =
-            cbm_pipeline_namespace_map_build_names(ctx->project_name, namespaces, rels, file_count);
+        namespace_map = cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count);
         cbm_free(CBM_MEM_CLASS_OTHER, namespaces);
     }
-    free(rels);
 
     for (int i = 0; i < file_count; i++) {
         if (cbm_pipeline_check_cancel(ctx)) {
@@ -1730,6 +1728,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(namespace_map);
 
+    cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);
 
@@ -2055,7 +2054,9 @@ static int64_t build_service_route(cbm_gbuf_t *gbuf, const char *arg, const char
     char cpath[CBM_SZ_256];
     const char *qpath = arg;
     if (svc == CBM_SVC_HTTP) {
-        prefix = method ? method : "ANY";
+        /* The properties say ANY as well, or they depend on who comes last. */
+        method = method ? method : "ANY";
+        prefix = method;
         qpath = cbm_route_canon_path(arg, cpath, sizeof(cpath));
     } else {
         prefix = broker ? broker : "async";
