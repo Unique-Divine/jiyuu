@@ -709,6 +709,7 @@ jobs:
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
     env:
+      CBM_TEST_FULL_CHAINS: ${{ github.event_name != 'pull_request' }}
       NAMESPACE_CACHE: ${{ startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-') && matrix.arch == 'x64' }}
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
