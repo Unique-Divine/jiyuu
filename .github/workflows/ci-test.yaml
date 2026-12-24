@@ -702,7 +702,13 @@ jobs:
   mori-c:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori == 'true'
     name: Mori C / ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || needs.changes.outputs.mori_pr_runner || 'ubuntu-latest' }}
+    # Namespace commits whole volumes. Linked shards can otherwise publish
+    # a snapshot missing the native test objects and Rust compiler cache.
+    runs-on: >-
+      ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' ||
+          startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-profile-') &&
+          format('{0};overrides.cache-tag=jiyuu-{1}-mori-c', needs.changes.outputs.mori_pr_runner, github.repository_id) ||
+          needs.changes.outputs.mori_pr_runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -719,8 +725,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       # A Namespace cache volume is a disk kept between runs. It replaces the
-      # GitHub cache steps below. One volume serves every Mori job, because a
-      # volume reaches more of their machines the more jobs write to it.
+      # GitHub cache steps below. Both volumes mount the same paths.
       - &namespace-cache
         name: Mount the Namespace cache volume
         if: env.NAMESPACE_CACHE == 'true'

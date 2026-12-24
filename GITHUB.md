@@ -46,9 +46,13 @@ The parity shard also runs smoke tests. The replay shard also checks home
 migration. PRs from this repository use x64 runners with the label set by
 the repository variable `MORI_PR_RUNNER`. When the label
 starts with `namespace-`, those jobs keep their compiler caches, Cargo
-downloads, build output and the frozen C reference on a Namespace cache
-volume and skip the GitHub cache steps. Any other label uses the GitHub
-cache steps. A job can start with an empty volume, and then it builds from
+downloads, build output and the frozen C reference on Namespace cache
+volumes and skip the GitHub cache steps. With a `namespace-profile-` label,
+Mori C uses its own volume tagged `jiyuu-<repository_id>-mori-c`. The linked
+shards share the profile's default volume so their snapshots cannot replace
+the native test objects. Other providers use the GitHub cache steps.
+
+A job can start with an empty volume, and then it builds from
 scratch. Each job's summary says `Namespace cache volume: warm` or `empty`.
 A PR from a fork, and every PR while the variable is empty, runs on GitHub's
 Ubuntu arm64 runners with the GitHub caches. To move PRs back to GitHub's
