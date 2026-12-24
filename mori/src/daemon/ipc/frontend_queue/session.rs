@@ -27,8 +27,12 @@ use crate::stdio::{
 
 const REQUEST_TIMEOUT_MS: u32 = 24 * 60 * 60 * 1000;
 const CLOSE_TIMEOUT_MS: u32 = 5000;
-const SHORT_TIMERS: bool =
-    cfg!(all(feature = "native-engine-test-seams", debug_assertions));
+// Linked debug binaries can enable test seams while serving real MCP requests.
+const SHORT_TIMERS: bool = cfg!(all(
+    feature = "native-engine-test-seams",
+    not(feature = "c-backend"),
+    debug_assertions
+));
 const JOIN_TIMEOUT: Duration = if SHORT_TIMERS {
     Duration::from_secs(2)
 } else {
