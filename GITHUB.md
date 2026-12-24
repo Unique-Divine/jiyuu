@@ -41,7 +41,15 @@ automation have separate workflows.
 ### Mori CI and Stack Landings
 
 A ready PR runs the affected Mori C and three linked Rust shards (tests,
-GraphQL and lint) on Ubuntu arm64.
+GraphQL and lint). A PR from a branch of this repository runs them on x64, on
+the Namespace runner profile named in repository variable `MORI_PR_RUNNER`.
+Those jobs keep their compiler caches, Cargo downloads, build output and the
+frozen C reference on a Namespace cache volume and skip the GitHub cache
+steps. A job can start without the volume, and then it builds from scratch.
+A PR from a fork, and every PR while the variable is empty, runs on GitHub's
+Ubuntu arm64 runners with the GitHub caches. To move PRs back to GitHub's
+runners, run `gh variable set MORI_PR_RUNNER --body ''`; a job waiting for a
+Namespace runner that will never come needs this and a new run.
 Routine pushes to `main` omit those jobs. The daily Tests run at 04:53 UTC
 runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
 against `main`. On Sundays it also runs ARM64 to refresh the compiler caches.
