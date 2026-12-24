@@ -2051,6 +2051,10 @@ static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const
             pqn = root_qn;
         } else {
             pqn = cbm_stem_marks_folder_qn(marks, p->project_name, pdir, pqn_buf, sizeof(pqn_buf));
+            /* The edge needs the parent now, whatever file comes first. */
+            const char *parent_base = strrchr(pdir, '/');
+            cbm_gbuf_upsert_node(gbuf, "Folder", parent_base ? parent_base + SKIP_ONE : pdir, pqn,
+                                 pdir, 0, 0, "{}");
         }
         const cbm_gbuf_node_t *fn = folder_qn ? cbm_gbuf_find_by_qn(gbuf, folder_qn) : NULL;
         const cbm_gbuf_node_t *pn = pqn ? cbm_gbuf_find_by_qn(gbuf, pqn) : NULL;
