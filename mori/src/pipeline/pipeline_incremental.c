@@ -4569,7 +4569,15 @@ static const char closure_edge_writers_sql[] =
     " AND t.file_path = ?2 AND s.file_path <> ?2 AND e.type = 'DEFINES_METHOD'"
     /* A Rust impl can lie in any file: the surfaces tell where. */
     " UNION SELECT NULL, s.name FROM nodes s CROSS JOIN edges e ON e.source_id = s.id"
-    " WHERE ?2 LIKE '%.rs' AND s.project = ?1 AND s.file_path = ?2 AND e.type = 'IMPLEMENTS'";
+    " WHERE ?2 LIKE '%.rs' AND s.project = ?1 AND s.file_path = ?2 AND e.type = 'IMPLEMENTS'"
+    /* The other files of a definition with variants are read again as well
+     * (closure_add_variant_partners), so their edges need their writers too. */
+    " UNION SELECT o.file_path, NULL FROM nodes s CROSS JOIN edges d ON d.source_id = s.id"
+    " CROSS JOIN nodes t ON t.id = d.target_id CROSS JOIN edges e ON e.target_id = t.id"
+    " CROSS JOIN nodes o ON o.id = e.source_id"
+    " WHERE s.project = ?1 AND s.file_path = ?2 AND s.label IN ('File', 'Module')"
+    " AND d.type = 'DEFINES' AND e.type = 'DEFINES' AND o.label IN ('File', 'Module')"
+    " AND json_array_length(t.properties, '$.variants') > 1 AND o.file_path NOT IN (?2, '')";
 
 /* Re-read `path` too, unless it is in the queue already. */
 static bool closure_queue_writer(closure_plan_run_t *run, CBMHashTable *left, const char **queue,
@@ -5980,6 +5988,9 @@ static int closure_patch_prune_image(void *data) {
 static int closure_patch_prune_route(void *data) {
     closure_run_t *run = data;
     int rc = cbm_delta_drop_edgeless(run->staging, run->project, "Route");
+    if (rc >= 0) {
+        rc = cbm_delta_drop_edgeless(run->staging, run->project, "Decorator");
+    }
     return closure_patch_result(run, 'R', rc);
 }
 
