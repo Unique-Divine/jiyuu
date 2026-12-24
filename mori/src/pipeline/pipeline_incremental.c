@@ -2628,15 +2628,37 @@ typedef struct {
     const char *project;
 } closure_name_walk_t;
 
-/* The built-in functions of Python are in the graph without a file. */
-static bool closure_name_stored(const closure_name_walk_t *walk, const char *qn) {
-    if (cbm_ht_get(walk->stored, qn)) {
+/* Whether the file of `node` gave this name before. Another file can have it,
+ * such as the variant for another system: then the name is new here, and both
+ * files are read. The built-in names of Python have one
+ * made-up file, so they are never new. */
+static bool closure_name_stored(closure_name_walk_t *walk, const cbm_gbuf_node_t *node) {
+    if (cbm_ht_get(walk->stored, node->qualified_name)) {
         return true;
     }
-    cbm_node_t node = {0};
-    bool found = cbm_store_find_node_by_qn(walk->store, walk->project, qn, &node) == CBM_STORE_OK;
-    cbm_node_free_fields(&node);
-    return found;
+    sqlite3_stmt *stmt = NULL;
+    /* No row without a node; NULL if no file defines it. */
+    if (sqlite3_prepare_v2(cbm_store_get_db(walk->store),
+                           "SELECT n.file_path = ?3 OR (SELECT MAX(f.file_path = ?3) FROM edges e"
+                           " CROSS JOIN nodes f ON f.id = e.source_id WHERE e.target_id = n.id"
+                           " AND e.type = 'DEFINES' AND f.label IN ('File', 'Module'))"
+                           " FROM nodes n WHERE n.project = ?1 AND n.qualified_name = ?2",
+                           CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        walk->names->failed = true;
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, walk->project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, node->qualified_name, CBM_NOT_FOUND, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, node->file_path ? node->file_path : "", CBM_NOT_FOUND,
+                      SQLITE_TRANSIENT);
+    int rc = sqlite3_step(stmt);
+    bool stored = rc == SQLITE_ROW &&
+                  (sqlite3_column_type(stmt, 0) == SQLITE_NULL || sqlite3_column_int(stmt, 0));
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+        walk->names->failed = true;
+    }
+    sqlite3_finalize(stmt);
+    return stored;
 }
 
 static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdata) {
@@ -2647,7 +2669,7 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     if (!surface_name_set_put(walk->fresh, node->qualified_name)) {
         walk->names->failed = true;
     }
-    if (!closure_name_stored(walk, node->qualified_name)) {
+    if (!closure_name_stored(walk, node)) {
         closure_names_add_definition(walk->names, node->label, node->name, node->qualified_name);
     }
 }
@@ -4577,7 +4599,16 @@ static const char closure_edge_writers_sql[] =
     " CROSS JOIN nodes o ON o.id = e.source_id"
     " WHERE s.project = ?1 AND s.file_path = ?2 AND s.label IN ('File', 'Module')"
     " AND d.type = 'DEFINES' AND e.type = 'DEFINES' AND o.label IN ('File', 'Module')"
-    " AND json_array_length(t.properties, '$.variants') > 1 AND o.file_path NOT IN (?2, '')";
+    " AND json_array_length(t.properties, '$.variants') > 1 AND o.file_path NOT IN (?2, '')"
+    /* The file that registers a route writes the HANDLES edge of the handler,
+     * and has a CALLS edge to the route. Each of the two needs the other. */
+    " UNION SELECT o.file_path, NULL FROM nodes s CROSS JOIN edges e ON e.source_id = s.id"
+    " CROSS JOIN edges p ON p.target_id = e.target_id CROSS JOIN nodes o ON o.id = p.source_id"
+    " WHERE s.project = ?1 AND s.file_path = ?2 AND o.file_path NOT IN (?2, '')"
+    " AND ((e.type = 'HANDLES' AND p.type = 'CALLS'"
+    " AND json_extract(p.properties, '$.via') = 'route_registration')"
+    " OR (e.type = 'CALLS' AND p.type = 'HANDLES'"
+    " AND json_extract(e.properties, '$.via') = 'route_registration'))";
 
 /* Re-read `path` too, unless it is in the queue already. */
 static bool closure_queue_writer(closure_plan_run_t *run, CBMHashTable *left, const char **queue,

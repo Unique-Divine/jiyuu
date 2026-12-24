@@ -38716,6 +38716,32 @@ TEST(pipeline_repair_keeps_distant_links) {
         {"shop/things.go", "package shop\n\nimport \"net/http\"\n\n"
                            "func things(w http.ResponseWriter, r *http.Request) {}\n\n"
                            "func Register() { http.HandleFunc(\"/v1/things\", things) }\n"},
+        /* A function that one build variant has, and the other one gets. */
+        {"var/help.go", "package variants\n\nfunc helpWin() int { return 1 }\n\n"
+                        "func helpLin() int { return 2 }\n"},
+        {"var/a_windows.go", "package variants\n\nfunc openA() int { return helpWin() }\n"},
+        {"var/a_linux.go", "package variants\n\nfunc onlyA() int { return 1 }\n"},
+        {"var/b_windows.go", "package variants\n\nfunc onlyB() int { return 1 }\n"},
+        {"var/b_linux.go", "package variants\n\nfunc openB() int { return helpLin() }\n"},
+        /* Handlers that another file registers. */
+        {"api/goods.ts", "export function listGoods(req: any, res: any) {\n"
+                         "  res.json([]);\n}\n"},
+        {"api/toys.ts", "export function listToys(req: any, res: any) {\n"
+                        "  res.json([]);\n}\n"},
+        {"api/market.ts", "import express from 'express';\n"
+                                "import { listGoods } from './goods';\nconst app = express();\n"
+                                "app.get(\"/v1/goods\", listGoods);\n"},
+        {"api/fair.ts", "import express from 'express';\n"
+                               "import { listToys } from './toys';\nconst app = express();\n"
+                               "app.get(\"/v1/toys\", listToys);\n"},
+        {"api/client.ts", "import axios from 'axios';\nexport function loadGoods() {\n"
+                          "  return axios.get(\"/v1/goods\");\n}\n"
+                          "export function loadToys() {\n"
+                          "  return axios.get(\"/v1/toys\");\n}\n"},
+        {"mux/handler.go", "package mux\n\nimport \"net/http\"\n\n"
+                           "func parts(w http.ResponseWriter, r *http.Request) {}\n"},
+        {"mux/register.go", "package mux\n\nimport \"net/http\"\n\n"
+                            "func Register() { http.HandleFunc(\"/v1/parts\", parts) }\n"},
     };
     static const struct {
         const char *name;
@@ -38731,13 +38757,40 @@ TEST(pipeline_repair_keeps_distant_links) {
         {"client without a method",
          {"shop/fetch.ts", "export function fetchThings() {\n"
                            "  return fetch(\"/v1/things\");\n}\n"}},
+        {"function that a Windows file has",
+         {"var/a_linux.go", "package variants\n\nfunc onlyA() int { return 1 }\n\n"
+                            "func openA() int { return helpLin() }\n"}},
+        {"function that a Linux file has",
+         {"var/b_windows.go", "package variants\n\nfunc onlyB() int { return 1 }\n\n"
+                              "func openB() int { return helpWin() }\n"}},
+        {"unrelated note after both", {"README.md", "# Guide\n\nA third text.\n"}},
+        {"body of a handler", {"api/goods.ts", "export function listGoods(req: any, res: any) {\n"
+                                               "  res.json([1]);\n}\n"}},
+        {"body of a Go handler",
+         {"mux/handler.go", "package mux\n\nimport \"net/http\"\n\n"
+                            "func parts(w http.ResponseWriter, r *http.Request) {\n"
+                            "\tw.WriteHeader(204)\n}\n"}},
+        {"registration taken out",
+         {"api/fair.ts", "import express from 'express';\n"
+                         "import { listToys } from './toys';\nconst app = express();\n"}},
+        {"registering file deleted", {"api/market.ts", NULL}},
     };
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
     ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
+    /* A few files must stay a small part of the repository. */
+    for (int i = 0; i < 60; i++) {
+        char path[64], text[96];
+        snprintf(path, sizeof(path), "fill/part%d.go", i);
+        snprintf(text, sizeof(text), "package fill\n\nfunc filler%d() int { return %d }\n", i, i);
+        const char *const file[][2] = {{path, text}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+    }
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "shop/client.ts", "shop/server.ts"), 1);
     ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "os/open_windows.go", "os/reader.go"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "api/client.ts", "api/goods.ts"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "api/client.ts", "api/toys.ts"), 1);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
         ASSERT_EQ(tree_write(&f, &steps[i].file, 1), 0);
