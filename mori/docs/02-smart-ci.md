@@ -44,7 +44,10 @@ Cargo's test build supplies the integration test binaries and their crate
 roots. Shared modules and Rust production sources stay unmapped. The
 default-feature build does not establish coverage for C backend calls.
 The map lists existing Mori docs separately so editing one alongside a
-mapped source does not add a suite.
+mapped source does not add a suite. For example, an edit to
+`mori/src/ui/embedded_stub.c` and this document selects `ui`. The tests
+`embedded_stub_count` and `embedded_lookup_not_found` check the empty
+asset table. Adding an edit to `embedded_assets.h` requests full CI.
 
 ## Decision
 

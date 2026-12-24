@@ -1,7 +1,8 @@
 /*
  * embedded_stub.c — Empty asset table when built without frontend.
  *
- * Used by the standard `cbm` target (no Node.js required).
+ * The native ui suite checks this table in embedded_stub_count and
+ * embedded_lookup_not_found. The standard cbm target uses it too.
  * The `cbm-with-ui` target replaces this with generated embedded_assets.c.
  */
 #include "ui/embedded_assets.h"
