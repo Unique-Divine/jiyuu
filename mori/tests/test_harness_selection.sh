@@ -101,10 +101,16 @@ if "${RUNNER_REL}" dyn_array@99999/99999 > "${tmpdir}/empty-shard" 2>&1 ||
     ! grep -q 'owns no registrations' "${tmpdir}/empty-shard"; then
     fail "an empty shard did not report its missing registrations"
 fi
-if CBM_TEST_ONLY=pipeline:missing "${RUNNER_REL}" pipeline@2/4 > "${tmpdir}/standalone" 2>&1 ||
-    ! grep -q 'unknown: pipeline:missing' "${tmpdir}/standalone"; then
-    fail "a standalone non-first shard did not reject the unknown selector"
-fi
+check_standalone_shard() {
+    if CBM_TEST_ONLY=pipeline:missing "${RUNNER_REL}" pipeline@2/4 > "${tmpdir}/standalone" 2>&1 ||
+        ! grep -q 'unknown: pipeline:missing' "${tmpdir}/standalone"; then
+        fail "standalone shard accepted an unknown selector with $1 wave marker"
+    fi
+}
+unset CBM_TEST_SHARD_WAVE
+check_standalone_shard unset
+CBM_TEST_SHARD_WAVE=0 check_standalone_shard disabled
+CBM_TEST_SHARD_WAVE="" check_standalone_shard empty
 CBM_TEST_PARALLEL_SUITES=1 harness missing_sharded "pipeline:missing\n"
 [[ "${RC}" -ne 0 && "${OUT}" == *"0 passed, 1 failed, 0 skipped"* ]] ||
     fail "the coordinated run must count a missing test once: ${OUT}"

@@ -2578,7 +2578,8 @@ int main(int argc, char **argv) {
     }
     /* Every sibling sees all registrations. Only the first reports missing
      * selectors in a coordinated wave. A standalone shard checks its own. */
-    if (tf_shard_index == 0 || !getenv("CBM_TEST_SHARD_WAVE")) {
+    const char *shard_wave = getenv("CBM_TEST_SHARD_WAVE");
+    if (tf_shard_index == 0 || !shard_wave || strcmp(shard_wave, "1") != 0) {
         tf_only_report_unmatched();
     }
     tf_only_free();
