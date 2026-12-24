@@ -33,12 +33,13 @@ clean Linux x64 checkout of main. Commit the generated JSON. Routine main
 pushes skip the native jobs, so there is no per-commit build artifact to
 download. Regenerate after changes to the build inputs or after a week.
 
-The generator asks Make for the runner's first-party objects. Starting at
-each compiled `suite_*` symbol and `main`, it follows external references
-between objects. It excludes only the runner's dispatch edges to other
-suites. Files shared by every suite and files outside that graph stay
-unmapped. The graph cannot trace callbacks through opaque libraries or
-prove which subprocesses a test starts.
+The generator asks Make for the runner's first-party objects and Rust
+test archive. It follows external references from each compiled `suite_*`
+symbol and `main`. All Rust archive members share one node so a call into
+Rust reaches every C callback in the archive. The walk excludes the
+runner's dispatch edges to other suites. Files shared by every suite
+and files outside that graph stay unmapped. The graph cannot trace
+callbacks through opaque libraries or prove which subprocesses a test starts.
 
 Cargo's test build supplies the integration test binaries and their crate
 roots. Shared modules and Rust production sources stay unmapped. The
