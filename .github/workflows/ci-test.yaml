@@ -1079,7 +1079,9 @@ jobs:
           done
           ccache --show-stats
           ccache --zero-stats
+      # Clippy needs no reference.
       - name: Identify the frozen C test reference
+        if: matrix.shard != 'lint'
         id: c-oracle
         env:
           ARCH: ${{ matrix.arch }}
@@ -1088,12 +1090,13 @@ jobs:
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
       - name: Restore the frozen C test reference
         id: c-cache
-        if: env.NAMESPACE_CACHE != 'true'
+        if: matrix.shard != 'lint' && env.NAMESPACE_CACHE != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &reference-cache
           path: ${{ runner.temp }}/mori-test-c-reference
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-c-reference-${{ steps.c-oracle.outputs.key }}
       - name: Verify or build the frozen C test reference
+        if: matrix.shard != 'lint'
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -1105,7 +1108,7 @@ jobs:
           fi
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
-      # Every shard verifies the reference. The rest shard publishes shared caches.
+      # The rest shard publishes shared caches.
       - name: Save the verified C test reference
         if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true' && env.NAMESPACE_CACHE != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
