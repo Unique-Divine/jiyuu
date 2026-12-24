@@ -12,6 +12,7 @@ use super::{
         cbm_semantic_doc_strdup, cbm_semantic_section_dot,
         cbm_store_doc_candidates_free, json_string, run_chunks, tokenize,
     },
+    profile_end, profile_start,
 };
 use crate::ffi_output;
 use std::{
@@ -183,6 +184,12 @@ fn norm(weights: &[f32]) -> f32 {
 struct Postings {
     offsets: Buffer<u32>,
     items: Buffer<u32>,
+    /// The weight of the term in each item.
+    weights: Buffer<f32>,
+    /// A term that more items hold than this does not find candidates.
+    key_df: usize,
+    /// The norm of each item over such common terms alone.
+    common: Vec<f32>,
 }
 
 impl Postings {
@@ -201,21 +208,41 @@ impl Postings {
             offsets[i + 1] = offsets[i + 1].checked_add(offsets[i])?;
         }
         let mut items = Buffer::filled(offsets[count] as usize, 0)?;
+        let mut weights = Buffer::filled(offsets[count] as usize, 0.0)?;
+        let key_df = key_df(terms.clone().count());
+        let mut common = Vec::new();
         let mut cursor = Buffer::from_fn(count, |i| offsets[i])?;
         for (file, terms) in terms.enumerate() {
             let file = u32::try_from(file).ok()?;
-            for &term in terms.indices {
-                let cursor = &mut cursor[term as usize];
+            let mut square = 0.0;
+            for (term, weight) in terms.iter() {
+                let term = term as usize;
+                let cursor = &mut cursor[term];
                 items[*cursor as usize] = file;
+                weights[*cursor as usize] = weight;
                 *cursor += 1;
+                if (offsets[term + 1] - offsets[term]) as usize > key_df {
+                    square += weight * weight;
+                }
             }
+            common.push(square.sqrt());
         }
-        Some(Self { offsets, items })
+        Some(Self {
+            offsets,
+            items,
+            weights,
+            key_df,
+            common,
+        })
     }
 
-    fn for_term(&self, term: c_int) -> &[u32] {
+    /// The items that hold a term, and its weight in each. `None` for a
+    /// common term.
+    fn for_key(&self, term: c_int) -> Option<(&[u32], &[f32])> {
         let t = term as usize;
-        &self.items[self.offsets[t] as usize..self.offsets[t + 1] as usize]
+        let range = self.offsets[t] as usize..self.offsets[t + 1] as usize;
+        (range.len() <= self.key_df)
+            .then(|| (&self.items[range.clone()], &self.weights[range]))
     }
 }
 
@@ -517,7 +544,6 @@ fn sections<'a>(
 
 struct Scores<'a, F> {
     postings: &'a Postings,
-    key_df: usize,
     terms: F,
 }
 
@@ -532,8 +558,28 @@ fn score_order(a: f32, b: f32) -> Ordering {
     b.partial_cmp(&a).unwrap_or(Ordering::Equal)
 }
 
+/// More than the rounding error of a score, which is between 0 and 1.
+const ROUNDING: f32 = 1e-3;
+
+/// The `k`th best of these scores.
+fn kth_best(scores: impl Iterator<Item = f32>, k: usize) -> f32 {
+    let mut top = [f32::NEG_INFINITY; SIGNAL_TOP_K];
+    for score in scores {
+        if score <= top[k - 1] {
+            continue;
+        }
+        let at = top[..k].partition_point(|&best| best >= score);
+        top.copy_within(at..k - 1, at + 1);
+        top[at] = score;
+    }
+    top[k - 1]
+}
+
 struct CandidateScratch {
     visited: Buffer<c_int>,
+    /// The part of the dot product that the key terms make.
+    partial: Buffer<f32>,
+    found: Vec<usize>,
     candidates: Vec<Candidate>,
 }
 
@@ -541,6 +587,8 @@ impl CandidateScratch {
     fn new(count: usize) -> Option<Self> {
         Some(Self {
             visited: Buffer::filled(count, -1)?,
+            partial: Buffer::filled(count, 0.0)?,
+            found: Vec::new(),
             candidates: Vec::new(),
         })
     }
@@ -611,47 +659,76 @@ impl<'a, F: Fn(usize) -> (Terms<'a>, f32)> Scores<'_, F> {
         k: usize,
         floor: f32,
     ) {
-        let candidates = &mut scratch.candidates;
+        let CandidateScratch {
+            visited,
+            partial,
+            found,
+            candidates,
+        } = scratch;
         candidates.clear();
-        if section.norm > 0.0 {
-            for &term in indices {
-                let postings = self.postings.for_term(term);
-                if postings.len() > self.key_df {
-                    continue;
-                }
-                for &index in postings {
-                    let index = index as usize;
-                    if scratch.visited[index] == section.stamp
-                        || !eligible(index)
-                    {
+        found.clear();
+        if section.norm <= 0.0 {
+            return;
+        }
+        let mut common = 0.0;
+        for &term in indices {
+            let weight = section.weights[term as usize];
+            let Some((items, weights)) = self.postings.for_key(term) else {
+                common += weight * weight;
+                continue;
+            };
+            for (&index, &item_weight) in items.iter().zip(weights) {
+                let index = index as usize;
+                if visited[index] != section.stamp {
+                    if !eligible(index) {
                         continue;
                     }
-                    scratch.visited[index] = section.stamp;
-                    let (terms, norm) = (self.terms)(index);
-                    let (dot, shared) = section.dot(terms);
-                    let denom = section.norm * norm;
-                    let score = if denom > 0.0 { dot / denom } else { 0.0 };
-                    candidates.push(Candidate {
-                        index,
-                        score,
-                        shared,
-                    });
+                    visited[index] = section.stamp;
+                    partial[index] = 0.0;
+                    found.push(index);
                 }
+                partial[index] += weight * item_weight;
             }
+        }
+        // Weights are positive, so the key terms alone give the least score.
+        // The common terms add at most the product of both norms over them.
+        // Only an item that can still pass the cut gets its full score.
+        let least = |index: usize| {
+            let denom = section.norm * (self.terms)(index).1;
+            if denom > 0.0 {
+                partial[index] / denom
+            } else {
+                0.0
+            }
+        };
+        let cut = if found.len() > k {
+            kth_best(found.iter().map(|&index| least(index)), k).min(floor)
+                - ROUNDING
+        } else {
+            f32::NEG_INFINITY
+        };
+        let common = common.sqrt();
+        for &index in found.iter() {
+            let (terms, norm) = (self.terms)(index);
+            let denom = section.norm * norm;
+            if denom > 0.0
+                && (partial[index] + common * self.postings.common[index])
+                    / denom
+                    < cut
+            {
+                continue;
+            }
+            let (dot, shared) = section.dot(terms);
+            let score = if denom > 0.0 { dot / denom } else { 0.0 };
+            candidates.push(Candidate {
+                index,
+                score,
+                shared,
+            });
         }
         if candidates.len() > k {
             // As in the C pass, sort only the best k and candidates above the floor.
-            let mut top = [f32::NEG_INFINITY; SIGNAL_TOP_K];
-            for candidate in candidates.iter() {
-                if candidate.score <= top[k - 1] {
-                    continue;
-                }
-                let at =
-                    top[..k].partition_point(|&score| score >= candidate.score);
-                top.copy_within(at..k - 1, at + 1);
-                top[at] = candidate.score;
-            }
-            let cut = top[k - 1].min(floor);
+            let cut = kth_best(candidates.iter().map(|c| c.score), k).min(floor);
             candidates.retain(|candidate| candidate.score >= cut);
         }
         candidates.sort_unstable_by(|a, b| {
@@ -799,7 +876,6 @@ impl DocIndex<'_, '_> {
 
         let scores = Scores {
             postings: &self.function_postings,
-            key_df: key_df(self.functions.len()),
             terms: |i: usize| (self.functions[i].terms(), self.norms[i]),
         };
         scores.rank(
@@ -831,7 +907,6 @@ impl DocIndex<'_, '_> {
 
         let scores = Scores {
             postings: &self.file_postings,
-            key_df: key_df(self.files.len()),
             terms: |i: usize| (self.files[i].terms(), self.files[i].norm),
         };
         scores.rank(
@@ -1075,6 +1150,7 @@ pub(super) fn publish(
             .cmp(b.qn().unwrap_or(c""))
             .then(a.start().cmp(&b.start()))
     });
+    let start = profile_start();
     let is_test: Vec<_> = nodes.iter().copied().map(test_function).collect();
     let Some(files) = build_files(graph, functions, nodes, &is_test, corpus)
     else {
@@ -1085,6 +1161,8 @@ pub(super) fn publish(
         sections
             .retain(|section| paths.contains(path_bytes(section.node.path())));
     }
+    profile_end(c"8a_doc_files_seq", start, files.len());
+    let start = profile_start();
     let count = corpus.count() as usize;
     let Some(function_postings) =
         Postings::new(count, functions.iter().map(Function::terms))
@@ -1110,6 +1188,8 @@ pub(super) fn publish(
         function_postings,
         file_postings,
     };
+    profile_end(c"8b_doc_postings_seq", start, count);
+    let start = profile_start();
     run_chunks(
         workers,
         &mut sections,
@@ -1121,6 +1201,7 @@ pub(super) fn publish(
             }
         },
     );
+    profile_end(c"8c_doc_score_parallel", start, sections.len());
     let capacity = sections
         .iter()
         .map(|section| {
@@ -1191,5 +1272,101 @@ pub(super) fn publish(
                 });
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+mod tests {
+    use super::*;
+
+    /// Skipping items that cannot reach the list must not change the list.
+    #[test]
+    fn rank_equals_scoring_every_item() {
+        const TERMS: usize = 40;
+        const ITEMS: usize = 1500;
+        let mut seed = 7_u32;
+        let mut next = |limit: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % limit
+        };
+        let mut row = |odds: u32| -> (Vec<c_int>, Vec<f32>) {
+            (0..TERMS as c_int)
+                // The first terms are common, the last ones rare.
+                .filter(|&term| next(odds + term as u32 * 2) < 3)
+                .map(|term| (term, 0.1 + term as f32 / 8.0))
+                .unzip()
+        };
+        let items: Vec<_> = (0..ITEMS).map(|_| row(4)).collect();
+        let norms: Vec<_> = items.iter().map(|item| norm(&item.1)).collect();
+        let terms = |i: usize| Terms {
+            indices: &items[i].0,
+            weights: &items[i].1,
+        };
+        let postings = Postings::new(TERMS, (0..ITEMS).map(terms)).unwrap();
+        assert!(postings.common.iter().any(|&norm| norm > 0.0));
+        let scores = Scores {
+            postings: &postings,
+            terms: |i: usize| (terms(i), norms[i]),
+        };
+        let mut scratch = CandidateScratch::new(ITEMS).unwrap();
+        let mut skipped = 0;
+        for stamp in 0..60 {
+            let (indices, weights) = row(3);
+            let mut section = SectionVector {
+                weights: Buffer::filled(TERMS, 0.0).unwrap(),
+                marks: Buffer::filled(TERMS, -1).unwrap(),
+                stamp,
+                norm: norm(&weights),
+            };
+            for (&term, &weight) in indices.iter().zip(&weights) {
+                section.weights[term as usize] = weight;
+                section.marks[term as usize] = stamp;
+            }
+            let eligible = |i: usize| i % 7 != 0;
+            let mut all: Vec<_> = (0..ITEMS)
+                .filter(|&i| {
+                    eligible(i)
+                        && items[i].0.iter().any(|term| {
+                            indices.contains(term)
+                                && postings.for_key(*term).is_some()
+                        })
+                })
+                .map(|i| {
+                    let (dot, shared) = section.dot(terms(i));
+                    (i, dot / (section.norm * norms[i]), shared)
+                })
+                .collect();
+            all.sort_by(|a, b| score_order(a.1, b.1).then(a.0.cmp(&b.0)));
+            for (k, floor) in [(SIGNAL_TOP_K, FLOOR), (FILE_K, f32::MAX)] {
+                // Both calls visit the same items under a stamp of their own.
+                section.stamp = stamp * 2 + c_int::from(k == FILE_K);
+                section.marks.iter_mut().for_each(|mark| {
+                    if *mark >= 0 {
+                        *mark = section.stamp;
+                    }
+                });
+                scores.rank(
+                    &section,
+                    &indices,
+                    &mut scratch,
+                    eligible,
+                    k,
+                    floor,
+                );
+                let expected = all.iter().enumerate().filter(|(rank, item)| {
+                    *rank < k || item.1 >= floor.min(all[k - 1].1)
+                });
+                let found = &scratch.candidates;
+                assert_eq!(found.len(), expected.clone().count());
+                for (candidate, (_, item)) in found.iter().zip(expected) {
+                    assert_eq!(
+                        (candidate.index, candidate.score, candidate.shared),
+                        *item
+                    );
+                }
+                skipped += all.len() - found.len();
+            }
+        }
+        assert!(skipped > 0);
     }
 }

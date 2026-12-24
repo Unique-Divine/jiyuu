@@ -379,6 +379,33 @@ pub(super) fn quantize(vector: &Dense) -> [u8; DIM] {
     vector.map(|v| (v.clamp(-1.0, 1.0) * 127.0) as i8 as u8)
 }
 
+fn token_indices(corpus: &Corpus, tokens: &[TokenPtr], indices: &mut [c_int]) {
+    for (index, &token) in indices.iter_mut().zip(tokens) {
+        *index = corpus.index(token);
+    }
+}
+
+/// The word counts alone. The corpus does not need to be finalized.
+pub(super) fn build_function_terms(
+    corpus: &Corpus,
+    functions: &mut [Function<'_>],
+    tokens: &PackedTokens,
+    workers: c_int,
+) {
+    run_chunks(
+        workers,
+        functions,
+        16,
+        |_| [0; MAX_TOKENS],
+        |_, indices, i, function| {
+            let tokens = tokens.document(i);
+            let indices = &mut indices[..tokens.len()];
+            token_indices(corpus, tokens, indices);
+            function.build_terms(corpus, tokens, indices);
+        },
+    );
+}
+
 pub(super) fn build_function_vectors(
     graph: &Graph,
     corpus: &Corpus,
@@ -400,9 +427,7 @@ pub(super) fn build_function_vectors(
         |_, indices, i, (function, qvec)| {
             let tokens = tokens.document(i);
             let indices = &mut indices[..tokens.len()];
-            for (index, &token) in indices.iter_mut().zip(tokens) {
-                *index = corpus.index(token);
-            }
+            token_indices(corpus, tokens, indices);
             function.build_terms(corpus, tokens, indices);
             let mut dense = [0.0; DIM];
             ffi_output::rows(&dense);
