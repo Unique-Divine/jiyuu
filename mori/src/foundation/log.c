@@ -417,3 +417,5 @@ void cbm_log_http_request(const char *component, const char *method, const char 
             method ? method : "", "path", safe_path, "status", status_buf, "duration_ms",
             duration_buf, "request_bytes", request_buf, "response_bytes", response_buf, NULL);
 }
+
+/* Namespace cache trial: cold run marker. */
