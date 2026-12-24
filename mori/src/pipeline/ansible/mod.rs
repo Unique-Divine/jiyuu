@@ -159,26 +159,6 @@ fn read_source(file: impl Read, size: u64) -> Option<Vec<u8>> {
     Some(source)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_read_reserves_scanner_padding_without_changing_the_input() {
-        let input = b"- name: fixture\ntrailing bytes";
-        let size = b"- name: fixture\n".len();
-        let mut source = read_source(input.as_slice(), size as u64).unwrap();
-        assert_eq!(source, input[..size]);
-        assert!(source.capacity() - source.len() >= SCANNER_PADDING);
-
-        let before_padding = source.as_ptr();
-        source.extend_from_slice(&[0; SCANNER_PADDING]);
-        assert_eq!(source.as_ptr(), before_padding);
-        assert_eq!(&source[size..], &[0; SCANNER_PADDING]);
-        assert!(read_source(input.as_slice(), u64::MAX).is_none());
-    }
-}
-
 fn parse_candidate(
     parser: &mut Parser,
     source: &Source<'_>,
@@ -981,4 +961,24 @@ unsafe extern "C" fn cbm_rust_ansible_is_sequence(
 ) -> bool {
     !source.is_null()
         && starts_sequence(unsafe { CStr::from_ptr(source) }.to_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_read_reserves_scanner_padding_without_changing_the_input() {
+        let input = b"- name: fixture\ntrailing bytes";
+        let size = b"- name: fixture\n".len();
+        let mut source = read_source(input.as_slice(), size as u64).unwrap();
+        assert_eq!(source, input[..size]);
+        assert!(source.capacity() - source.len() >= SCANNER_PADDING);
+
+        let before_padding = source.as_ptr();
+        source.extend_from_slice(&[0; SCANNER_PADDING]);
+        assert_eq!(source.as_ptr(), before_padding);
+        assert_eq!(&source[size..], &[0; SCANNER_PADDING]);
+        assert!(read_source(input.as_slice(), u64::MAX).is_none());
+    }
 }
