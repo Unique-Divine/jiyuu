@@ -210,7 +210,7 @@ jobs:
             - .github/workflows/ci-test.yaml
             - justfile
             mori:
-            - mori/**
+            - mori/**/!(*.md)
             - .github/workflows/ci-test.yaml
             - justfile
             mori_scripts:
@@ -244,7 +244,7 @@ jobs:
             - .github/workflows/ci-test.yaml
             - justfile
             mori_linked:
-            - mori/**
+            - mori/**/!(*.md)
             - Cargo.toml
             - Cargo.lock
             - .cargo/**
