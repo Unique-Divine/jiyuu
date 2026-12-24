@@ -733,6 +733,19 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+      # A job can get an empty volume: it lives on the machine that last wrote
+      # it and is copied to the others later. The GitHub cache steps below
+      # then run as they do on GitHub's runners.
+      - &namespace-cache-state
+        name: Check that the cache volume has content
+        if: env.NAMESPACE_CACHE == 'true'
+        run: |
+          state=empty
+          if [[ -n "$(ls -A ~/.cache/ccache 2>/dev/null)" ]]; then
+            state=warm
+            echo NAMESPACE_CACHE_WARM=true >> "$GITHUB_ENV"
+          fi
+          echo "Namespace cache volume: $state" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -750,7 +763,7 @@ jobs:
           toolchain: stable
       # Native suites clean their Cargo target directories between builds.
       - name: Cache Cargo downloads
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
@@ -791,14 +804,14 @@ jobs:
             echo "toolchain=$toolchain"
           } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Both jobs share a compiler, grammar, and Makefile prefix.
       - name: Restore compiler cache
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1007,6 +1020,7 @@ jobs:
         with:
           persist-credentials: false
       - *namespace-cache
+      - *namespace-cache-state
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -1024,7 +1038,7 @@ jobs:
           toolchain: stable
           components: clippy
       - name: Cache Rust dependencies
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
@@ -1049,14 +1063,14 @@ jobs:
             echo "toolchain=$toolchain"
           } >> "$GITHUB_OUTPUT"
       - name: Restore grammar archive
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-grammars-${{ steps.keys.outputs.grammars }}
       # Prefer a linked cache, then fall back to the common native prefix.
       - name: Restore compiler cache
-        if: env.NAMESPACE_CACHE != 'true'
+        if: env.NAMESPACE_CACHE_WARM != 'true'
         id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
