@@ -368,12 +368,34 @@ mcp_scan_cause_t cbm_mcp_run_search_scan_argv(cbm_mcp_server_t *srv, bool use_re
                                               cbm_proc_result_t *result_out);
 #endif
 
-/* ── mcp_index_repository.c ── */
+/* ── index_repository/exports.rs ── */
 
 char *cbm_mcp_index_run_supervised_path_for_server(cbm_mcp_server_t *srv, const char *root_path);
 index_doc_candidates_t cbm_mcp_index_doc_candidates_choice(cbm_mcp_server_t *srv, const char *args);
 void cbm_mcp_index_doc_candidates_apply(cbm_pipeline_t *p, index_doc_candidates_t choice);
 bool cbm_mcp_project_has_committed_index(const char *project);
-char *cbm_mcp_handle_index_repository(cbm_mcp_server_t *srv, const char *args);
+
+/* ── mcp_project_tools.c ── */
+
+/* What index_repository reads from the server. Each pointer lives as long as
+ * the server. Match NativeHost in index_repository/native.rs. */
+typedef struct {
+    const char *session_root;
+    const char *allowed_root;
+    struct cbm_config *config;
+    cbm_mcp_index_executor_fn executor;
+    void *executor_context;
+    cbm_mcp_index_status_fn status;
+    void *status_context;
+    cbm_mcp_index_named_owner_fn named_owner;
+    void *named_owner_context;
+    cbm_proc_log_cb log;
+    void *log_context;
+    atomic_int *cancelled;
+    bool has_policy;
+} cbm_mcp_index_host_t;
+/* A NULL server gives an empty record. */
+void cbm_mcp_read_index_host(cbm_mcp_server_t *srv, cbm_mcp_index_host_t *out);
+void cbm_mcp_set_active_pipeline(cbm_mcp_server_t *srv, cbm_pipeline_t *pipeline);
 
 #endif /* CBM_MCP_PRIVATE_H */

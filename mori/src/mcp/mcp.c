@@ -3652,7 +3652,7 @@ static char *dispatch_tool(cbm_mcp_server_t *srv, const char *tool_name, const c
 
     /* Pipeline-dependent tools */
     if (strcmp(tool_name, "index_repository") == 0) {
-        return cbm_mcp_handle_index_repository(srv, args_json);
+        return cbm_rust_mcp_index_repository(srv, args_json);
     }
     if (strcmp(tool_name, "get_code_snippet") == 0) {
         return cbm_rust_mcp_get_code_snippet(srv, args_json);

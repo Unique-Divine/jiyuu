@@ -1473,6 +1473,9 @@ mod graph_tools_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/hooks/mod.rs"]
 mod hooks;
+#[cfg(all(feature = "c-backend", target_os = "linux", test))]
+#[path = "mcp/index_repository_recorded_test.rs"]
+mod index_repository_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/install/mod.rs"]
 mod install;
@@ -1491,6 +1494,10 @@ mod search_code_recorded_test;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/settings/mod.rs"]
 mod settings;
+// After the modules that declare the same C functions with opaque types.
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/index_repository/mod.rs"]
+mod index_repository;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;

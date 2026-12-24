@@ -66,6 +66,11 @@ impl Reply {
         (!result.is_null()).then_some(Self(result))
     }
 
+    /// The result for a C caller, which frees it.
+    pub(crate) fn into_raw(self) -> *mut c_char {
+        self.0
+    }
+
     /// The reply in the format that the arguments ask for. No JSON means that
     /// memory ran out.
     pub(crate) fn from_json(arguments: &CStr, json: Option<&CStr>) -> Self {

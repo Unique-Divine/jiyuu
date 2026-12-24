@@ -184,11 +184,20 @@ impl Rows {
     }
 
     pub(crate) fn all(store: &Store<'_>, project: &CStr) -> Self {
+        Self::of_project(store, project).0
+    }
+
+    /// `None` when the store cannot tell.
+    pub(crate) fn checked(store: &Store<'_>, project: &CStr) -> Option<Self> {
+        let (rows, known) = Self::of_project(store, project);
+        known.then_some(rows)
+    }
+
+    fn of_project(store: &Store<'_>, project: &CStr) -> (Self, bool) {
         // SAFETY: The store is live, and Drop releases the rows.
         Self::read(|rows, count| unsafe {
             cbm_store_coverage_get(store.as_ptr(), c_str(project), rows, count)
         })
-        .0
     }
 
     pub(crate) fn get(&self) -> &[Row] {
