@@ -1397,7 +1397,8 @@ just check-linked-rest nextest     # Same selection and eight workers as CI
 
 For the second command, install [cargo-nextest](https://nextest.rs/docs/installation/)
 0.9.154 or run `cargo install cargo-nextest --locked --version 0.9.154`.
-Both commands run Clippy. They build a temporary C reference unless
+Neither command runs Clippy; run `just lint-linked` for that. Both build a
+temporary C reference unless
 `MORI_C_REFERENCE_BIN` names an existing executable by absolute path.
 Run `just check-linked-graphql` separately for the GraphQL integration tests.
 

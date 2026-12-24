@@ -40,7 +40,8 @@ automation have separate workflows.
 
 ### Mori CI and Stack Landings
 
-A ready PR runs the affected Mori C and two linked Rust shards on Ubuntu arm64.
+A ready PR runs the affected Mori C and three linked Rust shards (tests,
+GraphQL and lint) on Ubuntu arm64.
 Routine pushes to `main` omit those jobs. The daily Tests run at 04:53 UTC
 runs the Mori C and linked Rust suites on Ubuntu x64 and the graph UI typecheck
 against `main`. On Sundays it also runs ARM64 to refresh the compiler caches.
@@ -72,7 +73,8 @@ its parts need separate review or can be understood more easily as separate PRs.
 4. Record the full run URL and verify that it succeeded on the exact tip.
    The latest attempt must show success for `Run candidate grammar and
    extraction suites` in `Mori C / arm64`, `Check linked` in
-   `jiyuu-mori linked / arm64`, and `Check linked GraphQL` in
+   `jiyuu-mori linked / arm64`, `Lint linked` in
+   `jiyuu-mori linked lint / arm64`, and `Check linked GraphQL` in
    `jiyuu-mori linked GraphQL / arm64`. When both architectures were selected,
    check the same jobs and steps for x64. Require successful job and step results.
    A skipped job or an unaffected-project result provides no test evidence.
@@ -95,6 +97,7 @@ gh run view "$run" --repo Unique-Divine/jiyuu \
       all(
         {job: ("Mori C / " + $arch), step: "Run candidate grammar and extraction suites"},
         {job: ("jiyuu-mori linked / " + $arch), step: "Check linked"},
+        {job: ("jiyuu-mori linked lint / " + $arch), step: "Lint linked"},
         {job: ("jiyuu-mori linked GraphQL / " + $arch), step: "Check linked GraphQL"};
         . as $suite |
         any($run.jobs[]; .name == $suite.job and .conclusion == "success"

@@ -1071,7 +1071,7 @@ jobs:
           reference="$RUNNER_TEMP/mori-test-c-reference"
           python3 mori/scripts/c_reference_cache.py ensure "linux-$ARCH" "$reference"
           printf 'MORI_C_REFERENCE_BIN=%s/codebase-memory-mcp\n' "$reference" >> "$GITHUB_ENV"
-      # Both shards verify the reference. The rest shard publishes shared caches.
+      # Every shard verifies the reference. The rest shard publishes shared caches.
       - name: Save the verified C test reference
         if: matrix.shard == 'rest' && steps.c-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
