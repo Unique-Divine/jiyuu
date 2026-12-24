@@ -168,10 +168,7 @@ fn log_long_home_creates_no_cut_path() {
     let root = scratch_root();
     let home = long_dir(&root, HOME_LEN).expect("a long HOME");
     std::fs::create_dir_all(&home).unwrap();
-    let cut = cut_name(
-        &home,
-        ".cache/mori/logs/hook-augment-timeouts.log",
-    );
+    let cut = cut_name(&home, ".cache/mori/logs/hook-augment-timeouts.log");
 
     let status = run_hook(&home, None);
     let cut_exists = cut.exists();
@@ -228,8 +225,7 @@ fn log_default_location_unchanged() {
     run_hook_if_child();
     let root = scratch_root();
     let home = root.join("home");
-    let expected =
-        home.join(".cache/mori/logs/hook-augment-timeouts.log");
+    let expected = home.join(".cache/mori/logs/hook-augment-timeouts.log");
     std::fs::create_dir(&home).unwrap();
 
     let status = run_hook(&home, None);

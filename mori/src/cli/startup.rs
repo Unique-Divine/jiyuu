@@ -135,9 +135,26 @@ pub(crate) fn reserved_role<'a>(
             ProcessRole::Invalid
         });
     }
-    // A hand-edited hook may put `--profile` first.
-    (args.find(|arg| *arg != b"--profile") == Some(b"hook-augment"))
-        .then_some(ProcessRole::HookClient)
+    hook_index(args).map(|_| ProcessRole::HookClient)
+}
+
+/// Skip global options before the hook without interpreting tool arguments.
+pub(crate) fn hook_index<'a>(
+    args: impl Iterator<Item = &'a [u8]>,
+) -> Option<usize> {
+    let mut args = args.enumerate();
+    while let Some((index, arg)) = args.next() {
+        match arg {
+            b"--profile" => (),
+            b"--home" => {
+                args.next()?;
+            }
+            b"hook-augment" => return Some(index + 1),
+            _ if arg.starts_with(b"--home=") => (),
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The role that runs a parsed command. Help anywhere in a `cli` call is

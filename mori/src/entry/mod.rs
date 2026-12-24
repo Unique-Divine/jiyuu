@@ -7,6 +7,8 @@ pub(crate) mod daemon_ctl;
 #[cfg(feature = "native-engine-abi")]
 mod ffi;
 mod frontend;
+#[cfg(all(feature = "native-engine-abi", unix))]
+mod home;
 #[cfg(feature = "native-engine-abi")]
 mod hooks;
 #[cfg(feature = "native-engine-abi")]

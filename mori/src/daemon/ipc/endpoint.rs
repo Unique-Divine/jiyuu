@@ -81,7 +81,12 @@ impl Endpoint {
         let status = private_dir::private_directory(&directory, &runtime_dir)?;
         let address = join(&runtime_dir, names.socket.to_bytes())?;
         let anchor_address = join(&runtime_dir, names.anchor.to_bytes())?;
-        socket_address(&address)?;
+        if socket_address(&address).is_none() {
+            eprintln!(
+                "mori: daemon socket path too long. Use a shorter --home DIR or CBM_RUNTIME_DIR."
+            );
+            return None;
+        }
         socket_address(&anchor_address)?;
         Some(Self {
             runtime_dir,

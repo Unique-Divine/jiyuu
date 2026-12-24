@@ -11,6 +11,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 pub struct Invocation {
     /// `--profile`, before or after the command name.
     pub profile: bool,
+    pub home: Option<OsString>,
     pub command: Parsed,
     /// Unknown options given to the server, which starts without them.
     pub ignored: Vec<OsString>,
@@ -151,6 +152,13 @@ pub fn command(
                 .value_name("analysis|scout")
                 .action(ArgAction::Append)
                 .help("Expose a restricted set of inspection tools"),
+        )
+        .arg(
+            os_value("home")
+                .long("home")
+                .global(true)
+                .value_name("DIR")
+                .help("Keep indexes in DIR and daemon files in DIR/runtime"),
         )
         .arg(
             flag("profile", "Record a runtime profile of this process")
@@ -526,6 +534,7 @@ pub fn parse(
     };
     Ok(Invocation {
         profile: matches.get_flag("profile"),
+        home: matches.get_one::<OsString>("home").cloned(),
         command: parsed,
         ignored,
     })
