@@ -16,6 +16,26 @@ This record describes the workflows imported with Mori. In the examples,
 suites and then [reports a proposed selection](../scripts/ci/mori_ci_shadow.py).
 That report does not change which tests run.
 
+### Jiyuu Suite Map
+
+Run `python3 mori/scripts/ci/mori_ci_map.py` at the repository root in a
+clean Linux x64 checkout of main. Commit the generated JSON. Routine main
+pushes skip the native jobs, so there is no per-commit build artifact to
+download. Regenerate after changes to the build inputs or after a week.
+
+The generator asks Make for the runner's first-party objects. Starting at
+each compiled `suite_*` symbol and `main`, it follows external references
+between objects. It excludes only the runner's dispatch edges to other
+suites. Files shared by every suite and files outside that graph stay
+unmapped. The graph cannot trace callbacks through opaque libraries or
+prove which subprocesses a test starts.
+
+Cargo's test build supplies the integration test binaries and their crate
+roots. Shared modules and Rust production sources stay unmapped. The
+default-feature build does not establish coverage for C backend calls.
+The map lists existing Mori docs separately so editing one alongside a
+mapped source does not add a suite.
+
 ## Decision
 
 Narrow a test run only when the selector can account for the change and
