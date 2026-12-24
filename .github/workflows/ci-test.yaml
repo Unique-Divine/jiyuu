@@ -709,7 +709,7 @@ jobs:
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
     env:
-      NAMESPACE_CACHE: ${{ needs.changes.outputs.mori_pr_runner != '' && matrix.arch == 'x64' }}
+      NAMESPACE_CACHE: ${{ startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-') && matrix.arch == 'x64' }}
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
@@ -733,6 +733,17 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+      # A job can get an empty volume: it lives on the machine that last wrote
+      # it and is copied to the others later. The summary line gives the hit
+      # rate. GitHub's caches cannot fill in: their x64 entries come from
+      # another Ubuntu release, so the compiler cache keys never match.
+      - &namespace-cache-state
+        name: Report whether the cache volume has content
+        if: env.NAMESPACE_CACHE == 'true'
+        run: |
+          state=empty
+          if [[ -n "$(ls -A ~/.cache/ccache 2>/dev/null)" ]]; then state=warm; fi
+          echo "Namespace cache volume: $state" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -995,7 +1006,7 @@ jobs:
         # Clippy compiles the crate a second time, so it gets its own runner.
         shard: [rest, graphql, lint]
     env:
-      NAMESPACE_CACHE: ${{ needs.changes.outputs.mori_pr_runner != '' && matrix.arch == 'x64' }}
+      NAMESPACE_CACHE: ${{ startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-') && matrix.arch == 'x64' }}
       # Smaller build output: less to compile, and less for the cache volume.
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -1007,6 +1018,7 @@ jobs:
         with:
           persist-credentials: false
       - *namespace-cache
+      - *namespace-cache-state
       - name: Install build dependencies
         run: |
           sudo apt-get update
