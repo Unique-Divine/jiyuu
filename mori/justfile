@@ -9,7 +9,9 @@ default_suites := (
     " edge_structural importance" +
     " configlink config_passes" +
     " git_passes" +
-    " doc_links_md doc_mentions_msbuild doc_mentions_perl semantic"
+    " doc_links_md doc_mentions_msbuild doc_mentions_perl semantic" +
+    " doc_mentions_rs doc_mentions_jvm doc_mentions" +
+    " go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
 )
 
 # Install the pinned grammars (--from <archive> for a local file, --force).

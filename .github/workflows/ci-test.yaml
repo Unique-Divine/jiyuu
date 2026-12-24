@@ -909,17 +909,6 @@ jobs:
           name: mori-native-failures-${{ matrix.arch }}
           path: mori/build/c/test-logs/failed
           if-no-files-found: ignore
-      - name: Run Rust, JVM, and C# documentation-link suites
-        working-directory: mori
-        run: just test-native "doc_mentions_rs doc_mentions_jvm doc_mentions"
-      # The Rust port's C-vs-Rust parity and regression cases for resolver
-      # lookups live in the per-language LSP suites. c_lsp and ts_lsp run with
-      # the candidate suites above.
-      - name: Run LSP resolver suites
-        working-directory: mori
-        run: >-
-          just test-native
-          "go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
         id: standalone-smoke

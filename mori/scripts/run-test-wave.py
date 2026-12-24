@@ -492,6 +492,8 @@ def run_wave(args: argparse.Namespace) -> None:
             "pipeline@3/4": 37, "c_lsp@2/2": 28, "extraction": 25,
             "daemon_runtime": 19, "edge_types_probe": 18,
             "pipeline@1/4": 16, "pipeline@2/4": 16,
+            "doc_mentions": 15, "doc_mentions_jvm": 11, "py_lsp": 8,
+            "doc_mentions_rs": 5,
         }
         pending.sort(key=lambda name: seconds.get(name, 0), reverse=True)
     active: dict[str, ActiveSuite] = {}
