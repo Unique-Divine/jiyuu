@@ -5,16 +5,11 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import NamedTuple
 
-PIPELINE_SUITES = frozenset({"edge_types_probe", "pipeline", "pipeline_frozen"})
-LEAF_SUITES = {
-    "mori/src/pipeline/pass_ansible.c": PIPELINE_SUITES,
-    "mori/src/pipeline/pass_operator.c": PIPELINE_SUITES,
-    "mori/src/pipeline/pass_semantic_edges.c": PIPELINE_SUITES | {"doclinks"},
-    "mori/src/pipeline/pass_terraform.c": PIPELINE_SUITES,
-}
+from mori_ci_map import MAP, fingerprint
 
 SHA = re.compile(r"[0-9a-f]{40}")
 SUITE = re.compile(r"^=== ([a-z_][a-z0-9_]*) ===$")
@@ -32,6 +27,7 @@ PARALLEL_TOTALS = re.compile(
 class Selection(NamedTuple):
     suites: frozenset[str]
     reason: str
+    rust: frozenset[str] | None = None  # None means all Rust groups.
 
 
 class Observation(NamedTuple):
@@ -40,21 +36,85 @@ class Observation(NamedTuple):
     totals: tuple[int, int, int] | None
 
 
-def select(diff: bytes, baseline: frozenset[str]) -> Selection:
+class SuiteMap(NamedTuple):
+    native: dict[str, list[str]]
+    rust: dict[str, str]
+    docs: list[str]
+
+
+def load_map(repo: Path, base: str, baseline: frozenset[str]) -> SuiteMap | None:
+    try:
+        data = json.loads(git(repo, "show", f"{base}:{MAP}"))
+        if (
+            data["schema"] != 1
+            or not 0 <= time.time() - data["observed"] <= 7 * 86400
+            or data["inputs"] != fingerprint(repo, base)
+            or data["baseline"] != sorted(baseline)
+            or not isinstance(data["native"], dict)
+            or not isinstance(data["rust"], dict)
+            or not isinstance(data["docs"], list)
+        ):
+            return None
+        return SuiteMap(data["native"], data["rust"], data["docs"])
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ):
+        return None
+
+
+def select(
+    diff: bytes, baseline: frozenset[str], mapping: SuiteMap | None
+) -> Selection:
+    if mapping is None:
+        return Selection(baseline, "missing, stale or incompatible map")
     fields = diff.split(b"\0")
     if not diff or fields[-1] or len(fields) % 2 != 1:
         return Selection(baseline, "empty or malformed diff")
     selected: set[str] = set()
-    for status, path in zip(fields[0:-1:2], fields[1:-1:2], strict=True):
-        # Only an in-place edit to a named implementation qualifies. A rename
-        # arrives as addition and deletion because diff uses --no-renames.
-        suites = LEAF_SUITES.get(os.fsdecode(path))
-        if status != b"M" or suites is None:
-            return Selection(baseline, "change outside the leaf allowlist")
-        selected.update(suites)
-    if not selected < baseline:
-        return Selection(baseline, "focused suites unavailable in the baseline")
-    return Selection(frozenset(selected), "implementation-only leaf changes")
+    rust: set[str] = set()
+    for status, raw in zip(fields[0:-1:2], fields[1:-1:2], strict=True):
+        path = os.fsdecode(raw)
+        if status != b"M":
+            return Selection(baseline, "change is not an in-place edit")
+        if (
+            path in mapping.docs
+            and path.endswith(".md")
+            and (path.startswith("mori/docs/") or path == "mori/README.md")
+        ):
+            continue
+        if (
+            path.startswith(("mori/src/", "mori/tests/"))
+            and path.endswith(".c")
+            and path != "mori/tests/test_main.c"
+        ):
+            suites = mapping.native.get(path)
+            if (
+                isinstance(suites, list)
+                and suites
+                and all(isinstance(name, str) and name in baseline for name in suites)
+            ):
+                selected.update(suites)
+                continue
+        target = mapping.rust.get(path)
+        if (
+            isinstance(target, str)
+            and re.fullmatch(r"[a-z_][a-z0-9_]*", target)
+            and path == f"mori/jiyuu-mori/tests/{target}.rs"
+        ):
+            rust.add(target)
+            continue
+        return Selection(baseline, "unmapped or protected file")
+    if not selected and not rust:
+        return Selection(baseline, "no mapped implementation or test")
+    # Native objects can also affect linked Rust and the GraphQL fixtures.
+    return Selection(
+        frozenset(selected), "mapped edits", None if selected else frozenset(rust)
+    )
 
 
 def observe_parallel(log: str) -> Observation:
@@ -79,7 +139,7 @@ def observe_parallel(log: str) -> Observation:
             # Crashes have a nonzero return code but may have no failed test.
             failed.extend([suite] * max(f, int(rc != 0)))
         if counts := PARALLEL_TOTALS.fullmatch(line):
-            totals = tuple(map(int, counts.groups()))
+            totals = (int(counts[1]), int(counts[2]), int(counts[3]))
     incomplete = any(len(indices) != n for n, indices in pieces.values())
     if invalid or incomplete or totals != (passed, failures, skipped):
         totals = None
@@ -127,16 +187,46 @@ def exact_diff(repo: Path, base: str, head: str, tested: str) -> bytes | None:
         return None
 
 
+def plan(args: argparse.Namespace, baseline: frozenset[str]) -> Selection:
+    if args.arch != "x64" or os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return Selection(baseline, "outside Linux x64 PR CI")
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        labels = event["pull_request"]["labels"]
+        if not isinstance(labels, list) or any(
+            label["name"] == "full-ci" for label in labels
+        ):
+            return Selection(baseline, "full-ci or invalid labels")
+    except (OSError, KeyError, TypeError, ValueError):
+        return Selection(baseline, "PR labels unavailable")
+    diff = exact_diff(args.repo, args.base, args.head, args.tested)
+    if diff is None:
+        return Selection(baseline, "verified PR merge parents unavailable")
+    return select(diff, baseline, load_map(args.repo, args.base, baseline))
+
+
 def report(args: argparse.Namespace) -> dict[str, object]:
     baseline = frozenset(args.baseline_suites.split())
-    diff = exact_diff(args.repo, args.base, args.head, args.tested)
-    selection = (
-        select(diff, baseline)
-        if diff is not None
-        else Selection(baseline, "verified PR merge parents unavailable")
-    )
-    baseline_run = observe(args.log.read_text(errors="replace"), baseline)
+    selection = plan(args, baseline)
     omitted = baseline - selection.suites
+    result = {
+        "schema": 2,
+        "architecture": args.arch,
+        "base": args.base or None,
+        "head": args.head or None,
+        "tested_commit": args.tested,
+        "selection": "focused" if omitted or selection.rust is not None else "full",
+        "reason": selection.reason,
+        "baseline_suites": sorted(baseline),
+        "selected_suites": sorted(selection.suites),
+        "selected_rust_targets": sorted(selection.rust)
+        if selection.rust is not None
+        else "all",
+        "omitted_suites": sorted(omitted),
+    }
+    if args.plan_only:
+        return result
+    baseline_run = observe(args.log.read_text(errors="replace"), baseline)
     complete = (
         baseline_run.seen == baseline
         and baseline_run.totals is not None
@@ -145,16 +235,7 @@ def report(args: argparse.Namespace) -> dict[str, object]:
         and (baseline_run.totals[1] == 0) == (args.outcome == "success")
     )
     return {
-        "schema": 1,
-        "architecture": args.arch,
-        "base": args.base or None,
-        "head": args.head or None,
-        "tested_commit": args.tested,
-        "selection": "focused" if omitted else "full",
-        "reason": selection.reason,
-        "baseline_suites": sorted(baseline),
-        "selected_suites": sorted(selection.suites),
-        "omitted_suites": sorted(omitted),
+        **result,
         "baseline_outcome": args.outcome,
         "observed_suites": sorted(baseline_run.seen),
         "baseline_totals": (
@@ -174,13 +255,18 @@ def main() -> None:
     parser.add_argument("--head", default="")
     parser.add_argument("--tested", required=True)
     parser.add_argument("--arch", required=True)
-    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument(
+        "--plan-only", action="store_true", help="emit selection before running tests"
+    )
+    parser.add_argument("--log", type=Path)
     parser.add_argument("--baseline-suites", required=True)
-    parser.add_argument("--outcome", choices=("success", "failure"), required=True)
+    parser.add_argument("--outcome", choices=("success", "failure"))
     args = parser.parse_args()
+    if not args.plan_only and (args.log is None or args.outcome is None):
+        parser.error("shadow reporting requires --log and --outcome")
     result = json.dumps(report(args), indent=2, sort_keys=True)
     print(result)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+    if not args.plan_only and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
         with Path(summary).open("a", encoding="utf-8") as output:
             output.write(
                 "### Mori native suite selection (report only)\n\n"

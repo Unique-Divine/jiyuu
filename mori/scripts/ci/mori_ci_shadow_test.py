@@ -1,8 +1,11 @@
 import argparse
+import json
 import subprocess
+import time
 
 import pytest
-from mori_ci_shadow import exact_diff, observe, report, select
+from mori_ci_map import MAP, fingerprint
+from mori_ci_shadow import SuiteMap, exact_diff, load_map, observe, report, select
 
 BASELINE = frozenset(
     {"edge_types_probe", "pipeline", "pipeline_frozen", "doclinks", "httpd"}
@@ -11,8 +14,18 @@ OPERATOR = b"mori/src/pipeline/pass_operator.c"
 SEMANTIC = b"mori/src/pipeline/pass_semantic_edges.c"
 
 
+PIPELINE = ["edge_types_probe", "pipeline", "pipeline_frozen"]
+MAPPING = SuiteMap(
+    {OPERATOR.decode(): PIPELINE, SEMANTIC.decode(): [*PIPELINE, "doclinks"]},
+    {"mori/jiyuu-mori/tests/linked.rs": "linked"},
+    ["mori/README.md"],
+)
+
+
 def test_known_leaf_paths_combine_their_suites():
-    selection = select(b"M\0" + OPERATOR + b"\0M\0" + SEMANTIC + b"\0", BASELINE)
+    selection = select(
+        b"M\0" + OPERATOR + b"\0M\0" + SEMANTIC + b"\0", BASELINE, MAPPING
+    )
     assert selection.suites == BASELINE - {"httpd"}
 
 
@@ -31,16 +44,16 @@ def test_known_leaf_paths_combine_their_suites():
     ],
 )
 def test_unqualified_diff_runs_baseline(diff):
-    assert select(diff, BASELINE).suites == BASELINE
+    assert select(diff, BASELINE, MAPPING).suites == BASELINE
 
 
 def test_rule_cannot_name_a_suite_outside_the_baseline():
     baseline = BASELINE - {"pipeline_frozen"}
-    assert select(b"M\0" + OPERATOR + b"\0", baseline).suites == baseline
+    assert select(b"M\0" + OPERATOR + b"\0", baseline, MAPPING).suites == baseline
 
 
 @pytest.fixture
-def merge_checkout(tmp_path):
+def merge_checkout(tmp_path, monkeypatch):
     def git(*args):
         return subprocess.run(
             ["git", "-C", str(tmp_path), *args],
@@ -58,6 +71,26 @@ def merge_checkout(tmp_path):
     git("add", ".")
     git("commit", "-m", "base")
     base = git("rev-parse", "HEAD")
+    mapping = tmp_path / MAP
+    mapping.parent.mkdir(parents=True)
+    mapping.write_text(
+        json.dumps(
+            dict(
+                schema=1,
+                inputs=fingerprint(tmp_path, base),
+                observed=int(time.time()),
+                baseline=sorted(BASELINE),
+                **MAPPING._asdict(),
+            )
+        )
+    )
+    git("add", MAP)
+    git("commit", "-m", "map")
+    base = git("rev-parse", "HEAD")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"labels": []}}))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     git("switch", "-c", "candidate")
     source.write_text("candidate\n")
     git("commit", "-am", "candidate")
@@ -97,6 +130,7 @@ def test_detects_failure_outside_focused_subset(merge_checkout, tmp_path):
         "  4 passed, 1 failed\n"
     )
     args = argparse.Namespace(
+        plan_only=False,
         repo=repo,
         base=base,
         head=head,
@@ -112,9 +146,18 @@ def test_detects_failure_outside_focused_subset(merge_checkout, tmp_path):
     assert result["comparison_complete"] is True
     log.write_text("could not link candidate\n")
     assert report(args)["comparison_complete"] is False
+    args.plan_only = True
+    assert report(args)["selected_suites"] == result["selected_suites"]
+    (repo / "event.json").write_text('{"pull_request":{"labels":[{"name":"full-ci"}]}}')
+    assert report(args)["selection"] == "full"
+    (repo / "event.json").unlink()
+    assert report(args)["selection"] == "full"
 
 
-@pytest.mark.parametrize("rc, failures, expected", [(0, 0, []), (1, 2, ["httpd", "httpd"]), (124, 0, ["httpd"])])
+@pytest.mark.parametrize(
+    "rc, failures, expected",
+    [(0, 0, []), (1, 2, ["httpd", "httpd"]), (124, 0, ["httpd"])],
+)
 def test_parallel_results(rc, failures, expected):
     row = f"httpd rc={rc} pass=15 fail={failures} skip=2 secs=5"
     log = (
@@ -130,7 +173,10 @@ def test_parallel_results(rc, failures, expected):
     assert observed.totals == (3828, failures, 2)
     # A repetition in the actual scheduler stream or a missing result makes
     # the comparison incomplete even if a summary was printed.
-    assert observe(log.replace(f"  {row}\n", f"  {row}\n  {row}\n"), BASELINE).totals is None
+    assert (
+        observe(log.replace(f"  {row}\n", f"  {row}\n  {row}\n"), BASELINE).totals
+        is None
+    )
     assert observe(log.replace(f"  {row}\n", ""), BASELINE).totals is None
 
 
@@ -145,3 +191,34 @@ def test_parallel_shard_union():
     for bad in ("1-2", "2-3", "3-2"):
         assert observe(log.replace("2-2", bad), BASELINE).totals is None
     assert observe(log.replace("-2 rc", "-3 rc"), BASELINE).totals is None
+
+
+def test_map_bound_to_base_and_age(merge_checkout, monkeypatch):
+    repo, base, _, tested = merge_checkout
+    assert load_map(repo, base, BASELINE) == MAPPING
+    assert load_map(repo, tested, BASELINE) is None
+    assert load_map(repo, base + "^", BASELINE) is None
+    monkeypatch.setattr(time, "time", lambda: 1e12)
+    assert load_map(repo, base, BASELINE) is None
+
+
+def test_docs_and_rust_targets():
+    doc = b"M\0mori/README.md\0"
+    native = b"M\0" + OPERATOR + b"\0"
+    rust = b"M\0mori/jiyuu-mori/tests/linked.rs\0"
+    assert select(doc + native, BASELINE, MAPPING).suites == set(PIPELINE)
+    assert select(doc + native, BASELINE, MAPPING).rust is None
+    assert select(doc + rust, BASELINE, MAPPING).rust == {"linked"}
+    assert select(doc + rust, BASELINE, MAPPING).suites == set()
+    assert select(native, BASELINE, None).suites == BASELINE
+    assert select(doc, BASELINE, MAPPING).suites == BASELINE
+    for path in [
+        b"justfile",
+        b".github/workflows/ci-test.yaml",
+        b"mori/scripts/test.sh",
+        b"mori/src/foo.h",
+        b"mori/docs/unknown.md",
+    ]:
+        assert (
+            select(native + b"M\0" + path + b"\0", BASELINE, MAPPING).suites == BASELINE
+        )
