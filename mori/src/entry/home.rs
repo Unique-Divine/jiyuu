@@ -1,6 +1,6 @@
 //! Select storage while startup is single-threaded, before loading settings.
 
-use crate::args::{DaemonAction, Invocation, Parsed};
+use crate::args::{DaemonAction, Invocation, Parsed, Uninstall};
 use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -34,6 +34,15 @@ pub(super) fn prepare<'a>(
     invocation: Option<&Invocation>,
     args: impl Iterator<Item = &'a [u8]>,
 ) -> io::Result<()> {
+    let command = invocation.map(|v| &v.command);
+    let dry_run = matches!(
+        command,
+        Some(
+            Parsed::Install { dry_run: true }
+                | Parsed::Update { dry_run: true }
+                | Parsed::Uninstall(Uninstall { dry_run: true, .. })
+        )
+    );
     let home = match invocation {
         Some(command) => command.home.as_deref(),
         None => hook_home(args.skip(1))?,
@@ -49,10 +58,12 @@ pub(super) fn prepare<'a>(
                 "path too long. Use a shorter --home DIR",
             ));
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&runtime)?;
+        if !dry_run {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&runtime)?;
+        }
         // SAFETY: process entry precedes threads and all cache consumers.
         unsafe {
             env::set_var("CBM_CACHE_DIR", cache);
@@ -60,12 +71,17 @@ pub(super) fn prepare<'a>(
         }
         return Ok(());
     }
-    if ["CBM_CACHE_DIR", "CBM_RUNTIME_DIR"]
-        .iter()
-        .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+    if dry_run
+        || ["CBM_CACHE_DIR", "CBM_RUNTIME_DIR"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
     {
         return Ok(());
     }
+    migrate(command)
+}
+
+fn migrate(command: Option<&Parsed>) -> io::Result<()> {
     // SAFETY: borrow the native thread-local result until the next resolution.
     let cache = unsafe { super::process::cbm_resolve_cache_dir() };
     if cache.is_null() {
@@ -76,17 +92,17 @@ pub(super) fn prepare<'a>(
         unsafe { CStr::from_ptr(cache) }.to_bytes(),
     ));
     let old = cache.with_file_name("codebase-memory-mcp");
-    if !old.try_exists()? || cache.try_exists()? {
+    if cache.try_exists()? || cache.is_symlink() || !old.try_exists()? {
         return Ok(());
     }
     // Lock the parent so the lock survives a rename without a marker file.
     let parent = fs::File::open(cache.parent().unwrap())?;
     parent.lock()?;
-    if !old.try_exists()? || cache.try_exists()? {
+    if cache.try_exists()? || cache.is_symlink() || !old.try_exists()? {
         return Ok(());
     }
     if matches!(
-        invocation.map(|v| &v.command),
+        command,
         Some(Parsed::Daemon {
             action: DaemonAction::Stop,
             ..
@@ -96,8 +112,16 @@ pub(super) fn prepare<'a>(
         unsafe { env::set_var("CBM_CACHE_DIR", old) };
         return Ok(());
     }
-    let _startup = crate::ipc::idle_default_endpoint().ok_or_else(|| io::Error::other(
-        "cannot move ~/.cache/codebase-memory-mcp while the daemon may be active. Run `mori daemon stop`, then retry."
-    ))?;
+    if !old.metadata()?.is_dir() {
+        return Err(io::Error::other(
+            "~/.cache/codebase-memory-mcp is not a directory",
+        ));
+    }
+    let _startup = crate::ipc::idle_default_endpoint().ok_or_else(|| {
+        io::Error::other(
+            "cannot move ~/.cache/codebase-memory-mcp while the daemon may be active. \
+             Run `mori daemon stop`, then retry.",
+        )
+    })?;
     fs::rename(old, cache)
 }
