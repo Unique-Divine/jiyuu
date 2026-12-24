@@ -45,6 +45,7 @@ bool cbm_daemon_frontend_cancellation_matches_request(const char *message, int64
 const char *cbm_daemon_frontend_cancelled_error_message(const char *request_message);
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+uint32_t cbm_daemon_frontend_test_eof_drain_ms(void);
 /* Counts matching cancellations marked under the frontend mutex.
  * Tests snapshot this monotonic
  * count before sending a notification. */
