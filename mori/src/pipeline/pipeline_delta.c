@@ -1126,10 +1126,11 @@ static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *te
     return ok;
 }
 
-/* Edges that the route pass draws from other edges (pass_route_nodes.c). */
-#define DELTA_ROUTE_BRIDGE                                                   \
-    "(type = 'DATA_FLOWS' OR (type = 'HANDLES' AND json_extract(properties," \
-    " '$.source') IN ('infra_match', 'prefix_decorator_bridge')))"
+/* Edges that the route pass draws from other edges (pass_route_nodes.c). An
+ * edge without a source must not make this NULL: NOT NULL drops the row. */
+#define DELTA_ROUTE_BRIDGE                                                          \
+    "(type = 'DATA_FLOWS' OR (type = 'HANDLES' AND ifnull(json_extract(properties," \
+    " '$.source'), '') IN ('infra_match', 'prefix_decorator_bridge')))"
 
 /* The graph as the route, similarity and semantic passes read it, with the
  * stored node ids: every node, and the edges those passes follow. */
