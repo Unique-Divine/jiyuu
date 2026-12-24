@@ -96,6 +96,30 @@ harness empty ""
 harness unknown_test "${OTHER_SUITE}:no_such_test_in_this_build\n"
 [[ "${RC}" -ne 0 ]] || fail "a selected test the build does not have did not fail the run"
 
+# 4. Explicit shards must own registrations, even when filtering selects none.
+if "${RUNNER_REL}" dyn_array@99999/99999 > "${tmpdir}/empty-shard" 2>&1 ||
+    ! grep -q 'owns no registrations' "${tmpdir}/empty-shard"; then
+    fail "an empty shard did not report its missing registrations"
+fi
+check_standalone_shard() {
+    if CBM_TEST_ONLY=pipeline:missing "${RUNNER_REL}" pipeline@2/4 > "${tmpdir}/standalone" 2>&1 ||
+        ! grep -q 'unknown: pipeline:missing' "${tmpdir}/standalone"; then
+        fail "standalone shard accepted an unknown selector with $1 wave marker"
+    fi
+}
+unset CBM_TEST_SHARD_WAVE
+check_standalone_shard unset
+CBM_TEST_SHARD_WAVE=0 check_standalone_shard disabled
+CBM_TEST_SHARD_WAVE="" check_standalone_shard empty
+CBM_TEST_PARALLEL_SUITES=1 harness missing_sharded "pipeline:missing\n"
+[[ "${RC}" -ne 0 && "${OUT}" == *"0 passed, 1 failed, 0 skipped"* ]] ||
+    fail "the coordinated run must count a missing test once: ${OUT}"
+CBM_TEST_PARALLEL_SUITES=1 harness sparse_sharded "pipeline:pipeline_inc_c_family_fragments\n"
+[[ "${RC}" -eq 0 && "${OUT}" == *"1 passed, 0 failed, 0 skipped"* ]] ||
+    fail "idle sibling shards rejected a sparse selection: ${OUT}"
+[[ "$(ran_suites)" == "pipeline@1-4 pipeline@2-4 pipeline@3-4 pipeline@4-4 " ]] ||
+    fail "sparse selection did not run all shards: $(ran_suites)"
+
 if [[ "${FAILURES}" -ne 0 ]]; then
     echo "test selection harness: ${FAILURES} case(s) failed" >&2
     exit 1

@@ -941,7 +941,7 @@ void tf_suite_leave(const char *suite) {
 /* One runner process per shard. Count registrations before filtering so
  * a selection never changes which process owns a test. */
 static unsigned long tf_shard_index = 0;
-static unsigned long tf_shard_count = 1;
+static unsigned long tf_shard_count = 0;
 static unsigned long tf_test_index = 0;
 
 static bool tf_parse_shard(char *at) {
@@ -965,7 +965,7 @@ static bool tf_parse_shard(char *at) {
 }
 
 bool tf_test_selected(const char *test) {
-    bool assigned = tf_test_index++ % tf_shard_count == tf_shard_index;
+    bool assigned = !tf_shard_count || tf_test_index++ % tf_shard_count == tf_shard_index;
     if (!tf_only_active) {
         return assigned;
     }
@@ -2570,7 +2570,18 @@ int main(int argc, char **argv) {
 #if defined(CBM_TEST_COVERAGE) && !defined(_WIN32)
     tf_coverage_parent_failure_finish();
 #endif
-    tf_only_report_unmatched();
+    /* Index i first owns registration i, regardless of the selection. */
+    if (tf_shard_count && any_suite_matched && tf_test_index <= tf_shard_index) {
+        fprintf(stderr, "Shard %s@%lu/%lu owns no registrations (%lu registered)\n",
+                g_suite_argv[1], tf_shard_index + 1, tf_shard_count, tf_test_index);
+        tf_fail_count++;
+    }
+    /* Every sibling sees all registrations. Only the first reports missing
+     * selectors in a coordinated wave. A standalone shard checks its own. */
+    const char *shard_wave = getenv("CBM_TEST_SHARD_WAVE");
+    if (tf_shard_index == 0 || !shard_wave || strcmp(shard_wave, "1") != 0) {
+        tf_only_report_unmatched();
+    }
     tf_only_free();
     free(g_suite_arg_matched);
     g_suite_arg_matched = NULL;

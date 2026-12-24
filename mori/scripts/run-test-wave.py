@@ -486,15 +486,17 @@ def run_wave(args: argparse.Namespace) -> None:
     args.results_file.touch(exist_ok=True)
     pending = list(suites)
     if os.environ.get("CBM_TEST_SELECTION_FILE") and os.environ.get("CBM_TEST_PARALLEL_SUITES") == "1":
-        # Warm homebox wall seconds. Keep unmeasured suites in input order.
+        # PR 1732 x64 timings. Only PRs omit the 20,000-link chains.
         seconds = {
-            "daemon_frontend": 63, "c_lsp@1/2": 53, "pipeline@4/4": 48,
-            "pipeline@3/4": 37, "c_lsp@2/2": 28, "extraction": 25,
-            "daemon_runtime": 19, "edge_types_probe": 18,
-            "pipeline@1/4": 16, "pipeline@2/4": 16,
-            "doc_mentions": 15, "doc_mentions_jvm": 11, "py_lsp": 8,
-            "doc_mentions_rs": 5,
+            "pipeline@4/4": 59, "pipeline@3/4": 40, "doc_mentions": 23,
+            "pipeline@1/4": 20, "pipeline@2/4": 19, "edge_types_probe": 19,
+            "daemon_frontend": 17, "daemon_runtime": 16, "extraction": 14,
+            "doc_mentions_jvm": 12, "py_lsp": 8, "lang_contract": 6,
+            "doc_mentions_rs": 5, "edge_imports": 5,
+            "c_lsp@1/2": 4, "c_lsp@2/2": 3,
         }
+        if os.environ.get("CBM_TEST_FULL_CHAINS") != "false":
+            seconds.update({"c_lsp@1/2": 53, "c_lsp@2/2": 28})
         pending.sort(key=lambda name: seconds.get(name, 0), reverse=True)
     active: dict[str, ActiveSuite] = {}
     try:
