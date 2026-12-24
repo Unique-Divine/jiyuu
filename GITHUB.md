@@ -45,7 +45,9 @@ GraphQL and lint). A PR from a branch of this repository runs them on x64, on
 the Namespace runner profile named in repository variable `MORI_PR_RUNNER`.
 Those jobs keep their compiler caches, Cargo downloads, build output and the
 frozen C reference on a Namespace cache volume and skip the GitHub cache
-steps. A job can start without the volume, and then it builds from scratch.
+steps. A job can start with an empty volume. It then restores the GitHub
+caches as a job on GitHub's runners does, and its summary says
+`Namespace cache volume: empty`.
 A PR from a fork, and every PR while the variable is empty, runs on GitHub's
 Ubuntu arm64 runners with the GitHub caches. To move PRs back to GitHub's
 runners, run `gh variable delete MORI_PR_RUNNER`; a job waiting for a
