@@ -1322,7 +1322,7 @@ mod tests {
                 section.weights[term as usize] = weight;
                 section.marks[term as usize] = stamp;
             }
-            let eligible = |i: usize| i % 7 != 0;
+            let eligible = |i: usize| !i.is_multiple_of(7);
             let mut all: Vec<_> = (0..ITEMS)
                 .filter(|&i| {
                     eligible(i)
