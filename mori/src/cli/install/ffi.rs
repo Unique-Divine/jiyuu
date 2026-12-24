@@ -65,9 +65,20 @@ fn duplicate(text: &str) -> *mut c_char {
     }
 }
 
-pub(crate) fn install(dry_run: bool) -> c_int {
+pub(crate) fn install(dry_run: bool, explicit_home: bool) -> c_int {
     on_streams(|mut out, mut err| {
-        commands::install(dry_run, &mut System, &mut out, &mut err).unwrap_or(1)
+        let argument = if explicit_home {
+            // Startup resolved --home against the caller's working directory.
+            let Ok(home) = std::env::var("CBM_CACHE_DIR") else {
+                writeln!(err, "mori: install needs a UTF-8 --home path").ok();
+                return 1;
+            };
+            Some(format!("--home={home}"))
+        } else {
+            None
+        };
+        commands::install(dry_run, &mut System(argument), &mut out, &mut err)
+            .unwrap_or(1)
     })
 }
 
@@ -152,7 +163,7 @@ pub unsafe extern "C" fn cbm_install_mori_claude_mcp(
         self::config_path(config_path)
     }) {
         (Some(binary), Some(config)) => {
-            mori_mcp::install_claude(binary, config) as c_int
+            mori_mcp::install_claude(binary, config, None) as c_int
         }
         _ => -1,
     }
@@ -170,7 +181,7 @@ pub unsafe extern "C" fn cbm_install_mori_codex_mcp(
         self::config_path(config_path)
     }) {
         (Some(binary), Some(config)) => {
-            mori_mcp::install_codex(binary, config) as c_int
+            mori_mcp::install_codex(binary, config, None) as c_int
         }
         _ => -1,
     }

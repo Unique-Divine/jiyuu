@@ -15,7 +15,7 @@ fn claude_entry_keeps_other_keys_and_servers() {
          {\"command\":\"/bin/other\",\"args\":[]}}}\n",
     )
     .unwrap();
-    let edit = install_claude(BINARY, config.to_str().unwrap());
+    let edit = install_claude(BINARY, config.to_str().unwrap(), None);
     assert_eq!(edit, AgentEdit::Ok);
     let data = fs::read_to_string(&config).unwrap();
     for kept in [
@@ -44,11 +44,11 @@ fn a_manual_mori_graph_entry_is_refused_and_kept() {
     fs::write(&claude, CLAUDE_ENTRY).unwrap();
     fs::write(&codex, CODEX_ENTRY).unwrap();
     assert_ne!(
-        install_claude(BINARY, claude.to_str().unwrap()),
+        install_claude(BINARY, claude.to_str().unwrap(), None),
         AgentEdit::Ok
     );
     assert_ne!(
-        install_codex(BINARY, codex.to_str().unwrap()),
+        install_codex(BINARY, codex.to_str().unwrap(), None),
         AgentEdit::Ok
     );
     assert_eq!(fs::read_to_string(&claude).unwrap(), CLAUDE_ENTRY);
@@ -66,9 +66,9 @@ fn registers_in_non_utf8_client_directories() {
     for name in [".claude.json", "config.toml"] {
         let config = client.join(name);
         let edit = if name.ends_with(".json") {
-            install_claude(BINARY, &config)
+            install_claude(BINARY, &config, None)
         } else {
-            install_codex(BINARY, &config)
+            install_codex(BINARY, &config, None)
         };
         assert_eq!(edit, AgentEdit::Ok);
         assert!(fs::read_to_string(config).unwrap().contains(BINARY));

@@ -134,7 +134,7 @@ pub(super) fn update_fallback(err: &mut impl Write) -> io::Result<i32> {
 }
 
 /// The clients and files of the machine `mori install` runs on.
-pub(super) struct System;
+pub(super) struct System(pub(super) Option<String>);
 
 impl Registration for System {
     fn home(&self) -> Option<PathBuf> {
@@ -185,8 +185,12 @@ impl Registration for System {
     fn register(&mut self, client: Client, config: &Path, binary: &str) -> bool {
         engine::prepare_config_parent_os(config.as_os_str())
             && match client {
-                Client::Claude => mori_mcp::install_claude(binary, config),
-                Client::Codex => mori_mcp::install_codex(binary, config),
+                Client::Claude => {
+                    mori_mcp::install_claude(binary, config, self.0.as_deref())
+                }
+                Client::Codex => {
+                    mori_mcp::install_codex(binary, config, self.0.as_deref())
+                }
             } == clients::AgentEdit::Ok
     }
 }
