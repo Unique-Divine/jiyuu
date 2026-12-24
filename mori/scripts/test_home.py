@@ -59,10 +59,18 @@ class Home(Sandbox):
         self.assertFalse(self.old.exists())
 
     def test_install(self):
+        self.registration(False)
+
+    def test_upgrade_registration(self):
+        self.registration(True)
+
+    def registration(self, existing):
         import tomllib
         for name in (".claude", ".codex"):
             (self.root / name).mkdir()
         (self.root / ".claude.json").write_text("{}")
+        if existing:
+            self.call("install")
         home = 'test "home"'
         for _ in range(2):
             self.call("install", "--home", home)
