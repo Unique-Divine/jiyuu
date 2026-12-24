@@ -308,6 +308,7 @@ if [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ]; then
     ' "$PAR_FILE" > "$PAR_FILE.parts" || exit 1
     mv "$PAR_FILE.parts" "$PAR_FILE" || exit 1
     cat "$PAR_FILE" "$SER_FILE" | tr / - > "$SHARD_EXPECT" || exit 1
+    export CBM_TEST_SHARD_WAVE=1
 fi
 
 # Leave the logs of every non-green suite in $LOGDIR/failed for CI to upload
