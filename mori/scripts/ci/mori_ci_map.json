@@ -1,0 +1,262 @@
+{
+  "baseline": [
+    "c_lsp",
+    "config_passes",
+    "configlink",
+    "cross_repo",
+    "cs_lsp",
+    "daemon",
+    "daemon_application",
+    "daemon_bootstrap",
+    "daemon_frontend",
+    "daemon_ipc",
+    "daemon_runtime",
+    "daemon_version",
+    "diagrams",
+    "doc_links_md",
+    "doc_links_pdf",
+    "doc_mentions",
+    "doc_mentions_jvm",
+    "doc_mentions_msbuild",
+    "doc_mentions_perl",
+    "doc_mentions_rs",
+    "doclinks",
+    "edge_imports",
+    "edge_structural",
+    "edge_types_probe",
+    "enrichment",
+    "extraction",
+    "extraction_imports",
+    "git_passes",
+    "go_lsp",
+    "grammar_imports",
+    "graph_buffer",
+    "httpd",
+    "importance",
+    "java_lsp",
+    "kotlin_lsp",
+    "lang_contract",
+    "language",
+    "perl_lsp",
+    "php_lsp",
+    "pipeline",
+    "pipeline_frozen",
+    "project_lock",
+    "py_lsp",
+    "ruby_lsp",
+    "rust_lsp",
+    "semantic",
+    "store_graph_digest",
+    "ts_lsp",
+    "ui",
+    "watcher",
+    "yaml"
+  ],
+  "docs": [
+    "mori/README.md",
+    "mori/docs/01-parallel-rust-tests.md",
+    "mori/docs/02-smart-ci.md",
+    "mori/docs/BENCHMARK.md",
+    "mori/docs/CONFIGURATION.md",
+    "mori/docs/CYPHER_PARITY.md",
+    "mori/docs/EVALUATION_PLAN.md",
+    "mori/docs/INDEX_RESOURCE_LIMITS.md",
+    "mori/docs/MEASURING_SAVINGS.md",
+    "mori/docs/PORT_FOLLOWUP_EVIDENCE.md",
+    "mori/docs/RUNTIME_TRACE_MODEL.md",
+    "mori/docs/cbmignore.md",
+    "mori/docs/ci-operations.md",
+    "mori/docs/images/README.md"
+  ],
+  "inputs": "bed9876deed339b37cb96d8d7f04d337aaea45c6cf12bc2d5d6a5e8bdd922458",
+  "native": {
+    "mori/tests/test_c_lsp.c": [
+      "c_lsp"
+    ],
+    "mori/tests/test_config_passes.c": [
+      "config_passes"
+    ],
+    "mori/tests/test_configlink.c": [
+      "configlink"
+    ],
+    "mori/tests/test_cross_repo.c": [
+      "cross_repo"
+    ],
+    "mori/tests/test_cs_lsp.c": [
+      "cs_lsp"
+    ],
+    "mori/tests/test_daemon.c": [
+      "daemon"
+    ],
+    "mori/tests/test_daemon_application.c": [
+      "daemon_application"
+    ],
+    "mori/tests/test_daemon_bootstrap.c": [
+      "daemon_bootstrap"
+    ],
+    "mori/tests/test_daemon_frontend.c": [
+      "daemon_frontend"
+    ],
+    "mori/tests/test_daemon_ipc.c": [
+      "daemon_ipc"
+    ],
+    "mori/tests/test_daemon_runtime.c": [
+      "daemon_runtime"
+    ],
+    "mori/tests/test_daemon_version.c": [
+      "daemon_version"
+    ],
+    "mori/tests/test_diagrams.c": [
+      "diagrams"
+    ],
+    "mori/tests/test_doc_links_adoc.c": [
+      "doclinks"
+    ],
+    "mori/tests/test_doc_links_md.c": [
+      "doc_links_md"
+    ],
+    "mori/tests/test_doc_links_pdf.c": [
+      "doc_links_pdf"
+    ],
+    "mori/tests/test_doc_links_rst.c": [
+      "doclinks"
+    ],
+    "mori/tests/test_doc_mentions.c": [
+      "doc_mentions",
+      "doc_mentions_msbuild"
+    ],
+    "mori/tests/test_doc_mentions_jvm.c": [
+      "doc_mentions_jvm"
+    ],
+    "mori/tests/test_doc_mentions_perl.c": [
+      "doc_mentions_perl"
+    ],
+    "mori/tests/test_doc_mentions_rs.c": [
+      "doc_mentions_rs"
+    ],
+    "mori/tests/test_doclinks.c": [
+      "doclinks"
+    ],
+    "mori/tests/test_edge_imports.c": [
+      "edge_imports"
+    ],
+    "mori/tests/test_edge_structural.c": [
+      "edge_structural"
+    ],
+    "mori/tests/test_edge_types_probe.c": [
+      "edge_types_probe"
+    ],
+    "mori/tests/test_enrichment.c": [
+      "enrichment"
+    ],
+    "mori/tests/test_extraction.c": [
+      "extraction"
+    ],
+    "mori/tests/test_extraction_imports.c": [
+      "extraction_imports"
+    ],
+    "mori/tests/test_git_passes.c": [
+      "git_passes"
+    ],
+    "mori/tests/test_go_lsp.c": [
+      "go_lsp"
+    ],
+    "mori/tests/test_grammar_imports.c": [
+      "grammar_imports"
+    ],
+    "mori/tests/test_grammar_regression.c": [
+      "lang_contract"
+    ],
+    "mori/tests/test_graph_buffer.c": [
+      "graph_buffer"
+    ],
+    "mori/tests/test_httpd.c": [
+      "httpd"
+    ],
+    "mori/tests/test_importance.c": [
+      "importance"
+    ],
+    "mori/tests/test_java_lsp.c": [
+      "java_lsp"
+    ],
+    "mori/tests/test_kotlin_lsp.c": [
+      "kotlin_lsp"
+    ],
+    "mori/tests/test_lang_contract.c": [
+      "lang_contract"
+    ],
+    "mori/tests/test_language.c": [
+      "language"
+    ],
+    "mori/tests/test_perl_lsp.c": [
+      "perl_lsp"
+    ],
+    "mori/tests/test_php_lsp.c": [
+      "php_lsp"
+    ],
+    "mori/tests/test_pipeline.c": [
+      "pipeline"
+    ],
+    "mori/tests/test_pipeline_frozen.c": [
+      "pipeline_frozen"
+    ],
+    "mori/tests/test_project_lock.c": [
+      "project_lock"
+    ],
+    "mori/tests/test_py_lsp.c": [
+      "py_lsp"
+    ],
+    "mori/tests/test_ruby_lsp.c": [
+      "ruby_lsp"
+    ],
+    "mori/tests/test_rust_lsp.c": [
+      "rust_lsp"
+    ],
+    "mori/tests/test_semantic.c": [
+      "semantic"
+    ],
+    "mori/tests/test_store_graph_digest.c": [
+      "store_graph_digest"
+    ],
+    "mori/tests/test_ts_lsp.c": [
+      "ts_lsp"
+    ],
+    "mori/tests/test_ui.c": [
+      "ui"
+    ],
+    "mori/tests/test_watcher.c": [
+      "watcher"
+    ],
+    "mori/tests/test_yaml.c": [
+      "yaml"
+    ]
+  },
+  "observed": 1798154223,
+  "rust": {
+    "mori/jiyuu-mori/tests/closure_plan.rs": "closure_plan",
+    "mori/jiyuu-mori/tests/discovery_walk.rs": "discovery_walk",
+    "mori/jiyuu-mori/tests/export.rs": "export",
+    "mori/jiyuu-mori/tests/fts_writer.rs": "fts_writer",
+    "mori/jiyuu-mori/tests/go_imports.rs": "go_imports",
+    "mori/jiyuu-mori/tests/go_results.rs": "go_results",
+    "mori/jiyuu-mori/tests/go_types.rs": "go_types",
+    "mori/jiyuu-mori/tests/go_types_linked.rs": "go_types_linked",
+    "mori/jiyuu-mori/tests/graphql_relink.rs": "graphql_relink",
+    "mori/jiyuu-mori/tests/index_manifest.rs": "index_manifest",
+    "mori/jiyuu-mori/tests/job_recovery.rs": "job_recovery",
+    "mori/jiyuu-mori/tests/linked.rs": "linked",
+    "mori/jiyuu-mori/tests/markdown_extract.rs": "markdown_extract",
+    "mori/jiyuu-mori/tests/mixed_extraction.rs": "mixed_extraction",
+    "mori/jiyuu-mori/tests/provider_repair.rs": "provider_repair",
+    "mori/jiyuu-mori/tests/provider_repair_inbound.rs": "provider_repair_inbound",
+    "mori/jiyuu-mori/tests/python_imports.rs": "python_imports",
+    "mori/jiyuu-mori/tests/resolver_acceptance.rs": "resolver_acceptance",
+    "mori/jiyuu-mori/tests/rust_imports.rs": "rust_imports",
+    "mori/jiyuu-mori/tests/source_publish.rs": "source_publish",
+    "mori/jiyuu-mori/tests/staged_graph_writer.rs": "staged_graph_writer",
+    "mori/jiyuu-mori/tests/stub.rs": "stub",
+    "mori/jiyuu-mori/tests/ts_imports.rs": "ts_imports",
+    "mori/jiyuu-mori/tests/ui_graph_queries.rs": "ui_graph_queries"
+  },
+  "schema": 1
+}
