@@ -5753,12 +5753,12 @@ TEST(cypher_long_and_chain_evaluates) {
  * NOT form at the cap selects the same row as the parenthesized one. */
 static int nesting_cap_check(void *arg) {
     (void)arg;
-    enum { CAP = 32 };
+    enum { CAP = 256 };
     static const char *const forms[][2] = {{"(", ")"}, {"NOT ", ""}};
     cbm_store_t *s = setup_cypher_store();
     for (int f = 0; f < 2; f++) {
         for (int depth = CAP; depth <= CAP + 1; depth++) {
-            char query[512] = "MATCH (f:Function) WHERE ";
+            char query[4 * (CAP + 1) + 128] = "MATCH (f:Function) WHERE ";
             for (int i = 0; i < depth; i++) {
                 strcat(query, forms[f][0]);
             }
@@ -5776,7 +5776,7 @@ static int nesting_cap_check(void *arg) {
             } else {
                 ASSERT(rc != 0);
                 ASSERT_NOT_NULL(r.error);
-                ASSERT_NOT_NULL(strstr(r.error, "nested deeper than 32 levels"));
+                ASSERT_NOT_NULL(strstr(r.error, "nested deeper than 256 levels"));
             }
             cbm_cypher_result_free(&r);
         }
