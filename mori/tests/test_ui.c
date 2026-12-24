@@ -1039,7 +1039,7 @@ TEST(layout_dead_code_classification) {
  * A literal sub-ULP-separated pair cannot be constructed through the public
  * API: same-anchor positions are quantized to exact multiples of the jitter
  * quantum (5/4096 — exactly 20 ULP at anchor magnitude ~600), and
- * cross-anchor separations depend on the platform's cosf/sinf bits. Exact
+ * cross-anchor separations depend on cosf/sinf bits. Exact
  * coincidence is the API-reachable degenerate input, and it necessarily
  * drives the recursion through the sub-ULP regime: half_size falls below
  * ULP(center) with the bodies still unseparated, freezing child centers
