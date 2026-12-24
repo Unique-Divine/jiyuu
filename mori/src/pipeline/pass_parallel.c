@@ -1648,12 +1648,6 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     /* Namespace/package → File-QN map for namespace imports (C# `using`,
      * Java/Kotlin `import`, PHP `use`). Built from the full result cache so
      * every declaring file is visible regardless of loop order. */
-    const char **rels = (const char **)calloc((size_t)file_count, sizeof(char *));
-    if (rels) {
-        for (int i = 0; i < file_count; i++) {
-            rels[i] = files[i].rel_path;
-        }
-    }
     /* Built from every file, including the ones already parked on disk: their
      * results are NULL in result_cache, and a file absent from this map does
      * not fail to resolve, it resolves through the looser fallback. Spilling
@@ -1667,11 +1661,9 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             namespaces[i] = result_cache[i] ? result_cache[i]->namespace_name
                                             : cbm_result_spill_namespace(ctx->spill, i);
         }
-        namespace_map =
-            cbm_pipeline_namespace_map_build_names(ctx->project_name, namespaces, rels, file_count);
+        namespace_map = cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count);
         cbm_free(CBM_MEM_CLASS_OTHER, namespaces);
     }
-    free(rels);
 
     for (int i = 0; i < file_count; i++) {
         if (cbm_pipeline_check_cancel(ctx)) {

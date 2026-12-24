@@ -430,6 +430,21 @@ int cbm_lsp_surface_python_change(const char *old_json, const char *new_json) {
     return result;
 }
 
+const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
+    static const char KEY[] = "\"pkg\":";
+    const char *at = json ? strstr(json, KEY) : NULL;
+    const char *defs = at ? strstr(json, "\"lsp\":") : NULL;
+    if (!at || (defs && defs < at)) {
+        return NULL;
+    }
+    at += sizeof(KEY) - SKIP_ONE;
+    yyjson_doc *doc = yyjson_read(at, strlen(at), YYJSON_READ_STOP_WHEN_DONE);
+    const char *name = yyjson_get_str(yyjson_doc_get_root(doc));
+    name = name ? cbm_arena_strdup(arena, name) : NULL;
+    yyjson_doc_free(doc);
+    return name;
+}
+
 /* Serialize one file's surface: its slice of all_defs plus the registry-only
  * symbols from its raw extraction defs. Returns a malloc'd JSON string and its
  * length. */
@@ -444,7 +459,9 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
     yyjson_mut_doc_set_root(doc, root);
     if ((unsigned)language >= CBM_LANG_COUNT ||
         !yyjson_mut_obj_add_int(doc, root, "v", SURFACE_CODEC_VERSION) ||
-        !yyjson_mut_obj_add_int(doc, root, "lang", (int)language)) {
+        !yyjson_mut_obj_add_int(doc, root, "lang", (int)language) ||
+        (result && result->namespace_name &&
+         !yyjson_mut_obj_add_str(doc, root, "pkg", result->namespace_name))) {
         yyjson_mut_doc_free(doc);
         return NULL;
     }

@@ -3681,7 +3681,17 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     if (change < 0) {
         return "python_namespace_metadata_invalid";
     }
-    return change > 0 ? "python_namespace_changed" : NULL;
+    if (change > 0) {
+        return "python_namespace_changed";
+    }
+    /* Imports of a package follow the list of the files that declare it. */
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *before = cbm_lsp_surface_package(&arena, stored_json);
+    const char *after = cbm_lsp_surface_package(&arena, fresh_json);
+    bool moved = strcmp(before ? before : "", after ? after : "") != 0;
+    cbm_arena_destroy(&arena);
+    return moved ? "package_changed" : NULL;
 }
 
 extern bool mori_closure_swift_metadata_current(bool metadata_current,
@@ -5838,6 +5848,27 @@ static int closure_rebuild_postpasses(closure_rebuild_run_t *rebuild) {
     return rc;
 }
 
+/* The namespace that each discovered file declared in the stored generation, in
+ * the order of run->files. Lives in run->decl_arena; NULL on an error. */
+static const char **closure_stored_packages(closure_run_t *run) {
+    const char **names =
+        cbm_arena_alloc(&run->decl_arena, ((size_t)run->file_count + SKIP_ONE) * sizeof(*names));
+    CBMHashTable *rows = cbm_ht_create((size_t)run->plan->stored_count + SKIP_ONE);
+    if (!names || !rows) {
+        cbm_ht_free(rows);
+        return NULL;
+    }
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        cbm_ht_set(rows, run->plan->stored_rows[i].rel_path, &run->plan->stored_rows[i]);
+    }
+    for (int i = 0; i < run->file_count; i++) {
+        const cbm_lsp_surface_row_t *row = cbm_ht_get(rows, run->files[i].rel_path);
+        names[i] = row ? cbm_lsp_surface_package(&run->decl_arena, row->defs_json) : NULL;
+    }
+    cbm_ht_free(rows);
+    return names;
+}
+
 static int closure_execute_rebuild(closure_run_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'B', 0);
@@ -5857,8 +5888,15 @@ static int closure_execute_rebuild(closure_run_t *run) {
         cbm_log_error("delta.err", "phase", "doc_link_scopes");
         return CBM_PIPELINE_FORCE_FULL_REINDEX;
     }
+    const char **packages = closure_stored_packages(run);
+    if (!packages) {
+        return CBM_PIPELINE_FORCE_FULL_REINDEX;
+    }
     cbm_pipeline_ctx_t ctx = {
         .project_name = run->project,
+        .package_files = run->files,
+        .package_names = packages,
+        .package_count = run->file_count,
         .repo_path = cbm_pipeline_repo_path(run->pipeline),
         .gbuf = run->gbuf,
         .registry = run->registry,
@@ -6018,9 +6056,10 @@ static int closure_patch_prune_image(void *data) {
 
 static int closure_patch_prune_route(void *data) {
     closure_run_t *run = data;
-    int rc = cbm_delta_drop_edgeless(run->staging, run->project, "Route");
-    if (rc >= 0) {
-        rc = cbm_delta_drop_edgeless(run->staging, run->project, "Decorator");
+    static const char *const LABELS[] = {"Route", "Decorator", "EnvVar", "Channel"};
+    int rc = 0;
+    for (size_t i = 0; rc >= 0 && i < sizeof(LABELS) / sizeof(LABELS[0]); i++) {
+        rc = cbm_delta_drop_edgeless(run->staging, run->project, LABELS[i]);
     }
     return closure_patch_result(run, 'R', rc);
 }

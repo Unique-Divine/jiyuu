@@ -38740,6 +38740,11 @@ TEST(pipeline_repair_keeps_distant_links) {
                           "  return axios.get(\"/v1/toys\");\n}\n"},
         {"mux/handler.go", "package mux\n\nimport \"net/http\"\n\n"
                            "func parts(w http.ResponseWriter, r *http.Request) {}\n"},
+        {"kt/far.kt", "package far.away\n\nfun distant(): Int = 1\n"},
+        {"kt/near.kt", "package near\n\nimport far.away.*\n\nfun near(): Int = distant()\n"},
+        {"api/lone.ts", "import { io } from 'socket.io-client';\nconst socket = io();\n\n"
+                        "export function lone() {\n"
+                        "  socket.emit('only_here', process.env.ONLY_HERE);\n}\n"},
         {"mux/register.go", "package mux\n\nimport \"net/http\"\n\n"
                             "func Register() { http.HandleFunc(\"/v1/parts\", parts) }\n"},
     };
@@ -38774,6 +38779,9 @@ TEST(pipeline_repair_keeps_distant_links) {
          {"api/fair.ts", "import express from 'express';\n"
                          "import { listToys } from './toys';\nconst app = express();\n"}},
         {"registering file deleted", {"api/market.ts", NULL}},
+        {"import from another package",
+         {"kt/near.kt", "package near\n\nimport far.away.*\n\nfun near(): Int = distant() + 1\n"}},
+        {"only user of a variable and a channel", {"api/lone.ts", NULL}},
     };
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);

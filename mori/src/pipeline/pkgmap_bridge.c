@@ -275,3 +275,29 @@ bool cbm_pkgmap_skip_dir(const char *name, const char *rel, char *const *exclude
     return cbm_should_skip_dir(name, CBM_MODE_FULL) ||
            cbm_pipeline_relpath_is_excluded(rel, excluded, count);
 }
+
+CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
+                                                 const char *const *namespaces,
+                                                 const cbm_file_info_t *files, int count) {
+    int total = ctx->package_names ? ctx->package_count : count;
+    const cbm_file_info_t *all = ctx->package_names ? ctx->package_files : files;
+    const char **rels = calloc((size_t)total + 1, sizeof(*rels));
+    const char **names = calloc((size_t)total + 1, sizeof(*names));
+    CBMHashTable *extracted = ctx->package_names ? cbm_ht_create((size_t)count + 1) : NULL;
+    CBMHashTable *map = NULL;
+    if (rels && names && (extracted || !ctx->package_names)) {
+        for (int i = 0; extracted && i < count; i++) {
+            cbm_ht_set(extracted, files[i].rel_path, (void *)&namespaces[i]);
+        }
+        for (int i = 0; i < total; i++) {
+            const char *const *fresh = extracted ? cbm_ht_get(extracted, all[i].rel_path) : NULL;
+            rels[i] = all[i].rel_path;
+            names[i] = !extracted ? namespaces[i] : fresh ? *fresh : ctx->package_names[i];
+        }
+        map = cbm_pipeline_namespace_map_build_names(ctx->project_name, names, rels, total);
+    }
+    cbm_ht_free(extracted);
+    free(rels);
+    free(names);
+    return map;
+}

@@ -522,6 +522,13 @@ typedef struct {
      * files (envjoin.rs). Borrowed; NULL in a full run. */
     const cbm_envjoin_base_t *envjoin_base;
 
+    /* An incremental repair: every discovered file, in discovery order, and the
+     * namespace its stored surface declares (NULL for none). Borrowed; NULL in a
+     * full run. */
+    const cbm_file_info_t *package_files;
+    const char *const *package_names;
+    int package_count;
+
     /* Sequential cross-LSP registry arena. The lsp_cross pass builds its
      * shared per-language registries here; resolved_calls entries may BORROW
      * strings owned by these registries, and the later calls pass still
@@ -997,6 +1004,11 @@ CBMHashTable *cbm_pipeline_namespace_map_build(const char *project_name,
 CBMHashTable *cbm_pipeline_namespace_map_build_names(const char *project_name,
                                                      const char *const *namespaces,
                                                      const char *const *rels, int count);
+/* The map of the whole repository: `namespaces` are those of `files`, the files
+ * this run extracted. A repair takes the other files' from ctx->package_names. */
+CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
+                                                 const char *const *namespaces,
+                                                 const cbm_file_info_t *files, int count);
 void cbm_pipeline_namespace_map_free(CBMHashTable *map);
 
 /* Parse a manifest file and collect pkg entries. Returns true if basename matched. */

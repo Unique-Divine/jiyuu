@@ -849,15 +849,14 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         /* Build a namespace/package → File-QN map so that namespace imports
          * (C# `using`, Java/Kotlin `import`, PHP `use`) resolve to the file
          * that declares the namespace. */
-        const char **rels = (const char **)calloc((size_t)file_count, sizeof(char *));
-        if (rels) {
-            for (int i = 0; i < file_count; i++) {
-                rels[i] = files[i].rel_path;
-            }
+        const char **namespaces = calloc((size_t)file_count + 1, sizeof(char *));
+        for (int i = 0; namespaces && i < file_count; i++) {
+            namespaces[i] = local_cache[i] ? local_cache[i]->namespace_name : NULL;
         }
         CBMHashTable *namespace_map =
-            cbm_pipeline_namespace_map_build(ctx->project_name, local_cache, rels, file_count);
-        free(rels);
+            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count)
+                       : NULL;
+        free(namespaces);
         for (int i = 0; i < file_count; i++) {
             if (cbm_pipeline_check_cancel(ctx)) {
                 break;
