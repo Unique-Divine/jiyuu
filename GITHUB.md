@@ -40,9 +40,11 @@ automation have separate workflows.
 
 ### Mori CI and Stack Landings
 
-A ready PR runs the affected Mori C and three linked Rust shards (tests,
-GraphQL and lint). A PR from a branch of this repository runs them on x64, on
-the runner label in repository variable `MORI_PR_RUNNER`. When the label
+A ready PR runs the affected Mori C and linked Rust checks. Five linked
+shards run in parallel. Tests, GraphQL and lint each have their own runner.
+The parity shard also runs smoke tests. The replay shard also checks home
+migration. PRs from this repository use x64 runners with the label set by
+the repository variable `MORI_PR_RUNNER`. When the label
 starts with `namespace-`, those jobs keep their compiler caches, Cargo
 downloads, build output and the frozen C reference on a Namespace cache
 volume and skip the GitHub cache steps. Any other label uses the GitHub
@@ -86,12 +88,11 @@ its parts need separate review or can be understood more easily as separate PRs.
    ```
 
 4. Record the full run URL and verify that it succeeded on the exact tip.
-   The latest attempt must show success for `Run candidate grammar and
-   extraction suites` in `Mori C / arm64`, `Check linked` in
-   `jiyuu-mori linked / arm64`, `Lint linked` in
-   `jiyuu-mori linked lint / arm64`, and `Check linked GraphQL` in
-   `jiyuu-mori linked GraphQL / arm64`. When both architectures were selected,
-   check the same jobs and steps for x64. Require successful job and step results.
+   For each selected architecture, require successful jobs and steps in
+   the latest attempt for Mori C and all five linked shards. The parity
+   job must pass CLI parity and smoke and report the smoke result. The
+   replay job must verify the pinned C reference harness, build the
+   candidate, check home migration and pass public graph and tool replay.
    A skipped job or an unaffected-project result provides no test evidence.
    Check the base and the member heads again at landing. If they moved,
    update the candidate and its validation. Follow the usual review and
@@ -110,13 +111,23 @@ gh run view "$run" --repo Unique-Divine/jiyuu \
       and .headSha == $tip and .status == "completed" and .conclusion == "success") |
     select(all($arches[]; . as $arch |
       all(
-        {job: ("Mori C / " + $arch), step: "Run candidate grammar and extraction suites"},
-        {job: ("jiyuu-mori linked / " + $arch), step: "Check linked"},
-        {job: ("jiyuu-mori linked lint / " + $arch), step: "Lint linked"},
-        {job: ("jiyuu-mori linked GraphQL / " + $arch), step: "Check linked GraphQL"};
+        {job: "Mori C", steps: ["Run candidate grammar and extraction suites"]},
+        {job: "jiyuu-mori linked", steps: ["Check linked"]},
+        {job: "jiyuu-mori linked lint", steps: ["Lint linked"]},
+        {job: "jiyuu-mori linked GraphQL", steps: ["Check linked GraphQL"]},
+        {job: "jiyuu-mori linked parity", steps: [
+          "CLI parity", "Smoke-test the linked candidate", "Report linked smoke result"
+        ]},
+        {job: "jiyuu-mori linked replay", steps: [
+          "Verify replay harness against the pinned C reference",
+          "Build the replay candidate and check home migration",
+          "Public graph and tool replay"
+        ]};
         . as $suite |
-        any($run.jobs[]; .name == $suite.job and .conclusion == "success"
-          and any(.steps[]; .name == $suite.step and .conclusion == "success"))
+        any($run.jobs[]; . as $job |
+          .name == ($suite.job + " / " + $arch) and .conclusion == "success"
+          and all($suite.steps[]; . as $step |
+            any($job.steps[]; .name == $step and .conclusion == "success")))
       )
     )) | .url
   '
