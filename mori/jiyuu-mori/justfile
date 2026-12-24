@@ -59,7 +59,12 @@ check-linked-rest runner="cargo":
   set -euo pipefail
   case "$1" in
     cargo) command=(cargo test) ;;
-    nextest) command=(cargo nextest run --config-file nextest.toml --profile mori-ci) ;;
+    nextest)
+      # Build the watched archive before Cargo timestamps the test build.
+      # Otherwise parity sees a newer archive and rebuilds the CLI.
+      cargo build --locked -p mori-native-sys --features link-native
+      command=(cargo nextest run --config-file nextest.toml --profile mori-ci)
+      ;;
     *) echo "Expected cargo or nextest" >&2; exit 2 ;;
   esac
   tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
