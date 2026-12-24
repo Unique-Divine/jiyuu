@@ -243,29 +243,16 @@ shard_filter() {
 # when co-STARTED with a large wave on Apple Silicon (2s staggered vs ~230s
 # simultaneous — a local scheduler/zone quirk, not contention: job count
 # does not change it). Staggered in the tail they cost seconds.
-# The daemon-family suites spawn coordinated worker subprocesses (a re-exec
-# of this ASan runner plus the full admission handshake) and bind local
-# endpoints under fixed readiness deadlines (3 s marker waits in
-# index_supervisor); the saturated 3-core macOS CI runners starve those
-# deadlines into deterministic failures while an idle machine passes 6/6.
-# They also all rendezvous through the shared per-account runtime namespace,
-# which the quiet tail keeps free of cross-suite admission traffic.
-# extraction carries the wide-flat SCALING-RATIO guard, which grows the input
-# 20x and asserts the time grows ~20x (linear) rather than ~128x (quadratic),
-# with a bound of 40x between them. Contention does not cancel out of that
-# ratio: the 400k-node measurement loses far more to memory pressure and
-# scheduling than the 20k one, so oversubscription inflates the ratio itself.
-# Measured on the Windows arm64 VM: 18.5x alone (passes) vs 53.8x and 55x in
-# the 18-job wave (fails) — reproducible, 3 of 3. The bound is deliberately NOT
-# widened; see the calibration note in tests/test_extraction.c, which records
-# that 40 sits >=2x from both the linear and quadratic signals, so inflating it
-# would move the test toward the very thing it exists to catch. Quiet is the
-# fix, and at ~22s the suite is cheap to run alone.
-SERIAL_SUITES="subprocess watcher incremental httpd ui index_resilience mcp \
-    extraction \
-    stack_overflow_a stack_overflow_b stack_overflow_c \
-    index_supervisor daemon_application daemon_runtime daemon_frontend \
-    daemon_bootstrap daemon_ipc"
+# Each runner has a private home and daemon runtime. On Linux only
+# daemon_application failed its reverse probes under parallel load.
+# Keep the existing quiet runs on macOS (worker readiness deadlines)
+# and Windows (extraction's scaling ratio fails under contention).
+TAIL_EXCL="daemon_application"
+if [ "$(uname -s)" != Linux ]; then
+    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime daemon_frontend daemon_bootstrap daemon_ipc extraction"
+fi
+SERIAL_SUITES="subprocess watcher incremental httpd ui index_resilience \
+    stack_overflow_a stack_overflow_b stack_overflow_c $TAIL_EXCL"
 is_serial() {
     case " $SERIAL_SUITES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
@@ -341,20 +328,7 @@ run_wave() {
 
 run_wave "$PAR_FILE" "$JOBS"
 
-# Tail scheduling in two phases. The FLEX suites are timing-shaped but do
-# not rendezvous through the shared per-account daemon runtime namespace,
-# so a small fixed overlap (CBM_TAIL_JOBS, default 2) is safe and converts
-# idle cores into wall time — the old fully-serial tail ran them one at a
-# time on an idle machine. The EXCL group (daemon-family plus the suites
-# that drive daemon one-shots or supervisor rendezvous) then runs strictly
-# sequentially on a machine exactly as quiet as the old tail gave it.
-# extraction is in this group for a DIFFERENT reason than the rest: it does not
-# rendezvous through the daemon namespace, it measures a scaling ratio, and even
-# the FLEX group's small fixed overlap is load the measurement would absorb.
-# Strictly sequential is what makes its verdict a function of the code instead
-# of the scheduler.
-TAIL_EXCL="mcp index_supervisor daemon_application daemon_runtime \
-    daemon_frontend daemon_bootstrap daemon_ipc extraction"
+# Overlap the flexible suites before running the exclusive ones alone.
 is_tail_excl() {
     case " $TAIL_EXCL " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
