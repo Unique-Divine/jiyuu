@@ -935,10 +935,16 @@ service files under `DIR/runtime`. The flag overrides both directory
 variables. Use the same directory for every command that should share
 that daemon, including `mori --home DIR daemon stop`.
 
-On first use without overrides, Mori renames `~/.cache/codebase-memory-mcp`
-to `~/.cache/mori` if only the old directory exists. If the daemon is still
-running, close its sessions, run `mori daemon stop`, and retry. If both
-directories exist, Mori uses `~/.cache/mori` and leaves the old one alone.
+If only `~/.cache/codebase-memory-mcp` exists, Mori renames it to
+`~/.cache/mori` on the next idle start. A running daemon or a failed
+rename leaves the old cache in use for that command. Hooks use the same
+cache silently and never move it. If both directories exist, Mori uses
+`~/.cache/mori` and warns when it has no projects.
+
+Setting only `CBM_RUNTIME_DIR` still allows the move. On macOS, stop any
+daemon with a separate runtime directory before upgrading. To go back to
+0.15.1 after the move, stop the daemon and move the folder back.
+See [Choose a Home](docs/CONFIGURATION.md#choose-a-home).
 
 | Variable | Default | Description |
 | --- | --- | --- |

@@ -13,6 +13,7 @@ Exit codes:
     1 - FAIL
 """
 
+import tempfile
 import subprocess
 import sys
 import os
@@ -27,7 +28,7 @@ MESSAGES = (
 )
 
 
-def main():
+def main(home):
     if len(sys.argv) >= 2:
         binary = sys.argv[1]
     else:
@@ -46,6 +47,8 @@ def main():
 
     proc = subprocess.Popen(
         [binary],
+        env=dict(os.environ, HOME=home, CBM_CACHE_DIR=os.path.join(home, "cache"),
+                 CBM_RUNTIME_DIR=home),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -95,4 +98,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with tempfile.TemporaryDirectory(prefix="rapid-", dir="/tmp") as home:
+        main(home)

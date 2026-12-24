@@ -163,6 +163,9 @@ unsafe extern "C" fn cbm_rust_entry_main(
     if !matches!(role, ProcessRole::Worker | ProcessRole::Daemon)
         && let Err(err) = super::home::prepare(invocation, args)
     {
+        if matches!(role, ProcessRole::HookClient) {
+            return 0;
+        }
         eprintln!("mori: {err}");
         return 2;
     }

@@ -23,11 +23,32 @@ list_projects`. Mori resolves the path against the launch directory and sets
 subdirectory. The daemon and its workers inherit these values. Use a shorter
 path if the Unix socket name exceeds the system limit.
 
-With neither override nor `--home`, Mori moves the entire old directory
-`~/.cache/codebase-memory-mcp` to `~/.cache/mori` before reading settings.
-If a daemon is active, close its sessions and run `mori daemon stop` before
-retrying. If both directories exist, Mori uses the Mori directory and
-leaves the old directory untouched. It does not import versioned directories.
+Pass `--home` once. Use `--home "$HOME/trial"` for a directory under
+your home. A shell can pass the tilde in `--home=~/trial` literally.
+Command `mori --home DIR install` records the absolute path in the
+Claude Code and Codex server arguments.
+
+Without `--home` or `CBM_CACHE_DIR`, Mori looks for the old cache at
+`~/.cache/codebase-memory-mcp`. Setting only `CBM_RUNTIME_DIR` leaves
+the cache selection unchanged.
+
+- If only the old directory exists, Mori tries to rename it to
+  `~/.cache/mori` before reading settings. It checks the default daemon
+  endpoint and any runtime directory you specified. Linux also checks
+  for open files under the old path. **On macOS, stop any daemon with a
+  separate runtime directory before upgrading.** Run `mori daemon stop`
+  with that daemon's runtime setting after closing its sessions.
+- If a daemon may still use the cache or the rename fails, the command
+  reports why on stderr and uses the old directory. A later idle start
+  retries the move. Hooks silently use the old directory and never move it.
+- If both exist, Mori uses `~/.cache/mori` and leaves the old cache alone.
+  It warns when the selected directory has no projects. Mori does not
+  combine directories or import versioned caches.
+
+To return to 0.15.1, close all sessions and stop the daemon. If the cache
+has moved, rename `~/.cache/mori` back to `~/.cache/codebase-memory-mcp`
+before starting 0.15.1. If both directories exist, preserve both and
+choose the intended cache with `CBM_CACHE_DIR` to avoid overwriting data.
 
 ### Named Watches Prototype
 

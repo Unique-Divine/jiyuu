@@ -469,6 +469,9 @@ unsafe extern "C" fn cbm_rust_run_role(
     // SAFETY: native build identity writes its complete result before returning success.
     let state = unsafe { cbm_entry_build_identity(&mut identity) };
     if state != 0 {
+        if hook {
+            return 0;
+        }
         let _ = err_stream.write_all(
             b"mori: exact executable identity could not be verified (",
         );
@@ -496,6 +499,9 @@ unsafe extern "C" fn cbm_rust_run_role(
     // SAFETY: native endpoint creation transfers ownership or returns NULL.
     let endpoint = unsafe { cbm_entry_daemon_endpoint_new() };
     if endpoint.is_null() {
+        if hook {
+            return 0;
+        }
         let mut message =
             Vec::from(b"secure daemon endpoint could not be created".as_slice());
         // SAFETY: the validation detail is a live native C string or NULL.

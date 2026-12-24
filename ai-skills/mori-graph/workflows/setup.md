@@ -32,8 +32,12 @@ mori daemon stop
 Starting with Mori 0.15.2, leave the cache and runtime variables unset for
 the CLI, MCP server, and hooks. They share `~/.cache/mori`. Mori moves
 `~/.cache/codebase-memory-mcp` there if the destination is missing. If
-both exist, Mori leaves the old directory alone. If a daemon blocks the
-move, close open sessions, run `mori daemon stop`, and retry.
+both exist, Mori leaves the old directory alone. If the move fails, Mori
+keeps using the old folder and retries on a later start. Hooks never move it.
+On macOS, stop a daemon with its own runtime directory before upgrading.
+To return to 0.15.1 after migration, stop all sessions and daemons and
+rename `~/.cache/mori` back to `~/.cache/codebase-memory-mcp` if that
+path is free.
 
 When upgrading from C 0.13.1, stop its daemon with `codebase-memory-mcp`.
 Keep its mise pin and paths for rollback. After installing the new release,

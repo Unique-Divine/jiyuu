@@ -1,6 +1,7 @@
 """Run with python3 scripts/test_home.py ../target/debug/mori.
 
 On Linux, add --default to run migration tests with a private /tmp.
+Set MORI_0151 to the released executable to exercise cross-version startup.
 """
 
 import json
@@ -45,6 +46,7 @@ class Sandbox(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 child.kill()
                 raise
+            self.stderr = err
             self.assertEqual(child.returncode == 0, ok, (args, out, err))
             return out if ok else err
 
@@ -56,11 +58,35 @@ class Home(Sandbox):
         self.assertTrue((self.cache / "_config.db").is_file())
         self.assertFalse(self.old.exists())
 
-    def test_runtime_override_skips_migration(self):
-        self.old.mkdir(parents=True)
-        self.call("config", "set", "auto_watch", "false")
-        self.assertTrue(self.old.exists())
-        self.assertTrue((self.cache / "_config.db").exists())
+    def test_install(self):
+        import tomllib
+        for name in (".claude", ".codex"):
+            (self.root / name).mkdir()
+        (self.root / ".claude.json").write_text("{}")
+        home = 'test "home"'
+        for _ in range(2):
+            self.call("install", "--home", home)
+        claude = json.loads((self.root / ".claude.json").read_text())
+        codex = tomllib.loads((self.root / ".codex/config.toml").read_text())
+        for servers in (claude["mcpServers"], codex["mcp_servers"]):
+            self.assertTrue(servers["mori-graph"]["args"] == [f"--home={self.root / home}"])
+
+    def test_repeated_home(self):
+        for args in ([], ["cli", "list_projects"], ["install", "--dry-run"],
+                     ["daemon", "status"], ["daemon", "status", "--home=c"]):
+            with self.subTest(args=args):
+                self.assertIn("--home", self.call("--home=a", "--home", "b", *args, ok=False))
+        self.assertIn("--home", self.call("--home=a", "daemon", "status", "--home=b", ok=False))
+        self.assertFalse((self.root / "a").exists())
+        self.assertFalse((self.root / "b").exists())
+
+    def test_hook_storage_errors(self):
+        (self.root / "file").touch()
+        for args in (["--home", ""], ["--home=file"], ["--home=a", "--home=b"]):
+            with self.subTest(args=args):
+                self.call(*args, "hook-augment", data="{}")
+                self.assertEqual(self.stderr, "")
+        self.assertFalse((self.root / "a").exists())
 
     def test_overrides(self):
         self.old.mkdir(parents=True)
@@ -90,7 +116,7 @@ class Home(Sandbox):
         self.assertFalse(self.cache.exists())
 
     def test_invalid(self):
-        for args in ([], ["hook-augment"], ["cli", "list_projects"]):
+        for args in ([], ["cli", "list_projects"]):
             self.assertIn("--home", self.call("--home", "", *args, ok=False))
         err = self.call("--home", "x" * 90, "daemon", "status", ok=False)
         self.assertIn("shorter --home", err)
@@ -142,6 +168,8 @@ class Migration(Sandbox):
         adr = ["cli", "manage_adr", "--project", project, "--mode"]
         self.call(*adr, "update", "--content", "# Keep this decision")
         self.call("config", "set", "auto_watch", "false")
+        self.call("daemon", "stop")
+        self.wait_idle(self.runtime)
         self.env.pop("CBM_CACHE_DIR")
         self.env.pop("CBM_RUNTIME_DIR")
         self.assertIn("false", self.call("config", "get", "auto_watch"))
@@ -158,6 +186,12 @@ class Migration(Sandbox):
         self.cache.mkdir(mode=0o700)
         (self.old / "original").write_bytes(b"old")
         self.call("config", "set", "auto_watch", "false")
+        self.notice()
+        self.call("config", "get", "auto_watch")
+        self.notice()
+        (self.cache / "project.db").touch()
+        self.call("config", "get", "auto_watch")
+        self.assertEqual(self.stderr, "")
         contents = {p.name: p.read_bytes() for p in self.old.iterdir()}
         self.assertEqual(contents, {"original": b"old"})
 
@@ -171,27 +205,102 @@ class Migration(Sandbox):
         self.assertEqual((self.cache / "original").read_bytes(), b"old")
         self.assertFalse(self.old.exists())
 
-    def blocked(self):
-        err = self.call("cli", "list_projects", ok=False)
-        self.assertIn("mori daemon stop", err)
-        self.assertTrue(self.old.exists())
+    def notice(self):
+        self.assertEqual(len(self.stderr.splitlines()), 1, self.stderr)
+        self.assertIn(".cache/codebase-memory-mcp", self.stderr)
+        self.assertIn(".cache/mori", self.stderr)
+
+    def fallback(self):
+        self.call("config", "set", "auto_watch", "false")
+        self.notice()
+        self.assertTrue((self.old / "_config.db").exists())
         self.assertFalse(self.cache.exists())
 
-    def test_live(self):
-        self.env["CBM_CACHE_DIR"] = str(self.old)
-        self.call("daemon", "start")
-        self.env.pop("CBM_CACHE_DIR")
-        try:
-            self.assertTrue(self.endpoint.is_socket())
-            self.blocked()
-        finally:
-            self.call("daemon", "stop")
-        for _ in range(200):
-            if not self.endpoint.exists():
-                break
-            time.sleep(0.01)
-        self.call("cli", "list_projects")
+    def test_runtime_only(self):
+        self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+        self.call("config", "set", "auto_watch", "false")
         self.assertFalse(self.old.exists())
+        self.assertTrue((self.cache / "_config.db").exists())
+
+    def test_hooks_never_move(self):
+        self.hook()
+        self.assertTrue((self.old / "logs/hook-augment-timeouts.log").exists())
+        self.assertFalse(self.cache.exists())
+
+    def hook(self):
+        payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                              "tool_input": {"command": "ls"}, "cwd": str(self.root)})
+        self.call("hook-augment", data=payload)
+        self.assertEqual(self.stderr, "")
+
+    def test_open_file(self):
+        with (self.old / "held").open("w"):
+            self.fallback()
+            self.assertIn("open", self.stderr)
+        self.call("config", "get", "auto_watch")
+        self.assertFalse(self.old.exists())
+
+    def test_mount(self):
+        subprocess.run(["mount", "-t", "tmpfs", "tmpfs", self.old], check=True)
+        self.old.chmod(0o700)
+        self.addCleanup(subprocess.run, ["umount", self.old], check=True)
+        self.fallback()
+        self.assertIn("busy", self.stderr.lower())
+
+    def test_rapid_init(self):
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("test_mcp_rapid_init.py")), BINARY],
+            cwd=self.root, env=self.env, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(self.cache.exists())
+        self.assertFalse(list(self.old.iterdir()))
+
+    def test_live(self):
+        self.live(BINARY, False)
+
+    @unittest.skipUnless(os.getenv("MORI_0151"), "requires Mori 0.15.1")
+    def test_release(self):
+        self.live(os.environ["MORI_0151"], False)
+
+    @unittest.skipUnless(os.getenv("MORI_0151"), "requires Mori 0.15.1")
+    def test_private_release(self):
+        self.live(os.environ["MORI_0151"], True)
+
+    def live(self, binary, private):
+        env = dict(self.env, CBM_CACHE_DIR=str(self.old))
+        if private:
+            env["CBM_RUNTIME_DIR"] = str(self.runtime)
+        subprocess.run([binary, "daemon", "start"], cwd=self.root, env=env,
+                       capture_output=True, check=True, timeout=30)
+        try:
+            if private:
+                self.fallback()
+                self.assertIn("open", self.stderr)
+                self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+            else:
+                self.assertTrue(self.endpoint.is_socket())
+            self.hook()
+            self.assertIn("daemon: active", self.call("daemon", "status"))
+            self.notice()
+            request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+            self.assertIn("result", json.loads(self.call(data=json.dumps(request) + "\n")))
+            self.notice()
+            self.assertFalse(self.cache.exists())
+        finally:
+            if private:
+                self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+            self.call("daemon", "stop")
+        self.wait_idle(self.runtime if private else self.endpoint.parent)
+        self.call("cli", "list_projects")
+        self.assertFalse(self.old.exists(), self.stderr)
+
+    def wait_idle(self, runtime):
+        for _ in range(500):
+            if not list(runtime.rglob("*.sock")):
+                return
+            time.sleep(0.01)
+        self.fail("daemon did not stop")
 
     def test_lifetime_lock_without_socket(self):
         import fcntl
@@ -200,14 +309,27 @@ class Migration(Sandbox):
         with lock.open("w") as stream:
             lock.chmod(0o600)
             fcntl.lockf(stream, fcntl.LOCK_EX)
-            self.blocked()
+            self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+            self.fallback()
+
+    def test_runtime_socket_only(self):
+        endpoint = self.runtime / self.endpoint.parent.name / self.endpoint.name
+        endpoint.parent.mkdir(mode=0o700)
+        self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(endpoint))
+            listener.listen()
+            self.call("install")
+            self.notice()
+            self.assertFalse(self.cache.exists())
 
     def test_socket_only(self):
         self.endpoint.parent.mkdir(mode=0o700, exist_ok=True)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(self.endpoint))
             listener.listen()
-            self.blocked()
+            self.env["CBM_RUNTIME_DIR"] = str(self.runtime)
+            self.fallback()
         self.endpoint.unlink()
         self.call("config", "set", "auto_watch", "false")
         self.assertFalse(self.old.exists())

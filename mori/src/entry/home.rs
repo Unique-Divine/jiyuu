@@ -1,7 +1,7 @@
 //! Select storage while startup is single-threaded, before loading settings.
 
-use crate::args::{DaemonAction, Invocation, Parsed, Uninstall};
-use std::ffi::{CStr, OsStr};
+use crate::args::{Invocation, Parsed, Uninstall};
+use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
@@ -71,57 +71,112 @@ pub(super) fn prepare<'a>(
         }
         return Ok(());
     }
-    if dry_run
-        || ["CBM_CACHE_DIR", "CBM_RUNTIME_DIR"]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
-    {
-        return Ok(());
+    if !dry_run && env::var_os("CBM_CACHE_DIR").is_none_or(|v| v.is_empty()) {
+        select_default(invocation.is_none())?;
     }
-    migrate(command)
+    Ok(())
 }
 
-fn migrate(command: Option<&Parsed>) -> io::Result<()> {
-    // SAFETY: borrow the native thread-local result until the next resolution.
+fn select_default(hook: bool) -> io::Result<()> {
+    // SAFETY: the native thread-local path is NUL-terminated when present.
     let cache = unsafe { super::process::cbm_resolve_cache_dir() };
     if cache.is_null() {
         return Ok(());
     }
-    // SAFETY: a non-null resolver result is NUL-terminated.
+    // SAFETY: copy before another call can reuse the resolver buffer.
     let cache = Path::new(OsStr::from_bytes(
         unsafe { CStr::from_ptr(cache) }.to_bytes(),
-    ));
+    ))
+    .to_owned();
     let old = cache.with_file_name("codebase-memory-mcp");
-    if cache.try_exists()? || cache.is_symlink() || !old.try_exists()? {
+    if !old.try_exists()? {
         return Ok(());
     }
+    if cache.try_exists()? || cache.is_symlink() {
+        if !hook && no_projects(&cache) {
+            eprintln!(
+                "mori: ~/.cache/mori has no projects. Leaving ~/.cache/codebase-memory-mcp untouched."
+            );
+        }
+        return Ok(());
+    }
+    if !hook {
+        match migrate(&old, &cache) {
+            Ok(()) => return Ok(()),
+            Err(reason) => eprintln!(
+                "mori: using ~/.cache/codebase-memory-mcp because it could not move to ~/.cache/mori: {reason}"
+            ),
+        }
+    }
+    // SAFETY: startup is still single-threaded. Children inherit the same cache.
+    unsafe { env::set_var("CBM_CACHE_DIR", old) };
+    Ok(())
+}
+
+fn no_projects(cache: &Path) -> bool {
+    unsafe extern "C" {
+        fn cbm_is_project_index_db(name: *const std::ffi::c_char) -> bool;
+    }
+    fs::read_dir(cache).is_ok_and(|mut entries| {
+        entries.all(|entry| {
+            let Ok(entry) = entry else { return false };
+            let name = CString::new(entry.file_name().as_bytes()).unwrap();
+            // The activity journal also ends in .db.
+            // SAFETY: name is a live C string.
+            name.as_c_str() == c"activity.db"
+                || !unsafe { cbm_is_project_index_db(name.as_ptr()) }
+        })
+    })
+}
+
+fn migrate(old: &Path, cache: &Path) -> io::Result<()> {
     // Lock the parent so the lock survives a rename without a marker file.
     let parent = fs::File::open(cache.parent().unwrap())?;
     parent.lock()?;
     if cache.try_exists()? || cache.is_symlink() || !old.try_exists()? {
         return Ok(());
     }
-    if matches!(
-        command,
-        Some(Parsed::Daemon {
-            action: DaemonAction::Stop,
-            ..
-        })
-    ) {
-        // SAFETY: as above. Stop must still identify the old cache.
-        unsafe { env::set_var("CBM_CACHE_DIR", old) };
-        return Ok(());
-    }
     if !old.metadata()?.is_dir() {
-        return Err(io::Error::other(
-            "~/.cache/codebase-memory-mcp is not a directory",
-        ));
+        return Err(io::Error::other("source is not a directory"));
     }
-    let _startup = crate::ipc::idle_default_endpoint().ok_or_else(|| {
-        io::Error::other(
-            "cannot move ~/.cache/codebase-memory-mcp while the daemon may be active. \
-             Run `mori daemon stop`, then retry.",
-        )
+    let runtime = env::var_os("CBM_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(|value| CString::new(value.as_bytes()))
+        .transpose()?;
+    let _startup = crate::ipc::idle_endpoints(runtime.as_deref()).ok_or_else(|| {
+        io::Error::other("a daemon may be active. Close sessions and run `mori daemon stop` before retrying.")
     })?;
+    #[cfg(target_os = "linux")]
+    if in_use(&old.canonicalize()?)? {
+        return Err(io::Error::other("another process has files open there"));
+    }
     fs::rename(old, cache)
+}
+
+#[cfg(target_os = "linux")]
+fn in_use(old: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // A daemon may be using a runtime parent this process knows nothing about.
+    // SAFETY: geteuid reads the calling process's effective uid.
+    let uid = unsafe { libc::geteuid() };
+    for process in fs::read_dir("/proc")?.flatten() {
+        if !process
+            .file_name()
+            .as_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+            || !process.metadata().is_ok_and(|meta| meta.uid() == uid)
+        {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        if files.flatten().any(|fd| {
+            fs::read_link(fd.path()).is_ok_and(|path| path.starts_with(old))
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
