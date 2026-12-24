@@ -90,6 +90,7 @@ fi
 echo "args: $*"
 echo "at 2026-11-21T10:00:00Z cache=$CBM_CACHE_DIR"
 echo 'Usage: projects: 0 projects: 1 "status":"indexed"'
+echo '"nodes":37,"edges":57,"status":"indexed","route":"full","route_reason":"no_existing_db"'
 echo '["Twice","Function" ["helper","Function" ["greet","Function"'
 echo "Twice Add | run helper | greet formatName | Function | Python"
 echo "callers: 2 | $project.py.app.run 1 | callees: 1 | $project.go.Add 1"
