@@ -13,10 +13,11 @@ Index the checkout as its own project, excluding the grammars:
 cd ~/jiyuu/mori   # your Jiyuu checkout
 echo "/internal/cbm/vendored/" >> .cbmignore
 echo /mori/.cbmignore >> "$(git rev-parse --git-path info/exclude)"
-mori cli --quiet index_repository --repo_path "$PWD"
+dev_home=$(mktemp -d)
+mori --home "$dev_home" cli --quiet index_repository --repo_path "$PWD"
 ```
 
-Then ask the graph: "who calls `find_route_handler`", "trace
+Use the same `--home "$dev_home"` for follow-up commands. Ask the graph: "who calls `find_route_handler`", "trace
 `emit_graphql_edge`".
 
 ## Where GraphQL Support Lives
@@ -49,4 +50,6 @@ just --justfile mori/justfile test-graphql-rust
   exercise the parallel path, and a smaller one for the sequential path.
 - Test a dev binary against real repos with a separate cache, so the live
   index and daemon are untouched:
-  `CBM_CACHE_DIR=/tmp/mori-dev CBM_RUNTIME_DIR=/tmp/mori-dev-rt target/release/mori cli ...`
+  `target/release/mori --home "$(mktemp -d)" cli list_projects`.
+  The flag overrides both directory variables. Mori stores daemon files in
+  `DIR/runtime` and indexes in `DIR`.

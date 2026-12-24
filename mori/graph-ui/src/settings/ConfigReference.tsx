@@ -26,8 +26,8 @@ const EXTERNAL_INPUTS = [
     description: "This file is separate from the daemon UI configuration.",
     items: [
       [
-        "$XDG_CONFIG_HOME/codebase-memory-mcp/config.json",
-        "extra_extensions; falls back to ~/.config/codebase-memory-mcp/config.json on Unix, or %APPDATA%/codebase-memory-mcp/config.json on Windows.",
+        "$XDG_CONFIG_HOME/mori/config.json",
+        "Read extra_extensions under ~/.config on Unix or %APPDATA% on Windows by default. If the Mori file is missing, read codebase-memory-mcp/config.json under the same root.",
       ],
     ],
   },
@@ -38,8 +38,8 @@ const EXTERNAL_INPUTS = [
       "Process locations and access grants cannot be safely changed from the configuration they locate or protect.",
     items: [
       [
-        "CBM_CACHE_DIR · CBM_RUNTIME_DIR",
-        "Choose the index/configuration store and daemon coordination directory before starting CBM.",
+        "--home DIR · CBM_CACHE_DIR · CBM_RUNTIME_DIR",
+        "Mori defaults to ~/.cache/mori. The --home flag overrides both variables and puts daemon files under DIR/runtime.",
       ],
       [
         "--tool-profile=analysis|scout",
