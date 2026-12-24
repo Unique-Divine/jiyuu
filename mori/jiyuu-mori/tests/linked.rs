@@ -1,3 +1,4 @@
+//! CI selection probe for the linked integration target.
 //! Compares the linked `mori` executable with the standalone C reference
 //! selected by `just check-linked`. The suite requires feature `c-backend`.
 #![cfg(feature = "c-backend")]
