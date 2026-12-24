@@ -4844,20 +4844,27 @@ int cbm_store_coverage_replace_ex(cbm_store_t *s, const char *project,
     long cov_ms[5] = {0, 0, 0, 0, 0};
     long long cov_detail_bytes = 0;
     cbm_clock_gettime(CLOCK_MONOTONIC, &cov_t0);
-    sqlite3_stmt *del = NULL;
-    if (sqlite3_prepare_v2(s->db, "DELETE FROM index_coverage WHERE project = ?1;", CBM_NOT_FOUND,
-                           &del, NULL) != SQLITE_OK) {
-        store_set_error_sqlite(s, "coverage delete prepare");
-        (void)exec_sql(s, "ROLLBACK;");
-        return CBM_STORE_ERR;
-    }
-    bind_text(del, SKIP_ONE, project);
-    int rc = sqlite3_step(del);
-    sqlite3_finalize(del);
-    if (rc != SQLITE_DONE) {
-        store_set_error_sqlite(s, "coverage delete");
-        (void)exec_sql(s, "ROLLBACK;");
-        return CBM_STORE_ERR;
+    /* The candidates go first: the cascade has no index for them, and would
+     * scan them all for each coverage row. */
+    static const char *const deletes[] = {
+        "DELETE FROM index_unresolved_candidates WHERE project = ?1;",
+        "DELETE FROM index_coverage WHERE project = ?1;",
+    };
+    for (size_t i = 0; i < sizeof(deletes) / sizeof(deletes[0]); i++) {
+        sqlite3_stmt *del = NULL;
+        if (sqlite3_prepare_v2(s->db, deletes[i], CBM_NOT_FOUND, &del, NULL) != SQLITE_OK) {
+            store_set_error_sqlite(s, "coverage delete prepare");
+            (void)exec_sql(s, "ROLLBACK;");
+            return CBM_STORE_ERR;
+        }
+        bind_text(del, SKIP_ONE, project);
+        int rc = sqlite3_step(del);
+        sqlite3_finalize(del);
+        if (rc != SQLITE_DONE) {
+            store_set_error_sqlite(s, "coverage delete");
+            (void)exec_sql(s, "ROLLBACK;");
+            return CBM_STORE_ERR;
+        }
     }
     cbm_clock_gettime(CLOCK_MONOTONIC, &cov_t1);
     cov_ms[0] =
