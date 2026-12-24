@@ -275,6 +275,9 @@ struct cbm_pipeline {
      * full rebuild, so the MCP response can surface the migration. */
     bool format_migration;
 
+    const char *route; /* see cbm_pipeline_note_route */
+    const char *route_reason;
+
     /* Recorded by cbm_pipeline_run for the staged run beneath it: whether
      * the destination existed, and whether it was copied into the stage so
      * that an incremental route has a real previous generation to work
@@ -837,6 +840,16 @@ void cbm_pipeline_set_nsmap(CBMHashTable *map) {
 
 bool cbm_pipeline_had_format_migration(const cbm_pipeline_t *p) {
     return p && p->format_migration;
+}
+
+void cbm_pipeline_note_route(cbm_pipeline_t *p, const char *route, const char *reason) {
+    p->route = route;
+    p->route_reason = reason;
+}
+
+const char *cbm_pipeline_route(const cbm_pipeline_t *p, const char **reason) {
+    *reason = p->route_reason;
+    return p->route;
 }
 
 /* ── Timing helper ──────────────────────────────────────────────── */
@@ -3461,6 +3474,7 @@ static int finish_live_route(void *data) {
                  "outcome", "noop");
     p->stage_backup_pending = false;
     p->live_noop = true;
+    cbm_pipeline_note_route(p, "unchanged", NULL);
     cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
     cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal", "generation", "live");
     return 0;
@@ -3492,8 +3506,9 @@ static bool staged_generation_open(staged_generation_t *stage) {
     if (!p->existing_generation) {
         /* An empty placeholder from a first index or failed backup is not a
          * database. Reserve invalid_existing_db for a failed integrity check. */
-        cbm_log_info("pipeline.route", "path", "full", "reason",
-                     p->final_existed ? "existing_db_backup_failed" : "no_existing_db");
+        const char *reason = p->final_existed ? "existing_db_backup_failed" : "no_existing_db";
+        cbm_log_info("pipeline.route", "path", "full", "reason", reason);
+        cbm_pipeline_note_route(p, "full", reason);
         return false;
     }
     stage->db_path = resolve_db_path(p);
@@ -3508,6 +3523,7 @@ static bool staged_generation_open(staged_generation_t *stage) {
     }
     if (!valid) {
         cbm_log_warn("pipeline.route", "path", "full", "reason", "invalid_existing_db");
+        cbm_pipeline_note_route(p, "full", "invalid_existing_db");
     }
     return valid;
 }
@@ -3526,6 +3542,7 @@ static void staged_generation_mark_format_migration(staged_generation_t *stage, 
     cbm_log_info("pipeline.route", "path", "format_change_reindex", "stored_format",
                  itoa_buf(format));
     stage->route->pipeline->format_migration = true;
+    cbm_pipeline_note_route(stage->route->pipeline, "full", "index_format_changed");
 }
 
 static int staged_generation_run_incremental(staged_generation_t *stage) {
@@ -5191,6 +5208,9 @@ static int staged_run_rediscover(cbm_staged_run_t *run) {
 static int staged_run_build_full(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
     cbm_log_info("pipeline.route", "path", "full");
+    if (!p->route || strcmp(p->route, "full") != 0) {
+        cbm_pipeline_note_route(p, "full", NULL);
+    }
 
     /* Phase 2: Create graph buffer and registry */
     p->gbuf = cbm_gbuf_new(p->project_name, p->repo_path);

@@ -373,6 +373,20 @@ pub(super) fn jsonrpc_succeeded(response: &[u8]) -> bool {
         })
 }
 
+/// How the run updated the index, as `full:new_file` or `repair`.
+pub(super) fn index_route(response: &[u8]) -> Option<String> {
+    let content = Value::read(response)?.get("content")?.items()?;
+    let text = content.first()?.get("text")?.string()?;
+    let members = Value::read(text.as_bytes())?.members()?;
+    let route = find(&members, "route")?.string()?;
+    Some(
+        match find(&members, "route_reason").and_then(Value::string) {
+            Some(reason) => format!("{route}:{reason}"),
+            None => route,
+        },
+    )
+}
+
 const SUMMARY_MAX: usize = 511;
 
 /// The first text of a tool result, short enough for a status reply.
@@ -391,6 +405,22 @@ pub(super) fn result_summary(response: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_route_joins_the_reason() {
+        let route = |text: &str| {
+            let text = serde_json::to_string(text).unwrap();
+            let reply = format!(r#"{{"content":[{{"text":{text}}}]}}"#);
+            index_route(reply.as_bytes())
+        };
+        assert_eq!(
+            route(r#"{"route":"full","route_reason":"new_file"}"#).as_deref(),
+            Some("full:new_file")
+        );
+        assert_eq!(route(r#"{"route":"repair"}"#).as_deref(), Some("repair"));
+        assert_eq!(route(r#"{"status":"error"}"#), None);
+        assert_eq!(route("not JSON"), None);
+    }
 
     fn same(left: &str, right: &str) -> bool {
         let fold = |path: &str| path.replace('\\', "/").into_bytes();

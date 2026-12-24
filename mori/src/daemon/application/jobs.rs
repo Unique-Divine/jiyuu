@@ -8,7 +8,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::json::{JobArgs, index_succeeded, same_index_request};
+use super::json::{JobArgs, index_route, index_succeeded, same_index_request};
 use super::native::*;
 use super::server::{App, POLL_MS, SessionHandle, State};
 use super::state::{JobId, JobSpec, SessionId};
@@ -803,6 +803,10 @@ impl<'a> Run<'a> {
             (false, true) => (Level::Warn, c"cancelled"),
             (false, false) => (Level::Error, c"failed"),
         };
+        let route = response
+            .as_ref()
+            .and_then(|reply| index_route(reply.to_bytes()))
+            .map_or_else(|| c"none".to_owned(), c_string);
         log(
             level,
             c"daemon.index.result",
@@ -810,6 +814,7 @@ impl<'a> Run<'a> {
                 (c"project", &spec.project),
                 (c"path", &spec.root),
                 (c"status", status),
+                (c"route", &route),
             ],
         );
         let inputs_moved = successful

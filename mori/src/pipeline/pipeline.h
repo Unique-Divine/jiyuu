@@ -157,6 +157,11 @@ void cbm_pipeline_get_excluded(const cbm_pipeline_t *p, char ***out, int *count)
 
 bool cbm_pipeline_had_format_migration(const cbm_pipeline_t *p);
 
+/* How the run updated the index: "unchanged", "repair" or "full", and for a
+ * full build the reason. Static strings; NULL when not known. */
+void cbm_pipeline_note_route(cbm_pipeline_t *p, const char *route, const char *reason);
+const char *cbm_pipeline_route(const cbm_pipeline_t *p, const char **reason);
+
 /* Committed node/edge counts captured at dump time (-1 when dump did not run).
  * Nodes are the #334 plausibility-gate axis; edges are informational only. */
 void cbm_pipeline_get_committed_counts(const cbm_pipeline_t *p, int *nodes, int *edges);

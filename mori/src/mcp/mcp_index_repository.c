@@ -2184,6 +2184,14 @@ char *cbm_mcp_handle_index_repository(cbm_mcp_server_t *srv, const char *args) {
             srv, doc, root, project_name, repo_path, persistence, p, excluded_dirs, excluded_count,
             file_errors, file_error_count, has_logfile ? logfile_path : NULL);
         yyjson_mut_obj_add_str(doc, root, "status", degraded ? "degraded" : "indexed");
+        const char *route_reason = NULL;
+        const char *route = cbm_pipeline_route(p, &route_reason);
+        if (route) {
+            yyjson_mut_obj_add_str(doc, root, "route", route);
+        }
+        if (route_reason) {
+            yyjson_mut_obj_add_str(doc, root, "route_reason", route_reason);
+        }
         if (cbm_pipeline_had_format_migration(p)) {
             yyjson_mut_obj_add_bool(doc, root, "format_migration", true);
         }

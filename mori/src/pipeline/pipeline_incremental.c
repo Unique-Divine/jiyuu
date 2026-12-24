@@ -4936,6 +4936,7 @@ static int closure_plan_finish(closure_plan_run_t *run, const char *decline) {
     if (decline) {
         cbm_log_info("incremental.closure_decline", "reason", decline, "elapsed_ms",
                      itoa_buf((int)elapsed_ms(run->started)));
+        cbm_pipeline_note_route(run->pipeline, "full", decline);
         cbm_store_free_lsp_surfaces(run->plan->stored_rows, run->plan->stored_count);
         int fatal_rc = run->plan->fatal_rc;
         cbm_store_free_doc_links(run->plan->doc_rows, run->plan->doc_row_count);
@@ -5909,6 +5910,7 @@ static int closure_patch_image_guard(void *data) {
     if (!incr_image_components_equal(run->gbuf, run->hub_images, run->hub_count,
                                      &run->decl_arena)) {
         cbm_log_info("delta.fallback", "reason", "image_components_changed");
+        cbm_pipeline_note_route(run->pipeline, "full", "image_components_changed");
         return closure_patch_result(run, 'I', CBM_NOT_FOUND);
     }
     cbm_log_info("delta.repair", "files", itoa_buf(run->changed_count), "elapsed_ms",
@@ -6015,6 +6017,8 @@ static int closure_patch_relatedness(void *data) {
     };
     int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
                                       : CBM_NOT_FOUND;
+    cbm_log_info("pass.timing", "pass", "delta_related_load", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(started)));
     if (rc == 0) {
         /* A Route can join two files, and some have no edge that would bring
          * them back with the file. */
@@ -6033,7 +6037,11 @@ static int closure_patch_relatedness(void *data) {
         if (rc == 0) {
             /* A method and the one it overrides can be in two files. */
             (void)cbm_pipeline_override_explicit(&ctx);
+            struct timespec writing;
+            cbm_clock_gettime(CLOCK_MONOTONIC, &writing);
             rc = cbm_delta_write_related(run->staging, run->project, ctx.gbuf);
+            cbm_log_info("pass.timing", "pass", "delta_related_write", "elapsed_ms",
+                         itoa_buf((int)elapsed_ms(writing)));
         }
     } else if (rc == 0) {
         const cbm_semantic_docs_t docs = {
@@ -6301,6 +6309,10 @@ static void closure_execute_finish(closure_run_t *run, int result) {
     }
     if (result == CBM_PIPELINE_FORCE_FULL_REINDEX) {
         cbm_log_warn("delta.fallback", "reason", "delta_failed_full_rebuild");
+        const char *reason = NULL;
+        if (strcmp(cbm_pipeline_route(run->pipeline, &reason), "full") != 0) {
+            cbm_pipeline_note_route(run->pipeline, "full", "repair_failed");
+        }
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
         incr_test_set_last_route(CBM_INCREMENTAL_ROUTE_FORCED_FULL);
 #endif
@@ -6631,10 +6643,13 @@ static int incremental_entry_note_outcome(incremental_entry_t *entry, cbm_index_
                                  ? CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR
                                  : CBM_INCREMENTAL_ROUTE_FORCED_FULL);
 #endif
+    cbm_pipeline_t *p = entry->proof.pipeline;
     if (route == CBM_INDEX_ROUTE_CLOSURE) {
+        cbm_pipeline_note_route(p, "repair", NULL);
         cbm_log_info("incremental.route", "route", "closure_repair", "files",
                      itoa_buf(entry->plan.count));
     } else if (route == CBM_INDEX_ROUTE_NOOP) {
+        cbm_pipeline_note_route(p, "unchanged", NULL);
         cbm_log_info("incremental.noop", "reason", "semantic_manifest_equal");
     } else if (route == CBM_INDEX_ROUTE_FATAL) {
         return entry->plan.fatal_rc;
@@ -6644,6 +6659,11 @@ static int incremental_entry_note_outcome(incremental_entry_t *entry, cbm_index_
                                  ? "doc_links_not_current"
                                  : "semantic_manifest_changed";
         cbm_log_info("incremental.force_full", "reason", reason);
+        /* The plan names the input that stopped it, if it got that far. */
+        const char *declined = NULL;
+        (void)cbm_pipeline_route(p, &declined);
+        bool general = strcmp(reason, "semantic_manifest_changed") == 0;
+        cbm_pipeline_note_route(p, "full", general && declined ? declined : reason);
     }
     return 0;
 }

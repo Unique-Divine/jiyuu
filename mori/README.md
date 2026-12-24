@@ -458,6 +458,12 @@ When a file or a commit changes while a project is being indexed, the run is
 still published. The reply has `changed_during_run`, and the watch runs once
 more.
 
+The reply names the route of the run: `unchanged`, `repair` when only the
+affected files were read again, or `full`. For a full build, `route_reason`
+names the cause, such as `no_existing_db` or `python_namespace_changed`. The
+daemon log has the same for every run, also those of the watcher: `route=` in
+the `daemon.index.result` line.
+
 After a successful cross-repo link run, the watcher reuses the project's
 target selection when it reindexes. It publishes the new index with the
 links of the previous one, then links again. A provider that cannot be
