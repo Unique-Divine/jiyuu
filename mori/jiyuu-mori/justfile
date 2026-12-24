@@ -52,9 +52,12 @@ check-home:
 lint-linked:
   cargo clippy --locked --all-targets --features c-backend -- -D warnings
 
-# CI shard for every linked target except the GraphQL integration binary.
+# Run the linked tests and home checks together locally.
+check-linked-rest runner="cargo": (check-linked-tests runner) check-home
+
+# CI runs home checks on the replay runner.
 [positional-arguments]
-check-linked-rest runner="cargo":
+check-linked-tests runner="cargo":
   #!/usr/bin/env bash
   set -euo pipefail
   case "$1" in
@@ -76,7 +79,6 @@ check-linked-rest runner="cargo":
     args+=(--test "$target")
   done <<< "$tests"
   just with-c-reference "${command[@]}" --locked --features c-backend "${args[@]}"
-  just check-home
 
 # CI shard for the complete GraphQL integration binary.
 check-linked-graphql:

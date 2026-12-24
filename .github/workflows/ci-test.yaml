@@ -997,7 +997,7 @@ jobs:
   # cache.
   jiyuu-mori-linked:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori_linked == 'true'
-    name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || matrix.shard == 'lint' && 'jiyuu-mori linked lint' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
+    name: ${{ matrix.shard == 'rest' && 'jiyuu-mori linked' || format('jiyuu-mori linked {0}', matrix.shard == 'graphql' && 'GraphQL' || matrix.shard) }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || needs.changes.outputs.mori_pr_runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -1005,7 +1005,7 @@ jobs:
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
         # Clippy compiles the crate a second time, so it gets its own runner.
-        shard: [rest, graphql, lint]
+        shard: [rest, graphql, lint, parity, replay]
     env:
       NAMESPACE_CACHE: ${{ startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-') && matrix.arch == 'x64' }}
       # Smaller build output: less to compile, and less for the cache volume.
@@ -1041,7 +1041,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
-          key: ${{ matrix.shard != 'rest' && matrix.shard || '' }}
+          # Parity and replay read the dependency cache published by rest.
+          key: ${{ (matrix.shard == 'lint' || matrix.shard == 'graphql') && matrix.shard || '' }}
+          save-if: ${{ matrix.shard != 'parity' && matrix.shard != 'replay' }}
           cache-bin: false
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
@@ -1152,7 +1154,7 @@ jobs:
           # The cache volume keeps target: drop an earlier run's results.
           rm -rf target/nextest/mori-ci
           mkdir -p target/nextest/mori-ci
-          just --justfile mori/jiyuu-mori/justfile check-linked-rest nextest 2>&1 |
+          just --justfile mori/jiyuu-mori/justfile check-linked-tests nextest 2>&1 |
             tee target/nextest/mori-ci/nextest.log
           test -s target/nextest/mori-ci/junit.xml
       - name: Upload linked test results
@@ -1171,25 +1173,31 @@ jobs:
         if: matrix.shard == 'graphql'
         run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
       - name: Verify replay harness against the pinned C reference
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'replay'
         working-directory: mori
         run: |
           set -euo pipefail
           args=(--bin-a "$MORI_C_REFERENCE_BIN" --bin-b "$MORI_C_REFERENCE_BIN")
           python3 -I parity/parity.py ci "${args[@]}"
           python3 -I parity/parity.py ci "${args[@]}" --corrupt all
+      - name: Build the replay candidate and check home migration
+        if: matrix.shard == 'replay'
+        working-directory: mori/jiyuu-mori
+        run: |
+          cargo build --locked --features c-backend
+          just check-home
       - name: CLI parity
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'parity'
         run: just --justfile mori/jiyuu-mori/justfile parity
       # The linked job covers every path that previously triggered the Mori
       # PR smoke. Cargo-only changes still report the check without gating.
       - name: Smoke-test the linked candidate
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'parity'
         id: linked-smoke
         continue-on-error: ${{ github.event_name == 'push' || needs.changes.outputs.mori != 'true' }}
         run: mori/scripts/smoke-built-binary.sh "$PWD/target/debug/mori"
       - name: Report linked smoke result
-        if: always() && matrix.shard == 'rest'
+        if: always() && matrix.shard == 'parity'
         env:
           ARCH: ${{ matrix.arch }}
           SMOKE_RESULT: ${{ steps.linked-smoke.outcome }}
@@ -1198,7 +1206,7 @@ jobs:
             "$ARCH" "$SMOKE_RESULT" >> "$GITHUB_STEP_SUMMARY"
       # The release reference includes the accepted GraphQL fixture behavior.
       - name: Public graph and tool replay
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'replay'
         env:
           GH_TOKEN: ${{ github.token }}
           ARCH: ${{ matrix.arch }}
