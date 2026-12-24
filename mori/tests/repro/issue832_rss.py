@@ -58,7 +58,9 @@ def make_fixture(d):
 
 def run_series(repo, cache, supervised):
     env = dict(os.environ)
+    os.makedirs(cache, mode=0o700, exist_ok=True)
     env["CBM_CACHE_DIR"] = cache
+    env["CBM_RUNTIME_DIR"] = cache
     if supervised:
         env.pop("CBM_INDEX_SUPERVISOR", None)
     else:

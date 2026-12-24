@@ -85,6 +85,8 @@ native_path() {
 }
 
 # Per-run scratch root; everything created lives under here for clean teardown.
+source "$(dirname "$0")/test-runtime.sh" || exit 1
+cbm_test_runtime_init || exit 1
 SCRATCH="$(mktemp -d 2>/dev/null || mktemp -d -t cbmsmoke)"
 cleanup() {
     # Best-effort: kill any lingering server, close fds, remove scratch.
@@ -93,6 +95,7 @@ cleanup() {
     fi
     exec 3>&- 2>/dev/null || true
     exec 4<&- 2>/dev/null || true
+    cbm_test_runtime_cleanup "$BINARY"
     [ -n "${SCRATCH:-}" ] && rm -rf "$SCRATCH" 2>/dev/null || true
 }
 trap cleanup EXIT

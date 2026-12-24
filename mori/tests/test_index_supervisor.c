@@ -550,6 +550,10 @@ TEST(index_supervisor_async_jobs_are_isolated_cancellable_and_terminal_cached) {
     ASSERT_EQ(second_rc, 0);
     ASSERT_TRUE(start_elapsed < 2000);
     ASSERT_TRUE(unique);
+    char logs[INDEX_SUPERVISOR_TEST_PATH_CAP];
+    (void)snprintf(logs, sizeof(logs), "%s/logs/", cache);
+    ASSERT_TRUE(strstr(log_a, logs) == log_a);
+    ASSERT_TRUE(strstr(response_a, logs) == response_a);
     ASSERT_TRUE(owner_only);
     ASSERT_TRUE(first_ready);
     ASSERT_TRUE(second_ready);
