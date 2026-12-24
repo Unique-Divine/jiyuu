@@ -38692,6 +38692,67 @@ TEST(pipeline_commit_keeps_override_links) {
     PASS();
 }
 
+/* Links and nodes that hang on files a repair does not read. */
+TEST(pipeline_repair_keeps_distant_links) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const char *const base[][2] = {
+        {"shop/server.ts", "import express from 'express';\nconst app = express();\n"
+                           "function listItems(req: any, res: any) {\n  res.json([]);\n}\n"
+                           "app.get(\"/v1/items\", listItems);\n"},
+        {"shop/client.ts", "import axios from 'axios';\nexport function loadItems() {\n"
+                           "  return axios.get(\"/v1/items\");\n}\n"},
+        {"os/open_linux.go", "//go:build linux\n\npackage os\n\n"
+                             "func open() int { return 1 }\n"},
+        {"os/open_windows.go", "//go:build windows\n\npackage os\n\ntype Win struct{}\n\n"
+                               "func (w Win) Read() int { return 2 }\n\n"
+                               "func open() int { return 2 }\n"},
+        {"os/win_close.go", "package os\n\nfunc (w Win) Close() int { return 3 }\n"},
+        {"os/reader.go", "package os\n\ntype Reader interface {\n\tRead() int\n}\n"},
+        {"nest/net/a.py", "def nested():\n    return 1\n"},
+        {"deco/only.py", "import outside\n\n\n@outside.wrapped\ndef wrapped_one():\n"
+                         "    return 1\n"},
+        {"shop/things.go", "package shop\n\nimport \"net/http\"\n\n"
+                           "func things(w http.ResponseWriter, r *http.Request) {}\n\n"
+                           "func Register() { http.HandleFunc(\"/v1/things\", things) }\n"},
+    };
+    static const struct {
+        const char *name;
+        const char *file[2];
+    } steps[] = {
+        {"unrelated note", {"README.md", "# Guide\n\nAnother text.\n"}},
+        {"comment beside a build variant",
+         {"os/open_linux.go", "//go:build linux\n\npackage os\n\n// Opens.\n"
+                              "func open() int { return 1 }\n"}},
+        {"first file in a folder of folders", {"nest/b.py", "def beside():\n    return 2\n"}},
+        {"last file in a folder of folders", {"nest/b.py", NULL}},
+        {"only user of a decorator", {"deco/only.py", NULL}},
+        {"client without a method",
+         {"shop/fetch.ts", "export function fetchThings() {\n"
+                           "  return fetch(\"/v1/things\");\n}\n"}},
+    };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "shop/client.ts", "shop/server.ts"), 1);
+    ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "os/open_windows.go", "os/reader.go"), 1);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_EQ(tree_write(&f, &steps[i].file, 1), 0);
+        cbm_incremental_route_t route;
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        int differences = commit_graph_differences(&f);
+        printf("  step %s: route %d, differences %d\n", steps[i].name, (int)route, differences);
+        wrong += differences != 0 || route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(commit_edges_between(&f, "DATA_FLOWS", "shop/client.ts", "shop/server.ts"), 1);
+    th_rmtree(f.root);
+    PASS();
+}
+
 /* Notes are indexed before Git knows them, then committed beside an edit. The
  * run says which route it took, and why it built everything. */
 TEST(pipeline_names_its_route) {
@@ -41278,6 +41339,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);
     RUN_TEST(pipeline_names_its_route);
+    RUN_TEST(pipeline_repair_keeps_distant_links);
 #endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
