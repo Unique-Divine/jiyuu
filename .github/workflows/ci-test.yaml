@@ -310,7 +310,7 @@ jobs:
         if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test the graph UI license tree and Mori suite map
         working-directory: mori
-        run: uvx pytest -q scripts/ui_prod_tree_test.py scripts/ci/mori_ci_map_test.py
+        run: uvx pytest -q scripts/ui_prod_tree_test.py scripts/ci/mori_ci_map_test.py scripts/ci/mori_ci_shadow_test.py
         if: needs.changes.outputs.mori_scripts == 'true'
       - name: Test tg-sai
         working-directory: ts-pkg/tg-sai
@@ -903,6 +903,24 @@ jobs:
           bash tests/test_smoke_runtime_isolation_contract.sh
           scripts/security-vendored.sh
           just parity-test
+      - name: Summarize Mori test coverage
+        env:
+          SUITES: ${{ needs.changes.outputs.mori_native }}
+          TARGETS: ${{ needs.changes.outputs.mori_rust }}
+        shell: bash
+        run: |
+          baseline=$(just --justfile mori/justfile --evaluate default_suites)
+          selected=${SUITES:-$baseline}
+          omitted=$(comm -23 <(tr ' ' '\n' <<< "$baseline" | sort) <(tr ' ' '\n' <<< "$selected" | sort) | paste -sd ' ')
+          mode=Full
+          if [[ -n "$SUITES" ]]; then mode=Focused; fi
+          {
+            echo "### $mode Mori Test Plan"
+            echo
+            echo "- Selected native suites: $selected"
+            echo "- Omitted native suites: ${omitted:-none}"
+            echo "- Rust targets: ${TARGETS:-all}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run candidate grammar and extraction suites
         id: mori-native-baseline
         if: needs.changes.outputs.mori_native != 'none'
@@ -915,6 +933,9 @@ jobs:
           args=()
           if [[ -n "$SUITES" ]]; then args+=("$SUITES"); fi
           just test-native "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
+      - name: Verify the suite map against the native build
+        if: matrix.arch == 'x64' && needs.changes.outputs.mori_native == ''
+        run: python3 mori/scripts/ci/mori_ci_map.py --check
       - name: Report shadow native suite selection
         if: >-
           always() && needs.changes.outputs.mori_native == '' &&

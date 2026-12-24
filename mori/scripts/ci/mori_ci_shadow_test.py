@@ -18,8 +18,8 @@ from mori_ci_shadow import (
 BASELINE = frozenset(
     {"edge_types_probe", "pipeline", "pipeline_frozen", "doclinks", "httpd"}
 )
-OPERATOR = b"mori/src/pipeline/pass_operator.c"
-SEMANTIC = b"mori/src/pipeline/pass_semantic_edges.c"
+OPERATOR = b"mori/tests/test_operator.c"
+SEMANTIC = b"mori/tests/test_semantic_edges.c"
 
 
 PIPELINE = ["edge_types_probe", "pipeline", "pipeline_frozen"]
@@ -251,3 +251,9 @@ def test_rust_shard_outputs(rust, rest, graphql):
     assert job_outputs(result) == (
         f"native=none\nrust={' '.join(rust)}\nrest={rest}\ngraphql={graphql}\n"
     )
+
+
+def test_production_source_cannot_narrow_even_with_an_entry():
+    path = "mori/src/ui/embedded_stub.c"
+    mapping = SuiteMap({path: ["httpd"]}, {}, [])
+    assert select(b"M\0" + path.encode() + b"\0", BASELINE, mapping).suites == BASELINE

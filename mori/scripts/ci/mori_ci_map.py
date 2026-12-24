@@ -1,5 +1,6 @@
 """Generate the Linux x64 suite map from a clean main checkout at repo root."""
 
+import argparse
 import hashlib
 import json
 import platform
@@ -86,8 +87,10 @@ def native_members(symbols: str, suites: list[str]) -> dict[str, list[str]]:
     return {path: names for path, names in members.items() if len(names) < len(suites)}
 
 
-def build_native(suites: list[str]) -> dict[str, list[str]]:
+def build_native(suites: list[str], *, reuse: bool = False) -> dict[str, list[str]]:
     # Ask Make for the exact link inputs, excluding stale files in the build dir.
+    inputs = "$(TEST_RUNNER_OBJS) $(NATIVE_ENGINE_TEST_ARCHIVE)"
+    prerequisites = "" if reuse else inputs
     objects = subprocess.check_output(
         [
             "make",
@@ -100,7 +103,7 @@ def build_native(suites: list[str]) -> dict[str, list[str]]:
             "-",
             "suite-map",
         ],
-        input="suite-map: $(TEST_RUNNER_OBJS) $(NATIVE_ENGINE_TEST_ARCHIVE)\n\t@printf '%s\\n' $^\n",
+        input=f"suite-map: {prerequisites}\n\t@printf '%s\\n' {inputs}\n",
         cwd="mori",
         text=True,
     ).splitlines()
@@ -139,27 +142,71 @@ def rust_targets() -> dict[str, str]:
     return targets
 
 
+def cargo_test_roots() -> dict[str, str]:
+    metadata = json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+        )
+    )
+    return {
+        str(Path(target["src_path"]).relative_to(Path.cwd())): target["name"]
+        for package in metadata["packages"]
+        if package["name"] == "jiyuu-mori"
+        for target in package["targets"]
+        if target["kind"] == ["test"]
+    }
+
+
+def verify_map(saved: dict, generated: dict) -> None:
+    for field, expected in generated.items():
+        if saved.get(field) != expected:
+            raise SystemExit(
+                f"{MAP}: {field} differs from the build. Regenerate the suite map."
+            )
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check", action="store_true", help="verify against existing runner objects"
+    )
+    args = parser.parse_args()
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise SystemExit("generate on Linux x86_64")
-    subprocess.run(
-        ["git", "diff", "--quiet", "HEAD", "--", ".", ":!" + MAP], check=True
-    )
+    inputs = fingerprint(Path("."), "HEAD")
+    if args.check:
+        if not Path(MAP).exists():
+            print("No committed suite map. Full CI applies.")
+            return
+        saved = json.loads(Path(MAP).read_text())
+        if saved.get("inputs") != inputs:
+            print(
+                "Map inputs differ from this checkout. This map cannot narrow its children."
+            )
+            return
+    else:
+        subprocess.run(
+            ["git", "diff", "--quiet", "HEAD", "--", ".", ":!" + MAP], check=True
+        )
     suites = subprocess.check_output(
         ["just", "--justfile", "mori/justfile", "--evaluate", "default_suites"],
         text=True,
     ).split()
     result = {
         "schema": 1,
-        "observed": int(time.time()),
-        "inputs": fingerprint(Path("."), "HEAD"),
+        "inputs": inputs,
         "baseline": sorted(suites),
-        "native": build_native(suites),
-        "rust": rust_targets(),
+        "native": build_native(suites, reuse=args.check),
+        "rust": cargo_test_roots() if args.check else rust_targets(),
         "docs": subprocess.check_output(
             ["git", "ls-files", "mori/docs/*.md", "mori/README.md"], text=True
         ).splitlines(),
     }
+    if args.check:
+        verify_map(saved, result)
+        print("Committed suite map matches the build.")
+        return
+    result["observed"] = int(time.time())
     Path(MAP).write_text(json.dumps(result, sort_keys=True, indent=2) + "\n")
 
 

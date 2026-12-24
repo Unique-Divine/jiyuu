@@ -88,7 +88,7 @@ def select(
         ):
             continue
         if (
-            path.startswith(("mori/src/", "mori/tests/"))
+            path.startswith("mori/tests/")
             and path.endswith(".c")
             and path != "mori/tests/test_main.c"
         ):
