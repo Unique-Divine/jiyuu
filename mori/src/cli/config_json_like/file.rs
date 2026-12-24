@@ -53,49 +53,6 @@ impl Target {
     }
 }
 
-/// Race points a test can interrupt, in the order publish reaches them.
-#[cfg(test)]
-pub(super) mod hooks {
-    use std::cell::RefCell;
-    use std::ffi::CStr;
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(in super::super) enum Phase {
-        Precommit,
-        Prepublish,
-    }
-
-    type Hook = (Phase, Box<dyn FnOnce(&CStr)>);
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    /// Run `action` once with the resolved path when publish reaches `phase`.
-    pub(in super::super) fn hook(
-        phase: Phase,
-        action: impl FnOnce(&CStr) + 'static,
-    ) {
-        HOOK.with(|slot| {
-            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
-        });
-    }
-
-    pub(super) fn run(phase: Phase, path: &CStr) {
-        let action = HOOK.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if slot.as_ref().is_some_and(|(at, _)| *at == phase) {
-                slot.take().map(|(_, action)| action)
-            } else {
-                None
-            }
-        });
-        if let Some(action) = action {
-            action(path);
-        }
-    }
-}
-
 #[derive(PartialEq, Eq)]
 pub(super) struct Snapshot {
     identity: Option<platform::Identity>,
@@ -229,6 +186,49 @@ impl Drop for Temp<'_> {
     fn drop(&mut self) {
         if !self.published {
             platform::discard(self.target, &self.name, &self.path);
+        }
+    }
+}
+
+/// Race points a test can interrupt, in the order publish reaches them.
+#[cfg(test)]
+pub(super) mod hooks {
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(in super::super) enum Phase {
+        Precommit,
+        Prepublish,
+    }
+
+    type Hook = (Phase, Box<dyn FnOnce(&CStr)>);
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `action` once with the resolved path when publish reaches `phase`.
+    pub(in super::super) fn hook(
+        phase: Phase,
+        action: impl FnOnce(&CStr) + 'static,
+    ) {
+        HOOK.with(|slot| {
+            assert!(slot.replace(Some((phase, Box::new(action)))).is_none())
+        });
+    }
+
+    pub(super) fn run(phase: Phase, path: &CStr) {
+        let action = HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(at, _)| *at == phase) {
+                slot.take().map(|(_, action)| action)
+            } else {
+                None
+            }
+        });
+        if let Some(action) = action {
+            action(path);
         }
     }
 }
