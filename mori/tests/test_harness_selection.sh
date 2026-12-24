@@ -120,6 +120,18 @@ CBM_TEST_PARALLEL_SUITES=1 harness sparse_sharded "pipeline:pipeline_inc_c_famil
 [[ "$(ran_suites)" == "pipeline@1-4 pipeline@2-4 pipeline@3-4 pipeline@4-4 " ]] ||
     fail "sparse selection did not run all shards: $(ran_suites)"
 
+# Linux candidates use the parallel workers for the flexible suites.
+if [[ "$(uname -s)" == Linux ]]; then
+    CBM_TEST_PARALLEL_SUITES=1 harness linux_tail \
+        "watcher:poll_interval_base\nhttpd:httpd_parse_simple_get\nui:config_load_defaults\ndaemon_application:daemon_application_index_args_equality_contract\n"
+    [[ "${RC}" -eq 0 && "${OUT}" == *"4 passed, 0 failed, 0 skipped"* ]] ||
+        fail "candidate tail selection failed: ${OUT}"
+    [[ "$(sort "${LOGS}/suites-parallel.txt" | tr '\n' ' ')" == "httpd ui watcher " ]] ||
+        fail "flexible suites did not join the parallel wave"
+    [[ "$(cat "${LOGS}/suites-tail-excl.txt")" == daemon_application ]] ||
+        fail "daemon application must still run alone"
+fi
+
 if [[ "${FAILURES}" -ne 0 ]]; then
     echo "test selection harness: ${FAILURES} case(s) failed" >&2
     exit 1
