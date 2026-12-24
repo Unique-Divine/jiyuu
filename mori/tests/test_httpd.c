@@ -1408,8 +1408,8 @@ static bool layout_seed(const char *dir, const char *project, bool linked, bool 
     return ok;
 }
 
-/* Status and body of every branch of the route, first recorded from the C handler.
- * A body is given whole, or as its SHA-256 when it holds a layout. */
+/* Status and body of every branch of the route, first recorded from the C
+ * handler. A body is given whole, or as its SHA-256 when it holds a layout. */
 TEST(ui_layout_route_replies_are_pinned) {
     static const struct {
         const char *query;
