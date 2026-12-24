@@ -14,8 +14,7 @@ name: CI
         type: string
         default: ''
   schedule:
-    - cron: '53 4 * * 1-6'
-    - cron: '53 4 * * 0'
+    - cron: '53 4 * * *'
   push:
     branches:
       - main
@@ -61,9 +60,8 @@ jobs:
             (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
              !contains(github.event.pull_request.labels.*.name, 'ci:stack-member')) }}
       mori_arches: >-
-        ${{ (github.event_name == 'schedule' && github.event.schedule == '53 4 * * 0') && '["arm64","x64"]' ||
-            github.event_name == 'schedule' && '["x64"]' ||
-            ((github.event_name == 'workflow_dispatch' && inputs.mori_both_arches) ||
+        ${{ (github.event_name == 'schedule' ||
+             (github.event_name == 'workflow_dispatch' && inputs.mori_both_arches) ||
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
             '["arm64","x64"]' ||
             (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MORI_PR_RUNNER != '') && '["x64"]' || '["arm64"]' }}
@@ -1005,21 +1003,18 @@ jobs:
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
       CCACHE_COMPILERCHECK: content
     steps:
-      - &reference-checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *namespace-cache
-      - &reference-dependencies
-        name: Install build dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache jq zlib1g-dev zstd
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo /usr/lib/ccache >> "$GITHUB_PATH"
-      - &reference-bun
-        name: Install bun
+      - name: Install bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
@@ -1084,24 +1079,21 @@ jobs:
           done
           ccache --show-stats
           ccache --zero-stats
-      - &reference-key
-        name: Identify the frozen C test reference
+      - name: Identify the frozen C test reference
         id: c-oracle
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           key="$(python3 mori/scripts/c_reference_cache.py key "linux-$ARCH")"
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-      - &reference-restore
-        name: Restore the frozen C test reference
+      - name: Restore the frozen C test reference
         id: c-cache
         if: env.NAMESPACE_CACHE != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &reference-cache
           path: ${{ runner.temp }}/mori-test-c-reference
           key: ${{ env.MORI_CACHE_NAMESPACE }}mori-c-reference-${{ steps.c-oracle.outputs.key }}
-      - &reference-ensure
-        name: Verify or build the frozen C test reference
+      - name: Verify or build the frozen C test reference
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -1141,6 +1133,8 @@ jobs:
         if: matrix.shard == 'rest'
         shell: bash
         run: |
+          # The cache volume keeps target: drop an earlier run's results.
+          rm -rf target/nextest/mori-ci
           mkdir -p target/nextest/mori-ci
           just --justfile mori/jiyuu-mori/justfile check-linked-rest nextest 2>&1 |
             tee target/nextest/mori-ci/nextest.log
@@ -1221,30 +1215,6 @@ jobs:
           path: ~/.cache/ccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
     needs: changes
-  # PR caches are scoped to their merge ref. Keep an arm64 reference on
-  # main for subsequent PRs, while the daily x64 job runs the full suites.
-  mori-reference-arm64:
-    name: Warm Mori C test reference / arm64
-    if: github.event_name == 'schedule' && github.event.schedule != '53 4 * * 0' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        arch: [arm64]
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - *reference-checkout
-      - *reference-dependencies
-      - *reference-bun
-      - *reference-key
-      - *reference-restore
-      - *reference-ensure
-      - name: Save the verified C test reference
-        if: steps.c-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *reference-cache
   # Publish jobs, one per distributable package. Each runs only on a push to
   # main after the tests pass, and only when its package changed and npm
   # doesn't have its version yet. Releases use npm trusted publishing (OIDC):
