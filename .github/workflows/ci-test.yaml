@@ -958,14 +958,15 @@ jobs:
   # cache.
   jiyuu-mori-linked:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori_linked == 'true'
-    name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
+    name: ${{ matrix.shard == 'graphql' && 'jiyuu-mori linked GraphQL' || matrix.shard == 'lint' && 'jiyuu-mori linked lint' || 'jiyuu-mori linked' }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
-        shard: [rest, graphql]
+        # Clippy compiles the crate a second time, so it gets its own runner.
+        shard: [rest, graphql, lint]
     env:
       CCACHE_MAXSIZE: 1G
       # As mori/scripts/env.sh sets it: a hit is the identical compilation.
@@ -997,7 +998,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
-          key: ${{ matrix.shard == 'graphql' && 'graphql' || '' }}
+          key: ${{ matrix.shard != 'rest' && matrix.shard || '' }}
           cache-bin: false
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
@@ -1111,6 +1112,9 @@ jobs:
             target/nextest/mori-ci/nextest.log
             target/nextest/mori-ci/junit.xml
           if-no-files-found: warn
+      - name: Lint linked
+        if: matrix.shard == 'lint'
+        run: just --justfile mori/jiyuu-mori/justfile lint-linked
       - name: Check linked GraphQL
         if: matrix.shard == 'graphql'
         run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
