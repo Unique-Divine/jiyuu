@@ -12,9 +12,19 @@ to select tests within a job.
 
 This record describes the workflows imported with Mori. In the examples,
 “this repository” refers to those workflows and Mori's C test suites.
-[Jiyuu's workflow](../../.github/workflows/ci-test.yaml) runs the native
-suites and then [reports a proposed selection](../scripts/ci/mori_ci_shadow.py).
-That report does not change which tests run.
+[Jiyuu's workflow](../../.github/workflows/ci-test.yaml) uses the
+[base commit's selector](../scripts/ci/mori_ci_shadow.py) on same-repository
+Linux x64 pull requests. Set the repository variable `MORI_TEST_IMPACT` to
+`shadow` to run all suites and report the proposal. Apply `full-ci` to
+one PR before the next run. A label edit alone does not start a run.
+
+An edit to a mapped C file selects its suites and keeps all Rust checks.
+An edit confined to mapped Rust integration roots selects their Cargo
+targets. GraphQL runs separately, and the stub runs without the C backend.
+Lint, smoke, parity, replay and the native GraphQL witness remain independent.
+A missing or stale map, changed build inputs, an unknown path, a change
+other than an in-place edit, or a failed selector leaves the full run intact.
+Other architectures and events keep their existing checks.
 
 ### Jiyuu Suite Map
 
