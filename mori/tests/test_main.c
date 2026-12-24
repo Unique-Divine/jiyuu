@@ -943,6 +943,7 @@ void tf_suite_leave(const char *suite) {
 static unsigned long tf_shard_index = 0;
 static unsigned long tf_shard_count = 0;
 static unsigned long tf_test_index = 0;
+static bool tf_shard_owns_tests = false;
 
 static bool tf_parse_shard(char *at) {
     char *end = NULL;
@@ -964,8 +965,56 @@ static bool tf_parse_shard(char *at) {
     return true;
 }
 
+static unsigned long tf_shard_owner(const char *test, unsigned long index) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    /* Four-worker ASan run at ac49c25e. Refresh from the "time" lines in
+     * pipeline@*.log, keeping tests >= 1s in descending milliseconds. */
+    static const struct {
+        const char *name;
+        unsigned ms;
+    } timings[] = {
+        {"pipeline_new_files_repair", 45615},
+        {"pipeline_change_during_a_run_keeps_the_run", 12143},
+        {"pipeline_repair_keeps_distant_links", 11740},
+        {"pipeline_objectscript_export_aggregate_exceeds_arena_block_table", 3236},
+        {"pipeline_commit_keeps_override_links", 2966},
+        {"pipeline_names_its_route", 2358},
+        {"pipeline_commit_keeps_decorator_tags", 2169},
+        {"pipeline_commit_without_file_change_repairs", 1919},
+        {"pipeline_commit_of_markdown_repairs", 1810},
+        {"pipeline_registry_receiver_gate_full_and_incremental", 1742},
+        {"pipeline_incremental_parallel_result_cache_alloc_failure_preserves_db_and_retries", 1657},
+        {"pipeline_commit_of_code_repairs", 1533},
+        {"pipeline_python_package_reexports_resolve_by_lsp", 1377},
+        {"pipeline_complexity_props_independent_of_worker_order", 1322},
+    };
+    if (tf_shard_count == 4 && strcmp(tf_current_suite, "pipeline") == 0) {
+        unsigned load[4] = {0};
+        for (size_t i = 0; i < sizeof(timings) / sizeof(timings[0]); i++) {
+            unsigned lightest = 0;
+            for (unsigned j = 1; j < 4; j++) {
+                if (load[j] < load[lightest]) {
+                    lightest = j;
+                }
+            }
+            if (strcmp(test, timings[i].name) == 0) {
+                return lightest;
+            }
+            load[lightest] += timings[i].ms;
+        }
+        /* The longest test alone exceeds a quarter of the suite. Deal
+         * short and newly registered tests by index across the rest. */
+        return 1 + index % 3;
+    }
+#else
+    (void)test;
+#endif
+    return index % tf_shard_count;
+}
+
 bool tf_test_selected(const char *test) {
-    bool assigned = !tf_shard_count || tf_test_index++ % tf_shard_count == tf_shard_index;
+    bool assigned = !tf_shard_count || tf_shard_owner(test, tf_test_index++) == tf_shard_index;
+    tf_shard_owns_tests |= assigned;
     if (!tf_only_active) {
         return assigned;
     }
@@ -2570,8 +2619,7 @@ int main(int argc, char **argv) {
 #if defined(CBM_TEST_COVERAGE) && !defined(_WIN32)
     tf_coverage_parent_failure_finish();
 #endif
-    /* Index i first owns registration i, regardless of the selection. */
-    if (tf_shard_count && any_suite_matched && tf_test_index <= tf_shard_index) {
+    if (tf_shard_count && any_suite_matched && !tf_shard_owns_tests) {
         fprintf(stderr, "Shard %s@%lu/%lu owns no registrations (%lu registered)\n",
                 g_suite_argv[1], tf_shard_index + 1, tf_shard_count, tf_test_index);
         tf_fail_count++;

@@ -120,6 +120,14 @@ CBM_TEST_PARALLEL_SUITES=1 harness sparse_sharded "pipeline:pipeline_inc_c_famil
 [[ "$(ran_suites)" == "pipeline@1-4 pipeline@2-4 pipeline@3-4 pipeline@4-4 " ]] ||
     fail "sparse selection did not run all shards: $(ran_suites)"
 
+# The first registration used to land on shard one by index. The long repair
+# test now owns that shard alone, even when the selection excludes it.
+CBM_TEST_PARALLEL_SUITES=1 harness timed_sharded "pipeline:pipeline_publishes_parse_timeout_coverage\n"
+[[ "${RC}" -eq 0 && "${OUT}" == *"1 passed, 0 failed, 0 skipped"* ]] ||
+    fail "timed split lost or duplicated a short test: ${OUT}"
+[[ "$(awk '$1 == "pipeline@1-4" {print $3}' "${LOGS}/results.txt")" == pass=0 ]] ||
+    fail "a short registration shared the long repair shard"
+
 if [[ "${FAILURES}" -ne 0 ]]; then
     echo "test selection harness: ${FAILURES} case(s) failed" >&2
     exit 1
