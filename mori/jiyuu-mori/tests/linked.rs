@@ -1014,6 +1014,20 @@ fn session_whose_binary_is_gone_fails_at_once() {
     assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
 }
 
+/// The frozen C reference omits two enum values that its handlers accept.
+/// Everything else in a tool list must match it byte for byte.
+fn with_accepted_enum_values(reference: &str) -> String {
+    reference
+        .replace(
+            r#"["files","impact","tests"]"#,
+            r#"["files","symbols","impact","tests"]"#,
+        )
+        .replace(
+            r#"["outline","get","update","set_sections","sections"]"#,
+            r#"["outline","get","update","store","set_sections","sections"]"#,
+        )
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot
@@ -1106,9 +1120,10 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
 
     let reference = forwarded(&c_binary(), "c", false);
     let linked = forwarded(Path::new(MORI), "rs", true);
-    assert_eq!(linked, reference);
-    let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
-        .unwrap()
+    let reference = String::from_utf8(reference).unwrap();
+    let linked = String::from_utf8(linked).unwrap();
+    assert_eq!(linked, with_accepted_enum_values(&reference));
+    let replies: Vec<serde_json::Value> = linked
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse response"))
         .collect();
@@ -1429,7 +1444,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, reference);
+        assert_eq!(linked, with_accepted_enum_values(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
