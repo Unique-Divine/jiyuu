@@ -27,8 +27,25 @@ use crate::stdio::{
 
 const REQUEST_TIMEOUT_MS: u32 = 24 * 60 * 60 * 1000;
 const CLOSE_TIMEOUT_MS: u32 = 5000;
-const JOIN_TIMEOUT: Duration = Duration::from_millis(CLOSE_TIMEOUT_MS as u64);
-const EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+// Linked debug binaries can enable test seams while serving real MCP requests.
+const SHORT_TIMERS: bool = cfg!(all(
+    feature = "native-engine-test-seams",
+    not(feature = "c-backend"),
+    debug_assertions
+));
+const JOIN_TIMEOUT: Duration = if SHORT_TIMERS {
+    Duration::from_secs(2)
+} else {
+    Duration::from_millis(CLOSE_TIMEOUT_MS as u64)
+};
+const EOF_DRAIN_TIMEOUT: Duration =
+    Duration::from_secs(if SHORT_TIMERS { 1 } else { 15 });
+
+#[cfg(feature = "native-engine-test-seams")]
+#[unsafe(no_mangle)]
+extern "C" fn cbm_daemon_frontend_test_eof_drain_ms() -> u32 {
+    EOF_DRAIN_TIMEOUT.as_millis() as u32
+}
 
 const INVALID_TOKEN: u64 = 0;
 const TRANSPORT_ERROR: c_int = 0;
