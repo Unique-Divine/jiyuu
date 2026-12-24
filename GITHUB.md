@@ -42,10 +42,12 @@ automation have separate workflows.
 
 A ready PR runs the affected Mori C and three linked Rust shards (tests,
 GraphQL and lint). A PR from a branch of this repository runs them on x64, on
-the Namespace runner profile named in repository variable `MORI_PR_RUNNER`.
-Those jobs keep their compiler caches, Cargo downloads, build output and the
-frozen C reference on a Namespace cache volume and skip the GitHub cache
-steps. A job can start without the volume, and then it builds from scratch.
+the runner label in repository variable `MORI_PR_RUNNER`. When the label
+starts with `namespace-`, those jobs keep their compiler caches, Cargo
+downloads, build output and the frozen C reference on a Namespace cache
+volume and skip the GitHub cache steps. Any other label uses the GitHub
+cache steps. A job can start with an empty volume, and then it builds from
+scratch. Each job's summary says `Namespace cache volume: warm` or `empty`.
 A PR from a fork, and every PR while the variable is empty, runs on GitHub's
 Ubuntu arm64 runners with the GitHub caches. To move PRs back to GitHub's
 runners, run `gh variable delete MORI_PR_RUNNER`; a job waiting for a
