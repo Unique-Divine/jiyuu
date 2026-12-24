@@ -68,7 +68,7 @@
     "mori/docs/ci-operations.md",
     "mori/docs/images/README.md"
   ],
-  "inputs": "741cde423e0edc5774a82392aad79413475e634e1642ca22413dba92d6f0409e",
+  "inputs": "31ff5a196fb30d896111a9e8fb6b7829da36e6bef51ab16149d604656fef5332",
   "native": {
     "mori/tests/test_c_lsp.c": [
       "c_lsp"
@@ -231,7 +231,7 @@
       "yaml"
     ]
   },
-  "observed": 1798154278,
+  "observed": 1798155763,
   "rust": {
     "mori/jiyuu-mori/tests/closure_plan.rs": "closure_plan",
     "mori/jiyuu-mori/tests/discovery_walk.rs": "discovery_walk",
