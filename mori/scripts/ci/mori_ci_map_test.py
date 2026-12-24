@@ -26,3 +26,22 @@ src/impl.o: call U
     }
     with pytest.raises(ValueError, match="missing"):
         native_members(data, ["a", "missing"])
+
+
+def test_rust_archive_connects_c_callers_to_callbacks():
+    symbols = """
+build/c/test-obj/tests/test_main.o: main T
+build/c/test-obj/tests/test_main.o: suite_ui U
+build/c/test-obj/tests/test_main.o: suite_httpd U
+build/c/test-obj/tests/test_ui.o: suite_ui T
+build/c/test-obj/tests/test_ui.o: lookup U
+build/c/test-obj/tests/test_httpd.o: suite_httpd T
+build/c/test-obj/tests/test_httpd.o: server U
+/tmp/libjiyuu_mori.a[server.o]: server T
+/tmp/libjiyuu_mori.a[assets.o]: lookup U
+build/c/test-obj/src/embedded_stub.o: lookup T
+""".strip()
+    assert native_members(symbols, ["ui", "httpd"]) == {
+        "mori/tests/test_ui.c": ["ui"],
+        "mori/tests/test_httpd.c": ["httpd"],
+    }

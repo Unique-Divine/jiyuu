@@ -52,11 +52,15 @@ def native_members(symbols: str, suites: list[str]) -> dict[str, list[str]]:
     references: dict[str, set[str]] = defaultdict(set)
     for line in symbols.splitlines():
         obj, symbol, kind, *_ = line.split()
-        source = "mori/" + str(
-            Path(obj.removesuffix(":"))
-            .relative_to("build/c/test-obj")
-            .with_suffix(".c")
-        )
+        # A Rust entry point can call back into C from another archive member.
+        if "/libjiyuu_mori.a[" in obj:
+            source = "libjiyuu_mori.a"
+        else:
+            source = "mori/" + str(
+                Path(obj.removesuffix(":"))
+                .relative_to("build/c/test-obj")
+                .with_suffix(".c")
+            )
         if kind in {"U", "w", "v"}:
             # main dispatches the selected suite. Its other dependencies
             # (including subprocess roles) belong to every suite.
@@ -75,7 +79,8 @@ def native_members(symbols: str, suites: list[str]) -> dict[str, list[str]]:
         while pending:
             source = pending.pop()
             seen.add(source)
-            members[source].append(suite)
+            if source != "libjiyuu_mori.a":
+                members[source].append(suite)
             for symbol in references[source]:
                 pending.update(definitions[symbol] - seen)
     return {path: names for path, names in members.items() if len(names) < len(suites)}
@@ -84,14 +89,26 @@ def native_members(symbols: str, suites: list[str]) -> dict[str, list[str]]:
 def build_native(suites: list[str]) -> dict[str, list[str]]:
     # Ask Make for the exact link inputs, excluding stale files in the build dir.
     objects = subprocess.check_output(
-        ["make", "-s", "-j3", "-f", "Makefile.cbm", "-f", "-", "suite-map"],
-        input="suite-map: $(TEST_RUNNER_OBJS)\n\t@printf '%s\\n' $^\n",
+        [
+            "make",
+            "-s",
+            "-j3",
+            "CARGO_BUILD_JOBS=1",
+            "-f",
+            "Makefile.cbm",
+            "-f",
+            "-",
+            "suite-map",
+        ],
+        input="suite-map: $(TEST_RUNNER_OBJS) $(NATIVE_ENGINE_TEST_ARCHIVE)\n\t@printf '%s\\n' $^\n",
         cwd="mori",
         text=True,
     ).splitlines()
     symbols = subprocess.check_output(
         ["nm", "-A", "-g", "-P", *objects], cwd="mori", text=True
     )
+    if "/libjiyuu_mori.a[" not in symbols:
+        raise ValueError("missing native engine archive symbols")
     return native_members(symbols, suites)
 
 
