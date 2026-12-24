@@ -446,12 +446,12 @@ impl Build {
                 } else {
                     0.5
                 };
-                let inclination = (1.0 - 2.0 * along).acos();
+                let inclination = libm::acosf(1.0 - 2.0 * along);
                 let azimuth = GOLDEN_ANGLE * index as f32;
                 let at = [
-                    SEED_RADIUS * inclination.sin() * azimuth.cos(),
-                    SEED_RADIUS * inclination.sin() * azimuth.sin(),
-                    SEED_RADIUS * inclination.cos(),
+                    SEED_RADIUS * libm::sinf(inclination) * libm::cosf(azimuth),
+                    SEED_RADIUS * libm::sinf(inclination) * libm::sinf(azimuth),
+                    SEED_RADIUS * libm::cosf(inclination),
                 ];
                 Body::new(at, (1.0 + (region.members as f64).sqrt()) as f32)
             })

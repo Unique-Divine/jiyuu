@@ -1408,8 +1408,8 @@ static bool layout_seed(const char *dir, const char *project, bool linked, bool 
     return ok;
 }
 
-/* Status and body of every branch of the route, recorded from the C handler.
- * A body is given whole, or as its SHA-256 when it holds a layout. */
+/* Status and body of every branch of the route, first recorded from the C
+ * handler. A body is given whole, or as its SHA-256 when it holds a layout. */
 TEST(ui_layout_route_replies_are_pinned) {
     static const struct {
         const char *query;
@@ -1442,7 +1442,7 @@ TEST(ui_layout_route_replies_are_pinned) {
         {"?project=web&graph=other&level=nodes&scope=folder:1", 200,
          "cb16cda8f64cc63b3df284ea22f530d102fc9d155c86e6ea7c0023128ae0dfa1"},
         {"?project=web&level=regions&scope=region:-1", 200,
-         "0645858cce7aa526cbd6e5f9cc2fa92fa790ccf0448db62263b85121a9701b8d"},
+         "a7132cb6b8d5122d6d0977513e2faa5a021c3b1effc4de4e47a2830ed9717a1f"},
         {"?project=web&level=regions&graph=missed", 200,
          "1754485becc42642a97f65ee4c439aef75e6e13dbac24b5ed5463904a6b3696d"},
         {"?project=web&scope=region:0", 200,
@@ -1489,11 +1489,6 @@ TEST(ui_layout_route_replies_are_pinned) {
             const char *body = length > 0 ? strstr(response, "\r\n\r\n") : NULL;
             body = body ? body + 4 : "";
             bool whole = cases[i].body[0] == '{';
-#if !defined(__x86_64__) || !defined(__GLIBC__)
-            /* Layout bytes are from x86-64 glibc; elsewhere check the status. */
-            if (!whole && th_status(response) == cases[i].status)
-                continue;
-#endif
             cbm_sha256_hex(body, strlen(body), hex);
             if (th_status(response) != cases[i].status ||
                 strcmp(whole ? body : hex, cases[i].body) != 0) {

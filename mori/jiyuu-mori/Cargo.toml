@@ -45,6 +45,9 @@ native-engine-test-seams = ["native-graphql-fixtures"]
 clap = { version = "4.6", features = ["string"] }
 mori-native-sys = { path = "../mori-native-sys", features = ["link-native"], optional = true }
 libc = { version = "0.2", optional = true }
+# Layout seeds must not depend on the system math library: glibc 2.43 rounds
+# acosf differently from 2.39, which moved every region.
+libm = "0.2"
 # The whole-archive link of libmori-c supplies every SQLite symbol before the
 # linker considers rusqlite's bundled archive. Keep the bundled feature so
 # other workspace binaries can link SQLite when Cargo unifies features.

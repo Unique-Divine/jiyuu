@@ -776,8 +776,8 @@ fn seed_body(row: &NodeRow, depth: c_int, mass: f32) -> Body {
     let angle = (hash & 0xFFFF) as f32 / 65535.0 * FULL_TURN;
     let radius = 500.0 + ((hash >> 16) & 0xFF) as f32 / 255.0 * 250.0;
     let mut seed = fnv1a(bytes(&row.qualified_name));
-    let x = radius * angle.cos() + jitter(&mut seed) * 40.0;
-    let y = radius * angle.sin() + jitter(&mut seed) * 40.0;
+    let x = radius * libm::cosf(angle) + jitter(&mut seed) * 40.0;
+    let y = radius * libm::sinf(angle) + jitter(&mut seed) * 40.0;
     Body::new([x, y, -(depth as f32) * DEPTH_SPACING], mass)
 }
 
