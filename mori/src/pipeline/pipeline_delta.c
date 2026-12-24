@@ -826,7 +826,6 @@ typedef struct {
     sqlite3 *db;
     const char *project;
     int64_t max_db_id;
-    const cbm_gbuf_t *gbuf;
     sqlite3_stmt *node_stmt;
     sqlite3_stmt *edge_stmt;
     sqlite3_stmt *qn_lookup;
@@ -1013,7 +1012,7 @@ int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, i
     /* This writes the buffer's nodes itself: settle the collision spans first,
      * as the buffer's own dump and flush do. */
     cbm_gbuf_settle_variants(gbuf);
-    delta_patch_ctx_t ctx = {.db = db, .project = project, .max_db_id = max_db_id, .gbuf = gbuf};
+    delta_patch_ctx_t ctx = {.db = db, .project = project, .max_db_id = max_db_id};
     if (sqlite3_prepare_v2(db,
                            "SELECT id FROM nodes WHERE project = ?1"
                            " AND qualified_name = ?2",
