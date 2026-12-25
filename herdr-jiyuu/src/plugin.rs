@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::app::{CliTarget, Client};
 
-pub const PLUGIN_ID: &str = "unique-divine.herdr-tmux";
+pub const PLUGIN_ID: &str = "unique-divine.herdr-jiyuu";
 const MANIFEST: &str = include_str!("../herdr-plugin.toml");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -98,7 +98,7 @@ fn registration_root() -> Result<PathBuf> {
     if !data.is_absolute() {
         return Err("plugin data directory must be absolute".into());
     }
-    Ok(data.join("herdr-tmux/plugin"))
+    Ok(data.join("herdr-jiyuu/plugin"))
 }
 
 fn installed_manifest(executable: &Path) -> Result<String> {
@@ -200,7 +200,7 @@ mod tests {
             assert_eq!(pane["width"].as_integer(), Some(116));
             assert_eq!(pane["height"].as_integer(), Some(42));
         }
-        let executable = Path::new("/tmp/path with spaces/herdr-tmux");
+        let executable = Path::new("/tmp/path with spaces/herdr-jiyuu");
         let installed: toml::Value =
             toml::from_str(&installed_manifest(executable).unwrap()).unwrap();
         assert!(installed.get("build").is_none());
@@ -248,13 +248,13 @@ mod tests {
         fs::write(&runner, "#!/bin/sh\nif [ \"$2\" = list ]; then\n  printf '%s\\n' '{\"result\":{\"plugins\":[]}}'\nelse\n  exit 1\nfi\n").unwrap();
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            register(&runner, Path::new("/tmp/bin/herdr-tmux"), &root).is_err()
+            register(&runner, Path::new("/tmp/bin/herdr-jiyuu"), &root).is_err()
         );
         let manifest = root.join("herdr-plugin.toml");
         assert!(!manifest.exists());
         fs::write(&manifest, "previous manifest").unwrap();
         assert!(
-            register(&runner, Path::new("/tmp/bin/herdr-tmux"), &root).is_err()
+            register(&runner, Path::new("/tmp/bin/herdr-jiyuu"), &root).is_err()
         );
         assert_eq!(fs::read_to_string(manifest).unwrap(), "previous manifest");
     }

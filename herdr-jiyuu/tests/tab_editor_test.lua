@@ -1,5 +1,5 @@
 -- Drives src/tab_editor.lua in headless Neovim against a stand-in for the
--- herdr-tmux binary. Run with: just test-editor
+-- herdr-jiyuu binary. Run with: just test-editor
 local root = vim.fn.getcwd()
 local dir = vim.fn.tempname()
 vim.fn.mkdir(dir, "p")
@@ -35,9 +35,9 @@ vim.fn.confirm = function(message)
 end
 write("bin", '#!/bin/sh\nd=$(dirname "$0")\ncase "$*" in *--apply*) cat > "$d/save.json"; cat "$d/report.json";; *pane-status*) echo "$*" > "$d/asked"; cat "$d/status.json";; *) cat "$d/list.json";; esac\n')
 vim.fn.setfperm(dir .. "/bin", "rwxr-xr-x")
-vim.env.HERDR_TMUX_BIN = dir .. "/bin"
-vim.env.HERDR_TMUX_SOCKET, vim.env.HERDR_TMUX_TAB, vim.env.HERDR_TMUX_PANE = "s", "t2", "p2"
-vim.env.HERDR_TMUX_MACHINE, vim.env.HERDR_TMUX_NORD = "Local", "0"
+vim.env.HERDR_JIYUU_BIN = dir .. "/bin"
+vim.env.HERDR_JIYUU_SOCKET, vim.env.HERDR_JIYUU_TAB, vim.env.HERDR_JIYUU_PANE = "s", "t2", "p2"
+vim.env.HERDR_JIYUU_MACHINE, vim.env.HERDR_JIYUU_NORD = "Local", "0"
 
 local function keys(text)
     vim.api.nvim_feedkeys(vim.keycode(text), "xt", false)

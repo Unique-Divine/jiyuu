@@ -1,9 +1,9 @@
 local function herdr(args, input)
     local command = {
-        vim.env.HERDR_TMUX_BIN,
-        "--socket-path", vim.env.HERDR_TMUX_SOCKET,
-        "--tab-id", vim.env.HERDR_TMUX_TAB,
-        "--pane-id", vim.env.HERDR_TMUX_PANE,
+        vim.env.HERDR_JIYUU_BIN,
+        "--socket-path", vim.env.HERDR_JIYUU_SOCKET,
+        "--tab-id", vim.env.HERDR_JIYUU_TAB,
+        "--pane-id", vim.env.HERDR_JIYUU_PANE,
     }
     vim.list_extend(command, args)
     local result = vim.system(command, {
@@ -16,7 +16,7 @@ local function herdr(args, input)
     return vim.json.decode(result.stdout, { luanil = { object = true } })
 end
 
-local machine = vim.env.HERDR_TMUX_MACHINE or ""
+local machine = vim.env.HERDR_JIYUU_MACHINE or ""
 -- Every pane row stays in the buffer. Folds hide them, so the buffer is always
 -- the full desired state and undo, dd, and p need no extra bookkeeping.
 -- known maps a row's exact text to what it stands for.
@@ -79,7 +79,7 @@ local function load()
                 pad(quantity(tab.pane_count, "pane"), 7), agents),
                 "tab", tab.tab_id, { panes = #tab.panes })
             tab_count = tab_count + 1
-            if tab.focused or tab.tab_id == vim.env.HERDR_TMUX_TAB then
+            if tab.focused or tab.tab_id == vim.env.HERDR_JIYUU_TAB then
                 focused = #rows
             end
             local pane_ids = {}
@@ -94,7 +94,7 @@ local function load()
     return rows, focused
 end
 
-if vim.env.HERDR_TMUX_NORD == "1" then
+if vim.env.HERDR_JIYUU_NORD == "1" then
     vim.o.termguicolors = true
     local panel = "#2e3440"
     local text = "#eceff4"

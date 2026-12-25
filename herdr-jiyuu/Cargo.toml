@@ -1,14 +1,15 @@
 [package]
-name = "herdr-tmux"
-version = "0.3.1"
+name = "herdr-jiyuu"
+version = "0.4.0"
+authors = ["Unique Divine <ud@uniquedivine.com>"]
 edition = "2021"
-description = "tmux-style layouts and agent pickers for Herdr, as a CLI and plugin"
+description = "Vim-style tab and pane editing, quick pickers, and layouts for Herdr, by Unique Divine"
 license = "BSD-2-Clause"
 readme = "README.md"
 repository = "https://github.com/Unique-Divine/dotfiles"
-homepage = "https://uniquedivine.com/code/projects/herdr-tmux"
-documentation = "https://github.com/Unique-Divine/dotfiles/blob/main/herdr-tmux/README.md"
-keywords = ["herdr", "tmux", "terminal", "multiplexer"]
+homepage = "https://uniquedivine.com"
+documentation = "https://github.com/Unique-Divine/dotfiles/blob/main/herdr-jiyuu/README.md"
+keywords = ["herdr", "vim", "neovim", "terminal", "multiplexer"]
 categories = ["command-line-utilities"]
 include = [
     "Cargo.lock",

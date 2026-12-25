@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- Rename the project from `herdr-tmux` to `herdr-jiyuu`. The crate, executable,
+  plugin ID, and release tags all use the new name. See
+  [Upgrade from herdr-tmux](README.md#upgrade-from-herdr-tmux).
 - Show each tab's panes in the tab editor with Enter, and move panes between
   tabs and workspaces without restarting them.
 - Close panes and tabs by deleting their rows. Saving asks first and names the

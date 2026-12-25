@@ -14,9 +14,9 @@ use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "herdr-tmux",
+    name = "herdr-jiyuu",
     version,
-    about = "tmux-style layouts and agent pickers for Herdr"
+    about = "Vim-style tab and pane editing, quick pickers, and layouts for Herdr"
 )]
 struct Cli {
     /// Override HERDR_SOCKET_PATH (primarily for development and tests).
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("herdr-tmux: {error}");
+                eprintln!("herdr-jiyuu: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -128,6 +128,6 @@ fn fail(target: Option<&app::Target>, error: HerdrError) -> ExitCode {
     if let Some(target) = target {
         notify_failure(target, &error);
     }
-    eprintln!("herdr-tmux: {error}");
+    eprintln!("herdr-jiyuu: {error}");
     ExitCode::FAILURE
 }

@@ -1,11 +1,19 @@
-# herdr-tmux
+# Herdr Jiyuu (自由)
 
-`herdr-tmux` adds tmux-style even pane layouts and numbered pane and agent pickers to a
-local [Herdr](https://herdr.dev) session. Layout commands rearrange existing
-panes, so their processes and scrollback remain live.
+Vim-style control for [Herdr](https://herdr.dev), the terminal multiplexer for
+coding agents, by [Unique Divine](https://uniquedivine.com).
 
-This is an early personal tool. The command-line interface may change as its
-use cases become clearer.
+- **Tab editor:** edit your tabs and panes as text in Neovim. Move them, close
+  them, and save with `:w`.
+- **Quick pickers:** jump to any pane or agent by number, search, or `j` and `k`.
+- **Layouts:** spread split panes evenly, tmux-style.
+
+Panes keep running when they move. Jiyuu (自由) means "freedom" in Japanese, and
+it is also the name of [my tools repository](https://github.com/Unique-Divine/jiyuu).
+
+This is a Herdr plugin and a command-line tool. It uses Herdr's public API, so
+it works with standard Herdr as well as my Herdr UD fork. It is a personal tool,
+and its commands may change between versions.
 
 ## Requirements
 
@@ -31,10 +39,10 @@ From an empty directory, download the archive and verify its SHA-256 checksum.
 Set the `target` variable to the value for your platform.
 
 ```bash
-version=0.3.0
+version=0.4.0
 target=x86_64-unknown-linux-musl
-archive="herdr-tmux-v$version-$target.tar.gz"
-base="https://github.com/Unique-Divine/dotfiles/releases/download/herdr-tmux/v$version"
+archive="herdr-jiyuu-v$version-$target.tar.gz"
+base="https://github.com/Unique-Divine/dotfiles/releases/download/herdr-jiyuu/v$version"
 curl -fSLO "$base/$archive"
 curl -fSLO "$base/SHA256SUMS"
 awk -v name="$archive" '$2 == name { print }' SHA256SUMS |
@@ -46,8 +54,8 @@ use the GitHub CLI before extracting it.
 
 ```bash
 gh attestation verify "$archive" --repo Unique-Divine/dotfiles \
-  --source-ref "refs/tags/herdr-tmux/v$version" \
-  --signer-workflow Unique-Divine/dotfiles/.github/workflows/herdr-tmux-release.yml
+  --source-ref "refs/tags/herdr-jiyuu/v$version" \
+  --signer-workflow Unique-Divine/dotfiles/.github/workflows/herdr-jiyuu-release.yml
 ```
 
 Extract and install the executable after verification succeeds.
@@ -55,9 +63,9 @@ Extract and install the executable after verification succeeds.
 ```bash
 tar -xzf "$archive"
 mkdir -p "$HOME/.local/bin"
-install -m 755 herdr-tmux "$HOME/.local/bin/herdr-tmux"
-"$HOME/.local/bin/herdr-tmux" --version
-"$HOME/.local/bin/herdr-tmux" plugin register
+install -m 755 herdr-jiyuu "$HOME/.local/bin/herdr-jiyuu"
+"$HOME/.local/bin/herdr-jiyuu" --version
+"$HOME/.local/bin/herdr-jiyuu" plugin register
 ```
 
 The archive and registration command require no Rust toolchain. Add
@@ -70,7 +78,7 @@ With Rust and Cargo installed, Herdr can build and register the source plugin
 at a pinned release tag.
 
 ```bash
-herdr plugin install Unique-Divine/dotfiles/herdr-tmux --ref herdr-tmux/v0.3.0
+herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.0
 ```
 
 ### Build from crates.io
@@ -78,22 +86,34 @@ herdr plugin install Unique-Divine/dotfiles/herdr-tmux --ref herdr-tmux/v0.3.0
 When the version is available on crates.io, use Cargo to build the executable.
 
 ```bash
-cargo install herdr-tmux --version 0.3.0 --locked
-herdr-tmux plugin register
+cargo install herdr-jiyuu --version 0.4.0 --locked
+herdr-jiyuu plugin register
 ```
 
 ### Switch or Refresh Registration
 
-Command `herdr-tmux plugin register` writes a manifest pointing to the
-installed executable under `$XDG_DATA_HOME/herdr-tmux/plugin`, which defaults
-to `~/.local/share/herdr-tmux/plugin`. Run the command again after updating a
+Command `herdr-jiyuu plugin register` writes a manifest pointing to the
+installed executable under `$XDG_DATA_HOME/herdr-jiyuu/plugin`, which defaults
+to `~/.local/share/herdr-jiyuu/plugin`. Run the command again after updating a
 prebuilt or Cargo-installed binary. Direct CLI commands also work without
 registration.
 
 Use `herdr plugin list --json` to inspect the registration before changing
 routes. Remove the GitHub-source installation with
-`herdr plugin uninstall unique-divine.herdr-tmux`, or remove a local
-registration with `herdr plugin unlink unique-divine.herdr-tmux`.
+`herdr plugin uninstall unique-divine.herdr-jiyuu`, or remove a local
+registration with `herdr plugin unlink unique-divine.herdr-jiyuu`.
+
+### Upgrade from herdr-tmux
+
+This plugin was named `herdr-tmux` through version 0.3.1. Herdr treats the new
+name as a different plugin, so remove the old one and update your key bindings.
+
+1. Install `herdr-jiyuu` and run `herdr-jiyuu plugin register`.
+2. In Herdr's `config.toml`, change `unique-divine.herdr-tmux` to
+   `unique-divine.herdr-jiyuu` in each binding. Action names are the same.
+3. Run `herdr server reload-config`.
+4. Remove the old plugin with `herdr plugin unlink unique-divine.herdr-tmux`. If
+   Herdr installed it from GitHub, use `herdr plugin uninstall` instead.
 
 ### Local Development
 
@@ -102,7 +122,7 @@ just plugin-link
 ```
 
 This builds the release binary and links the source directory. Run the recipe
-from `herdr-tmux`. Herdr's `plugin link` command does not build source itself.
+from `herdr-jiyuu`. Herdr's `plugin link` command does not build source itself.
 After editing Rust code, run `just build`. After editing the manifest, run
 `just plugin-link` again.
 
@@ -111,18 +131,18 @@ After editing Rust code, run `just build`. After editing the manifest, run
 Run these commands from a Herdr custom key binding or a Herdr-managed pane:
 
 ```bash
-herdr-tmux layout even-vertical
-herdr-tmux layout even-horizontal
-herdr-tmux focus-pane
-herdr-tmux focus-agent
-herdr-tmux edit-tabs
+herdr-jiyuu layout even-vertical
+herdr-jiyuu layout even-horizontal
+herdr-jiyuu focus-pane
+herdr-jiyuu focus-agent
+herdr-jiyuu edit-tabs
 ```
 
 `even-vertical` stacks panes top-to-bottom. `even-horizontal` spreads panes
 left-to-right. Both commands unzoom the active tab, preserve its focused pane,
 and restore the original layout if a recoverable mutation fails.
 
-Command `herdr-tmux focus-pane` lists panes in the active tab from top to bottom,
+Command `herdr-jiyuu focus-pane` lists panes in the active tab from top to bottom,
 then left to right, including shell terminals. Its table shows a quick-jump
 badge, focused-pane marker, harness, status, pane ID, and title. Pane IDs are
 location labels; digits `0` through `9` select the first ten matching rows.
@@ -134,7 +154,7 @@ once per second. A one-pane tab and selecting the active pane are successful
 no-ops. Before changing focus, it validates the selected pane's tab and
 terminal identity.
 
-Command `herdr-tmux focus-agent` lists every live agent in the session.
+Command `herdr-jiyuu focus-agent` lists every live agent in the session.
 The columns are Agent, Harness, Status, Tab, and Title. Agent shows the jump
 number and an asterisk for the focused agent; Harness shows its detected kind.
 Titles fit the popup width and end with an ellipsis when truncated.
@@ -143,14 +163,14 @@ The tab position follows `keys.switch_tab`. Range `0..8` renders `t0` through
 blocked agents in list order get jump numbers `0` through `9`. Press a
 number to focus that agent, including across workspaces or tabs. Use `j`/`k`
 or the arrow keys and Enter to focus any row, including working and unknown
-agents. The table scrolls to keep the highlighted row visible. Escape closes
+agents. The table scrolls to keep the highlighted row visible. `:q` closes
 the picker. Before focusing, the picker confirms the selected agent still
 occupies its pane.
 
 Press `/` to search the title, harness, status, or tab label. Matching ignores
 case and includes title text beyond the popup width. While editing a query,
-digits are text. Enter or Escape returns to navigation; Escape in navigation
-closes the picker. Digit assignments follow the matching rows and are
+digits are text. Enter or Tab returns to navigation, and `:q` closes the
+picker from there. Digit assignments follow the matching rows and are
 independent of scroll position.
 
 Both popup pickers request 116 columns by 42 rows. Herdr clamps that size to
@@ -186,7 +206,7 @@ overrides `--socket-path`, `--tab-id`, and `--pane-id`.
 
 The `reorder-tabs` plugin action opens **Tabs · Neovim**. The buffer groups
 tabs by workspace and shows each tab's pane count and agent status. Run
-`herdr-tmux edit-tabs` to open the editor directly in a pane.
+`herdr-jiyuu edit-tabs` to open the editor directly in a pane.
 
 Press Enter on a tab to show or hide its panes. Agents have a filled dot and
 a bold name. Terminals have a hollow dot and dimmed text.
@@ -219,31 +239,31 @@ Add these commands to Herdr's `config.toml`, then reload the configuration:
 [[keys.command]]
 key = "prefix+="
 type = "plugin_action"
-command = "unique-divine.herdr-tmux.even-vertical"
+command = "unique-divine.herdr-jiyuu.even-vertical"
 description = "even vertical pane layout"
 
 [[keys.command]]
 key = "prefix+_"
 type = "plugin_action"
-command = "unique-divine.herdr-tmux.even-horizontal"
+command = "unique-divine.herdr-jiyuu.even-horizontal"
 description = "even horizontal pane layout"
 
 [[keys.command]]
 key = "prefix+q"
 type = "plugin_action"
-command = "unique-divine.herdr-tmux.focus-pane"
+command = "unique-divine.herdr-jiyuu.focus-pane"
 description = "select pane by number"
 
 [[keys.command]]
 key = "prefix+a"
 type = "plugin_action"
-command = "unique-divine.herdr-tmux.focus-agent"
+command = "unique-divine.herdr-jiyuu.focus-agent"
 description = "select agent by number"
 
 [[keys.command]]
 key = "prefix+t"
 type = "plugin_action"
-command = "unique-divine.herdr-tmux.reorder-tabs"
+command = "unique-divine.herdr-jiyuu.reorder-tabs"
 description = "reorder tabs"
 ```
 
