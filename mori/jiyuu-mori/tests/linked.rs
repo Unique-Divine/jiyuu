@@ -2849,6 +2849,19 @@ fn trace_path_predecessors_match_native_on_ties_cycles_and_pages() {
 
 #[test]
 fn index_through_worker_reexec_matches_c() {
+    struct QueryDaemon<'a>(&'a Path, &'a Scratch);
+
+    impl Drop for QueryDaemon<'_> {
+        fn drop(&mut self) {
+            let stop =
+                command_in(self.0, self.1).args(["daemon", "stop"]).output();
+            if !std::thread::panicking() {
+                let stop = stop.expect("stop query daemon");
+                assert!(stop.status.success(), "{stop:?}");
+            }
+        }
+    }
+
     let fixture = Fixture::new(false);
     let project = fixture.project();
     let repo = fixture.0.to_string_lossy().into_owned();
@@ -2858,6 +2871,13 @@ fn index_through_worker_reexec_matches_c() {
         let scratch = Scratch::new(side);
         let index = index_fixture(bin, &scratch, &repo);
         let counts = (index["nodes"].as_u64(), index["edges"].as_u64());
+
+        // Keep the cold worker re-exec above. Reuse one private daemon per
+        // binary for the 19 reads instead of bootstrapping each CLI call.
+        let _daemon = QueryDaemon(bin, &scratch);
+        let start = run_in(bin, &scratch, &["daemon", "start"]);
+        assert!(start.status.success(), "{start:?}");
+
         // Raw CLI JSON reaches the daemon as bytes. Building these requests
         // as serde values would normalize negative zero and duplicate keys.
         let schema_negative_zero =
