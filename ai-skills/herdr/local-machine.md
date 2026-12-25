@@ -129,10 +129,10 @@ on `PATH`. Keep `herdr.exe` with its bundled ConPTY files. See the [Herdr UD rel
 
 - Press `Ctrl+b`, then uppercase `T`, to rename the active tab. From a shell,
   use `herdr tab rename` with its stable tab ID.
-- When the managed `herdr-tmux` plugin's tab editor is installed and bound,
-  press `Ctrl+b`, then lowercase `t`, to open the workspace's tab order in
-  Neovim. Move entries with `J` and `K`. Use `:w` to apply the order or
-  `:wq` to apply it and close the editor.
+- When the managed `herdr-jiyuu` plugin is installed and bound, press `Ctrl+b`,
+  then lowercase `t`, to edit every tab and pane as text in Neovim. Press Enter
+  on a tab to show its panes. Move entries with `J` and `K`, or `dd` and `p`.
+  Deleting a row closes it, after a prompt. Use `:w` to apply the changes.
 - For automation, use the `tab.move` API with a stable tab ID and a zero-based
   destination index. Use `herdr pane move` to move a pane between tabs.
 - The fork's `goto_agents` binding opens the agent navigator. Read its binding
