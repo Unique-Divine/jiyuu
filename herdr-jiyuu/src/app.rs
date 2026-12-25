@@ -1,4 +1,4 @@
-//! Internal implementation for the `herdr-tmux` command-line application.
+//! Internal implementation for the `herdr-jiyuu` command-line application.
 
 use std::collections::HashMap;
 use std::env;
@@ -336,7 +336,7 @@ impl SessionLock {
             Sha256::digest(socket_path.as_os_str().as_encoded_bytes())
         );
         let path =
-            env::temp_dir().join(format!("herdr-tmux-{}.lock", &digest[..16]));
+            env::temp_dir().join(format!("herdr-jiyuu-{}.lock", &digest[..16]));
         let file = OpenOptions::new()
             .create(true)
             .write(true)
@@ -385,7 +385,7 @@ impl Client {
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let request = json!({"id": format!("herdr-tmux-{}-{id}", std::process::id()), "method": method, "params": params});
+        let request = json!({"id": format!("herdr-jiyuu-{}-{id}", std::process::id()), "method": method, "params": params});
         serde_json::to_writer(&mut stream, &request)?;
         stream.write_all(b"\n")?;
         stream.flush()?;
@@ -1310,7 +1310,7 @@ fn stage_panes(
         }
         match stage {
             None => {
-                let result = client.move_pane(pane_id, json!({"type":"new_tab", "workspace_id":workspace_id, "label":"herdr tmux staging"}))?;
+                let result = client.move_pane(pane_id, json!({"type":"new_tab", "workspace_id":workspace_id, "label":"herdr jiyuu staging"}))?;
                 let tab = result.created_tab.ok_or_else(|| {
                     HerdrError::Protocol(
                         "Herdr did not return the staging tab ID".into(),
@@ -1360,12 +1360,12 @@ pub(crate) fn notify_failure(target: &Target, error: &HerdrError) {
     let client = Client::new(target.socket_path.clone());
     let _ = client.request::<Value>(
         "notification.show",
-        json!({"title":"Herdr tmux command failed", "body":error.to_string()}),
+        json!({"title":"Herdr Jiyuu command failed", "body":error.to_string()}),
     );
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn plugin_context_supplies_popup_origin_without_pane_environment() {
         let env = HashMap::from([
@@ -1477,7 +1477,7 @@ mod tests {
         )
     }
 
-    fn scripted_server(
+    pub(crate) fn scripted_server(
         results: Vec<Value>,
         pane_id: &str,
     ) -> (tempfile::TempDir, Target, mpsc::Receiver<Value>) {
@@ -2467,7 +2467,7 @@ mod tests {
         );
         assert_eq!(
             requests[1]["params"]["destination"],
-            json!({"type":"new_tab", "workspace_id":"w1", "label":"herdr tmux staging"})
+            json!({"type":"new_tab", "workspace_id":"w1", "label":"herdr jiyuu staging"})
         );
         assert_eq!(
             requests[2]["params"]["destination"],

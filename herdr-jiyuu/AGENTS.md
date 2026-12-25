@@ -1,4 +1,4 @@
-# herdr-tmux working guide
+# herdr-jiyuu working guide
 
 Use the versioned GitHub binary for daily use to exercise the prebuilt
 installation route. Keep this directory as the source development checkout.
@@ -6,10 +6,11 @@ Do not switch the live registration unless the user requests it.
 
 ## Registration and bindings
 
-Plugin `unique-divine.herdr-tmux` provides four actions: `even-vertical`,
-`even-horizontal`, `focus-pane`, and `focus-agent`. The managed bindings in
-`../herdr-cfg/config.toml` invoke these plugin action IDs, so they work with
-either a published installation or a local link without changes.
+Plugin `unique-divine.herdr-jiyuu` provides five actions: `even-vertical`,
+`even-horizontal`, `focus-pane`, `focus-agent`, and `reorder-tabs`. Key bindings
+invoke these action IDs, so they work with either a published installation or a
+local link. Bindings written for `unique-divine.herdr-tmux` need the new plugin
+ID. See [Upgrade from herdr-tmux](README.md#upgrade-from-herdr-tmux).
 
 Only one installation can own this plugin ID in a given Herdr configuration.
 Inspect `herdr plugin list --json` before switching. Remove the existing
@@ -30,25 +31,25 @@ To install and build the source plugin instead, remove the existing
 registration and install a pinned tag:
 
 ```sh
-herdr plugin install Unique-Divine/dotfiles/herdr-tmux --ref herdr-tmux/v0.3.0
+herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.0
 ```
 
 Herdr downloads a managed checkout, builds it with locked dependencies, and
 registers its actions. Changes in this development checkout do not affect that
 installation. Update the pinned ref when intentionally adopting another
-release. Release tags use the convention `herdr-tmux/vX.Y.Z`.
+release. Release tags use the convention `herdr-jiyuu/vX.Y.Z`.
 
 ## Use the Local Checkout
 
 After removing the current registration, build and link the local checkout:
 
 ```sh
-cd "$DOTFILES/herdr-tmux"
+cd "$DOTFILES/herdr-jiyuu"
 just plugin-link
 ```
 
 Run recipes from this directory. Recipe `plugin-link` builds the release binary
-at `target/release/herdr-tmux` and links this source directory into Herdr.
+at `target/release/herdr-jiyuu` and links this source directory into Herdr.
 It does not install the standalone CLI into `PATH`. Command `herdr plugin link`
 alone does not build the binary.
 
@@ -58,13 +59,14 @@ installation with the commands above when development testing is finished.
 
 Recipe `just install` separately installs the standalone CLI under
 `~/.local/bin`; the local plugin uses the binary in this checkout instead.
-Command `herdr-tmux plugin register` accepts the prebuilt, Cargo-installed,
+Command `herdr-jiyuu plugin register` accepts the prebuilt, Cargo-installed,
 or locally installed CLI. It refuses to replace a registration belonging to
 another installation.
 
 ## Verification
 
-Use the nearest `justfile`: `just test`, `just lint`, and `just build`.
+Use the nearest `justfile`: `just test`, `just test-editor`, `just lint`, and
+`just build`.
 Before release, run `just release-check` on committed changes. See
 `RELEASING.md` for publication and smoke-check instructions.
 
