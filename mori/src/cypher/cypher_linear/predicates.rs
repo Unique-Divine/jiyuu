@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::ffi::{CString, c_char, c_double};
+use std::mem;
 
 use jiyuu_mori::cypher_scalar::{Scalar, Value, long_from_bytes};
 
@@ -8,7 +9,9 @@ use super::{
     Token, Unsupported, c_string_bytes,
 };
 
-const MAX_DEPTH: usize = 256;
+/// Nested parentheses and NOTs in one WHERE.
+/// `CYPHER_MAX_PARSE_DEPTH` in `cypher.c` is the same limit.
+pub(super) const MAX_DEPTH: usize = 256;
 
 #[derive(Debug)]
 pub(super) enum Expr<'a> {
@@ -157,54 +160,56 @@ impl<'a> Bindings<'a> {
     }
 }
 
+#[derive(Default)]
+struct Group<'a> {
+    or: Vec<Expr<'a>>,
+    xor: Vec<Expr<'a>>,
+    and: Vec<Expr<'a>>,
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn where_expr(&mut self) -> Result<Expr<'a>, ParseError> {
-        self.logic_expr(0, Logic::Or)
-    }
-
-    fn logic_expr(
-        &mut self,
-        depth: usize,
-        logic: Logic,
-    ) -> Result<Expr<'a>, ParseError> {
-        let (keyword, next) = match logic {
-            Logic::Or => ("OR", Some(Logic::Xor)),
-            Logic::Xor => ("XOR", Some(Logic::And)),
-            Logic::And => ("AND", None),
-        };
-        let operand = |parser: &mut Self| match next {
-            Some(next) => parser.logic_expr(depth, next),
-            None => parser.where_atom(depth),
-        };
-        let first = operand(self)?;
-        if !self.keyword(keyword) {
-            return Ok(first);
-        }
-        let mut operands = vec![first];
-        loop {
-            operands.push(operand(self)?);
-            if !self.keyword(keyword) {
-                return Ok(Expr::Chain(logic, operands));
+        // Each parenthesis saves the outer group. A NOT needs only a marker.
+        let mut stack = Vec::new();
+        let mut group = Group::default();
+        'operand: loop {
+            loop {
+                let not = self.keyword("NOT");
+                if !not && !self.consume(b'(') {
+                    break;
+                }
+                if stack.len() == MAX_DEPTH {
+                    return Err(ParseError::Depth);
+                }
+                stack.push((!not).then(|| mem::take(&mut group)));
+            }
+            let mut expr = Expr::Condition(self.condition()?);
+            loop {
+                while matches!(stack.last(), Some(None)) {
+                    stack.pop();
+                    expr = Expr::Not(Box::new(expr));
+                }
+                for (keyword, logic, chain) in [
+                    ("AND", Logic::And, &mut group.and),
+                    ("XOR", Logic::Xor, &mut group.xor),
+                    ("OR", Logic::Or, &mut group.or),
+                ] {
+                    if self.keyword(keyword) {
+                        chain.push(expr);
+                        continue 'operand;
+                    }
+                    if !chain.is_empty() {
+                        chain.push(expr);
+                        expr = Expr::Chain(logic, mem::take(chain));
+                    }
+                }
+                let Some(Some(parent)) = stack.pop() else {
+                    return Ok(expr);
+                };
+                self.symbol(b')')?;
+                group = parent;
             }
         }
-    }
-
-    fn where_atom(&mut self, depth: usize) -> Result<Expr<'a>, ParseError> {
-        if self.keyword("NOT") {
-            if depth == MAX_DEPTH {
-                return Err(ParseError::Depth);
-            }
-            return Ok(Expr::Not(Box::new(self.where_atom(depth + 1)?)));
-        }
-        if self.consume(b'(') {
-            if depth == MAX_DEPTH {
-                return Err(ParseError::Depth);
-            }
-            let expr = self.logic_expr(depth + 1, Logic::Or)?;
-            self.symbol(b')')?;
-            return Ok(expr);
-        }
-        Ok(Expr::Condition(self.condition()?))
     }
 
     fn condition(&mut self) -> Result<Condition<'a>, ParseError> {
@@ -763,9 +768,9 @@ mod tests {
 
     #[test]
     fn where_scans_long_chains_and_bounds_nesting() {
-        // Match the native worker stack for recursion-heavy debug builds.
+        // A request thread of the daemon has this much stack.
         std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(256 * 1024)
             .spawn(|| {
                 let clause = "n.name = 'one' OR ".repeat(4096);
                 assert_rows(
@@ -776,18 +781,25 @@ mod tests {
                     &["one", "five"],
                 );
                 for depth in [MAX_DEPTH, MAX_DEPTH + 1] {
-                    for (open, close) in [("(", ")"), ("NOT ", "")] {
+                    for (open, close) in [
+                        ("(", ")"),
+                        ("NOT ", ""),
+                        ("(n.name = 'none' OR n.name = 'none' XOR n.name = 'one' AND ", ")"),
+                    ] {
                         let source = format!(
                             "MATCH (n) WHERE {}n.name = 'one'{} RETURN n.name",
                             open.repeat(depth),
                             close.repeat(depth),
                         );
                         if depth == MAX_DEPTH {
-                            assert!(classify(&source).is_ok());
+                            assert_rows(&fixture(), &source, &["one"]);
                         } else {
                             assert_eq!(
-                                classify(&source).unwrap_err(),
-                                ParseError::Depth
+                                classify(&source)
+                                    .unwrap_err()
+                                    .diagnostic()
+                                    .as_deref(),
+                                Some("expression nested deeper than 256 levels")
                             );
                         }
                     }

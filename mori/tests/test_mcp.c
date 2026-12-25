@@ -1379,6 +1379,12 @@ TEST(mcp_discovery_defaults_match_runtime_contract) {
     ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(scope, "default")), "impact");
     yyjson_doc_free(doc);
 
+    /* Values the handlers accept are in the published enums. */
+    ASSERT_NOT_NULL(strstr(detect_schema, "[\"files\",\"symbols\",\"impact\",\"tests\"]"));
+    const char *adr_schema = cbm_mcp_tool_input_schema("manage_adr");
+    ASSERT_NOT_NULL(adr_schema);
+    ASSERT_NOT_NULL(strstr(adr_schema, "\"update\",\"store\",\"set_sections\""));
+
     /* search_graph's omitted values and the newly-declared defaults must be
      * behaviorally identical. */
     cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);

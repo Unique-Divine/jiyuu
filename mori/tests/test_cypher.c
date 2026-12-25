@@ -5748,6 +5748,51 @@ TEST(cypher_long_and_chain_evaluates) {
     PASS();
 }
 
+/* Parentheses and NOTs at the parse-depth cap still answer on the worker stack,
+ * and one more level is an error that names the cap. The cap is even, so the
+ * NOT form at the cap selects the same row as the parenthesized one. */
+static int nesting_cap_check(void *arg) {
+    (void)arg;
+    enum { CAP = 256 };
+    static const char *const forms[][2] = {{"(", ")"}, {"NOT ", ""}};
+    cbm_store_t *s = setup_cypher_store();
+    for (int f = 0; f < 2; f++) {
+        for (int depth = CAP; depth <= CAP + 1; depth++) {
+            char query[4 * (CAP + 1) + 128] = "MATCH (f:Function) WHERE ";
+            for (int i = 0; i < depth; i++) {
+                strcat(query, forms[f][0]);
+            }
+            strcat(query, "f.name = \"LogError\"");
+            for (int i = 0; i < depth; i++) {
+                strcat(query, forms[f][1]);
+            }
+            strcat(query, " RETURN f.name");
+            cbm_cypher_result_t r = {0};
+            int rc = cbm_cypher_execute(s, query, "test", 0, &r);
+            if (depth == CAP) {
+                ASSERT_EQ(rc, 0);
+                ASSERT_EQ(r.row_count, 1);
+                ASSERT_STR_EQ(r.rows[0][0], "LogError");
+            } else {
+                ASSERT(rc != 0);
+                ASSERT_NOT_NULL(r.error);
+                ASSERT_NOT_NULL(strstr(r.error, "nested deeper than 256 levels"));
+            }
+            cbm_cypher_result_free(&r);
+        }
+    }
+    cbm_store_close(s);
+    return 0;
+}
+
+TEST(cypher_nesting_cap_fits_worker_stack) {
+    int rc = run_on_worker_stack(nesting_cap_check, NULL);
+    if (rc != 0) {
+        return rc;
+    }
+    PASS();
+}
+
 static int cmp_cstr(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
@@ -6747,6 +6792,7 @@ SUITE(cypher) {
     RUN_TEST(cypher_single_hop_seeds_from_selective_far_node);
     RUN_TEST(cypher_exec_max_rows_above_ceiling_is_clamped);
     /* Long operator chains and many UNION branches */
+    RUN_TEST(cypher_nesting_cap_fits_worker_stack);
     RUN_TEST(cypher_long_or_chain_evaluates);
     RUN_TEST(cypher_long_and_chain_evaluates);
     RUN_TEST(cypher_mixed_chain_matches_nested_form);

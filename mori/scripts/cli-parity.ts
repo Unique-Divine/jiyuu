@@ -171,6 +171,14 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+// The C reference leaves two values that its handlers accept out of the enums
+// in its tool list: detect_changes scope "symbols", manage_adr mode "store".
+export function withAcceptedEnumValues(toolList: string): string {
+  return toolList
+    .replace(/("files",)(\s+)("impact",\s+"tests"\s+\])/, '$1$2"symbols",$2$3')
+    .replace(/("update",)(\s+)("set_sections",)/, '$1$2"store",$2$3')
+}
+
 export function normalize(text: string, ctx: NormalizeContext): string {
   let out = text
   // Longest first: the side root sits inside the scratch dir.
@@ -1998,11 +2006,13 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         }
         // The C reference still names the retired install_hooks key, in
         // `config list` and in the known keys of an unknown-key error.
-        const text = inv.args[0] === "config" && side.label === "c"
-          ? formatResult(raw)
+        let text = formatResult(raw)
+        if (inv.args[0] === "config" && side.label === "c") {
+          text = text
             .replace(/^  install_hooks + = .*\n/m, "")
             .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
-          : formatResult(raw)
+        }
+        if (inv.mcp && side.label === "c") text = withAcceptedEnumValues(text)
         const output = inv.rustExpect
           ? []
           : inv.differs?.stdoutOnly
