@@ -11,9 +11,9 @@ is `herdr-jiyuu`, and the plugin ID is `unique-divine.herdr-jiyuu`.
 2. Run `just release-check` from this directory on committed changes. Use
    `cargo package --list --locked` to confirm the package includes the
    plugin manifest, source, license, docs, lockfile, and fixtures.
-3. In the PR, wait for the **CI result** check. The **jiyuu-release-build** job
-   builds native binaries for all four targets, validates their versions,
-   and uploads the assembled bundle for inspection.
+3. In the PR, wait for the **CI result** check. Its **jiyuu-release-build** job
+   builds the Linux targets and checks the version. A full CI run or a release
+   tag also builds the macOS targets and assembles the bundle.
 
 ## Publish to GitHub
 

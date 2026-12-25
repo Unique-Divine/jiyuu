@@ -1,6 +1,14 @@
 -- Drives src/tab_editor.lua in headless Neovim against a stand-in for the
 -- herdr-jiyuu binary. Run with: just test-editor
 local root = vim.fn.getcwd()
+-- An editor that closes by accident must fail the run, not end it early.
+local finished = false
+vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
+    if not finished then
+        io.stderr:write("FAIL Neovim closed before the tests finished\n")
+        os.exit(1)
+    end
+end })
 local dir = vim.fn.tempname()
 vim.fn.mkdir(dir, "p")
 
@@ -227,6 +235,14 @@ test("paste keeps tabs whole and panes inside a tab", function()
     same(ids(), "w1 t1 p1 t2 p3 t3 p4 w2 t4 p2 p5")
     assert(closed("t4") and closed("t1") and not closed("t3"))
 end)
+test("every way to delete an open tab row takes its panes", function()
+    for _, delete in ipairs({ "2dd", "dj", "Vjx", "Vd", "VD" }) do
+        go("t2") keys("<CR>" .. delete) redraw_marks()
+        same(ids(), "w1 t1 p1 t3 p4 w2 t4 p5")
+        keys("u")
+        same(ids(), start)
+    end
+end)
 test("a selected tab row takes its panes when deleted", function()
     go("t1") keys("<CR>") go("t2") keys("<CR>") go("p1") keys("Vjd")
     same(ids(), "w1 t1 t3 p4 w2 t4 p5")
@@ -278,5 +294,6 @@ test("reports a save that stopped partway", function()
     assert(vim.fn.execute("messages"):find("Moved 1 of 2"))
     assert(vim.bo.modified, ":wq would close over the message")
 end)
+finished = true
 vim.fn.delete(dir, "rf")
 vim.cmd(failures == 0 and "qa!" or "cq!")

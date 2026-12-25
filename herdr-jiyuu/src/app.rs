@@ -1365,7 +1365,7 @@ pub(crate) fn notify_failure(target: &Target, error: &HerdrError) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn plugin_context_supplies_popup_origin_without_pane_environment() {
         let env = HashMap::from([
@@ -1477,7 +1477,7 @@ mod tests {
         )
     }
 
-    fn scripted_server(
+    pub(crate) fn scripted_server(
         results: Vec<Value>,
         pane_id: &str,
     ) -> (tempfile::TempDir, Target, mpsc::Receiver<Value>) {

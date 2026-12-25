@@ -383,9 +383,15 @@ fn save(
             "{tabs}Moved {} of {moves} panes and closed {} of {closes}, then stopped: {error}",
             queue.moved, queue.closed
         );
-        if let Err(error) = queue.release_all() {
-            message +=
-                &format!(". A temporary pane could not be closed: {error}");
+        // Closing one here could close its tab, its workspace, and any linked
+        // worktree workspaces, because the pane it stood in for never arrived.
+        if !queue.holders.is_empty() {
+            let panes: Vec<_> =
+                queue.holders.values().map(String::as_str).collect();
+            message += &format!(
+                ". Temporary panes left open: {}. Close them when you no longer need them",
+                panes.join(", ")
+            );
         }
         message
     });
@@ -703,14 +709,22 @@ impl Queue<'_> {
     fn run(&mut self, step: &Step) -> Result<(), HerdrError> {
         match step {
             Step::Hold { tab, near } => {
-                let response: SplitResponse = self.client.request(
-                    "pane.split",
-                    json!({
-                        "target_pane_id": self.pane(near),
-                        "direction": "down",
-                        "focus": false,
-                    }),
-                )?;
+                let response: SplitResponse = self
+                    .client
+                    .request(
+                        "pane.split",
+                        json!({
+                            "target_pane_id": self.pane(near),
+                            "direction": "down",
+                            "focus": false,
+                        }),
+                    )
+                    .map_err(|error| {
+                        HerdrError::Protocol(format!(
+                            "{error}. A temporary pane may have been left open beside pane {}",
+                            self.pane(near)
+                        ))
+                    })?;
                 self.holders.insert(tab.clone(), response.pane.pane_id);
             }
             Step::Move { pane, to } => {
@@ -755,11 +769,6 @@ impl Queue<'_> {
             self.holders.remove(tab);
         }
         Ok(())
-    }
-
-    fn release_all(&mut self) -> Result<(), HerdrError> {
-        let tabs: Vec<_> = self.holders.keys().cloned().collect();
-        tabs.iter().try_for_each(|tab| self.release(tab))
     }
 }
 
@@ -985,8 +994,10 @@ fn apply_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::scripted_server;
     use std::fs;
     use std::os::unix::fs::symlink;
+    use std::time::Duration;
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|id| (*id).to_owned()).collect()
@@ -1262,5 +1273,75 @@ mod tests {
                 [order(sent)]
             );
         }
+    }
+
+    /// Trade the only panes of two workspaces and close pane `c`, while Herdr
+    /// answers the second move with `moved`.
+    fn trade(moved: bool) -> (SaveReport, Vec<String>) {
+        let tabs = [("w1", "t1", "a"), ("w2", "t2", "b"), ("w2", "t3", "c")];
+        let snapshot = json!({"snapshot": {
+            "workspaces": [
+                {"workspace_id": "w1", "label": ""},
+                {"workspace_id": "w2", "label": ""},
+            ],
+            "tabs": tabs.map(|(workspace, tab, _)| json!({
+                "tab_id": tab, "workspace_id": workspace, "label": "",
+                "focused": false, "pane_count": 1, "agent_status": "unknown",
+            })),
+            "panes": tabs.map(|(workspace, tab, pane)| json!({
+                "pane_id": pane, "tab_id": tab, "workspace_id": workspace,
+            })),
+            "agents": [], "layouts": [],
+        }});
+        let edit = serde_json::from_value(json!({
+            "original": [
+                {"workspace_id": "w1", "tabs": [{"tab_id": "t1", "pane_ids": ["a"]}]},
+                {"workspace_id": "w2", "tabs": [
+                    {"tab_id": "t2", "pane_ids": ["b"]},
+                    {"tab_id": "t3", "pane_ids": ["c"]},
+                ]},
+            ],
+            "desired": [
+                {"workspace_id": "w1", "tabs": [{"tab_id": "t1", "pane_ids": ["b"]}]},
+                {"workspace_id": "w2", "tabs": [{"tab_id": "t2", "pane_ids": ["a"]}]},
+            ],
+        }))
+        .unwrap();
+        let (_directory, target, requests) = scripted_server(
+            vec![
+                snapshot,
+                json!({"pane": {"pane_id": "temporary"}}),
+                json!({"move_result": {"changed": true}}),
+                json!({"move_result": {"changed": moved}}),
+                json!({}),
+                json!({}),
+            ],
+            "a",
+        );
+        let report = save(&Client::new(target.socket_path), &edit, "a").unwrap();
+        let closed = std::iter::from_fn(|| {
+            requests.recv_timeout(Duration::from_millis(100)).ok()
+        })
+        .filter(|request| request["method"] == "pane.close")
+        .map(|request| request["params"]["pane_id"].as_str().unwrap().into())
+        .collect();
+        (report, closed)
+    }
+
+    #[test]
+    fn a_failed_trade_closes_nothing_and_names_its_temporary_pane() {
+        let (report, closed) = trade(false);
+        assert!(closed.is_empty(), "{closed:?}");
+        assert_eq!((report.moved, report.closed), (1, 0));
+        let error = report.error.unwrap();
+        assert!(error.contains("left open: temporary"), "{error}");
+    }
+
+    #[test]
+    fn a_finished_trade_closes_its_temporary_pane_then_the_chosen_one() {
+        let (report, closed) = trade(true);
+        assert_eq!(closed, ["temporary", "c"]);
+        assert_eq!((report.moved, report.closed), (2, 1));
+        assert!(report.error.is_none());
     }
 }

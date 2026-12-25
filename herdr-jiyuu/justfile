@@ -20,6 +20,6 @@ plugin-link: build
     herdr plugin link "{{justfile_directory()}}"
 
 # Check the crate and verify the publishable package without publishing.
-release-check: test lint
+release-check: test test-editor lint
     cargo package --locked
     cargo publish --dry-run --locked

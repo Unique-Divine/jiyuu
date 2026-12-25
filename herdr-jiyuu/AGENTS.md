@@ -7,9 +7,10 @@ Do not switch the live registration unless the user requests it.
 ## Registration and bindings
 
 Plugin `unique-divine.herdr-jiyuu` provides five actions: `even-vertical`,
-`even-horizontal`, `focus-pane`, `focus-agent`, and `reorder-tabs`. The managed bindings in
-`../herdr-cfg/config.toml` invoke these plugin action IDs, so they work with
-either a published installation or a local link without changes.
+`even-horizontal`, `focus-pane`, `focus-agent`, and `reorder-tabs`. Key bindings
+invoke these action IDs, so they work with either a published installation or a
+local link. Bindings written for `unique-divine.herdr-tmux` need the new plugin
+ID. See [Upgrade from herdr-tmux](README.md#upgrade-from-herdr-tmux).
 
 Only one installation can own this plugin ID in a given Herdr configuration.
 Inspect `herdr plugin list --json` before switching. Remove the existing
@@ -64,7 +65,8 @@ another installation.
 
 ## Verification
 
-Use the nearest `justfile`: `just test`, `just lint`, and `just build`.
+Use the nearest `justfile`: `just test`, `just test-editor`, `just lint`, and
+`just build`.
 Before release, run `just release-check` on committed changes. See
 `RELEASING.md` for publication and smoke-check instructions.
 

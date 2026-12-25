@@ -344,11 +344,7 @@ show({})
 -- Ask with each pane's state as it is now, not as it was when the list loaded.
 local function confirm_close(ids)
     local lines = { "Close " .. quantity(#ids, "pane") .. "? This ends what is running there." }
-    for index, pane in ipairs(herdr(vim.list_extend({ "pane-status" }, ids))) do
-        if index > 12 then
-            lines[#lines + 1] = "  … and " .. (#ids - 12) .. " more"
-            break
-        end
+    for _, pane in ipairs(herdr(vim.list_extend({ "pane-status" }, ids))) do
         lines[#lines + 1] = "  " .. describe(pane) .. (pane.running and "  (running: " .. clean(pane.running) .. ")" or "")
     end
     return vim.fn.confirm(table.concat(lines, "\n"), "&Yes\n&No", 2, "Question") == 1
@@ -530,31 +526,26 @@ local function edit_rows(run)
     show_pending()
 end
 
--- Deleting a tab's row always takes its panes along, even when they are showing.
+-- Deletes work on whole rows, and a tab's row always takes its panes along.
 -- Otherwise they would join the tab above.
-vim.keymap.set("n", "dd", function()
-    local count, register, line = vim.v.count1, vim.v.register, vim.fn.line(".")
-    edit_rows(function()
-        if count == 1 and kind_at(line) == "tab" then
-            vim.cmd(line .. "," .. tab_end(line) .. "delete " .. register)
-        else
-            vim.cmd("normal! " .. count .. '"' .. register .. "dd")
-        end
-    end)
-end, { buffer = buffer })
-vim.keymap.set("x", "d", function()
-    local register = vim.v.register
-    local first, last = vim.fn.line("v"), vim.fn.line(".")
-    first, last = math.min(first, last), math.max(first, last)
+local delete_register
+function _G.herdr_delete()
+    local first, last = vim.fn.line("'["), vim.fn.line("']")
     local tab = tab_start(last)
     if tab and tab >= first then
         last = tab_end(tab)
     end
-    vim.cmd.normal({ args = { vim.keycode("<Esc>") }, bang = true })
     edit_rows(function()
-        vim.cmd(first .. "," .. last .. "delete " .. register)
+        vim.cmd(first .. "," .. last .. "delete " .. delete_register)
     end)
-end, { buffer = buffer })
+end
+for keys, modes in pairs({ d = { "n", "x" }, dd = "n", D = "x", x = "x", X = "x" }) do
+    vim.keymap.set(modes, keys, function()
+        delete_register = vim.v.register
+        vim.o.operatorfunc = "v:lua.herdr_delete"
+        return keys == "dd" and "g@_" or "g@"
+    end, { buffer = buffer, expr = true })
+end
 
 -- Paste whole tabs between tabs, never into the middle of one, and panes into a
 -- tab, never straight under a heading.
