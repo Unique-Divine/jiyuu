@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::ffi::OsStr;
 use std::io;
@@ -27,6 +27,46 @@ struct Tab {
     agent_count: usize,
     #[serde(default)]
     status_icon: String,
+    #[serde(default)]
+    panes: Vec<EditorPane>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EditorPane {
+    pane_id: String,
+    kind: String,
+    title: String,
+    status: String,
+    status_icon: String,
+}
+
+#[derive(Deserialize)]
+struct SnapshotPane {
+    pane_id: String,
+    tab_id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    display_agent: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    terminal_title_stripped: Option<String>,
+    #[serde(default)]
+    foreground_cwd: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    agent_status: String,
+}
+
+#[derive(Deserialize)]
+struct Layout {
+    tab_id: String,
+    zoomed: bool,
+    focused_pane_id: String,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +84,10 @@ struct Snapshot {
     workspaces: Vec<Workspace>,
     tabs: Vec<Tab>,
     agents: Vec<AgentLocation>,
+    #[serde(default)]
+    panes: Vec<SnapshotPane>,
+    #[serde(default)]
+    layouts: Vec<Layout>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +114,50 @@ struct WorkspaceOrder {
     tab_ids: Vec<String>,
 }
 
+/// What the editor sends: every workspace, tab and pane, in buffer order.
+#[derive(Deserialize)]
+struct EditedWorkspace {
+    workspace_id: String,
+    tabs: Vec<EditedTab>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct EditedTab {
+    tab_id: String,
+    pane_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct EditorSave {
+    original: Vec<EditedWorkspace>,
+    desired: Vec<EditedWorkspace>,
+}
+
+/// Printed once a save has changed anything, even when a later step failed.
+#[derive(Serialize)]
+struct SaveReport {
+    moved: usize,
+    error: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Open a temporary pane beside `near`, so moving `near` out leaves `tab`
+    /// open for a pane that arrives later.
+    Hold {
+        tab: String,
+        near: String,
+    },
+    Move {
+        pane: String,
+        to: String,
+    },
+    /// Close the temporary pane in `tab`.
+    Release {
+        tab: String,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 struct WorkspaceEdit {
     original: Vec<WorkspaceOrder>,
@@ -80,6 +168,8 @@ struct WorkspaceEdit {
 struct SavedOrder {
     order: Vec<WorkspaceOrder>,
     tab_id_changes: BTreeMap<String, String>,
+    #[serde(default)]
+    pane_id_changes: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +182,7 @@ pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
     let executable = env::current_exe()?;
     let base = configured_tab_display_index_base().to_string();
     let nord = editor_uses_nord();
+    let machine = if has_saved_machines() { "Local" } else { "" };
     let launch = |nvim: PathBuf| {
         Command::new(nvim)
             .args(["-u", "NONE", "-i", "NONE", "-n"])
@@ -102,6 +193,7 @@ pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
             .env("HERDR_TMUX_TAB", &target.tab_id)
             .env("HERDR_TMUX_PANE", &target.pane_id)
             .env("HERDR_TMUX_TAB_BASE", &base)
+            .env("HERDR_TMUX_MACHINE", machine)
             .env("HERDR_TMUX_NORD", if nord { "1" } else { "0" })
             .exec()
     };
@@ -129,6 +221,19 @@ pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
     Err(HerdrError::Target(format!(
         "could not start nvim for the tab editor: {error}"
     )))
+}
+
+/// The native menus name the machine only when others are saved.
+fn has_saved_machines() -> bool {
+    let herdr = env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".into());
+    Command::new(herdr)
+        .args(["machine", "list", "--json"])
+        .output()
+        .ok()
+        .and_then(|output| {
+            serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).ok()
+        })
+        .is_some_and(|machines| !machines.is_empty())
 }
 
 fn path_uses_mise(path: &OsStr, mise: &Path) -> bool {
@@ -183,19 +288,375 @@ pub(crate) fn tab_order(target: &Target, apply: bool) -> Result<(), HerdrError> 
         )?;
         return Ok(());
     }
-    let edit: WorkspaceEdit = serde_json::from_reader(io::stdin().lock())?;
-    let saved = match client.request("tab.reorder", serde_json::to_value(&edit)?)
-    {
+    let edit: EditorSave = serde_json::from_reader(io::stdin().lock())?;
+    let report = save(&client, &edit)?;
+    serde_json::to_writer(io::stdout().lock(), &report)?;
+    Ok(())
+}
+
+/// Apply an edit. An error means nothing moved. A report with an error means
+/// some changes were made before a step failed.
+fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
+    let snapshot = read_snapshot(client)?;
+    let zoomed: HashMap<_, _> = snapshot
+        .layouts
+        .iter()
+        .filter(|layout| layout.zoomed)
+        .map(|layout| (layout.tab_id.clone(), layout.focused_pane_id.clone()))
+        .collect();
+    let current: Vec<_> = editor_workspaces(snapshot)
+        .into_iter()
+        .map(|workspace| EditedWorkspace {
+            workspace_id: workspace.workspace_id,
+            tabs: workspace
+                .tabs
+                .into_iter()
+                .map(|tab| EditedTab {
+                    tab_id: tab.tab_id,
+                    pane_ids: tab
+                        .panes
+                        .into_iter()
+                        .map(|pane| pane.pane_id)
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    if !same_contents(&current, &edit.original) {
+        return Err(HerdrError::SnapshotChanged(
+            "Tabs or panes changed since this list was loaded. Reopen the editor. Nothing was moved.".into(),
+        ));
+    }
+    validate(&edit.original, &edit.desired)?;
+
+    let before = all_tabs(&edit.original);
+    let after = all_tabs(&edit.desired);
+    let steps = plan_moves(&before, &after);
+
+    // Tabs go first. This one request is atomic, and it fills each workspace
+    // before pane moves can close a tab that was the last one there.
+    let original = tab_orders(&edit.original);
+    let desired = tab_orders(&edit.desired);
+    let saved = if original == desired {
+        None
+    } else {
+        Some(reorder_tabs(client, WorkspaceEdit { original, desired })?)
+    };
+    let mut queue = Queue {
+        client,
+        tab_ids: BTreeMap::new(),
+        pane_ids: BTreeMap::new(),
+        holders: BTreeMap::new(),
+        moved: 0,
+    };
+    let reordered = saved.is_some();
+    if let Some(saved) = saved {
+        queue.tab_ids = saved.tab_id_changes;
+        queue.pane_ids = saved.pane_id_changes;
+    }
+    let result = queue
+        .unzoom(&before, &steps, &zoomed)
+        .and_then(|()| steps.iter().try_for_each(|step| queue.run(step)));
+    let error = result.err().map(|error| {
+        let total = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Move { .. }))
+            .count();
+        let tabs = if reordered {
+            "Tabs were reordered. "
+        } else {
+            ""
+        };
+        let mut message = format!(
+            "{tabs}Moved {} of {total} panes, then stopped: {error}",
+            queue.moved
+        );
+        if let Err(error) = queue.release_all() {
+            message +=
+                &format!(". A temporary pane could not be closed: {error}");
+        }
+        message
+    });
+    Ok(SaveReport {
+        moved: queue.moved,
+        error,
+    })
+}
+
+fn all_tabs(workspaces: &[EditedWorkspace]) -> Vec<EditedTab> {
+    workspaces
+        .iter()
+        .flat_map(|workspace| workspace.tabs.iter().cloned())
+        .collect()
+}
+
+fn tab_orders(workspaces: &[EditedWorkspace]) -> Vec<WorkspaceOrder> {
+    workspaces
+        .iter()
+        .map(|workspace| WorkspaceOrder {
+            workspace_id: workspace.workspace_id.clone(),
+            tab_ids: workspace
+                .tabs
+                .iter()
+                .map(|tab| tab.tab_id.clone())
+                .collect(),
+        })
+        .collect()
+}
+
+/// Tab order matters. The order of panes within a tab does not.
+fn same_contents(a: &[EditedWorkspace], b: &[EditedWorkspace]) -> bool {
+    let panes = |workspaces: &[EditedWorkspace]| -> Vec<BTreeSet<String>> {
+        all_tabs(workspaces)
+            .into_iter()
+            .map(|tab| tab.pane_ids.into_iter().collect())
+            .collect()
+    };
+    tab_orders(a) == tab_orders(b) && panes(a) == panes(b)
+}
+
+fn validate(
+    original: &[EditedWorkspace],
+    desired: &[EditedWorkspace],
+) -> Result<(), HerdrError> {
+    let ids = |workspaces: &[EditedWorkspace]| {
+        let mut tabs = vec![];
+        let mut panes = vec![];
+        for tab in all_tabs(workspaces) {
+            tabs.push(tab.tab_id);
+            panes.extend(tab.pane_ids);
+        }
+        tabs.sort();
+        panes.sort();
+        (tabs, panes)
+    };
+    let same_workspaces = original.len() == desired.len()
+        && original
+            .iter()
+            .zip(desired)
+            .all(|(a, b)| a.workspace_id == b.workspace_id);
+    if !same_workspaces || ids(original) != ids(desired) {
+        return Err(HerdrError::Target(
+            "Keep every workspace in order, and each tab and pane exactly once."
+                .into(),
+        ));
+    }
+    if desired.iter().any(|workspace| {
+        workspace.tabs.iter().all(|tab| tab.pane_ids.is_empty())
+    }) {
+        return Err(HerdrError::Target(
+            "Keep at least one pane in each workspace.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Queue the pane moves. Herdr closes a tab when its last pane leaves, so a
+/// tab that still expects a pane must never run out. Each pane moves once.
+fn plan_moves(before: &[EditedTab], after: &[EditedTab]) -> Vec<Step> {
+    let target: HashMap<&str, &str> = after
+        .iter()
+        .flat_map(|tab| {
+            tab.pane_ids
+                .iter()
+                .map(|pane| (pane.as_str(), tab.tab_id.as_str()))
+        })
+        .collect();
+    let stays_open: HashSet<&str> = after
+        .iter()
+        .filter(|tab| !tab.pane_ids.is_empty())
+        .map(|tab| tab.tab_id.as_str())
+        .collect();
+    let mut count: HashMap<&str, usize> = before
+        .iter()
+        .map(|tab| (tab.tab_id.as_str(), tab.pane_ids.len()))
+        .collect();
+    let mut pending: Vec<(&str, &str, &str)> = before
+        .iter()
+        .flat_map(|tab| {
+            tab.pane_ids
+                .iter()
+                .map(|pane| (pane.as_str(), tab.tab_id.as_str()))
+        })
+        .filter_map(|(pane, from)| {
+            let to = *target.get(pane)?;
+            (from != to).then_some((pane, from, to))
+        })
+        .collect();
+    let mut held = HashSet::new();
+    let mut steps = vec![];
+    while !pending.is_empty() {
+        let index = pending
+            .iter()
+            .position(|(_, from, _)| {
+                count[from] > 1 || !stays_open.contains(from)
+            })
+            .unwrap_or_else(|| {
+                // Every tab left is down to one pane and waiting for another.
+                let (pane, from, _) = pending[0];
+                steps.push(Step::Hold {
+                    tab: from.into(),
+                    near: pane.into(),
+                });
+                held.insert(from);
+                *count.get_mut(from).unwrap() += 1;
+                0
+            });
+        let (pane, from, to) = pending.remove(index);
+        steps.push(Step::Move {
+            pane: pane.into(),
+            to: to.into(),
+        });
+        *count.get_mut(from).unwrap() -= 1;
+        *count.get_mut(to).unwrap() += 1;
+        if held.remove(to) {
+            steps.push(Step::Release { tab: to.into() });
+            *count.get_mut(to).unwrap() -= 1;
+        }
+    }
+    steps
+}
+
+struct Queue<'a> {
+    client: &'a Client,
+    /// IDs that changed when a tab crossed workspaces.
+    tab_ids: BTreeMap<String, String>,
+    pane_ids: BTreeMap<String, String>,
+    /// Temporary panes, by the tab they hold open.
+    holders: BTreeMap<String, String>,
+    moved: usize,
+}
+
+impl Queue<'_> {
+    fn tab(&self, id: &str) -> String {
+        self.tab_ids.get(id).map_or(id, String::as_str).to_owned()
+    }
+
+    fn pane(&self, id: &str) -> String {
+        self.pane_ids.get(id).map_or(id, String::as_str).to_owned()
+    }
+
+    /// Herdr leaves panes where they are when either tab is zoomed.
+    fn unzoom(
+        &self,
+        before: &[EditedTab],
+        steps: &[Step],
+        zoomed: &HashMap<String, String>,
+    ) -> Result<(), HerdrError> {
+        let mut tabs = HashSet::new();
+        for step in steps {
+            if let Step::Move { pane, to } = step {
+                tabs.insert(to.as_str());
+                tabs.extend(
+                    before
+                        .iter()
+                        .filter(|tab| tab.pane_ids.contains(pane))
+                        .map(|tab| tab.tab_id.as_str()),
+                );
+            }
+        }
+        for (tab, pane) in zoomed {
+            if tabs.contains(tab.as_str()) {
+                self.client.request::<serde_json::Value>(
+                    "pane.zoom",
+                    json!({"pane_id": self.pane(pane), "mode": "off"}),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, step: &Step) -> Result<(), HerdrError> {
+        match step {
+            Step::Hold { tab, near } => {
+                let response: SplitResponse = self.client.request(
+                    "pane.split",
+                    json!({
+                        "target_pane_id": self.pane(near),
+                        "direction": "down",
+                        "focus": false,
+                    }),
+                )?;
+                self.holders.insert(tab.clone(), response.pane.pane_id);
+            }
+            Step::Move { pane, to } => {
+                let response: MoveResponse = self.client.request(
+                    "pane.move",
+                    json!({
+                        "pane_id": self.pane(pane),
+                        "destination": {
+                            "type": "tab",
+                            "tab_id": self.tab(to),
+                            "split": "right",
+                        },
+                        "focus": false,
+                    }),
+                )?;
+                if !response.move_result.changed {
+                    return Err(HerdrError::SnapshotChanged(format!(
+                        "Herdr did not move pane {pane} ({})",
+                        response.move_result.reason.unwrap_or_default()
+                    )));
+                }
+                self.moved += 1;
+            }
+            Step::Release { tab } => self.release(tab)?,
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, tab: &str) -> Result<(), HerdrError> {
+        if let Some(pane) = self.holders.get(tab) {
+            self.client.request::<serde_json::Value>(
+                "pane.close",
+                json!({ "pane_id": pane }),
+            )?;
+            self.holders.remove(tab);
+        }
+        Ok(())
+    }
+
+    fn release_all(&mut self) -> Result<(), HerdrError> {
+        let tabs: Vec<_> = self.holders.keys().cloned().collect();
+        tabs.iter().try_for_each(|tab| self.release(tab))
+    }
+}
+
+#[derive(Deserialize)]
+struct SplitResponse {
+    pane: CreatedPane,
+}
+
+#[derive(Deserialize)]
+struct CreatedPane {
+    pane_id: String,
+}
+
+#[derive(Deserialize)]
+struct MoveResponse {
+    move_result: MoveResult,
+}
+
+#[derive(Deserialize)]
+struct MoveResult {
+    changed: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn reorder_tabs(
+    client: &Client,
+    edit: WorkspaceEdit,
+) -> Result<SavedOrder, HerdrError> {
+    match client.request("tab.reorder", serde_json::to_value(&edit)?) {
         Err(HerdrError::Api { code, message })
             if code == "invalid_request"
                 && message.contains("unknown variant `tab.reorder`") =>
         {
-            apply_legacy_order(&client, edit)?
+            apply_legacy_order(client, edit)
         }
-        result => result?,
-    };
-    serde_json::to_writer(io::stdout().lock(), &saved)?;
-    Ok(())
+        result => result,
+    }
 }
 
 fn read_snapshot(client: &Client) -> Result<Snapshot, HerdrError> {
@@ -209,9 +670,17 @@ fn editor_workspaces(snapshot: Snapshot) -> Vec<EditorWorkspace> {
     for agent in snapshot.agents {
         *counts.entry(agent.tab_id).or_insert(0) += 1;
     }
+    let mut panes: HashMap<_, Vec<_>> = HashMap::new();
+    for pane in snapshot.panes {
+        panes
+            .entry(pane.tab_id.clone())
+            .or_default()
+            .push(editor_pane(pane));
+    }
     let mut tabs_by_workspace: HashMap<_, Vec<_>> = HashMap::new();
     for mut tab in snapshot.tabs {
         tab.agent_count = counts.remove(&tab.tab_id).unwrap_or_default();
+        tab.panes = panes.remove(&tab.tab_id).unwrap_or_default();
         if tab.agent_count > 0 {
             tab.status_icon =
                 crate::app::agent_status_style(&tab.agent_status).0.into();
@@ -232,6 +701,51 @@ fn editor_workspaces(snapshot: Snapshot) -> Vec<EditorWorkspace> {
             label: workspace.label,
         })
         .collect()
+}
+
+fn editor_pane(pane: SnapshotPane) -> EditorPane {
+    let text = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let agent = text(pane.display_agent).or(text(pane.agent));
+    let cwd =
+        text(pane.foreground_cwd)
+            .or(text(pane.cwd))
+            .map(|cwd| {
+                match env::var("HOME").ok().and_then(|home| {
+                    Path::new(&cwd)
+                        .strip_prefix(home)
+                        .ok()
+                        .map(|rest| Path::new("~").join(rest))
+                }) {
+                    Some(short) => {
+                        short.to_string_lossy().trim_end_matches('/').into()
+                    }
+                    None => cwd,
+                }
+            });
+    let named = text(pane.label).or(text(pane.title));
+    let terminal_title = text(pane.terminal_title_stripped);
+    // A shell's own title is usually user@host:path, so its path reads better.
+    let title = if agent.is_some() {
+        named.or(terminal_title).or(cwd)
+    } else {
+        named.or(cwd).or(terminal_title)
+    };
+    let status_icon = if agent.is_some() {
+        crate::app::agent_status_style(&pane.agent_status).0
+    } else {
+        ""
+    };
+    EditorPane {
+        title: title.unwrap_or_else(|| pane.pane_id.clone()),
+        kind: agent.unwrap_or_else(|| "shell".into()),
+        status: if status_icon.is_empty() {
+            String::new()
+        } else {
+            pane.agent_status
+        },
+        status_icon: status_icon.into(),
+        pane_id: pane.pane_id,
+    }
 }
 
 fn apply_legacy_order(
@@ -282,6 +796,7 @@ fn apply_legacy_order(
     Ok(SavedOrder {
         order: edit.desired,
         tab_id_changes: BTreeMap::new(),
+        pane_id_changes: BTreeMap::new(),
     })
 }
 
@@ -420,5 +935,141 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(moves, 1);
+    }
+
+    fn tabs(contents: &[&[u8]]) -> Vec<EditedTab> {
+        contents
+            .iter()
+            .enumerate()
+            .map(|(tab, panes)| EditedTab {
+                tab_id: format!("t{tab}"),
+                pane_ids: panes.iter().map(|pane| format!("p{pane}")).collect(),
+            })
+            .collect()
+    }
+
+    /// Run a queue the way Herdr would: an emptied tab closes for good.
+    fn simulate(before: &[EditedTab], steps: &[Step]) -> Vec<EditedTab> {
+        let mut open = before.to_vec();
+        for step in steps {
+            match step {
+                Step::Hold { tab, near } => {
+                    let tab =
+                        open.iter_mut().find(|t| t.tab_id == *tab).unwrap();
+                    assert!(tab.pane_ids.contains(near));
+                    tab.pane_ids.push("holder".into());
+                }
+                Step::Move { pane, to } => {
+                    let from = open
+                        .iter()
+                        .position(|t| t.pane_ids.contains(pane))
+                        .unwrap();
+                    open[from].pane_ids.retain(|p| p != pane);
+                    open.iter_mut()
+                        .find(|t| t.tab_id == *to)
+                        .expect("the target tab closed too early")
+                        .pane_ids
+                        .push(pane.clone());
+                }
+                Step::Release { tab } => {
+                    let tab =
+                        open.iter_mut().find(|t| t.tab_id == *tab).unwrap();
+                    tab.pane_ids.retain(|p| p != "holder");
+                }
+            }
+            open.retain(|tab| !tab.pane_ids.is_empty());
+        }
+        for tab in &mut open {
+            tab.pane_ids.sort();
+        }
+        open
+    }
+
+    #[test]
+    fn every_arrangement_of_small_tabs_is_reached() {
+        for before in [
+            tabs(&[&[0], &[1], &[2], &[3]]),
+            tabs(&[&[0, 1], &[2], &[3, 4]]),
+            tabs(&[&[0, 1, 2], &[3], &[4]]),
+        ] {
+            let panes: usize = before.iter().map(|t| t.pane_ids.len()).sum();
+            for arrangement in 0..before.len().pow(panes as u32) {
+                let mut after = before.clone();
+                after.iter_mut().for_each(|tab| tab.pane_ids.clear());
+                let mut rest = arrangement;
+                for pane in 0..panes {
+                    after[rest % before.len()].pane_ids.push(format!("p{pane}"));
+                    rest /= before.len();
+                }
+                let steps = plan_moves(&before, &after);
+                let changed = before
+                    .iter()
+                    .zip(&after)
+                    .flat_map(|(a, b)| {
+                        a.pane_ids.iter().filter(|p| !b.pane_ids.contains(p))
+                    })
+                    .count();
+                let moves = steps
+                    .iter()
+                    .filter(|step| matches!(step, Step::Move { .. }))
+                    .count();
+                assert_eq!(moves, changed, "each pane moves once");
+                let result = simulate(&before, &steps);
+                after.retain(|tab| !tab.pane_ids.is_empty());
+                assert_eq!(result, after);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_trade_needs_a_temporary_pane() {
+        let holds = |before: &[&[u8]], after: &[&[u8]]| {
+            plan_moves(&tabs(before), &tabs(after))
+                .iter()
+                .filter(|step| matches!(step, Step::Hold { .. }))
+                .count()
+        };
+        assert_eq!(holds(&[&[0], &[1]], &[&[1], &[0]]), 1);
+        assert_eq!(holds(&[&[0], &[1], &[2]], &[&[2], &[0], &[1]]), 1);
+        assert_eq!(holds(&[&[0, 1], &[2]], &[&[0], &[1, 2]]), 0);
+        assert_eq!(holds(&[&[0], &[1]], &[&[], &[0, 1]]), 0);
+    }
+
+    #[test]
+    fn refuses_lost_panes_and_empty_workspaces() {
+        let workspaces = |contents: &[&[&[u8]]]| -> Vec<EditedWorkspace> {
+            let mut next = 0;
+            contents
+                .iter()
+                .enumerate()
+                .map(|(index, panes)| {
+                    let mut tabs = tabs(panes);
+                    for tab in &mut tabs {
+                        tab.tab_id = format!("t{next}");
+                        next += 1;
+                    }
+                    EditedWorkspace {
+                        workspace_id: format!("w{index}"),
+                        tabs,
+                    }
+                })
+                .collect()
+        };
+        let original = workspaces(&[&[&[0], &[1]], &[&[2]]]);
+        assert!(
+            validate(&original, &workspaces(&[&[&[], &[0, 1]], &[&[2]]]))
+                .is_ok()
+        );
+        assert!(
+            validate(&original, &workspaces(&[&[&[0], &[]], &[&[2]]])).is_err()
+        );
+        assert!(
+            validate(&original, &workspaces(&[&[&[0], &[1, 2]], &[&[]]]))
+                .is_err()
+        );
+        assert!(!same_contents(
+            &original,
+            &workspaces(&[&[&[1], &[0]], &[&[2]]])
+        ));
     }
 }
