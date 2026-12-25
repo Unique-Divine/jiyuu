@@ -7,3 +7,14 @@ failure-output = "final"
 [profile.mori-ci.junit]
 path = "junit.xml"
 report-skipped = "ignored"
+
+# Start the long CLI comparison and late integration tests early so their
+# daemon waits overlap the rest of the suite.
+[[profile.mori-ci.overrides]]
+filter = """
+    test(=index_through_worker_reexec_matches_c)
+    | test(=published_provider_repair_preserves_other_links_without_client_sources)
+    | binary(=resolver_acceptance)
+    | binary(=staged_graph_writer)
+"""
+priority = 10
