@@ -20,6 +20,7 @@ typedef struct {
 /* The Rust extractor borrows the native tree. A missing child has present=false. */
 cbm_graphql_field_spans_t mori_graphql_extract_field_spans(TSNode node);
 const char *mori_graphql_mask_string_escapes(CBMArena *arena, const char *source, int len);
+bool mori_graphql_decode_rust_string(char *buffer, size_t len);
 
 typedef void (*cbm_graphql_schema_emit_t)(void *, bool, cbm_graphql_field_spans_t);
 

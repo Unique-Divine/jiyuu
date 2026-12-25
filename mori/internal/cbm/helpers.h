@@ -378,4 +378,8 @@ const char *cbm_graphql_literal_sig(CBMArena *a, TSNode node, const char *source
 const char *cbm_graphql_literal_sig_ex(CBMArena *a, TSNode node, const char *source,
                                        bool *shorthand);
 
+char *cbm_rust_graphql_string(CBMArena *a, TSNode node, const char *source);
+char *cbm_rust_graphql_macro_text(CBMArena *a, TSNode args, const char *source, bool format);
+const char *cbm_rust_graphql_document_sig(CBMArena *a, const char *document);
+
 #endif // CBM_HELPERS_H

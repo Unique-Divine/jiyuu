@@ -158,6 +158,7 @@ fn mask_string_escapes(source: &mut [u8]) {
             State::String if byte == b'"' || byte == b'\n' => {
                 state = State::Code
             }
+            State::String | State::Block if byte == b'#' => source[index] = b' ',
             State::Block if byte == b'\\' => {
                 source[index] = b' ';
                 if source[index + 1..].starts_with(b"\"\"\"") {
@@ -175,8 +176,8 @@ fn mask_string_escapes(source: &mut [u8]) {
     }
 }
 
-/// Blank string escapes in a same-length copy of GraphQL input before parsing.
-/// The vendored grammar treats an escaped quote as a closing quote. Blanking
+/// Mask string escapes and hashes in a same-length copy of GraphQL input.
+/// The vendored grammar can mistake them for quotes and comments. Blanking
 /// keeps node offsets on the original source, which extraction still reads.
 ///
 /// # Safety
@@ -194,7 +195,7 @@ pub(crate) unsafe extern "C" fn mori_graphql_mask_string_escapes(
     let len = len as usize;
     // SAFETY: The input remains readable for len bytes, even without a trailing NUL.
     let input = unsafe { std::slice::from_raw_parts(source.cast::<u8>(), len) };
-    if !input.contains(&b'\\') {
+    if !input.iter().any(|byte| matches!(byte, b'\\' | b'#')) {
         return source;
     }
     // SAFETY: The live arena returns a disjoint NUL-terminated copy or null.
