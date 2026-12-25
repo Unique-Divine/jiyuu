@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sitrep"
+  short_description: "Catch up on a thread and decide what to do next"
+  default_prompt: "Use $sitrep to catch me up on this work and recommend one next step."
