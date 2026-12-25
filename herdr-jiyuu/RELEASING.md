@@ -51,11 +51,12 @@ one executable named `herdr-jiyuu`, and a `SHA256SUMS` file.
   `aarch64-apple-darwin`.
 
 If a job fails, rerun the failed jobs. The crate job skips a version that
-crates.io already has, and the GitHub job reuses its release bundle. The job resumes a draft only when its tag, source note,
-asset names, and digests all match the bundle. If an interrupted upload
-leaves a partial draft, review and remove only that draft before rerunning.
-The workflow never overwrites existing assets. Publish a new version to
-change published assets.
+crates.io already has from the same commit, and the GitHub job reuses its
+release bundle. The job accepts an existing draft or release only when its
+tag, source note, asset names, and digests all match the bundle. If an
+interrupted upload leaves a partial draft, review and remove only that draft
+before rerunning. The workflow never overwrites existing assets. Publish a
+new version to change published assets.
 
 ## Verify the Published Release
 
