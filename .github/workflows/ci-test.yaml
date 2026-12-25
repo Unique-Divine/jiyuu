@@ -777,7 +777,16 @@ jobs:
           echo /usr/lib/ccache >> "$GITHUB_PATH"
       - name: Keep the native Rust toolchain on the Namespace volume
         if: env.NAMESPACE_CACHE == 'true'
-        run: echo "RUSTUP_HOME=$GITHUB_WORKSPACE/target/.rustup" >> "$GITHUB_ENV"
+        run: |
+          rustup_home="$GITHUB_WORKSPACE/target/.rustup"
+          stable="stable-x86_64-unknown-linux-gnu"
+          toolchain="$rustup_home/toolchains/$stable"
+          # A cancelled install can leave cargo behind and block rustup's retry.
+          if [[ -d "$toolchain" ]] && ! "$toolchain/bin/rustc" --version; then
+            echo "Removing incomplete cached Rust toolchain"
+            rm -rf -- "$toolchain" "$rustup_home/update-hashes/$stable"
+          fi
+          echo "RUSTUP_HOME=$rustup_home" >> "$GITHUB_ENV"
       - name: Install Rust for native GraphQL fixtures
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
