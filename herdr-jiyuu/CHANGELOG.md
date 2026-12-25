@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Show each tab's panes in the tab editor with Enter, and move panes between
+  tabs and workspaces without restarting them.
+- Close panes and tabs by deleting their rows. Saving asks first and names the
+  panes that will close.
+- Mark agents and terminals differently, and label workspace headings with their
+  ID and machine.
+
 ## 0.3.1
 
 - Close the agent picker with `:q` from the results. Press Tab to leave

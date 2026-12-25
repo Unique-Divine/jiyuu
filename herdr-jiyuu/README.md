@@ -188,11 +188,22 @@ The `reorder-tabs` plugin action opens **Tabs · Neovim**. The buffer groups
 tabs by workspace and shows each tab's pane count and agent status. Run
 `herdr-tmux edit-tabs` to open the editor directly in a pane.
 
-Press `V` to select whole rows and `J` or `K` to move them down or up. Move
-rows under another workspace heading to transfer those tabs. Use `/` to
-search, `:w` to apply, `:wq` to apply and close, or `:q!` to discard.
-Keep workspace headings in order, each tab row once, and one or more tabs in
-each workspace. Reopen the editor if the session's tabs changed before saving.
+Press Enter on a tab to show or hide its panes. Agents have a filled dot and
+a bold name. Terminals have a hollow dot and dimmed text.
+
+- **Move:** press `J` or `K` to move a pane or tab, or cut it with `dd` and
+  paste it with `p`. Press `V` first to select several rows. Processes keep
+  running when their pane moves.
+- **Close:** delete a row with `dd` and leave it out. Deleting a tab's row
+  deletes its panes too. Press `u` to bring rows back before saving.
+- **Save:** `:w` applies the changes, `:wq` applies them and closes the editor,
+  and `:q!` discards them. Saving asks for confirmation only when panes will
+  close. Closing a pane ends its processes and cannot be undone.
+
+Use `/` to search. Yellow notes and the bottom bar show what saving will change.
+Keep workspace headings in order and one or more panes in each workspace. A tab
+closes when its last pane leaves. Pane order within a tab is not saved. Reopen
+the editor if the session's tabs or panes changed before saving.
 
 Moving tabs between workspaces requires a Herdr server that supports API
 method `tab.reorder`. Older servers can reorder tabs within each workspace.
