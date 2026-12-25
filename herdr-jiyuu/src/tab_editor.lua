@@ -206,6 +206,39 @@ local function set_open_tabs(open)
     end
 end
 
+-- A search opens the tab it lands in. Close it again when the match is the tab's
+-- own row, so Enter still opens it.
+local function after_search(open)
+    local line = vim.fn.line(".")
+    local row = row_at(line)
+    if row and row.kind == "tab" and not open[row.id] and vim.fn.foldclosed(line) == -1 then
+        vim.cmd(line .. "foldclose")
+    end
+end
+vim.api.nvim_create_autocmd("CmdlineLeave", {
+    buffer = buffer,
+    callback = function()
+        if vim.fn.getcmdtype():find("[/?]") then
+            local open = open_tabs()
+            vim.schedule(function()
+                after_search(open)
+            end)
+        end
+    end,
+})
+for _, key in ipairs({ "n", "N" }) do
+    vim.keymap.set("n", key, function()
+        local open = open_tabs()
+        local ok, message = pcall(vim.cmd, "normal! " .. key)
+        if ok then
+            vim.cmd("normal! zv")
+            after_search(open)
+        else
+            vim.api.nvim_echo({ { message:gsub("^.-(E%d+:)", "%1"), "WarningMsg" } }, false, {})
+        end
+    end, { buffer = buffer })
+end
+
 -- Say what saving will do to each tab whose pane count changed.
 local marks = vim.api.nvim_create_namespace("herdr")
 local function show_pending()
@@ -305,7 +338,9 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
         if report.error then
             error(report.error, 0)
         end
-        local message = report.moved > 0 and "Moved " .. quantity(report.moved, "pane") or "Tab order applied"
+        local message = report.moved > 0 and "Moved " .. quantity(report.moved, "pane")
+            or report.reordered and "Tab order applied"
+            or "Nothing to change. Pane order within a tab is not saved."
         vim.api.nvim_echo({ { message, "MoreMsg" } }, false, {})
     end,
 })

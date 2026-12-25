@@ -136,6 +136,7 @@ struct EditorSave {
 /// Printed once a save has changed anything, even when a later step failed.
 #[derive(Serialize)]
 struct SaveReport {
+    reordered: bool,
     moved: usize,
     error: Option<String>,
 }
@@ -378,6 +379,7 @@ fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
         message
     });
     Ok(SaveReport {
+        reordered,
         moved: queue.moved,
         error,
     })
