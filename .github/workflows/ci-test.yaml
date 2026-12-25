@@ -1182,6 +1182,9 @@ jobs:
         run: just --justfile mori/jiyuu-mori/justfile lint-linked
       - name: Check linked GraphQL
         if: matrix.shard == 'graphql'
+        # Each fixture has its own cache and socket. Overlap daemon waits.
+        env:
+          RUST_TEST_THREADS: '8'
         run: just --justfile mori/jiyuu-mori/justfile check-linked-graphql
       - name: Verify replay harness against the pinned C reference
         if: matrix.shard == 'replay'
@@ -1189,8 +1192,13 @@ jobs:
         run: |
           set -euo pipefail
           args=(--bin-a "$MORI_C_REFERENCE_BIN" --bin-b "$MORI_C_REFERENCE_BIN")
-          python3 -I parity/parity.py ci "${args[@]}"
-          python3 -I parity/parity.py ci "${args[@]}" --corrupt all
+          # Each invocation allocates its own work and runtime directories.
+          python3 -I parity/parity.py ci "${args[@]}" &
+          clean_pid=$!
+          status=0
+          python3 -I parity/parity.py ci "${args[@]}" --corrupt all || status=$?
+          wait "$clean_pid" || status=$?
+          exit "$status"
       - name: Build the replay candidate and check home migration
         if: matrix.shard == 'replay'
         working-directory: mori/jiyuu-mori
