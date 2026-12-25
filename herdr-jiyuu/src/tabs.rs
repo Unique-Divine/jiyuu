@@ -10,10 +10,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::app::{
-    configured_tab_display_index_base, herdr_config_path, Client, HerdrError,
-    Target,
-};
+use crate::app::{herdr_config_path, Client, HerdrError, Target};
 
 #[derive(Serialize, Deserialize)]
 struct Tab {
@@ -186,7 +183,6 @@ struct Edit {
 
 pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
     let executable = env::current_exe()?;
-    let base = configured_tab_display_index_base().to_string();
     let nord = editor_uses_nord();
     let machine = if has_saved_machines() { "Local" } else { "" };
     let launch = |nvim: PathBuf| {
@@ -198,7 +194,6 @@ pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
             .env("HERDR_JIYUU_SOCKET", &target.socket_path)
             .env("HERDR_JIYUU_TAB", &target.tab_id)
             .env("HERDR_JIYUU_PANE", &target.pane_id)
-            .env("HERDR_JIYUU_TAB_BASE", &base)
             .env("HERDR_JIYUU_MACHINE", machine)
             .env("HERDR_JIYUU_NORD", if nord { "1" } else { "0" })
             .exec()
@@ -748,7 +743,13 @@ impl Queue<'_> {
                 }
                 self.moved += 1;
             }
-            Step::Release { tab } => self.release(tab)?,
+            Step::Release { tab } => {
+                self.client.request::<serde_json::Value>(
+                    "pane.close",
+                    json!({ "pane_id": self.holders[tab] }),
+                )?;
+                self.holders.remove(tab);
+            }
             Step::Close { pane } => {
                 self.client.request::<serde_json::Value>(
                     "pane.close",
@@ -756,17 +757,6 @@ impl Queue<'_> {
                 )?;
                 self.closed += 1;
             }
-        }
-        Ok(())
-    }
-
-    fn release(&mut self, tab: &str) -> Result<(), HerdrError> {
-        if let Some(pane) = self.holders.get(tab) {
-            self.client.request::<serde_json::Value>(
-                "pane.close",
-                json!({ "pane_id": pane }),
-            )?;
-            self.holders.remove(tab);
         }
         Ok(())
     }
