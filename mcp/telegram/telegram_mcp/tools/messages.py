@@ -1250,12 +1250,16 @@ async def unpin_all_messages(chat_id: Union[int, str], account: str | None = Non
 @validate_id("chat_id")
 async def mark_as_read(chat_id: Union[int, str], account: str | None = None) -> str:
     """
-    Mark all messages as read in a chat.
+    Mark all messages as read in a chat, and clear its manual "Mark as unread" flag.
     """
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
         await cl.send_read_acknowledge(entity)
+        # Reading the history leaves the dialog's unread_mark (the dot set by "Mark as unread") in place,
+        # so a chat whose newest message we sent ourselves can stay unread forever. Clear it too.
+        peer = types.InputDialogPeer(peer=await cl.get_input_entity(entity))
+        await cl(functions.messages.MarkDialogUnreadRequest(peer=peer, unread=False))
         return f"Marked all messages as read in chat {chat_id}."
     except Exception as e:
         return log_and_format_error("mark_as_read", e, chat_id=chat_id)
