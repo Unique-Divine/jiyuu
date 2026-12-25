@@ -8,6 +8,8 @@ coding agents, by [Unique Divine](https://uniquedivine.com).
 - **Quick pickers:** jump to any pane or agent by number, search, or `j` and `k`.
 - **Layouts:** spread split panes evenly, tmux-style.
 
+![The tab editor with one pane moved to another tab and one pane marked to close](assets/tab-editor.png)
+
 Panes keep running when they move. Jiyuu (自由) means "freedom" in Japanese, and
 it is also the name of [my tools repository](https://github.com/Unique-Divine/jiyuu).
 
