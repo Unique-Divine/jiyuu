@@ -173,8 +173,18 @@ test("marks a tab that will close", function()
     local found = vim.tbl_filter(function(mark)
         return mark[4].virt_text_pos ~= "overlay"
     end, vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("herdr"), 0, -1, { details = true }))
-    same(found[1][4].virt_text[1][1], "  closes on save")
-    same(found[2][4].virt_text[1][1], "  → 3 panes")
+    same(found[1][4].virt_text[1][1], "closes on save")
+    same(found[2][4].virt_text[1][1], "→ 3 panes")
+end)
+test("shows what will change on a collapsed tab", function()
+    go("t2") keys("<CR>") go("p3") keys("dd") go("t1") keys("p")
+    assert(closed("t1"))
+    vim.cmd("redraw!")
+    local row, text = vim.fn.screenpos(0, vim.fn.line("."), 1).row, ""
+    for column = 1, vim.o.columns do
+        text = text .. vim.fn.screenstring(row, column)
+    end
+    assert(text:find("1 pane .*→ 2 panes"), text)
 end)
 -- Overlay marks, as "id:branch".
 local function branches()

@@ -306,7 +306,9 @@ local function show_pending()
             if panes ~= row.panes then
                 local text = panes == 0 and "closes on save" or "→ " .. quantity(panes, "pane")
                 vim.api.nvim_buf_set_extmark(buffer, marks, line - 1, 0, {
-                    virt_text = { { "  " .. text, "HerdrPending" } },
+                    virt_text = { { text, "HerdrPending" } },
+                    -- Neovim leaves end-of-line text off collapsed rows.
+                    virt_text_win_col = vim.fn.strdisplaywidth((vim.fn.getline(line):match("^[^\t]*"))) + 3,
                     hl_mode = "combine",
                 })
             end
@@ -421,6 +423,7 @@ local function save()
     local message = #done > 0 and table.concat(done, ". ")
         or report.reordered and "Tab order applied"
         or "Nothing to change. Pane order within a tab is not saved."
+    vim.cmd("redraw") -- Clear the closing prompt first.
     vim.api.nvim_echo({ { message, "MoreMsg" } }, false, {})
 end
 
@@ -432,6 +435,7 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
             -- A raised error would print a stack trace. Staying modified is what
             -- keeps :wq from closing the editor over the message.
             vim.bo[buffer].modified = true
+            vim.cmd("redraw")
             vim.api.nvim_echo({ { message, "ErrorMsg" } }, true, {})
         end
     end,
