@@ -352,78 +352,88 @@ local function confirm_close(ids)
     return vim.fn.confirm(table.concat(lines, "\n"), "&Yes\n&No", 2, "Question") == 1
 end
 
+local function save()
+    local desired, seen = {}, {}
+    local group, tab
+    local function refuse(line, message)
+        error("Row " .. line .. ": " .. message, 0)
+    end
+    for line, text in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+        local row = known[text]
+        if not row then
+            refuse(line, "this text was edited. Undo with u, and move whole rows.")
+        end
+        if seen[row.kind .. row.id] then
+            refuse(line, "this row appears twice.")
+        end
+        seen[row.kind .. row.id] = true
+        if row.kind == "workspace" then
+            local expected = original[#desired + 1]
+            if not expected or expected.workspace_id ~= row.id then
+                refuse(line, "keep the workspace headings in their original order.")
+            end
+            group, tab = { workspace_id = row.id, tabs = {} }, nil
+            desired[#desired + 1] = group
+        elseif row.kind == "tab" then
+            if not group then
+                refuse(line, "keep tabs under a workspace heading.")
+            end
+            tab = { tab_id = row.id, pane_ids = {} }
+            group.tabs[#group.tabs + 1] = tab
+        else
+            if not tab then
+                refuse(line, "keep panes under a tab.")
+            end
+            tab.pane_ids[#tab.pane_ids + 1] = row.id
+        end
+    end
+    if #desired ~= #original then
+        error("A workspace heading is missing. Undo with u.", 0)
+    end
+    for _, workspace in ipairs(desired) do
+        local panes = 0
+        for _, item in ipairs(workspace.tabs) do
+            panes = panes + #item.pane_ids
+        end
+        if panes == 0 then
+            error("Keep at least one pane in workspace " .. workspace.workspace_id .. ".", 0)
+        end
+    end
+    -- An error up to here means nothing changed, so the edit stays in the
+    -- buffer.
+    local gone = closing()
+    if #gone > 0 and not confirm_close(gone) then
+        error("Nothing was saved. Undo with u to bring the rows back.", 0)
+    end
+    local report = herdr({ "tab-order", "--apply" }, { original = original, desired = desired })
+    local row = row_at(vim.api.nvim_win_get_cursor(0)[1])
+    show(open_tabs(), row and row.id)
+    if report.error then
+        error(report.error, 0)
+    end
+    local done = {}
+    if report.moved > 0 then
+        done[#done + 1] = "Moved " .. quantity(report.moved, "pane")
+    end
+    if report.closed > 0 then
+        done[#done + 1] = "Closed " .. quantity(report.closed, "pane")
+    end
+    local message = #done > 0 and table.concat(done, ". ")
+        or report.reordered and "Tab order applied"
+        or "Nothing to change. Pane order within a tab is not saved."
+    vim.api.nvim_echo({ { message, "MoreMsg" } }, false, {})
+end
+
 vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buffer,
     callback = function()
-        local desired, seen = {}, {}
-        local group, tab
-        local function refuse(line, message)
-            error("Row " .. line .. ": " .. message, 0)
+        local ok, message = pcall(save)
+        if not ok then
+            -- A raised error would print a stack trace. Staying modified is what
+            -- keeps :wq from closing the editor over the message.
+            vim.bo[buffer].modified = true
+            vim.api.nvim_echo({ { message, "ErrorMsg" } }, true, {})
         end
-        for line, text in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
-            local row = known[text]
-            if not row then
-                refuse(line, "this text was edited. Undo with u, and move whole rows.")
-            end
-            if seen[row.kind .. row.id] then
-                refuse(line, "this row appears twice.")
-            end
-            seen[row.kind .. row.id] = true
-            if row.kind == "workspace" then
-                local expected = original[#desired + 1]
-                if not expected or expected.workspace_id ~= row.id then
-                    refuse(line, "keep the workspace headings in their original order.")
-                end
-                group, tab = { workspace_id = row.id, tabs = {} }, nil
-                desired[#desired + 1] = group
-            elseif row.kind == "tab" then
-                if not group then
-                    refuse(line, "keep tabs under a workspace heading.")
-                end
-                tab = { tab_id = row.id, pane_ids = {} }
-                group.tabs[#group.tabs + 1] = tab
-            else
-                if not tab then
-                    refuse(line, "keep panes under a tab.")
-                end
-                tab.pane_ids[#tab.pane_ids + 1] = row.id
-            end
-        end
-        if #desired ~= #original then
-            error("A workspace heading is missing. Undo with u.", 0)
-        end
-        for _, workspace in ipairs(desired) do
-            local panes = 0
-            for _, item in ipairs(workspace.tabs) do
-                panes = panes + #item.pane_ids
-            end
-            if panes == 0 then
-                error("Keep at least one pane in workspace " .. workspace.workspace_id .. ".", 0)
-            end
-        end
-        -- An error up to here means nothing changed, so the edit stays in the
-        -- buffer.
-        local gone = closing()
-        if #gone > 0 and not confirm_close(gone) then
-            error("Nothing was saved. Undo with u to bring the rows back.", 0)
-        end
-        local report = herdr({ "tab-order", "--apply" }, { original = original, desired = desired })
-        local row = row_at(vim.api.nvim_win_get_cursor(0)[1])
-        show(open_tabs(), row and row.id)
-        if report.error then
-            error(report.error, 0)
-        end
-        local done = {}
-        if report.moved > 0 then
-            done[#done + 1] = "Moved " .. quantity(report.moved, "pane")
-        end
-        if report.closed > 0 then
-            done[#done + 1] = "Closed " .. quantity(report.closed, "pane")
-        end
-        local message = #done > 0 and table.concat(done, ". ")
-            or report.reordered and "Tab order applied"
-            or "Nothing to change. Pane order within a tab is not saved."
-        vim.api.nvim_echo({ { message, "MoreMsg" } }, false, {})
     end,
 })
 
