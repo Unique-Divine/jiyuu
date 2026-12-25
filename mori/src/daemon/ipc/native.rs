@@ -429,6 +429,8 @@ unsafe extern "C" fn cbm_daemon_ipc_accept(
     result
 }
 
+// The package check verifies this transport entry point in the linked binary.
+#[inline(never)]
 #[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_ipc_connect(
     endpoint: Option<&Endpoint>,
