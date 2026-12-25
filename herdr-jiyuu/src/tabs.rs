@@ -113,7 +113,7 @@ pub(crate) fn edit(target: &Target) -> Result<(), HerdrError> {
             .is_some_and(|(home, path)| {
                 path_uses_mise(path, &home.join(".local/bin/mise"))
             });
-    let launch_mise = || home.as_deref().and_then(mise_nvim).map(&launch);
+    let launch_mise = || home.as_deref().and_then(mise_nvim).map(launch);
     let launch_from_path = || launch(PathBuf::from("nvim"));
     let error = if shim {
         // The shim does more startup work than resolving the pinned binary.
