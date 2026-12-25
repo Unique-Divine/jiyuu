@@ -2210,16 +2210,14 @@ static void app_reverse_probe_sink(const char *line) {
     }
 }
 
-static bool app_wait_for_reverse_clear(const char *path, const char *project) {
+static bool app_wait_for_reverse_clear(cbm_store_t *store, const char *project) {
     uint64_t deadline = cbm_now_ms() + APP_TEST_TIMEOUT_MS;
     while (cbm_now_ms() < deadline) {
-        cbm_store_t *store = cbm_store_open_path_query(path);
         cbm_store_read_scope_t *scope = NULL;
         bool pending = true;
         bool read = cbm_cross_repo_open_graph_snapshot(store, &scope) && scope &&
                     cbm_cross_repo_read_reverse_pending(store, project, &pending);
         bool closed = cbm_store_read_scope_close(scope) == CBM_STORE_OK;
-        cbm_store_close(store);
         if (read && closed && !pending) {
             return true;
         }
@@ -2286,6 +2284,10 @@ static bool app_own_reverse_probe_case(bool new_generation) {
     staged = staged && cbm_store_meta_put(store, key, "1") == CBM_STORE_OK &&
              (!new_generation || cbm_store_generation_advance(store) == CBM_STORE_OK);
     cbm_store_close(store);
+    /* Open the observer before releasing the worker. Reopening on every poll
+     * takes the first-access mutex that recovery must acquire without waiting.
+     * Each poll still gets a fresh read scope on the same database. */
+    cbm_store_t *observer = staged ? cbm_store_open_path_query(fixture.db_path) : NULL;
     atomic_store(&fixture.fake.release_destroy, true);
     bool publishing = started && app_wait_for_atomic_bool(&app_reverse_publish_reached, true);
     bool deferred = false;
@@ -2306,7 +2308,8 @@ static bool app_own_reverse_probe_case(bool new_generation) {
     }
     bool indexed = replied && request.status == CBM_DAEMON_RUNTIME_APPLICATION_OK &&
                    request.response && strstr((char *)request.response, "indexed");
-    bool repaired = deferred && app_wait_for_reverse_clear(fixture.db_path, fixture.project);
+    bool repaired = deferred && observer && app_wait_for_reverse_clear(observer, fixture.project);
+    cbm_store_close(observer);
     free(tool);
     free(request.response);
     bool clean = app_watch_race_fixture_finish(&fixture);
