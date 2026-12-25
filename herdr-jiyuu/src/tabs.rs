@@ -138,6 +138,7 @@ struct EditorSave {
 struct SaveReport {
     reordered: bool,
     moved: usize,
+    closed: usize,
     error: Option<String>,
 }
 
@@ -156,6 +157,10 @@ enum Step {
     /// Close the temporary pane in `tab`.
     Release {
         tab: String,
+    },
+    /// End a pane whose row was deleted.
+    Close {
+        pane: String,
     },
 }
 
@@ -290,14 +295,18 @@ pub(crate) fn tab_order(target: &Target, apply: bool) -> Result<(), HerdrError> 
         return Ok(());
     }
     let edit: EditorSave = serde_json::from_reader(io::stdin().lock())?;
-    let report = save(&client, &edit)?;
+    let report = save(&client, &edit, &target.pane_id)?;
     serde_json::to_writer(io::stdout().lock(), &report)?;
     Ok(())
 }
 
 /// Apply an edit. An error means nothing moved. A report with an error means
 /// some changes were made before a step failed.
-fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
+fn save(
+    client: &Client,
+    edit: &EditorSave,
+    opened_from: &str,
+) -> Result<SaveReport, HerdrError> {
     let snapshot = read_snapshot(client)?;
     let zoomed: HashMap<_, _> = snapshot
         .layouts
@@ -332,12 +341,12 @@ fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
 
     let before = all_tabs(&edit.original);
     let after = all_tabs(&edit.desired);
-    let steps = plan_moves(&before, &after);
+    let steps = plan_moves(&before, &after, opened_from);
 
     // Tabs go first. This one request is atomic, and it fills each workspace
     // before pane moves can close a tab that was the last one there.
     let original = tab_orders(&edit.original);
-    let desired = tab_orders(&edit.desired);
+    let desired = with_closing_tabs(&original, tab_orders(&edit.desired));
     let saved = if original == desired {
         None
     } else {
@@ -349,6 +358,7 @@ fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
         pane_ids: BTreeMap::new(),
         holders: BTreeMap::new(),
         moved: 0,
+        closed: 0,
     };
     let reordered = saved.is_some();
     if let Some(saved) = saved {
@@ -359,18 +369,19 @@ fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
         .unzoom(&before, &steps, &zoomed)
         .and_then(|()| steps.iter().try_for_each(|step| queue.run(step)));
     let error = result.err().map(|error| {
-        let total = steps
-            .iter()
-            .filter(|step| matches!(step, Step::Move { .. }))
-            .count();
+        let count = |wanted: fn(&Step) -> bool| {
+            steps.iter().filter(|step| wanted(step)).count()
+        };
+        let moves = count(|step| matches!(step, Step::Move { .. }));
+        let closes = count(|step| matches!(step, Step::Close { .. }));
         let tabs = if reordered {
             "Tabs were reordered. "
         } else {
             ""
         };
         let mut message = format!(
-            "{tabs}Moved {} of {total} panes, then stopped: {error}",
-            queue.moved
+            "{tabs}Moved {} of {moves} panes and closed {} of {closes}, then stopped: {error}",
+            queue.moved, queue.closed
         );
         if let Err(error) = queue.release_all() {
             message +=
@@ -381,8 +392,75 @@ fn save(client: &Client, edit: &EditorSave) -> Result<SaveReport, HerdrError> {
     Ok(SaveReport {
         reordered,
         moved: queue.moved,
+        closed: queue.closed,
         error,
     })
+}
+
+/// Describe panes about to close, as they are now rather than when the editor
+/// loaded. Only program names are read, because arguments can hold secrets.
+pub(crate) fn pane_status(
+    target: &Target,
+    pane_ids: &[String],
+) -> Result<(), HerdrError> {
+    #[derive(Serialize)]
+    struct Closing {
+        #[serde(flatten)]
+        pane: EditorPane,
+        running: Option<String>,
+    }
+    let client = Client::new(target.socket_path.clone());
+    let mut panes: HashMap<_, _> = read_snapshot(&client)?
+        .panes
+        .into_iter()
+        .map(|pane| (pane.pane_id.clone(), pane))
+        .collect();
+    let closing = pane_ids
+        .iter()
+        .map(|id| {
+            let pane = panes.remove(id).ok_or_else(|| {
+                HerdrError::SnapshotChanged(format!(
+                    "Pane {id} is already gone. Reopen the editor. Nothing was moved."
+                ))
+            })?;
+            let pane = editor_pane(pane);
+            let running = pane.status.is_empty().then(|| {
+                let response: ProcessResponse = client
+                    .request("pane.process_info", json!({ "pane_id": id }))
+                    .ok()?;
+                let info = response.process_info;
+                info.foreground_processes
+                    .into_iter()
+                    .find(|process| Some(process.pid) != info.shell_pid)
+                    .map(|process| process.name)
+            });
+            Ok(Closing {
+                pane,
+                running: running.flatten(),
+            })
+        })
+        .collect::<Result<Vec<_>, HerdrError>>()?;
+    serde_json::to_writer(io::stdout().lock(), &closing)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ProcessResponse {
+    process_info: ProcessInfo,
+}
+
+#[derive(Deserialize)]
+struct ProcessInfo {
+    #[serde(default)]
+    shell_pid: Option<u32>,
+    #[serde(default)]
+    foreground_processes: Vec<Process>,
+}
+
+#[derive(Deserialize)]
+struct Process {
+    pid: u32,
+    name: String,
 }
 
 fn all_tabs(workspaces: &[EditedWorkspace]) -> Vec<EditedTab> {
@@ -417,29 +495,64 @@ fn same_contents(a: &[EditedWorkspace], b: &[EditedWorkspace]) -> bool {
     tab_orders(a) == tab_orders(b) && panes(a) == panes(b)
 }
 
+/// Put tabs whose rows were deleted back where they were. Herdr reorders whole
+/// lists, and these tabs close later, with their last pane.
+fn with_closing_tabs(
+    original: &[WorkspaceOrder],
+    mut desired: Vec<WorkspaceOrder>,
+) -> Vec<WorkspaceOrder> {
+    let kept: HashSet<String> = desired
+        .iter()
+        .flat_map(|workspace| workspace.tab_ids.iter().cloned())
+        .collect();
+    for (before, after) in original.iter().zip(&mut desired) {
+        for (index, tab) in before.tab_ids.iter().enumerate() {
+            if !kept.contains(tab) {
+                let index = index.min(after.tab_ids.len());
+                after.tab_ids.insert(index, tab.clone());
+            }
+        }
+    }
+    desired
+}
+
+/// A pane missing from the edit is one to close. Anything else that does not
+/// match the original is a mistake.
 fn validate(
     original: &[EditedWorkspace],
     desired: &[EditedWorkspace],
 ) -> Result<(), HerdrError> {
-    let ids = |workspaces: &[EditedWorkspace]| {
-        let mut tabs = vec![];
-        let mut panes = vec![];
-        for tab in all_tabs(workspaces) {
-            tabs.push(tab.tab_id);
-            panes.extend(tab.pane_ids);
-        }
-        tabs.sort();
-        panes.sort();
-        (tabs, panes)
-    };
     let same_workspaces = original.len() == desired.len()
         && original
             .iter()
             .zip(desired)
             .all(|(a, b)| a.workspace_id == b.workspace_id);
-    if !same_workspaces || ids(original) != ids(desired) {
+    let before = all_tabs(original);
+    let after = all_tabs(desired);
+    let known_once = |known: Vec<&String>, used: Vec<&String>| {
+        let known: HashSet<_> = known.into_iter().collect();
+        let mut seen = HashSet::new();
+        used.into_iter()
+            .all(|id| known.contains(id) && seen.insert(id))
+    };
+    let tab_ids = |tabs: &'_ [EditedTab]| -> Vec<String> {
+        tabs.iter().map(|tab| tab.tab_id.clone()).collect()
+    };
+    let pane_ids = |tabs: &'_ [EditedTab]| -> Vec<String> {
+        tabs.iter().flat_map(|tab| tab.pane_ids.clone()).collect()
+    };
+    if !same_workspaces
+        || !known_once(
+            tab_ids(&before).iter().collect(),
+            tab_ids(&after).iter().collect(),
+        )
+        || !known_once(
+            pane_ids(&before).iter().collect(),
+            pane_ids(&after).iter().collect(),
+        )
+    {
         return Err(HerdrError::Target(
-            "Keep every workspace in order, and each tab and pane exactly once."
+            "Keep every workspace in order, and use each tab and pane at most once."
                 .into(),
         ));
     }
@@ -455,7 +568,14 @@ fn validate(
 
 /// Queue the pane moves. Herdr closes a tab when its last pane leaves, so a
 /// tab that still expects a pane must never run out. Each pane moves once.
-fn plan_moves(before: &[EditedTab], after: &[EditedTab]) -> Vec<Step> {
+///
+/// Panes missing from `after` close last, so a failed move closes nothing. The
+/// pane the editor was opened from is the very last, as the editor may be in it.
+fn plan_moves(
+    before: &[EditedTab],
+    after: &[EditedTab],
+    opened_from: &str,
+) -> Vec<Step> {
     let target: HashMap<&str, &str> = after
         .iter()
         .flat_map(|tab| {
@@ -516,6 +636,17 @@ fn plan_moves(before: &[EditedTab], after: &[EditedTab]) -> Vec<Step> {
             *count.get_mut(to).unwrap() -= 1;
         }
     }
+    let mut closing: Vec<_> = before
+        .iter()
+        .flat_map(|tab| &tab.pane_ids)
+        .filter(|pane| !target.contains_key(pane.as_str()))
+        .collect();
+    closing.sort_by_key(|pane| pane.as_str() == opened_from);
+    steps.extend(
+        closing
+            .into_iter()
+            .map(|pane| Step::Close { pane: pane.clone() }),
+    );
     steps
 }
 
@@ -527,6 +658,7 @@ struct Queue<'a> {
     /// Temporary panes, by the tab they hold open.
     holders: BTreeMap<String, String>,
     moved: usize,
+    closed: usize,
 }
 
 impl Queue<'_> {
@@ -603,6 +735,13 @@ impl Queue<'_> {
                 self.moved += 1;
             }
             Step::Release { tab } => self.release(tab)?,
+            Step::Close { pane } => {
+                self.client.request::<serde_json::Value>(
+                    "pane.close",
+                    json!({ "pane_id": self.pane(pane) }),
+                )?;
+                self.closed += 1;
+            }
         }
         Ok(())
     }
@@ -978,6 +1117,11 @@ mod tests {
                         open.iter_mut().find(|t| t.tab_id == *tab).unwrap();
                     tab.pane_ids.retain(|p| p != "holder");
                 }
+                Step::Close { pane } => {
+                    for tab in &mut open {
+                        tab.pane_ids.retain(|p| p != pane);
+                    }
+                }
             }
             open.retain(|tab| !tab.pane_ids.is_empty());
         }
@@ -995,20 +1139,30 @@ mod tests {
             tabs(&[&[0, 1, 2], &[3], &[4]]),
         ] {
             let panes: usize = before.iter().map(|t| t.pane_ids.len()).sum();
-            for arrangement in 0..before.len().pow(panes as u32) {
+            // Each pane goes to one of the tabs, or closes.
+            let choices = before.len() + 1;
+            for arrangement in 0..choices.pow(panes as u32) {
                 let mut after = before.clone();
                 after.iter_mut().for_each(|tab| tab.pane_ids.clear());
                 let mut rest = arrangement;
+                let mut closing = 0;
                 for pane in 0..panes {
-                    after[rest % before.len()].pane_ids.push(format!("p{pane}"));
-                    rest /= before.len();
+                    match after.get_mut(rest % choices) {
+                        Some(tab) => tab.pane_ids.push(format!("p{pane}")),
+                        None => closing += 1,
+                    }
+                    rest /= choices;
                 }
-                let steps = plan_moves(&before, &after);
+                let steps = plan_moves(&before, &after, "p0");
+                let kept: Vec<_> =
+                    after.iter().flat_map(|tab| &tab.pane_ids).collect();
                 let changed = before
                     .iter()
                     .zip(&after)
                     .flat_map(|(a, b)| {
-                        a.pane_ids.iter().filter(|p| !b.pane_ids.contains(p))
+                        a.pane_ids.iter().filter(|pane| {
+                            kept.contains(pane) && !b.pane_ids.contains(pane)
+                        })
                     })
                     .count();
                 let moves = steps
@@ -1016,6 +1170,15 @@ mod tests {
                     .filter(|step| matches!(step, Step::Move { .. }))
                     .count();
                 assert_eq!(moves, changed, "each pane moves once");
+                let (first, last) = steps.split_at(steps.len() - closing);
+                assert!(!first.iter().any(|s| matches!(s, Step::Close { .. })));
+                assert!(last.iter().all(|s| matches!(s, Step::Close { .. })));
+                if !kept.contains(&&"p0".to_owned()) {
+                    assert_eq!(
+                        last.last(),
+                        Some(&Step::Close { pane: "p0".into() })
+                    );
+                }
                 let result = simulate(&before, &steps);
                 after.retain(|tab| !tab.pane_ids.is_empty());
                 assert_eq!(result, after);
@@ -1026,7 +1189,7 @@ mod tests {
     #[test]
     fn only_a_trade_needs_a_temporary_pane() {
         let holds = |before: &[&[u8]], after: &[&[u8]]| {
-            plan_moves(&tabs(before), &tabs(after))
+            plan_moves(&tabs(before), &tabs(after), "")
                 .iter()
                 .filter(|step| matches!(step, Step::Hold { .. }))
                 .count()
@@ -1038,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_lost_panes_and_empty_workspaces() {
+    fn refuses_unknown_panes_and_empty_workspaces() {
         let workspaces = |contents: &[&[&[u8]]]| -> Vec<EditedWorkspace> {
             let mut next = 0;
             contents
@@ -1063,8 +1226,15 @@ mod tests {
                 .is_ok()
         );
         assert!(
-            validate(&original, &workspaces(&[&[&[0], &[]], &[&[2]]])).is_err()
+            validate(&original, &workspaces(&[&[&[0], &[]], &[&[2]]])).is_ok()
         );
+        for bad in [
+            workspaces(&[&[&[0], &[0]], &[&[2]]]),
+            workspaces(&[&[&[0], &[9]], &[&[2]]]),
+            workspaces(&[&[&[0], &[1]]]),
+        ] {
+            assert!(validate(&original, &bad).is_err());
+        }
         assert!(
             validate(&original, &workspaces(&[&[&[0], &[1, 2]], &[&[]]]))
                 .is_err()
@@ -1073,5 +1243,24 @@ mod tests {
             &original,
             &workspaces(&[&[&[1], &[0]], &[&[2]]])
         ));
+    }
+
+    #[test]
+    fn closing_tabs_keep_their_place_until_they_close() {
+        let order = |tabs: &[&str]| WorkspaceOrder {
+            workspace_id: "w".into(),
+            tab_ids: ids(tabs),
+        };
+        let original = [order(&["a", "b", "c", "d"])];
+        for (edited, sent) in [
+            (&["a", "c", "d"][..], &["a", "b", "c", "d"][..]),
+            (&["d"][..], &["a", "b", "c", "d"][..]),
+            (&["c", "a", "d"][..], &["c", "b", "a", "d"][..]),
+        ] {
+            assert_eq!(
+                with_closing_tabs(&original, vec![order(edited)]),
+                [order(sent)]
+            );
+        }
     }
 }

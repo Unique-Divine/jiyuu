@@ -54,6 +54,8 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    #[command(hide = true)]
+    PaneStatus { panes: Vec<String> },
 }
 
 #[derive(Debug, Subcommand)]
@@ -105,6 +107,12 @@ fn main() -> ExitCode {
         Command::EditTabs => tabs::edit(&target),
         Command::TabOrder { apply } => {
             return match tabs::tab_order(&target, apply) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(None, error),
+            };
+        }
+        Command::PaneStatus { panes } => {
+            return match tabs::pane_status(&target, &panes) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(None, error),
             };

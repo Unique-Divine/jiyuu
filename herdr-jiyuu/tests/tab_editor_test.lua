@@ -22,8 +22,18 @@ local function write(name, text)
     file:close()
 end
 write("list.json", vim.json.encode(list))
-write("report.json", '{"moved":1,"error":null}')
-write("bin", '#!/bin/sh\nd=$(dirname "$0")\ncase "$*" in *--apply*) cat > "$d/save.json"; cat "$d/report.json";; *) cat "$d/list.json";; esac\n')
+write("report.json", '{"moved":1,"closed":0,"error":null}')
+write("status.json", vim.json.encode({
+    { pane_id = "p2", kind = "claude", title = "a chat", status = "working", status_icon = "↻" },
+    { pane_id = "p3", kind = "shell", title = "~/boku", status = "", status_icon = "", running = "npm" },
+}))
+-- Answer the closing prompt, and keep what it said.
+local asked, answer
+vim.fn.confirm = function(message)
+    asked = message
+    return answer
+end
+write("bin", '#!/bin/sh\nd=$(dirname "$0")\ncase "$*" in *--apply*) cat > "$d/save.json"; cat "$d/report.json";; *pane-status*) echo "$*" > "$d/asked"; cat "$d/status.json";; *) cat "$d/list.json";; esac\n')
 vim.fn.setfperm(dir .. "/bin", "rwxr-xr-x")
 vim.env.HERDR_TMUX_BIN = dir .. "/bin"
 vim.env.HERDR_TMUX_SOCKET, vim.env.HERDR_TMUX_TAB, vim.env.HERDR_TMUX_PANE = "s", "t2", "p2"
@@ -49,6 +59,7 @@ local start = "w1 t1 p1 t2 p2 p3 t3 p4 w2 t4 p5"
 local failures = 0
 local function test(name, run)
     vim.cmd("enew!")
+    asked, answer = nil, 2
     dofile(root .. "/src/tab_editor.lua")
     local ok, message = pcall(run)
     if not ok then
@@ -156,22 +167,99 @@ test("saves the arrangement, then reloads", function()
 end)
 test("marks a tab that will close", function()
     go("t1") keys("<CR>") go("p1") keys("J")
-    local found = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("herdr"), 0, -1, { details = true })
+    local found = vim.tbl_filter(function(mark)
+        return mark[4].virt_text_pos ~= "overlay"
+    end, vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("herdr"), 0, -1, { details = true }))
     same(found[1][4].virt_text[1][1], "  closes on save")
     same(found[2][4].virt_text[1][1], "  → 3 panes")
 end)
+-- Overlay marks, as "id:branch".
+local function branches()
+    local out = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("herdr"), 0, -1, { details = true })) do
+        if mark[4].virt_text_pos == "overlay" then
+            out[#out + 1] = vim.fn.getline(mark[2] + 1):match("\t(.*)$") .. mark[4].virt_text[1][1]
+        end
+    end
+    return table.concat(out, " ")
+end
+local function redraw_marks()
+    vim.cmd("doautocmd TextChanged")
+end
+test("draws branches that follow moves and undo", function()
+    same(branches(), "p1└ p2├ p3└ p4└ p5└")
+    go("t2") keys("<CR>") go("p3") keys("J")
+    same(branches(), "p1└ p2└ p3├ p4└ p5└")
+    keys("u") redraw_marks()
+    same(branches(), "p1└ p2├ p3└ p4└ p5└")
+end)
+test("dd on a tab takes its panes, open or collapsed", function()
+    for _, open in ipairs({ "", "<CR>" }) do
+        go("t2") keys(open .. "dd") redraw_marks()
+        same(ids(), "w1 t1 p1 t3 p4 w2 t4 p5")
+        assert(vim.wo.statusline:find("2 panes will close"))
+        keys("u") redraw_marks()
+        same(ids(), start)
+        assert(not vim.wo.statusline:find("will close"))
+    end
+    go("t2") keys("dd") go("t3") keys("p")
+    same(ids(), "w1 t1 p1 t3 p4 t2 p2 p3 w2 t4 p5")
+end)
+test("paste keeps tabs whole and panes inside a tab", function()
+    go("t3") keys("<CR>") go("t2") keys("dd") go("t3") keys("p")
+    same(ids(), "w1 t1 p1 t3 p4 t2 p2 p3 w2 t4 p5")
+    keys("u") go("p4") keys("P")
+    same(ids(), "w1 t1 p1 t2 p2 p3 t3 p4 w2 t4 p5")
+    go("t2") keys("<CR>") go("p2") keys("dd") go("w2") keys("p")
+    same(ids(), "w1 t1 p1 t2 p3 t3 p4 w2 t4 p2 p5")
+    assert(closed("t4") and closed("t1") and not closed("t3"))
+end)
+test("a selected tab row takes its panes when deleted", function()
+    go("t1") keys("<CR>") go("t2") keys("<CR>") go("p1") keys("Vjd")
+    same(ids(), "w1 t1 t3 p4 w2 t4 p5")
+end)
+local function saved()
+    return vim.fn.filereadable(dir .. "/save.json") == 1
+end
+test("asks before closing, and No keeps everything", function()
+    os.remove(dir .. "/save.json")
+    go("t2") keys("dd")
+    refused("Nothing was saved")
+    assert(asked:find("^Close 2 panes%?") and asked:find("● claude  ↻ working  a chat"), asked)
+    assert(asked:find("○ shell .*~/boku  %(running: npm%)"), asked)
+    same(vim.trim(table.concat(vim.fn.readfile(dir .. "/asked"))):match("pane%-status (.*)$"), "p2 p3")
+    assert(vim.bo.modified and not saved())
+    keys("u")
+    same(ids(), start)
+end)
+test("Yes sends the save without the closed panes", function()
+    write("report.json", '{"moved":0,"closed":2,"error":null}')
+    answer = 1
+    go("t2") keys("dd")
+    vim.cmd("write")
+    local save = vim.json.decode(table.concat(vim.fn.readfile(dir .. "/save.json")))
+    same(#save.desired[1].tabs, 2)
+    same(#save.original[1].tabs, 3)
+end)
+test("moving by cut and paste never asks", function()
+    write("report.json", '{"moved":1,"closed":0,"error":null}')
+    go("t2") keys("<CR>") go("p3") keys("dd") go("t1") keys("p")
+    vim.cmd("write")
+    same(asked, nil)
+end)
 test("refuses bad saves and keeps the edit", function()
-    go("t4") keys("<CR>") go("p5") keys("K")
+    go("t4") keys("dd")
     refused("at least one pane in workspace w2")
-    keys("u") go("t2") keys("dd")
-    refused("row is missing")
+    keys("u") go("w2") keys("dd")
+    refused("heading is missing")
     keys("u") go("t2") keys("yyp")
     refused("appears twice")
     keys("u") go("t2") keys("zoAx<Esc>")
     refused("text was edited")
+    same(asked, nil)
 end)
 test("reports a save that stopped partway", function()
-    write("report.json", '{"moved":1,"error":"Moved 1 of 2 panes, then stopped: gone"}')
+    write("report.json", '{"moved":1,"closed":0,"error":"Moved 1 of 2 panes, then stopped: gone"}')
     local ok, message = pcall(vim.cmd, "write")
     assert(not ok and message:find("Moved 1 of 2"), message)
     assert(not vim.bo.modified)
