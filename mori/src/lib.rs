@@ -1639,3 +1639,11 @@ mod find_git;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/compact/mod.rs"]
 mod compact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/architecture_jobs/mod.rs"]
+mod architecture_jobs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/child_process/mod.rs"]
+mod child_process;

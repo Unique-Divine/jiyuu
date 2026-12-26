@@ -244,16 +244,6 @@ typedef struct {
     CBMHashTable *verdicts;
 } root_containment_t;
 
-typedef enum {
-    MCP_SCAN_SUCCESS = 0,
-    MCP_SCAN_COMMAND_FAILURE,
-    MCP_SCAN_CONTAINED_COMMAND_FAILURE,
-    MCP_SCAN_OUTPUT_LIMIT,
-    MCP_SCAN_DEADLINE,
-    MCP_SCAN_CANCELLED,
-    MCP_SCAN_SUPERVISION_FAILURE,
-} mcp_scan_cause_t;
-
 /* ── mcp.c ── */
 
 bool cbm_validate_project_name(const char *project);
@@ -326,31 +316,7 @@ int cbm_mcp_clamp_depth(int depth, const char *tool);
 size_t cbm_mcp_utf8_sequence_len(const unsigned char *p, const unsigned char *end);
 char *cbm_mcp_sanitize_utf8_lossy(const char *s);
 
-/* ── search_code_request/scan.rs ── */
-
-mcp_scan_cause_t cbm_mcp_search_scan_in_process(cbm_mcp_server_t *srv, const char *filelist_path,
-                                                const char *pattern, bool use_regex, FILE *out,
-                                                size_t output_limit, uint64_t deadline_ms);
-
-/* ── mcp_child_process.c ── */
-
-mcp_scan_cause_t cbm_mcp_run_shell_command_cancellable_bounded(
-    cbm_mcp_server_t *srv, const char *command, char output_path[CBM_SZ_2K], size_t output_limit,
-    uint64_t deadline_ms, bool deadline_enabled, bool deadline_latched, bool exit_one_is_no_match,
-    bool git_child, cbm_proc_result_t *result_out);
-int cbm_mcp_run_shell_command_cancellable(cbm_mcp_server_t *srv, const char *command,
-                                          char output_path[CBM_SZ_2K],
-                                          cbm_proc_result_t *result_out);
-#ifndef _WIN32
-/* POSIX-only: the unscoped search_code scan as find/sort argv stages feeding the
- * in-process scanner. */
-mcp_scan_cause_t cbm_mcp_run_search_scan_argv(cbm_mcp_server_t *srv, bool use_regex,
-                                              const char *file_pattern, const char *pattern,
-                                              const char *filelist, const char *root_path,
-                                              char output_path[CBM_SZ_2K], size_t output_limit,
-                                              uint64_t deadline_ms, bool deadline_latched,
-                                              cbm_proc_result_t *result_out);
-#endif
+bool cbm_mcp_command_allowed(cbm_mcp_server_t *srv, const char *command);
 
 /* ── index_repository/exports.rs ── */
 

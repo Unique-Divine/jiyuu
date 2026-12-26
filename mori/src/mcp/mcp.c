@@ -2095,6 +2095,10 @@ void cbm_mcp_server_set_command_test_hook(cbm_mcp_server_t *srv, cbm_mcp_command
     srv->command_test_context = context;
 }
 
+bool cbm_mcp_command_allowed(cbm_mcp_server_t *srv, const char *command) {
+    return !srv->command_test_hook || srv->command_test_hook(srv->command_test_context, command);
+}
+
 void cbm_mcp_server_set_search_output_limit_for_test(cbm_mcp_server_t *srv, size_t limit) {
     if (srv) {
         srv->search_output_limit_override = limit;
