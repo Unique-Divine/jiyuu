@@ -1,6 +1,9 @@
 //! File spans and overload lookups preserve the native SQL and SQLite row order.
 use super::store_param::Param;
-use rusqlite::Connection;
+use rusqlite::{
+    Connection, Row,
+    types::{ToSqlOutput, ValueRef},
+};
 use std::ffi::{CStr, CString};
 
 pub(super) struct Node {
@@ -47,8 +50,24 @@ pub(super) fn string(
         .transpose()
 }
 
+// sqlite3_column_int accepts numeric prefixes in text and blobs and
+// narrows the result to 32 bits. Keep the scan SQL and its plan unchanged.
+fn line(db: &Connection, value: ValueRef<'_>) -> rusqlite::Result<i32> {
+    let n = match value {
+        ValueRef::Null => 0,
+        ValueRef::Integer(n) => n,
+        other => db
+            .prepare_cached("SELECT CAST(?1 AS INTEGER)")?
+            .query_row([ToSqlOutput::Borrowed(other)], |r| r.get::<_, i64>(0))?,
+    };
+    Ok(n as i32)
+}
+
 impl Node {
-    pub(super) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn read(
+        db: &Connection,
+        row: &Row<'_>,
+    ) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             fields: [
@@ -59,8 +78,8 @@ impl Node {
                 string(row, 5)?,
                 string(row, 8)?,
             ],
-            start: row.get::<_, Option<i64>>(6)?.unwrap_or_default() as i32,
-            end: row.get::<_, Option<i64>>(7)?.unwrap_or_default() as i32,
+            start: line(db, row.get_ref(6)?)?,
+            end: line(db, row.get_ref(7)?)?,
         })
     }
 
@@ -137,7 +156,7 @@ pub(super) fn read(
     let mut stmt = db.prepare(sql).map_err(|_| error)?;
     let mut result = Vec::new();
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(args), Node::read)
+        .query_map(rusqlite::params_from_iter(args), |row| Node::read(db, row))
         .map_err(|_| c"row scan aborted")?;
     for row in rows {
         let node = row.map_err(|_| c"row scan aborted")?;

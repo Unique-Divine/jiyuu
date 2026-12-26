@@ -1,5 +1,6 @@
 //! Buffer-owned storage uses the same allocator classes as the native pipeline.
 use super::*;
+pub(super) use crate::abi_rows::cbm_mem_strdup;
 use crate::native_hash_table::*;
 use std::marker::PhantomData;
 
@@ -12,7 +13,6 @@ pub(super) const ARRAY: i32 = 12;
 unsafe extern "C" {
     pub(super) fn cbm_calloc(class: i32, bytes: usize) -> *mut c_void;
     fn cbm_realloc(class: i32, ptr: *mut c_void, bytes: usize) -> *mut c_void;
-    pub(super) fn cbm_mem_strdup(class: i32, s: *const c_char) -> *mut c_char;
     pub(super) fn cbm_mem_class_add_external(class: i32, bytes: usize);
     pub(super) fn cbm_mem_class_remove_external(class: i32, bytes: usize);
     fn cbm_ht_create_in(class: i32, n: u32) -> *mut HashTable;

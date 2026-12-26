@@ -34,12 +34,14 @@ pub fn upsert(db: &Connection, args: [Param; 8]) -> Result<i64> {
 }
 pub fn find(db: &Connection, sql: &str, args: &[Param]) -> Result<Option<Node>> {
     let mut stmt = db.prepare_cached(sql).map_err(|_| c"prepare")?;
-    Ok(stmt.query_row(params_from_iter(args), Node::read).ok())
+    Ok(stmt
+        .query_row(params_from_iter(args), |row| Node::read(db, row))
+        .ok())
 }
 pub fn list(db: &Connection, sql: &str, args: &[Param]) -> Result<Vec<Node>> {
     db.prepare_cached(sql)
         .map_err(|_| c"prepare")?
-        .query_map(params_from_iter(args), Node::read)
+        .query_map(params_from_iter(args), |row| Node::read(db, row))
         .and_then(|rows| rows.collect())
         .map_err(|_| c"row scan aborted")
 }
@@ -236,7 +238,7 @@ impl Scan {
                 self.phase = self.phase.finish();
                 return Ok(());
             };
-            let node = Node::read(row).map_err(|_| c"node scan aborted")?;
+            let node = Node::read(db, row).map_err(|_| c"node scan aborted")?;
             if i == max {
                 self.last_id = Some(node.id);
                 if matches!(self.phase, Phase::First | Phase::After) {
