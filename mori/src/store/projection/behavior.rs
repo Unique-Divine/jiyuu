@@ -1,35 +1,37 @@
+use super::paths::Adjacency;
 use super::*;
-use std::collections::VecDeque;
 const UNREACHED: i32 = 100;
 struct Reach {
-    order: Vec<usize>,
-    distance: Vec<i32>,
-    via: Vec<Option<usize>>,
+    order: ScratchVec<usize>,
+    distance: ScratchVec<i32>,
+    via: ScratchVec<Option<usize>>,
 }
 
 impl Graph<'_> {
     fn reach(&self, start: usize, reverse: bool) -> Result<Reach> {
         let n = self.nodes.len();
-        let mut adj = vec![Vec::new(); n];
-        for (i, e) in self.edges.iter().enumerate() {
-            if !(1..=3).contains(&e.kind) {
-                continue;
-            }
-            let (a, b) = e.endpoints();
-            if reverse {
-                adj[b].push((a, i));
-            } else {
-                adj[a].push((b, i));
-            }
-        }
-        let mut q = VecDeque::from([start]);
+        let adj = Adjacency::new(
+            n,
+            self.edges.iter().enumerate().filter_map(|(i, e)| {
+                let (a, b) = e.endpoints();
+                (1..=3).contains(&e.kind).then_some(if reverse {
+                    (b, (a, i))
+                } else {
+                    (a, (b, i))
+                })
+            }),
+        )?;
+        let mut q = reserved(n)?;
+        q.push(start);
+        let mut cursor = 0;
         let mut r = Reach {
-            order: Vec::new(),
-            distance: vec![UNREACHED; n],
-            via: vec![None; n],
+            order: reserved(n)?,
+            distance: filled(n, UNREACHED)?,
+            via: filled(n, None)?,
         };
         r.distance[start] = 0;
-        while let Some(v) = q.pop_front() {
+        while let Some(&v) = q.get(cursor) {
+            cursor += 1;
             self.check()?;
             if v != start {
                 r.order.push(v);
@@ -41,7 +43,7 @@ impl Graph<'_> {
                 if r.distance[u] == UNREACHED {
                     r.distance[u] = r.distance[v] + 1;
                     r.via[u] = Some(edge);
-                    q.push_back(u);
+                    q.push(u);
                 }
             }
         }
@@ -88,7 +90,7 @@ impl Graph<'_> {
         let start = entry.ok_or(ERROR)?;
         let reach = self.reach(start, false)?;
         let mut targets = Vec::new();
-        for &i in &reach.order {
+        for &i in reach.order.iter() {
             if targets.len() >= o.targets as usize && Some(i) != target {
                 continue;
             }
@@ -111,56 +113,54 @@ impl Graph<'_> {
             view["reachable"] = json!(reachable);
             let keep =
                 |i: usize| reach.distance[i] + back.distance[i] <= o.depth;
-            let nodes: Vec<_> =
-                (0..self.nodes.len()).filter(|&i| keep(i)).collect();
-            let edges: Vec<_> = self
-                .edges
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| {
-                    let (a, b) = e.endpoints();
-                    ((1..=3).contains(&e.kind)
-                        && reach.distance[a] + 1 + back.distance[b] <= o.depth)
-                        .then_some(i)
-                })
-                .collect();
-            view["totals"]["corridor_nodes"] = json!(nodes.len());
-            view["totals"]["corridor_edges"] = json!(edges.len());
-            if nodes.len() > o.corridor_nodes as usize
-                || edges.len() > o.corridor_edges as usize
+            let nodes = (0..self.nodes.len()).filter(|&i| keep(i));
+            let edges = self.edges.iter().enumerate().filter_map(|(i, e)| {
+                let (a, b) = e.endpoints();
+                ((1..=3).contains(&e.kind)
+                    && reach.distance[a] + 1 + back.distance[b] <= o.depth)
+                    .then_some(i)
+            });
+            let node_count = nodes.clone().count();
+            let edge_count = edges.clone().count();
+            view["totals"]["corridor_nodes"] = json!(node_count);
+            view["totals"]["corridor_edges"] = json!(edge_count);
+            if node_count > o.corridor_nodes as usize
+                || edge_count > o.corridor_edges as usize
             {
                 complete = false;
                 limits.push("corridor_budget");
             } else {
                 self.evidence.scope.set(1);
-                view["nodes"] = Value::Array(
-                    nodes.into_iter().map(|i| self.symbol(i)).collect(),
-                );
+                view["nodes"] =
+                    Value::Array(nodes.map(|i| self.symbol(i)).collect());
                 let mut rows = Vec::new();
-                for &i in &edges {
+                for i in edges.clone() {
                     rows.push(self.edge(i, false));
                     self.check()?;
                 }
                 view["edges"] = Value::Array(rows);
-                let pairs = edges.iter().map(|&i| self.edges[i].endpoints());
-                let cycles = self.scc(self.nodes.len(), pairs, keep)?;
-                view["cycles"] = Value::Array(
-                    cycles
-                        .into_iter()
-                        .map(|members| {
+                let pairs = edges.clone().map(|i| self.edges[i].endpoints());
+                let mut cycles = Vec::new();
+                self.scc(
+                    self.nodes.len(),
+                    pairs,
+                    keep,
+                    |members, self_edge| {
+                        if members.len() == 1 && !self_edge {
+                            self.response.discard(2);
+                        } else {
                             let ids: Vec<_> = members
-                                .into_iter()
-                                .map(|i| self.nodes[i].id)
+                                .iter()
+                                .map(|&i| self.nodes[i].id)
                                 .collect();
-                            json!({"node_ids": ids})
-                        })
-                        .collect(),
-                );
+                            cycles.push(json!({"node_ids": ids}));
+                        }
+                    },
+                )?;
+                view["cycles"] = Value::Array(cycles);
                 self.evidence.scope.set(2);
                 let mut saved = Vec::new();
-                for through in
-                    std::iter::once(None).chain(edges.into_iter().map(Some))
-                {
+                for through in std::iter::once(None).chain(edges.map(Some)) {
                     if paths.len() >= o.paths as usize {
                         break;
                     }
@@ -197,5 +197,79 @@ impl Graph<'_> {
         view["corridor_complete"] = json!(complete);
         view["limits_hit"] = json!(limits);
         Ok(view)
+    }
+}
+
+#[test]
+fn dense_graph_scratch_peak_and_release() {
+    // The native counters are process-wide. Reset peaks only in this child.
+    const CHILD: &str = "MORI_DENSE_PROJECTION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name =
+            concat!(module_path!(), "::dense_graph_scratch_peak_and_release");
+        let status =
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+        assert!(status.success());
+        return;
+    }
+    unsafe extern "C" {
+        fn cbm_mem_class_live_bytes(class: i32) -> usize;
+        fn cbm_mem_class_peak_bytes(class: i32) -> usize;
+        fn cbm_mem_class_reset_peaks();
+    }
+    let db = Connection::open_in_memory().unwrap();
+    let control = native::Control {
+        options: native::Options {
+            depth: 10,
+            deadline: u64::MAX,
+            ..Default::default()
+        },
+        started: 0,
+        expired: Cell::new(false),
+        cancelled: Cell::new(false),
+    };
+    let mut graph = Graph::new(&db, c"dense", &control);
+    const N: usize = 128;
+    for i in 0..N {
+        graph.nodes.push(Node {
+            component: i as i32,
+            ..Node::default()
+        });
+        graph.components.push(Component::default());
+        for j in 0..N {
+            if i != j {
+                graph.edges.push(Edge {
+                    id: (i * N + j) as i64,
+                    source: i as i32,
+                    target: j as i32,
+                    kind: 1,
+                });
+            }
+        }
+    }
+    let adjacency = graph.edges.len() * size_of::<usize>();
+    // SAFETY: The isolated process owns the counters. Class zero is OTHER.
+    unsafe {
+        let base = cbm_mem_class_live_bytes(0);
+        let deps = graph.dependencies(false).unwrap();
+        let live = base + deps.capacity() * size_of::<Dependency>();
+        assert_eq!(cbm_mem_class_live_bytes(0), live);
+        cbm_mem_class_reset_peaks();
+        assert_eq!(graph.cycles(&deps).unwrap().0.len(), 1);
+        assert!(cbm_mem_class_peak_bytes(0) >= live + 2 * adjacency);
+        assert_eq!(cbm_mem_class_live_bytes(0), live);
+        drop(deps);
+        assert_eq!(cbm_mem_class_live_bytes(0), base);
+        cbm_mem_class_reset_peaks();
+        let reach = graph.reach(0, false).unwrap();
+        assert_eq!(reach.order.len(), N - 1);
+        assert!(cbm_mem_class_peak_bytes(0) >= base + 2 * adjacency);
+        assert!(cbm_mem_class_live_bytes(0) >= base + N * size_of::<i32>());
+        drop(reach);
+        assert_eq!(cbm_mem_class_live_bytes(0), base);
     }
 }

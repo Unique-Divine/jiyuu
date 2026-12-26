@@ -15,6 +15,7 @@ impl Graph<'_> {
         } else {
             "unassigned"
         };
+        self.response.copy(&self.names[rep][0].to_string_lossy());
         let mut v = json!({
             "id": self.component_id(i as i32),
             "label": self.names[rep][0].to_string_lossy(),
@@ -26,6 +27,8 @@ impl Graph<'_> {
             "omitted_members": c.members - 1
         });
         if overview {
+            self.response
+                .copy(&self.groups[c.overview_group as usize].id);
             v["group_id"] = json!(self.groups[c.overview_group as usize].id);
         } else {
             v["atom_count"] = json!(c.atoms);
@@ -52,6 +55,7 @@ impl Graph<'_> {
         };
         let id = |i: i32| {
             if overview {
+                self.response.copy(&self.groups[i as usize].id);
                 self.groups[i as usize].id.clone()
             } else {
                 self.component_id(i)
@@ -90,6 +94,8 @@ impl Graph<'_> {
         let ready = self.limited.is_none();
         if ready {
             for (g, group) in self.groups.iter().enumerate() {
+                self.response.copy(&group.id);
+                self.response.copy(&group.label);
                 let mut ids = Vec::new();
                 let mut reps = Vec::new();
                 for (i, c) in self
@@ -127,7 +133,7 @@ impl Graph<'_> {
                     self.check()?;
                 }
             }
-            (links, count) = self.links(&self.dependencies(true), true)?;
+            (links, count) = self.links(&self.dependencies(true)?, true)?;
         }
         Ok(json!({
             "grouping_basis": BASIS,
@@ -183,6 +189,8 @@ impl Graph<'_> {
         result
     }
     fn render(&mut self) -> Result<Vec<u8>> {
+        self.response = Budget::default();
+        self.response.copy(&self.project.to_string_lossy());
         self.evidence.reset();
         let ready = self.limited.is_none();
         let shown = if ready {
@@ -211,7 +219,7 @@ impl Graph<'_> {
                     parts.push(self.part(i, false));
                 }
             }
-            let deps = self.dependencies(false);
+            let deps = self.dependencies(false)?;
             (dependencies, dependency_count) = self.links(&deps, false)?;
             (cycles, omitted) = self.cycles(&deps)?;
             for handlers in [false, true] {
@@ -324,10 +332,37 @@ impl Graph<'_> {
         ] {
             root[key] = value;
         }
-        let mut buffer = Bounded::new(&root)?;
+        let mut buffer = Bounded::new(&root, &self.response)?;
         serde_json::to_writer(&mut buffer, &wire::Wire(&root))
             .map_err(|_| TEXT_LIMIT)?;
         Ok(buffer.data)
+    }
+}
+
+// yyjson owns all copied strings and allocated values until the entire
+// document is freed, including the IDs of discarded SCCs. Each render
+// attempt (including a retry without evidence) gets fresh pools.
+#[derive(Default)]
+pub(super) struct Budget {
+    allocated: Cell<usize>,
+    free: Cell<usize>,
+    next: Cell<usize>,
+    discarded: Cell<usize>,
+}
+impl Budget {
+    pub(super) fn copy(&self, text: &str) {
+        let need = text.len() + 1;
+        if need > self.free.get() {
+            let next = self.next.get().max(256);
+            let size = next.max(need + 16);
+            self.allocated.set(self.allocated.get() + size);
+            self.free.set(size - 16);
+            self.next.set((next * 2).min(0x10000000));
+        }
+        self.free.set(self.free.get() - need);
+    }
+    pub(super) fn discard(&self, count: usize) {
+        self.discarded.set(self.discarded.get() + count);
     }
 }
 // Retain the native response budget in units of mutable JSON values.
@@ -343,15 +378,33 @@ struct Bounded {
 fn slots(value: &Value) -> usize {
     1 + match value {
         Value::Array(a) => a.iter().map(slots).sum(),
-        Value::Object(o) => o.len() + o.values().map(slots).sum::<usize>(),
+        // yyjson_mut_obj_add_val reserves a key/value pair, then replaces
+        // the second pointer with the already allocated child. That unused
+        // slot still counts for containers and copied evidence scalars.
+        Value::Object(o) => o
+            .iter()
+            .map(|(key, child)| {
+                let attached = child.is_array()
+                    || child.is_object()
+                    || matches!(
+                        key.as_str(),
+                        "signature" | "return_type" | "i" | "e" | "v"
+                    )
+                    || key == "count" && o.contains_key("names");
+                1 + usize::from(attached) + slots(child)
+            })
+            .sum::<usize>(),
         _ => 0,
     }
 }
 
 impl Bounded {
-    fn new(root: &Value) -> Result<Self> {
-        let values = slots(root);
-        let mut remaining = JSON;
+    fn new(root: &Value, budget: &Budget) -> Result<Self> {
+        let values = slots(root) + budget.discarded.get();
+        // Mutable document, including allocator and both pools.
+        let mut remaining = JSON
+            .checked_sub(120 + budget.allocated.get())
+            .ok_or(TEXT_LIMIT)?;
         let mut chunk = 16;
         let mut available = 0;
         while available < values {

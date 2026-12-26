@@ -1,7 +1,7 @@
 //! Load one SQLite snapshot, group indexed symbols, and render bounded witnesses.
 use super::{
     Component, Dependency, ERROR, Edge, Node, PathCandidate, ScratchBytes,
-    TEXT_LIMIT,
+    ScratchVec, TEXT_LIMIT, filled, reserved,
 };
 use crate::store_param::Param;
 use rusqlite::{Connection, OptionalExtension};
@@ -75,6 +75,7 @@ struct Graph<'a> {
     text: usize,
     limited: Option<&'static str>,
     scratch: ScratchBytes,
+    response: render::Budget,
     evidence: evidence::Evidence,
 }
 impl<'a> Graph<'a> {
@@ -101,6 +102,7 @@ impl<'a> Graph<'a> {
             text: 0,
             limited: None,
             scratch: ScratchBytes::default(),
+            response: render::Budget::default(),
             evidence: evidence::Evidence::default(),
         }
     }
@@ -118,10 +120,12 @@ impl<'a> Graph<'a> {
         if i < 0 {
             return String::new();
         }
-        format!(
+        let id = format!(
             "component-{}",
             self.nodes[self.components[i as usize].root as usize].id
-        )
+        );
+        self.response.copy(&id);
+        id
     }
     fn load(&mut self) -> Result<()> {
         let project = Param::Text(self.project.to_bytes());

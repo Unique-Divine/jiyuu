@@ -137,11 +137,29 @@ fn properties(
         .flatten()
 }
 
+impl render::Budget {
+    fn copy_evidence(&self, value: &Value) {
+        match value {
+            Value::String(s) => self.copy(s),
+            Value::Array(items) => {
+                items.iter().for_each(|v| self.copy_evidence(v))
+            }
+            Value::Object(obj) => {
+                obj.values().for_each(|v| self.copy_evidence(v))
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Graph<'_> {
     pub(super) fn symbol(&self, i: usize) -> Value {
         let n = &self.nodes[i];
         let [name, qn, file, label] =
             self.names[i].each_ref().map(|s| s.to_string_lossy());
+        for s in [&name, &qn, &label, &file] {
+            self.response.copy(s);
+        }
         let mut value = json!({
             "id": n.id,
             "name": name,
@@ -153,6 +171,7 @@ impl Graph<'_> {
             "component_id": self.component_id(n.component)
         });
         if n.component >= 0 && !self.groups.is_empty() {
+            self.response.copy(&self.groups[self.components[n.component as usize].overview_group as usize].id);
             value["group_id"] = json!(
                 self.groups[self.components[n.component as usize].overview_group
                     as usize]
@@ -161,6 +180,9 @@ impl Graph<'_> {
         }
         if self.control.options.evidence {
             self.evidence.declaration(self.db, n.id, &mut value);
+            for key in ["signature", "return_type", "parameters"] {
+                self.response.copy_evidence(&value[key]);
+            }
         }
         value
     }
@@ -180,11 +202,13 @@ impl Graph<'_> {
         if let Some(line) = props["line"].as_i64().filter(|&v| v > 0)
             && !file.is_empty()
         {
+            self.response.copy(&file.to_string_lossy());
             value["callsite"] =
                 json!({"file_path": file.to_string_lossy(),"line": line});
         }
         let mut resolution = json!({});
         if let Some(strategy) = string(&props["strategy"], 128) {
+            self.response.copy(strategy);
             resolution["strategy"] = json!(strategy);
         }
         if let Some(c) = props["confidence"].as_f64() {
@@ -195,9 +219,13 @@ impl Graph<'_> {
         }
         if resolution.as_object().is_some_and(|o| !o.is_empty()) {
             value["resolution"] = resolution;
+        } else {
+            // The native renderer created the resolution object before checking its fields.
+            self.response.discard(1);
         }
         if e.kind == 1 && self.control.options.evidence {
             self.evidence.arguments(&props, &mut value);
+            self.response.copy_evidence(&value["arguments"]);
         }
         value
     }

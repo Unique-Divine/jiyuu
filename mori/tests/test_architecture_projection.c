@@ -1185,6 +1185,60 @@ TEST(projection_repeated_behavior_evidence_preserves_base_graph_under_budget) {
  * still accounts for every component through its groups and totals. A group
  * whose components all rank last, like Django's @no-source, still gets its
  * own share of entries so that it can be opened. */
+// Frozen C returned ready for both controls. The other two cross the
+// mutable document's pool boundary even though no cycles are displayed.
+TEST(projection_singleton_scc_response_budget) {
+    const char *project = "srv-workstation-realu-jiyuu-store-port-ctxcat";
+    cbm_store_t *store = cbm_store_open_memory();
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_upsert_project(store, project, "/tmp/ctxcat"), CBM_STORE_OK);
+    sqlite3 *db = cbm_store_get_db(store);
+    const int nodes[] = {90000, 99000, 99000, 99000};
+    const int edges[] = {950, 0, 950, 1150};
+    int loaded = 0;
+    bool matches[4];
+    for (int k = 0; k < 4; k++) {
+        char sql[1024];
+        snprintf(sql, sizeof(sql),
+                 "DELETE FROM edges;"
+                 "WITH RECURSIVE seq(i) AS (SELECT %d WHERE %d < %d UNION ALL "
+                 "SELECT i+1 FROM seq WHERE i+1 < %d) "
+                 "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) "
+                 "SELECT i+145,'%s','Class','Part',printf('%s.area%%d.x%%d.Part',i%%8,i),"
+                 "printf('src/area%%d/x%%d.py',i%%8,i) FROM seq;"
+                 "WITH RECURSIVE seq(j) AS (SELECT 0 UNION ALL SELECT j+1 FROM seq WHERE j+1 < %d) "
+                 "INSERT INTO edges(project,source_id,target_id,type) "
+                 "SELECT '%s',145+j%%100,245+j/100,'INHERITS' FROM seq WHERE j < %d;",
+                 loaded, loaded, nodes[k], nodes[k], project, project, edges[k], project, edges[k]);
+        ASSERT_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
+        loaded = nodes[k];
+        char *json = NULL;
+        cbm_architecture_projection_options_t opts = {.deadline_ms = cbm_now_ms() + 60000};
+        ASSERT_EQ(cbm_store_architecture_projection(store, project, &opts, &json), CBM_STORE_OK);
+        yyjson_doc *doc = yyjson_read(json, strlen(json), 0);
+        ASSERT_NOT_NULL(doc);
+        yyjson_val *totals = projection_field(doc, "totals");
+        const char *status = yyjson_get_str(projection_field(doc, "status"));
+        matches[k] = status && strcmp(status, k < 2 ? "ready" : "limited") == 0 &&
+                     yyjson_get_int(yyjson_obj_get(totals, "components")) == (k < 2 ? nodes[k] : 0) &&
+                     yyjson_get_int(yyjson_obj_get(totals, "dependencies")) == (k < 2 ? edges[k] : 0);
+        if (k >= 2) {
+            matches[k] = matches[k] &&
+                         strstr(json, "The architecture response exceeded its memory budget") &&
+                         yyjson_arr_size(projection_field(doc, "components")) == 0 &&
+                         yyjson_arr_size(projection_field(doc, "dependencies")) == 0;
+        }
+        yyjson_doc_free(doc);
+        cbm_free(CBM_MEM_CLASS_OTHER, json);
+    }
+    cbm_store_close(store);
+    ASSERT_TRUE(matches[0]);
+    ASSERT_TRUE(matches[1]);
+    ASSERT_TRUE(matches[2]);
+    ASSERT_TRUE(matches[3]);
+    PASS();
+}
+
 TEST(projection_many_small_components_stay_within_response_budget) {
     cbm_store_t *store = projection_store();
     ASSERT_NOT_NULL(store);
@@ -1573,6 +1627,7 @@ SUITE(architecture_projection) {
     RUN_TEST(projection_missing_corrupt_and_noncall_arguments_remain_unknown);
     RUN_TEST(projection_oversized_evidence_is_omitted_without_truncating_values);
     RUN_TEST(projection_repeated_behavior_evidence_preserves_base_graph_under_budget);
+    RUN_TEST(projection_singleton_scc_response_budget);
     RUN_TEST(projection_many_small_components_stay_within_response_budget);
     RUN_TEST(projection_python_test_files_follow_name_conventions);
     RUN_TEST(projection_route_handlers_are_entry_points);
