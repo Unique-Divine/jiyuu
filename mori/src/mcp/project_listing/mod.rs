@@ -123,7 +123,7 @@ impl ListOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListError {
+pub(crate) enum ListError {
     Cancelled,
     Collect,
     Populate,

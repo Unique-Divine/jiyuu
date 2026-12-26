@@ -70,7 +70,6 @@ C_SOURCES = [
     "src/discover/discover.c",
     "src/discover/language.c",
     "src/discover/userconfig.c",
-    "src/graph_buffer/graph_buffer.c",
     "src/foundation/compat.c",
     "src/foundation/compat_fs.c",
     "src/foundation/compat_thread.c",
@@ -127,6 +126,11 @@ def probe(scratch: Path) -> str:
     reference_c.write_text(
         run("git", "show", f"{BASE}:mori/{PKGMAP}"), encoding="utf-8"
     )
+    # Both standalone probes need the same buffer without the linked engine.
+    buffer_c = scratch / "graph_buffer.c"
+    buffer_c.write_text(
+        run("git", "show", f"{BASE}:mori/src/graph_buffer/graph_buffer.c"), encoding="utf-8"
+    )
     rust_archive = scratch / "pkgmap.a"
     rust_probe = scratch / "pkgmap.rs"
     rust_probe.write_text(
@@ -135,6 +139,7 @@ def probe(scratch: Path) -> str:
             for module, path in (
                 ("native_graph_buffer", "src/graph_buffer/native_graph_buffer.rs"),
                 ("native_hash_table", "src/foundation/native_hash_table.rs"),
+                ("native_import", "internal/cbm/native_import.rs"),
                 ("native_tree", "internal/cbm/native_tree.rs"),
                 ("swift_package_map", "src/pipeline/swift_package_map.rs"),
                 ("pkgmap", "src/pipeline/pkgmap/mod.rs"),
@@ -163,11 +168,12 @@ def probe(scratch: Path) -> str:
         "foundation/path_syntax_internal.h",
         PROBE,
         *C_SOURCES,
+        buffer_c,
         reference_c,
         "-o",
         reference,
     )
-    run(*CC, PROBE, *C_SOURCES, BRIDGE, rust_archive, "-o", candidate)
+    run(*CC, PROBE, *C_SOURCES, buffer_c, BRIDGE, rust_archive, "-o", candidate)
 
     before = run(reference, repo)
     after = run(candidate, repo)
