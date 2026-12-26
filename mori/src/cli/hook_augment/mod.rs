@@ -1,6 +1,6 @@
 //! Hook policy for both the native client and the daemon.
 //!
-//! C owns the MCP server. Returned C strings use the C allocator, since the
+//! Returned C strings use the C allocator, since the
 //! native callers free them.
 
 mod context;

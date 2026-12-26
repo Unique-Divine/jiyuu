@@ -55,7 +55,6 @@
   "docs": [
     "mori/README.md",
     "mori/docs/01-parallel-rust-tests.md",
-    "mori/docs/02-smart-ci.md",
     "mori/docs/BENCHMARK.md",
     "mori/docs/CONFIGURATION.md",
     "mori/docs/CYPHER_PARITY.md",

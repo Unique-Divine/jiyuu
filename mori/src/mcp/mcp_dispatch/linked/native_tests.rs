@@ -87,7 +87,7 @@ unsafe fn take_response(reply: *mut c_char) -> Option<Value> {
 #[test]
 fn native_cancellation_dispatch_respects_active_request_scope() {
     // SAFETY: This test owns the server and invokes all requests on this
-    // thread. It is the only binary unit test that installs the tool decoder.
+    // thread.
     unsafe {
         // Use the embedded server's in-memory store. Other unit tests in
         // this process can already have initialized SQLite.
@@ -99,7 +99,6 @@ fn native_cancellation_dispatch_respects_active_request_scope() {
             take_response(cbm_mcp_server_handle(server, ping.as_ptr())).unwrap();
         assert_eq!(ready["id"], "boot");
         assert_eq!(ready["result"], serde_json::json!({}));
-        super::register();
 
         let store = cbm_mcp_server_store(server);
         assert!(!store.is_null());

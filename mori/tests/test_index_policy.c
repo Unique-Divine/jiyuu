@@ -1,11 +1,10 @@
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 
 #include "cli/cli.h"
 #include "foundation/compat.h"
 #include "foundation/index_policy.h"
-#include "mcp/index_supervisor.h"
-#include "mcp/mcp.h"
 #include "store/store.h"
 
 #include <sqlite3.h>
