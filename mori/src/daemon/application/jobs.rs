@@ -747,9 +747,13 @@ impl<'a> Run<'a> {
                 add(log.unwrap_or(unavailable).to_bytes());
             }
             Some(result) if result.response_missing => {
-                add(b"index worker exited cleanly (exit 0) without writing a \
+                if result.response_rejected {
+                    add(b"index worker returned an incomplete or invalid tool response. Last phase reached: ");
+                } else {
+                    add(b"index worker exited cleanly (exit 0) without writing a \
                       response; the index was not published; last phase \
                       reached: ");
+                }
                 add(or(array_text(&result.last_phase), b"unknown"));
                 add(b"; inspect log: ");
                 add(match log {

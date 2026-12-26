@@ -367,10 +367,21 @@ static void tf_index_worker_probe(const char *args_json, const char *response_ou
     if (!args_json || !strstr(args_json, "\"__cbm_test_worker\"")) {
         return;
     }
+    if (strstr(args_json, "\"truncated\"")) {
+        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
+        if (!response) {
+            _Exit(1);
+        }
+        (void)fputs("{\"content\":[", response);
+        (void)fclose(response);
+        (void)fprintf(stderr, "truncated worker reply probe\n");
+        _Exit(0);
+    }
     if (strstr(args_json, "\"clean\"")) {
         FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
         if (response) {
-            (void)fputs("{\"probe\":\"clean\"}", response);
+            (void)fputs("{\"content\":[{\"type\":\"text\",\"text\":\"clean\"}],\"isError\":false}",
+                        response);
             (void)fclose(response);
         }
         (void)fprintf(stderr, "async worker clean probe\n");
@@ -380,7 +391,9 @@ static void tf_index_worker_probe(const char *args_json, const char *response_ou
     if (strstr(args_json, "\"heartbeat\"")) {
         FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
         if (response) {
-            (void)fputs("{\"probe\":\"heartbeat\"}", response);
+            (void)fputs(
+                "{\"content\":[{\"type\":\"text\",\"text\":\"heartbeat\"}],\"isError\":false}",
+                response);
             (void)fclose(response);
         }
         cbm_log_info("pipeline.discover", "files", "1");

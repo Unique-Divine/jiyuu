@@ -24567,6 +24567,15 @@ TEST(index_supervisor_clean_exit_without_response_response_issue1300) {
     ASSERT_TRUE(response_contains_json_fragment(response, "\"repo_path\":\"/work/repo\""));
     free(response);
 
+    result.response_rejected = true;
+    response = cbm_mcp_index_worker_no_response_failure(NULL, &result);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(response_contains_json_fragment(response, "\"isError\":true"));
+    ASSERT_TRUE(response_contains_json_fragment(response, "\"reason\":\"malformed_response\""));
+    ASSERT_TRUE(response_contains_json_fragment(response, "/cache/logs/.worker-log-abc123"));
+    free(response);
+    result.response_rejected = false;
+
     /* No phase recorded, no log known: still named, never blank. */
     result.last_phase[0] = '\0';
     result.worker_log[0] = '\0';
