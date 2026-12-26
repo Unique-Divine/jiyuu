@@ -10,8 +10,8 @@ pub(super) struct Counts {
 }
 
 pub(super) struct Scope {
-    path: Vec<u8>,
-    pattern: Vec<u8>,
+    pub path: Vec<u8>,
+    pub pattern: Vec<u8>,
 }
 
 pub(super) fn normalize(input: &[u8], max: usize) -> Vec<u8> {
