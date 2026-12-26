@@ -1529,6 +1529,12 @@ mod store_compare;
 #[path = "store/compare_ffi.rs"]
 mod store_compare_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/coverage.rs"]
+mod store_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/coverage_ffi.rs"]
+mod store_coverage_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 #[cfg(feature = "native-engine-abi")]
@@ -1537,6 +1543,12 @@ mod store_doc_candidates;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/doc_candidates_ffi.rs"]
 mod store_doc_candidates_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_links.rs"]
+mod store_doc_links;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_links_ffi.rs"]
+mod store_doc_links_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/file_records.rs"]
 mod store_file_records;

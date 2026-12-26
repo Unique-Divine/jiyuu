@@ -1,3 +1,4 @@
+use crate::store_doc_links_ffi::doc_links_table_state;
 use crate::{
     ffi_output::{c_str, write},
     store_param::Param,
@@ -13,7 +14,6 @@ unsafe extern "C" {
     fn iso_now(buf: *mut c_char, n: usize);
     fn cbm_store_generation_advance(s: Store) -> i32;
     fn store_set_error_sqlite(s: Store, op: Text);
-    fn doc_links_table_state(s: Store) -> i32;
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
