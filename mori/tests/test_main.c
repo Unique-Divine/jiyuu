@@ -9,6 +9,7 @@ int tf_fail_count = 0;
 int tf_skip_count = 0;
 int tf_deselected_count = 0;
 
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "test_daemon_runtime_contract.h"
@@ -23,8 +24,6 @@ int tf_deselected_count = 0;
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
 #include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
-#include "mcp/index_supervisor.h"      /* cbm_index_set_worker_role */
-#include "mcp/mcp.h"                   /* cbm_mcp_handle_tool — act as a real worker */
 #include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
 #include <sqlite3.h>
@@ -368,10 +367,21 @@ static void tf_index_worker_probe(const char *args_json, const char *response_ou
     if (!args_json || !strstr(args_json, "\"__cbm_test_worker\"")) {
         return;
     }
+    if (strstr(args_json, "\"truncated\"")) {
+        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
+        if (!response) {
+            _Exit(1);
+        }
+        (void)fputs("{\"content\":[", response);
+        (void)fclose(response);
+        (void)fprintf(stderr, "truncated worker reply probe\n");
+        _Exit(0);
+    }
     if (strstr(args_json, "\"clean\"")) {
         FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
         if (response) {
-            (void)fputs("{\"probe\":\"clean\"}", response);
+            (void)fputs("{\"content\":[{\"type\":\"text\",\"text\":\"clean\"}],\"isError\":false}",
+                        response);
             (void)fclose(response);
         }
         (void)fprintf(stderr, "async worker clean probe\n");
@@ -381,7 +391,9 @@ static void tf_index_worker_probe(const char *args_json, const char *response_ou
     if (strstr(args_json, "\"heartbeat\"")) {
         FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
         if (response) {
-            (void)fputs("{\"probe\":\"heartbeat\"}", response);
+            (void)fputs(
+                "{\"content\":[{\"type\":\"text\",\"text\":\"heartbeat\"}],\"isError\":false}",
+                response);
             (void)fclose(response);
         }
         cbm_log_info("pipeline.discover", "files", "1");
@@ -714,7 +726,7 @@ static int tf_maybe_run_deleted_self_probe(int argc, char **argv) {
 }
 
 /* ── Per-test selection: CBM_TEST_ONLY / CBM_TEST_ONLY_FILE ──────────
- * The test-impact selector names whole suites as `suite` and individual tests
+ * The runner accepts whole suites as `suite` and individual tests
  * as `suite:test`. CBM_TEST_ONLY accepts comma-separated tokens; the file named
  * by CBM_TEST_ONLY_FILE accepts one per line, with blank lines and # comments.
  * Both may be set; the selection is their union.
@@ -1632,20 +1644,6 @@ extern void suite_store_impact(void);
 extern void suite_store_scope(void);
 extern void suite_store_graph_digest(void);
 extern void suite_graph_mem(void);
-extern void suite_test_impact(void);
-extern void suite_test_impact_profiles(void);
-extern void suite_test_impact_changes(void);
-extern void suite_test_impact_origins(void);
-extern void suite_test_impact_git(void);
-extern void suite_test_impact_tree(void);
-extern void suite_test_impact_tree_read(void);
-extern void suite_test_impact_inventory(void);
-extern void suite_test_impact_classify(void);
-extern void suite_test_impact_source(void);
-extern void suite_test_impact_seed(void);
-extern void suite_test_impact_engine(void);
-extern void suite_test_impact_artifact(void);
-extern void suite_test_impact_runner_filter(void);
 extern void suite_store_search(void);
 extern void suite_cypher(void);
 extern void suite_mcp(void);
@@ -1663,7 +1661,6 @@ extern void suite_language(void);
 extern void suite_userconfig(void);
 extern void suite_gitignore(void);
 extern void suite_gitignore_checked(void);
-extern void suite_inventory_filter(void);
 #if defined(CBM_TEST_COVERAGE) && !defined(_WIN32)
 extern void suite_coverage_children(void);
 extern void suite_coverage_setup_success(void);
@@ -1807,10 +1804,6 @@ extern void cbm_kind_in_set_free_cache(void);
 extern int tf_role_subprocess_stdin_probe(int argc, char **argv);
 extern int tf_role_subprocess_stdout_probe(int argc, char **argv);
 extern void tf_subprocess_set_binary(const char *path);
-extern void tf_test_impact_runner_filter_set_binary(const char *path);
-extern int tf_role_git_facts_diff_probe(int argc, char **argv);
-extern int tf_role_git_facts_hostile_diff_probe(int argc, char **argv);
-extern void tf_test_impact_git_set_binary(const char *path);
 
 /* The runner's own image, for the tests that start or copy it again. argv[0]
  * is the caller's spelling, and a Windows parent that found the runner by
@@ -2023,11 +2016,7 @@ static int tf_role_userns_secure_probe(int argc, char **argv) {
  * literal, and main hands over to the handler at the entry's phase. A handler
  * returns the process's exit code, or -1 to let main continue.
  *
- * The test-impact engine reads this table (src/mcp/test_impact_engine_reach/scan.rs):
- * a change only a role reaches runs the tests that name the role's literal,
- * while one that reaches main itself runs every test. So every role main can
- * enter by its argv[1] belongs here, and each entry stays on one line (phase,
- * quoted literal, handler name) -- hence clang-format off. */
+ */
 typedef enum {
     TF_PHASE_RAW,       /* before anything else touches the process */
     TF_PHASE_GIT_CLEAN, /* after the caller's git environment is cleared */
@@ -2053,8 +2042,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_RAW, "__cbm_rss_tree_hold", tf_role_rss_tree_hold),
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_subprocess_stdin_probe", tf_role_subprocess_stdin_probe),
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_subprocess_stdout_probe", tf_role_subprocess_stdout_probe),
-    TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_git_facts_diff_probe", tf_role_git_facts_diff_probe),
-    TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_git_facts_hostile_diff_probe", tf_role_git_facts_hostile_diff_probe),
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_windows_memory_limit_probe", tf_maybe_run_windows_memory_limit_probe),
     TF_ROLE(TF_PHASE_INSTALL, "--version", tf_role_version),
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
@@ -2165,9 +2152,7 @@ int main(int argc, char **argv) {
     /* #2003: never let a caller's GIT_DIR/GIT_INDEX_FILE/... redirect fixture
      * git commands at the caller's real repository. */
     th_clear_git_repo_env();
-    tf_test_impact_runner_filter_set_binary(tf_runner_image(argc, argv));
     tf_subprocess_set_binary(tf_runner_image(argc, argv));
-    tf_test_impact_git_set_binary(tf_runner_image(argc, argv));
 #ifdef CBM_TEST_COVERAGE
     tf_coverage_process_init();
 #ifndef _WIN32
@@ -2325,20 +2310,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(store_scope);
     RUN_SELECTED_SUITE(store_graph_digest);
     RUN_SELECTED_SUITE(graph_mem);
-    RUN_SELECTED_SUITE(test_impact);
-    RUN_SELECTED_SUITE(test_impact_profiles);
-    RUN_SELECTED_SUITE(test_impact_changes);
-    RUN_SELECTED_SUITE(test_impact_origins);
-    RUN_SELECTED_SUITE(test_impact_git);
-    RUN_SELECTED_SUITE(test_impact_tree);
-    RUN_SELECTED_SUITE(test_impact_tree_read);
-    RUN_SELECTED_SUITE(test_impact_inventory);
-    RUN_SELECTED_SUITE(test_impact_classify);
-    RUN_SELECTED_SUITE(test_impact_source);
-    RUN_SELECTED_SUITE(test_impact_seed);
-    RUN_SELECTED_SUITE(test_impact_engine);
-    RUN_SELECTED_SUITE(test_impact_artifact);
-    RUN_SELECTED_SUITE(test_impact_runner_filter);
     RUN_SELECTED_SUITE(store_search);
     RUN_SELECTED_SUITE(store_bulk);
     RUN_SELECTED_SUITE(store_pragmas);
@@ -2368,7 +2339,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(userconfig);
     RUN_SELECTED_SUITE(gitignore);
     RUN_SELECTED_SUITE(gitignore_checked);
-    RUN_SELECTED_SUITE(inventory_filter);
 #if defined(CBM_TEST_COVERAGE) && !defined(_WIN32)
     RUN_SELECTED_SUITE(coverage_children);
     RUN_SELECTED_SUITE(coverage_setup_success);

@@ -5,7 +5,7 @@
 #define CBM_DAEMON_APPLICATION_INTERNAL_H
 
 #include "daemon/application.h"
-#include "mcp/mcp.h" /* cbm_jsonrpc_request_t */
+#include "daemon/mcp_types.h" /* cbm_jsonrpc_request_t */
 
 #include <stdbool.h>
 #include <stddef.h>

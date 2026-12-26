@@ -18,9 +18,6 @@
 
 typedef struct cbm_gbuf cbm_gbuf_t;
 
-/* Forward declare store for dump path */
-typedef struct cbm_store cbm_store_t;
-
 /* ── Node / Edge structs (owned by the buffer) ───────────────────── */
 
 typedef struct {
@@ -110,33 +107,12 @@ void cbm_gbuf_set_next_id(cbm_gbuf_t *gb, int64_t next_id);
  * already handed out comes back. Used to sync after merging worker gbufs. */
 void cbm_gbuf_raise_next_id(cbm_gbuf_t *gb, int64_t next_id);
 
-/* Number of edges whose id an earlier edge already carries (0 = ids unique). */
-int cbm_gbuf_duplicate_edge_ids(const cbm_gbuf_t *gb);
-
-/* Delete all nodes with a label. Cascade-deletes referencing edges. */
-int cbm_gbuf_delete_by_label(cbm_gbuf_t *gb, const char *label);
-
-/* Delete all nodes for a given file path. Cascade-deletes referencing edges.
- * Used by incremental indexing to remove stale nodes before re-extraction. */
-int cbm_gbuf_delete_by_file(cbm_gbuf_t *gb, const char *file_path);
-
 /* Delete every `label` node that no edge of `edge_types` (NULL-terminated)
  * touches, as source or target (with any edges it still has); returns how
  * many. For nodes that exist only through such edges and carry no file
  * (Process, Image): incremental indexing drops them when their last referrer
  * is gone, as a full index never makes them. */
 int cbm_gbuf_delete_unreferenced(cbm_gbuf_t *gb, const char *label, const char *const *edge_types);
-
-/* Delete every `label` node that carries no file and that no edge of any
- * type touches; returns how many. For a label made by edges of many kinds
- * (Route: HTTP_CALLS, ASYNC_CALLS, HANDLES, ...): incremental indexing drops
- * the file-less one whose last edge went with its files, as a full index
- * never makes it. */
-int cbm_gbuf_delete_edgeless(cbm_gbuf_t *gb, const char *label);
-
-/* Bulk-load all nodes and edges for a project from an existing SQLite DB
- * into this graph buffer. Returns 0 on success. */
-int cbm_gbuf_load_from_db(cbm_gbuf_t *gb, const char *db_path, const char *project);
 
 /* Iterate all live nodes (not deleted from QN index). */
 typedef void (*cbm_gbuf_node_visitor_fn)(const cbm_gbuf_node_t *node, void *userdata);
@@ -173,12 +149,6 @@ int cbm_gbuf_edge_count(const cbm_gbuf_t *gb);
 /* Count edges of a given type. */
 int cbm_gbuf_edge_count_by_type(const cbm_gbuf_t *gb, const char *type);
 
-/* Delete all edges of a type. */
-int cbm_gbuf_delete_edges_by_type(cbm_gbuf_t *gb, const char *type);
-
-/* Delete the edges of `type` whose source node has label `label`. */
-int cbm_gbuf_delete_edges_from_label(cbm_gbuf_t *gb, const char *type, const char *label);
-
 /* Delete edges[0..n) (pointers found in this buffer; the array is sorted in
  * place). */
 int cbm_gbuf_delete_edges(cbm_gbuf_t *gb, const cbm_gbuf_edge_t **edges, int n);
@@ -202,23 +172,9 @@ const CBMDumpTokenVec *cbm_gbuf_token_vectors(const cbm_gbuf_t *gb, int *count);
 
 /* ── Dump to SQLite ──────────────────────────────────────────────── */
 
-/* Dump the entire buffer to a SQLite file using the direct page writer.
- * Assigns sequential final IDs and remaps edge references.
- * Returns 0 on success, -1 on error. */
-int cbm_gbuf_dump_to_sqlite(cbm_gbuf_t *gb, const char *path);
-
 /* Dump into an exclusive, empty stage created by the pipeline. May use the
  * opt-in writer. Publication is separate. */
 int cbm_gbuf_dump_to_sqlite_staged(cbm_gbuf_t *gb, const char *stage_path);
-
-/* Flush the buffer to an existing store via the store API.
- * Deletes existing project data first. Returns 0 on success. */
-int cbm_gbuf_flush_to_store(cbm_gbuf_t *gb, cbm_store_t *store);
-
-/* Merge the buffer into an existing store WITHOUT deleting existing data.
- * Upserts nodes, inserts edges. Used for incremental indexing.
- * Returns 0 on success. */
-int cbm_gbuf_merge_into_store(cbm_gbuf_t *gb, cbm_store_t *store);
 
 /* Replace a node's properties_json with a buffer-owned copy of json (NULL
  * maps to "{}"). The buffer allocates and frees every string it owns through

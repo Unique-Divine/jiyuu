@@ -489,7 +489,7 @@ def run_wave(args: argparse.Namespace) -> None:
         # PR 1732 x64 timings. Only PRs omit the 20,000-link chains.
         seconds = {
             "pipeline@4/4": 59, "pipeline@3/4": 40, "doc_mentions": 23,
-            "pipeline@1/4": 20, "pipeline@2/4": 19, "edge_types_probe": 19,
+            "mcp": 20, "pipeline@1/4": 20, "pipeline@2/4": 19, "edge_types_probe": 19,
             "daemon_frontend": 17, "daemon_runtime": 16, "extraction": 14,
             "doc_mentions_jvm": 12, "watcher": 12, "httpd": 10,
             "py_lsp": 8, "lang_contract": 6, "doc_mentions_msbuild": 5,

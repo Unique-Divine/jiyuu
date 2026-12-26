@@ -50,7 +50,7 @@ static size_t cbm_thread_stack_floor(size_t requested) {
     return requested;
 }
 
-static size_t cbm_thread_default_stack_size(void) {
+size_t cbm_thread_default_stack_size(void) {
     return cbm_thread_stack_floor(CBM_DEFAULT_STACK_SIZE);
 }
 
