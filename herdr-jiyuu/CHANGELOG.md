@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Publish the GitHub release and the Cargo crate from CI when a new version
+  merges. The plugin behaves the same as 0.4.0.
+
 ## 0.4.0
 
 - Rename the project from `herdr-tmux` to `herdr-jiyuu`. The crate, executable,

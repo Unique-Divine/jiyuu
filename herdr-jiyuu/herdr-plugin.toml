@@ -1,6 +1,6 @@
 id = "unique-divine.herdr-jiyuu"
 name = "Herdr Jiyuu"
-version = "0.4.0"
+version = "0.4.1"
 min_herdr_version = "0.9.5"
 description = "Vim-style tab and pane editing, quick pickers, and layouts for Herdr, by Unique Divine"
 platforms = ["linux", "macos"]

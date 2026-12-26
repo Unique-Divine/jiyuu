@@ -31,7 +31,7 @@ To install and build the source plugin instead, remove the existing
 registration and install a pinned tag:
 
 ```sh
-herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.0
+herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.1
 ```
 
 Herdr downloads a managed checkout, builds it with locked dependencies, and
