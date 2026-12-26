@@ -1248,6 +1248,38 @@ TEST(gbuf_merge_keeps_collision_fields_on_property_failure) {
     PASS();
 }
 
+/* Direct upsert tolerates a missing dense slot (see enrichment). A merge
+ * must report it, but registration still populates the other indexes. */
+TEST(gbuf_merge_reports_missing_dense_id_after_registration) {
+    cbm_gbuf_t *dst = cbm_gbuf_new("test", "/tmp");
+    cbm_gbuf_t *src = cbm_gbuf_new_worker("test", "/tmp", NULL);
+    ASSERT_NOT_NULL(dst);
+    ASSERT_NOT_NULL(src);
+    int64_t id = cbm_gbuf_upsert_node(src, "Function", "f", "pkg.f", "f.go", 1, 4, "{}");
+    ASSERT_GT(id, 0);
+
+    cbm_mem_test_fail_next_realloc(CBM_MEM_CLASS_GBUF_INDEX);
+    int rc = cbm_gbuf_merge(dst, src);
+    bool injected = cbm_mem_test_reset_realloc_failure();
+    cbm_gbuf_free(src);
+
+    ASSERT_TRUE(injected);
+    ASSERT_EQ(rc, -1);
+    ASSERT_NULL(cbm_gbuf_find_by_id(dst, id));
+    const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(dst, "pkg.f");
+    ASSERT_NOT_NULL(node);
+    const cbm_gbuf_node_t **nodes = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_gbuf_find_by_label(dst, "Function", &nodes, &count), 0);
+    ASSERT_EQ(count, 1);
+    ASSERT_TRUE(nodes[0] == node);
+    ASSERT_EQ(cbm_gbuf_find_by_name(dst, "f", &nodes, &count), 0);
+    ASSERT_EQ(count, 1);
+    ASSERT_TRUE(nodes[0] == node);
+    cbm_gbuf_free(dst);
+    PASS();
+}
+
 TEST(gbuf_merge_reports_node_append_failure) {
     cbm_gbuf_t *dst = cbm_gbuf_new("test", "/tmp");
     cbm_gbuf_t *src = cbm_gbuf_new_worker("test", "/tmp", NULL);
@@ -1804,6 +1836,7 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_worker_merge_keeps_canonical_ids_and_edge_order);
 #if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
     RUN_TEST(gbuf_merge_keeps_collision_fields_on_property_failure);
+    RUN_TEST(gbuf_merge_reports_missing_dense_id_after_registration);
     RUN_TEST(gbuf_merge_reports_node_append_failure);
     RUN_TEST(gbuf_merge_reports_edge_append_failure);
     RUN_TEST(gbuf_merge_reports_edge_payload_failure);
