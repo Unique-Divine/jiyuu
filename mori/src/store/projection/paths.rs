@@ -106,6 +106,7 @@ impl Graph<'_> {
             deps.iter().map(|d| (d.source as usize, d.target as usize)),
             |_| true,
             |members, _| {
+                self.response.singles(1 + members.len()); // array and every ID
                 let ids = members.iter().map(|&i| self.component_id(i as i32));
                 if members.len() == 1
                     || members.iter().any(|&i| self.components[i].displayed < 0)
@@ -113,8 +114,9 @@ impl Graph<'_> {
                     omitted += usize::from(members.len() > 1);
                     // The C renderer copied the IDs before testing visibility.
                     ids.for_each(drop);
-                    self.response.discard(1 + members.len());
                 } else {
+                    self.response.singles(1);
+                    self.response.fields(1);
                     cycles
                         .push(json!({"component_ids": ids.collect::<Vec<_>>()}));
                 }
@@ -128,12 +130,15 @@ impl Graph<'_> {
         entry: usize,
         chain: impl Iterator<Item = usize>,
     ) -> Value {
+        self.response.singles(3); // path, nodes and edges
+        self.response.fields(1);
         let mut nodes = vec![self.symbol(entry)];
         let mut edges = Vec::new();
         for i in chain {
             nodes.push(self.symbol(self.edges[i].target as usize));
             edges.push(self.edge(i, false));
         }
+        self.response.fields(2);
         json!({"entrypoint_id": self.nodes[entry].id,"nodes": nodes,"edges": edges})
     }
 

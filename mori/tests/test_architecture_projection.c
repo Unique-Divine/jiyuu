@@ -1185,19 +1185,27 @@ TEST(projection_repeated_behavior_evidence_preserves_base_graph_under_budget) {
  * still accounts for every component through its groups and totals. A group
  * whose components all rank last, like Django's @no-source, still gets its
  * own share of entries so that it can be opened. */
-// Frozen C returned ready for both controls. The other two cross the
-// mutable document's pool boundary even though no cycles are displayed.
+// Frozen C switches at 99,015 classes for 847 edges. Three unused
+// single slots force another chunk even though no cycles are displayed.
 TEST(projection_singleton_scc_response_budget) {
     const char *project = "srv-workstation-realu-jiyuu-store-port-ctxcat";
     cbm_store_t *store = cbm_store_open_memory();
     ASSERT_NOT_NULL(store);
     ASSERT_EQ(cbm_store_upsert_project(store, project, "/tmp/ctxcat"), CBM_STORE_OK);
     sqlite3 *db = cbm_store_get_db(store);
-    const int nodes[] = {90000, 99000, 99000, 99000};
-    const int edges[] = {950, 0, 950, 1150};
+    const struct {
+        int nodes;
+        int edges;
+        bool ready;
+    } cases[] = {
+        {90000, 950, true}, {99000, 0, true},   {99000, 950, false}, {99000, 1150, false},
+        {99013, 847, true}, {99014, 847, true}, {99015, 847, false}, {99016, 847, false},
+    };
     int loaded = 0;
-    bool matches[4];
-    for (int k = 0; k < 4; k++) {
+    int mismatch = -1;
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        int nodes = cases[k].nodes, edges = cases[k].edges;
+        bool ready = cases[k].ready;
         char sql[1024];
         snprintf(sql, sizeof(sql),
                  "DELETE FROM edges;"
@@ -1209,9 +1217,9 @@ TEST(projection_singleton_scc_response_budget) {
                  "WITH RECURSIVE seq(j) AS (SELECT 0 UNION ALL SELECT j+1 FROM seq WHERE j+1 < %d) "
                  "INSERT INTO edges(project,source_id,target_id,type) "
                  "SELECT '%s',145+j%%100,245+j/100,'INHERITS' FROM seq WHERE j < %d;",
-                 loaded, loaded, nodes[k], nodes[k], project, project, edges[k], project, edges[k]);
+                 loaded, loaded, nodes, nodes, project, project, edges, project, edges);
         ASSERT_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
-        loaded = nodes[k];
+        loaded = nodes;
         char *json = NULL;
         cbm_architecture_projection_options_t opts = {.deadline_ms = cbm_now_ms() + 60000};
         ASSERT_EQ(cbm_store_architecture_projection(store, project, &opts, &json), CBM_STORE_OK);
@@ -1219,23 +1227,23 @@ TEST(projection_singleton_scc_response_budget) {
         ASSERT_NOT_NULL(doc);
         yyjson_val *totals = projection_field(doc, "totals");
         const char *status = yyjson_get_str(projection_field(doc, "status"));
-        matches[k] = status && strcmp(status, k < 2 ? "ready" : "limited") == 0 &&
-                     yyjson_get_int(yyjson_obj_get(totals, "components")) == (k < 2 ? nodes[k] : 0) &&
-                     yyjson_get_int(yyjson_obj_get(totals, "dependencies")) == (k < 2 ? edges[k] : 0);
-        if (k >= 2) {
-            matches[k] = matches[k] &&
-                         strstr(json, "The architecture response exceeded its memory budget") &&
-                         yyjson_arr_size(projection_field(doc, "components")) == 0 &&
-                         yyjson_arr_size(projection_field(doc, "dependencies")) == 0;
+        bool matches =
+            status && strcmp(status, ready ? "ready" : "limited") == 0 &&
+            yyjson_get_int(yyjson_obj_get(totals, "components")) == (ready ? nodes : 0) &&
+            yyjson_get_int(yyjson_obj_get(totals, "dependencies")) == (ready ? edges : 0);
+        if (!ready) {
+            matches = matches &&
+                      strstr(json, "The architecture response exceeded its memory budget") &&
+                      yyjson_arr_size(projection_field(doc, "components")) == 0 &&
+                      yyjson_arr_size(projection_field(doc, "dependencies")) == 0;
         }
+        if (!matches && mismatch < 0)
+            mismatch = (int)k;
         yyjson_doc_free(doc);
         cbm_free(CBM_MEM_CLASS_OTHER, json);
     }
     cbm_store_close(store);
-    ASSERT_TRUE(matches[0]);
-    ASSERT_TRUE(matches[1]);
-    ASSERT_TRUE(matches[2]);
-    ASSERT_TRUE(matches[3]);
+    ASSERT_EQ(mismatch, -1);
     PASS();
 }
 

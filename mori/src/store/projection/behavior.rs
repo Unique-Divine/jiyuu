@@ -52,6 +52,8 @@ impl Graph<'_> {
 
     pub(super) fn behavior(&self, paths: &mut Vec<Value>) -> Result<Value> {
         let o = &self.control.options;
+        self.response.singles(7); // behavior and its six child containers
+        self.response.fields(10 + usize::from(o.target != 0));
         let mut view = json!({
             "mode": if o.target == 0 { "targets" } else { "corridor" },
             "source_id": o.entry,
@@ -85,6 +87,9 @@ impl Graph<'_> {
             } else {
                 "target_not_found"
             }]);
+            self.response.fields(2); // completeness
+            self.response.singles(1); // limit
+            self.response.fields(3); // totals
             return Ok(view);
         }
         let start = entry.ok_or(ERROR)?;
@@ -95,12 +100,14 @@ impl Graph<'_> {
                 continue;
             }
             let mut value = self.symbol(i);
+            self.response.fields(1);
             value["distance"] = json!(reach.distance[i]);
             targets.push(value);
         }
         let omitted = reach.order.len() - targets.len();
         let mut limits = Vec::new();
         if omitted > 0 {
+            self.response.singles(1);
             limits.push("target_catalog_budget");
         }
         view["reachable_targets"] = Value::Array(targets);
@@ -128,6 +135,7 @@ impl Graph<'_> {
                 || edge_count > o.corridor_edges as usize
             {
                 complete = false;
+                self.response.singles(1);
                 limits.push("corridor_budget");
             } else {
                 self.evidence.scope.set(1);
@@ -146,9 +154,10 @@ impl Graph<'_> {
                     pairs,
                     keep,
                     |members, self_edge| {
-                        if members.len() == 1 && !self_edge {
-                            self.response.discard(2);
-                        } else {
+                        self.response.singles(1 + members.len());
+                        if members.len() > 1 || self_edge {
+                            self.response.singles(1);
+                            self.response.fields(1);
                             let ids: Vec<_> = members
                                 .iter()
                                 .map(|&i| self.nodes[i].id)
@@ -193,6 +202,7 @@ impl Graph<'_> {
                 self.evidence.scope.set(0);
             }
         }
+        self.response.fields(6 + usize::from(o.target != 0)); // flags and totals
         view["complete"] = json!(complete && omitted == 0);
         view["corridor_complete"] = json!(complete);
         view["limits_hit"] = json!(limits);
