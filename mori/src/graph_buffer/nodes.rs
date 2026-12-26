@@ -216,7 +216,7 @@ impl Buffer {
                 free_node(n);
                 return -1;
             }
-            if !self.register(n) {
+            if !self.register(n, merge) {
                 return -1;
             }
             if merge {
