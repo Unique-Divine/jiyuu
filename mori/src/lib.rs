@@ -1649,6 +1649,9 @@ mod architecture_jobs;
 mod child_process;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "mcp/server/mod.rs"]
+mod mcp_server;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/protocol/mod.rs"]
 mod protocol;
 

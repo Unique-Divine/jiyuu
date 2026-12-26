@@ -225,7 +225,7 @@ fn list_projects(server: *mut c_void, arguments: &[u8]) -> *mut c_char {
 // SAFETY: C supplies a live request context (or null without cancellation)
 // and lends a NUL-terminated argument buffer for the duration of the request.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_list_projects(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_list_projects(
     server: *mut c_void,
     args_json: *const c_char,
 ) -> *mut c_char {

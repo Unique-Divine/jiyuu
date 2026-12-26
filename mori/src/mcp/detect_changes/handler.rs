@@ -23,7 +23,7 @@ const MAX_MESSAGE: usize = 2048;
 /// # Safety
 /// As for [`serve`].
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_detect_changes(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_detect_changes(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

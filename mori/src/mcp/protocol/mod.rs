@@ -1,6 +1,6 @@
 //! Registry, profile selection and wire responses shared by the daemon and native clients.
-mod codec;
-mod native;
+pub(crate) mod codec;
+pub(crate) mod native;
 mod prompts;
 mod registry;
 use crate::decorator_tags::json::{self, Value};

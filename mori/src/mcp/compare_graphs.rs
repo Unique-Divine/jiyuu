@@ -410,7 +410,7 @@ struct NativeComparison {
     edges_removed: u64,
 }
 
-// Keep in sync with the graph tool ABI assertions in mcp.c.
+// Keep in sync with the graph tool ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{offset_of, size_of};
@@ -538,7 +538,7 @@ fn compare(request: &Request<'_>) -> Result<CString, Failure> {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_compare_graphs(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_compare_graphs(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

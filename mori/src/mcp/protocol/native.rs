@@ -95,7 +95,7 @@ unsafe extern "C" fn cbm_jsonrpc_format_response(resp: &Response) -> Output {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_jsonrpc_format_error(
+pub(crate) unsafe extern "C" fn cbm_jsonrpc_format_error(
     id: i64,
     code: c_int,
     message: Text,
@@ -143,7 +143,7 @@ unsafe extern "C" fn cbm_mcp_tool_result_add_notice(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_cancel_request_matches(
+pub(crate) unsafe extern "C" fn cbm_mcp_cancel_request_matches(
     params: Text,
     id: i64,
     string: Text,
@@ -200,7 +200,7 @@ extern "C" fn cbm_mcp_tools_list() -> Output {
     output(page(0, None))
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_tools_list_page(
+pub(crate) unsafe extern "C" fn cbm_mcp_tools_list_page(
     profile: i32,
     params: Text,
 ) -> Output {
@@ -213,7 +213,7 @@ unsafe extern "C" fn cbm_mcp_tools_list_page(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_initialize_response_for_profile(
+pub(crate) unsafe extern "C" fn cbm_mcp_initialize_response_for_profile(
     params: Text,
     profile: i32,
 ) -> Output {
@@ -237,11 +237,11 @@ unsafe extern "C" fn cbm_mcp_initialize_response(params: Text) -> Output {
     unsafe { cbm_mcp_initialize_response_for_profile(params, 0) }
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_prompts_list() -> Output {
+pub(crate) extern "C" fn cbm_mcp_prompts_list() -> Output {
     owned(prompts::LIST.as_bytes())
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_prompt_get(
+pub(crate) unsafe extern "C" fn cbm_mcp_prompt_get(
     params: Text,
     error: *mut Output,
 ) -> Output {
@@ -270,14 +270,17 @@ extern "C" fn cbm_mcp_tool_profile_allows_http(profile: i32) -> bool {
     profile == 0
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mcp_tool_allowed(profile: i32, name: Text) -> bool {
+pub(crate) unsafe extern "C" fn mcp_tool_allowed(
+    profile: i32,
+    name: Text,
+) -> bool {
     // SAFETY: The name is borrowed during lookup.
     unsafe { optional(name) }.is_some_and(|n| {
         profile == 0 || lookup(n).is_some_and(|t| t.allowed(profile))
     })
 }
 #[unsafe(no_mangle)]
-extern "C" fn mcp_tool_profile_name(profile: i32) -> Text {
+pub(crate) extern "C" fn mcp_tool_profile_name(profile: i32) -> Text {
     c_str(if profile == 2 { c"scout" } else { c"analysis" })
 }
 #[unsafe(no_mangle)]
@@ -348,7 +351,7 @@ unsafe extern "C" fn cbm_mcp_get_arguments(params: Text) -> Output {
     )
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mcp_decode_tool_call(
+pub(crate) unsafe extern "C" fn mcp_decode_tool_call(
     params: Text,
     name: *mut Output,
     args: *mut Output,
