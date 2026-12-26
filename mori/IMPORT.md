@@ -260,7 +260,7 @@ with `git archive` at the source commit.
 | [`MAINTAINERS.md`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/MAINTAINERS.md) | Upstream's maintainers and roles. |
 | [`CONTRIBUTING.md`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/CONTRIBUTING.md) | How to contribute upstream, including the DCO sign-off rule. |
 | [`CODE_OF_CONDUCT.md`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/CODE_OF_CONDUCT.md) | Contributor Covenant with upstream's enforcement contact. |
-| [`DCO`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/DCO), [`scripts/check-dco.sh`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/check-dco.sh), [`scripts/install-git-hooks.sh`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/install-git-hooks.sh), [`scripts/git-hooks/commit-msg`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/git-hooks/commit-msg) | The Developer Certificate of Origin and the tooling that enforces upstream's sign-off rule on commits. No Jiyuu recipe or CI job ran them. `scripts/ci/select-lanes.sh` and `tests/test_test_impact.c` still list the paths. |
+| [`DCO`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/DCO), [`scripts/check-dco.sh`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/check-dco.sh), [`scripts/install-git-hooks.sh`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/install-git-hooks.sh), [`scripts/git-hooks/commit-msg`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/scripts/git-hooks/commit-msg) | The Developer Certificate of Origin and the tooling that enforces upstream's sign-off rule on commits. No Jiyuu recipe or CI job ran them. `scripts/ci/select-lanes.sh` still lists the paths. |
 | [`SECURITY.md`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/SECURITY.md) | Upstream's reporting channel, release verification (VirusTotal, cosign, SLSA) and antivirus notes. Replaced by Mori's short policy. |
 | [`docs/SECURITY-DISCLOSURE.md`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/docs/SECURITY-DISCLOSURE.md) | Upstream's handling process for security reports. |
 | [`docs/index.html`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/docs/index.html), [`docs/llms.txt`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/docs/llms.txt), [`docs/robots.txt`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/docs/robots.txt), [`docs/sitemap.xml`](https://github.com/DeusData/codebase-memory-mcp/blob/cdfdf26483fa56f4f7d9d85e7c4c3924133b458b/docs/sitemap.xml) | Upstream's GitHub Pages website. `tests/test_cli.c` and `tests/test_vt_gate_policy_contract.sh` read `index.html` and `llms.txt`; those checks are dropped. |
@@ -450,6 +450,13 @@ upstream catch-ups clean: comments in `tests/test_main.c` and
 `scripts/ci/README.md`, `test-infrastructure/README.md`, and the history
 fixture `scripts/test-impact/fixtures/2026-09-filesets.tsv` (file lists of
 past upstream PRs, replayed by Step 0z2 without opening the files).
+
+## Paused Test Impact
+
+Test impact will return after the Rust port. Commit
+`9f5f581dc96917c155f70dfa9a3def6074b6de95` contains the engine, CLI,
+`detect_changes` scope `tests`, coverage tools and fixtures. Product seed
+filtering still reads the configured test globs.
 
 ## Follow-Ups
 

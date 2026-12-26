@@ -268,10 +268,6 @@ fn commands_parse_to_plain_values() {
         ),
         // These commands read their own arguments, help included.
         (
-            &[b"test-impact", b"select", b"--repo", b".", b"--help"],
-            Parsed::TestImpact(words(&["select", "--repo", ".", "--help"])),
-        ),
-        (
             &[b"dev", b"export", b"-h"],
             Parsed::Dev(words(&["export", "-h"])),
         ),
