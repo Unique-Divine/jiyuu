@@ -1568,6 +1568,12 @@ mod store_graph_mem;
 #[path = "store/graph_mem_ffi.rs"]
 mod store_graph_mem_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/handle.rs"]
+mod store_handle;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/handle_ffi.rs"]
+mod store_handle_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/impact.rs"]
 mod store_impact;
 #[cfg(feature = "native-engine-abi")]
@@ -1624,6 +1630,9 @@ mod store_publication_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/rows.rs"]
 mod store_rows;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scalar_ffi.rs"]
+mod store_scalar_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/schema.rs"]
 mod store_schema;
