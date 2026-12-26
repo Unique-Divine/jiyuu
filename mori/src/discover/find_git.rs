@@ -19,7 +19,9 @@ fn find_git(path: &[u8], capacity: usize) -> Option<CString> {
         unsafe {
             let mut info = std::mem::MaybeUninit::uninit();
             if libc::stat(candidate.as_ptr(), info.as_mut_ptr()) != 0
-                || info.assume_init().st_mode & libc::S_IFMT != libc::S_IFREG
+                || i64::from(info.assume_init().st_mode)
+                    & i64::from(libc::S_IFMT)
+                    != i64::from(libc::S_IFREG)
             {
                 continue;
             }
