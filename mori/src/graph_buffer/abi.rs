@@ -238,7 +238,7 @@ pub(super) unsafe extern "C" fn cbm_gbuf_settle_variants(g: *mut Buffer) {
     // SAFETY: each QN belongs to a live node. Deletion removes its pending spans.
     unsafe {
         let Some(b) = g.as_mut() else { return };
-        for (qn, v) in std::mem::take(&mut b.variants) {
+        for (qn, v) in std::mem::take(&mut b.variants).drain() {
             let p = b.primary.get(qn);
             if !p.is_null() {
                 mori_gbuf_variants(p, v.items, v.count as usize);

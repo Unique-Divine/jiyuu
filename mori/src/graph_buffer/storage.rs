@@ -18,6 +18,80 @@ unsafe extern "C" {
     fn cbm_ht_create_in(class: i32, n: u32) -> *mut HashTable;
 }
 
+/// Bytes retained by Rust collections outside the native allocator.
+#[derive(Default)]
+pub(super) struct Charge<const CLASS: i32>(usize);
+
+impl<const CLASS: i32> Charge<CLASS> {
+    pub fn add(&mut self, bytes: usize) {
+        self.set(self.0 + bytes);
+    }
+
+    pub fn set(&mut self, bytes: usize) {
+        // SAFETY: this owner releases exactly its outstanding charge on drop.
+        unsafe {
+            if bytes > self.0 {
+                cbm_mem_class_add_external(CLASS, bytes - self.0);
+            } else if bytes < self.0 {
+                cbm_mem_class_remove_external(CLASS, self.0 - bytes);
+            }
+        }
+        self.0 = bytes;
+    }
+}
+
+impl<const CLASS: i32> Drop for Charge<CLASS> {
+    fn drop(&mut self) {
+        self.set(0);
+    }
+}
+
+pub(super) struct BufferMap<K, V, const CLASS: i32 = INDEX> {
+    entries: HashMap<K, V>,
+    charge: Charge<CLASS>,
+}
+
+impl<K, V, const CLASS: i32> Default for BufferMap<K, V, CLASS> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            charge: Charge::default(),
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V, const CLASS: i32> BufferMap<K, V, CLASS> {
+    pub fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
+    }
+
+    pub fn remove(&mut self, key: &K) {
+        self.entries.remove(key);
+    }
+
+    pub fn drain(&mut self) -> impl Iterator<Item = (K, V)> {
+        self.entries.drain()
+    }
+
+    pub fn entry(
+        &mut self,
+        key: K,
+    ) -> std::collections::hash_map::Entry<'_, K, V> {
+        // Removal can lower usable capacity without freeing buckets. Retain
+        // the highest charged capacity until the table itself is dropped.
+        if self.entries.len() == self.entries.capacity()
+            && !self.entries.contains_key(&key)
+        {
+            self.entries.reserve(1);
+            let bytes = self.entries.capacity() * size_of::<(K, V)>();
+            if bytes > self.charge.0 {
+                self.charge.set(bytes);
+            }
+        }
+        self.entries.entry(key)
+    }
+}
+
 #[repr(C)]
 pub(super) struct Array<T, const CLASS: i32 = ARRAY> {
     pub items: *mut T,

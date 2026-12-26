@@ -137,9 +137,9 @@ struct Buffer {
     pool: Pool,
     primary: Table<Node>,
     secondary: Option<Secondary>,
-    dedup: HashMap<(u64, u64), *mut Edge>,
-    variants: HashMap<*const c_char, Array<RawSpan, INDEX>>,
-    operations: HashMap<i64, Operations>,
+    dedup: BufferMap<(u64, u64), *mut Edge>,
+    variants: BufferMap<*const c_char, Array<RawSpan, INDEX>>,
+    operations: BufferMap<i64, Operations, STRING>,
 }
 impl Buffer {
     fn id(&mut self) -> i64 {
@@ -154,11 +154,7 @@ impl Buffer {
     fn release(&mut self) {
         self.secondary = None;
         self.primary = Table::empty();
-        account(
-            self.dedup.capacity() * size_of::<((u64, u64), *mut Edge)>(),
-            false,
-        );
-        self.dedup = HashMap::new();
+        self.dedup = BufferMap::default();
     }
     unsafe fn register(&mut self, node: *mut Node) -> bool {
         // SAFETY: the primary array owns node, including its immutable qualified name.
@@ -265,9 +261,9 @@ unsafe fn new(
             pool: Pool(Table::new(STRING, 1024)),
             primary: Table::new(INDEX, 256),
             secondary: (!worker).then(Secondary::default),
-            dedup: HashMap::new(),
-            variants: HashMap::new(),
-            operations: HashMap::new(),
+            dedup: BufferMap::default(),
+            variants: BufferMap::default(),
+            operations: BufferMap::default(),
         });
         p
     }
