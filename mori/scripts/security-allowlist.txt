@@ -25,10 +25,6 @@ src/main.c:fork:test-only parent-death containment descendant; inert unless the 
 WRITE:src/main.c:1:test-seam-only browser-open marker at the caller-supplied test path
 WRITE:src/foundation/compat_fs.c:1:stream-copy fallback writes only the clone/copy destination selected by its caller
 WRITE:src/foundation/mem.c:1:opt-in allocator diagnostics write to the explicit CBM_MEM_STATS_OUT destination
-WRITE:src/mcp/test_impact_artifact.c:1:receipt staging file in the caller-selected artifact bundle before atomic replacement
-WRITE:src/mcp/test_impact_engine.c:1:merge-base configuration staged inside the engine's private working directory
-WRITE:src/mcp/test_impact_engine_artifact.c:1:reviewed coverage bytes copied into the newly-created output bundle
-WRITE:src/mcp/test_impact_git_io.c:1:bounded Git batch stdin staged in the private capture directory
 
 # ── Watcher: git status polling (repo paths validated via cbm_validate_shell_arg) ──
 src/watcher/watcher.c:system:git repo detection (is_git_repo)
@@ -42,11 +38,6 @@ src/git/git_context.c:cbm_popen:git rev-parse/symbolic-ref/merge-base metadata l
 src/git/git_context.c:popen:via cbm_popen wrapper call
 
 # ── MCP server: search and change detection ────────────────────────────────
-src/mcp/mcp.c:cbm_popen:search_code via grep (pattern in temp file, path validated)
-src/mcp/mcp.c:cbm_popen:detect_changes via git diff (args validated)
-src/mcp/mcp.c:cbm_popen:git ls-files count for auto-index (session_root validated)
-src/mcp/mcp.c:cbm_popen:update check to api.github.com (hardcoded URL)
-src/mcp/mcp.c:popen:via cbm_popen wrapper calls
 
 # ── Pipeline: git history parsing (git log) ────────────────────────────────
 
@@ -62,4 +53,3 @@ URL:https://github.com/DeusData/codebase-memory-mcp/releases/latest/download:bin
 URL:https://github.com/DeusData/codebase-memory-mcp/releases/latest:version check via redirect header
 URL:http://127.0.0.1:UI server binding (localhost only)
 URL:https://www.sqlite.org/c3ref/c_checkpoint_full.html:sqlite WAL checkpoint API doc reference (comment only, not a network call)
-URL:https://github.com/DeusData/codebase-memory-mcp:project repository self-reference in update/star notice (src/mcp/mcp.c)
