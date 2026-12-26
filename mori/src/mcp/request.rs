@@ -1,6 +1,6 @@
-//! The request state that Rust tool handlers read through C.
+//! The request state borrowed by tool handlers.
 //!
-//! C owns the server: its stores, its cancellation flag and the project
+//! The server owns its stores, its cancellation flag and the project
 //! directory. A handler borrows them for one call and returns one MCP result.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};

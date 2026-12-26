@@ -185,14 +185,11 @@ mod tests {
             kind: *const c_char,
             properties: *const c_char,
         ) -> i64;
-        fn cbm_gbuf_dump_to_sqlite(
+        fn cbm_gbuf_dump_to_sqlite_staged(
             graph: *mut c_void,
             path: *const c_char,
         ) -> c_int;
-        fn cbm_gbuf_delete_by_file(
-            graph: *mut c_void,
-            file: *const c_char,
-        ) -> c_int;
+        fn cbm_gbuf_set_next_id(graph: *mut c_void, next_id: i64);
         fn cbm_gbuf_store_vector(
             graph: *mut c_void,
             node_id: i64,
@@ -338,26 +335,8 @@ mod tests {
             cbm_gbuf_new(project.as_ptr(), root_path.as_ptr())
         });
         assert!(!graph.0.is_null());
-        // SAFETY: the graph is live and C copies all input strings. Deleting
-        // this temporary node leaves a gap between final IDs and buffer IDs.
-        unsafe {
-            assert!(
-                cbm_gbuf_upsert_node(
-                    graph.0,
-                    c"Function".as_ptr(),
-                    c"deleted".as_ptr(),
-                    c"comparison.deleted".as_ptr(),
-                    c"deleted.rs".as_ptr(),
-                    1,
-                    1,
-                    c"{}".as_ptr(),
-                ) > 0
-            );
-            assert_eq!(
-                cbm_gbuf_delete_by_file(graph.0, c"deleted.rs".as_ptr()),
-                1
-            );
-        }
+        // SAFETY: the fresh graph has no IDs yet. Leave a gap for remapping.
+        unsafe { cbm_gbuf_set_next_id(graph.0, 2) };
         let node_ids: Vec<_> = input
             .nodes
             .iter()
@@ -438,7 +417,7 @@ mod tests {
         let path = c_path(path);
         // SAFETY: the buffer and destination path stay live through the dump.
         assert_eq!(
-            unsafe { cbm_gbuf_dump_to_sqlite(graph.0, path.as_ptr()) },
+            unsafe { cbm_gbuf_dump_to_sqlite_staged(graph.0, path.as_ptr()) },
             0
         );
     }
@@ -458,6 +437,30 @@ mod tests {
             .unwrap()
     }
 
+    const GRAPH_ROWS: [&str; 5] = [
+        "SELECT name, root_path FROM projects ORDER BY name",
+        "SELECT id, project, label, name, qualified_name, CAST(file_path AS BLOB), start_line, end_line, properties FROM nodes ORDER BY id",
+        "SELECT id, project, source_id, target_id, type, properties, url_path_gen, local_name_gen FROM edges ORDER BY id",
+        "SELECT node_id, project, vector FROM node_vectors ORDER BY node_id",
+        "SELECT id, project, token, vector, idf FROM token_vectors ORDER BY id",
+    ];
+
+    #[test]
+    fn repeated_staged_dumps_preserve_graph_rows() {
+        let scratch = Scratch::new();
+        let [first, second] = ["first.db", "second.db"].map(|name| {
+            let path = scratch.0.join(name);
+            native_dump(&path, &fixture());
+            Connection::open(path).unwrap()
+        });
+        // Each dump stamps projects.indexed_at with the current time.
+        for sql in GRAPH_ROWS {
+            let expected = rows(&first, sql);
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(expected, rows(&second, sql), "{sql}");
+        }
+    }
+
     #[test]
     fn matches_native_graph_columns_and_generated_edge_keys() {
         let scratch = Scratch::new();
@@ -472,13 +475,11 @@ mod tests {
         let mut stage = open_empty_stage(&scratch.0.join("rust.db"));
         graph.project.indexed_at = reference_time.as_bytes();
         graph.write(&mut stage).unwrap();
-        for sql in [
-            "SELECT name, indexed_at, root_path FROM projects ORDER BY name",
-            "SELECT id, project, label, name, qualified_name, CAST(file_path AS BLOB), start_line, end_line, properties FROM nodes ORDER BY id",
-            "SELECT id, project, source_id, target_id, type, properties, url_path_gen, local_name_gen FROM edges ORDER BY id",
-            "SELECT node_id, project, vector FROM node_vectors ORDER BY node_id",
-            "SELECT id, project, token, vector, idf FROM token_vectors ORDER BY id",
-        ] {
+        assert_eq!(
+            rows(&reference, "SELECT indexed_at FROM projects"),
+            rows(&stage, "SELECT indexed_at FROM projects")
+        );
+        for sql in GRAPH_ROWS {
             assert_eq!(rows(&reference, sql), rows(&stage, sql), "{sql}");
         }
         assert_eq!(

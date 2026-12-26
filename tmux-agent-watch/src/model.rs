@@ -12,6 +12,8 @@ pub const DEFAULT_TMUX_SEPARATOR: &str = " │ ";
 pub enum AgentKind {
     Cursor,
     Codex,
+    Claude,
+    Grok,
 }
 
 impl AgentKind {
@@ -19,6 +21,8 @@ impl AgentKind {
         match command {
             "agent" => Some(Self::Cursor),
             "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "grok" => Some(Self::Grok),
             _ => None,
         }
     }
@@ -29,6 +33,8 @@ impl std::fmt::Display for AgentKind {
         match self {
             Self::Cursor => write!(formatter, "cursor"),
             Self::Codex => write!(formatter, "codex"),
+            Self::Claude => write!(formatter, "claude"),
+            Self::Grok => write!(formatter, "grok"),
         }
     }
 }
@@ -175,6 +181,8 @@ mod tests {
     fn agent_kind_only_recognizes_supported_commands() {
         assert_eq!(AgentKind::from_command("agent"), Some(AgentKind::Cursor));
         assert_eq!(AgentKind::from_command("codex"), Some(AgentKind::Codex));
+        assert_eq!(AgentKind::from_command("claude"), Some(AgentKind::Claude));
+        assert_eq!(AgentKind::from_command("grok"), Some(AgentKind::Grok));
         assert_eq!(AgentKind::from_command("nvim"), None);
     }
 
