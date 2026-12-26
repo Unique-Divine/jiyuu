@@ -1635,3 +1635,7 @@ mod tool_cli;
 #[cfg(feature = "native-engine-abi")]
 #[path = "discover/find_git.rs"]
 mod find_git;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/compact/mod.rs"]
+mod compact;
