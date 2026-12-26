@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Operations {
     names: Vec<String>,
-    slots: Charge<INDEX>,
+    slots: Charge<STRING>,
     name_bytes: Charge<STRING>,
     base_bytes: Charge<STRING>,
     base: Option<(f64, String)>,

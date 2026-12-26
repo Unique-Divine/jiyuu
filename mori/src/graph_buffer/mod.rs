@@ -139,7 +139,7 @@ struct Buffer {
     secondary: Option<Secondary>,
     dedup: BufferMap<(u64, u64), *mut Edge>,
     variants: BufferMap<*const c_char, Array<RawSpan, INDEX>>,
-    operations: BufferMap<i64, Operations>,
+    operations: BufferMap<i64, Operations, STRING>,
 }
 impl Buffer {
     fn id(&mut self) -> i64 {

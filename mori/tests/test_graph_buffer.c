@@ -1733,9 +1733,10 @@ TEST(gbuf_graphql_operations_union_keeps_every_name) {
     cbm_gbuf_free(gb);
     ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX), index_before);
     ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_STRING), strings_before);
-    ASSERT_GT(index_live, index_first);
-    /* The retained names and winning base are separate from the rendered JSON. */
-    ASSERT_GT(strings_live, strings_first + rendered + OPS * strlen("Q0000"));
+    ASSERT_EQ(index_live, index_first);
+    /* The operation table, name slots, names and base all belong to GBUF_STRING. */
+    size_t names = OPS * (sizeof(char *) + strlen("Q0000"));
+    ASSERT_GT(strings_live, strings_first + rendered + names);
     PASS();
 }
 

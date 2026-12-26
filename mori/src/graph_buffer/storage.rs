@@ -46,12 +46,12 @@ impl<const CLASS: i32> Drop for Charge<CLASS> {
     }
 }
 
-pub(super) struct BufferMap<K, V> {
+pub(super) struct BufferMap<K, V, const CLASS: i32 = INDEX> {
     entries: HashMap<K, V>,
-    charge: Charge<INDEX>,
+    charge: Charge<CLASS>,
 }
 
-impl<K, V> Default for BufferMap<K, V> {
+impl<K, V, const CLASS: i32> Default for BufferMap<K, V, CLASS> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -60,7 +60,7 @@ impl<K, V> Default for BufferMap<K, V> {
     }
 }
 
-impl<K: Eq + std::hash::Hash, V> BufferMap<K, V> {
+impl<K: Eq + std::hash::Hash, V, const CLASS: i32> BufferMap<K, V, CLASS> {
     pub fn get(&self, key: &K) -> Option<&V> {
         self.entries.get(key)
     }
