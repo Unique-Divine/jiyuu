@@ -29,8 +29,8 @@ pub(super) struct Options {
     pub target: i64,
     pub evidence: bool,
     pub deadline: u64,
-    cancel: Option<unsafe extern "C" fn(Handle) -> bool>,
-    context: Handle,
+    pub(super) cancel: Option<unsafe extern "C" fn(Handle) -> bool>,
+    pub(super) context: Handle,
 }
 impl Options {
     fn bound(&mut self) {
@@ -204,8 +204,11 @@ impl Graph<'_> {
         };
         if n < 0 { Err(ERROR) } else { Ok(n) }
     }
-    pub(super) fn dependencies(&self, overview: bool) -> Vec<Dependency> {
-        let mut deps = Vec::<Dependency>::with_capacity(self.edges.len());
+    pub(super) fn dependencies(
+        &self,
+        overview: bool,
+    ) -> Result<ScratchVec<Dependency>> {
+        let mut deps = reserved(self.edges.len())?;
         // SAFETY: Each valid edge yields at most one row and the helper returns
         // the exact length of the initialized prefix.
         unsafe {
@@ -219,15 +222,15 @@ impl Graph<'_> {
             );
             deps.set_len(n as usize);
         }
-        deps
+        Ok(deps)
     }
     pub(super) fn select(
         &self,
         candidates: &mut [PathCandidate],
         limit: usize,
-    ) -> Vec<i32> {
-        let mut first = vec![-1; self.nodes.len()];
-        let mut selected = vec![0; limit];
+    ) -> Result<ScratchVec<i32>> {
+        let mut first = filled(self.nodes.len(), -1)?;
+        let mut selected = filled(limit, 0)?;
         // SAFETY: Each first hop indexes a loaded node and output holds limit IDs.
         unsafe {
             mori_architecture_sort_paths(
@@ -244,7 +247,7 @@ impl Graph<'_> {
             );
             selected.truncate(n as usize);
         }
-        selected
+        Ok(selected)
     }
 }
 

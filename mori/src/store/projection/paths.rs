@@ -1,23 +1,55 @@
 use super::*;
-use std::collections::VecDeque;
+
+// Build contiguous adjacency lists in loaded edge order. Both the index
+// and the entries retain their scratch charge for the traversal's lifetime.
+pub(super) struct Adjacency<T> {
+    offsets: ScratchVec<usize>,
+    entries: ScratchVec<T>,
+}
+impl<T: Copy + Default> Adjacency<T> {
+    pub(super) fn new(
+        n: usize,
+        pairs: impl Iterator<Item = (usize, T)> + Clone,
+    ) -> Result<Self> {
+        let mut offsets = filled(n + 1, 0usize)?;
+        for (source, _) in pairs.clone() {
+            offsets[source + 1] += 1;
+        }
+        for i in 1..=n {
+            let previous = offsets[i - 1];
+            offsets[i] += previous;
+        }
+        let mut entries = filled(offsets[n], T::default())?;
+        let mut cursor = reserved(n)?;
+        cursor.extend_from_slice(&offsets[..n]);
+        for (source, target) in pairs {
+            entries[cursor[source]] = target;
+            cursor[source] += 1;
+        }
+        Ok(Self { offsets, entries })
+    }
+}
+impl<T> std::ops::Index<usize> for Adjacency<T> {
+    type Output = [T];
+    fn index(&self, i: usize) -> &[T] {
+        &self.entries[self.offsets[i]..self.offsets[i + 1]]
+    }
+}
 
 impl Graph<'_> {
     // Iterative Kosaraju, preserving the loaded edge order in both directions.
     pub(super) fn scc(
         &self,
         n: usize,
-        pairs: impl Iterator<Item = (usize, usize)>,
+        pairs: impl Iterator<Item = (usize, usize)> + Clone,
         active: impl Fn(usize) -> bool,
-    ) -> Result<Vec<Vec<usize>>> {
-        let mut forward = vec![Vec::new(); n];
-        let mut reverse = vec![Vec::new(); n];
-        for (a, b) in pairs {
-            forward[a].push(b);
-            reverse[b].push(a);
-        }
-        let mut seen = vec![false; n];
-        let mut order = Vec::new();
-        let mut dfs = Vec::new();
+        mut visit: impl FnMut(&[usize], bool),
+    ) -> Result<()> {
+        let forward = Adjacency::new(n, pairs.clone())?;
+        let reverse = Adjacency::new(n, pairs.map(|(a, b)| (b, a)))?;
+        let mut seen = filled(n, false)?;
+        let mut order = reserved(n)?;
+        let mut dfs = reserved(n)?;
         for root in 0..n {
             if !active(root) || seen[root] {
                 continue;
@@ -39,15 +71,15 @@ impl Graph<'_> {
             }
         }
         seen.fill(false);
-        let mut groups = Vec::new();
-        let mut stack = Vec::new();
-        for root in order.into_iter().rev() {
+        let mut members = reserved(n)?;
+        let mut stack = reserved(n)?;
+        for &root in order.iter().rev() {
             if seen[root] {
                 continue;
             }
             stack.push(root);
             seen[root] = true;
-            let mut members = Vec::new();
+            members.clear();
             while let Some(v) = stack.pop() {
                 self.check()?;
                 members.push(v);
@@ -58,11 +90,9 @@ impl Graph<'_> {
                     }
                 }
             }
-            if members.len() > 1 || reverse[root].contains(&root) {
-                groups.push(members);
-            }
+            visit(&members, reverse[root].contains(&root));
         }
-        Ok(groups)
+        Ok(())
     }
 
     pub(super) fn cycles(
@@ -71,21 +101,25 @@ impl Graph<'_> {
     ) -> Result<(Vec<Value>, usize)> {
         let mut cycles = Vec::new();
         let mut omitted = 0;
-        for members in self.scc(
+        self.scc(
             self.components.len(),
             deps.iter().map(|d| (d.source as usize, d.target as usize)),
             |_| true,
-        )? {
-            if members.iter().any(|&i| self.components[i].displayed < 0) {
-                omitted += 1;
-                continue;
-            }
-            let ids: Vec<_> = members
-                .into_iter()
-                .map(|i| self.component_id(i as i32))
-                .collect();
-            cycles.push(json!({"component_ids": ids}));
-        }
+            |members, _| {
+                let ids = members.iter().map(|&i| self.component_id(i as i32));
+                if members.len() == 1
+                    || members.iter().any(|&i| self.components[i].displayed < 0)
+                {
+                    omitted += usize::from(members.len() > 1);
+                    // The C renderer copied the IDs before testing visibility.
+                    ids.for_each(drop);
+                    self.response.discard(1 + members.len());
+                } else {
+                    cycles
+                        .push(json!({"component_ids": ids.collect::<Vec<_>>()}));
+                }
+            },
+        )?;
         Ok((cycles, omitted))
     }
 
@@ -106,17 +140,17 @@ impl Graph<'_> {
     pub(super) fn paths(&self, entries: &[usize]) -> Result<(Vec<Value>, bool)> {
         let n = self.nodes.len();
         let limit = self.control.options.paths as usize;
-        let mut adj = vec![Vec::new(); n];
-        for (i, e) in self.edges.iter().enumerate() {
-            if (1..=3).contains(&e.kind) {
-                adj[e.source as usize].push(i);
-            }
-        }
+        let adj = Adjacency::new(
+            n,
+            self.edges.iter().enumerate().filter_map(|(i, e)| {
+                (1..=3).contains(&e.kind).then_some((e.source as usize, i))
+            }),
+        )?;
         let mut truncated = false;
         let mut paths = Vec::new();
-        let mut previous = vec![None; n];
-        let mut queue = VecDeque::new();
-        let mut candidates = Vec::new();
+        let mut previous = filled(n, None)?;
+        let mut queue = reserved(n)?;
+        let mut candidates = reserved(n)?;
         for &entry in entries {
             if paths.len() >= limit {
                 truncated = true;
@@ -124,8 +158,12 @@ impl Graph<'_> {
             }
             previous.fill(None);
             candidates.clear();
-            queue.push_back((entry, entry, 0, 0));
-            while let Some((node, first, depth, crossings)) = queue.pop_front() {
+            queue.clear();
+            queue.push((entry, entry, 0, 0));
+            let mut cursor = 0;
+            while let Some(&(node, first, depth, crossings)) = queue.get(cursor)
+            {
+                cursor += 1;
                 self.check()?;
                 let mut extended = false;
                 if depth < self.control.options.depth {
@@ -140,7 +178,7 @@ impl Graph<'_> {
                             self.nodes[node].component
                                 != self.nodes[next].component,
                         );
-                        queue.push_back((
+                        queue.push((
                             next,
                             first,
                             depth + 1,
@@ -160,10 +198,10 @@ impl Graph<'_> {
                     });
                 }
             }
-            let selected = self.select(&mut candidates, limit - paths.len());
+            let selected = self.select(&mut candidates, limit - paths.len())?;
             self.check()?;
             truncated |= selected.len() < candidates.len();
-            for node in selected {
+            for &node in selected.iter() {
                 self.check()?;
                 let mut chain = Vec::new();
                 let mut current = node as usize;
