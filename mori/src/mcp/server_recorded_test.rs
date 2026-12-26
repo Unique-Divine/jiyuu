@@ -38,6 +38,7 @@ pub(super) fn replay(dir: &Path) {
             r#"{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"unknown"}}"#,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","id":7,"method":"unknown"}"#,
+            r#"{"jsonrpc":"2.0","id":4294967297,"method":"ping"}"#,
         ] {
             let line = CString::new(request).unwrap();
             let response = cbm_mcp_server_handle(server, line.as_ptr());
@@ -55,6 +56,22 @@ pub(super) fn replay(dir: &Path) {
             };
             writeln!(lines, "{}", serde_json::json!([request, reply])).unwrap();
         }
+        cbm_mcp_server_free(server);
+
+        let catalog = dir.join("catalog");
+        fs::create_dir(&catalog).unwrap();
+        create(&catalog.join("calls.db"), graphs()["calls"]);
+        env::set_var("CBM_CACHE_DIR", catalog);
+        let server = cbm_mcp_server_new(ptr::null());
+        assert!(!server.is_null());
+        let request = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#;
+        let line = CString::new(request).unwrap();
+        let response = cbm_mcp_server_handle(server, line.as_ptr());
+        assert!(!response.is_null());
+        let reply = CStr::from_ptr(response).to_string_lossy();
+        assert!(reply.contains("calls"), "{reply}");
+        writeln!(lines, "{}", serde_json::json!([request, reply])).unwrap();
+        libc::free(response.cast());
         cbm_mcp_server_free(server);
     }
     if env::var_os(RECORD).is_some() {
