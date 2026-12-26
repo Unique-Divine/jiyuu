@@ -237,3 +237,28 @@ def test_stale_caller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(close.os, "getppid", lambda: 20)
     assert close.launched_by(20)
     assert not close.launched_by(21)
+
+
+@pytest.mark.parametrize("draft", ["", "unsent"])
+def test_redraw_rechecks_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, draft: str
+) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    redraw = True
+
+    def cli(*args: str) -> close.Record:
+        nonlocal redraw
+        if redraw and args[:2] == ("agent", "send-keys"):
+            redraw = False
+            sim.draft = draft
+            raise close.GuardMismatch("changed")
+        return sim.cli(*args)
+
+    monkeypatch.setattr(close, "herdr", cli)
+    if draft:
+        with pytest.raises(close.Hold, match="draft"):
+            close.retire(data)
+        assert not sim.keys
+    else:
+        close.retire(data)
+        assert sim.keys == ["/exitenter", "exitenter"]

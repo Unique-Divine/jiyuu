@@ -21,6 +21,10 @@ class Hold(Exception):
     """Leave the pane alone when the next input would be uncertain."""
 
 
+class GuardMismatch(Hold):
+    """Herdr rejected the guarded input before writing any keys."""
+
+
 def require(condition: bool, reason: str) -> None:
     if not condition:
         raise Hold(reason)
@@ -31,6 +35,10 @@ def herdr(*args: str) -> Record:
         ["herdr", *args], capture_output=True, timeout=4, check=False
     )
     # Never include screen text, process arguments or drafts in the receipt.
+    if result.returncode and args[:2] == ("agent", "send-keys"):
+        error = json.loads(result.stderr).get("error", {})
+        if error.get("code") == "agent_prompt_guard_mismatch":
+            raise GuardMismatch("agent input changed")
     require(result.returncode == 0, f"Herdr {args[0]} {args[1]} failed")
     if args[:2] == ("pane", "send-keys"):
         # This CLI returns an exit status only. Always verify disappearance.
@@ -199,6 +207,17 @@ def check(target: Record, *, shell: bool = False) -> Record:
 
 
 def send(target: Record, *keys: str, pending: bool = False) -> None:
+    # A spinner can change the revision. Only retry a confirmed non-write.
+    for attempt in range(5):
+        try:
+            send_once(target, *keys, pending=pending)
+            return
+        except GuardMismatch:
+            if attempt == 4:
+                raise
+
+
+def send_once(target: Record, *keys: str, pending: bool) -> None:
     pane = target["pane"]
     codex = target["chat"].startswith("codex:")
     lines, revision = screen(pane)
