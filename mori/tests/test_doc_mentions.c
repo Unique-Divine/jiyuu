@@ -4380,7 +4380,19 @@ TEST(doc_mentions_file_node_lookup) {
     ASSERT_NOT_NULL(project);
     cbm_gbuf_t *gb = cbm_gbuf_new(project, tmp);
     ASSERT_NOT_NULL(gb);
-    ASSERT_EQ(cbm_gbuf_load_from_db(gb, db, project), 0);
+    cbm_store_t *published = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(published);
+    cbm_node_t *nodes = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_store_find_nodes_by_label(published, project, "File", &nodes, &count), 0);
+    for (int i = 0; i < count; i++) {
+        const cbm_node_t *node = &nodes[i];
+        ASSERT_GT(cbm_gbuf_upsert_node(gb, node->label, node->name, node->qualified_name,
+                                       node->file_path, node->start_line, node->end_line,
+                                       node->properties_json), 0);
+    }
+    cbm_store_free_nodes(nodes, count);
+    cbm_store_close(published);
     const char *paths[] = {"src/Lib/Widgets.cs", "src/Other/tests/Half.cs", "src/Lib/Lib.csproj"};
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         const cbm_gbuf_node_t *n = cbm_pipeline_file_node(gb, project, paths[i]);
