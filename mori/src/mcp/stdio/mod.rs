@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 
-// Match the standalone C protocol bounds in src/mcp/mcp.c.
+// Match the standalone protocol bounds.
 const MAX_MESSAGE: usize = 10 * 1024 * 1024;
 const MAX_HEADER: usize = 8 * 1024;
 const LENGTH_PREFIX: &[u8] = b"Content-Length:";
