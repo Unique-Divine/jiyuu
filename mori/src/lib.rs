@@ -1493,6 +1493,12 @@ mod index_repository;
 #[path = "store/rows_recorded_test.rs"]
 mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/architecture.rs"]
+mod store_architecture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/architecture_ffi.rs"]
+mod store_architecture_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/bfs.rs"]
 mod store_bfs;
 #[cfg(feature = "native-engine-abi")]

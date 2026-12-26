@@ -1817,7 +1817,14 @@ TEST(arch_clusters_basic) {
     memset(&info, 0, sizeof(info));
     const char *aspects[] = {"clusters"};
     ASSERT_EQ(cbm_store_get_architecture(s, "test", NULL, aspects, 1, &info), CBM_STORE_OK);
-    ASSERT_TRUE(info.cluster_count >= 2); /* two dense communities */
+    /* The native rank comparator returns equality for these two cliques. */
+    ASSERT_EQ(info.cluster_count, 2);
+    ASSERT_EQ(info.clusters[0].members, 4);
+    ASSERT_EQ(info.clusters[1].members, 4);
+    ASSERT_EQ(info.clusters[0].id, 0);
+    ASSERT_EQ(info.clusters[1].id, 1);
+    ASSERT_STR_EQ(info.clusters[0].label, "pkg0");
+    ASSERT_STR_EQ(info.clusters[1].label, "pkg1");
     for (int i = 0; i < info.cluster_count; i++) {
         ASSERT_TRUE(info.clusters[i].members >= 2);
         ASSERT_NOT_NULL(info.clusters[i].label);

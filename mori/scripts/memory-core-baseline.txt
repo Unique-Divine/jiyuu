@@ -47,5 +47,5 @@ src/pipeline/pipeline_delta.c	19
 src/pipeline/pipeline_incremental.c	130
 src/pipeline/registry.c	17
 src/pipeline/worker_pool.c	2
-src/store/store.c	179
+src/store/store.c	75
 src/watcher/watcher.c	33
