@@ -51,7 +51,7 @@ libm = "0.2"
 # The whole-archive link of libmori-c supplies every SQLite symbol before the
 # linker considers rusqlite's bundled archive. Keep the bundled feature so
 # other workspace binaries can link SQLite when Cargo unifies features.
-rusqlite = { version = "0.41", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1.0.151", features = ["raw_value"], optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -87,6 +87,6 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 sha2 = "0.10"
 # The settings store tests run without the C program.
-rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }

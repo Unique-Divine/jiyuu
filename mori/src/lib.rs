@@ -1532,6 +1532,18 @@ mod store_compare_ffi;
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_candidates.rs"]
+mod store_doc_candidates;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_candidates_ffi.rs"]
+mod store_doc_candidates_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/file_records.rs"]
+mod store_file_records;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/file_records_ffi.rs"]
+mod store_file_records_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/graph_cache.rs"]
 mod store_graph_cache;
 #[cfg(feature = "native-engine-abi")]
@@ -1571,6 +1583,12 @@ mod store_pattern;
 #[path = "store/pattern_ffi.rs"]
 mod store_pattern_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/projects.rs"]
+mod store_projects;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/projects_ffi.rs"]
+mod store_projects_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/rows.rs"]
 mod store_rows;
 #[cfg(feature = "native-engine-abi")]
@@ -1579,6 +1597,9 @@ mod store_schema;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/schema_ffi.rs"]
 mod store_schema_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/statement_cache.rs"]
+mod store_statement_cache;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/vector.rs"]
 mod store_vector;
