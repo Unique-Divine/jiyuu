@@ -32,7 +32,10 @@ typedef struct {
 
 #endif
 
-/* Create a thread with the given stack size (0 = OS default).
+/* Default worker stack including the sanitizer override. */
+size_t cbm_thread_default_stack_size(void);
+
+/* Create a thread with the given stack size (0 = default worker stack).
  * fn receives arg. Returns 0 on success. */
 int cbm_thread_create(cbm_thread_t *t, size_t stack_size, void *(*fn)(void *), void *arg);
 
