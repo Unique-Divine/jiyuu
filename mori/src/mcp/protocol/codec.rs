@@ -43,7 +43,8 @@ pub(super) fn bytes(v: &Value) -> Vec<u8> {
     out
 }
 
-pub(super) struct Request {
+#[derive(Default)]
+pub(crate) struct Request {
     pub version: String,
     pub method: String,
     pub id: i64,
@@ -52,7 +53,7 @@ pub(super) struct Request {
     pub params: Option<Vec<u8>>,
 }
 
-pub(super) fn request(raw: &[u8]) -> Option<Request> {
+pub(crate) fn request(raw: &[u8]) -> Option<Request> {
     with_json(raw, |root| {
         let root = root?;
         let id = root.get("id");
@@ -74,7 +75,7 @@ pub(super) fn request(raw: &[u8]) -> Option<Request> {
     })?
 }
 
-pub(super) fn response(
+pub(crate) fn response(
     id: i64,
     string: Option<&[u8]>,
     error: Option<&[u8]>,

@@ -1,6 +1,6 @@
 //! Path containment, project selector resolution and catalog iteration.
 pub(crate) mod catalog;
-mod paths;
+pub(crate) mod paths;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 

@@ -18,7 +18,7 @@ use crate::request::{
 const SYSTEM_STRUCTURE: &CStr = c"system_structure";
 const CYCLES: &CStr = c"cycles";
 
-/// The aspects schema enum in mcp.c lists the same names for clients.
+/// The aspects schema enum in the registry lists the same names for clients.
 const VALID_ASPECTS: [&CStr; 15] = [
     c"all",
     c"overview",
@@ -264,7 +264,7 @@ fn architecture(request: &Request<'_>) -> Reply {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_architecture(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_architecture(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

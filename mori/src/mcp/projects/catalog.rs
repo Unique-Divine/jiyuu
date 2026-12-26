@@ -60,10 +60,10 @@ extern "C" fn cbm_mcp_set_project_readers(
 
 #[repr(C)]
 #[derive(Default)]
-struct Project {
+pub(crate) struct Project {
     name: Text,
     indexed_at: Text,
-    root_path: Text,
+    pub(crate) root_path: Text,
 }
 
 #[allow(clashing_extern_declarations)]
@@ -146,7 +146,7 @@ unsafe extern "C" fn cbm_mcp_read_project_metadata(
     }
 }
 
-struct Store(Handle);
+pub(crate) struct Store(pub(crate) Handle);
 impl Drop for Store {
     fn drop(&mut self) {
         // SAFETY: This handle owns one query connection.
@@ -156,13 +156,13 @@ impl Drop for Store {
     }
 }
 impl Store {
-    fn open(path: &CStr) -> Option<Self> {
+    pub(crate) fn open(path: &CStr) -> Option<Self> {
         // SAFETY: The store copies the terminated path.
         let raw = unsafe { cbm_store_open_path_query(c_str(path)) };
         if raw.is_null() { None } else { Some(Self(raw)) }
     }
 
-    fn primary(&self, cap: usize) -> Option<CString> {
+    pub(crate) fn primary(&self, cap: usize) -> Option<CString> {
         let mut rows = null_mut();
         let mut count = 0;
         // SAFETY: List and strings are borrowed only until the paired release.
@@ -227,7 +227,7 @@ unsafe extern "C" fn emit(context: Handle, name: Text, root: Text) -> i32 {
     1
 }
 
-fn full_path(dir: &CStr, file: &CStr) -> CString {
+pub(crate) fn full_path(dir: &CStr, file: &CStr) -> CString {
     bounded(&[dir.to_bytes(), b"/", file.to_bytes()], 2048)
 }
 

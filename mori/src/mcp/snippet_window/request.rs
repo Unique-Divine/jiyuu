@@ -306,7 +306,7 @@ fn handle(request: &Request<'_>) -> Result<Reply, Reply> {
 /// `server` must be the live server, and a non-null `arguments` a terminated
 /// string, for the whole call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_code_snippet(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_code_snippet(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

@@ -133,9 +133,9 @@ unsafe extern "C" fn cbm_mcp_canonicalize_repo_path_if_exists(
     unsafe { replace(path, optional(path).and_then(canonical_repo)) }
 }
 
-pub(super) struct Directory(Handle);
+pub(crate) struct Directory(Handle);
 impl Directory {
-    pub(super) fn open(path: &CStr) -> Option<Self> {
+    pub(crate) fn open(path: &CStr) -> Option<Self> {
         // SAFETY: The directory handle does not retain the name.
         let handle = unsafe { cbm_opendir(c_str(path)) };
         if handle.is_null() {
@@ -172,13 +172,13 @@ impl Drop for Directory {
     }
 }
 
-pub(super) fn bounded(parts: &[&[u8]], cap: usize) -> CString {
+pub(crate) fn bounded(parts: &[&[u8]], cap: usize) -> CString {
     let mut bytes = parts.concat();
     bytes.truncate(cap.saturating_sub(1));
     CString::new(bytes).unwrap_or_default()
 }
 
-pub(super) fn cache(cap: usize) -> CString {
+pub(crate) fn cache(cap: usize) -> CString {
     // SAFETY: Copy the thread-local cache path before another native call.
     unsafe {
         #[cfg(windows)]
@@ -203,7 +203,7 @@ fn valid(name: &CStr) -> bool {
     unsafe { cbm_validate_project_name(c_str(name)) }
 }
 
-fn database(name: &CStr, cap: usize) -> CString {
+pub(crate) fn database(name: &CStr, cap: usize) -> CString {
     if !valid(name) {
         return CString::default();
     }

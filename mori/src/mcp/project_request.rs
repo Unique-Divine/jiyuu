@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Match `store_recovery_status_t` in mcp_private.h.
+/// Recovery statuses from server/store.rs.
 const RECOVERY_BUSY: c_int = 1;
 const RECOVERY_NO_TRY_LEASE: c_int = 2;
 

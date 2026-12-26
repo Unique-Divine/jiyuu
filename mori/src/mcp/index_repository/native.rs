@@ -26,22 +26,23 @@ pub(super) type PublishGate = unsafe extern "C" fn(*mut c_void) -> bool;
 
 /// `cbm_mcp_index_host_t`: what the server lends to one index request.
 #[repr(C)]
-struct NativeHost {
-    session_root: Text,
-    allowed_root: Text,
-    config: *mut c_void,
-    executor: Option<Executor>,
-    executor_context: *mut c_void,
-    status: Option<StatusProvider>,
-    status_context: *mut c_void,
-    named_owner: Option<NamedOwner>,
-    named_owner_context: *mut c_void,
-    log: Option<LogLine>,
-    log_context: *mut c_void,
+#[derive(Default)]
+pub(crate) struct NativeHost {
+    pub(crate) session_root: Text,
+    pub(crate) allowed_root: Text,
+    pub(crate) config: *mut c_void,
+    pub(crate) executor: Option<Executor>,
+    pub(crate) executor_context: *mut c_void,
+    pub(crate) status: Option<StatusProvider>,
+    pub(crate) status_context: *mut c_void,
+    pub(crate) named_owner: Option<NamedOwner>,
+    pub(crate) named_owner_context: *mut c_void,
+    pub(crate) log: Option<LogLine>,
+    pub(crate) log_context: *mut c_void,
     /// An `atomic_int` that is not zero once the request is cancelled.
-    cancelled: *mut c_void,
+    pub(crate) cancelled: *mut c_void,
     /// The session chose its boundary, even if it chose to have none.
-    has_policy: bool,
+    pub(crate) has_policy: bool,
 }
 
 /// The server and its session. A watcher index has no server.
@@ -54,13 +55,14 @@ impl Host {
     /// # Safety
     /// `server` is NULL or outlives the host.
     pub(super) unsafe fn read(server: *mut c_void) -> Self {
-        // SAFETY: Zero is a valid empty value of every field, and C fills them
-        // from the live server. It accepts NULL.
-        unsafe {
-            let mut native: NativeHost = std::mem::zeroed();
-            cbm_mcp_read_index_host(server, lend_mut(&mut native));
-            Self { server, native }
-        }
+        // SAFETY: The server outlives the host and all borrowed callbacks.
+        let native =
+            unsafe { server.cast::<crate::mcp_server::Server>().as_ref() }
+                .map_or_else(
+                    NativeHost::default,
+                    crate::mcp_server::Server::host,
+                );
+        Self { server, native }
     }
 
     /// The root against which a relative path resolves.
@@ -1066,7 +1068,6 @@ impl Drop for CrossRepo {
 // Other modules declare the same C handles with their own opaque types.
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_mcp_read_index_host(server: *mut c_void, host: *mut NativeHost);
     fn cbm_mcp_invalidate_cached_store(server: *mut c_void);
     fn cbm_mcp_ignore_worktrees_enabled(server: *const c_void) -> bool;
     fn cbm_mcp_heap_strdup(text: Text) -> *mut c_char;
