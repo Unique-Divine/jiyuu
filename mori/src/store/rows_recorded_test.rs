@@ -37,7 +37,20 @@ unsafe extern "C" {
 
 #[test]
 fn nodes_by_label_in_scan_order() -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: Initialize the native allocator before opening any store.
+    // SQLite allocator registration has to precede every SQLite call in
+    // this process. Other tests can already have opened connections.
+    const CHILD: &str = "MORI_STORE_ROWS_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::nodes_by_label_in_scan_order");
+        let (_, test) = test.split_once("::").expect("a crate name");
+        let status = std::process::Command::new(env::current_exe()?)
+            .args(["--exact", "--nocapture", test])
+            .env(CHILD, "1")
+            .status()?;
+        assert!(status.success(), "store comparison failed with {status}");
+        return Ok(());
+    }
+    // SAFETY: Only this test runs in the fresh child process.
     unsafe { cbm_alloc_init() };
     compare(None)?;
     if let Some(path) = env::var_os("MORI_STORE_TEST_DB") {
