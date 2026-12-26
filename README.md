@@ -7,6 +7,7 @@
 | Path | Description |
 | ---- | ----------- |
 | [evolve-sqlite](./evolve-sqlite/README.md) | SQLite migration planning, verified backups, rehearsal, and guarded apply |
+| [herdr-jiyuu](./herdr-jiyuu/README.md) | Herdr plugin for editing tabs and panes as text in Neovim, with quick pickers and layouts |
 | [mcp](./mcp/README.md) | Slack and Telegram MCP servers, with source baselines for upstream comparison |
 | [mori](./mori/README.md) | Mori (森), local code-intelligence MCP server, formerly Codebase Memory MCP; C build with pinned Tree-sitter grammars |
 | <span style="white-space: nowrap;">📂 [ai-skills](./ai-skills/)</span> | Cursor/LLM agent skills for recurring workflows, repo navigation, PRs, chain queries, and data lookups |
@@ -27,6 +28,7 @@
 
 - [ADR 01: Shared Slack MCP Daemon](docs/01-slack-mcp-daemon.md)
 - [ADR 02: Shared Discord MCP Daemon](docs/02-discord-mcp-daemon.md)
+- [ADR 03: Release herdr-jiyuu When Its Version Changes on Main](docs/03-version-driven-crate-releases.md)
 
 ## `ai-skills`
 

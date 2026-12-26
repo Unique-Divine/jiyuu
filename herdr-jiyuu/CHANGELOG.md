@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
+- Move the source, releases, and signatures from the dotfiles repository to
+  [jiyuu](https://github.com/Unique-Divine/jiyuu/tree/main/herdr-jiyuu).
 - Exit Codex and Claude chats before closing their panes in the tab editor. A
   chat that does not exit in time is closed as before.
-- Close all deleted panes at the same time.
+- Close all deleted panes at the same time, even when one of them fails.
+- Refuse to save when a pane changed while the confirmation was open.
 
 ## 0.4.1
 

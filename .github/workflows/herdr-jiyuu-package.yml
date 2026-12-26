@@ -1,0 +1,156 @@
+name: Herdr Jiyuu package
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        type: string
+        default: all
+    outputs:
+      source_sha:
+        description: Source commit used to build the release bundle
+        value: ${{ jobs.validate.outputs.source_sha }}
+permissions:
+  contents: read
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        name: Select native targets
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORMS" in all|linux|non-linux) ;; *) exit 1 ;; esac
+          matrix="$(jq -c --arg scope "$PLATFORMS" '{
+            include: map(select($scope == "all" or
+              ((.target | contains("-linux-")) == ($scope == "linux"))))
+          }' <<'TARGETS'
+          [
+            {"target":"x86_64-unknown-linux-musl","runner":"ubuntu-24.04"},
+            {"target":"aarch64-unknown-linux-musl","runner":"ubuntu-24.04-arm"},
+            {"target":"x86_64-apple-darwin","runner":"macos-15-intel"},
+            {"target":"aarch64-apple-darwin","runner":"macos-latest"}
+          ]
+          TARGETS
+          )"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      source_sha: ${{ steps.version.outputs.source_sha }}
+    defaults:
+      run:
+        working-directory: herdr-jiyuu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.96.1
+      - name: Confirm release tag is on main
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Check crate and tag versions
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --format-version 1 --no-deps --locked |
+            jq -er '.packages[] | select(.name == "herdr-jiyuu") | .version')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "herdr-jiyuu/v$version" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not match herdr-jiyuu/v$version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check plugin manifest version and executable paths
+        run: cargo test --locked plugin::tests::manifest_versions_and_paths_match
+  build:
+    name: Package Herdr Jiyuu (${{ matrix.target }})
+    needs: [validate, targets]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: herdr-jiyuu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.validate.outputs.source_sha }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.96.1
+          targets: ${{ matrix.target }}
+      - name: Install musl linker
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build, archive, and smoke-test the locked binary
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$BUILD_TARGET"
+          archive="$RUNNER_TEMP/herdr-jiyuu-v$VERSION-$BUILD_TARGET.tar.gz"
+          tar -czf "$archive" -C "target/$BUILD_TARGET/release" herdr-jiyuu
+          test "$(tar -tzf "$archive")" = herdr-jiyuu
+          smoke_dir="$(mktemp -d)"
+          tar -xzf "$archive" -C "$smoke_dir"
+          test "$("$smoke_dir/herdr-jiyuu" --version)" = "herdr-jiyuu $VERSION"
+          "$smoke_dir/herdr-jiyuu" plugin register --help >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: jiyuu-plugin-target-${{ matrix.target }}
+          path: ${{ runner.temp }}/herdr-jiyuu-v${{ needs.validate.outputs.version }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+  bundle:
+    if: inputs.platforms == 'all'
+    name: Assemble release bundle
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: jiyuu-plugin-target-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify archive names and write checksums
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          archives=(
+            "herdr-jiyuu-v$VERSION-aarch64-apple-darwin.tar.gz"
+            "herdr-jiyuu-v$VERSION-aarch64-unknown-linux-musl.tar.gz"
+            "herdr-jiyuu-v$VERSION-x86_64-apple-darwin.tar.gz"
+            "herdr-jiyuu-v$VERSION-x86_64-unknown-linux-musl.tar.gz"
+          )
+          files=(*)
+          test "${#files[@]}" -eq "${#archives[@]}"
+          sha256sum "${archives[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: jiyuu-plugin-release-bundle
+          path: release-assets/
+          if-no-files-found: error
+          overwrite: true

@@ -41,10 +41,10 @@ From an empty directory, download the archive and verify its SHA-256 checksum.
 Set the `target` variable to the value for your platform.
 
 ```bash
-version=0.4.1
+version=0.4.2
 target=x86_64-unknown-linux-musl
 archive="herdr-jiyuu-v$version-$target.tar.gz"
-base="https://github.com/Unique-Divine/dotfiles/releases/download/herdr-jiyuu/v$version"
+base="https://github.com/Unique-Divine/jiyuu/releases/download/herdr-jiyuu/v$version"
 curl -fSLO "$base/$archive"
 curl -fSLO "$base/SHA256SUMS"
 awk -v name="$archive" '$2 == name { print }' SHA256SUMS |
@@ -55,10 +55,13 @@ To verify that the release workflow built the archive from the release tag,
 use the GitHub CLI before extracting it.
 
 ```bash
-gh attestation verify "$archive" --repo Unique-Divine/dotfiles \
+gh attestation verify "$archive" --repo Unique-Divine/jiyuu \
   --source-ref "refs/tags/herdr-jiyuu/v$version" \
-  --signer-workflow Unique-Divine/dotfiles/.github/workflows/herdr-jiyuu-release.yml
+  --signer-workflow Unique-Divine/jiyuu/.github/workflows/herdr-jiyuu-release.yml
 ```
+
+Versions before 0.4.2 were released from `Unique-Divine/dotfiles`. Use that
+repository in both commands for them.
 
 Extract and install the executable after verification succeeds.
 
@@ -80,7 +83,7 @@ With Rust and Cargo installed, Herdr can build and register the source plugin
 at a pinned release tag.
 
 ```bash
-herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.1
+herdr plugin install Unique-Divine/jiyuu/herdr-jiyuu --ref herdr-jiyuu/v0.4.2
 ```
 
 ### Build from crates.io
@@ -88,7 +91,7 @@ herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.1
 When the version is available on crates.io, use Cargo to build the executable.
 
 ```bash
-cargo install herdr-jiyuu --version 0.4.1 --locked
+cargo install herdr-jiyuu --version 0.4.2 --locked
 herdr-jiyuu plugin register
 ```
 

@@ -40,6 +40,7 @@ jobs:
       gocovmerge: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
       tmux_watch: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
       gh_rev: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
+      herdr_jiyuu: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.herdr_jiyuu == 'true' }}
       jiyuu_abi: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
       evolve_sqlite: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.evolve_sqlite == 'true' }}
       discord: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.discord == 'true' }}
@@ -155,6 +156,11 @@ jobs:
             - Cargo.lock
             - .cargo/**
             - rustfmt.toml
+            - .github/workflows/ci-test.yaml
+            herdr_jiyuu:
+            - herdr-jiyuu/**
+            - scripts/herdr-jiyuu-release.test.ts
+            - .github/workflows/herdr-jiyuu-{package,release}.yml
             - .github/workflows/ci-test.yaml
             jiyuu_abi:
             - jiyuu-abi/**
@@ -491,6 +497,86 @@ jobs:
         name: Check
         run: just --justfile gh-rev/justfile check
     needs: changes
+  # herdr-jiyuu is its own Cargo workspace, so it keeps its lockfile when packaged.
+  herdr-jiyuu:
+    if: needs.changes.outputs.herdr_jiyuu == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: herdr-jiyuu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ${{ env.MORI_CACHE_NAMESPACE }}v0-rust
+          workspaces: herdr-jiyuu
+          cache-bin: false
+      - uses: extractions/setup-just@v3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Lint
+        run: just lint
+      - name: Test
+        run: just test
+      - name: Verify package
+        run: cargo package --locked
+      # Ubuntu's Neovim is older than the tab editor supports.
+      - name: Test the tab editor
+        env:
+          NVIM_VERSION: 0.12.6
+          NVIM_SHA256: 474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/v$NVIM_VERSION/nvim-linux-x86_64.tar.gz"
+          echo "$NVIM_SHA256  $RUNNER_TEMP/nvim.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/nvim-linux-x86_64/bin:$PATH" just test-editor
+      - name: Test the release scripts
+        working-directory: .
+        run: bun test scripts/herdr-jiyuu-release.test.ts
+    needs: changes
+  herdr-jiyuu-package:
+    if: needs.changes.outputs.herdr_jiyuu == 'true'
+    uses: ./.github/workflows/herdr-jiyuu-package.yml
+    with:
+      platforms: linux
+    needs: changes
+  # herdr-jiyuu/Cargo.toml decides the version. See docs/03-version-driven-crate-releases.md.
+  tag-herdr-jiyuu:
+    needs:
+      - herdr-jiyuu
+      - herdr-jiyuu-package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the tag and start its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("herdr-jiyuu/Cargo.toml", "rb"))["package"]["version"])')"
+          tag="herdr-jiyuu/v$version"
+          refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "$tag already exists."
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          # A tag made with GITHUB_TOKEN does not start other workflows.
+          gh workflow run herdr-jiyuu-release.yml --ref "$tag"
   discord:
     if: needs.changes.outputs.discord == 'true'
     runs-on: ubuntu-latest

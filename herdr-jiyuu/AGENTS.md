@@ -31,7 +31,7 @@ To install and build the source plugin instead, remove the existing
 registration and install a pinned tag:
 
 ```sh
-herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.1
+herdr plugin install Unique-Divine/jiyuu/herdr-jiyuu --ref herdr-jiyuu/v0.4.2
 ```
 
 Herdr downloads a managed checkout, builds it with locked dependencies, and
@@ -44,7 +44,7 @@ release. Release tags use the convention `herdr-jiyuu/vX.Y.Z`.
 After removing the current registration, build and link the local checkout:
 
 ```sh
-cd "$DOTFILES/herdr-jiyuu"
+cd herdr-jiyuu
 just plugin-link
 ```
 
@@ -80,6 +80,6 @@ Before inspecting or controlling a live Herdr session, verify `HERDR_ENV=1`
 and consult the Herdr skill. Use test panes for popup selection, cancellation,
 and layout checks.
 
-Issues #59 and #60 track user configuration and configurable styling.
-Issue #24 remains open for broader plugin distribution requirements,
+Dotfiles issues [59](https://github.com/Unique-Divine/dotfiles/issues/59) and [60](https://github.com/Unique-Divine/dotfiles/issues/60) track user configuration and
+configurable styling. Dotfiles [issue 24](https://github.com/Unique-Divine/dotfiles/issues/24) remains open for broader plugin distribution requirements,
 including prebuilt installation.

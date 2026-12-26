@@ -1,14 +1,14 @@
 [package]
 name = "herdr-jiyuu"
-version = "0.4.1"
+version = "0.4.2"
 authors = ["Unique Divine <ud@uniquedivine.com>"]
 edition = "2021"
 description = "Vim-style tab and pane editing, quick pickers, and layouts for Herdr, by Unique Divine"
 license = "BSD-2-Clause"
 readme = "README.md"
-repository = "https://github.com/Unique-Divine/dotfiles"
+repository = "https://github.com/Unique-Divine/jiyuu"
 homepage = "https://uniquedivine.com"
-documentation = "https://github.com/Unique-Divine/dotfiles/blob/main/herdr-jiyuu/README.md"
+documentation = "https://github.com/Unique-Divine/jiyuu/blob/main/herdr-jiyuu/README.md"
 keywords = ["herdr", "vim", "neovim", "terminal", "multiplexer"]
 categories = ["command-line-utilities"]
 include = [

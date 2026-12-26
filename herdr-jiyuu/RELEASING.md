@@ -11,29 +11,30 @@ is `herdr-jiyuu`, and the plugin ID is `unique-divine.herdr-jiyuu`.
 2. Run `just release-check` from this directory on committed changes. Use
    `cargo package --list --locked` to confirm the package includes the
    plugin manifest, source, license, docs, lockfile, and fixtures.
-3. In the PR, wait for the **CI result** check. Its **jiyuu-release-build** job
-   builds the Linux targets and checks the version. A full CI run or a release
-   tag also builds the macOS targets and assembles the bundle.
+3. In the PR, wait for jobs **herdr-jiyuu** and **herdr-jiyuu-package**. They test
+   the plugin, build the Linux targets, and check the version. A release tag
+   also builds the macOS targets and assembles the bundle.
 
 ## Publish
 
 **Merging a new version to `main` publishes it.** A crates.io version is
 permanent, so merge only when the release is ready.
 
-1. CI passes on `main`, and job **Tag new herdr-jiyuu version** creates tag
+1. CI passes on `main`, and job **tag-herdr-jiyuu** creates tag
    `herdr-jiyuu/vX.Y.Z` at that commit.
 2. The [release workflow](../.github/workflows/herdr-jiyuu-release.yml) builds
    the archives and publishes the GitHub release.
 3. Job **Publish crate to crates.io** publishes the same commit. It uses
    crates.io Trusted Publishing, so it needs no saved login.
 
-If the tag exists but no release run started, start it by hand:
+If no tag appears, run the **CI** workflow by hand on `main`. If the tag exists
+but no release run started, start it by hand:
 
 ```bash
 gh workflow run herdr-jiyuu-release.yml --ref herdr-jiyuu/vX.Y.Z
 ```
 
-[Why releases work this way](../adr/05-version-driven-crate-releases.md)
+[Why releases work this way](../docs/03-version-driven-crate-releases.md)
 
 The workflow requires the tagged commit to be on `main` and the tag,
 crate, and plugin versions to match. It signs build provenance for the
