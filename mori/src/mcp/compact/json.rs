@@ -154,7 +154,7 @@ fn render(raw: &[u8]) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn tree(raw: &[u8]) -> Option<String> {
+pub(crate) fn tree(raw: &[u8]) -> Option<String> {
     // Protocol threads have 256 KiB. Include parser and recursive drop in the larger stack.
     if raw
         .iter()

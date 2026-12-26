@@ -28,8 +28,6 @@ enum {
     MCP_DEFAULT_IMPACT_LIMIT = 200, /* detect_changes per-symbol rows; rollup stays complete */
     MCP_N_DEFAULTS_2 = 2,
     MCP_RETURN_2 = 2,
-    MCP_TOOLS_PAGE_SIZE = 8,
-    MCP_HELP_TOOLS_WRAP_COL = 74, /* --help tool list stays readable on 80-col terminals */
     MCP_MAX_CROSS_REPO_TARGETS = 4096,
     MCP_QUERY_MAX_VISIBLE_ROWS = 99998,
     /* max_output_tokens is model-neutral sizing guidance, not a tokenizer
@@ -249,9 +247,15 @@ typedef struct {
 bool cbm_validate_project_name(const char *project);
 bool cbm_path_within_root(const char *root_path, const char *abs_path);
 char *cbm_mcp_heap_strdup(const char *s);
-bool cbm_mcp_yy_mut_normalize_output_text(yyjson_mut_doc *doc, yyjson_mut_val *value,
-                                          bool escape_reserved);
-char *cbm_mcp_yy_doc_to_str(yyjson_mut_doc *doc);
+/* Protocol responses come from the Rust library. */
+bool mcp_tool_allowed(cbm_mcp_tool_profile_t profile, const char *name);
+const char *mcp_tool_profile_name(cbm_mcp_tool_profile_t profile);
+char *cbm_mcp_tools_list_page(cbm_mcp_tool_profile_t profile, const char *params);
+char *cbm_mcp_initialize_response_for_profile(const char *params, cbm_mcp_tool_profile_t profile);
+char *cbm_mcp_prompts_list(void);
+char *cbm_mcp_prompt_get(const char *params, char **error);
+void mcp_decode_tool_call(const char *params, char **name, char **args);
+
 char *cbm_mcp_canonicalize_repo_path_if_exists(char *repo_path);
 bool cbm_mcp_repo_path_is_absolute(const char *path);
 char *cbm_mcp_normalize_project_arg(char *project);

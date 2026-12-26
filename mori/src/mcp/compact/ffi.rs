@@ -63,7 +63,7 @@ unsafe fn bytes<'a>(s: Text) -> &'a [u8] {
     unsafe { CStr::from_ptr(s) }.to_bytes()
 }
 
-fn owned(value: &[u8]) -> *mut c_char {
+pub(crate) fn owned(value: &[u8]) -> *mut c_char {
     // SAFETY: Allocate space for the payload and a terminator.
     unsafe {
         let data = libc::malloc(value.len() + 1).cast::<c_char>();
