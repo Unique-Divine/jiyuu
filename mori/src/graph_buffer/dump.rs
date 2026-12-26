@@ -40,7 +40,7 @@ unsafe extern "C" {
     fn cbm_mem_should_relieve() -> bool;
     fn cbm_mem_collect();
     fn cbm_log(level: i32, message: *const c_char, ...);
-    static cbm_profile_active: bool;
+    fn cbm_profile_is_active() -> bool;
     fn cbm_profile_now(start: *mut libc::timespec);
     fn cbm_profile_log_elapsed(
         phase: *const c_char,
@@ -53,7 +53,7 @@ unsafe extern "C" {
 fn start() -> Option<libc::timespec> {
     // SAFETY: native profiling is configured before indexing begins.
     unsafe {
-        if !cbm_profile_active {
+        if !cbm_profile_is_active() {
             return None;
         }
         let mut t = std::mem::zeroed();
