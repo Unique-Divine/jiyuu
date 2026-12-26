@@ -11,6 +11,16 @@ unsafe extern "C" {
 }
 
 pub unsafe fn cached<'a>(s: Store) -> Option<&'a Connection> {
+    // SAFETY: Native cached statements renew a read batch before reuse.
+    unsafe {
+        let db = connection(s)?;
+        read_batch_renew(s);
+        Some(db)
+    }
+}
+
+// Plan probes and uncached reads must not move the snapshot boundary.
+pub unsafe fn connection<'a>(s: Store) -> Option<&'a Connection> {
     // SAFETY: Each store is used by one caller at a time. The cache slot
     // starts null and stays valid until close. No statement escapes this call.
     unsafe {
@@ -18,7 +28,6 @@ pub unsafe fn cached<'a>(s: Store) -> Option<&'a Connection> {
         if db.is_null() {
             return None;
         }
-        read_batch_renew(s);
         let slot = store_statement_cache(s);
         if (*slot).is_null() {
             let conn = Connection::from_handle(db).ok()?;

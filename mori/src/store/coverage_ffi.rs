@@ -26,15 +26,7 @@ struct Meta {
     unresolved: bool,
     checkout: Text,
 }
-#[repr(C)]
-struct Edge {
-    id: i64,
-    project: Text,
-    source: i64,
-    target: i64,
-    kind: Text,
-    props: Text,
-}
+use crate::store_rows::Edge;
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;

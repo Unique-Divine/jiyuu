@@ -1541,6 +1541,12 @@ mod store_doc_links;
 #[path = "store/doc_links_ffi.rs"]
 mod store_doc_links_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/edges.rs"]
+mod store_edges;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/edges_ffi.rs"]
+mod store_edges_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/file_records.rs"]
 mod store_file_records;
 #[cfg(feature = "native-engine-abi")]
@@ -1568,6 +1574,12 @@ mod store_node_reads;
 #[path = "store/node_reads_ffi.rs"]
 mod store_node_reads_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/nodes.rs"]
+mod store_nodes;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/nodes_ffi.rs"]
+mod store_nodes_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/observed.rs"]
 mod store_observed;
 #[cfg(feature = "native-engine-abi")]
@@ -1579,6 +1591,12 @@ mod store_outline_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/param.rs"]
 mod store_param;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/paths.rs"]
+mod store_paths;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/paths_ffi.rs"]
+mod store_paths_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/pattern.rs"]
 mod store_pattern;

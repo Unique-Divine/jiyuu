@@ -31,3 +31,13 @@ pub(super) struct EdgeInfo {
     pub target_id: i64,
     pub properties: Text,
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Edge {
+    pub id: i64,
+    pub project: Text,
+    pub source: i64,
+    pub target: i64,
+    pub kind: Text,
+    pub props: Text,
+}
