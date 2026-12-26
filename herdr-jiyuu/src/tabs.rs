@@ -130,7 +130,8 @@ struct EditedTab {
 struct EditorSave {
     original: Vec<EditedWorkspace>,
     desired: Vec<EditedWorkspace>,
-    /// What each pane held when the user confirmed closing it.
+    /// What each pane held when the user confirmed closing it. Only these
+    /// chats are asked to exit.
     #[serde(default)]
     closing: HashMap<String, Chat>,
 }
@@ -316,14 +317,6 @@ fn save(
         .filter(|layout| layout.zoomed)
         .map(|layout| (layout.tab_id.clone(), layout.focused_pane_id.clone()))
         .collect();
-    let chats: HashMap<_, _> = snapshot
-        .panes
-        .iter()
-        .filter(|pane| {
-            matches!(pane.chat.agent.as_deref(), Some("codex" | "claude"))
-        })
-        .map(|pane| (pane.pane_id.clone(), pane.chat.clone()))
-        .collect();
     if snapshot.panes.iter().any(|pane| {
         edit.closing
             .get(&pane.pane_id)
@@ -388,7 +381,7 @@ fn save(
     let result = queue
         .unzoom(&before, &steps, &zoomed)
         .and_then(|()| steps.iter().try_for_each(|step| queue.run(step)))
-        .and_then(|()| queue.close(&steps, &chats, opened_from));
+        .and_then(|()| queue.close(&steps, &edit.closing, opened_from));
     let error = result.err().map(|error| {
         let count = |wanted: fn(&Step) -> bool| {
             steps.iter().filter(|step| wanted(step)).count()
@@ -786,7 +779,7 @@ impl Queue<'_> {
     fn close(
         &mut self,
         steps: &[Step],
-        chats: &HashMap<String, Chat>,
+        confirmed: &HashMap<String, Chat>,
         opened_from: &str,
     ) -> Result<(), HerdrError> {
         let (last, first): (Vec<_>, Vec<_>) = steps
@@ -804,7 +797,12 @@ impl Queue<'_> {
                     .into_iter()
                     .map(|pane| {
                         let id = self.pane(pane);
-                        let chat = chats.get(pane);
+                        let chat = confirmed.get(pane).filter(|chat| {
+                            matches!(
+                                chat.agent.as_deref(),
+                                Some("codex" | "claude")
+                            )
+                        });
                         scope.spawn(move || close_pane(client, &id, chat))
                     })
                     .collect();
@@ -1686,6 +1684,7 @@ mod tests {
             ("shell", ""),
             ("grok", "grok"),
             ("fails", ""),
+            ("working", "codex"),
             ("opener", ""),
         ];
         let snapshot = json!({
@@ -1719,6 +1718,14 @@ mod tests {
             agent_session: Some(json!("before the question")),
         };
         edit.closing.insert("replaced".into(), confirmed.clone());
+        edit.closing.insert(
+            "idle".into(),
+            Chat {
+                terminal_id: Some("idle".into()),
+                agent: Some("claude".into()),
+                agent_session: Some(json!("original")),
+            },
+        );
         assert!(save(&client, &edit, "opener").is_err());
         assert!(log.lock().unwrap().is_empty());
 
@@ -1736,12 +1743,13 @@ mod tests {
         assert_eq!(sent("other"), [""; 0]);
         assert_eq!(sent("idle"), ["close"]);
         assert_eq!(sent("replaced"), ["ctrl+c", "close"]);
-        for pane in ["shell", "grok", "fails", "opener"] {
+        // `working` was never confirmed, so it gets a plain close.
+        for pane in ["shell", "grok", "fails", "working", "opener"] {
             assert_eq!(sent(pane), ["close"], "{pane}");
         }
         assert_eq!(log.last().unwrap().0, "opener");
-        assert_eq!((report.moved, report.closed, report.forced), (1, 5, 2));
-        assert!(report.error.unwrap().contains("closed 5 of 6"));
+        assert_eq!((report.moved, report.closed, report.forced), (1, 6, 2));
+        assert!(report.error.unwrap().contains("closed 6 of 7"));
     }
 
     #[test]

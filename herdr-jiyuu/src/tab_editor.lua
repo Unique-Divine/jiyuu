@@ -359,9 +359,10 @@ local function announce(message, highlight)
     -- Closing a tab can make Herdr resize this pane, which wipes the message.
     vim.api.nvim_create_autocmd("VimResized", {
         group = vim.api.nvim_create_augroup("result", {}),
+        buffer = buffer,
         once = true,
         callback = vim.schedule_wrap(function()
-            if vim.b[buffer].changedtick == tick then
+            if vim.api.nvim_buf_is_valid(buffer) and vim.b[buffer].changedtick == tick then
                 vim.api.nvim_echo({ { message, highlight } }, false, {})
             end
         end),
