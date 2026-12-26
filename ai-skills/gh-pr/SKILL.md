@@ -154,7 +154,8 @@ owned layer of a stack, including drafts. Preserve the URL for the user.
 ```sh
 if [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] &&
    command -v herdr-pr-link >/dev/null 2>&1; then
-  herdr-pr-link "$pr_url"
+  herdr-pr-link "$pr_url" ||
+    printf 'PR created at %s. Registration failed. Retry only the link.\n' "$pr_url" >&2
 fi
 ```
 
