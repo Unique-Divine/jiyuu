@@ -30,16 +30,9 @@ mod tools;
 #[cfg(all(feature = "c-backend", not(test)))]
 mod ui;
 
-#[cfg(any(feature = "c-backend", test))]
-#[path = "mcp/initialize.rs"]
-mod initialize;
-
-#[cfg(any(feature = "c-backend", test))]
-#[path = "mcp/mcp_dispatch/mod.rs"]
-mod mcp_dispatch;
-#[cfg(any(feature = "c-backend", test))]
-#[path = "mcp/tool_list.rs"]
-mod tool_list;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/mcp_dispatch/linked/native_tests.rs"]
+mod native_dispatch_tests;
 
 #[cfg(not(feature = "c-backend"))]
 fn main() {

@@ -6,7 +6,7 @@ mod table;
 use std::borrow::Cow;
 use std::fmt::Write;
 
-fn encode(raw: &[u8]) -> Cow<'_, str> {
+pub(crate) fn encode(raw: &[u8]) -> Cow<'_, str> {
     match str::from_utf8(raw) {
         Ok(s) if s.starts_with("@bytes:") || s.starts_with("@utf8:") => {
             format!("@utf8:{s}").into()
@@ -97,3 +97,6 @@ fn cells_preserve_type_and_byte_identity() {
         assert_eq!(got, want);
     }
 }
+
+pub(crate) use ffi::owned;
+pub(crate) use json::tree;
