@@ -35,9 +35,9 @@ macro_rules! log{
 }
 mod arguments;
 mod files;
-mod native;
+pub(crate) mod native;
 mod resources;
-mod role;
+pub(crate) mod role;
 use files::{Artifacts, claim};
 use resources::{Limits, now};
 
@@ -125,7 +125,7 @@ extern "C" fn cbm_index_supervisor_spawn_st_count() -> i32 {
     SINGLE.load(Ordering::Relaxed)
 }
 
-struct Worker {
+pub(crate) struct Worker {
     process: Handle,
     files: Artifacts,
     supervision: Supervision,

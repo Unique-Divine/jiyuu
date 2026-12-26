@@ -9,6 +9,7 @@ int tf_fail_count = 0;
 int tf_skip_count = 0;
 int tf_deselected_count = 0;
 
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "test_daemon_runtime_contract.h"
@@ -23,8 +24,6 @@ int tf_deselected_count = 0;
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
 #include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
-#include "mcp/index_supervisor.h"      /* cbm_index_set_worker_role */
-#include "mcp/mcp.h"                   /* cbm_mcp_handle_tool — act as a real worker */
 #include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
 #include <sqlite3.h>

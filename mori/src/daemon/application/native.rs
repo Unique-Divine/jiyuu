@@ -1,5 +1,14 @@
-//! The C this module calls, and small owners for what it returns.
+//! Native daemon dependencies and ownership of their results.
 
+pub(super) use crate::index_supervision::worker::native::cbm_index_worker_now_ms;
+use crate::index_supervision::worker::{
+    Worker as WorkerHandle,
+    native::{
+        cbm_index_worker_destroy, cbm_index_worker_log_path,
+        cbm_index_worker_poll, cbm_index_worker_request_cancel,
+        cbm_index_worker_start_with_policy_log,
+    },
+};
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_uint, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -31,15 +40,7 @@ macro_rules! opaque {
         }
     )*};
 }
-opaque!(
-    Client,
-    Config,
-    McpServer,
-    Store,
-    StoreScope,
-    Watcher,
-    WorkerHandle,
-);
+opaque!(Client, Config, Store, StoreScope, Watcher,);
 
 // The entry module declares functions of these with untyped handles.
 type LockLease = c_void;
@@ -112,37 +113,31 @@ pub(super) struct UiSettings {
     pub(super) port: c_int,
 }
 
-/// `cbm_jsonrpc_request_t`.
-#[repr(C)]
-pub(super) struct RpcRequest {
-    jsonrpc: *const c_char,
-    pub(super) method: *const c_char,
-    pub(super) id: i64,
-    pub(super) id_str: *const c_char,
-    pub(super) has_id: bool,
-    params_raw: *const c_char,
-}
-
-/// `cbm_jsonrpc_response_t`.
-#[repr(C)]
-pub(super) struct RpcResponse {
-    pub(super) id: i64,
-    pub(super) id_str: *const c_char,
-    pub(super) result_json: *const c_char,
-    pub(super) error_json: *const c_char,
-    pub(super) error_code: c_int,
-}
-
-/// `cbm_mcp_watch_status_t`.
-#[repr(C)]
-pub(super) struct WatchStatus {
-    pub(super) watched: bool,
-    pub(super) reason: *const c_char,
-    pub(super) strategy: *const c_char,
-    pub(super) poll_interval_ms: c_int,
-    pub(super) last_scan_unix_s: i64,
-    pub(super) index_failures: c_int,
-}
+pub(super) use crate::mcp_server::{
+    Server as McpServer, cbm_mcp_server_cancel_active, cbm_mcp_server_free,
+    cbm_mcp_server_new, cbm_mcp_server_release_pristine_memory_store,
+    cbm_mcp_server_request_scope_begin, cbm_mcp_server_request_scope_end,
+    cbm_mcp_server_set_tool_profile, cbm_mcp_server_store,
+    dispatch::{cbm_mcp_handle_tool, cbm_mcp_server_handle},
+    hooks::{
+        WatchStatus, cbm_mcp_server_set_config,
+        cbm_mcp_server_set_index_executor, cbm_mcp_server_set_index_named_owner,
+        cbm_mcp_server_set_index_status_provider,
+        cbm_mcp_server_set_project_mutation_guard,
+        cbm_mcp_server_set_project_mutation_try_guard,
+        cbm_mcp_server_set_watch_status_provider,
+    },
+    session::{
+        cbm_mcp_auto_index_within_file_limit, cbm_mcp_ignore_worktrees_enabled,
+        cbm_mcp_server_allowed_root, cbm_mcp_server_session_project,
+        cbm_mcp_server_session_root, cbm_mcp_server_set_session_context,
+    },
+};
+pub(super) use crate::protocol::native::{
+    Request as RpcRequest, Response as RpcResponse, cbm_jsonrpc_format_response,
+    cbm_jsonrpc_parse, cbm_jsonrpc_request_free, cbm_mcp_text_result,
+    cbm_mcp_tool_result_add_notice,
+};
 
 /// `cbm_watcher_project_info_t`.
 #[repr(C)]
@@ -165,7 +160,6 @@ pub(super) type ClientVisitor = unsafe extern "C" fn(
 );
 
 type ThreadEntry = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
-type LogLine = unsafe extern "C" fn(*const c_char, *mut c_void);
 
 // Other modules declare some of these with their own handle types.
 #[allow(clashing_extern_declarations)]
@@ -293,7 +287,6 @@ unsafe extern "C" {
         error: *mut c_char,
         capacity: usize,
     ) -> bool;
-    fn cbm_mcp_text_result(text: *const c_char, is_error: bool) -> *mut c_char;
     fn cbm_proc_outcome_str(outcome: c_int) -> *const c_char;
     fn cbm_http_server_resolve_binary_path(
         argv0: *const c_char,
@@ -301,25 +294,6 @@ unsafe extern "C" {
         size: usize,
     ) -> bool;
 
-    fn cbm_index_worker_start_with_policy_log(
-        args: *const c_char,
-        memory_budget: usize,
-        policy: *const Policy,
-        single_thread: bool,
-        marker: *const c_char,
-        quarantine: *const c_char,
-        log: LogLine,
-        context: *mut c_void,
-        duration_origin_ms: u64,
-        handle: *mut *mut WorkerHandle,
-    ) -> c_int;
-    fn cbm_index_worker_poll(
-        handle: *mut WorkerHandle,
-        result: *mut *const WorkerResult,
-    ) -> c_int;
-    fn cbm_index_worker_request_cancel(handle: *mut WorkerHandle) -> bool;
-    fn cbm_index_worker_log_path(handle: *const WorkerHandle) -> *const c_char;
-    fn cbm_index_worker_destroy(handle: *mut WorkerHandle);
 }
 
 // Calls that need no wrapper: each caller states why its pointers are live.
@@ -386,43 +360,18 @@ unsafe extern "C" {
         context: *mut c_void,
     );
 
+    pub(super) fn cbm_hook_augment_process_for(
+        server: *mut c_void,
+        input: *const c_char,
+        event: *const c_char,
+        dialect: *const c_char,
+    ) -> *mut c_char;
     pub(super) fn cbm_hook_path_is_abs(path: *const c_char) -> bool;
     pub(super) fn cbm_hook_augment_invocation_supported(
         event: *const c_char,
         dialect: *const c_char,
     ) -> bool;
-    pub(super) fn cbm_hook_augment_process_for(
-        server: *mut McpServer,
-        input: *const c_char,
-        event: *const c_char,
-        dialect: *const c_char,
-    ) -> *mut c_char;
 
-    pub(super) fn cbm_jsonrpc_parse(
-        line: *const c_char,
-        out: *mut RpcRequest,
-    ) -> c_int;
-    pub(super) fn cbm_jsonrpc_request_free(request: *mut RpcRequest);
-    pub(super) fn cbm_jsonrpc_format_response(
-        response: *const RpcResponse,
-    ) -> *mut c_char;
-    pub(super) fn cbm_mcp_handle_tool(
-        server: *mut McpServer,
-        tool: *const c_char,
-        args: *const c_char,
-    ) -> *mut c_char;
-    pub(super) fn cbm_mcp_tool_result_add_notice(
-        result: *mut c_char,
-        notice: *const c_char,
-    ) -> *mut c_char;
-    pub(super) fn cbm_mcp_auto_index_within_file_limit(
-        root: *const c_char,
-        limit: c_int,
-        count: *mut c_int,
-    ) -> bool;
-    pub(super) fn cbm_mcp_ignore_worktrees_enabled(
-        server: *const McpServer,
-    ) -> bool;
     pub(super) fn cbm_mcp_supervised_result_disposition(
         spawn_result: c_int,
         result: *const WorkerResult,
@@ -440,91 +389,6 @@ unsafe extern "C" {
         result: *const WorkerResult,
         facts: *const RequestFacts,
     ) -> *mut c_char;
-    pub(super) fn cbm_index_worker_now_ms() -> u64;
-
-    pub(super) fn cbm_mcp_server_new(store: *const c_char) -> *mut McpServer;
-    pub(super) fn cbm_mcp_server_free(server: *mut McpServer);
-    pub(super) fn cbm_mcp_server_store(server: *mut McpServer) -> *mut c_void;
-    pub(super) fn cbm_mcp_server_release_pristine_memory_store(
-        server: *mut McpServer,
-    ) -> bool;
-    pub(super) fn cbm_mcp_server_handle(
-        server: *mut McpServer,
-        line: *const c_char,
-    ) -> *mut c_char;
-    pub(super) fn cbm_mcp_server_cancel_active(server: *mut c_void) -> bool;
-    pub(super) fn cbm_mcp_server_request_scope_begin(
-        server: *mut McpServer,
-    ) -> bool;
-    pub(super) fn cbm_mcp_server_request_scope_end(server: *mut McpServer);
-    pub(super) fn cbm_mcp_server_session_root(
-        server: *const McpServer,
-    ) -> *const c_char;
-    pub(super) fn cbm_mcp_server_session_project(
-        server: *const McpServer,
-    ) -> *const c_char;
-    pub(super) fn cbm_mcp_server_allowed_root(
-        server: *const McpServer,
-    ) -> *const c_char;
-    pub(super) fn cbm_mcp_server_set_session_context(
-        server: *mut McpServer,
-        root: *const c_char,
-        allowed: *const c_char,
-    ) -> bool;
-    pub(super) fn cbm_mcp_server_set_tool_profile(
-        server: *mut McpServer,
-        profile: c_int,
-    );
-    pub(super) fn cbm_mcp_server_set_config(
-        server: *mut McpServer,
-        config: *mut Config,
-    );
-    pub(super) fn cbm_mcp_server_set_watch_status_provider(
-        server: *mut McpServer,
-        provider: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            *mut WatchStatus,
-        ),
-        context: *mut c_void,
-    );
-    pub(super) fn cbm_mcp_server_set_index_executor(
-        server: *mut McpServer,
-        executor: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            *const c_char,
-            bool,
-        ) -> *mut c_char,
-        context: *mut c_void,
-    );
-    pub(super) fn cbm_mcp_server_set_index_status_provider(
-        server: *mut McpServer,
-        provider: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-        ) -> *mut c_char,
-        context: *mut c_void,
-    );
-    pub(super) fn cbm_mcp_server_set_index_named_owner(
-        server: *mut McpServer,
-        resolve: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            *mut *mut c_char,
-        ) -> bool,
-        context: *mut c_void,
-    );
-    pub(super) fn cbm_mcp_server_set_project_mutation_guard(
-        server: *mut c_void,
-        begin: MutationBegin,
-        end: MutationEnd,
-        context: *mut c_void,
-    );
-    pub(super) fn cbm_mcp_server_set_project_mutation_try_guard(
-        server: *mut c_void,
-        begin: MutationBegin,
-    );
 
     pub(super) fn cbm_cross_repo_visit_stale_clients(
         provider: *const c_char,
@@ -1364,11 +1228,11 @@ unsafe extern "C" fn start_supervised(
         let result = cbm_index_worker_start_with_policy_log(
             args.as_ptr(),
             memory_budget,
-            &policy,
+            Some(&policy),
             false,
             marker,
             quarantine,
-            relay_diagnostic,
+            Some(relay_diagnostic),
             worker.cast(),
             duration_origin_ms,
             &raw mut (*worker).handle,
@@ -1390,7 +1254,7 @@ unsafe extern "C" fn poll_supervised(
     // SAFETY: `worker` came from start and was not destroyed.
     unsafe {
         let handle = (*worker.cast::<SupervisedWorker>()).handle;
-        cbm_index_worker_poll(handle, result)
+        cbm_index_worker_poll(handle.as_ref(), result)
     }
 }
 
@@ -1401,7 +1265,7 @@ unsafe extern "C" fn cancel_supervised(
     // SAFETY: `worker` came from start and was not destroyed.
     unsafe {
         cbm_index_worker_request_cancel(
-            (*worker.cast::<SupervisedWorker>()).handle,
+            (*worker.cast::<SupervisedWorker>()).handle.as_ref(),
         )
     }
 }
@@ -1412,7 +1276,9 @@ unsafe extern "C" fn supervised_log_path(
 ) -> *const c_char {
     // SAFETY: `worker` came from start and was not destroyed.
     unsafe {
-        cbm_index_worker_log_path((*worker.cast::<SupervisedWorker>()).handle)
+        cbm_index_worker_log_path(
+            (*worker.cast::<SupervisedWorker>()).handle.as_ref(),
+        )
     }
 }
 

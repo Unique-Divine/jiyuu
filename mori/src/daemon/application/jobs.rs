@@ -183,7 +183,7 @@ impl App {
     ) -> bool {
         // SAFETY: the session's server is live, and so is the path.
         let skip = unsafe {
-            cbm_mcp_ignore_worktrees_enabled(handle.mcp)
+            cbm_mcp_ignore_worktrees_enabled(handle.mcp.as_ref())
                 && cbm_git_is_linked_worktree(lend(root))
         };
         if skip {
@@ -522,8 +522,7 @@ impl<'a> Run<'a> {
         }
         let budget = self.worker_budget();
         let started_ms = *self.started_ms.get_or_insert_with(|| {
-            // SAFETY: reads the supervisor's clock.
-            let now = unsafe { cbm_index_worker_now_ms() };
+            let now = cbm_index_worker_now_ms();
             // Only a worker limit can end in a report that needs the facts.
             if policy_from_args(&self.spec.args)
                 .is_ok_and(|policy| policy.limits_workers())

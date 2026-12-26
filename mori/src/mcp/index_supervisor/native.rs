@@ -3,12 +3,12 @@
 use super::*;
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_index_worker_now_ms() -> u64 {
+pub(crate) extern "C" fn cbm_index_worker_now_ms() -> u64 {
     now()
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_index_worker_start_with_policy_log(
+pub(crate) unsafe extern "C" fn cbm_index_worker_start_with_policy_log(
     args: Text,
     budget: usize,
     policy: Option<&Policy>,
@@ -52,7 +52,7 @@ unsafe extern "C" fn cbm_index_worker_start_with_policy_log(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_index_worker_poll(
+pub(crate) unsafe extern "C" fn cbm_index_worker_poll(
     worker: Option<&Worker>,
     out: *mut *const WorkerResult,
 ) -> i32 {
@@ -74,7 +74,9 @@ unsafe extern "C" fn cbm_index_worker_poll(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_index_worker_request_cancel(worker: Option<&Worker>) -> bool {
+pub(crate) extern "C" fn cbm_index_worker_request_cancel(
+    worker: Option<&Worker>,
+) -> bool {
     worker.is_some_and(Worker::cancel)
 }
 
@@ -83,7 +85,9 @@ extern "C" fn cbm_index_worker_response_path(worker: Option<&Worker>) -> Text {
     worker.map_or(null(), |w| c_str(&w.files.response))
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_index_worker_log_path(worker: Option<&Worker>) -> Text {
+pub(crate) extern "C" fn cbm_index_worker_log_path(
+    worker: Option<&Worker>,
+) -> Text {
     worker.map_or(null(), |w| c_str(&w.files.log))
 }
 #[cfg(feature = "native-engine-test-seams")]
@@ -95,7 +99,7 @@ extern "C" fn cbm_index_worker_publish_fence_path_for_testing(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_index_worker_destroy(worker: *mut Worker) {
+pub(crate) unsafe extern "C" fn cbm_index_worker_destroy(worker: *mut Worker) {
     if worker.is_null() {
         return;
     }
@@ -116,7 +120,7 @@ unsafe extern "C" fn cbm_index_worker_destroy(worker: *mut Worker) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_index_spawn_worker_with_policy_log_cancel(
+pub(crate) unsafe extern "C" fn cbm_index_spawn_worker_with_policy_log_cancel(
     args: Text,
     policy: Option<&Policy>,
     single: bool,
@@ -180,7 +184,7 @@ unsafe extern "C" fn cbm_index_spawn_worker_with_policy_log_cancel(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_index_worker_result_free(
+pub(crate) unsafe extern "C" fn cbm_index_worker_result_free(
     result: Option<&mut WorkerResult>,
 ) {
     if let Some(r) = result {

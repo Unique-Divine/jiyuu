@@ -1,5 +1,9 @@
 //! The C that index_repository calls, and owners for what it returns.
 
+use crate::index_supervision::worker::native::{
+    cbm_index_spawn_worker_with_policy_log_cancel, cbm_index_worker_now_ms,
+    cbm_index_worker_result_free,
+};
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_uint, c_void};
 use std::path::PathBuf;
 use std::{env, ptr};
@@ -224,13 +228,16 @@ impl Host {
         let status = unsafe {
             cbm_index_spawn_worker_with_policy_log_cancel(
                 c_str(args),
-                lend(policy),
+                Some(policy),
                 false,
                 path(marker),
                 path(quarantine),
                 self.native.log,
                 self.native.log_context,
-                self.native.cancelled,
+                self.native
+                    .cancelled
+                    .cast::<std::sync::atomic::AtomicI32>()
+                    .as_ref(),
                 started_ms,
                 lend_mut(&mut *worker.0),
             )
@@ -403,8 +410,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // SAFETY: C allocated what the result holds.
-        unsafe { cbm_index_worker_result_free(lend_mut(&mut *self.0)) };
+        // SAFETY: The worker transferred ownership of the result to us.
+        unsafe { cbm_index_worker_result_free(Some(&mut *self.0)) };
     }
 }
 
@@ -908,8 +915,7 @@ pub(super) fn publish_gate() -> Option<PublishGate> {
 }
 
 pub(super) fn now_ms() -> u64 {
-    // SAFETY: C reads the clock of the supervisor.
-    unsafe { cbm_index_worker_now_ms() }
+    cbm_index_worker_now_ms()
 }
 
 /// The memory budget and the highest resident memory, in MiB.
@@ -1157,21 +1163,6 @@ unsafe extern "C" {
     fn cbm_index_supervisor_should_wrap() -> bool;
     fn cbm_index_worker_publish_fence() -> Text;
     fn cbm_index_worker_claim_publication() -> bool;
-    fn cbm_index_worker_now_ms() -> u64;
-    fn cbm_index_spawn_worker_with_policy_log_cancel(
-        args: Text,
-        policy: *const Policy,
-        single_thread: bool,
-        marker: Text,
-        quarantine: Text,
-        log: Option<LogLine>,
-        log_context: *mut c_void,
-        cancelled: *const c_void,
-        started_ms: u64,
-        result: *mut WorkerResult,
-    ) -> c_int;
-    fn cbm_index_worker_result_free(result: *mut WorkerResult);
-
     fn cbm_pipeline_new(root: Text, database: Text, mode: c_int) -> *mut c_void;
     fn cbm_pipeline_free(pipeline: *mut c_void);
     fn cbm_pipeline_set_project_name(pipeline: *mut c_void, name: Text) -> bool;

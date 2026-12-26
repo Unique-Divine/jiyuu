@@ -83,7 +83,7 @@ impl Server {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_server_set_session_context(
+pub(crate) unsafe extern "C" fn cbm_mcp_server_set_session_context(
     server: Option<&Server>,
     root: Text,
     allowed: Text,
@@ -112,15 +112,21 @@ unsafe extern "C" fn cbm_mcp_server_set_session_context(
     true
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_session_root(server: Option<&Server>) -> Text {
+pub(crate) extern "C" fn cbm_mcp_server_session_root(
+    server: Option<&Server>,
+) -> Text {
     server.map_or(null(), |s| c_str(&s.context.borrow().root))
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_session_project(server: Option<&Server>) -> Text {
+pub(crate) extern "C" fn cbm_mcp_server_session_project(
+    server: Option<&Server>,
+) -> Text {
     server.map_or(null(), |s| c_str(&s.context.borrow().session))
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_allowed_root(server: Option<&Server>) -> Text {
+pub(crate) extern "C" fn cbm_mcp_server_allowed_root(
+    server: Option<&Server>,
+) -> Text {
     server.map_or(null(), |s| ptr(s.context.borrow().allowed.as_deref()))
 }
 
@@ -132,11 +138,13 @@ fn worktrees(config: Handle) -> bool {
         }
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_ignore_worktrees_enabled(server: Option<&Server>) -> bool {
+pub(crate) extern "C" fn cbm_mcp_ignore_worktrees_enabled(
+    server: Option<&Server>,
+) -> bool {
     server.is_some_and(|s| worktrees(s.hooks.config))
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_ignore_worktrees_runtime_enabled(
+pub(crate) extern "C" fn cbm_mcp_ignore_worktrees_runtime_enabled(
     server: Option<&Server>,
 ) -> bool {
     if let Some(s) = server
@@ -167,7 +175,7 @@ extern "C" fn cbm_mcp_ignore_worktrees_runtime_enabled(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_auto_index_within_file_limit(
+pub(crate) unsafe extern "C" fn cbm_mcp_auto_index_within_file_limit(
     root: Text,
     limit: i32,
     out: *mut i32,

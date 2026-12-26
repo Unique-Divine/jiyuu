@@ -21,25 +21,28 @@ fn output(data: Option<Vec<u8>>) -> Output {
 
 #[repr(C)]
 #[derive(Default)]
-struct Request {
-    version: Text,
-    method: Text,
-    id: i64,
-    string: Text,
-    has_id: bool,
-    params: Text,
+pub(crate) struct Request {
+    pub(crate) version: Text,
+    pub(crate) method: Text,
+    pub(crate) id: i64,
+    pub(crate) string: Text,
+    pub(crate) has_id: bool,
+    pub(crate) params: Text,
 }
 #[repr(C)]
-struct Response {
-    id: i64,
-    string: Text,
-    result: Text,
-    error: Text,
-    code: c_int,
+pub(crate) struct Response {
+    pub(crate) id: i64,
+    pub(crate) string: Text,
+    pub(crate) result: Text,
+    pub(crate) error: Text,
+    pub(crate) code: c_int,
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_jsonrpc_parse(line: Text, out: *mut Request) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_jsonrpc_parse(
+    line: Text,
+    out: *mut Request,
+) -> i32 {
     // SAFETY: The caller lends a terminated line and an output record.
     unsafe {
         let req = optional(line).and_then(|s| codec::request(s.to_bytes()));
@@ -69,7 +72,7 @@ unsafe extern "C" fn cbm_jsonrpc_parse(line: Text, out: *mut Request) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_jsonrpc_request_free(req: *mut Request) {
+pub(crate) unsafe extern "C" fn cbm_jsonrpc_request_free(req: *mut Request) {
     // SAFETY: Parsing allocated each string separately with malloc.
     unsafe {
         if let Some(req) = req.as_mut() {
@@ -82,7 +85,9 @@ unsafe extern "C" fn cbm_jsonrpc_request_free(req: *mut Request) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_jsonrpc_format_response(resp: &Response) -> Output {
+pub(crate) unsafe extern "C" fn cbm_jsonrpc_format_response(
+    resp: &Response,
+) -> Output {
     // SAFETY: Response fields are null or borrowed terminated strings.
     unsafe {
         output(codec::response(
@@ -111,14 +116,17 @@ pub(crate) unsafe extern "C" fn cbm_jsonrpc_format_error(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_text_result(payload: Text, failed: bool) -> Output {
+pub(crate) unsafe extern "C" fn cbm_mcp_text_result(
+    payload: Text,
+    failed: bool,
+) -> Output {
     // SAFETY: The payload is null or a terminated byte string.
     let payload = unsafe { optional(payload) }.unwrap_or(c"");
     output(codec::result(payload.to_bytes(), failed))
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_tool_result_add_notice(
+pub(crate) unsafe extern "C" fn cbm_mcp_tool_result_add_notice(
     result: Output,
     notice: Text,
 ) -> Output {
@@ -396,7 +404,10 @@ unsafe fn argument<T>(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_get_string_arg(params: Text, key: Text) -> Output {
+pub(crate) unsafe extern "C" fn cbm_mcp_get_string_arg(
+    params: Text,
+    key: Text,
+) -> Output {
     // SAFETY: The caller lends the parameter object and key.
     unsafe { argument(params, key, |args, key| args.string(key)) }
         .map_or(null_mut(), |s| owned(s.as_bytes()))
