@@ -1562,6 +1562,12 @@ mod store_file_records;
 #[path = "store/file_records_ffi.rs"]
 mod store_file_records_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/generation.rs"]
+mod store_generation;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/generation_ffi.rs"]
+mod store_generation_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/graph_cache.rs"]
 mod store_graph_cache;
 #[cfg(feature = "native-engine-abi")]
@@ -1619,6 +1625,12 @@ mod store_projects;
 #[path = "store/projects_ffi.rs"]
 mod store_projects_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/publication.rs"]
+mod store_publication;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/publication_ffi.rs"]
+mod store_publication_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/rows.rs"]
 mod store_rows;
 #[cfg(feature = "native-engine-abi")]
@@ -1627,6 +1639,12 @@ mod store_schema;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/schema_ffi.rs"]
 mod store_schema_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scope.rs"]
+mod store_scope;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scope_ffi.rs"]
+mod store_scope_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/statement_cache.rs"]
 mod store_statement_cache;
