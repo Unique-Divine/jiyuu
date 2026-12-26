@@ -52,7 +52,6 @@ enum {
     ST_MAX_ROW_CHECK = 5,
     ST_QN_MAX_DOTS = 5,
     ST_QN_MIN_DOTS = 3,
-    ST_IN_CLAUSE_MARGIN = 4,
     ST_GLOB_MIN_LEN = 3,
     ST_GLOB_SKIP = 2,
     ST_MAX_LANG = 10,
@@ -158,7 +157,6 @@ struct cbm_store {
     sqlite3_stmt *stmt_find_node_by_qn_any; /* QN lookup without project filter */
     sqlite3_stmt *stmt_find_nodes;
     sqlite3_stmt *stmt_find_nodes_by_name;
-    sqlite3_stmt *stmt_find_nodes_by_name_any; /* name lookup without project filter */
     sqlite3_stmt *stmt_find_nodes_by_label;
     sqlite3_stmt *stmt_find_nodes_by_file;
     sqlite3_stmt *stmt_count_nodes;
@@ -1466,7 +1464,6 @@ void cbm_store_close(cbm_store_t *s) {
     finalize_stmt(&s->stmt_find_node_by_qn_any);
     finalize_stmt(&s->stmt_find_nodes);
     finalize_stmt(&s->stmt_find_nodes_by_name);
-    finalize_stmt(&s->stmt_find_nodes_by_name_any);
     finalize_stmt(&s->stmt_find_nodes_by_label);
     finalize_stmt(&s->stmt_find_nodes_by_file);
     finalize_stmt(&s->stmt_count_nodes);
@@ -3250,76 +3247,6 @@ int cbm_store_find_node_by_qn_any(cbm_store_t *s, const char *qn, cbm_node_t *ou
     return CBM_STORE_NOT_FOUND;
 }
 
-int cbm_store_find_nodes_by_name_any(cbm_store_t *s, const char *name, cbm_node_t **out,
-                                     int *count) {
-    if (!s || !s->db) {
-        *out = NULL;
-        *count = 0;
-        return CBM_STORE_ERR;
-    }
-    sqlite3_stmt *stmt =
-        prepare_cached(s, &s->stmt_find_nodes_by_name_any,
-                       "SELECT id, project, label, name, qualified_name, file_path, "
-                       "start_line, end_line, properties FROM nodes "
-                       "WHERE name = ?1;");
-    if (!stmt) {
-        *out = NULL;
-        *count = 0;
-        return CBM_STORE_ERR;
-    }
-
-    bind_text(stmt, SKIP_ONE, name);
-
-    int cap = ST_INIT_CAP_16;
-    int n = 0;
-    cbm_node_t *arr = malloc(cap * sizeof(cbm_node_t));
-    int scan_rc2;
-    while ((scan_rc2 = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (n >= cap) {
-            cap *= ST_GROWTH;
-            arr = safe_realloc(arr, cap * sizeof(cbm_node_t));
-        }
-        scan_node(stmt, &arr[n]);
-        n++;
-    }
-    if (scan_rc2 != SQLITE_DONE) { /* SCANCHK:2:stmt */
-        store_set_error_sqlite(s, "row scan aborted");
-        cbm_store_free_nodes(arr, n);
-        *out = NULL;
-        *count = 0;
-        return CBM_STORE_ERR;
-    }
-    *out = arr;
-    *count = n;
-    return CBM_STORE_OK;
-}
-
-int cbm_store_find_node_ids_by_qns(cbm_store_t *s, const char *project, const char **qns,
-                                   int qn_count, int64_t *out_ids) {
-    if (!s || !project || !qns || !out_ids || qn_count <= 0) {
-        return 0;
-    }
-
-    /* Zero out results */
-    memset(out_ids, 0, (size_t)qn_count * sizeof(int64_t));
-
-    int found = 0;
-    cbm_node_t node = {0};
-    for (int i = 0; i < qn_count; i++) {
-        if (!qns[i]) {
-            continue;
-        }
-        int rc = cbm_store_find_node_by_qn(s, project, qns[i], &node);
-        if (rc == CBM_STORE_OK) {
-            out_ids[i] = node.id;
-            found++;
-            cbm_node_free_fields(&node);
-            memset(&node, 0, sizeof(node));
-        }
-    }
-    return found;
-}
-
 /* Generic: find multiple nodes by a single-column filter. */
 static int find_nodes_generic(cbm_store_t *s, sqlite3_stmt **slot, const char *sql,
                               const char *project, const char *val, cbm_node_t **out, int *count) {
@@ -3846,29 +3773,6 @@ int cbm_store_delete_nodes_by_label(cbm_store_t *s, const char *project, const c
     return CBM_STORE_OK;
 }
 
-/* ── Node batch ─────────────────────────────────────────────────── */
-
-int cbm_store_upsert_node_batch(cbm_store_t *s, const cbm_node_t *nodes, int count,
-                                int64_t *out_ids) {
-    if (count == 0) {
-        return CBM_STORE_OK;
-    }
-
-    exec_sql(s, "BEGIN IMMEDIATE;");
-    for (int i = 0; i < count; i++) {
-        int64_t id = cbm_store_upsert_node(s, &nodes[i]);
-        if (id == CBM_STORE_ERR) {
-            exec_sql(s, "ROLLBACK;");
-            return CBM_STORE_ERR;
-        }
-        if (out_ids) {
-            out_ids[i] = id;
-        }
-    }
-    exec_sql(s, "COMMIT;");
-    return CBM_STORE_OK;
-}
-
 /* ── Edge CRUD ──────────────────────────────────────────────────── */
 
 sqlite3_stmt *cbm_store_prepare_edge_upsert(cbm_store_t *s) {
@@ -4197,25 +4101,6 @@ int cbm_store_delete_edges_by_type(cbm_store_t *s, const char *project, const ch
         store_set_error_sqlite(s, "delete_edges_by_type");
         return CBM_STORE_ERR;
     }
-    return CBM_STORE_OK;
-}
-
-/* ── Edge batch ─────────────────────────────────────────────────── */
-
-int cbm_store_insert_edge_batch(cbm_store_t *s, const cbm_edge_t *edges, int count) {
-    if (count == 0) {
-        return CBM_STORE_OK;
-    }
-
-    exec_sql(s, "BEGIN IMMEDIATE;");
-    for (int i = 0; i < count; i++) {
-        int64_t id = cbm_store_insert_edge(s, &edges[i]);
-        if (id == CBM_STORE_ERR) {
-            exec_sql(s, "ROLLBACK;");
-            return CBM_STORE_ERR;
-        }
-    }
-    exec_sql(s, "COMMIT;");
     return CBM_STORE_OK;
 }
 
@@ -6183,87 +6068,6 @@ int cbm_store_node_neighbor_names(cbm_store_t *s, int64_t node_id, int limit, ch
     return 0;
 }
 
-static int count_degrees_direction(cbm_store_t *s, const int64_t *node_ids, int id_count,
-                                   const char *in_clause, bool has_type, const char *edge_type,
-                                   bool inbound, int *out_counts) {
-    char sql[ST_SQL_BUF];
-    const char *id_col = inbound ? "target_id" : "source_id";
-    if (has_type) {
-        snprintf(sql, sizeof(sql),
-                 "SELECT %s, COUNT(*) FROM edges "
-                 "WHERE %s IN (%s) AND type = ? GROUP BY %s",
-                 id_col, id_col, in_clause, id_col);
-    } else {
-        snprintf(sql, sizeof(sql),
-                 "SELECT %s, COUNT(*) FROM edges "
-                 "WHERE %s IN (%s) GROUP BY %s",
-                 id_col, id_col, in_clause, id_col);
-    }
-
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        return CBM_STORE_ERR;
-    }
-
-    for (int i = 0; i < id_count; i++) {
-        sqlite3_bind_int64(stmt, i + SKIP_ONE, node_ids[i]);
-    }
-    if (has_type) {
-        bind_text(stmt, id_count + SKIP_ONE, edge_type);
-    }
-
-    int scan_rc11;
-    while ((scan_rc11 = sqlite3_step(stmt)) == SQLITE_ROW) {
-        int64_t nid = sqlite3_column_int64(stmt, 0);
-        int cnt = sqlite3_column_int(stmt, SKIP_ONE);
-        for (int i = 0; i < id_count; i++) {
-            if (node_ids[i] == nid) {
-                out_counts[i] = cnt;
-                break;
-            }
-        }
-    }
-    if (scan_rc11 != SQLITE_DONE) { /* SCANCHK:11:stmt */
-        store_set_error_sqlite(s, "row scan aborted");
-        sqlite3_finalize(stmt);
-        return CBM_STORE_ERR;
-    }
-    sqlite3_finalize(stmt);
-    return CBM_STORE_OK;
-}
-
-int cbm_store_batch_count_degrees(cbm_store_t *s, const int64_t *node_ids, int id_count,
-                                  const char *edge_type, int *out_in, int *out_out) {
-    if (!s || !node_ids || id_count <= 0 || !out_in || !out_out) {
-        return CBM_STORE_ERR;
-    }
-
-    memset(out_in, 0, (size_t)id_count * sizeof(int));
-    memset(out_out, 0, (size_t)id_count * sizeof(int));
-
-    /* Build IN clause: (?,?,?) */
-    char in_clause[CBM_SZ_4K];
-    int pos = 0;
-    for (int i = 0; i < id_count && pos < (int)sizeof(in_clause) - ST_IN_CLAUSE_MARGIN; i++) {
-        if (i > 0) {
-            in_clause[pos++] = ',';
-        }
-        in_clause[pos++] = '?';
-    }
-    in_clause[pos] = '\0';
-
-    bool has_type = edge_type && edge_type[0] != '\0';
-
-    int rc = count_degrees_direction(s, node_ids, id_count, in_clause, has_type, edge_type, true,
-                                     out_in);
-    if (rc != CBM_STORE_OK) {
-        return rc;
-    }
-
-    return count_degrees_direction(s, node_ids, id_count, in_clause, has_type, edge_type, false,
-                                   out_out);
-}
-
 /* ── UpsertFileHashBatch ───────────────────────────────────────── */
 
 int cbm_store_upsert_file_hash_batch(cbm_store_t *s, const cbm_file_hash_t *hashes, int count) {
@@ -6673,27 +6477,6 @@ int cbm_store_find_edges_by_url_path(cbm_store_t *s, const char *project, const 
     return CBM_STORE_OK;
 }
 
-/* ── RestoreFrom ───────────────────────────────────────────────── */
-
-int cbm_store_restore_from(cbm_store_t *dst, cbm_store_t *src) {
-    if (!dst || !src) {
-        return CBM_STORE_ERR;
-    }
-    sqlite3_backup *bk = sqlite3_backup_init(dst->db, "main", src->db, "main");
-    if (!bk) {
-        store_set_error_sqlite(dst, "backup init");
-        return CBM_STORE_ERR;
-    }
-    int rc = sqlite3_backup_step(bk, CBM_NOT_FOUND); /* copy all pages */
-    sqlite3_backup_finish(bk);
-
-    if (rc != SQLITE_DONE) {
-        store_set_error(dst, "backup step failed");
-        return CBM_STORE_ERR;
-    }
-    return CBM_STORE_OK;
-}
-
 /* ── In-memory adjacency ─────────────────────────────────────────── */
 
 /* The edge types search_graph's in_deg/out_deg count (cbm_store_search). */
@@ -6919,37 +6702,6 @@ int cbm_regex_anchored_prefix(const char *pattern, char *out, int out_sz) {
     }
     out[len] = '\0';
     return len;
-}
-
-/* ── ensureCaseInsensitive / stripCaseFlag ────────────────────── */
-
-const char *cbm_ensure_case_insensitive(const char *pattern) {
-    static char buf[CBM_SZ_2K];
-    if (!pattern) {
-        buf[0] = '\0';
-        return buf;
-    }
-    /* Already has (?i) prefix? Return as-is. */
-    if (strncmp(pattern, "(?i)", SLEN("(?i)")) == 0) {
-        snprintf(buf, sizeof(buf), "%s", pattern);
-    } else {
-        snprintf(buf, sizeof(buf), "(?i)%s", pattern);
-    }
-    return buf;
-}
-
-const char *cbm_strip_case_flag(const char *pattern) {
-    static char buf[CBM_SZ_2K];
-    if (!pattern) {
-        buf[0] = '\0';
-        return buf;
-    }
-    if (strncmp(pattern, "(?i)", SLEN("(?i)")) == 0) {
-        snprintf(buf, sizeof(buf), "%s", pattern + 4);
-    } else {
-        snprintf(buf, sizeof(buf), "%s", pattern);
-    }
-    return buf;
 }
 
 /* Bind value tracker for dynamic query building */
@@ -8359,12 +8111,6 @@ static void arch_bind_path_scope(sqlite3_stmt *stmt, int exact_idx, int like_idx
     bind_text(stmt, like_idx, like_pat);
 }
 
-bool cbm_store_arch_path_scoped(const char *path) {
-    char norm[CBM_SZ_512];
-    char like[CBM_SZ_512 + 4];
-    return arch_path_prepare(path, norm, sizeof(norm), like, sizeof(like));
-}
-
 bool cbm_store_normalize_arch_path(const char *path, char *norm_out, size_t norm_sz) {
     char like[CBM_SZ_512 + 4];
     return arch_path_prepare(path, norm_out, norm_sz, like, sizeof(like));
@@ -8610,10 +8356,6 @@ static int get_schema_impl(cbm_store_t *s, const char *project, cbm_schema_info_
 
 int cbm_store_get_schema(cbm_store_t *s, const char *project, cbm_schema_info_t *out) {
     return get_schema_impl(s, project, out, true);
-}
-
-int cbm_store_get_schema_counts(cbm_store_t *s, const char *project, cbm_schema_info_t *out) {
-    return get_schema_impl(s, project, out, false);
 }
 
 int cbm_store_get_schema_counts_scoped(cbm_store_t *s, const char *project, const char *path,
@@ -10633,120 +10375,6 @@ cbm_adr_sections_t cbm_adr_parse_sections(const char *content) {
     return result;
 }
 
-/* Append a section to the render buffer.
- *
- * snprintf returns the length it WOULD have written, so a section larger than
- * the space left would otherwise push pos past buf_sz; the next call would then
- * compute a wrapped (huge) remaining size from (buf_sz - pos) and write out of
- * bounds. Clamp pos into [0, buf_sz-1] after every write so each snprintf gets
- * a positive size and the returned cursor never escapes the buffer. */
-static int adr_render_section(char *buf, int buf_sz, int pos, const char *key, const char *value) {
-    if (buf_sz <= 0) {
-        return 0;
-    }
-    if (pos < 0) {
-        pos = 0;
-    }
-    if (pos >= buf_sz) {
-        return buf_sz - SKIP_ONE;
-    }
-    if (pos > 0) {
-        pos += snprintf(buf + pos, (size_t)(buf_sz - pos), "\n\n");
-        if (pos >= buf_sz) {
-            return buf_sz - SKIP_ONE;
-        }
-    }
-    pos += snprintf(buf + pos, (size_t)(buf_sz - pos), "## %s\n%s", key, value);
-    if (pos >= buf_sz) {
-        pos = buf_sz - SKIP_ONE;
-    }
-    return pos;
-}
-
-char *cbm_adr_render(const cbm_adr_sections_t *sections) {
-    if (!sections || sections->count == 0) {
-        return heap_strdup("");
-    }
-
-    char buf[ST_MAX_DEGREE * ST_GROWTH] = "";
-    int pos = 0;
-    bool rendered[ST_MAX_SECTIONS] = {false};
-
-    /* Canonical sections first, in order */
-    for (int c = 0; c < canonical_section_count; c++) {
-        for (int i = 0; i < sections->count; i++) {
-            if (rendered[i]) {
-                continue;
-            }
-            if (strcmp(sections->keys[i], canonical_sections[c]) == 0) {
-                pos = adr_render_section(buf, (int)sizeof(buf), pos, sections->keys[i],
-                                         sections->values[i]);
-                rendered[i] = true;
-                break;
-            }
-        }
-    }
-
-    /* Non-canonical sections alphabetically */
-    int extra[ST_BUF_16];
-    int nextra = 0;
-    for (int i = 0; i < sections->count; i++) {
-        if (!rendered[i]) {
-            extra[nextra++] = i;
-        }
-    }
-    for (int i = SKIP_ONE; i < nextra; i++) {
-        int j = i;
-        while (j > 0 && strcmp(sections->keys[extra[j]], sections->keys[extra[j - SKIP_ONE]]) < 0) {
-            int tmp = extra[j];
-            extra[j] = extra[j - SKIP_ONE];
-            extra[j - SKIP_ONE] = tmp;
-            j--;
-        }
-    }
-    for (int i = 0; i < nextra; i++) {
-        int idx = extra[i];
-        pos = adr_render_section(buf, (int)sizeof(buf), pos, sections->keys[idx],
-                                 sections->values[idx]);
-    }
-
-    return heap_strdup(buf);
-}
-
-int cbm_adr_validate_content(const char *content, char *errbuf, int errbuf_size) {
-    cbm_adr_sections_t sections = cbm_adr_parse_sections(content);
-    char missing[CBM_SZ_256] = "";
-    int mlen = 0;
-    int nmissing = 0;
-
-    for (int c = 0; c < canonical_section_count; c++) {
-        bool found = false;
-        for (int i = 0; i < sections.count; i++) {
-            if (strcmp(sections.keys[i], canonical_sections[c]) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            if (mlen > 0) {
-                mlen += snprintf(missing + mlen, sizeof(missing) - mlen, ", ");
-            }
-            mlen += snprintf(missing + mlen, sizeof(missing) - mlen, "%s", canonical_sections[c]);
-            nmissing++;
-        }
-    }
-    cbm_adr_sections_free(&sections);
-
-    if (nmissing > 0) {
-        snprintf(errbuf, errbuf_size,
-                 "missing required sections: %s. All 6 required: PURPOSE, STACK, ARCHITECTURE, "
-                 "PATTERNS, TRADEOFFS, PHILOSOPHY",
-                 missing);
-        return CBM_STORE_ERR;
-    }
-    return CBM_STORE_OK;
-}
-
 /* ── ADR heading scanning and splicing ──────────────────────────── */
 
 /* Length of a code-fence run (``` or ~~~, after at most three spaces of
@@ -11808,48 +11436,6 @@ void cbm_store_adr_free(cbm_adr_t *adr) {
     memset(adr, 0, sizeof(*adr));
 }
 
-/* ── Architecture doc discovery ────────────────────────────────── */
-
-int cbm_store_find_architecture_docs(cbm_store_t *s, const char *project, char ***out, int *count) {
-    const char *sql = "SELECT file_path FROM nodes WHERE project=?1 AND label='File' "
-                      "AND (file_path LIKE '%ARCHITECTURE.md' OR file_path LIKE '%ADR.md' "
-                      "OR file_path LIKE '%DECISIONS.md' OR file_path LIKE 'docs/adr/%' "
-                      "OR file_path LIKE 'doc/adr/%' OR file_path LIKE 'adr/%') "
-                      "ORDER BY file_path LIMIT 20";
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(s->db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        store_set_error_sqlite(s, "find_arch_docs");
-        return CBM_STORE_ERR;
-    }
-    bind_text(stmt, SKIP_ONE, project);
-
-    int cap = ST_INIT_CAP_8;
-    int n = 0;
-    char **arr = malloc(cap * sizeof(char *));
-    int scan_rc31;
-    while ((scan_rc31 = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (n >= cap) {
-            cap *= ST_GROWTH;
-            arr = safe_realloc(arr, cap * sizeof(char *));
-        }
-        arr[n++] = heap_strdup((const char *)sqlite3_column_text(stmt, 0));
-    }
-    if (scan_rc31 != SQLITE_DONE) { /* SCANCHK:31:stmt */
-        store_set_error_sqlite(s, "row scan aborted");
-        sqlite3_finalize(stmt);
-        for (int di = 0; di < n; di++) {
-            free(arr[di]);
-        }
-        free(arr);
-        *out = NULL;
-        *count = 0;
-        return CBM_STORE_ERR;
-    }
-    sqlite3_finalize(stmt);
-    *out = arr;
-    *count = n;
-    return CBM_STORE_OK;
-}
 
 /* ── Memory management ──────────────────────────────────────────── */
 
@@ -11913,24 +11499,6 @@ void cbm_store_free_file_hashes(cbm_file_hash_t *hashes, int count) {
 }
 
 /* ── Vector search ────────────────────────��──────────────────────── */
-
-int cbm_store_count_vectors(cbm_store_t *s, const char *project) {
-    if (!s || !project) {
-        return 0;
-    }
-    sqlite3_stmt *stmt = NULL;
-    const char *sql = "SELECT count(*) FROM node_vectors WHERE project = ?1";
-    if (sqlite3_prepare_v2(s->db, sql, SQLITE_AUTO_LEN, &stmt, NULL) != SQLITE_OK) {
-        return 0;
-    }
-    sqlite3_bind_text(stmt, SKIP_ONE, project, SQLITE_AUTO_LEN, SQLITE_STATIC);
-    int count = 0;
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        count = sqlite3_column_int(stmt, 0);
-    }
-    sqlite3_finalize(stmt);
-    return count;
-}
 
 void cbm_store_free_vector_results(cbm_vector_result_t *results, int count) {
     if (!results) {

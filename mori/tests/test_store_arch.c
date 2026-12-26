@@ -879,123 +879,6 @@ TEST(adr_parse_sections_multiline) {
     PASS();
 }
 
-TEST(adr_render_canonical_order) {
-    cbm_adr_sections_t sec = {.count = 2};
-    sec.keys[0] = strdup("STACK");
-    sec.values[0] = strdup("Bar");
-    sec.keys[1] = strdup("PURPOSE");
-    sec.values[1] = strdup("Foo");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nFoo\n\n## STACK\nBar");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_all_sections) {
-    cbm_adr_sections_t sec = {.count = 6};
-    sec.keys[0] = strdup("PHILOSOPHY");
-    sec.values[0] = strdup("F");
-    sec.keys[1] = strdup("PURPOSE");
-    sec.values[1] = strdup("A");
-    sec.keys[2] = strdup("STACK");
-    sec.values[2] = strdup("B");
-    sec.keys[3] = strdup("ARCHITECTURE");
-    sec.values[3] = strdup("C");
-    sec.keys[4] = strdup("PATTERNS");
-    sec.values[4] = strdup("D");
-    sec.keys[5] = strdup("TRADEOFFS");
-    sec.values[5] = strdup("E");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nA\n\n## STACK\nB\n\n## ARCHITECTURE\nC\n\n## "
-                            "PATTERNS\nD\n\n## TRADEOFFS\nE\n\n## PHILOSOPHY\nF");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_non_canonical) {
-    cbm_adr_sections_t sec = {.count = 3};
-    sec.keys[0] = strdup("PURPOSE");
-    sec.values[0] = strdup("Foo");
-    sec.keys[1] = strdup("ZEBRA");
-    sec.values[1] = strdup("Z");
-    sec.keys[2] = strdup("ALPHA");
-    sec.values[2] = strdup("A");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nFoo\n\n## ALPHA\nA\n\n## ZEBRA\nZ");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_empty) {
-    cbm_adr_sections_t sec = {.count = 0};
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "");
-    free(rendered);
-    PASS();
-}
-
-/* Helper: allocate a NUL-terminated buffer of `len` 'x' characters. */
-static char *adr_test_fill(int len) {
-    char *s = malloc((size_t)len + 1);
-    if (s) {
-        memset(s, 'x', (size_t)len);
-        s[len] = '\0';
-    }
-    return s;
-}
-
-/* Regression: sections whose combined size exceeds the fixed render buffer used
- * to overflow it. adr_render_section advanced pos by snprintf's return value
- * (the length it WOULD have written); once pos passed buf_sz the next section
- * computed a wrapped (huge) remaining size from (buf_sz - pos) and wrote past
- * the stack buffer (ASan: stack-buffer-overflow WRITE).
- *
- * The render buffer is ST_MAX_DEGREE*ST_GROWTH = 16384. Sizes below drive the
- * cursor to exactly buf_sz+8 after section "B" (a truncating write that stays
- * in bounds), so section "C" performs the first out-of-bounds write right at
- * the buffer's tail — into ASan's redzone, where it is reliably caught.
- * Non-canonical keys render in alphabetical order (A, B, C). */
-TEST(adr_render_oversized_sections_no_overflow) {
-    enum { ADR_RENDER_BUFSZ = 16384 };
-    cbm_adr_sections_t sec = {.count = 3};
-    /* A is first: header "## A\n" (5) + value -> pos = 16000. */
-    sec.keys[0] = strdup("A");
-    sec.values[0] = adr_test_fill(15995);
-    /* B: header "\n\n## B\n" (7) + value -> intended pos = 16000+7+385 = 16392
-     * (= buf_sz + 8); the write itself truncates safely in bounds. */
-    sec.keys[1] = strdup("B");
-    sec.values[1] = adr_test_fill(385);
-    /* C: rendered with pos = 16392 > buf_sz -> "\n\n" written at buf+16392. */
-    sec.keys[2] = strdup("C");
-    sec.values[2] = strdup("z");
-    for (int i = 0; i < 3; i++) {
-        ASSERT_NOT_NULL(sec.values[i]);
-    }
-    char *rendered = cbm_adr_render(&sec);
-    /* Must not crash; result must be NUL-terminated within the render buffer. */
-    ASSERT_NOT_NULL(rendered);
-    ASSERT_TRUE(strlen(rendered) < ADR_RENDER_BUFSZ);
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_parse_render_roundtrip) {
-    const char *original =
-        "## PURPOSE\nTest project\n\n## STACK\n- Go: speed\n- SQLite: embedded\n\n"
-        "## ARCHITECTURE\nPipeline pattern\n\n## PATTERNS\n- Convention over config\n\n"
-        "## TRADEOFFS\n- Speed over features\n\n## PHILOSOPHY\n- Keep it simple";
-    cbm_adr_sections_t sec = cbm_adr_parse_sections(original);
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, original);
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
 TEST(adr_update_sections) {
     cbm_store_t *s = cbm_store_open_memory();
     ASSERT_NOT_NULL(s);
@@ -1068,32 +951,6 @@ TEST(adr_update_no_existing) {
     ASSERT_TRUE(cbm_store_adr_update_sections(s, "test", keys, values, 1, &out) != CBM_STORE_OK);
 
     cbm_store_close(s);
-    PASS();
-}
-
-TEST(adr_validate_all_sections) {
-    const char *content = "## PURPOSE\nA\n\n## STACK\nB\n\n## ARCHITECTURE\nC\n\n## "
-                          "PATTERNS\nD\n\n## TRADEOFFS\nE\n\n## PHILOSOPHY\nF";
-    char errbuf[256];
-    ASSERT_EQ(cbm_adr_validate_content(content, errbuf, sizeof(errbuf)), CBM_STORE_OK);
-    PASS();
-}
-
-TEST(adr_validate_missing_sections) {
-    const char *content = "## PURPOSE\nA\n\n## STACK\nB";
-    char errbuf[512];
-    ASSERT_TRUE(cbm_adr_validate_content(content, errbuf, sizeof(errbuf)) != CBM_STORE_OK);
-    /* Error should mention missing sections */
-    ASSERT_TRUE(strstr(errbuf, "ARCHITECTURE") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "PATTERNS") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "TRADEOFFS") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "PHILOSOPHY") != NULL);
-    PASS();
-}
-
-TEST(adr_validate_empty) {
-    char errbuf[256];
-    ASSERT_TRUE(cbm_adr_validate_content("", errbuf, sizeof(errbuf)) != CBM_STORE_OK);
     PASS();
 }
 
@@ -2008,59 +1865,6 @@ TEST(is_test_file_path) {
     PASS();
 }
 
-TEST(find_architecture_docs) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    ASSERT_EQ(cbm_store_upsert_project(s, "test", "/tmp/test"), CBM_STORE_OK);
-
-    const char *fps[] = {"main.go", "ARCHITECTURE.md", "docs/adr/001-use-sqlite.md", "README.md"};
-    for (int i = 0; i < 4; i++) {
-        char qn[64];
-        snprintf(qn, sizeof(qn), "test.%s", fps[i]);
-        cbm_node_t n = {.project = "test",
-                        .label = "File",
-                        .name = fps[i],
-                        .qualified_name = qn,
-                        .file_path = fps[i]};
-        cbm_store_upsert_node(s, &n);
-    }
-
-    char **docs = NULL;
-    int count = 0;
-    ASSERT_EQ(cbm_store_find_architecture_docs(s, "test", &docs, &count), CBM_STORE_OK);
-    ASSERT_EQ(count, 2);
-
-    bool found_arch = false, found_adr = false;
-    for (int i = 0; i < count; i++) {
-        if (strcmp(docs[i], "ARCHITECTURE.md") == 0)
-            found_arch = true;
-        if (strcmp(docs[i], "docs/adr/001-use-sqlite.md") == 0)
-            found_adr = true;
-        free(docs[i]);
-    }
-    free(docs);
-    ASSERT_TRUE(found_arch);
-    ASSERT_TRUE(found_adr);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(find_architecture_docs_empty) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    ASSERT_EQ(cbm_store_upsert_project(s, "test", "/tmp/test"), CBM_STORE_OK);
-
-    char **docs = NULL;
-    int count = 0;
-    ASSERT_EQ(cbm_store_find_architecture_docs(s, "test", &docs, &count), CBM_STORE_OK);
-    ASSERT_EQ(count, 0);
-    free(docs);
-
-    cbm_store_close(s);
-    PASS();
-}
-
 /* ── Case-insensitive search tests ───────────────────────────────── */
 
 TEST(search_case_insensitive_default) {
@@ -2158,18 +1962,9 @@ SUITE(store_arch) {
     RUN_TEST(adr_parse_sections_empty);
     RUN_TEST(adr_parse_sections_preamble);
     RUN_TEST(adr_parse_sections_multiline);
-    RUN_TEST(adr_render_canonical_order);
-    RUN_TEST(adr_render_all_sections);
-    RUN_TEST(adr_render_non_canonical);
-    RUN_TEST(adr_render_empty);
-    RUN_TEST(adr_render_oversized_sections_no_overflow);
-    RUN_TEST(adr_parse_render_roundtrip);
     RUN_TEST(adr_update_sections);
     RUN_TEST(adr_update_overflow);
     RUN_TEST(adr_update_no_existing);
-    RUN_TEST(adr_validate_all_sections);
-    RUN_TEST(adr_validate_missing_sections);
-    RUN_TEST(adr_validate_empty);
     RUN_TEST(adr_validate_keys_valid);
     RUN_TEST(adr_validate_keys_accepts_arbitrary_names);
     RUN_TEST(adr_validate_keys_rejects_unroundtrippable);
@@ -2208,8 +2003,6 @@ SUITE(store_arch) {
     RUN_TEST(qn_to_package);
     RUN_TEST(qn_to_top_package);
     RUN_TEST(is_test_file_path);
-    RUN_TEST(find_architecture_docs);
-    RUN_TEST(find_architecture_docs_empty);
 
     /* Case-insensitive search */
     RUN_TEST(search_case_insensitive_default);
